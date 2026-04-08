@@ -1,0 +1,1530 @@
+#!/usr/bin/env bash
+# ============================================================================
+# common.sh — Shared function library for Llama Manager (Fedora / AMD Vulkan)
+#
+# Target hardware: ASUS ROG Flow Z13 2025
+#   - AMD Ryzen AI MAX+ 395
+#   - Radeon 8060S (gfx1151)
+#   - 128 GB unified LPDDR5X
+#
+# Target OS: Fedora 42
+# Backend:   llama.cpp with Vulkan (RADV)
+#
+# Usage: source this file from other scripts; do not execute directly.
+# ============================================================================
+
+# Guard against direct execution
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    echo "ERROR: common.sh must be sourced, not executed directly."
+    exit 1
+fi
+
+# ============================================================================
+# Section A: Constants and defaults
+# ============================================================================
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${BUILD_DIR:-build}"
+MODEL_DIR="${MODEL_DIR:-models}"
+PRESET_DIR="${PRESET_DIR:-presets}"
+LOG_DIR="${LOG_DIR:-logs}"
+LAST_SELECTION_FILE="${LAST_SELECTION_FILE:-last-selection.env}"
+DEFAULT_PRESET_FILE="${DEFAULT_PRESET_FILE:-default-preset.env}"
+INVENTORY_CSV="${INVENTORY_CSV:-model-inventory.csv}"
+SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
+SERVER_PORT="${SERVER_PORT:-8080}"
+OPEN_BROWSER="${OPEN_BROWSER:-1}"
+ENABLE_LOGGING="${ENABLE_LOGGING:-1}"
+LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
+
+# Flag files for idempotent setup
+KERNEL_FLAG_FILE="${SCRIPT_DIR}/.kernel-params-applied"
+DEPS_FLAG_FILE="${SCRIPT_DIR}/.deps-installed"
+
+# AMD Vulkan ICD — force RADV driver
+export AMD_VULKAN_ICD=RADV
+
+# ============================================================================
+# Section B: Colors and logging
+# ============================================================================
+
+_HAS_COLOR=0
+if [[ -t 1 ]]; then
+    _HAS_COLOR=1
+fi
+
+c_green()  { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0;32m' || true; }
+c_yellow() { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0;33m' || true; }
+c_red()    { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0;31m' || true; }
+c_cyan()   { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0;36m' || true; }
+c_bold()   { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[1m' || true; }
+c_reset()  { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0m' || true; }
+
+log_info() {
+    printf "%s[INFO]%s %s\n" "$(c_green)" "$(c_reset)" "$*"
+    [[ -n "${LOG_FILE:-}" ]] && printf "[INFO] %s\n" "$*" >> "$LOG_FILE"
+}
+
+log_warn() {
+    printf "%s[WARN]%s %s\n" "$(c_yellow)" "$(c_reset)" "$*" >&2
+    [[ -n "${LOG_FILE:-}" ]] && printf "[WARN] %s\n" "$*" >> "$LOG_FILE"
+}
+
+log_error() {
+    printf "%s[ERROR]%s %s\n" "$(c_red)" "$(c_reset)" "$*" >&2
+    [[ -n "${LOG_FILE:-}" ]] && printf "[ERROR] %s\n" "$*" >> "$LOG_FILE"
+}
+
+timestamp() {
+    date +'%Y%m%d_%H%M%S'
+}
+
+start_log() {
+    local label="${1:-session}"
+    if [[ "$ENABLE_LOGGING" != "1" ]]; then
+        LOG_FILE=""
+        return 0
+    fi
+    ensure_dir "$LOG_DIR"
+    LOG_FILE="${LOG_DIR}/${label}_$(timestamp).log"
+    printf "[%s] Starting %s\n" "$(date)" "$label" > "$LOG_FILE"
+    log_info "Logging to: $LOG_FILE"
+}
+
+banner() {
+    local text="$1"
+    echo ""
+    printf "%s--------------------------------------------------%s\n" "$(c_cyan)" "$(c_reset)"
+    printf "%s%s%s\n" "$(c_bold)" "$text" "$(c_reset)"
+    printf "%s--------------------------------------------------%s\n" "$(c_cyan)" "$(c_reset)"
+    [[ -n "${LOG_FILE:-}" ]] && printf "\n--------------------------------------------------\n%s\n--------------------------------------------------\n" "$text" >> "$LOG_FILE"
+}
+
+ensure_dir() {
+    local dir="$1"
+    if [[ ! -d "$dir" ]]; then
+        mkdir -p "$dir" || { log_error "Failed to create directory: $dir"; return 1; }
+    fi
+}
+
+clean_dir() {
+    local dir="$1"
+    if [[ -d "$dir" ]]; then
+        rm -rf "$dir" || { log_error "Failed to remove directory: $dir"; return 1; }
+        if [[ -d "$dir" ]]; then
+            log_error "Directory still exists after removal: $dir"
+            return 1
+        fi
+    fi
+}
+
+pause_prompt() {
+    read -rp "Press Enter to continue..."
+}
+
+confirm_yes_no() {
+    local prompt="${1:-Continue?}"
+    local answer
+    read -rp "$prompt [y/N]: " answer
+    [[ "$answer" =~ ^[Yy]$ ]]
+}
+
+confirm_keyword() {
+    local keyword="${1:-YES}"
+    local prompt="${2:-Type $keyword to continue: }"
+    local answer
+    read -rp "$prompt" answer
+    [[ "${answer^^}" == "${keyword^^}" ]]
+}
+
+# ============================================================================
+# Section C: Repository catalog
+# ============================================================================
+
+REPO_CATALOG=(
+    "nvidia/Nemotron-3-Super-120B-A12B-GGUF"
+    "bartowski/Nemotron-3-Nano-30B-A3B-GGUF"
+    "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF"
+    "bartowski/Qwen2.5-14B-Instruct-GGUF"
+    "TheBloke/Mistral-7B-Instruct-v0.2-GGUF"
+    "bartowski/Llama-3.3-70B-Instruct-GGUF"
+    "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF"
+)
+
+list_repo_catalog() {
+    local i
+    for i in "${!REPO_CATALOG[@]}"; do
+        printf "  %d) %s\n" "$((i + 1))" "${REPO_CATALOG[$i]}"
+    done
+    printf "  %d) Enter custom repo\n" "$(( ${#REPO_CATALOG[@]} + 1 ))"
+}
+
+resolve_repo_choice() {
+    local choice="$1"
+    local max="${#REPO_CATALOG[@]}"
+    local custom_idx=$(( max + 1 ))
+
+    if [[ "$choice" -ge 1 && "$choice" -le "$max" ]] 2>/dev/null; then
+        MODEL_REPO="${REPO_CATALOG[$((choice - 1))]}"
+    elif [[ "$choice" -eq "$custom_idx" ]] 2>/dev/null; then
+        read -rp "Enter Hugging Face repo (owner/name): " MODEL_REPO
+    else
+        log_error "Invalid repo selection: $choice"
+        return 1
+    fi
+    [[ -n "${MODEL_REPO:-}" ]] || return 1
+}
+
+# ============================================================================
+# Section D: Quantization menu
+# ============================================================================
+
+list_quant_menu() {
+    echo "  1) all GGUF files"
+    echo "  2) Q4_K_M"
+    echo "  3) Q4_K_S"
+    echo "  4) Q5_K_M"
+    echo "  5) Q6_K"
+    echo "  6) Q8_0"
+    echo "  7) IQ4_XS"
+    echo "  8) custom pattern"
+}
+
+resolve_quant_choice() {
+    local choice="$1"
+    case "$choice" in
+        1) MODEL_PATTERN="*.gguf" ;;
+        2) MODEL_PATTERN="*Q4_K_M*.gguf" ;;
+        3) MODEL_PATTERN="*Q4_K_S*.gguf" ;;
+        4) MODEL_PATTERN="*Q5_K_M*.gguf" ;;
+        5) MODEL_PATTERN="*Q6_K*.gguf" ;;
+        6) MODEL_PATTERN="*Q8_0*.gguf" ;;
+        7) MODEL_PATTERN="*IQ4_XS*.gguf" ;;
+        8) read -rp "Enter filename pattern (example *Q4_K_M*.gguf): " MODEL_PATTERN ;;
+        *) log_error "Invalid quant selection: $choice"; return 1 ;;
+    esac
+    [[ -n "${MODEL_PATTERN:-}" ]] || return 1
+}
+
+# ============================================================================
+# Section E: Dependency checks
+# ============================================================================
+
+check_python() {
+    banner "Checking Python"
+    if ! command -v python3 &>/dev/null; then
+        log_error "python3 is not on PATH."
+        return 1
+    fi
+    python3 --version
+    log_info "Python OK"
+}
+
+check_hf() {
+    banner "Checking huggingface_hub"
+    if ! python3 -c "import huggingface_hub" &>/dev/null; then
+        log_warn "huggingface_hub not installed. Installing..."
+        pip install --user -U pip huggingface_hub || { log_error "Failed to install huggingface_hub"; return 1; }
+    fi
+    log_info "huggingface_hub OK"
+}
+
+check_cmake() {
+    banner "Checking CMake"
+    if ! command -v cmake &>/dev/null; then
+        log_error "cmake is not on PATH."
+        return 1
+    fi
+    cmake --version | head -n1
+    log_info "CMake OK"
+}
+
+check_vulkan_sdk() {
+    banner "Checking Vulkan SDK"
+    local missing=()
+
+    command -v vulkaninfo &>/dev/null || missing+=("vulkaninfo (mesa-vulkan-drivers)")
+    command -v glslangValidator &>/dev/null || command -v glslang &>/dev/null || missing+=("glslang")
+    command -v glslc &>/dev/null || missing+=("glslc")
+
+    # Check for Vulkan headers
+    if [[ ! -f /usr/include/vulkan/vulkan.h ]]; then
+        missing+=("vulkan-headers")
+    fi
+
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        log_error "Missing Vulkan components: ${missing[*]}"
+        log_error "Run setup.sh to install dependencies, or manually:"
+        log_error "  sudo dnf install vulkan-headers vulkan-loader-devel mesa-vulkan-drivers glslang glslc"
+        return 1
+    fi
+    log_info "Vulkan SDK OK"
+}
+
+# ============================================================================
+# Section F: GPU detection (AMD / Vulkan)
+# ============================================================================
+
+GPU_NAME="Unknown"
+GPU_DRIVER="Unknown"
+GPU_ARCH="Unknown"
+GPU_VRAM_MB=0
+SYS_RAM_MB=0
+UNIFIED_MEM=0
+
+detect_gpu() {
+    GPU_NAME="Unknown"
+    GPU_DRIVER="Unknown"
+    GPU_ARCH="Unknown"
+
+    if ! command -v vulkaninfo &>/dev/null; then
+        log_warn "vulkaninfo not found — cannot detect GPU."
+        return 0
+    fi
+
+    local vk_summary=""
+    vk_summary="$(vulkaninfo --summary 2>/dev/null)" || {
+        log_warn "vulkaninfo failed — cannot detect GPU."
+        return 0
+    }
+
+    # Parse device name
+    local name_line=""
+    name_line="$(echo "$vk_summary" | grep -i "deviceName" | head -n1)" || true
+    if [[ -n "$name_line" ]]; then
+        GPU_NAME="$(echo "$name_line" | sed 's/.*=\s*//')"
+    fi
+
+    # Parse driver name
+    local driver_line=""
+    driver_line="$(echo "$vk_summary" | grep -i "driverName" | head -n1)" || true
+    if [[ -n "$driver_line" ]]; then
+        GPU_DRIVER="$(echo "$driver_line" | sed 's/.*=\s*//')"
+    fi
+
+    # Parse driver info for architecture (e.g. gfx1151)
+    local info_line=""
+    info_line="$(echo "$vk_summary" | grep -i "driverInfo" | head -n1)" || true
+    if [[ -n "$info_line" ]]; then
+        GPU_ARCH="$(echo "$info_line" | sed 's/.*=\s*//')"
+    fi
+
+    # Try to get GPU VRAM from sysfs (discrete AMD GPUs)
+    local vram_path=""
+    vram_path="$(find /sys/class/drm/card*/device/ -name "mem_info_vram_total" 2>/dev/null | head -n1)" || true
+    if [[ -n "$vram_path" && -f "$vram_path" ]]; then
+        local vram_bytes
+        vram_bytes="$(cat "$vram_path")"
+        GPU_VRAM_MB=$(( vram_bytes / 1024 / 1024 ))
+    fi
+
+    # Fallback: try nvidia-smi for NVIDIA systems
+    if [[ "$GPU_NAME" == "Unknown" ]] && command -v nvidia-smi &>/dev/null; then
+        local nv_line=""
+        nv_line="$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1)" || true
+        if [[ -n "$nv_line" ]]; then
+            GPU_NAME="$(echo "$nv_line" | cut -d',' -f1 | xargs)"
+            GPU_VRAM_MB="$(echo "$nv_line" | cut -d',' -f2 | xargs)"
+        fi
+    fi
+
+    log_info "GPU: $GPU_NAME | Driver: $GPU_DRIVER | Arch: $GPU_ARCH"
+}
+
+detect_system_ram() {
+    SYS_RAM_MB=0
+    if [[ -f /proc/meminfo ]]; then
+        SYS_RAM_MB="$(awk '/MemTotal/ { printf "%d", $2 / 1024 }' /proc/meminfo)"
+    fi
+    log_info "System RAM: ${SYS_RAM_MB} MB"
+}
+
+detect_unified_memory() {
+    UNIFIED_MEM=0
+    # Unified memory: RADV driver + system RAM >= 64GB
+    # (Ryzen AI MAX series shares system memory with the GPU)
+    if [[ "$GPU_DRIVER" =~ [Rr][Aa][Dd][Vv] ]] && [[ "$SYS_RAM_MB" -ge 65536 ]]; then
+        UNIFIED_MEM=1
+        log_info "Unified memory detected (${SYS_RAM_MB} MB shared)"
+    fi
+}
+
+# ============================================================================
+# Section G: Kernel parameters (Z13 / AMD specific)
+# ============================================================================
+
+setup_kernel_params() {
+    banner "Kernel Parameters"
+
+    if [[ -f "$KERNEL_FLAG_FILE" ]]; then
+        log_info "Kernel parameters already configured (flag file exists). Skipping."
+        return 0
+    fi
+
+    local cmdline
+    cmdline="$(cat /proc/cmdline)"
+    local needs_update=0
+
+    if ! echo "$cmdline" | grep -q "amdgpu.sg_display=0"; then
+        needs_update=1
+    fi
+    if ! echo "$cmdline" | grep -q "amdgpu.noretry=0"; then
+        needs_update=1
+    fi
+
+    if [[ "$needs_update" -eq 0 ]]; then
+        log_info "Kernel parameters already set in boot config."
+        touch "$KERNEL_FLAG_FILE"
+        return 0
+    fi
+
+    log_warn "Kernel parameters amdgpu.sg_display=0 and amdgpu.noretry=0 are not set."
+    log_warn "These are recommended for stable GPU offloading on the Ryzen AI MAX."
+    echo ""
+
+    if ! confirm_yes_no "Apply kernel parameters via grubby? (requires sudo)"; then
+        log_warn "Skipping kernel parameter setup."
+        return 0
+    fi
+
+    sudo grubby --update-kernel=ALL --args="amdgpu.sg_display=0 amdgpu.noretry=0" || {
+        log_error "Failed to update kernel parameters."
+        return 1
+    }
+
+    touch "$KERNEL_FLAG_FILE"
+    log_info "Kernel parameters applied."
+    log_warn "A REBOOT is required for kernel parameters to take effect."
+}
+
+# ============================================================================
+# Section H: System dependency installation
+# ============================================================================
+
+install_system_deps() {
+    banner "System Dependencies"
+
+    if [[ -f "$DEPS_FLAG_FILE" ]]; then
+        log_info "System dependencies already installed (flag file exists). Skipping."
+        return 0
+    fi
+
+    local packages=(
+        git cmake ninja-build gcc-c++ make
+        vulkan-headers vulkan-loader-devel
+        mesa-vulkan-drivers mesa-libOpenCL
+        glslang glslc
+        python3 python3-pip
+        curl wget
+    )
+
+    log_info "Installing: ${packages[*]}"
+    sudo dnf install -y "${packages[@]}" || {
+        log_error "dnf install failed."
+        return 1
+    }
+
+    touch "$DEPS_FLAG_FILE"
+    log_info "System dependencies installed."
+}
+
+# ============================================================================
+# Section I: Binary discovery
+# ============================================================================
+
+SERVER_EXE=""
+CLI_EXE=""
+
+find_binaries() {
+    SERVER_EXE=""
+    CLI_EXE=""
+
+    local search_dirs=(
+        "$BUILD_DIR/bin"
+        "$BUILD_DIR/bin/Release"
+        "$BUILD_DIR"
+    )
+
+    local dir
+    for dir in "${search_dirs[@]}"; do
+        [[ -x "$dir/llama-server" ]] && [[ -z "$SERVER_EXE" ]] && SERVER_EXE="$dir/llama-server"
+        [[ -x "$dir/llama-cli" ]]    && [[ -z "$CLI_EXE" ]]    && CLI_EXE="$dir/llama-cli"
+    done
+
+    if [[ -z "$SERVER_EXE" && -z "$CLI_EXE" ]]; then
+        log_error "Could not find llama-server or llama-cli under $BUILD_DIR"
+        return 1
+    fi
+
+    [[ -n "$SERVER_EXE" ]] && log_info "llama-server: $SERVER_EXE"
+    [[ -n "$CLI_EXE" ]]    && log_info "llama-cli:    $CLI_EXE"
+}
+
+# ============================================================================
+# Section J: Model size detection
+# ============================================================================
+
+MODEL_SIZE_BYTES=0
+MODEL_SIZE_GB="0"
+
+detect_model_size() {
+    local file="$1"
+    if [[ ! -f "$file" ]]; then
+        log_error "Model file not found: $file"
+        return 1
+    fi
+    MODEL_SIZE_BYTES="$(stat --printf='%s' "$file" 2>/dev/null)" || MODEL_SIZE_BYTES=0
+    if [[ "$MODEL_SIZE_BYTES" -gt 0 ]]; then
+        MODEL_SIZE_GB="$(awk "BEGIN { printf \"%.2f\", $MODEL_SIZE_BYTES / 1073741824 }")"
+    else
+        MODEL_SIZE_GB="0"
+    fi
+}
+
+# ============================================================================
+# Section K: Runtime profiles (unified memory + discrete VRAM tiers)
+# ============================================================================
+
+TRY1_NGL=80;  TRY1_CTX=4096
+TRY2_NGL=50;  TRY2_CTX=3072
+TRY3_NGL=20;  TRY3_CTX=2048
+TRY4_NGL=0;   TRY4_CTX=2048
+TRY5_NGL=0;   TRY5_CTX=1536
+
+apply_runtime_profile() {
+    if [[ "$UNIFIED_MEM" -eq 1 ]]; then
+        _apply_unified_profile
+    else
+        _apply_vram_profile
+    fi
+}
+
+_apply_unified_profile() {
+    # Model-size-relative tiers for unified memory (128GB shared)
+    local model_gb_int
+    model_gb_int="${MODEL_SIZE_GB%%.*}"
+    [[ -z "$model_gb_int" || "$model_gb_int" -eq 0 ]] && model_gb_int=1
+
+    if [[ "$model_gb_int" -lt 20 ]]; then
+        # Small models — fully offloaded, large context
+        TRY1_NGL=999; TRY1_CTX=32768
+        TRY2_NGL=999; TRY2_CTX=16384
+        TRY3_NGL=999; TRY3_CTX=8192
+        TRY4_NGL=999; TRY4_CTX=4096
+        TRY5_NGL=999; TRY5_CTX=2048
+    elif [[ "$model_gb_int" -lt 50 ]]; then
+        # Medium models — fully offloaded, moderate context
+        TRY1_NGL=999; TRY1_CTX=16384
+        TRY2_NGL=999; TRY2_CTX=8192
+        TRY3_NGL=999; TRY3_CTX=4096
+        TRY4_NGL=999; TRY4_CTX=2048
+        TRY5_NGL=999; TRY5_CTX=1024
+    elif [[ "$model_gb_int" -lt 80 ]]; then
+        # Large models — fully offloaded, conservative context
+        TRY1_NGL=999; TRY1_CTX=8192
+        TRY2_NGL=999; TRY2_CTX=4096
+        TRY3_NGL=999; TRY3_CTX=2048
+        TRY4_NGL=999; TRY4_CTX=1024
+        TRY5_NGL=999; TRY5_CTX=512
+    elif [[ "$model_gb_int" -lt 110 ]]; then
+        # XL models — partial offload
+        TRY1_NGL=120; TRY1_CTX=4096
+        TRY2_NGL=80;  TRY2_CTX=4096
+        TRY3_NGL=40;  TRY3_CTX=2048
+        TRY4_NGL=0;   TRY4_CTX=2048
+        TRY5_NGL=0;   TRY5_CTX=1024
+    else
+        # Max models (110GB+) — heavy partial offload
+        TRY1_NGL=80;  TRY1_CTX=2048
+        TRY2_NGL=40;  TRY2_CTX=2048
+        TRY3_NGL=20;  TRY3_CTX=1024
+        TRY4_NGL=0;   TRY4_CTX=1024
+        TRY5_NGL=0;   TRY5_CTX=512
+    fi
+}
+
+_apply_vram_profile() {
+    # Discrete VRAM tiers (portable to non-unified AMD/NVIDIA systems)
+    if [[ "$GPU_VRAM_MB" -eq 0 ]]; then
+        TRY1_NGL=80;  TRY1_CTX=4096
+        TRY2_NGL=50;  TRY2_CTX=3072
+        TRY3_NGL=20;  TRY3_CTX=2048
+        TRY4_NGL=0;   TRY4_CTX=2048
+        TRY5_NGL=0;   TRY5_CTX=1536
+    elif [[ "$GPU_VRAM_MB" -le 8192 ]]; then
+        TRY1_NGL=20;  TRY1_CTX=2048
+        TRY2_NGL=10;  TRY2_CTX=2048
+        TRY3_NGL=0;   TRY3_CTX=2048
+        TRY4_NGL=0;   TRY4_CTX=1536
+        TRY5_NGL=0;   TRY5_CTX=1024
+    elif [[ "$GPU_VRAM_MB" -le 12288 ]]; then
+        TRY1_NGL=40;  TRY1_CTX=3072
+        TRY2_NGL=20;  TRY2_CTX=3072
+        TRY3_NGL=10;  TRY3_CTX=2048
+        TRY4_NGL=0;   TRY4_CTX=2048
+        TRY5_NGL=0;   TRY5_CTX=1536
+    elif [[ "$GPU_VRAM_MB" -le 24576 ]]; then
+        TRY1_NGL=999; TRY1_CTX=4096
+        TRY2_NGL=80;  TRY2_CTX=4096
+        TRY3_NGL=50;  TRY3_CTX=4096
+        TRY4_NGL=20;  TRY4_CTX=3072
+        TRY5_NGL=0;   TRY5_CTX=2048
+    else
+        TRY1_NGL=999; TRY1_CTX=8192
+        TRY2_NGL=120; TRY2_CTX=8192
+        TRY3_NGL=80;  TRY3_CTX=6144
+        TRY4_NGL=50;  TRY4_CTX=4096
+        TRY5_NGL=0;   TRY5_CTX=4096
+    fi
+}
+
+# ============================================================================
+# Section L: Server launch with fallbacks
+# ============================================================================
+
+SERVER_PID=""
+
+try_launch_server() {
+    local ngl="$1"
+    local ctx="$2"
+    local logfile="/tmp/llama_server_startup_$$.log"
+
+    log_info "Trying server with -ngl $ngl -c $ctx"
+
+    [[ -z "$SERVER_EXE" ]] && { log_error "llama-server not found."; return 1; }
+
+    rm -f "$logfile"
+
+    "$SERVER_EXE" \
+        -m "$MODEL_FILE" \
+        --host "$SERVER_HOST" \
+        --port "$SERVER_PORT" \
+        -c "$ctx" \
+        -ngl "$ngl" \
+        --no-mmap \
+        -fa \
+        > "$logfile" 2>&1 &
+    SERVER_PID=$!
+
+    # Poll health endpoint for up to 30 seconds
+    local deadline=30
+    local elapsed=0
+    while [[ "$elapsed" -lt "$deadline" ]]; do
+        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            log_warn "Server process exited early."
+            break
+        fi
+        if curl -sf "http://${SERVER_HOST}:${SERVER_PORT}/health" &>/dev/null; then
+            log_info "Server launched successfully: http://${SERVER_HOST}:${SERVER_PORT}/"
+            if [[ "$OPEN_BROWSER" == "1" ]] && command -v xdg-open &>/dev/null; then
+                xdg-open "http://${SERVER_HOST}:${SERVER_PORT}/" &>/dev/null &
+            fi
+            return 0
+        fi
+        sleep 1
+        elapsed=$(( elapsed + 1 ))
+    done
+
+    # Timeout or early exit — kill and report
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+
+    log_warn "Launch failed for -ngl $ngl -c $ctx"
+    if [[ -f "$logfile" ]]; then
+        log_warn "Last 40 lines of server log:"
+        tail -n 40 "$logfile" >&2
+    fi
+    rm -f "$logfile"
+    return 1
+}
+
+launch_server_with_fallbacks() {
+    find_binaries || return 1
+
+    if [[ -z "$SERVER_EXE" ]]; then
+        log_error "llama-server not found."
+        return 1
+    fi
+
+    try_launch_server "$TRY1_NGL" "$TRY1_CTX" && return 0
+    try_launch_server "$TRY2_NGL" "$TRY2_CTX" && { TRY1_NGL="$TRY2_NGL"; TRY1_CTX="$TRY2_CTX"; return 0; }
+    try_launch_server "$TRY3_NGL" "$TRY3_CTX" && { TRY1_NGL="$TRY3_NGL"; TRY1_CTX="$TRY3_CTX"; return 0; }
+    try_launch_server "$TRY4_NGL" "$TRY4_CTX" && { TRY1_NGL="$TRY4_NGL"; TRY1_CTX="$TRY4_CTX"; return 0; }
+    try_launch_server "$TRY5_NGL" "$TRY5_CTX" && { TRY1_NGL="$TRY5_NGL"; TRY1_CTX="$TRY5_CTX"; return 0; }
+
+    log_error "All server launch attempts failed."
+    return 1
+}
+
+launch_cli() {
+    find_binaries || return 1
+
+    if [[ -z "$CLI_EXE" ]]; then
+        log_error "llama-cli not found."
+        return 1
+    fi
+
+    log_info "Running:"
+    log_info "  $CLI_EXE -m $MODEL_FILE -c $TRY1_CTX -ngl $TRY1_NGL -p Hello"
+
+    "$CLI_EXE" -m "$MODEL_FILE" -c "$TRY1_CTX" -ngl "$TRY1_NGL" -p "Hello"
+}
+
+# ============================================================================
+# Section M: State file I/O
+# ============================================================================
+
+load_env_file() {
+    local file="$1"
+    if [[ ! -f "$file" ]]; then
+        return 1
+    fi
+    while IFS='=' read -r key value; do
+        # Skip empty lines and comments
+        [[ -z "$key" || "$key" =~ ^# ]] && continue
+        export "$key=$value"
+    done < "$file"
+}
+
+write_runtime_env() {
+    cat > runtime.env <<EOF
+MODEL_FILE=$MODEL_FILE
+MODEL_SIZE_GB=$MODEL_SIZE_GB
+RUN_MODE=$RUN_MODE
+GPU_NAME=$GPU_NAME
+GPU_VRAM_MB=$GPU_VRAM_MB
+SYS_RAM_MB=$SYS_RAM_MB
+SERVER_HOST=$SERVER_HOST
+SERVER_PORT=$SERVER_PORT
+TRY1_NGL=$TRY1_NGL
+TRY1_CTX=$TRY1_CTX
+EOF
+}
+
+write_runtime_json() {
+    cat > runtime-config.json <<EOF
+{
+  "model_file": "$MODEL_FILE",
+  "model_size_gb": $MODEL_SIZE_GB,
+  "run_mode": "$RUN_MODE",
+  "gpu_name": "$GPU_NAME",
+  "gpu_vram_mb": $GPU_VRAM_MB,
+  "sys_ram_mb": $SYS_RAM_MB,
+  "server_host": "$SERVER_HOST",
+  "server_port": $SERVER_PORT,
+  "ngl": $TRY1_NGL,
+  "ctx": $TRY1_CTX
+}
+EOF
+}
+
+write_run_script() {
+    cat > run-selected-model.sh <<SCRIPT
+#!/usr/bin/env bash
+set -euo pipefail
+export AMD_VULKAN_ICD=RADV
+MODEL_FILE="$MODEL_FILE"
+RUN_MODE="$RUN_MODE"
+SERVER_HOST="$SERVER_HOST"
+SERVER_PORT="$SERVER_PORT"
+NGL="$TRY1_NGL"
+CTX="$TRY1_CTX"
+SERVER_EXE="${SERVER_EXE:-}"
+CLI_EXE="${CLI_EXE:-}"
+if [[ "\$RUN_MODE" == "server" ]]; then
+    "\$SERVER_EXE" -m "\$MODEL_FILE" --host "\$SERVER_HOST" --port "\$SERVER_PORT" -c "\$CTX" -ngl "\$NGL" --no-mmap -fa
+else
+    "\$CLI_EXE" -m "\$MODEL_FILE" -c "\$CTX" -ngl "\$NGL" -p "Hello"
+fi
+SCRIPT
+    chmod +x run-selected-model.sh
+}
+
+save_last_selection() {
+    cat > "$LAST_SELECTION_FILE" <<EOF
+LAST_MODEL_FILE=$MODEL_FILE
+LAST_RUN_MODE=$RUN_MODE
+LAST_SERVER_HOST=$SERVER_HOST
+LAST_SERVER_PORT=$SERVER_PORT
+LAST_TRY1_NGL=$TRY1_NGL
+LAST_TRY1_CTX=$TRY1_CTX
+EOF
+}
+
+load_last_selection() {
+    if [[ -f "$LAST_SELECTION_FILE" ]]; then
+        load_env_file "$LAST_SELECTION_FILE"
+    fi
+}
+
+# ============================================================================
+# Section N: Preset manager
+# ============================================================================
+
+list_presets() {
+    banner "Preset list"
+    local count=0
+    if [[ -d "$PRESET_DIR" ]]; then
+        local f
+        for f in "$PRESET_DIR"/*.env; do
+            [[ -f "$f" ]] || continue
+            count=$(( count + 1 ))
+            printf "  %d) %s\n" "$count" "$(basename "${f%.env}")"
+        done
+    fi
+    [[ "$count" -eq 0 ]] && echo "No presets found."
+}
+
+show_preset() {
+    local name
+    read -rp "Enter preset name: " name
+    [[ -z "$name" ]] && return 1
+    local file="$PRESET_DIR/${name}.env"
+    if [[ ! -f "$file" ]]; then
+        log_error "Preset not found: $name"
+        return 1
+    fi
+    cat "$file"
+}
+
+save_preset_from_current() {
+    if [[ ! -f "runtime.env" ]]; then
+        log_error "runtime.env not found. Run a model first."
+        return 1
+    fi
+    local name
+    read -rp "Enter preset name: " name
+    [[ -z "$name" ]] && return 1
+    ensure_dir "$PRESET_DIR"
+    cp -f "runtime.env" "$PRESET_DIR/${name}.env"
+    echo "PRESET_NAME=$name" >> "$PRESET_DIR/${name}.env"
+    log_info "Saved preset: $name"
+}
+
+load_preset_env() {
+    local name="$1"
+    [[ -z "$name" ]] && return 1
+    local file="$PRESET_DIR/${name}.env"
+    [[ -f "$file" ]] || return 1
+    load_env_file "$file"
+}
+
+validate_loaded_preset() {
+    if [[ -z "${MODEL_FILE:-}" ]]; then
+        log_error "Preset missing MODEL_FILE."
+        return 1
+    fi
+    if [[ ! -f "$MODEL_FILE" ]]; then
+        log_error "Preset model file not found: $MODEL_FILE"
+        return 1
+    fi
+    if [[ "${RUN_MODE:-}" != "server" && "${RUN_MODE:-}" != "cli" ]]; then
+        log_error "Preset RUN_MODE must be 'server' or 'cli'."
+        return 1
+    fi
+    TRY1_NGL="${TRY1_NGL:-80}"
+    TRY1_CTX="${TRY1_CTX:-4096}"
+    SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
+    SERVER_PORT="${SERVER_PORT:-8080}"
+    find_binaries || return 1
+}
+
+run_preset() {
+    local name
+    read -rp "Enter preset name: " name
+    [[ -z "$name" ]] && return 1
+    load_preset_env "$name" || { log_error "Preset not found."; return 1; }
+    validate_loaded_preset || return 1
+    log_info "Running preset: $name"
+    log_info "Model: $MODEL_FILE"
+    log_info "Mode:  $RUN_MODE"
+    if [[ "$RUN_MODE" == "server" ]]; then
+        launch_server_with_fallbacks
+    else
+        launch_cli
+    fi
+}
+
+clone_preset() {
+    local source_name dest_name
+    read -rp "Enter source preset name: " source_name
+    [[ -z "$source_name" ]] && return 1
+    local source_file="$PRESET_DIR/${source_name}.env"
+    if [[ ! -f "$source_file" ]]; then
+        log_error "Source preset not found."
+        return 1
+    fi
+    read -rp "Enter new preset name: " dest_name
+    [[ -z "$dest_name" ]] && return 1
+    local dest_file="$PRESET_DIR/${dest_name}.env"
+    cp -f "$source_file" "$dest_file"
+    sed -i "s/^PRESET_NAME=.*/PRESET_NAME=$dest_name/" "$dest_file"
+    log_info "Cloned preset to: $dest_name"
+}
+
+edit_preset() {
+    local name
+    read -rp "Enter preset name to edit: " name
+    [[ -z "$name" ]] && return 1
+    load_preset_env "$name" || { log_error "Preset not found."; return 1; }
+
+    echo "Leave a field blank to keep the current value."
+
+    local new_val
+    echo "Current MODEL_FILE: ${MODEL_FILE:-}"
+    read -rp "New MODEL_FILE: " new_val
+    [[ -n "$new_val" ]] && MODEL_FILE="$new_val"
+
+    echo "Current RUN_MODE: ${RUN_MODE:-}"
+    read -rp "New RUN_MODE [server/cli]: " new_val
+    [[ -n "$new_val" ]] && RUN_MODE="$new_val"
+
+    echo "Current SERVER_HOST: ${SERVER_HOST:-}"
+    read -rp "New SERVER_HOST: " new_val
+    [[ -n "$new_val" ]] && SERVER_HOST="$new_val"
+
+    echo "Current SERVER_PORT: ${SERVER_PORT:-}"
+    read -rp "New SERVER_PORT: " new_val
+    [[ -n "$new_val" ]] && SERVER_PORT="$new_val"
+
+    echo "Current TRY1_NGL: ${TRY1_NGL:-}"
+    read -rp "New TRY1_NGL: " new_val
+    [[ -n "$new_val" ]] && TRY1_NGL="$new_val"
+
+    echo "Current TRY1_CTX: ${TRY1_CTX:-}"
+    read -rp "New TRY1_CTX: " new_val
+    [[ -n "$new_val" ]] && TRY1_CTX="$new_val"
+
+    local file="$PRESET_DIR/${name}.env"
+    cat > "$file" <<EOF
+PRESET_NAME=$name
+MODEL_FILE=$MODEL_FILE
+RUN_MODE=$RUN_MODE
+SERVER_HOST=$SERVER_HOST
+SERVER_PORT=$SERVER_PORT
+TRY1_NGL=$TRY1_NGL
+TRY1_CTX=$TRY1_CTX
+EOF
+    log_info "Preset updated."
+}
+
+set_default_preset() {
+    local name
+    read -rp "Enter preset name to set as default: " name
+    [[ -z "$name" ]] && return 1
+    if [[ ! -f "$PRESET_DIR/${name}.env" ]]; then
+        log_error "Preset not found."
+        return 1
+    fi
+    echo "DEFAULT_PRESET=$name" > "$DEFAULT_PRESET_FILE"
+    log_info "Default preset set to: $name"
+}
+
+run_default_preset() {
+    if [[ ! -f "$DEFAULT_PRESET_FILE" ]]; then
+        log_error "No default preset set."
+        return 1
+    fi
+    local default_name=""
+    while IFS='=' read -r key value; do
+        [[ "$key" == "DEFAULT_PRESET" ]] && default_name="$value"
+    done < "$DEFAULT_PRESET_FILE"
+
+    if [[ -z "$default_name" ]]; then
+        log_error "default-preset.env is empty."
+        return 1
+    fi
+
+    load_preset_env "$default_name" || { log_error "Default preset not found: $default_name"; return 1; }
+    validate_loaded_preset || return 1
+    log_info "Running default preset: $default_name"
+
+    if [[ "$RUN_MODE" == "server" ]]; then
+        launch_server_with_fallbacks
+    else
+        launch_cli
+    fi
+}
+
+delete_preset() {
+    local name
+    read -rp "Enter preset name: " name
+    [[ -z "$name" ]] && return 1
+    local file="$PRESET_DIR/${name}.env"
+    if [[ ! -f "$file" ]]; then
+        log_error "Preset not found."
+        return 1
+    fi
+    if ! confirm_keyword "DELETE"; then
+        return 0
+    fi
+    rm -f "$file"
+    log_info "Preset deleted: $name"
+}
+
+preset_manager() {
+    banner "Preset manager"
+    ensure_dir "$PRESET_DIR"
+
+    while true; do
+        echo ""
+        echo "=================================================="
+        echo "Presets"
+        echo "=================================================="
+        echo "   1) List presets"
+        echo "   2) Show preset details"
+        echo "   3) Save current state as preset"
+        echo "   4) Run preset"
+        echo "   5) Clone preset"
+        echo "   6) Edit preset"
+        echo "   7) Set default preset"
+        echo "   8) Delete preset"
+        echo "   9) Open presets folder"
+        echo "  10) Back"
+        echo "=================================================="
+        local choice
+        read -rp "Enter selection [1-10]: " choice
+
+        case "$choice" in
+            1)  list_presets ;;
+            2)  show_preset ;;
+            3)  save_preset_from_current ;;
+            4)  run_preset ;;
+            5)  clone_preset ;;
+            6)  edit_preset ;;
+            7)  set_default_preset ;;
+            8)  delete_preset ;;
+            9)  if command -v xdg-open &>/dev/null; then
+                    xdg-open "$PRESET_DIR" &>/dev/null &
+                else
+                    log_info "Presets directory: $(pwd)/$PRESET_DIR"
+                fi ;;
+            10) return 0 ;;
+            *)  echo "Invalid selection." ;;
+        esac
+    done
+}
+
+# ============================================================================
+# Section O: Inventory manager
+# ============================================================================
+
+# Stores inventory data for the current session
+declare -a _INV_PATHS=()
+declare -a _INV_SIZES=()
+declare -a _INV_DATES=()
+
+inventory_core() {
+    local sort_mode="${1:-newest}"
+
+    _INV_PATHS=()
+    _INV_SIZES=()
+    _INV_DATES=()
+
+    if [[ ! -d "$MODEL_DIR" ]]; then
+        log_error "Model directory not found: $MODEL_DIR"
+        return 1
+    fi
+
+    # Gather GGUF files
+    local tmpfile="/tmp/llama_inventory_$$.txt"
+    case "$sort_mode" in
+        newest)
+            find "$MODEL_DIR" -name "*.gguf" -type f -printf '%T@ %s %p\n' 2>/dev/null | sort -rn > "$tmpfile"
+            ;;
+        largest)
+            find "$MODEL_DIR" -name "*.gguf" -type f -printf '%s %T@ %p\n' 2>/dev/null | sort -rn > "$tmpfile"
+            ;;
+        name)
+            find "$MODEL_DIR" -name "*.gguf" -type f -printf '%p %s %T@\n' 2>/dev/null | sort > "$tmpfile"
+            ;;
+    esac
+
+    if [[ ! -s "$tmpfile" ]]; then
+        echo "No GGUF files found."
+        rm -f "$tmpfile"
+        return 2
+    fi
+
+    load_last_selection 2>/dev/null || true
+    local last_model="${LAST_MODEL_FILE:-}"
+
+    echo ""
+    printf "%-4s %-3s %10s  %-19s  %s\n" "Idx" "Cur" "Size(GB)" "Modified" "Path"
+    printf "%-4s %-3s %10s  %-19s  %s\n" "---" "---" "--------" "-------------------" "----"
+
+    local idx=0
+    local total_bytes=0
+    while read -r col1 col2 col3; do
+        local fpath fsize ftime
+        case "$sort_mode" in
+            newest)  ftime="$col1"; fsize="$col2"; fpath="$col3" ;;
+            largest) fsize="$col1"; ftime="$col2"; fpath="$col3" ;;
+            name)    fpath="$col1"; fsize="$col2"; ftime="$col3" ;;
+        esac
+
+        idx=$(( idx + 1 ))
+        local size_gb
+        size_gb="$(awk "BEGIN { printf \"%.2f\", $fsize / 1073741824 }")"
+        local mod_date
+        mod_date="$(date -d "@${ftime%.*}" +'%Y-%m-%d %H:%M:%S' 2>/dev/null)" || mod_date="unknown"
+        local mark=""
+        [[ "$fpath" == "$last_model" ]] && mark="*"
+
+        printf "%3d  %3s  %8s  %s  %s\n" "$idx" "$mark" "$size_gb" "$mod_date" "$fpath"
+
+        _INV_PATHS+=("$fpath")
+        _INV_SIZES+=("$fsize")
+        _INV_DATES+=("$mod_date")
+        total_bytes=$(( total_bytes + fsize ))
+    done < "$tmpfile"
+
+    rm -f "$tmpfile"
+
+    local total_gb
+    total_gb="$(awk "BEGIN { printf \"%.2f\", $total_bytes / 1073741824 }")"
+    echo ""
+    echo "GGUF count : $idx"
+    echo "Total size : $total_gb GB"
+    echo ""
+    echo "* in Cur column = remembered model"
+}
+
+export_inventory_csv() {
+    local sort_mode="${1:-newest}"
+    inventory_core "$sort_mode" || return 1
+
+    {
+        echo "Index,SizeGB,Modified,Path"
+        local i
+        for i in "${!_INV_PATHS[@]}"; do
+            local size_gb
+            size_gb="$(awk "BEGIN { printf \"%.2f\", ${_INV_SIZES[$i]} / 1073741824 }")"
+            printf "%d,%s,%s,%s\n" "$(( i + 1 ))" "$size_gb" "${_INV_DATES[$i]}" "${_INV_PATHS[$i]}"
+        done
+    } > "$INVENTORY_CSV"
+
+    log_info "Exported inventory to: $INVENTORY_CSV"
+}
+
+delete_model_by_inventory_index() {
+    local sort_mode="${1:-newest}"
+    inventory_core "$sort_mode" || return 1
+
+    if [[ ${#_INV_PATHS[@]} -eq 0 ]]; then
+        return 1
+    fi
+
+    local idx
+    read -rp "Enter inventory index to delete: " idx
+    [[ -z "$idx" ]] && return 1
+
+    local array_idx=$(( idx - 1 ))
+    if [[ "$array_idx" -lt 0 || "$array_idx" -ge "${#_INV_PATHS[@]}" ]]; then
+        log_error "Invalid inventory index."
+        return 1
+    fi
+
+    local target="${_INV_PATHS[$array_idx]}"
+    [[ "$target" == "${LAST_MODEL_FILE:-}" ]] && log_warn "This is the remembered current model."
+    echo "Selected:"
+    echo "  $target"
+
+    if ! confirm_keyword "DELETE"; then
+        return 0
+    fi
+
+    rm -f "$target"
+    if [[ -f "$target" ]]; then
+        log_error "Failed to delete model."
+        return 1
+    fi
+    remove_empty_model_dirs
+    log_info "Model deleted."
+}
+
+inventory_manager() {
+    banner "Model inventory manager"
+    load_last_selection 2>/dev/null || true
+    local inv_mode="newest"
+
+    while true; do
+        echo ""
+        echo "=================================================="
+        echo "Model inventory"
+        echo "=================================================="
+        echo "  1) View newest first"
+        echo "  2) View largest first"
+        echo "  3) View path/name order"
+        echo "  4) Export current inventory to CSV"
+        echo "  5) Delete model by index"
+        echo "  6) Back"
+        echo "=================================================="
+        local choice
+        read -rp "Enter selection [1-6]: " choice
+
+        case "$choice" in
+            1) inv_mode="newest";  inventory_core newest ;;
+            2) inv_mode="largest"; inventory_core largest ;;
+            3) inv_mode="name";    inventory_core name ;;
+            4) export_inventory_csv "$inv_mode" ;;
+            5) delete_model_by_inventory_index "$inv_mode" ;;
+            6) return 0 ;;
+            *) echo "Invalid selection." ;;
+        esac
+    done
+}
+
+# ============================================================================
+# Section P: Doctor diagnostics
+# ============================================================================
+
+DOCTOR_WARN=0
+DOCTOR_FAIL=0
+
+doctor_ok()   { printf "%s[OK]%s   %s\n" "$(c_green)" "$(c_reset)" "$1"; }
+doctor_warn() { printf "%s[WARN]%s %s\n" "$(c_yellow)" "$(c_reset)" "$1"; DOCTOR_WARN=$(( DOCTOR_WARN + 1 )); }
+doctor_fail() { printf "%s[FAIL]%s %s\n" "$(c_red)" "$(c_reset)" "$1"; DOCTOR_FAIL=$(( DOCTOR_FAIL + 1 )); }
+
+doctor_python() {
+    if command -v python3 &>/dev/null; then
+        local ver
+        ver="$(python3 --version 2>&1)"
+        doctor_ok "Python detected: $ver"
+    else
+        doctor_fail "python3 not found on PATH"
+    fi
+}
+
+doctor_hf() {
+    if python3 -c "import huggingface_hub" &>/dev/null; then
+        doctor_ok "huggingface_hub installed"
+    else
+        doctor_warn "huggingface_hub not installed"
+    fi
+}
+
+doctor_cmake() {
+    if command -v cmake &>/dev/null; then
+        local ver
+        ver="$(cmake --version | head -n1)"
+        doctor_ok "CMake detected: $ver"
+    else
+        doctor_fail "cmake not found on PATH"
+    fi
+}
+
+doctor_vulkan() {
+    if command -v vulkaninfo &>/dev/null; then
+        doctor_ok "vulkaninfo available"
+    else
+        doctor_fail "vulkaninfo not found (install mesa-vulkan-drivers)"
+    fi
+
+    if [[ -f /usr/include/vulkan/vulkan.h ]]; then
+        doctor_ok "Vulkan headers present"
+    else
+        doctor_warn "Vulkan headers not found (install vulkan-headers)"
+    fi
+
+    if command -v glslc &>/dev/null; then
+        doctor_ok "glslc available"
+    else
+        doctor_warn "glslc not found (install glslc)"
+    fi
+}
+
+doctor_kernel_params() {
+    local cmdline
+    cmdline="$(cat /proc/cmdline 2>/dev/null)" || cmdline=""
+
+    if echo "$cmdline" | grep -q "amdgpu.sg_display=0"; then
+        doctor_ok "amdgpu.sg_display=0 set"
+    else
+        doctor_warn "amdgpu.sg_display=0 not set (run setup.sh)"
+    fi
+
+    if echo "$cmdline" | grep -q "amdgpu.noretry=0"; then
+        doctor_ok "amdgpu.noretry=0 set"
+    else
+        doctor_warn "amdgpu.noretry=0 not set (run setup.sh)"
+    fi
+}
+
+doctor_gpu() {
+    detect_gpu
+    if [[ "$GPU_NAME" != "Unknown" ]]; then
+        doctor_ok "GPU detected: $GPU_NAME ($GPU_DRIVER, $GPU_ARCH)"
+    else
+        doctor_warn "GPU not detected"
+    fi
+}
+
+doctor_binaries() {
+    find_binaries 2>/dev/null
+    if [[ -n "$SERVER_EXE" ]]; then
+        doctor_ok "llama-server found: $SERVER_EXE"
+    else
+        doctor_warn "llama-server not found under $BUILD_DIR"
+    fi
+    if [[ -n "$CLI_EXE" ]]; then
+        doctor_ok "llama-cli found: $CLI_EXE"
+    else
+        doctor_warn "llama-cli not found under $BUILD_DIR"
+    fi
+}
+
+doctor_models() {
+    if [[ ! -d "$MODEL_DIR" ]]; then
+        doctor_warn "Model directory not found: $MODEL_DIR"
+        return
+    fi
+    local count
+    count="$(find "$MODEL_DIR" -name "*.gguf" -type f 2>/dev/null | wc -l)"
+    if [[ "$count" -gt 0 ]]; then
+        doctor_ok "GGUF files found: $count"
+    else
+        doctor_warn "No GGUF files found under $MODEL_DIR"
+    fi
+}
+
+doctor_state() {
+    [[ -f "$LAST_SELECTION_FILE" ]] && doctor_ok "$LAST_SELECTION_FILE found" || doctor_warn "$LAST_SELECTION_FILE not found"
+    [[ -f "runtime.env" ]] && doctor_ok "runtime.env found" || doctor_warn "runtime.env not found"
+    [[ -f "runtime-config.json" ]] && doctor_ok "runtime-config.json found" || doctor_warn "runtime-config.json not found"
+
+    if [[ -f "$DEFAULT_PRESET_FILE" ]]; then
+        local default_name=""
+        while IFS='=' read -r key value; do
+            [[ "$key" == "DEFAULT_PRESET" ]] && default_name="$value"
+        done < "$DEFAULT_PRESET_FILE"
+        if [[ -n "$default_name" ]]; then
+            if [[ -f "$PRESET_DIR/${default_name}.env" ]]; then
+                doctor_ok "Default preset valid: $default_name"
+            else
+                doctor_warn "Default preset missing: $default_name"
+            fi
+        else
+            doctor_warn "default-preset.env exists but is empty"
+        fi
+    else
+        doctor_warn "default-preset.env not found"
+    fi
+}
+
+doctor_systemd() {
+    local unit="$HOME/.config/systemd/user/llama-server.service"
+    if [[ -f "$unit" ]]; then
+        doctor_ok "Systemd user service installed"
+        if systemctl --user is-enabled llama-server &>/dev/null; then
+            doctor_ok "Systemd service enabled"
+        else
+            doctor_warn "Systemd service not enabled"
+        fi
+    else
+        doctor_warn "Systemd user service not installed"
+    fi
+}
+
+doctor() {
+    banner "Doctor / Diagnostics"
+    DOCTOR_WARN=0
+    DOCTOR_FAIL=0
+
+    doctor_python
+    doctor_hf
+    doctor_cmake
+    doctor_vulkan
+    doctor_kernel_params
+    doctor_gpu
+    doctor_binaries
+    doctor_models
+    doctor_state
+    doctor_systemd
+
+    echo ""
+    echo "=================================================="
+    echo "Doctor summary"
+    echo "=================================================="
+    echo "Warnings : $DOCTOR_WARN"
+    echo "Failures : $DOCTOR_FAIL"
+    if [[ "$DOCTOR_FAIL" -eq 0 ]]; then
+        printf "Status   : %sPASS%s\n" "$(c_green)" "$(c_reset)"
+    else
+        printf "Status   : %sCHECK ISSUES ABOVE%s\n" "$(c_red)" "$(c_reset)"
+    fi
+    echo "=================================================="
+    if [[ "$DOCTOR_FAIL" -eq 0 && "$DOCTOR_WARN" -eq 0 ]]; then
+        echo "Next step: Build or run your preferred preset."
+    elif [[ "$DOCTOR_FAIL" -gt 0 ]]; then
+        echo "Next step: Resolve failures first, then rerun Doctor."
+    fi
+}
+
+# ============================================================================
+# Section Q: Reset functions
+# ============================================================================
+
+reset_build_only() {
+    clean_dir "$BUILD_DIR"
+    log_info "Build artifacts removed."
+}
+
+reset_runtime_only() {
+    rm -f runtime.env runtime-config.json run-selected-model.sh "$LAST_SELECTION_FILE"
+    log_info "Runtime state removed."
+}
+
+reset_logs_only() {
+    if [[ -d "$LOG_DIR" ]]; then
+        rm -rf "$LOG_DIR"
+    fi
+    log_info "Logs removed."
+}
+
+reset_full() {
+    reset_build_only
+    reset_runtime_only
+    log_info "Full reset complete."
+}
+
+delete_one_model() {
+    if [[ ! -d "$MODEL_DIR" ]]; then
+        log_error "Model directory not found: $MODEL_DIR"
+        return 1
+    fi
+
+    local -a models=()
+    while IFS= read -r -d '' f; do
+        models+=("$f")
+    done < <(find "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null)
+
+    if [[ ${#models[@]} -eq 0 ]]; then
+        log_error "No GGUF files found."
+        return 1
+    fi
+
+    local i
+    for i in "${!models[@]}"; do
+        printf "  %d) %s\n" "$(( i + 1 ))" "${models[$i]}"
+    done
+
+    local choice
+    read -rp "Enter selection [1-${#models[@]}]: " choice
+    local idx=$(( choice - 1 ))
+    if [[ "$idx" -lt 0 || "$idx" -ge "${#models[@]}" ]]; then
+        log_error "Invalid selection."
+        return 1
+    fi
+
+    local target="${models[$idx]}"
+    echo "Selected:"
+    echo "  $target"
+
+    if ! confirm_keyword "DELETE"; then
+        return 0
+    fi
+
+    rm -f "$target"
+    if [[ -f "$target" ]]; then
+        log_error "Failed to delete model."
+        return 1
+    fi
+    remove_empty_model_dirs
+    log_info "Model deleted."
+}
+
+delete_all_models() {
+    if [[ ! -d "$MODEL_DIR" ]]; then
+        log_error "Model directory not found: $MODEL_DIR"
+        return 1
+    fi
+    find "$MODEL_DIR" -name "*.gguf" -type f -delete
+    remove_empty_model_dirs
+    log_info "All GGUF files removed."
+}
+
+remove_empty_model_dirs() {
+    find "$MODEL_DIR" -type d -empty -delete 2>/dev/null || true
+}
+
+# ============================================================================
+# Section R: Systemd service management
+# ============================================================================
+
+install_systemd_service() {
+    banner "Install Systemd Service"
+
+    local unit_dir="$HOME/.config/systemd/user"
+    local unit_file="$unit_dir/llama-server.service"
+    local start_script="$SCRIPT_DIR/start-referee.sh"
+
+    if [[ ! -f "$start_script" ]]; then
+        log_error "start-referee.sh not found at $start_script"
+        return 1
+    fi
+
+    ensure_dir "$unit_dir"
+
+    cat > "$unit_file" <<EOF
+[Unit]
+Description=Llama Manager — Local LLM Server (llama.cpp Vulkan/RADV)
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=AMD_VULKAN_ICD=RADV
+ExecStart=$start_script
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+    systemctl --user daemon-reload
+    systemctl --user enable llama-server.service
+
+    log_info "Systemd service installed and enabled."
+    log_info "Start with: systemctl --user start llama-server"
+    log_info "View logs:  journalctl --user -u llama-server -f"
+}
+
+remove_systemd_service() {
+    banner "Remove Systemd Service"
+
+    local unit_file="$HOME/.config/systemd/user/llama-server.service"
+
+    if [[ ! -f "$unit_file" ]]; then
+        log_warn "Systemd service not installed."
+        return 0
+    fi
+
+    systemctl --user stop llama-server.service 2>/dev/null || true
+    systemctl --user disable llama-server.service 2>/dev/null || true
+    rm -f "$unit_file"
+    systemctl --user daemon-reload
+
+    log_info "Systemd service removed."
+}
+
+systemd_service_status() {
+    banner "Systemd Service Status"
+    local unit_file="$HOME/.config/systemd/user/llama-server.service"
+    if [[ ! -f "$unit_file" ]]; then
+        log_warn "Systemd service not installed."
+        return 0
+    fi
+    systemctl --user status llama-server.service || true
+}
+
+systemd_service_journal() {
+    local unit_file="$HOME/.config/systemd/user/llama-server.service"
+    if [[ ! -f "$unit_file" ]]; then
+        log_warn "Systemd service not installed."
+        return 0
+    fi
+    journalctl --user -u llama-server.service -n 50 --no-pager
+}

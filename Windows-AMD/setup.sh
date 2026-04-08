@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# ============================================================================
+# setup.sh — One-time setup: kernel params, dependencies, build llama.cpp
+#
+# Target hardware: ASUS ROG Flow Z13 2025 (Ryzen AI MAX+, Radeon 8060S)
+# Target OS:       Fedora 42
+# Backend:         llama.cpp with Vulkan (RADV)
+#
+# Usage: ./setup.sh
+# Safe to re-run — idempotent steps are skipped automatically.
+# ============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+start_log setup
+banner "Build / Setup"
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 1: Kernel parameters (idempotent — skips if flag file exists)
+# ──────────────────────────────────────────────────────────────────────
+setup_kernel_params
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 2: System dependencies (idempotent — skips if flag file exists)
+# ──────────────────────────────────────────────────────────────────────
+install_system_deps
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 3: Verify toolchain
+# ──────────────────────────────────────────────────────────────────────
+check_python || exit 1
+check_hf || exit 1
+check_cmake || exit 1
+check_vulkan_sdk || exit 1
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 4: Clone or update llama.cpp
+# ──────────────────────────────────────────────────────────────────────
+banner "llama.cpp Source"
+
+LLAMA_SRC="$SCRIPT_DIR/llama.cpp"
+
+if [[ -d "$LLAMA_SRC/.git" ]]; then
+    log_info "llama.cpp already cloned. Pulling latest..."
+    git -C "$LLAMA_SRC" pull --ff-only || log_warn "git pull failed — using existing source."
+else
+    log_info "Cloning llama.cpp..."
+    git clone "$LLAMA_REPO" "$LLAMA_SRC" || { log_error "git clone failed."; exit 1; }
+fi
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 5: Configure and build with Vulkan backend
+# ──────────────────────────────────────────────────────────────────────
+banner "Configuring CMake (Vulkan)"
+
+BUILD_PATH="$LLAMA_SRC/$BUILD_DIR"
+
+cmake -S "$LLAMA_SRC" -B "$BUILD_PATH" \
+    -DGGML_VULKAN=ON \
+    -DCMAKE_BUILD_TYPE=Release || {
+    log_error "CMake configure failed."
+    exit 1
+}
+
+banner "Building llama.cpp"
+
+cmake --build "$BUILD_PATH" --config Release -j "$(nproc)" || {
+    log_error "Build failed."
+    exit 1
+}
+
+# Point BUILD_DIR at the actual build output so find_binaries works
+BUILD_DIR="$BUILD_PATH"
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 6: Verify build output
+# ──────────────────────────────────────────────────────────────────────
+banner "Verifying Build"
+
+find_binaries || { log_error "Build verification failed — binaries not found."; exit 1; }
+
+# Write build info
+cat > "$BUILD_PATH/build-info.env" <<EOF
+BUILT_AT=$(date -Iseconds)
+VULKAN_BACKEND=1
+SERVER_EXE=$SERVER_EXE
+CLI_EXE=$CLI_EXE
+EOF
+
+# ──────────────────────────────────────────────────────────────────────
+# Step 7: Verify GPU detection
+# ──────────────────────────────────────────────────────────────────────
+banner "GPU Detection"
+
+detect_gpu
+
+if [[ -n "$CLI_EXE" ]]; then
+    log_info "Checking device list..."
+    "$CLI_EXE" --list-devices 2>&1 || log_warn "Device list check failed (non-fatal)."
+fi
+
+# ──────────────────────────────────────────────────────────────────────
+# Done
+# ──────────────────────────────────────────────────────────────────────
+echo ""
+echo "=========================================="
+echo "BUILD COMPLETE"
+echo "=========================================="
+echo ""
+echo "  llama-server: $SERVER_EXE"
+echo "  llama-cli:    $CLI_EXE"
+echo "  GPU:          $GPU_NAME ($GPU_DRIVER)"
+echo ""
+
+if [[ -f "$KERNEL_FLAG_FILE" ]] && ! grep -q "amdgpu.sg_display=0" /proc/cmdline 2>/dev/null; then
+    log_warn "Remember to REBOOT for kernel parameters to take effect."
+fi
+
+echo "Next: Run download-model.sh to fetch a model."

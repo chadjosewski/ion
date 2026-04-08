@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(shellcheck -x scripts/common.sh scripts/setup.sh scripts/download-model.sh scripts/run-model.sh scripts/start-referee.sh scripts/llama-manager.sh)"
+    ]
+  }
+}

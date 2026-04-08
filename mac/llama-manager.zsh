@@ -1,0 +1,213 @@
+#!/bin/zsh
+# ============================================================================
+# llama-manager.zsh — Main TUI menu for Llama Manager (macOS / Apple Silicon)
+#
+# Target hardware: MacBook Pro M4 Max / M4 Ultra, 128 GB unified memory
+# Target OS:       macOS Sequoia or later
+# Framework:       MLX primary, Ollama fallback
+#
+# Usage: ./llama-manager.zsh
+# ============================================================================
+setopt ERR_EXIT PIPE_FAIL
+
+SCRIPT_DIR="${0:A:h}"
+source "$SCRIPT_DIR/common.zsh"
+
+start_log llama_manager
+banner "Mac Local Model Manager v1.0"
+
+# ──────────────────────────────────────────────────────────────────────
+# Main menu
+# ──────────────────────────────────────────────────────────────────────
+main_menu() {
+    while true; do
+        echo ""
+        echo "=================================================="
+        echo "llama.cpp Manager (macOS / MLX)"
+        echo "=================================================="
+        echo "   1) Setup (Homebrew, MLX, venv)"
+        echo "   2) Download Model"
+        echo "   3) Run Model"
+        echo "   4) Run Default Preset"
+        echo "   5) Presets"
+        echo "   6) Inventory"
+        echo "   7) Doctor"
+        echo "   8) Clean / Reset"
+        echo "   9) Logs"
+        echo "  10) LaunchAgent (auto-start)"
+        echo "  11) Quick Launch"
+        echo "  12) Exit"
+        echo "=================================================="
+        local choice
+        read -r "choice?Enter selection [1-12]: "
+
+        case "$choice" in
+            1)  do_setup ;;
+            2)  do_download ;;
+            3)  do_run ;;
+            4)  do_run_default ;;
+            5)  do_presets ;;
+            6)  do_inventory ;;
+            7)  do_doctor ;;
+            8)  do_reset_menu ;;
+            9)  do_logs ;;
+            10) do_launchagent_menu ;;
+            11) do_quick_launch ;;
+            12) exit 0 ;;
+            *)  echo "Invalid selection." ;;
+        esac
+    done
+}
+
+# ──────────────────────────────────────────────────────────────────────
+# Menu actions
+# ──────────────────────────────────────────────────────────────────────
+
+do_setup() {
+    zsh "$SCRIPT_DIR/setup.zsh"
+    echo ""
+    pause_prompt
+}
+
+do_download() {
+    zsh "$SCRIPT_DIR/download-model.zsh"
+    echo ""
+    pause_prompt
+}
+
+do_run() {
+    zsh "$SCRIPT_DIR/run-model.zsh"
+    echo ""
+    pause_prompt
+}
+
+do_run_default() {
+    start_log run_default_preset
+    run_default_preset
+    echo ""
+    pause_prompt
+}
+
+do_presets() {
+    start_log presets
+    preset_manager
+    echo ""
+    pause_prompt
+}
+
+do_inventory() {
+    start_log inventory
+    inventory_manager
+    echo ""
+    pause_prompt
+}
+
+do_doctor() {
+    start_log doctor
+    doctor
+    echo ""
+    pause_prompt
+}
+
+do_logs() {
+    ensure_dir "$LOG_DIR"
+    open "$LOG_DIR" 2>/dev/null || { log_info "Log directory: $LOG_DIR"; ls -lt "$LOG_DIR" | head -n 20; }
+}
+
+do_quick_launch() {
+    zsh "$SCRIPT_DIR/start-referee.zsh"
+    echo ""
+    pause_prompt
+}
+
+# ──────────────────────────────────────────────────────────────────────
+# Clean / Reset sub-menu
+# ──────────────────────────────────────────────────────────────────────
+do_reset_menu() {
+    while true; do
+        echo ""
+        echo "=================================================="
+        echo "Clean / Reset"
+        echo "=================================================="
+        echo "  1) Remove Python venv"
+        echo "  2) Clean runtime state only"
+        echo "  3) Full reset (venv + runtime state)"
+        echo "  4) Delete logs only"
+        echo "  5) Delete one model"
+        echo "  6) Purge all models"
+        echo "  7) Back"
+        echo "=================================================="
+        local choice
+        read -r "choice?Enter selection [1-7]: "
+
+        case "$choice" in
+            1)
+                echo "This will remove the Python venv: $VENV_DIR"
+                confirm_keyword "YES" && reset_venv
+                ;;
+            2)
+                echo "This will remove runtime state files."
+                confirm_keyword "YES" && reset_runtime_only
+                ;;
+            3)
+                echo "This will remove the venv and runtime state."
+                confirm_keyword "YES" && reset_full
+                ;;
+            4)
+                echo "This will remove the logs folder."
+                confirm_keyword "YES" && reset_logs_only
+                ;;
+            5)
+                delete_one_model
+                ;;
+            6)
+                echo "This will delete ALL models under $MODEL_DIR"
+                confirm_keyword "YES" && delete_all_models
+                ;;
+            7)
+                return 0
+                ;;
+            *)
+                echo "Invalid selection."
+                ;;
+        esac
+        echo ""
+        pause_prompt
+    done
+}
+
+# ──────────────────────────────────────────────────────────────────────
+# LaunchAgent sub-menu
+# ──────────────────────────────────────────────────────────────────────
+do_launchagent_menu() {
+    while true; do
+        echo ""
+        echo "=================================================="
+        echo "LaunchAgent (Auto-Start on Login)"
+        echo "=================================================="
+        echo "  1) Install / Enable"
+        echo "  2) Remove"
+        echo "  3) Status"
+        echo "  4) View recent logs"
+        echo "  5) Back"
+        echo "=================================================="
+        local choice
+        read -r "choice?Enter selection [1-5]: "
+
+        case "$choice" in
+            1) install_launchagent ;;
+            2) remove_launchagent ;;
+            3) launchagent_status ;;
+            4) launchagent_logs ;;
+            5) return 0 ;;
+            *) echo "Invalid selection." ;;
+        esac
+        echo ""
+        pause_prompt
+    done
+}
+
+# ──────────────────────────────────────────────────────────────────────
+# Entry point
+# ──────────────────────────────────────────────────────────────────────
+main_menu
