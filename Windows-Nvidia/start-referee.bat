@@ -20,7 +20,8 @@ REM ============================================================================
 
 cd /d "%~dp0"
 
-set "BUILD_DIR=build"
+set "LLAMA_SRC=C:\llama.cpp"
+set "BUILD_DIR=%LLAMA_SRC%\build"
 set "MODEL_DIR=models"
 set "LAST_SELECTION_FILE=last-selection.env"
 set "DEFAULT_PRESET_FILE=default-preset.env"

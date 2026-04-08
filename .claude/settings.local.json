@@ -1,7 +1,24 @@
 {
   "permissions": {
     "allow": [
-      "Bash(shellcheck -x scripts/common.sh scripts/setup.sh scripts/download-model.sh scripts/run-model.sh scripts/start-referee.sh scripts/llama-manager.sh)"
+      "Bash(shellcheck -x scripts/common.sh scripts/setup.sh scripts/download-model.sh scripts/run-model.sh scripts/start-referee.sh scripts/llama-manager.sh)",
+      "Read(//c/llama.cpp/**)",
+      "Read(//c/Program Files \\(x86\\)/Windows Kits/10/Include/**)",
+      "Bash(cmd //c \"\\\\\"C:/Program Files \\(x86\\)/Microsoft Visual Studio/Installer/vswhere.exe\\\\\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath\")",
+      "Bash(cmd //c \"\\\\\"C:/Program Files \\(x86\\)/Microsoft Visual Studio/Installer/vswhere.exe\\\\\" -all -products * -property installationPath\")",
+      "Read(//c/Program Files \\(x86\\)/Microsoft Visual Studio/Installer/**)",
+      "Read(//c/Program Files \\(x86\\)/Microsoft Visual Studio/**)",
+      "Read(//c/Program Files/Microsoft Visual Studio/**)",
+      "Read(//c/Program Files \\(x86\\)/Microsoft Visual Studio/2022//**)",
+      "Read(//c/Program Files \\(x86\\)/Microsoft Visual Studio/18//**)",
+      "Bash(cmd //c \"call \\\\\"C:/Program Files \\(x86\\)/Microsoft Visual Studio/18/BuildTools/VC/Auxiliary/Build/vcvars64.bat\\\\\" >nul 2>&1 && set INCLUDE\")",
+      "Bash(cmd.exe /c \"call \\\\\"C:\\\\Program Files \\(x86\\)\\\\Microsoft Visual Studio\\\\18\\\\BuildTools\\\\VC\\\\Auxiliary\\\\Build\\\\vcvars64.bat\\\\\" >nul 2>&1 && set INCLUDE\")",
+      "Read(//d/_Repos/Llama Manager/**)",
+      "Bash(\"/c/Program Files \\(x86\\)/Microsoft Visual Studio/Installer/vswhere.exe\" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)",
+      "Bash(cmd.exe //c test_vcvars.bat)",
+      "Bash(cmd.exe //c \"d:\\\\_Repos\\\\Llama Manager\\\\test_vcvars.bat\")",
+      "Bash(cmd.exe //c test_call.bat)",
+      "Bash(cmd.exe //c \"d:\\\\_Repos\\\\Llama Manager\\\\Windows-Nvidia\\\\test_call.bat\")"
     ]
   }
 }
