@@ -3,7 +3,8 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 cd /d "%~dp0"
 
-set "BUILD_DIR=build"
+set "LLAMA_SRC=C:\llama.cpp"
+set "BUILD_DIR=%LLAMA_SRC%\build"
 set "MODEL_DIR=models"
 set "SERVER_HOST=127.0.0.1"
 set "SERVER_PORT=8080"
