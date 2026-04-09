@@ -19,6 +19,9 @@
       "Bash(cmd.exe //c \"d:\\\\_Repos\\\\Llama Manager\\\\test_vcvars.bat\")",
       "Bash(cmd.exe //c test_call.bat)",
       "Bash(cmd.exe //c \"d:\\\\_Repos\\\\Llama Manager\\\\Windows-Nvidia\\\\test_call.bat\")"
+    ],
+    "additionalDirectories": [
+      "d:\\_Repos\\Llama Manager"
     ]
   }
 }
