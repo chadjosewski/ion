@@ -91,6 +91,11 @@ if [[ "$USE_LAST_MODEL" -eq 0 ]]; then
 
     declare -a GGUF_LIST=()
     while IFS= read -r -d '' f; do
+        bname="$(basename "$f")"
+        # For split GGUFs (e.g. model-00002-of-00004.gguf), skip all but the first shard
+        if [[ "$bname" =~ -([0-9]+)-of-[0-9]+\.gguf$ ]]; then
+            (( 10#${BASH_REMATCH[1]} == 1 )) || continue
+        fi
         GGUF_LIST+=("$f")
     done < <(find "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null | sort -z)
 

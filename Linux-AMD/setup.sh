@@ -58,9 +58,19 @@ banner "Configuring CMake (Vulkan)"
 
 BUILD_PATH="$LLAMA_SRC/$BUILD_DIR"
 
+# Wipe stale cache if the source path has changed (e.g. folder rename)
+if [[ -f "$BUILD_PATH/CMakeCache.txt" ]]; then
+    cached_src="$(grep -m1 "^CMAKE_HOME_DIRECTORY" "$BUILD_PATH/CMakeCache.txt" | cut -d= -f2)"
+    if [[ -n "$cached_src" && "$cached_src" != "$LLAMA_SRC" ]]; then
+        log_warn "Stale cmake cache (was: $cached_src). Cleaning build dir..."
+        rm -rf "$BUILD_PATH"
+    fi
+fi
+
 cmake -S "$LLAMA_SRC" -B "$BUILD_PATH" \
     -DGGML_VULKAN=ON \
-    -DCMAKE_BUILD_TYPE=Release || {
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF || {
     log_error "CMake configure failed."
     exit 1
 }

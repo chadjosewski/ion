@@ -24,13 +24,13 @@ fi
 # ============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_DIR="${BUILD_DIR:-build}"
-MODEL_DIR="${MODEL_DIR:-models}"
-PRESET_DIR="${PRESET_DIR:-presets}"
-LOG_DIR="${LOG_DIR:-logs}"
-LAST_SELECTION_FILE="${LAST_SELECTION_FILE:-last-selection.env}"
-DEFAULT_PRESET_FILE="${DEFAULT_PRESET_FILE:-default-preset.env}"
-INVENTORY_CSV="${INVENTORY_CSV:-model-inventory.csv}"
+BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/build}"
+MODEL_DIR="${MODEL_DIR:-$SCRIPT_DIR/models}"
+PRESET_DIR="${PRESET_DIR:-$SCRIPT_DIR/presets}"
+LOG_DIR="${LOG_DIR:-$SCRIPT_DIR/logs}"
+LAST_SELECTION_FILE="${LAST_SELECTION_FILE:-$SCRIPT_DIR/last-selection.env}"
+DEFAULT_PRESET_FILE="${DEFAULT_PRESET_FILE:-$SCRIPT_DIR/default-preset.env}"
+INVENTORY_CSV="${INVENTORY_CSV:-$SCRIPT_DIR/model-inventory.csv}"
 SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 SERVER_PORT="${SERVER_PORT:-8080}"
 OPEN_BROWSER="${OPEN_BROWSER:-1}"
@@ -142,13 +142,13 @@ confirm_keyword() {
 # ============================================================================
 
 REPO_CATALOG=(
-    "nvidia/Nemotron-3-Super-120B-A12B-GGUF"
-    "bartowski/Nemotron-3-Nano-30B-A3B-GGUF"
-    "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF"
-    "bartowski/Qwen2.5-14B-Instruct-GGUF"
-    "TheBloke/Mistral-7B-Instruct-v0.2-GGUF"
     "bartowski/Llama-3.3-70B-Instruct-GGUF"
+    "bartowski/Qwen2.5-14B-Instruct-GGUF"
     "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF"
+    "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF"
+    "TheBloke/Mistral-7B-Instruct-v0.2-GGUF"
+    "unsloth/Nemotron-3-Nano-30B-A3B-GGUF"
+    "unsloth/NVIDIA-Nemotron-3-Super-120B-A12B-GGUF"
 )
 
 list_repo_catalog() {
@@ -341,11 +341,12 @@ detect_system_ram() {
 
 detect_unified_memory() {
     UNIFIED_MEM=0
-    # Unified memory: RADV driver + system RAM >= 64GB
-    # (Ryzen AI MAX series shares system memory with the GPU)
-    if [[ "$GPU_DRIVER" =~ [Rr][Aa][Dd][Vv] ]] && [[ "$SYS_RAM_MB" -ge 65536 ]]; then
+    # RADV on Ryzen AI MAX (APU) = unified memory.
+    # BIOS may split 128 GB so only ~64 GB shows as system RAM (the other half
+    # is the iGPU's VRAM pool), so we use 32 GB as the floor, not 64 GB.
+    if [[ "$GPU_DRIVER" =~ [Rr][Aa][Dd][Vv] ]] && [[ "$SYS_RAM_MB" -ge 32768 ]]; then
         UNIFIED_MEM=1
-        log_info "Unified memory detected (${SYS_RAM_MB} MB shared)"
+        log_info "Unified memory detected (${SYS_RAM_MB} MB system RAM, APU shared pool)"
     fi
 }
 
@@ -440,6 +441,9 @@ find_binaries() {
     CLI_EXE=""
 
     local search_dirs=(
+        "$SCRIPT_DIR/llama.cpp/build/bin"
+        "$SCRIPT_DIR/llama.cpp/build/bin/Release"
+        "$SCRIPT_DIR/llama.cpp/build"
         "$BUILD_DIR/bin"
         "$BUILD_DIR/bin/Release"
         "$BUILD_DIR"
@@ -473,7 +477,22 @@ detect_model_size() {
         log_error "Model file not found: $file"
         return 1
     fi
-    MODEL_SIZE_BYTES="$(stat --printf='%s' "$file" 2>/dev/null)" || MODEL_SIZE_BYTES=0
+    local bname
+    bname="$(basename "$file")"
+    # For split GGUFs (e.g. model-00001-of-00004.gguf), sum all shards
+    if [[ "$bname" =~ ^(.*)-[0-9]+-of-([0-9]+)\.gguf$ ]]; then
+        local prefix="${BASH_REMATCH[1]}"
+        local dir
+        dir="$(dirname "$file")"
+        MODEL_SIZE_BYTES=0
+        while IFS= read -r -d '' shard; do
+            local s
+            s="$(stat --printf='%s' "$shard" 2>/dev/null)" || s=0
+            MODEL_SIZE_BYTES=$(( MODEL_SIZE_BYTES + s ))
+        done < <(find "$dir" -name "${prefix}-*-of-*.gguf" -print0 2>/dev/null)
+    else
+        MODEL_SIZE_BYTES="$(stat --printf='%s' "$file" 2>/dev/null)" || MODEL_SIZE_BYTES=0
+    fi
     if [[ "$MODEL_SIZE_BYTES" -gt 0 ]]; then
         MODEL_SIZE_GB="$(awk "BEGIN { printf \"%.2f\", $MODEL_SIZE_BYTES / 1073741824 }")"
     else
@@ -602,12 +621,12 @@ try_launch_server() {
         -c "$ctx" \
         -ngl "$ngl" \
         --no-mmap \
-        -fa \
+        -fa on \
         > "$logfile" 2>&1 &
     SERVER_PID=$!
 
-    # Poll health endpoint for up to 30 seconds
-    local deadline=30
+    # Poll health endpoint — large models on NTFS can take 10+ minutes to load
+    local deadline=1200
     local elapsed=0
     while [[ "$elapsed" -lt "$deadline" ]]; do
         if ! kill -0 "$SERVER_PID" 2>/dev/null; then
@@ -621,9 +640,14 @@ try_launch_server() {
             fi
             return 0
         fi
+        # Progress indicator every 30 seconds
+        if (( elapsed > 0 && elapsed % 30 == 0 )); then
+            printf "\r  Loading model... %d seconds elapsed" "$elapsed"
+        fi
         sleep 1
         elapsed=$(( elapsed + 1 ))
     done
+    echo ""
 
     # Timeout or early exit — kill and report
     if kill -0 "$SERVER_PID" 2>/dev/null; then
@@ -734,7 +758,7 @@ CTX="$TRY1_CTX"
 SERVER_EXE="${SERVER_EXE:-}"
 CLI_EXE="${CLI_EXE:-}"
 if [[ "\$RUN_MODE" == "server" ]]; then
-    "\$SERVER_EXE" -m "\$MODEL_FILE" --host "\$SERVER_HOST" --port "\$SERVER_PORT" -c "\$CTX" -ngl "\$NGL" --no-mmap -fa
+    "\$SERVER_EXE" -m "\$MODEL_FILE" --host "\$SERVER_HOST" --port "\$SERVER_PORT" -c "\$CTX" -ngl "\$NGL" --no-mmap -fa on
 else
     "\$CLI_EXE" -m "\$MODEL_FILE" -c "\$CTX" -ngl "\$NGL" -p "Hello"
 fi

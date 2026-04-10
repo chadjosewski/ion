@@ -1,0 +1,37 @@
+# Build artifacts
+build/
+*/build/
+*/llama.cpp/
+
+# Models (large binary files)
+models/
+*/models/
+
+# Runtime state
+runtime.env
+runtime-config.json
+run-selected-model.sh
+last-selection.env
+*/runtime.env
+*/runtime-config.json
+*/run-selected-model.sh
+*/last-selection.env
+
+# Logs
+logs/
+*/logs/
+*.log
+
+# Setup flags
+.*-installed
+.*-applied
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Node
+node_modules/

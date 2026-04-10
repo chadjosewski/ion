@@ -58,12 +58,18 @@ echo "Include       : $MODEL_INCLUDE"
 echo "Target folder : $TARGET_DIR"
 echo ""
 
-huggingface-cli download "$MODEL_REPO" \
-    --include "$MODEL_INCLUDE" \
-    --local-dir "$TARGET_DIR" || {
+python3 - <<PYEOF
+from huggingface_hub import snapshot_download
+snapshot_download(
+    repo_id="$MODEL_REPO",
+    allow_patterns=["$MODEL_INCLUDE"],
+    local_dir="$TARGET_DIR",
+)
+PYEOF
+if [[ $? -ne 0 ]]; then
     log_error "Model download failed."
     exit 1
-}
+fi
 
 # Write download metadata
 cat > "$TARGET_DIR/download-info.env" <<EOF
