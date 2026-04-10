@@ -37,10 +37,11 @@ main_menu() {
         echo "   9) Logs"
         echo "  10) Systemd Service"
         echo "  11) Quick Launch"
-        echo "  12) Exit"
+        echo "  12) Launch Traveller AI"
+        echo "  13) Exit"
         echo "=================================================="
         local choice
-        read -rp "Enter selection [1-12]: " choice
+        read -rp "Enter selection [1-13]: " choice
 
         case "$choice" in
             1)  do_setup ;;
@@ -54,7 +55,8 @@ main_menu() {
             9)  do_logs ;;
             10) do_systemd_menu ;;
             11) do_quick_launch ;;
-            12) exit 0 ;;
+            12) do_launch_traveller ;;
+            13) exit 0 ;;
             *)  echo "Invalid selection." ;;
         esac
     done
@@ -122,6 +124,37 @@ do_logs() {
 
 do_quick_launch() {
     bash "$SCRIPT_DIR/start-referee.sh"
+    echo ""
+    pause_prompt
+}
+
+do_launch_traveller() {
+    local traveller_dir
+    traveller_dir="$(cd "$SCRIPT_DIR/../../Traveller_AI" 2>/dev/null && pwd)" || {
+        log_error "Traveller AI repo not found at $SCRIPT_DIR/../../Traveller_AI"
+        log_error "Make sure Llama-Manager and Traveller_AI are in the same parent directory."
+        echo ""
+        pause_prompt
+        return
+    }
+    if [[ ! -f "$traveller_dir/package.json" ]]; then
+        log_error "package.json not found in $traveller_dir — is this the right repo?"
+        echo ""
+        pause_prompt
+        return
+    fi
+    if ! command -v npm &>/dev/null; then
+        log_error "npm not found. Install Node.js: sudo dnf install nodejs"
+        echo ""
+        pause_prompt
+        return
+    fi
+    banner "Traveller AI Dev Server"
+    log_info "Directory : $traveller_dir"
+    log_info "URL       : http://localhost:5173"
+    log_info "Press Ctrl+C to stop and return to menu."
+    echo ""
+    ( cd "$traveller_dir" && npm run dev )
     echo ""
     pause_prompt
 }

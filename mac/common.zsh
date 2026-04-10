@@ -10,7 +10,7 @@
 # ============================================================================
 
 # Guard against direct execution
-if [[ "${ZSH_EVAL_CONTEXT}" != *:file:* ]]; then
+if [[ "${ZSH_EVAL_CONTEXT}" != *:file* ]]; then
     echo "ERROR: common.zsh must be sourced, not executed directly."
     exit 1
 fi
@@ -240,8 +240,8 @@ check_memory_pressure() {
 
 # MLX-native models (preferred on Apple Silicon)
 typeset -a REPO_CATALOG_MLX=(
-    "mlx-community/Nemotron-3-Super-120B-A12B-4bit"
-    "mlx-community/Nemotron-3-Nano-30B-A3B-MLX-5bit"
+    "mlx-community/NVIDIA-Nemotron-3-Super-120B-A12B-5bit"
+    "mlx-community/NVIDIA-Nemotron-3-Nano-30B-A3B-4bit"
     "mlx-community/Meta-Llama-3.1-8B-Instruct-4bit"
     "mlx-community/Qwen2.5-14B-Instruct-4bit"
     "mlx-community/Mistral-7B-Instruct-v0.3-4bit"
@@ -426,6 +426,17 @@ check_ollama() {
         return 0
     fi
     return 1
+}
+
+check_hf_auth() {
+    python3 - 2>/dev/null <<'PYEOF'
+from huggingface_hub import whoami
+try:
+    whoami()
+except Exception:
+    import sys
+    sys.exit(1)
+PYEOF
 }
 
 # ============================================================================

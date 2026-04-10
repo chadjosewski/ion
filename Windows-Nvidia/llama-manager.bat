@@ -30,9 +30,10 @@ echo   7^) Doctor
 echo   8^) Clean / Reset
 echo   9^) Logs
 echo  10^) Quick Launch
-echo  11^) Exit
+echo  11^) Launch Traveller AI
+echo  12^) Exit
 echo ==================================================
-set /p MENU_CHOICE=Enter selection [1-11]:
+set /p MENU_CHOICE=Enter selection [1-12]:
 
 if "%MENU_CHOICE%"=="1" goto do_setup
 if "%MENU_CHOICE%"=="2" goto do_download
@@ -44,7 +45,8 @@ if "%MENU_CHOICE%"=="7" goto do_doctor
 if "%MENU_CHOICE%"=="8" goto do_reset_menu
 if "%MENU_CHOICE%"=="9" goto do_logs
 if "%MENU_CHOICE%"=="10" goto do_quick_launch
-if "%MENU_CHOICE%"=="11" goto done
+if "%MENU_CHOICE%"=="11" goto do_launch_traveller
+if "%MENU_CHOICE%"=="12" goto done
 
 echo Invalid selection.
 goto main_menu
@@ -104,6 +106,26 @@ goto main_menu
 call start-referee.bat
 echo.
 pause
+goto main_menu
+
+:do_launch_traveller
+set "TRAVELLER_DIR=%~dp0..\..\Traveller_AI"
+if not exist "%TRAVELLER_DIR%\package.json" (
+    echo ERROR: Traveller AI not found at %TRAVELLER_DIR%
+    echo Make sure Llama-Manager and Traveller_AI are in the same parent directory.
+    pause
+    goto main_menu
+)
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: npm not found. Install Node.js from https://nodejs.org
+    pause
+    goto main_menu
+)
+echo Starting Traveller AI dev server in new window...
+echo URL: http://localhost:5173
+start "Traveller AI" cmd /c "cd /d "%TRAVELLER_DIR%" && npm run dev & pause"
+start "" "http://localhost:5173"
 goto main_menu
 
 :do_reset_menu

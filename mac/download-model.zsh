@@ -22,6 +22,25 @@ banner "Download Model"
 activate_venv || { log_error "Run setup.zsh first to create the virtual environment."; exit 1; }
 ensure_dir "$MODEL_DIR" || exit 1
 
+if ! check_hf_auth; then
+    log_warn "Not logged in to Hugging Face."
+    echo ""
+    echo "  Gated models (including Nemotron Super) require authentication."
+    echo "  You will also need to accept the model license on huggingface.co."
+    echo ""
+    if confirm_yes_no "Log in now?"; then
+        python3 -c "from huggingface_hub import login; login()"
+        if ! check_hf_auth; then
+            log_error "Login failed or was skipped. Re-run this script to try again."
+            exit 1
+        fi
+        log_info "Logged in successfully."
+    else
+        log_error "Cannot download gated models without logging in."
+        exit 1
+    fi
+fi
+
 # ──────────────────────────────────────────────────────────────────────
 # Choose format
 # ──────────────────────────────────────────────────────────────────────
@@ -94,18 +113,22 @@ echo "Target folder : $target_dir"
 echo ""
 
 if [[ -n "$include_filter" ]]; then
-    huggingface-cli download "$MODEL_REPO" \
-        --include "$include_filter" \
-        --local-dir "$target_dir" || {
-        log_error "Model download failed."
-        exit 1
-    }
+    python3 - <<PYEOF || { log_error "Model download failed."; exit 1; }
+from huggingface_hub import snapshot_download
+snapshot_download(
+    repo_id="$MODEL_REPO",
+    allow_patterns=["$include_filter"],
+    local_dir="$target_dir",
+)
+PYEOF
 else
-    huggingface-cli download "$MODEL_REPO" \
-        --local-dir "$target_dir" || {
-        log_error "Model download failed."
-        exit 1
-    }
+    python3 - <<PYEOF || { log_error "Model download failed."; exit 1; }
+from huggingface_hub import snapshot_download
+snapshot_download(
+    repo_id="$MODEL_REPO",
+    local_dir="$target_dir",
+)
+PYEOF
 fi
 
 # Write download metadata
