@@ -709,7 +709,7 @@ launch_server_with_fallbacks() {
                     -c "$TRY1_CTX" \
                     -ngl "$TRY1_NGL" \
                     --no-mmap \
-                    -fa &
+                    -fa on &
                 SERVER_PID=$!
 
                 local deadline=30 elapsed=0
@@ -1497,15 +1497,16 @@ launchagent_logs() {
 install_aliases() {
     banner "Shell Aliases"
 
+    local start_script="$SCRIPT_DIR/start-referee.zsh"
     local aliases_block
-    aliases_block="$(cat <<'ALIASES'
+    aliases_block="$(cat <<ALIASES
 
 # --- Llama Manager aliases ---
-alias referee='~/scripts/mac/start-referee.zsh'
-alias referee-nano='~/scripts/mac/start-referee.zsh --nano'
+alias referee='${start_script}'
+alias referee-nano='${start_script} --nano'
 alias referee-stop='pkill -f mlx_lm.server'
 alias referee-status='curl -s http://localhost:8080/v1/models | python3 -m json.tool'
-alias referee-bench='~/scripts/mac/start-referee.zsh --benchmark'
+alias referee-bench='${start_script} --benchmark'
 # --- end Llama Manager ---
 ALIASES
 )"

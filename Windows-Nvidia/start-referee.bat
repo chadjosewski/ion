@@ -194,7 +194,7 @@ if "%ARG_NO_BROWSER%"=="0" (
     -ngl %TRY1_NGL% ^
     -t %ARG_THREADS% ^
     --no-mmap ^
-    -fa
+    -fa on
 
 echo.
 echo Server stopped.

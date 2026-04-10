@@ -215,7 +215,7 @@ trap cleanup SIGINT SIGTERM
     -c "$TRY1_CTX" \
     -b 512 \
     --no-mmap \
-    -fa \
+    -fa on \
     --host "$SERVER_HOST" \
     --port "$SERVER_PORT" &
 SERVER_PID=$!

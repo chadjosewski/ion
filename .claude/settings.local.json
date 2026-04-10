@@ -35,7 +35,9 @@
       "Bash(dnf list:*)",
       "Read(//home/cjosewski/Traveller_AI/src/components/ui/**)",
       "Bash(echo \"---EXIT:$?\")",
-      "Bash(git add:*)"
+      "Bash(git add:*)",
+      "Bash(find /Users/chadjosewski/Documents/_Repos/Llama-Manager -type f \\\\\\( -name \"*.sh\" -o -name \"*.zsh\" -o -name \"*.bat\" \\\\\\) -exec wc -l {} +)",
+      "Bash(zsh -c ':*)"
     ],
     "additionalDirectories": [
       "d:\\_Repos\\Llama Manager",
