@@ -2,6 +2,9 @@
 	"folders": [
 		{
 			"path": "."
+		},
+		{
+			"path": "../Traveller_AI"
 		}
 	],
 	"settings": {}

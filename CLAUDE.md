@@ -2,7 +2,29 @@
 
 A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Each platform is optimized for unified memory architectures with 128GB+ capacity, enabling large models (70B–120B parameters) to run fully in GPU memory with 32K+ context windows.
 
+**Two interfaces exist in parallel as of 2026-04-11:**
+- **Herd** — the primary Tauri 2 desktop app at `desktop/`. Feature-complete for macOS through Phase 5 (Dashboard, Models, Server, Presets, Doctor, Settings). Linux port via an `InferenceEngine` trait abstraction is Phase 6.
+- **Legacy shell TUIs** in `mac/`, `Linux-AMD/`, `Windows-Nvidia/` — still functional, kept as reference and fallback.
+
+When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
+
 ## Tech Stack
+
+### Herd desktop app (primary interface)
+
+| Component | Technology | Purpose |
+|-----------|-----------|---------|
+| App framework | Tauri 2 | Native window shell with Rust backend |
+| Backend language | Rust (edition 2021) | Orchestration, subprocess management, HF downloads |
+| Frontend language | TypeScript + React 19 | UI components and state |
+| Styling | Tailwind CSS v4 (`@tailwindcss/vite`) | Utility-first styling with sky/cyan/orange palette |
+| State | Zustand v5 | App store (page, serverConfig, models, logs, presets, download) |
+| Subprocess mgmt | `tokio::process::Command` | Spawns and supervises `mlx_lm.server` |
+| HF downloads | `reqwest` streaming + `futures-util` | Direct HTTP against `huggingface.co/api`, per-file resume, progress events |
+| Hardware detect | `sysinfo` + `sysctl` shell-out | Chip family, memory bandwidth, memory pressure |
+| IPC events | Tauri `emit()` | `server://log`, `server://started`, `server://exited`, `download://*` |
+
+### Legacy shell TUIs
 
 | Component | Technology | Platform | Purpose |
 |-----------|-----------|----------|---------|
@@ -67,10 +89,59 @@ Llama-Manager/
 ├── docs/
 │   └── history.md                # Development timeline and known issues
 │
-├── desktop/                      # Reserved for future GUI application
+├── desktop/                      # Herd — Tauri 2 desktop app (PRIMARY INTERFACE)
+│   ├── package.json              # React 19 + Tailwind v4 + Zustand + Tauri CLI
+│   ├── vite.config.ts            # Vite dev on port 1420, strict, HMR, src-tauri ignore
+│   ├── tsconfig.json
+│   ├── index.html
+│   ├── wireframes.html           # Clickable HTML wireframes from design phase
+│   ├── src/                      # React frontend
+│   │   ├── main.tsx
+│   │   ├── App.tsx               # Routes 6 pages, subscribes to Tauri events
+│   │   ├── index.css             # Tailwind imports + pulse-dot animation
+│   │   ├── api/tauri.ts          # Typed invoke wrappers and event helpers
+│   │   ├── store/appStore.ts     # Zustand store (all app state)
+│   │   ├── components/           # Sidebar, HardwareCard, StatusHero
+│   │   └── pages/                # Dashboard, Models, Server, Presets, Doctor, Settings
+│   └── src-tauri/                # Rust backend
+│       ├── Cargo.toml            # tauri, tokio, reqwest, sysinfo, dirs, futures-util
+│       ├── tauri.conf.json       # com.herd.app bundle id, overlay title bar
+│       ├── capabilities/default.json
+│       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
+│       └── src/
+│           ├── main.rs, lib.rs, error.rs, state.rs
+│           └── commands/         # system, server, models, doctor, presets, settings
 │
 └── README.md                     # Project overview (placeholder)
 ```
+
+### Herd runtime file locations (macOS)
+
+| What | Where |
+|------|-------|
+| Settings | `~/Library/Application Support/com.herd.app/settings.json` |
+| Presets | `~/Library/Application Support/com.herd.app/presets.json` |
+| LaunchAgent plist | `~/Library/LaunchAgents/com.herd.app.plist` (label `com.herd.app`) |
+| LaunchAgent logs | `/tmp/herd-server.log`, `/tmp/herd-server.err` |
+| Models (shared) | `~/models/` |
+| Python venv (shared) | `~/traveller-referee-env/` |
+| HF token (shared) | `~/.cache/huggingface/token` (from `hf auth login`) |
+| Vite dev port (Herd) | 1420 |
+| mlx_lm.server default | 8080 |
+
+### Sibling app: Traveller AI desktop wrap
+
+The Traveller AI repo at `~/Documents/_Repos/Traveller_AI/` now has its own Tauri wrapper (Phases 1+2 done as of 2026-04-11):
+
+- Bundle id `com.traveller-ai.app`, product name "Traveller AI"
+- Custom overlay title bar matching Herd's style, amber icons
+- Vite dev port **1421** (to avoid colliding with Herd's 1420)
+- `HerdBanner` component polls `check_herd_status` every 3 s; when Herd is unreachable it shows a warning strip with a **Launch Herd** button that invokes `launch_herd` (`open -b com.herd.app` on macOS)
+- `isTauriRuntime()` guard means browser dev mode (`npm run dev` in a tab) hides the banner so it doesn't spam failing invoke() calls
+
+Pending phases for Traveller AI desktop:
+- **Phase 3**: Wire the existing `services/model-router.ts` (which already supports a `local-server` backend with optional auto-fallback) into a settings UI. Hard-error when Local is selected and Herd is down, unless the user has enabled Cloud fallback.
+- **Phase 4**: Image generation — cloud (Replicate/fal.ai/Stability) and local (MLX Flux or ComfyUI subprocess) behind an `ImageProvider` abstraction, with a chat-pane trigger, tool-use integration for the Referee, and a Dexie-backed session gallery.
 
 ## Architecture Overview
 
@@ -155,267 +226,17 @@ Each platform directory contains a complete, standalone implementation of Llama 
 
 ## Development Guidelines
 
-### Code Style
+- **Shell TUIs (`mac/`, `Linux-AMD/`, `Windows-Nvidia/`):** see skill `shell_tui_conventions` for full bash/zsh/batch code style, function structure, naming, and ERR_EXIT gotchas. Load that skill any time you edit a `.sh`, `.zsh`, or `.bat` file in this repo.
+- **Herd desktop (`desktop/`):** conventions live in the Herd memory files (`feedback_herd_design.md`, `project_herd_desktop.md`) which auto-load via the memory system. Key rules: sky/cyan/orange palette only, 2-click inline delete confirm (never `window.confirm`), inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based).
 
-#### Bash/Zsh (.sh / .zsh files)
-- **Shebang:** `#!/usr/bin/env bash` (Linux) or `#!/bin/zsh` (macOS)
-- **File naming:** kebab-case (`setup.sh`, `download-model.sh`)
-- **Function naming:** snake_case with descriptive verb prefix
-  - `do_setup()`, `do_download()`, `run_inference()` (main menu actions)
-  - `check_dependencies()`, `detect_chip()` (validation/detection)
-  - `log_info()`, `ensure_dir()` (utility functions)
-- **Variable naming:** 
-  - Constants: `SCREAMING_SNAKE_CASE` (exported environment)
-  - Local vars: `snake_case` (lowercase, descriptive)
-  - Function locals: Declare with `local` keyword
-- **Special names:**
-  - Color functions: `c_green()`, `c_yellow()`, `c_red()`, `c_cyan()`, `c_bold()`, `c_reset()`
-  - Logging: `log_info()`, `log_warn()`, `log_error()`
-  - Menu prompts: Use `read -r "var?prompt: "` (zsh) or `read -p "prompt: " var` (bash)
-- **Error handling:** Scripts use `|| true` to prevent menu exit on non-critical failures
+## Shell TUI Menus, Env Vars, Deployment
 
-#### Batch (.bat files)
-- **File naming:** kebab-case with .bat extension (`setup.bat`, `start-referee.bat`)
-- **Variable naming:** `%VAR_NAME%` follows SCREAMING_SNAKE_CASE convention
-- **Label naming:** `:label_name_here` in lowercase with underscores
-- **String prefixes:** Use `setlocal enabledelayedexpansion` when variables change mid-block
-- **Comments:** `REM comment` or `:: comment` at start of line
-- **Note:** Avoid `call :label` for variable propagation — inline logic instead
+Legacy shell TUI menu option tables, `start-referee` CLI flags, user-configurable environment variables, and per-platform deployment notes have been extracted to dedicated skills to keep this file lean:
 
-### Import/Sourcing Order (Bash/Zsh)
+- **skill `shell_tui_menus`** — all 3 menu option tables (mac/Linux/Windows) and `start-referee` flag references
+- **skill `shell_tui_ops`** — environment variables, example usage, and macOS/Linux/Windows deployment notes
 
-```bash
-#!/bin/bash
-# 1. Guard against direct execution
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    exit 1
-fi
-
-# 2. Set script directory and source common library
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/common.sh"
-
-# 3. Call functions from common.sh
-ensure_dir "$LOG_DIR"
-log_info "Starting setup"
-```
-
-### Function Structure
-
-Prefer early returns and clear error handling:
-```bash
-my_function() {
-    local arg="$1"
-    
-    # Input validation
-    if [[ -z "$arg" ]]; then
-        log_error "my_function: missing argument"
-        return 1
-    fi
-    
-    # Main logic
-    if some_check; then
-        log_info "Success"
-        return 0
-    fi
-    
-    log_error "Failed"
-    return 1
-}
-```
-
-### Configuration and State Files
-
-- **Presets:** `{platform}/presets/{name}.env` — sourced directly by scripts
-  ```bash
-  export MODEL_PATH="$HOME/models/model.gguf"
-  export CONTEXT_SIZE="16384"
-  export GPU_LAYERS="999"
-  ```
-- **Flags:** `.{name}-installed`, `.{name}-applied` — presence indicates completion (for idempotent setup)
-- **Inventory:** `model-inventory.csv` — comma-separated, headers: `name,path,size_gb,quantization,type`
-- **Logs:** `logs/{function}_YYYYmmdd_HHMMSS.log` — appended to, timestamped
-
-### Error Handling
-
-- **Bash:** Use `set -euo pipefail` or `set -e` with explicit `|| true` for non-fatal failures
-- **Exit codes:** 0 = success, 1 = general error, use `return 1` in functions, `exit 1` in main
-- **Logging:** Always `log_error` before returning failure
-- **User feedback:** Pause with `pause_prompt` before exiting on error so user sees message
-- **Script chaining:** Use `|| true` when calling scripts from menu to prevent menu exit
-
-### Naming Conventions Summary
-
-| What | Convention | Example | Location |
-|------|-----------|---------|----------|
-| Shell scripts | kebab-case | `setup.sh`, `run-model.zsh` | File names |
-| Functions | snake_case + prefix | `do_setup()`, `check_deps()`, `log_info()` | Code |
-| Constants | SCREAMING_SNAKE | `MODEL_DIR`, `SERVER_PORT`, `BUILD_DIR` | Exported vars |
-| Local variables | snake_case | `model_path`, `gpu_layers`, `is_running` | Code |
-| Boolean variables | is/has/should prefix | `is_valid`, `has_deps`, `should_skip` | Code |
-| Data files | snake_case.ext | `model-inventory.csv`, `last-selection.env` | File names |
-| Directories | kebab-case or lowercase | `Linux-AMD/`, `presets/`, `logs/` | Directory names |
-
-## Available Commands
-
-### macOS / Apple Silicon (Zsh)
-
-| Menu Option | Command | Description |
-|-------------|---------|-------------|
-| 1 | `./setup.zsh` | Install Homebrew, MLX, create venv |
-| 2 | `./download-model.zsh` | Interactive model selection + download |
-| 3 | `./run-model.zsh` | Select downloaded model + launch server |
-| 4 | (Menu option) | Run default preset if configured |
-| 5 | (Menu option) | Manage saved presets |
-| 6 | (Menu option) | View or refresh model inventory |
-| 7 | (Menu option) | Doctor: verify dependencies and hardware |
-| 8 | (Menu option) | Clean / Reset (remove builds, presets, etc.) |
-| 9 | (Menu option) | View execution logs |
-| 10 | (Menu option) | Configure LaunchAgent (auto-start at login) |
-| 11 | `./start-referee.zsh` | Quick launch without menu (non-interactive) |
-| 12 | (Menu option) | Launch Traveller AI client |
-| 13 | (Menu option) | Exit menu |
-
-**Direct usage:**
-```bash
-./llama-manager.zsh                  # Interactive TUI menu
-./start-referee.zsh [OPTIONS]        # Non-interactive server launch
-```
-
-**start-referee.zsh flags:**
-```bash
-./start-referee.zsh                # Use default preset or auto-detect
-./start-referee.zsh --nano         # Use Nano model (smaller/faster)
-./start-referee.zsh -m /path/to/model-dir    # Override model path
-./start-referee.zsh -c 32768       # Context window size
-./start-referee.zsh -p 8080        # Server port (default: 8080)
-./start-referee.zsh --host 127.0.0.1          # Bind address
-./start-referee.zsh --ollama       # Force Ollama backend (if available)
-./start-referee.zsh --benchmark    # Run benchmark and exit
-./start-referee.zsh -h             # Show help
-```
-
-### Linux / AMD Vulkan (Bash)
-
-| Menu Option | Command | Description |
-|-------------|---------|-------------|
-| 1 | `./setup.sh` | Install deps, compile llama.cpp with Vulkan |
-| 2 | `./download-model.sh` | Interactive model selection + download |
-| 3 | `./run-model.sh` | Select downloaded model + launch server |
-| 4 | (Menu option) | Run default preset if configured |
-| 5 | (Menu option) | Manage saved presets |
-| 6 | (Menu option) | View or refresh model inventory |
-| 7 | (Menu option) | Doctor: verify dependencies and hardware |
-| 8 | (Menu option) | Clean / Reset (remove builds, presets, etc.) |
-| 9 | (Menu option) | View execution logs |
-| 10 | (Menu option) | Configure systemd user service (auto-start) |
-| 11 | `./start-referee.sh` | Quick launch without menu (non-interactive) |
-| 12 | (Menu option) | Launch Traveller AI client |
-| 13 | (Menu option) | Exit menu |
-
-**Direct usage:**
-```bash
-./llama-manager.sh                  # Interactive TUI menu
-./start-referee.sh [OPTIONS]        # Non-interactive server launch
-```
-
-**start-referee.sh flags:**
-```bash
-./start-referee.sh                           # Use default preset or auto-detect
-./start-referee.sh --nano                   # Use Nano model (smaller/faster)
-./start-referee.sh -m /path/to/model.gguf   # Override model file
-./start-referee.sh -c 16384                 # Context window size
-./start-referee.sh -ngl 999                 # GPU layers (999 = all)
-./start-referee.sh -t 16                    # CPU threads (default: nproc)
-./start-referee.sh -p 8080                  # Server port (default: 8080)
-./start-referee.sh --host 127.0.0.1         # Bind address
-./start-referee.sh -h                       # Show help
-```
-
-### Windows / NVIDIA CUDA (Batch)
-
-| Menu Option | Command | Description |
-|-------------|---------|-------------|
-| 1 | `setup.bat` | Find VS Build Tools, compile llama.cpp |
-| 2 | `download-model.bat` | Interactive model selection + download |
-| 3 | `run-model.bat` | Select downloaded model + launch server |
-| 4 | (Menu option) | Run default preset if configured |
-| 5 | (Menu option) | Manage saved presets |
-| 6 | (Menu option) | View or refresh model inventory |
-| 7 | (Menu option) | Doctor: verify dependencies and hardware |
-| 8 | (Menu option) | Clean / Reset (remove builds, presets, etc.) |
-| 9 | (Menu option) | View execution logs |
-| 10 | `start-referee.bat` | Quick launch without menu (non-interactive) |
-| 11 | (Menu option) | Launch Traveller AI client |
-| 12 | (Menu option) | Exit menu |
-
-**Direct usage:**
-```batch
-llama-manager.bat                   REM Interactive TUI menu
-start-referee.bat [OPTIONS]         REM Non-interactive server launch
-```
-
-**start-referee.bat flags:**
-```batch
-start-referee.bat                    REM Use default preset or auto-detect
-start-referee.bat --nano             REM Use Nano model (smaller/faster)
-start-referee.bat -m C:\path\to\model.gguf  REM Override model file
-start-referee.bat -c 16384           REM Context window
-start-referee.bat -ngl 999           REM GPU layers (999 = all)
-start-referee.bat -t 8               REM CPU threads (default: %NUMBER_OF_PROCESSORS%)
-start-referee.bat --host 127.0.0.1   REM Bind address
-start-referee.bat --port 8080        REM Server port (default: 8080)
-start-referee.bat --no-browser       REM Don't open browser on launch
-start-referee.bat -h                 REM Show help
-```
-
-## Environment Variables
-
-### Runtime (User-configurable)
-
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `MODEL_DIR` | No | `~/models` (macOS) or `./models` (Linux/Windows) | Where to store downloaded models |
-| `PRESET_DIR` | No | `./presets` | Where to save model configurations |
-| `LOG_DIR` | No | `./logs` | Where to write execution logs |
-| `SERVER_HOST` | No | `127.0.0.1` | Bind address for inference server |
-| `SERVER_PORT` | No | `8080` | Listen port for inference server |
-| `OPEN_BROWSER` | No | `1` | Auto-open browser on server start |
-| `ENABLE_LOGGING` | No | `1` | Write log files (set to 0 to disable) |
-
-### Platform-Specific
-
-**macOS only:**
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `VENV_DIR` | `~/traveller-referee-env` | Python virtual environment location |
-
-**Linux only:**
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `AMD_VULKAN_ICD` | `RADV` | Force AMD Vulkan driver (required) |
-
-**Windows only:**
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LLAMA_SRC` | `C:\llama.cpp` | llama.cpp repository location |
-| `LLAMA_BUILD` | `C:\llama.cpp\build` | llama.cpp build output directory |
-
-### Example Usage
-
-```bash
-# macOS: Use custom model directory
-export MODEL_DIR="/Volumes/ExternalDrive/models"
-./llama-manager.zsh
-
-# Linux: Increase context window for a single run
-export LOG_DIR="/tmp/llama-logs"
-./start-referee.sh -c 32768
-
-# Windows: Run non-interactively on port 8081
-set SERVER_PORT=8081
-start-referee.bat
-```
+Load those skills when the user is actively working on or asking about the legacy shell interfaces. Herd development does not need them.
 
 ## Testing Strategy
 
@@ -436,41 +257,11 @@ This is primarily a shell script project, so testing is manual and script-focuse
 - Memory profiling: Doctor should report available unified memory correctly
 - Driver detection: Verify correct backend is used (Metal, Vulkan, CUDA)
 
-## Deployment Notes
-
-### macOS Deployment
-- Run setup once: `./setup.zsh` creates `~/traveller-referee-env`
-- Recommend installing shell aliases for daily use (menu option 8)
-- Optional LaunchAgent for auto-start at login (menu option 10)
-- Logs stored in `mac/logs/`, accessible via menu option 9
-- npm required for Traveller AI integration (install via `brew install node`)
-
-### Linux Deployment
-- Run setup once: `./setup.sh` compiles llama.cpp (takes 10–20 minutes)
-- Kernel parameters applied by setup (reboot required)
-- Optional systemd user service for auto-start (menu option 10)
-- Logs stored in `Linux-AMD/logs/`
-- npm required for Traveller AI integration (install via `sudo dnf install nodejs npm`)
-
-### Windows Deployment
-- Run setup once: `setup.bat` finds VS Build Tools and compiles
-- Requires VS Build Tools 2022 (14.40+) or Visual Studio Community with C++ workload
-- Presets stored relative to script location (no expansion of %USERPROFILE%)
-- Logs stored in `Windows-Nvidia\logs\`
-- npm required for Traveller AI integration (install from nodejs.org)
-
 ## Integration with Traveller AI
 
-Llama Manager exposes an OpenAI-compatible inference API that Traveller AI can connect to:
-- **Default endpoint:** `http://localhost:8080/v1/chat/completions`
-- **Menu integration:** Menu option 12 launches Traveller AI dev server (requires `npm install`)
-- **Port binding:** Use `--port` flag or `SERVER_PORT` env var to change default port (8080)
+Llama Manager exposes an OpenAI-compatible inference API at `http://localhost:8080/v1/chat/completions` that Traveller AI consumes. The legacy shell TUIs have a menu option that launches Traveller AI's Vite dev server (auto-runs `npm install` if missing). Herd's Dashboard has a "Open Traveller AI" quick action that opens the sibling Tauri app via Launch Services.
 
-The `do_launch_traveller` function:
-1. Checks for Traveller AI directory (looks in common locations)
-2. Detects npm location (can be in `/opt/homebrew/bin`, `/usr/local/bin`, or in PATH)
-3. Auto-installs npm dependencies if `node_modules` doesn't exist
-4. Starts dev server on `http://localhost:5173`
+Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and polls Herd's `/v1/models` to show a "Launch Herd" banner when the server isn't running. Full details (architecture, phases, provider abstraction plan, image generation design notes) are in the **`TAI_desktop_wrap` skill** inside `Traveller_AI/.claude/skills/` — load that skill when working on anything in the Traveller_AI repo.
 
 ## Key Files to Understand
 
@@ -518,27 +309,47 @@ The `do_launch_traveller` function:
 
 ## Skill Usage Guide
 
-When working on tasks involving these technologies, invoke the corresponding skill:
+Auto-loaded context lives in skills instead of inline in this file. Load the relevant skill when working on a given surface:
 
+### Llama Manager core reference (newly extracted)
 | Skill | Invoke When |
 |-------|-------------|
-| bash | Manages bash shell scripts for Linux platform |
-| zsh | Manages zsh shell scripts for macOS platform |
-| mlx | Integrates MLX inference engine for Apple Silicon |
-| python | Handles Python runtime and model management setup |
-| batch | Manages Windows batch scripts for platform automation |
-| node | Integrates Node.js runtime for Traveller AI client |
-| cmake | Configures CMake build system for llama.cpp compilation |
-| ollama | Manages Ollama as optional fallback inference engine |
-| designing-onboarding-paths | Designs onboarding paths, checklists, and first-run UI |
-| orchestrating-feature-adoption | Plans feature discovery, nudges, and adoption flows |
-| llama-cpp | Integrates llama.cpp inference for AMD and NVIDIA |
-| structuring-offer-ladders | Frames plan tiers, value ladders, and upgrade logic |
-| mapping-user-journeys | Maps in-app journeys and identifies friction points in code |
-| designing-inapp-guidance | Builds tooltips, tours, and contextual guidance |
-| tuning-landing-journeys | Improves landing page flow, hierarchy, and conversion paths |
-| instrumenting-product-metrics | Defines product events, funnels, and activation metrics |
-| inspecting-search-coverage | Audits technical and on-page search coverage |
-| adding-structured-signals | Adds structured data for rich results |
-| crafting-page-messaging | Writes conversion-focused messaging for pages and key CTAs |
-| mapping-conversion-events | Defines funnel events, tracking, and success signals |
+| shell_tui_menus | Need the macOS/Linux/Windows menu option tables or `start-referee` CLI flag reference |
+| shell_tui_conventions | Editing any `.sh`, `.zsh`, or `.bat` file in `mac/`, `Linux-AMD/`, or `Windows-Nvidia/` |
+| shell_tui_ops | Configuring env vars (`MODEL_DIR`, `VENV_DIR`, etc.) or following per-platform deployment steps |
+
+### Traveller AI project (sibling repo at `Traveller_AI/`)
+| Skill | Invoke When |
+|-------|-------------|
+| TAI_desktop_wrap | Working on Traveller AI's Tauri desktop wrapper, `HerdBanner` component, `model-router.ts`, or the planned Phase 3 (provider abstraction) / Phase 4 (image generation) work |
+
+### Legacy per-language skills (shell TUIs)
+| Skill | Invoke When |
+|-------|-------------|
+| bash | Bash shell scripts for Linux-AMD |
+| zsh | Zsh shell scripts for mac |
+| batch | Windows batch scripts |
+| mlx | MLX inference engine integration on Apple Silicon |
+| llama-cpp | llama.cpp inference for AMD Vulkan and NVIDIA CUDA |
+| python | Python runtime + huggingface_hub model management |
+| node | Node.js runtime for Traveller AI integration |
+| cmake | CMake build configuration for llama.cpp |
+| ollama | Ollama as optional fallback inference engine |
+
+### Product/UX skills (apply to any surface)
+| Skill | Invoke When |
+|-------|-------------|
+| mapping-user-journeys | Tracing user flows and identifying friction points |
+| designing-onboarding-paths | First-run experiences and checklists |
+| designing-inapp-guidance | Tooltips, tours, contextual guidance |
+| crafting-page-messaging | Writing CTA copy, banners, help text |
+| orchestrating-feature-adoption | Feature discovery and adoption flows |
+| instrumenting-product-metrics | Events, funnels, activation metrics |
+| mapping-conversion-events | Funnel events, tracking, success signals |
+| structuring-offer-ladders | Plan tiers, value ladders |
+| tuning-landing-journeys | Landing page flow and hierarchy |
+| inspecting-search-coverage | Technical and on-page search coverage |
+| adding-structured-signals | Structured data for rich results |
+
+### Memory
+Herd desktop app conventions (sky/cyan/orange palette, 2-click delete, inline `WebkitAppRegion` drag, content-based log classification, Rust orchestration patterns, file locations) live in auto-loaded memory files: `project_herd_desktop.md`, `feedback_herd_design.md`, `reference_herd_paths.md`. These load automatically via the memory system — no invocation needed.
