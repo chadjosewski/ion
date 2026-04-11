@@ -1,0 +1,353 @@
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+
+function formatBytes(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+  return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
+}
+
+export function Models() {
+  const models = useAppStore((s) => s.models);
+  const setModels = useAppStore((s) => s.setModels);
+  const catalog = useAppStore((s) => s.catalog);
+  const setCatalog = useAppStore((s) => s.setCatalog);
+  const hfAuthed = useAppStore((s) => s.hfAuthed);
+  const setHfAuthed = useAppStore((s) => s.setHfAuthed);
+  const download = useAppStore((s) => s.download);
+  const setDownload = useAppStore((s) => s.setDownload);
+
+  const serverConfig = useAppStore((s) => s.serverConfig);
+  const setServerConfig = useAppStore((s) => s.setServerConfig);
+
+  const [showDownload, setShowDownload] = useState(false);
+  const [customRepo, setCustomRepo] = useState("");
+  const [selectedRepo, setSelectedRepo] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+
+  // Load list + catalog + auth on mount
+  const refresh = async () => {
+    try {
+      const [list, cat, authed] = await Promise.all([
+        api.listMlxModels(),
+        api.listModelCatalog(),
+        api.checkHfAuth(),
+      ]);
+      setModels(list);
+      setCatalog(cat);
+      setHfAuthed(authed);
+      if (cat.length > 0 && !selectedRepo) {
+        setSelectedRepo(cat[0].repo_id);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Refresh models when a download finishes
+  useEffect(() => {
+    if (download?.status === "finished") {
+      api.listMlxModels().then(setModels).catch(() => {});
+    }
+  }, [download?.status, setModels]);
+
+  const totalSize = useMemo(
+    () => models.reduce((a, m) => a + m.size_bytes, 0),
+    [models]
+  );
+
+  const handleDeleteClick = (path: string) => {
+    // First click: arm the confirmation for this row
+    if (pendingDelete !== path) {
+      setPendingDelete(path);
+      setError(null);
+      return;
+    }
+    // Second click: actually delete
+    performDelete(path);
+  };
+
+  const performDelete = async (path: string) => {
+    setPendingDelete(null);
+    setDeleting(path);
+    try {
+      await api.deleteModel(path);
+      const next = await api.listMlxModels();
+      setModels(next);
+      // If the deleted model was selected in Server config, clear it
+      if (serverConfig.model_path === path) {
+        setServerConfig({ model_path: next[0]?.path ?? "" });
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setDeleting(null);
+    }
+  };
+
+  const handleStartDownload = async () => {
+    const repo = customRepo.trim() || selectedRepo;
+    if (!repo) {
+      setError("Pick a catalog entry or enter a custom repo id");
+      return;
+    }
+    if (!hfAuthed) {
+      setError("Not logged in to Hugging Face. Run `hf auth login` in Terminal first.");
+      return;
+    }
+    setError(null);
+    setDownload({
+      repo_id: repo,
+      current_file: "",
+      file_index: 0,
+      total_files: 0,
+      bytes_done: 0,
+      bytes_total: 0,
+      overall_bytes_done: 0,
+      overall_bytes_total: 0,
+      status: "downloading",
+    });
+    try {
+      await api.downloadModel(repo);
+    } catch (e) {
+      // Error event will also fire, but catch here in case
+      setError(String(e));
+    }
+  };
+
+  const downloadPct = download
+    ? download.overall_bytes_total > 0
+      ? Math.round((download.overall_bytes_done / download.overall_bytes_total) * 100)
+      : 0
+    : 0;
+
+  return (
+    <div className="px-8 py-6">
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Models</h1>
+          <p className="text-xs text-zinc-500 mt-1">
+            {models.length} {models.length === 1 ? "model" : "models"} ·{" "}
+            {formatBytes(totalSize)} total · stored in{" "}
+            <span className="mono">~/models</span>
+          </p>
+        </div>
+        <button
+          onClick={() => setShowDownload((v) => !v)}
+          className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg"
+        >
+          {showDownload ? "Close" : "Download model"}
+        </button>
+      </div>
+
+      {error && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
+          {error}
+        </div>
+      )}
+
+      {!hfAuthed && (
+        <div className="bg-orange-500/10 border border-orange-500/30 text-orange-400 text-xs rounded-lg p-3 mb-4">
+          Not logged in to Hugging Face. Open Terminal and run:{" "}
+          <span className="mono text-orange-300">hf auth login</span>
+        </div>
+      )}
+
+      {/* Download panel */}
+      {showDownload && (
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
+          <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">
+            Download a new model
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1.5">
+                Recommended models (MLX format)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {catalog.map((entry) => (
+                  <button
+                    key={entry.repo_id}
+                    onClick={() => {
+                      setSelectedRepo(entry.repo_id);
+                      setCustomRepo("");
+                    }}
+                    className={`text-left p-3 rounded-lg border transition-colors ${
+                      selectedRepo === entry.repo_id && !customRepo
+                        ? "bg-sky-500/10 border-sky-500/40"
+                        : "bg-zinc-900/60 border-zinc-800 hover:border-zinc-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-0.5">
+                      <div className="text-sm font-semibold">{entry.display_name}</div>
+                      <div className="text-[10px] text-zinc-500 mono">
+                        {entry.size_estimate}
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-zinc-500">{entry.description}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1.5">
+                Or enter a custom Hugging Face repo id
+              </label>
+              <input
+                type="text"
+                placeholder="owner/repo-name"
+                value={customRepo}
+                onChange={(e) => setCustomRepo(e.target.value)}
+                className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+              />
+            </div>
+
+            <button
+              onClick={handleStartDownload}
+              disabled={download?.status === "downloading"}
+              className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
+            >
+              {download?.status === "downloading" ? "Downloading..." : "Start download"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active download progress */}
+      {download && download.status !== "finished" && (
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <div className="text-sm font-semibold">{download.repo_id}</div>
+              <div className="text-[11px] text-zinc-500 mt-0.5">
+                File {download.file_index} of {download.total_files}
+                {download.current_file && (
+                  <>
+                    {" · "}
+                    <span className="mono">{download.current_file}</span>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="text-xs text-zinc-300 mono">
+              {formatBytes(download.overall_bytes_done)} /{" "}
+              {formatBytes(download.overall_bytes_total)} ({downloadPct}%)
+            </div>
+          </div>
+          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
+            <div
+              className={`h-full transition-all ${
+                download.status === "error" ? "bg-rose-500" : "bg-sky-500"
+              }`}
+              style={{ width: `${downloadPct}%` }}
+            />
+          </div>
+          {download.status === "error" && download.error && (
+            <div className="text-xs text-rose-400 mt-2">{download.error}</div>
+          )}
+        </div>
+      )}
+
+      {/* Model list */}
+      {models.length === 0 ? (
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-8 text-center">
+          <div className="text-sm text-zinc-400 mb-1">No models yet</div>
+          <div className="text-xs text-zinc-600">
+            Click "Download model" above to get started with Nemotron Super.
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {models.map((m) => {
+            const isActive = serverConfig.model_path === m.path;
+            return (
+              <div
+                key={m.path}
+                className={`rounded-xl p-4 flex items-center gap-4 ${
+                  isActive
+                    ? "bg-cyan-900/10 border border-cyan-800/40"
+                    : "bg-zinc-800/40 border border-zinc-800"
+                }`}
+              >
+                <div
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center ${
+                    isActive
+                      ? "bg-cyan-500/10 border border-cyan-500/30"
+                      : "bg-zinc-800 border border-zinc-700 text-zinc-500"
+                  }`}
+                >
+                  {isActive ? (
+                    <span className="pulse-dot" />
+                  ) : (
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M21 16V8L12 3L3 8v8l9 5z" />
+                      <path d="M3 8l9 5 9-5M12 13v10" />
+                    </svg>
+                  )}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 mb-0.5">
+                    <div className="text-sm font-semibold truncate">{m.name}</div>
+                    {isActive && (
+                      <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 rounded">
+                        Selected
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-zinc-500 mono truncate">{m.path}</div>
+                  <div className="text-[11px] text-zinc-400 mt-1">
+                    {formatBytes(m.size_bytes)}
+                  </div>
+                </div>
+                <div className="flex gap-2 flex-shrink-0 items-center">
+                  {!isActive && (
+                    <button
+                      onClick={() => setServerConfig({ model_path: m.path })}
+                      className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded"
+                    >
+                      Select
+                    </button>
+                  )}
+                  {pendingDelete === m.path && (
+                    <button
+                      onClick={() => setPendingDelete(null)}
+                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleDeleteClick(m.path)}
+                    disabled={deleting === m.path}
+                    className={`px-3 py-1.5 text-xs rounded border font-semibold disabled:opacity-50 ${
+                      pendingDelete === m.path
+                        ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"
+                        : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
+                    }`}
+                  >
+                    {deleting === m.path
+                      ? "Deleting..."
+                      : pendingDelete === m.path
+                      ? "Confirm delete"
+                      : "Delete"}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

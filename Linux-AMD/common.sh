@@ -781,6 +781,7 @@ load_last_selection() {
     if [[ -f "$LAST_SELECTION_FILE" ]]; then
         load_env_file "$LAST_SELECTION_FILE"
     fi
+    return 0
 }
 
 # ============================================================================

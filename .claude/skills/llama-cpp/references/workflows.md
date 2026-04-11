@@ -1,0 +1,39 @@
+# llama.cpp Workflows
+
+## When to use
+Referencing these workflows when implementing or debugging the full setup → download → run flow for Linux-AMD or Windows-Nvidia platforms.
+
+## Setup Flow (Linux)
+1. `setup.sh` installs `vulkan-tools`, `cmake`, `ninja-build`, `python3-pip` via `dnf`
+2. Clones llama.cpp into `Linux-AMD/llama.cpp/` if not present
+3. Runs CMake with `-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF -G Ninja`
+4. Writes `.llama-installed` flag file to skip on subsequent runs
+5. Doctor (option 7) verifies `llama-server` binary exists and GPU is detected
+
+## Model Download → Run Flow
+1. `download-model.sh/bat` uses `huggingface_hub` Python API to fetch GGUF files into `MODEL_DIR`
+2. `run-model.sh/bat` reads `model-inventory.csv` (columns: `name,path,size_gb,quantization,type`)
+3. User selects model; script calculates `GPU_LAYERS` based on available VRAM
+4. `llama-server` launched with resolved flags; server ready at `http://127.0.0.1:8080`
+
+## Non-Interactive Launch (start-referee)
+```bash
+# Parse flags, then launch
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -ngl) GPU_LAYERS="$2"; shift 2 ;;
+        -c)   CONTEXT_SIZE="$2"; shift 2 ;;
+        -m)   MODEL_PATH="$2"; shift 2 ;;
+        -p)   SERVER_PORT="$2"; shift 2 ;;
+        --host) SERVER_HOST="$2"; shift 2 ;;
+        *)    shift ;;
+    esac
+done
+# Falls back to default preset if MODEL_PATH unset
+[[ -z "$MODEL_PATH" ]] && source "$PRESET_DIR/default.env"
+```
+
+## Pitfalls
+- **Preset sourcing order:** CLI flags must override preset values — source preset first, then apply parsed args
+- **GPU layer default of 999:** Safe for 128GB unified memory hardware; reduce to `0` for CPU-only testing
+- **Windows path quoting:** Always quote `%MODEL_PATH%` in batch — paths with spaces will break the command without quotes

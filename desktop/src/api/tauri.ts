@@ -1,0 +1,146 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface HardwareInfo {
+  chip_name: string;
+  chip_family: string;
+  memory_bandwidth: string;
+  total_memory_gb: number;
+  used_memory_gb: number;
+  free_memory_gb: number;
+  macos_version: string;
+  memory_pressure: "normal" | "warn" | "critical";
+}
+
+export interface ServerStatus {
+  running: boolean;
+  endpoint: string;
+  model_id: string | null;
+}
+
+export interface ServerConfig {
+  model_path: string;
+  host: string;
+  port: number;
+}
+
+export interface MlxModel {
+  name: string;
+  path: string;
+  size_bytes: number;
+}
+
+export interface CatalogEntry {
+  repo_id: string;
+  display_name: string;
+  size_estimate: string;
+  description: string;
+}
+
+export interface LogEvent {
+  stream: "stdout" | "stderr";
+  message: string;
+}
+
+export interface DownloadProgress {
+  repo_id: string;
+  current_file: string;
+  file_index: number;
+  total_files: number;
+  bytes_done: number;
+  bytes_total: number;
+  overall_bytes_done: number;
+  overall_bytes_total: number;
+}
+
+export interface DownloadStarted {
+  repo_id: string;
+  total_files: number;
+  overall_bytes_total: number;
+}
+
+export interface DownloadFinished {
+  repo_id: string;
+  local_path: string;
+}
+
+export interface DownloadErrorEvent {
+  repo_id: string;
+  message: string;
+}
+
+export type CheckStatus = "pass" | "warn" | "fail";
+
+export interface CheckResult {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  detail: string;
+  hint: string | null;
+}
+
+export interface CheckSection {
+  title: string;
+  checks: CheckResult[];
+}
+
+export interface DoctorReport {
+  sections: CheckSection[];
+  pass_count: number;
+  warn_count: number;
+  fail_count: number;
+}
+
+export const api = {
+  getHardwareInfo: () => invoke<HardwareInfo>("get_hardware_info"),
+
+  checkServerStatus: (host: string, port: number) =>
+    invoke<ServerStatus>("check_server_status", { host, port }),
+
+  startServer: (config: ServerConfig) => invoke<void>("start_server", { config }),
+
+  stopServer: () => invoke<void>("stop_server"),
+
+  listMlxModels: () => invoke<MlxModel[]>("list_mlx_models"),
+
+  deleteModel: (path: string) => invoke<void>("delete_model", { path }),
+
+  listModelCatalog: () => invoke<CatalogEntry[]>("list_model_catalog"),
+
+  checkHfAuth: () => invoke<boolean>("check_hf_auth"),
+
+  downloadModel: (repoId: string) => invoke<void>("download_model", { repoId }),
+
+  runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
+};
+
+export const events = {
+  onLog: (handler: (evt: LogEvent) => void): Promise<UnlistenFn> =>
+    listen<LogEvent>("server://log", (e) => handler(e.payload)),
+
+  onStarted: (handler: (config: ServerConfig) => void): Promise<UnlistenFn> =>
+    listen<ServerConfig>("server://started", (e) => handler(e.payload)),
+
+  onExited: (handler: () => void): Promise<UnlistenFn> =>
+    listen("server://exited", () => handler()),
+
+  onDownloadStarted: (
+    handler: (evt: DownloadStarted) => void
+  ): Promise<UnlistenFn> =>
+    listen<DownloadStarted>("download://started", (e) => handler(e.payload)),
+
+  onDownloadProgress: (
+    handler: (evt: DownloadProgress) => void
+  ): Promise<UnlistenFn> =>
+    listen<DownloadProgress>("download://progress", (e) => handler(e.payload)),
+
+  onDownloadFinished: (
+    handler: (evt: DownloadFinished) => void
+  ): Promise<UnlistenFn> =>
+    listen<DownloadFinished>("download://finished", (e) => handler(e.payload)),
+
+  onDownloadError: (
+    handler: (evt: DownloadErrorEvent) => void
+  ): Promise<UnlistenFn> =>
+    listen<DownloadErrorEvent>("download://error", (e) => handler(e.payload)),
+};

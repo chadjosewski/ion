@@ -66,47 +66,47 @@ main_menu() {
 # ──────────────────────────────────────────────────────────────────────
 
 do_setup() {
-    zsh "$SCRIPT_DIR/setup.zsh"
+    zsh "$SCRIPT_DIR/setup.zsh" || true
     echo ""
     pause_prompt
 }
 
 do_download() {
-    zsh "$SCRIPT_DIR/download-model.zsh"
+    zsh "$SCRIPT_DIR/download-model.zsh" || true
     echo ""
     pause_prompt
 }
 
 do_run() {
-    zsh "$SCRIPT_DIR/run-model.zsh"
+    zsh "$SCRIPT_DIR/run-model.zsh" || true
     echo ""
     pause_prompt
 }
 
 do_run_default() {
     start_log run_default_preset
-    run_default_preset
+    run_default_preset || true
     echo ""
     pause_prompt
 }
 
 do_presets() {
     start_log presets
-    preset_manager
+    preset_manager || true
     echo ""
     pause_prompt
 }
 
 do_inventory() {
     start_log inventory
-    inventory_manager
+    inventory_manager || true
     echo ""
     pause_prompt
 }
 
 do_doctor() {
     start_log doctor
-    doctor
+    doctor || true
     echo ""
     pause_prompt
 }
@@ -117,7 +117,7 @@ do_logs() {
 }
 
 do_quick_launch() {
-    zsh "$SCRIPT_DIR/start-referee.zsh"
+    zsh "$SCRIPT_DIR/start-referee.zsh" || true
     echo ""
     pause_prompt
 }
@@ -137,18 +137,35 @@ do_launch_traveller() {
         pause_prompt
         return
     fi
-    if ! command -v npm &>/dev/null; then
+    local npm_cmd=""
+    if command -v npm &>/dev/null; then
+        npm_cmd="npm"
+    elif [[ -x "/opt/homebrew/bin/npm" ]]; then
+        npm_cmd="/opt/homebrew/bin/npm"
+    elif [[ -x "/usr/local/bin/npm" ]]; then
+        npm_cmd="/usr/local/bin/npm"
+    else
         log_error "npm not found. Install Node.js: brew install node"
         echo ""
         pause_prompt
         return
     fi
+    if [[ ! -d "$traveller_dir/node_modules" ]]; then
+        log_info "node_modules not found — running npm install..."
+        ( cd "$traveller_dir" && "$npm_cmd" install ) || {
+            log_error "npm install failed."
+            echo ""
+            pause_prompt
+            return
+        }
+    fi
+
     banner "Traveller AI Dev Server"
     log_info "Directory : $traveller_dir"
     log_info "URL       : http://localhost:5173"
     log_info "Press Ctrl+C to stop and return to menu."
     echo ""
-    ( cd "$traveller_dir" && npm run dev )
+    ( cd "$traveller_dir" && "$npm_cmd" run dev )
     echo ""
     pause_prompt
 }
