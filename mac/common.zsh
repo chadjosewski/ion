@@ -20,6 +20,10 @@ fi
 # ============================================================================
 
 SCRIPT_DIR="${0:A:h}"
+
+# Ensure Homebrew and standard system paths are available in all subprocess contexts
+export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
 BUILD_DIR="${BUILD_DIR:-build}"
 MODEL_DIR="${MODEL_DIR:-$HOME/models}"
 PRESET_DIR="${PRESET_DIR:-presets}"
@@ -800,6 +804,7 @@ EOF
 
 load_last_selection() {
     [[ -f "$LAST_SELECTION_FILE" ]] && load_env_file "$LAST_SELECTION_FILE"
+    return 0
 }
 
 # ============================================================================

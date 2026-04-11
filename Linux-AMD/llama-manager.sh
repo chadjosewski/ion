@@ -67,47 +67,47 @@ main_menu() {
 # ──────────────────────────────────────────────────────────────────────
 
 do_setup() {
-    bash "$SCRIPT_DIR/setup.sh"
+    bash "$SCRIPT_DIR/setup.sh" || true
     echo ""
     pause_prompt
 }
 
 do_download() {
-    bash "$SCRIPT_DIR/download-model.sh"
+    bash "$SCRIPT_DIR/download-model.sh" || true
     echo ""
     pause_prompt
 }
 
 do_run() {
-    bash "$SCRIPT_DIR/run-model.sh"
+    bash "$SCRIPT_DIR/run-model.sh" || true
     echo ""
     pause_prompt
 }
 
 do_run_default() {
     start_log run_default_preset
-    run_default_preset
+    run_default_preset || true
     echo ""
     pause_prompt
 }
 
 do_presets() {
     start_log presets
-    preset_manager
+    preset_manager || true
     echo ""
     pause_prompt
 }
 
 do_inventory() {
     start_log inventory
-    inventory_manager
+    inventory_manager || true
     echo ""
     pause_prompt
 }
 
 do_doctor() {
     start_log doctor
-    doctor
+    doctor || true
     echo ""
     pause_prompt
 }
@@ -123,7 +123,7 @@ do_logs() {
 }
 
 do_quick_launch() {
-    bash "$SCRIPT_DIR/start-referee.sh"
+    bash "$SCRIPT_DIR/start-referee.sh" || true
     echo ""
     pause_prompt
 }

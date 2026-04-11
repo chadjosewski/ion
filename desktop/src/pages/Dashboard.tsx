@@ -1,0 +1,93 @@
+import { useEffect, useState } from "react";
+import { api, type HardwareInfo } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+import { HardwareCard } from "../components/HardwareCard";
+import { StatusHero } from "../components/StatusHero";
+
+export function Dashboard() {
+  const status = useAppStore((s) => s.serverStatus);
+  const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .getHardwareInfo()
+      .then(setHardware)
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  return (
+    <div className="px-8 py-6">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+        <div className="text-xs text-zinc-500">
+          {status ? "Last checked just now" : "Checking status..."}
+        </div>
+      </div>
+
+      <StatusHero status={status} />
+
+      {error && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
+          Hardware detection failed: {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-3 gap-4 mb-6">
+        <HardwareCard hardware={hardware} />
+
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
+          <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">Active model</div>
+          {status?.model_id ? (
+            <>
+              <div className="text-lg font-semibold mb-1 truncate">{status.model_id}</div>
+              <div className="text-xs text-zinc-400">Serving via MLX</div>
+            </>
+          ) : (
+            <>
+              <div className="text-lg font-semibold text-zinc-500 mb-1">No model loaded</div>
+              <div className="text-xs text-zinc-500">
+                Start the server to load a model.
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
+          <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">Quick actions</div>
+          <div className="space-y-2">
+            <button className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
+              Download a new model
+            </button>
+            <button className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
+              Switch model
+            </button>
+            <button className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
+              Open Traveller AI
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl">
+        <div className="px-5 py-3 border-b border-zinc-800 text-xs uppercase tracking-wider text-zinc-500">
+          System
+        </div>
+        <div className="px-5 py-4 text-xs text-zinc-400 space-y-1 mono">
+          {hardware ? (
+            <>
+              <div>Chip: {hardware.chip_name}</div>
+              <div>macOS: {hardware.macos_version}</div>
+              <div>
+                Memory: {hardware.used_memory_gb} used / {hardware.free_memory_gb} free /{" "}
+                {hardware.total_memory_gb} total (GB)
+              </div>
+            </>
+          ) : (
+            <div className="text-zinc-600">Loading...</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,49 @@
+import type { HardwareInfo } from "../api/tauri";
+
+interface Props {
+  hardware: HardwareInfo | null;
+}
+
+export function HardwareCard({ hardware }: Props) {
+  if (!hardware) {
+    return (
+      <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 animate-pulse">
+        <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">Hardware</div>
+        <div className="h-5 w-32 bg-zinc-800 rounded mb-2" />
+        <div className="h-3 w-48 bg-zinc-800 rounded" />
+      </div>
+    );
+  }
+
+  const usedPct = hardware.total_memory_gb > 0
+    ? Math.round((hardware.used_memory_gb / hardware.total_memory_gb) * 100)
+    : 0;
+
+  const pressureColor =
+    hardware.memory_pressure === "normal"
+      ? "text-cyan-400"
+      : hardware.memory_pressure === "warn"
+      ? "text-orange-400"
+      : "text-rose-400";
+
+  return (
+    <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
+      <div className="flex items-center justify-between mb-3">
+        <div className="text-xs uppercase tracking-wider text-zinc-500">Hardware</div>
+        <div className="text-[10px] text-cyan-400">Metal ready</div>
+      </div>
+      <div className="text-lg font-semibold mb-1">{hardware.chip_family}</div>
+      <div className="text-xs text-zinc-400 mb-4">{hardware.memory_bandwidth} unified bandwidth</div>
+      <div className="text-xs text-zinc-500 mb-1.5">Memory used</div>
+      <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden mb-1">
+        <div className="h-full bg-sky-500 transition-all" style={{ width: `${usedPct}%` }} />
+      </div>
+      <div className="flex justify-between text-[10px] text-zinc-500 mono">
+        <span>
+          {hardware.used_memory_gb} / {hardware.total_memory_gb} GB
+        </span>
+        <span className={pressureColor}>Pressure: {hardware.memory_pressure}</span>
+      </div>
+    </div>
+  );
+}

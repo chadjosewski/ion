@@ -1,0 +1,248 @@
+import { useEffect, useMemo, useRef } from "react";
+import { api } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+
+function formatBytes(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.floor(Math.log(bytes) / Math.log(1024));
+  return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
+}
+
+function formatTime(ts: number): string {
+  const d = new Date(ts);
+  return d.toTimeString().slice(0, 8);
+}
+
+type LogLevel = "info" | "warn" | "error";
+
+// Classify an mlx_lm.server log line by content.
+// Python writes almost everything to stderr, so we cannot trust the stream alone.
+function classifyLine(message: string): LogLevel {
+  // Errors first: tracebacks, explicit ERROR/CRITICAL/FATAL, or HTTP 4xx/5xx.
+  if (/Traceback|CRITICAL|FATAL/.test(message)) return "error";
+  if (/\b(ERROR|Error)\b/.test(message) && !/UserWarning/.test(message)) return "error";
+  if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [45]\d{2} /.test(message)) return "error";
+
+  // Warnings: Python UserWarning, Warning, or warnings.warn fragments.
+  if (/UserWarning|Warning:|warnings\.warn/.test(message)) return "warn";
+
+  // Everything else is info — HTTP 2xx/3xx access lines, " - INFO - ", our own [herd] prefixes, etc.
+  return "info";
+}
+
+const LEVEL_STYLES: Record<LogLevel, { label: string; color: string }> = {
+  info: { label: "INFO", color: "text-cyan-400" },
+  warn: { label: "WARN", color: "text-orange-400" },
+  error: { label: "ERR ", color: "text-rose-400" },
+};
+
+export function Server() {
+  const status = useAppStore((s) => s.serverStatus);
+  const config = useAppStore((s) => s.serverConfig);
+  const setConfig = useAppStore((s) => s.setServerConfig);
+  const models = useAppStore((s) => s.models);
+  const setModels = useAppStore((s) => s.setModels);
+  const logs = useAppStore((s) => s.logs);
+  const clearLogs = useAppStore((s) => s.clearLogs);
+  const isStarting = useAppStore((s) => s.isStarting);
+  const setStarting = useAppStore((s) => s.setStarting);
+  const startError = useAppStore((s) => s.startError);
+  const setStartError = useAppStore((s) => s.setStartError);
+
+  const logsEndRef = useRef<HTMLDivElement>(null);
+
+  // Load models on mount
+  useEffect(() => {
+    api
+      .listMlxModels()
+      .then((list) => {
+        setModels(list);
+        // Auto-select the largest model if none selected
+        if (!config.model_path && list.length > 0) {
+          setConfig({ model_path: list[0].path });
+        }
+      })
+      .catch((e) => setStartError(String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Auto-scroll logs
+  useEffect(() => {
+    logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [logs.length]);
+
+  const running = status?.running ?? false;
+
+  const handleStart = async () => {
+    if (!config.model_path) {
+      setStartError("Select a model first");
+      return;
+    }
+    setStartError(null);
+    setStarting(true);
+    try {
+      clearLogs();
+      await api.startServer(config);
+    } catch (e) {
+      setStartError(String(e));
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      await api.stopServer();
+    } catch (e) {
+      setStartError(String(e));
+    }
+  };
+
+  const selectedModel = useMemo(
+    () => models.find((m) => m.path === config.model_path),
+    [models, config.model_path]
+  );
+
+  return (
+    <div className="px-8 py-6">
+      <div className="flex items-center justify-between mb-6">
+        <h1 className="text-2xl font-semibold tracking-tight">Server</h1>
+        <div className="flex items-center gap-2 text-xs">
+          {running ? (
+            <>
+              <span className="pulse-dot" />
+              <span className="text-cyan-400">Running</span>
+              <span className="text-zinc-500 mono">· {status?.endpoint}</span>
+            </>
+          ) : (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-zinc-700" />
+              <span className="text-zinc-500">Stopped</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {startError && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
+          {startError}
+        </div>
+      )}
+
+      <div className="grid grid-cols-5 gap-4" style={{ height: "620px" }}>
+        {/* Config pane */}
+        <div className="col-span-2 bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 flex flex-col">
+          <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">Configuration</div>
+
+          <div className="space-y-4 flex-1">
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1.5">Model</label>
+              {models.length === 0 ? (
+                <div className="text-xs text-zinc-500 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2">
+                  No models found in <span className="mono">~/models</span>
+                </div>
+              ) : (
+                <select
+                  value={config.model_path}
+                  onChange={(e) => setConfig({ model_path: e.target.value })}
+                  disabled={running}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs disabled:opacity-50"
+                >
+                  {models.map((m) => (
+                    <option key={m.path} value={m.path}>
+                      {m.name} — {formatBytes(m.size_bytes)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {selectedModel && (
+                <div className="text-[10px] text-zinc-600 mono mt-1 truncate">
+                  {selectedModel.path}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
+                <input
+                  type="text"
+                  value={config.host}
+                  onChange={(e) => setConfig({ host: e.target.value })}
+                  disabled={running}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
+                <input
+                  type="number"
+                  value={config.port}
+                  onChange={(e) => setConfig({ port: parseInt(e.target.value || "8080", 10) })}
+                  disabled={running}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-zinc-800 flex gap-2">
+            {running ? (
+              <button
+                onClick={handleStop}
+                className="flex-1 px-4 py-2.5 text-sm bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
+              >
+                Stop server
+              </button>
+            ) : (
+              <button
+                onClick={handleStart}
+                disabled={isStarting || !config.model_path}
+                className="flex-1 px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
+              >
+                {isStarting ? "Starting..." : "Start server"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Logs pane */}
+        <div className="col-span-3 bg-zinc-950 border border-zinc-800 rounded-xl flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800">
+            <div className="text-xs uppercase tracking-wider text-zinc-500">Live logs</div>
+            <button
+              onClick={clearLogs}
+              className="text-[10px] text-zinc-500 hover:text-zinc-300"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto py-2">
+            {logs.length === 0 ? (
+              <div className="text-center text-xs text-zinc-600 py-8">
+                {running ? "Waiting for output..." : "Start the server to see logs"}
+              </div>
+            ) : (
+              logs.map((line, i) => {
+                const level = classifyLine(line.message);
+                const style = LEVEL_STYLES[level];
+                return (
+                  <div
+                    key={i}
+                    className="mono text-[11px] px-3 py-0.5 leading-relaxed"
+                  >
+                    <span className="text-zinc-600">{formatTime(line.ts)}</span>
+                    <span className={`mx-2 ${style.color}`}>{style.label}</span>
+                    <span className="text-zinc-300">{line.message}</span>
+                  </div>
+                );
+              })
+            )}
+            <div ref={logsEndRef} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
