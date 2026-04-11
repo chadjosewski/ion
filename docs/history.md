@@ -89,3 +89,5 @@ The `call common.bat :label` pattern that the original Windows scripts were buil
 - Connects to llama-server at localhost:8080 via OpenAI-compatible /v1/chat/completions
 - Dual backend: Claude API (cloud) or Local Server (offline)
 - Health checks via GET /v1/models every 10 seconds
+
+---
