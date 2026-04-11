@@ -4,7 +4,8 @@ import { Dashboard } from "./pages/Dashboard";
 import { Server } from "./pages/Server";
 import { Models } from "./pages/Models";
 import { Doctor } from "./pages/Doctor";
-import { PresetsStub, SettingsStub } from "./pages/Stubs";
+import { Presets } from "./pages/Presets";
+import { Settings } from "./pages/Settings";
 import { useAppStore } from "./store/appStore";
 import { api, events } from "./api/tauri";
 
@@ -147,9 +148,9 @@ export default function App() {
         {page === "dashboard" && <Dashboard />}
         {page === "models" && <Models />}
         {page === "server" && <Server />}
-        {page === "presets" && <PresetsStub />}
+        {page === "presets" && <Presets />}
         {page === "doctor" && <Doctor />}
-        {page === "settings" && <SettingsStub />}
+        {page === "settings" && <Settings />}
       </main>
     </div>
   );

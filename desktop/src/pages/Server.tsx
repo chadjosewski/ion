@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 
@@ -49,8 +49,10 @@ export function Server() {
   const setStarting = useAppStore((s) => s.setStarting);
   const startError = useAppStore((s) => s.startError);
   const setStartError = useAppStore((s) => s.setStartError);
+  const setPresetStore = useAppStore((s) => s.setPresetStore);
 
   const logsEndRef = useRef<HTMLDivElement>(null);
+  const [savePresetName, setSavePresetName] = useState<string | null>(null);
 
   // Load models on mount
   useEffect(() => {
@@ -94,6 +96,26 @@ export function Server() {
   const handleStop = async () => {
     try {
       await api.stopServer();
+    } catch (e) {
+      setStartError(String(e));
+    }
+  };
+
+  const handleSavePreset = async () => {
+    if (!savePresetName || !savePresetName.trim()) {
+      setStartError("Preset name is required");
+      return;
+    }
+    if (!config.model_path) {
+      setStartError("Pick a model first");
+      return;
+    }
+    try {
+      await api.createPreset(savePresetName.trim(), config.model_path, config.host, config.port);
+      const store = await api.listPresets();
+      setPresetStore(store.presets, store.default_id);
+      setSavePresetName(null);
+      setStartError(null);
     } catch (e) {
       setStartError(String(e));
     }
@@ -187,11 +209,11 @@ export function Server() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-zinc-800 flex gap-2">
+          <div className="pt-4 border-t border-zinc-800 space-y-2">
             {running ? (
               <button
                 onClick={handleStop}
-                className="flex-1 px-4 py-2.5 text-sm bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
+                className="w-full px-4 py-2.5 text-sm bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
               >
                 Stop server
               </button>
@@ -199,10 +221,42 @@ export function Server() {
               <button
                 onClick={handleStart}
                 disabled={isStarting || !config.model_path}
-                className="flex-1 px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
+                className="w-full px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
               >
                 {isStarting ? "Starting..." : "Start server"}
               </button>
+            )}
+            {savePresetName === null ? (
+              <button
+                onClick={() => setSavePresetName("")}
+                disabled={!config.model_path}
+                className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700"
+              >
+                Save current config as preset
+              </button>
+            ) : (
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Preset name"
+                  value={savePresetName}
+                  onChange={(e) => setSavePresetName(e.target.value)}
+                  autoFocus
+                  className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-3 py-2 text-xs"
+                />
+                <button
+                  onClick={handleSavePreset}
+                  className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded"
+                >
+                  Save
+                </button>
+                <button
+                  onClick={() => setSavePresetName(null)}
+                  className="px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
+                >
+                  Cancel
+                </button>
+              </div>
             )}
           </div>
         </div>

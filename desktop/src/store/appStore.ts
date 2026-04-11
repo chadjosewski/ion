@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { CatalogEntry, MlxModel, ServerConfig, ServerStatus } from "../api/tauri";
+import type {
+  CatalogEntry,
+  MlxModel,
+  Preset,
+  ServerConfig,
+  ServerStatus,
+} from "../api/tauri";
 
 export type Page = "dashboard" | "models" | "server" | "presets" | "doctor" | "settings";
 
@@ -52,6 +58,11 @@ interface AppState {
   setDownload: (d: DownloadState | null) => void;
   patchDownload: (patch: Partial<DownloadState>) => void;
 
+  // Presets
+  presets: Preset[];
+  defaultPresetId: string | null;
+  setPresetStore: (presets: Preset[], defaultId: string | null) => void;
+
   // Logs (bounded circular buffer)
   logs: LogLine[];
   appendLog: (line: LogLine) => void;
@@ -91,6 +102,10 @@ export const useAppStore = create<AppState>((set) => ({
   setDownload: (download) => set({ download }),
   patchDownload: (patch) =>
     set((s) => (s.download ? { download: { ...s.download, ...patch } } : s)),
+
+  presets: [],
+  defaultPresetId: null,
+  setPresetStore: (presets, defaultPresetId) => set({ presets, defaultPresetId }),
 
   logs: [],
   appendLog: (line) =>

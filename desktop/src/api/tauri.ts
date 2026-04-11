@@ -91,6 +91,41 @@ export interface DoctorReport {
   fail_count: number;
 }
 
+export interface Preset {
+  id: string;
+  name: string;
+  model_path: string;
+  host: string;
+  port: number;
+  created_at: number;
+}
+
+export interface PresetStore {
+  presets: Preset[];
+  default_id: string | null;
+}
+
+export interface Settings {
+  default_host: string;
+  default_port: number;
+}
+
+export interface EnvironmentInfo {
+  models_dir: string;
+  venv_path: string;
+  presets_path: string;
+  settings_path: string;
+  app_version: string;
+}
+
+export interface LaunchAgentStatus {
+  installed: boolean;
+  plist_path: string;
+  label: string;
+  loaded: boolean;
+  bound_preset_name: string | null;
+}
+
 export const api = {
   getHardwareInfo: () => invoke<HardwareInfo>("get_hardware_info"),
 
@@ -112,6 +147,27 @@ export const api = {
   downloadModel: (repoId: string) => invoke<void>("download_model", { repoId }),
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
+
+  listPresets: () => invoke<PresetStore>("list_presets"),
+
+  createPreset: (name: string, modelPath: string, host: string, port: number) =>
+    invoke<Preset>("create_preset", { name, modelPath, host, port }),
+
+  updatePreset: (id: string, name: string, modelPath: string, host: string, port: number) =>
+    invoke<Preset>("update_preset", { id, name, modelPath, host, port }),
+
+  deletePreset: (id: string) => invoke<void>("delete_preset", { id }),
+
+  setDefaultPreset: (id: string | null) => invoke<void>("set_default_preset", { id }),
+
+  getSettings: () => invoke<Settings>("get_settings"),
+  updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
+  getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
+  clearHfToken: () => invoke<void>("clear_hf_token"),
+  clearAllPresets: () => invoke<void>("clear_all_presets"),
+  getLaunchAgentStatus: () => invoke<LaunchAgentStatus>("get_launchagent_status"),
+  installLaunchAgent: () => invoke<LaunchAgentStatus>("install_launchagent"),
+  removeLaunchAgent: () => invoke<LaunchAgentStatus>("remove_launchagent"),
 };
 
 export const events = {

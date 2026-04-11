@@ -21,6 +21,19 @@ pub fn run() {
             commands::models::check_hf_auth,
             commands::models::download_model,
             commands::doctor::run_doctor_checks,
+            commands::presets::list_presets,
+            commands::presets::create_preset,
+            commands::presets::update_preset,
+            commands::presets::delete_preset,
+            commands::presets::set_default_preset,
+            commands::settings::get_settings,
+            commands::settings::update_settings,
+            commands::settings::get_environment_info,
+            commands::settings::clear_hf_token,
+            commands::settings::clear_all_presets,
+            commands::settings::get_launchagent_status,
+            commands::settings::install_launchagent,
+            commands::settings::remove_launchagent,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Herd");

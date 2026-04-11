@@ -1,0 +1,338 @@
+import { useEffect, useState } from "react";
+import { api, type Preset } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+
+interface FormState {
+  id: string | null; // null = create, otherwise edit
+  name: string;
+  model_path: string;
+  host: string;
+  port: number;
+}
+
+const blankForm: FormState = {
+  id: null,
+  name: "",
+  model_path: "",
+  host: "127.0.0.1",
+  port: 8080,
+};
+
+export function Presets() {
+  const presets = useAppStore((s) => s.presets);
+  const defaultPresetId = useAppStore((s) => s.defaultPresetId);
+  const setPresetStore = useAppStore((s) => s.setPresetStore);
+  const models = useAppStore((s) => s.models);
+  const setModels = useAppStore((s) => s.setModels);
+  const setServerConfig = useAppStore((s) => s.setServerConfig);
+  const setPage = useAppStore((s) => s.setPage);
+
+  const [form, setForm] = useState<FormState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+
+  const refresh = async () => {
+    try {
+      const [store, modelList] = await Promise.all([
+        api.listPresets(),
+        api.listMlxModels(),
+      ]);
+      setPresetStore(store.presets, store.default_id);
+      setModels(modelList);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const startCreate = () => {
+    setError(null);
+    setForm({
+      ...blankForm,
+      model_path: models[0]?.path ?? "",
+    });
+  };
+
+  const startEdit = (p: Preset) => {
+    setError(null);
+    setForm({
+      id: p.id,
+      name: p.name,
+      model_path: p.model_path,
+      host: p.host,
+      port: p.port,
+    });
+  };
+
+  const handleSave = async () => {
+    if (!form) return;
+    if (!form.name.trim()) {
+      setError("Name is required");
+      return;
+    }
+    if (!form.model_path) {
+      setError("Pick a model");
+      return;
+    }
+    try {
+      if (form.id) {
+        await api.updatePreset(form.id, form.name.trim(), form.model_path, form.host, form.port);
+      } else {
+        await api.createPreset(form.name.trim(), form.model_path, form.host, form.port);
+      }
+      setForm(null);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleDelete = (id: string) => {
+    if (pendingDelete !== id) {
+      setPendingDelete(id);
+      return;
+    }
+    (async () => {
+      try {
+        await api.deletePreset(id);
+        setPendingDelete(null);
+        await refresh();
+      } catch (e) {
+        setError(String(e));
+        setPendingDelete(null);
+      }
+    })();
+  };
+
+  const handleSetDefault = async (id: string) => {
+    try {
+      await api.setDefaultPreset(id);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleLaunch = async (p: Preset) => {
+    // Stop any running server first
+    try {
+      await api.stopServer();
+    } catch {
+      // ignore — no-op if nothing was running
+    }
+    setServerConfig({
+      model_path: p.model_path,
+      host: p.host,
+      port: p.port,
+    });
+    try {
+      await api.startServer({
+        model_path: p.model_path,
+        host: p.host,
+        port: p.port,
+      });
+      setPage("server");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const modelName = (path: string) => {
+    const found = models.find((m) => m.path === path);
+    return found?.name ?? path.split("/").pop() ?? path;
+  };
+
+  return (
+    <div className="px-8 py-6">
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Presets</h1>
+          <p className="text-xs text-zinc-500 mt-1">
+            Saved server configurations for one-click launch
+          </p>
+        </div>
+        <button
+          onClick={startCreate}
+          disabled={form !== null}
+          className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg flex items-center gap-2"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          New preset
+        </button>
+      </div>
+
+      {error && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
+          {error}
+        </div>
+      )}
+
+      {/* Create/Edit form */}
+      {form && (
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
+          <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">
+            {form.id ? "Edit preset" : "New preset"}
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1.5">Name</label>
+              <input
+                type="text"
+                placeholder="e.g. Nemotron Super default"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                autoFocus
+                className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1.5">Model</label>
+              {models.length === 0 ? (
+                <div className="text-xs text-zinc-500 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2">
+                  No models available. Download one from the Models page first.
+                </div>
+              ) : (
+                <select
+                  value={form.model_path}
+                  onChange={(e) => setForm({ ...form, model_path: e.target.value })}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs"
+                >
+                  {models.map((m) => (
+                    <option key={m.path} value={m.path}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
+                <input
+                  type="text"
+                  value={form.host}
+                  onChange={(e) => setForm({ ...form, host: e.target.value })}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
+                <input
+                  type="number"
+                  value={form.port}
+                  onChange={(e) =>
+                    setForm({ ...form, port: parseInt(e.target.value || "8080", 10) })
+                  }
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                onClick={handleSave}
+                className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg"
+              >
+                {form.id ? "Save changes" : "Create preset"}
+              </button>
+              <button
+                onClick={() => setForm(null)}
+                className="px-4 py-2 text-sm bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg border border-zinc-700"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* List */}
+      {presets.length === 0 && !form ? (
+        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-8 text-center">
+          <div className="text-sm text-zinc-400 mb-1">No presets yet</div>
+          <div className="text-xs text-zinc-600">
+            Create a preset to launch a model configuration with one click.
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {presets.map((p) => {
+            const isDefault = defaultPresetId === p.id;
+            const isPendingDelete = pendingDelete === p.id;
+            return (
+              <div key={p.id} className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <div className="text-base font-semibold truncate">{p.name}</div>
+                      {isDefault && (
+                        <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider bg-sky-500/10 text-sky-400 border border-sky-500/30 rounded">
+                          Default
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-xs text-zinc-400 truncate">
+                      {modelName(p.model_path)} · {p.host}:{p.port}
+                    </div>
+                    <div className="text-[10px] text-zinc-600 mono truncate mt-0.5">
+                      {p.model_path}
+                    </div>
+                  </div>
+                  <div className="flex gap-2 flex-shrink-0">
+                    <button
+                      onClick={() => handleLaunch(p)}
+                      className="px-3 py-1.5 text-xs bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 rounded border border-cyan-500/30 font-semibold"
+                    >
+                      Launch
+                    </button>
+                    <button
+                      onClick={() => startEdit(p)}
+                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 rounded border border-zinc-700"
+                    >
+                      Edit
+                    </button>
+                    {!isDefault && (
+                      <button
+                        onClick={() => handleSetDefault(p.id)}
+                        className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-400 rounded border border-zinc-700"
+                      >
+                        Set default
+                      </button>
+                    )}
+                    {isPendingDelete && (
+                      <button
+                        onClick={() => setPendingDelete(null)}
+                        className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleDelete(p.id)}
+                      className={`px-3 py-1.5 text-xs rounded border font-semibold ${
+                        isPendingDelete
+                          ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"
+                          : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
+                      }`}
+                    >
+                      {isPendingDelete ? "Confirm" : "Delete"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
