@@ -70,13 +70,15 @@ export function Sidebar() {
   const page = useAppStore((s) => s.page);
   const setPage = useAppStore((s) => s.setPage);
   const status = useAppStore((s) => s.serverStatus);
+  const platform = useAppStore((s) => s.platform);
+  const overlayTitleBar = platform === null || platform.os === "macos";
 
   const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
   const noDragStyle = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
 
   return (
     <aside className="w-[220px] bg-zinc-950 border-r border-zinc-800 flex flex-col flex-shrink-0">
-      <div style={dragStyle} className="h-9 w-full" />
+      {overlayTitleBar && <div style={dragStyle} className="h-9 w-full" />}
 
       <div style={noDragStyle} className="px-5 py-4 border-b border-zinc-800/50">
         <div className="flex items-center gap-2.5">

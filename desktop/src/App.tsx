@@ -16,6 +16,13 @@ export default function App() {
   const config = useAppStore((s) => s.serverConfig);
   const setDownload = useAppStore((s) => s.setDownload);
   const patchDownload = useAppStore((s) => s.patchDownload);
+  const platform = useAppStore((s) => s.platform);
+  const setPlatform = useAppStore((s) => s.setPlatform);
+
+  // Platform drives engine-specific labels and the title bar layout
+  useEffect(() => {
+    api.getPlatformInfo().then(setPlatform).catch(() => {});
+  }, [setPlatform]);
 
   // Poll HTTP status every 3s
   useEffect(() => {
@@ -152,12 +159,14 @@ export default function App() {
   }, [setDownload, patchDownload]);
 
   const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
+  // macOS uses an overlay title bar; other platforms keep native decorations.
+  const overlayTitleBar = platform === null || platform.os === "macos";
 
   return (
     <div className="flex h-screen bg-zinc-900 text-zinc-100 overflow-hidden">
       <Sidebar />
       <main className="flex-1 overflow-y-auto">
-        <div style={dragStyle} className="h-9 w-full" />
+        {overlayTitleBar && <div style={dragStyle} className="h-9 w-full" />}
         {page === "dashboard" && <Dashboard />}
         {page === "models" && <Models />}
         {page === "server" && <Server />}

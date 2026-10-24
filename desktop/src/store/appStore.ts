@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   CatalogEntry,
   LocalModel,
+  PlatformInfo,
   Preset,
   ServerConfig,
   ServerStatus,
@@ -31,6 +32,10 @@ export interface DownloadState {
 const MAX_LOG_LINES = 500;
 
 interface AppState {
+  // Platform (OS + inference engine), loaded once at startup
+  platform: PlatformInfo | null;
+  setPlatform: (platform: PlatformInfo) => void;
+
   // Navigation
   page: Page;
   setPage: (page: Page) => void;
@@ -76,6 +81,9 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set) => ({
+  platform: null,
+  setPlatform: (platform) => set({ platform }),
+
   page: "dashboard",
   setPage: (page) => set({ page }),
 

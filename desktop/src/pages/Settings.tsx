@@ -18,6 +18,8 @@ export function Settings() {
   const presets = useAppStore((s) => s.presets);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
+  const platform = useAppStore((s) => s.platform);
+  const isLlama = platform?.engine === "llamacpp";
 
   const defaultPreset = presets.find((p) => p.id === defaultPresetId);
 
@@ -163,6 +165,75 @@ export function Settings() {
                   />
                 </div>
               </div>
+              {isLlama && (
+                <div className="pt-3 border-t border-zinc-800/60 space-y-3">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-500">
+                    llama.cpp
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1.5">
+                      llama-server binary
+                    </label>
+                    <input
+                      type="text"
+                      value={settings.llama_server_path ?? ""}
+                      placeholder={env?.llama_server_path ?? "Auto-detect (PATH, Linux-AMD/llama.cpp/build/bin)"}
+                      onChange={(e) =>
+                        setSettings({ ...settings, llama_server_path: e.target.value || null })
+                      }
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1.5">Context size</label>
+                      <input
+                        type="number"
+                        value={settings.ctx_size ?? ""}
+                        onChange={(e) =>
+                          setSettings({ ...settings, ctx_size: optionalInt(e.target.value) })
+                        }
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1.5">GPU layers</label>
+                      <input
+                        type="number"
+                        value={settings.n_gpu_layers ?? ""}
+                        onChange={(e) =>
+                          setSettings({ ...settings, n_gpu_layers: optionalInt(e.target.value) })
+                        }
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1.5">Threads</label>
+                      <input
+                        type="number"
+                        value={settings.threads ?? ""}
+                        placeholder="auto"
+                        onChange={(e) =>
+                          setSettings({ ...settings, threads: optionalInt(e.target.value) })
+                        }
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
+                    <input
+                      type="text"
+                      value={settings.extra_args ?? ""}
+                      placeholder="e.g. --flash-attn on --no-mmap"
+                      onChange={(e) =>
+                        setSettings({ ...settings, extra_args: e.target.value || null })
+                      }
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                    />
+                  </div>
+                </div>
+              )}
               <button
                 onClick={handleSaveServerDefaults}
                 className="px-4 py-2 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg"
@@ -252,8 +323,8 @@ export function Settings() {
             <div className="space-y-2.5 text-xs">
               <PathRow label="Models" value={env.models_dir} />
               {env.venv_path && <PathRow label="Python venv" value={env.venv_path} />}
-              {env.llama_server_path && (
-                <PathRow label="llama-server" value={env.llama_server_path} />
+              {isLlama && (
+                <PathRow label="llama-server" value={env.llama_server_path ?? "Not found"} />
               )}
               <PathRow label="Presets" value={env.presets_path} />
               <PathRow label="Settings" value={env.settings_path} />
@@ -312,7 +383,7 @@ export function Settings() {
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">About</div>
           <div className="text-sm mb-1">Herd {env?.app_version ?? ""}</div>
           <div className="text-[11px] text-zinc-500">
-            Built with Tauri 2 · Rust · React 19 · MLX
+            Built with Tauri 2 · Rust · React 19 · {isLlama ? "llama.cpp" : "MLX"}
           </div>
           <div className="text-[11px] text-zinc-500 mt-0.5">
             Local LLM inference. Full GPU memory. No cloud required.
@@ -321,6 +392,13 @@ export function Settings() {
       </div>
     </div>
   );
+}
+
+/** Parse an optional numeric input; blank means "unset". */
+function optionalInt(value: string): number | null {
+  if (value.trim() === "") return null;
+  const n = parseInt(value, 10);
+  return Number.isNaN(n) ? null : n;
 }
 
 function PathRow({ label, value }: { label: string; value: string }) {

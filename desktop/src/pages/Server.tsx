@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/tauri";
+import { api, type Settings as AppSettings } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
@@ -14,28 +14,49 @@ function formatTime(ts: number): string {
   return d.toTimeString().slice(0, 8);
 }
 
-type LogLevel = "info" | "warn" | "error";
+type LogLevel = "info" | "ok" | "access" | "warn" | "error";
 
-// Classify an mlx_lm.server log line by content.
-// Python writes almost everything to stderr, so we cannot trust the stream alone.
+// Classify an mlx_lm.server or llama-server log line by content.
+// Both write most output to stderr, so we cannot trust the stream alone.
 function classifyLine(message: string): LogLevel {
   // Errors first: tracebacks, explicit ERROR/CRITICAL/FATAL, or HTTP 4xx/5xx.
   if (/Traceback|CRITICAL|FATAL/.test(message)) return "error";
   if (/\b(ERROR|Error)\b/.test(message) && !/UserWarning/.test(message)) return "error";
   if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [45]\d{2} /.test(message)) return "error";
+  // llama-server: "request: POST /v1/chat/completions 127.0.0.1 500", lowercase error/failed
+  // (/health answers 503 while the model loads — expected, not an error.)
+  if (/request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) (?!\/health\b)\S+ \S+ [45]\d{2}\b/.test(message)) return "error";
+  if (/\b(error|failed)\b/i.test(message) && !/UserWarning/.test(message)) return "error";
 
-  // Warnings: Python UserWarning, Warning, or warnings.warn fragments.
+  // Warnings: Python UserWarning, Warning, warnings.warn, or llama.cpp "warn"/"warning".
   if (/UserWarning|Warning:|warnings\.warn/.test(message)) return "warn";
+  if (/\bwarn(ing)?\b/i.test(message)) return "warn";
 
-  // Everything else is info — HTTP 2xx/3xx access lines, " - INFO - ", our own [herd] prefixes, etc.
+  // Milestones: model ready to serve.
+  if (/model loaded|server is listening|\[herd\] server ready/.test(message)) return "ok";
+
+  // HTTP access lines: llama-server log_server_r, uvicorn-style "GET /path HTTP/1.1" 200.
+  if (/log_server_r: request:|request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) /.test(message)) return "access";
+  if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [23]\d{2}\b/.test(message)) return "access";
+
+  // Everything else is info — " - INFO - ", load progress, our own [herd] prefixes, etc.
   return "info";
 }
 
 const LEVEL_STYLES: Record<LogLevel, { label: string; color: string }> = {
   info: { label: "INFO", color: "text-cyan-400" },
+  ok: { label: "OK  ", color: "text-sky-400" },
+  access: { label: "HTTP", color: "text-zinc-500" },
   warn: { label: "WARN", color: "text-orange-400" },
   error: { label: "ERR ", color: "text-rose-400" },
 };
+
+/** Parse an optional numeric input; blank means "use the default". */
+function optionalInt(value: string): number | null {
+  if (value.trim() === "") return null;
+  const n = parseInt(value, 10);
+  return Number.isNaN(n) ? null : n;
+}
 
 export function Server() {
   const status = useAppStore((s) => s.serverStatus);
@@ -50,7 +71,10 @@ export function Server() {
   const startError = useAppStore((s) => s.startError);
   const setStartError = useAppStore((s) => s.setStartError);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
+  const platform = useAppStore((s) => s.platform);
+  const isLlama = platform?.engine === "llamacpp";
 
+  const [defaults, setDefaults] = useState<AppSettings | null>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const [savePresetName, setSavePresetName] = useState<string | null>(null);
 
@@ -68,6 +92,12 @@ export function Server() {
       .catch((e) => setStartError(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Settings supply the llama.cpp defaults shown as placeholders
+  useEffect(() => {
+    if (!isLlama) return;
+    api.getSettings().then(setDefaults).catch(() => {});
+  }, [isLlama]);
 
   // Auto-scroll logs
   useEffect(() => {
@@ -213,6 +243,63 @@ export function Server() {
                 />
               </div>
             </div>
+
+            {isLlama && (
+              <div className="pt-3 border-t border-zinc-800/60 space-y-3">
+                <div className="text-[11px] uppercase tracking-wider text-zinc-500">
+                  llama.cpp options
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1.5">Context size</label>
+                    <input
+                      type="number"
+                      value={config.ctx_size ?? ""}
+                      placeholder={String(defaults?.ctx_size ?? "default")}
+                      onChange={(e) => setConfig({ ctx_size: optionalInt(e.target.value) })}
+                      disabled={running}
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1.5">GPU layers</label>
+                    <input
+                      type="number"
+                      value={config.n_gpu_layers ?? ""}
+                      placeholder={String(defaults?.n_gpu_layers ?? "default")}
+                      onChange={(e) => setConfig({ n_gpu_layers: optionalInt(e.target.value) })}
+                      disabled={running}
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1.5">Threads</label>
+                    <input
+                      type="number"
+                      value={config.threads ?? ""}
+                      placeholder={defaults?.threads != null ? String(defaults.threads) : "auto"}
+                      onChange={(e) => setConfig({ threads: optionalInt(e.target.value) })}
+                      disabled={running}
+                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
+                  <input
+                    type="text"
+                    value={config.extra_args ?? ""}
+                    placeholder={defaults?.extra_args || "e.g. --flash-attn on --no-mmap"}
+                    onChange={(e) => setConfig({ extra_args: e.target.value || null })}
+                    disabled={running}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                  />
+                </div>
+                <div className="text-[10px] text-zinc-600">
+                  Blank fields use the defaults from Settings. Saved with presets.
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="pt-4 border-t border-zinc-800 space-y-2">

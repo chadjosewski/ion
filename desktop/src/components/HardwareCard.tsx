@@ -1,10 +1,18 @@
 import type { HardwareInfo } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+
+function gb(bytes: number | null): string | null {
+  return bytes === null ? null : `${Math.round(bytes / 1024 / 1024 / 1024)} GB`;
+}
 
 interface Props {
   hardware: HardwareInfo | null;
 }
 
 export function HardwareCard({ hardware }: Props) {
+  const platform = useAppStore((s) => s.platform);
+  const isLlama = platform?.engine === "llamacpp";
+
   if (!hardware) {
     return (
       <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 animate-pulse">
@@ -30,7 +38,7 @@ export function HardwareCard({ hardware }: Props) {
     <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
       <div className="flex items-center justify-between mb-3">
         <div className="text-xs uppercase tracking-wider text-zinc-500">Hardware</div>
-        <div className="text-[10px] text-cyan-400">Metal ready</div>
+        <div className="text-[10px] text-cyan-400">{isLlama ? "Vulkan" : "Metal ready"}</div>
       </div>
       <div className="text-lg font-semibold mb-1 truncate">{hardware.platform_family}</div>
       <div className="text-xs text-zinc-400 mb-4 truncate">
@@ -38,6 +46,16 @@ export function HardwareCard({ hardware }: Props) {
           ? `${hardware.memory_bandwidth} unified bandwidth`
           : hardware.gpu_name ?? "No GPU detected"}
       </div>
+      {isLlama && (hardware.gpu_memory_bytes !== null || hardware.gpu_gtt_bytes !== null) && (
+        <div className="text-[10px] text-zinc-500 mono -mt-3 mb-4 truncate">
+          {[
+            gb(hardware.gpu_memory_bytes) && `VRAM ${gb(hardware.gpu_memory_bytes)}`,
+            gb(hardware.gpu_gtt_bytes) && `GTT ${gb(hardware.gpu_gtt_bytes)}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      )}
       <div className="text-xs text-zinc-500 mb-1.5">Memory used</div>
       <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden mb-1">
         <div className="h-full bg-sky-500 transition-all" style={{ width: `${usedPct}%` }} />

@@ -6,6 +6,8 @@ import { StatusHero } from "../components/StatusHero";
 
 export function Dashboard() {
   const status = useAppStore((s) => s.serverStatus);
+  const platform = useAppStore((s) => s.platform);
+  const isLlama = platform?.engine === "llamacpp";
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +43,9 @@ export function Dashboard() {
           {status?.model_id ? (
             <>
               <div className="text-lg font-semibold mb-1 truncate">{status.model_id}</div>
-              <div className="text-xs text-zinc-400">Serving via MLX</div>
+              <div className="text-xs text-zinc-400">
+                Serving via {isLlama ? "llama.cpp (Vulkan)" : "MLX"}
+              </div>
             </>
           ) : (
             <>
@@ -76,7 +80,10 @@ export function Dashboard() {
         <div className="px-5 py-4 text-xs text-zinc-400 space-y-1 mono">
           {hardware ? (
             <>
-              <div>Chip: {hardware.cpu_name}</div>
+              <div>
+                {isLlama ? "CPU" : "Chip"}: {hardware.cpu_name}
+              </div>
+              {isLlama && <div>GPU: {hardware.gpu_name ?? "not detected"}</div>}
               <div>
                 {hardware.os_name}: {hardware.os_version}
               </div>

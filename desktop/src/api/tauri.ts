@@ -16,6 +16,11 @@ export interface HardwareInfo {
   memory_pressure: "normal" | "warn" | "critical";
 }
 
+export interface PlatformInfo {
+  os: string; // "macos" | "linux" | ...
+  engine: "mlx" | "llamacpp";
+}
+
 export interface ServerStatus {
   running: boolean;
   endpoint: string;
@@ -152,6 +157,8 @@ export interface AutostartStatus {
 }
 
 export const api = {
+  getPlatformInfo: () => invoke<PlatformInfo>("get_platform_info"),
+
   getHardwareInfo: () => invoke<HardwareInfo>("get_hardware_info"),
 
   checkServerStatus: (host: string, port: number) =>

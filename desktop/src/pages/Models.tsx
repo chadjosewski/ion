@@ -19,6 +19,9 @@ export function Models() {
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
 
+  const platform = useAppStore((s) => s.platform);
+  const isLlama = platform?.engine === "llamacpp";
+
   const serverConfig = useAppStore((s) => s.serverConfig);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
 
@@ -97,8 +100,6 @@ export function Models() {
     }
   };
 
-  // GGUF catalogs carry quant tags; MLX repos are downloaded whole.
-  const ggufCatalog = catalog.some((c) => c.quants.length > 0);
   const selectedEntry = catalog.find((c) => c.repo_id === selectedRepo);
 
   const handleStartDownload = async () => {
@@ -182,7 +183,7 @@ export function Models() {
           <div className="space-y-4">
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5">
-                Recommended models (MLX format)
+                Recommended models ({isLlama ? "GGUF" : "MLX format"})
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {catalog.map((entry) => (
@@ -243,7 +244,7 @@ export function Models() {
                 onChange={(e) => setCustomRepo(e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
               />
-              {ggufCatalog && customRepo && (
+              {isLlama && customRepo && (
                 <input
                   type="text"
                   placeholder="Quant filter, e.g. Q4_K_M (blank downloads every file)"
@@ -305,7 +306,8 @@ export function Models() {
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-8 text-center">
           <div className="text-sm text-zinc-400 mb-1">No models yet</div>
           <div className="text-xs text-zinc-600">
-            Click "Download model" above to get started with Nemotron Super.
+            Click "Download model" above to get started with{" "}
+            {isLlama ? "gpt-oss 120B" : "Nemotron Super"}.
           </div>
         </div>
       ) : (
