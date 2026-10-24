@@ -36,9 +36,12 @@ SERVER_PORT="${SERVER_PORT:-8080}"
 OPEN_BROWSER="${OPEN_BROWSER:-1}"
 ENABLE_LOGGING="${ENABLE_LOGGING:-1}"
 LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
+# RAM left to the OS when sizing the GPU memory pool (ttm limits)
+OS_MEM_RESERVE_GB="${OS_MEM_RESERVE_GB:-8}"
 
 # Flag files for idempotent setup
-KERNEL_FLAG_FILE="${SCRIPT_DIR}/.kernel-params-applied"
+# v2: ttm.pages_limit/page_pool_size added, so older setups re-run the check
+KERNEL_FLAG_FILE="${SCRIPT_DIR}/.kernel-params-applied-v2"
 # v2: package list gained vulkan-tools/libcurl-devel, so older setups re-run the install
 DEPS_FLAG_FILE="${SCRIPT_DIR}/.deps-installed-v2"
 
@@ -270,6 +273,9 @@ GPU_NAME="Unknown"
 GPU_DRIVER="Unknown"
 GPU_ARCH="Unknown"
 GPU_VRAM_MB=0
+GPU_GTT_MB=0        # GTT = system RAM the GPU may map (large on APUs)
+GPU_POOL_MB=0       # usable GPU memory = VRAM + GTT
+GPU_TYPE="Unknown"  # Vulkan deviceType (INTEGRATED_GPU on APUs)
 SYS_RAM_MB=0
 UNIFIED_MEM=0
 
@@ -277,6 +283,10 @@ detect_gpu() {
     GPU_NAME="Unknown"
     GPU_DRIVER="Unknown"
     GPU_ARCH="Unknown"
+    GPU_TYPE="Unknown"
+    GPU_VRAM_MB=0
+    GPU_GTT_MB=0
+    GPU_POOL_MB=0
 
     if ! command -v vulkaninfo &>/dev/null; then
         log_warn "vulkaninfo not found — cannot detect GPU."
@@ -310,13 +320,27 @@ detect_gpu() {
         GPU_ARCH="$(echo "$info_line" | sed 's/.*=\s*//')"
     fi
 
-    # Try to get GPU VRAM from sysfs (discrete AMD GPUs)
-    local vram_path=""
+    # Parse device type (INTEGRATED_GPU on APUs)
+    local type_line=""
+    type_line="$(echo "$vk_summary" | grep -i "deviceType" | head -n1)" || true
+    if [[ -n "$type_line" ]]; then
+        GPU_TYPE="$(echo "$type_line" | sed 's/.*=\s*//')"
+    fi
+
+    # Read VRAM and GTT from the amdgpu sysfs device dir. On an APU (Strix Halo)
+    # VRAM is only the BIOS carve-out; GTT is the system RAM the GPU can map, so
+    # the usable pool is VRAM + GTT.
+    local vram_path="" dev_dir=""
     vram_path="$(find /sys/class/drm/card*/device/ -name "mem_info_vram_total" 2>/dev/null | head -n1)" || true
     if [[ -n "$vram_path" && -f "$vram_path" ]]; then
-        local vram_bytes
+        local vram_bytes gtt_bytes
         vram_bytes="$(cat "$vram_path")"
         GPU_VRAM_MB=$(( vram_bytes / 1024 / 1024 ))
+        dev_dir="$(dirname "$vram_path")"
+        if [[ -f "$dev_dir/mem_info_gtt_total" ]]; then
+            gtt_bytes="$(cat "$dev_dir/mem_info_gtt_total")"
+            GPU_GTT_MB=$(( gtt_bytes / 1024 / 1024 ))
+        fi
     fi
 
     # Fallback: try nvidia-smi for NVIDIA systems
@@ -329,7 +353,11 @@ detect_gpu() {
         fi
     fi
 
+    GPU_POOL_MB=$(( GPU_VRAM_MB + GPU_GTT_MB ))
+
     log_info "GPU: $GPU_NAME | Driver: $GPU_DRIVER | Arch: $GPU_ARCH"
+    [[ "$GPU_POOL_MB" -gt 0 ]] && log_info "GPU memory: VRAM ${GPU_VRAM_MB} MB + GTT $GPU_GTT_MB MB = ${GPU_POOL_MB} MB usable"
+    return 0
 }
 
 detect_system_ram() {
@@ -342,12 +370,19 @@ detect_system_ram() {
 
 detect_unified_memory() {
     UNIFIED_MEM=0
-    # RADV on Ryzen AI MAX (APU) = unified memory.
-    # BIOS may split 128 GB so only ~64 GB shows as system RAM (the other half
-    # is the iGPU's VRAM pool), so we use 32 GB as the floor, not 64 GB.
-    if [[ "$GPU_DRIVER" =~ [Rr][Aa][Dd][Vv] ]] && [[ "$SYS_RAM_MB" -ge 32768 ]]; then
-        UNIFIED_MEM=1
-        log_info "Unified memory detected (${SYS_RAM_MB} MB system RAM, APU shared pool)"
+    # RADV on an APU (Ryzen AI MAX) = unified memory. MemTotal alone is not a
+    # reliable signal: the BIOS may carve most of the 128 GB out as VRAM, leaving
+    # little visible system RAM, and a discrete GPU on a big-RAM box would pass
+    # a plain RAM check. So treat it as unified when Vulkan reports an integrated
+    # GPU, or GTT exceeds VRAM (small carve-out + big shared pool), or - if neither
+    # is readable - system RAM + VRAM together reach 32 GB.
+    if [[ "$GPU_DRIVER" =~ [Rr][Aa][Dd][Vv] ]]; then
+        if [[ "$GPU_TYPE" =~ INTEGRATED ]] \
+            || [[ "$GPU_GTT_MB" -gt "$GPU_VRAM_MB" ]] \
+            || [[ "$GPU_TYPE" == "Unknown" && "$GPU_GTT_MB" -eq 0 && $(( SYS_RAM_MB + GPU_VRAM_MB )) -ge 32768 ]]; then
+            UNIFIED_MEM=1
+            log_info "Unified memory detected (RAM ${SYS_RAM_MB} MB, GPU pool ${GPU_POOL_MB} MB, APU shared pool)"
+        fi
     fi
 }
 
@@ -365,23 +400,40 @@ setup_kernel_params() {
 
     local cmdline
     cmdline="$(cat /proc/cmdline)"
-    local needs_update=0
+    local -a missing_args=()
 
     if ! echo "$cmdline" | grep -q "amdgpu.sg_display=0"; then
-        needs_update=1
+        missing_args+=("amdgpu.sg_display=0")
     fi
     if ! echo "$cmdline" | grep -q "amdgpu.noretry=0"; then
-        needs_update=1
+        missing_args+=("amdgpu.noretry=0")
     fi
 
-    if [[ "$needs_update" -eq 0 ]]; then
+    # TTM limits cap how much system RAM the GPU can map (GTT). Default is about
+    # half of RAM, which starves large models on a unified-memory APU. Values are
+    # 4 KiB pages: (MemTotal - OS_MEM_RESERVE_GB) / 4 KiB. A user-set value is kept.
+    local total_kb pool_pages
+    total_kb="$(awk '/MemTotal/ { print $2 }' /proc/meminfo 2>/dev/null)" || total_kb=0
+    pool_pages=$(( (total_kb - OS_MEM_RESERVE_GB * 1024 * 1024) / 4 ))
+    if [[ "$pool_pages" -le 0 ]]; then
+        log_warn "System RAM too small for ttm limits with ${OS_MEM_RESERVE_GB} GB OS reserve. Skipping ttm params."
+    else
+        if ! echo "$cmdline" | grep -q "ttm.pages_limit="; then
+            missing_args+=("ttm.pages_limit=${pool_pages}")
+        fi
+        if ! echo "$cmdline" | grep -q "ttm.page_pool_size="; then
+            missing_args+=("ttm.page_pool_size=${pool_pages}")
+        fi
+    fi
+
+    if [[ "${#missing_args[@]}" -eq 0 ]]; then
         log_info "Kernel parameters already set in boot config."
         touch "$KERNEL_FLAG_FILE"
         return 0
     fi
 
-    log_warn "Kernel parameters amdgpu.sg_display=0 and amdgpu.noretry=0 are not set."
-    log_warn "These are recommended for stable GPU offloading on the Ryzen AI MAX."
+    log_warn "Kernel parameters not set: ${missing_args[*]}"
+    log_warn "These are recommended for stable GPU offloading and a full-size unified memory pool on the Ryzen AI MAX."
     echo ""
 
     if ! confirm_yes_no "Apply kernel parameters via grubby? (requires sudo)"; then
@@ -389,7 +441,7 @@ setup_kernel_params() {
         return 0
     fi
 
-    sudo grubby --update-kernel=ALL --args="amdgpu.sg_display=0 amdgpu.noretry=0" || {
+    sudo grubby --update-kernel=ALL --args="${missing_args[*]}" || {
         log_error "Failed to update kernel parameters."
         return 1
     }
@@ -398,6 +450,7 @@ setup_kernel_params() {
     log_info "Kernel parameters applied."
     log_warn "A REBOOT is required for kernel parameters to take effect."
 }
+
 
 # ============================================================================
 # Section H: System dependency installation
@@ -521,33 +574,45 @@ apply_runtime_profile() {
 }
 
 _apply_unified_profile() {
-    # Model-size-relative tiers for unified memory (128GB shared)
-    local model_gb_int
+    # Tiers are based on headroom = measured GPU pool (VRAM + GTT) minus model size.
+    # On a full 128 GB pool this reproduces the old fixed model-size cutoffs
+    # (20 / 50 / 80 / 110 GB); a smaller pool (BIOS carve-out, no ttm params)
+    # shifts the tiers down automatically.
+    local model_gb_int pool_gb headroom_gb
     model_gb_int="${MODEL_SIZE_GB%%.*}"
     [[ -z "$model_gb_int" || "$model_gb_int" -eq 0 ]] && model_gb_int=1
 
-    if [[ "$model_gb_int" -lt 20 ]]; then
+    if [[ "$GPU_POOL_MB" -gt 0 ]]; then
+        pool_gb=$(( GPU_POOL_MB / 1024 ))
+    elif [[ "$SYS_RAM_MB" -gt 0 ]]; then
+        pool_gb=$(( SYS_RAM_MB / 1024 ))
+    else
+        pool_gb=128
+    fi
+    headroom_gb=$(( pool_gb - model_gb_int ))
+
+    if [[ "$headroom_gb" -ge 108 ]]; then
         # Small models — fully offloaded, large context
         TRY1_NGL=999; TRY1_CTX=32768
         TRY2_NGL=999; TRY2_CTX=16384
         TRY3_NGL=999; TRY3_CTX=8192
         TRY4_NGL=999; TRY4_CTX=4096
         TRY5_NGL=999; TRY5_CTX=2048
-    elif [[ "$model_gb_int" -lt 50 ]]; then
+    elif [[ "$headroom_gb" -ge 78 ]]; then
         # Medium models — fully offloaded, moderate context
         TRY1_NGL=999; TRY1_CTX=16384
         TRY2_NGL=999; TRY2_CTX=8192
         TRY3_NGL=999; TRY3_CTX=4096
         TRY4_NGL=999; TRY4_CTX=2048
         TRY5_NGL=999; TRY5_CTX=1024
-    elif [[ "$model_gb_int" -lt 80 ]]; then
+    elif [[ "$headroom_gb" -ge 48 ]]; then
         # Large models — fully offloaded, conservative context
         TRY1_NGL=999; TRY1_CTX=8192
         TRY2_NGL=999; TRY2_CTX=4096
         TRY3_NGL=999; TRY3_CTX=2048
         TRY4_NGL=999; TRY4_CTX=1024
         TRY5_NGL=999; TRY5_CTX=512
-    elif [[ "$model_gb_int" -lt 110 ]]; then
+    elif [[ "$headroom_gb" -ge 18 ]]; then
         # XL models — partial offload
         TRY1_NGL=120; TRY1_CTX=4096
         TRY2_NGL=80;  TRY2_CTX=4096
@@ -555,7 +620,7 @@ _apply_unified_profile() {
         TRY4_NGL=0;   TRY4_CTX=2048
         TRY5_NGL=0;   TRY5_CTX=1024
     else
-        # Max models (110GB+) — heavy partial offload
+        # Max models (pool nearly full) — heavy partial offload
         TRY1_NGL=80;  TRY1_CTX=2048
         TRY2_NGL=40;  TRY2_CTX=2048
         TRY3_NGL=20;  TRY3_CTX=1024
@@ -1278,6 +1343,12 @@ doctor_kernel_params() {
     else
         doctor_warn "amdgpu.noretry=0 not set (run setup.sh)"
     fi
+
+    if echo "$cmdline" | grep -q "ttm.pages_limit="; then
+        doctor_ok "ttm.pages_limit set"
+    else
+        doctor_warn "ttm.pages_limit not set - GPU memory capped near half of RAM (run setup.sh)"
+    fi
 }
 
 doctor_gpu() {
@@ -1286,6 +1357,9 @@ doctor_gpu() {
         doctor_ok "GPU detected: $GPU_NAME ($GPU_DRIVER, $GPU_ARCH)"
     else
         doctor_warn "GPU not detected"
+    fi
+    if [[ "$GPU_POOL_MB" -gt 0 ]]; then
+        doctor_ok "GPU memory pool: ${GPU_POOL_MB} MB (VRAM ${GPU_VRAM_MB} + GTT ${GPU_GTT_MB})"
     fi
 }
 
