@@ -60,7 +60,14 @@ export interface LocalModel {
   name: string;
   path: string;
   size_bytes: number;
+  /** Why it cannot be loaded yet (e.g. "missing shard 2 of 3"); unset when it can. */
+  incomplete?: string | null;
 }
+
+/** What download_model did: finished, or (llama.cpp, no quant filter) waiting for confirmation. */
+export type DownloadOutcome =
+  | { status: "finished"; local_path: string }
+  | { status: "confirm_all"; total_files: number; total_bytes: number };
 
 export interface CatalogEntry {
   repo_id: string;
@@ -154,6 +161,8 @@ export interface Settings {
   n_gpu_layers: number | null;
   threads: number | null;
   extra_args: string | null;
+  /** Add mmap-off and flash-attention flags in the form the llama-server binary accepts. */
+  recommended_flags: boolean;
 }
 
 export interface EnvironmentInfo {
@@ -188,7 +197,12 @@ export const api = {
 
   stopServer: () => invoke<void>("stop_server"),
 
-  listModels: () => invoke<LocalModel[]>("list_models"),
+  /** Models that can be loaded (for pickers). */
+  listModels: () =>
+    invoke<LocalModel[]>("list_models").then((all) => all.filter((m) => !m.incomplete)),
+
+  /** Every model on disk, incomplete split sets included (Models page). */
+  listAllModels: () => invoke<LocalModel[]>("list_models"),
 
   deleteModel: (path: string) => invoke<void>("delete_model", { path }),
 
@@ -196,8 +210,8 @@ export const api = {
 
   checkHfAuth: () => invoke<boolean>("check_hf_auth"),
 
-  downloadModel: (repoId: string, quant: string | null) =>
-    invoke<void>("download_model", { repoId, quant }),
+  downloadModel: (repoId: string, quant: string | null, confirmAll = false) =>
+    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll }),
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 

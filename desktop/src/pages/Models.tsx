@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api/tauri";
+import { api, type LocalModel } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
@@ -7,6 +7,13 @@ function formatBytes(bytes: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.floor(Math.log(bytes) / Math.log(1024));
   return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
+}
+
+/** A whole-repo download (llama.cpp, no quant filter) waiting for its confirming click. */
+interface PendingAll {
+  repo: string;
+  files: number;
+  bytes: number;
 }
 
 export function Models() {
@@ -33,16 +40,28 @@ export function Models() {
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState<LocalModel[]>([]);
+  const [pendingAll, setPendingAll] = useState<PendingAll | null>(null);
+  const [sizing, setSizing] = useState(false);
+
+  // The store keeps loadable models only (the Server and Presets pickers read
+  // it); incomplete split sets are listed here so they can be deleted.
+  const applyModels = (all: LocalModel[]) => {
+    const ready = all.filter((m) => !m.incomplete);
+    setModels(ready);
+    setIncomplete(all.filter((m) => m.incomplete));
+    return ready;
+  };
 
   // Load list + catalog + auth on mount
   const refresh = async () => {
     try {
       const [list, cat, authed] = await Promise.all([
-        api.listModels(),
+        api.listAllModels(),
         api.listModelCatalog(),
         api.checkHfAuth(),
       ]);
-      setModels(list);
+      applyModels(list);
       setCatalog(cat);
       setHfAuthed(authed);
       if (cat.length > 0 && !selectedRepo) {
@@ -59,16 +78,22 @@ export function Models() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Refresh models when a download finishes
+  // Refresh models when a download ends; a cut-off split set shows as incomplete
   useEffect(() => {
-    if (download?.status === "finished") {
-      api.listModels().then(setModels).catch(() => {});
+    if (download?.status === "finished" || download?.status === "error") {
+      api.listAllModels().then(applyModels).catch(() => {});
     }
-  }, [download?.status, setModels]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [download?.status]);
+
+  // Another repo or filter needs a new size check before a whole-repo download
+  useEffect(() => {
+    setPendingAll(null);
+  }, [customRepo, customQuant, selectedRepo, selectedQuant]);
 
   const totalSize = useMemo(
-    () => models.reduce((a, m) => a + m.size_bytes, 0),
-    [models]
+    () => [...models, ...incomplete].reduce((a, m) => a + m.size_bytes, 0),
+    [models, incomplete]
   );
 
   const handleDeleteClick = (path: string) => {
@@ -87,8 +112,7 @@ export function Models() {
     setDeleting(path);
     try {
       await api.deleteModel(path);
-      const next = await api.listModels();
-      setModels(next);
+      const next = applyModels(await api.listAllModels());
       // If the deleted model was selected in Server config, clear it
       if (serverConfig.model_path === path) {
         setServerConfig({ model_path: next[0]?.path ?? "" });
@@ -116,6 +140,27 @@ export function Models() {
       return;
     }
     setError(null);
+
+    // With no quant filter a GGUF repo downloads every file: the first click
+    // fetches the total size, the confirming second click starts the download.
+    const wholeRepo = isLlama && quant === null;
+    if (wholeRepo && pendingAll?.repo !== repo) {
+      setDownload(null);
+      setSizing(true);
+      try {
+        const outcome = await api.downloadModel(repo, null);
+        if (outcome.status === "confirm_all") {
+          setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+        }
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSizing(false);
+      }
+      return;
+    }
+
+    setPendingAll(null);
     setDownload({
       repo_id: repo,
       current_file: "",
@@ -128,7 +173,7 @@ export function Models() {
       status: "downloading",
     });
     try {
-      await api.downloadModel(repo, quant);
+      await api.downloadModel(repo, quant, wholeRepo);
     } catch (e) {
       // Error event will also fire, but catch here in case
       setError(String(e));
@@ -147,7 +192,8 @@ export function Models() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Models</h1>
           <p className="text-xs text-zinc-500 mt-1">
-            {models.length} {models.length === 1 ? "model" : "models"} ·{" "}
+            {models.length} {models.length === 1 ? "model" : "models"}
+            {incomplete.length > 0 && ` + ${incomplete.length} incomplete`} ·{" "}
             {formatBytes(totalSize)} total · stored in{" "}
             <span className="mono">~/models</span>
           </p>
@@ -247,7 +293,7 @@ export function Models() {
               {isLlama && customRepo && (
                 <input
                   type="text"
-                  placeholder="Quant filter, e.g. Q4_K_M (blank downloads every file)"
+                  placeholder="Quant filter, e.g. Q4_K_M or UD-Q4_K_XL (blank downloads every file)"
                   value={customQuant}
                   onChange={(e) => setCustomQuant(e.target.value)}
                   className="w-full mt-2 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
@@ -255,13 +301,42 @@ export function Models() {
               )}
             </div>
 
-            <button
-              onClick={handleStartDownload}
-              disabled={download?.status === "downloading"}
-              className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
-            >
-              {download?.status === "downloading" ? "Downloading..." : "Start download"}
-            </button>
+            {pendingAll && (
+              <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2">
+                No quant filter: this downloads every file in{" "}
+                <span className="mono">{pendingAll.repo}</span>, {pendingAll.files}{" "}
+                {pendingAll.files === 1 ? "file" : "files"} totalling{" "}
+                {formatBytes(pendingAll.bytes)}. Add a quant filter to fetch just one.
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                onClick={handleStartDownload}
+                disabled={download?.status === "downloading" || sizing}
+                className={`px-4 py-2 text-sm disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg ${
+                  pendingAll
+                    ? "bg-orange-500 hover:bg-orange-400"
+                    : "bg-sky-500 hover:bg-sky-400"
+                }`}
+              >
+                {download?.status === "downloading"
+                  ? "Downloading..."
+                  : sizing
+                  ? "Checking size..."
+                  : pendingAll
+                  ? `Confirm: download all ${formatBytes(pendingAll.bytes)}`
+                  : "Start download"}
+              </button>
+              {pendingAll && (
+                <button
+                  onClick={() => setPendingAll(null)}
+                  className="px-4 py-2 text-sm bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg border border-zinc-700"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -302,7 +377,7 @@ export function Models() {
       )}
 
       {/* Model list */}
-      {models.length === 0 ? (
+      {models.length === 0 && incomplete.length === 0 ? (
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-8 text-center">
           <div className="text-sm text-zinc-400 mb-1">No models yet</div>
           <div className="text-xs text-zinc-600">
@@ -362,35 +437,89 @@ export function Models() {
                       Select
                     </button>
                   )}
-                  {pendingDelete === m.path && (
-                    <button
-                      onClick={() => setPendingDelete(null)}
-                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
-                    >
-                      Cancel
-                    </button>
-                  )}
-                  <button
-                    onClick={() => handleDeleteClick(m.path)}
-                    disabled={deleting === m.path}
-                    className={`px-3 py-1.5 text-xs rounded border font-semibold disabled:opacity-50 ${
-                      pendingDelete === m.path
-                        ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"
-                        : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
-                    }`}
-                  >
-                    {deleting === m.path
-                      ? "Deleting..."
-                      : pendingDelete === m.path
-                      ? "Confirm delete"
-                      : "Delete"}
-                  </button>
+                  <DeleteControls
+                    pending={pendingDelete === m.path}
+                    deleting={deleting === m.path}
+                    onDelete={() => handleDeleteClick(m.path)}
+                    onCancel={() => setPendingDelete(null)}
+                  />
                 </div>
               </div>
             );
           })}
+          {incomplete.map((m) => (
+            <div
+              key={m.path}
+              className="rounded-xl p-4 flex items-center gap-4 bg-zinc-800/40 border border-orange-500/20"
+            >
+              <div className="w-10 h-10 rounded-lg flex items-center justify-center bg-orange-500/10 border border-orange-500/30 text-orange-400">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 16V8L12 3L3 8v8l9 5z" />
+                  <path d="M12 8v5M12 16v.01" />
+                </svg>
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 mb-0.5">
+                  <div className="text-sm font-semibold truncate">{m.name}</div>
+                  <div className="px-2 py-0.5 text-[10px] uppercase tracking-wider bg-orange-500/10 text-orange-400 border border-orange-500/30 rounded">
+                    Incomplete
+                  </div>
+                </div>
+                <div className="text-[11px] text-zinc-500 mono truncate">{m.path}</div>
+                <div className="text-[11px] text-orange-400/80 mt-1">
+                  {formatBytes(m.size_bytes)} · {m.incomplete}. Cannot be loaded until its download
+                  is finished: download it again to resume, or delete it.
+                </div>
+              </div>
+              <div className="flex gap-2 flex-shrink-0 items-center">
+                <DeleteControls
+                  pending={pendingDelete === m.path}
+                  deleting={deleting === m.path}
+                  onDelete={() => handleDeleteClick(m.path)}
+                  onCancel={() => setPendingDelete(null)}
+                />
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
+  );
+}
+
+/** The 2-click inline delete: the first click arms it, the second deletes. */
+function DeleteControls({
+  pending,
+  deleting,
+  onDelete,
+  onCancel,
+}: {
+  pending: boolean;
+  deleting: boolean;
+  onDelete: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <>
+      {pending && (
+        <button
+          onClick={onCancel}
+          className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
+        >
+          Cancel
+        </button>
+      )}
+      <button
+        onClick={onDelete}
+        disabled={deleting}
+        className={`px-3 py-1.5 text-xs rounded border font-semibold disabled:opacity-50 ${
+          pending
+            ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"
+            : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
+        }`}
+      >
+        {deleting ? "Deleting..." : pending ? "Confirm delete" : "Delete"}
+      </button>
+    </>
   );
 }

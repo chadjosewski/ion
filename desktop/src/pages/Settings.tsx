@@ -225,12 +225,43 @@ export function Settings() {
                     <input
                       type="text"
                       value={settings.extra_args ?? ""}
-                      placeholder="e.g. --flash-attn on --no-mmap"
+                      placeholder='e.g. --batch-size 512 --alias "Llama 3.3 70B"'
                       onChange={(e) =>
                         setSettings({ ...settings, extra_args: e.target.value || null })
                       }
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
                     />
+                  </div>
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <div className="text-[11px] text-zinc-400">Recommended flags</div>
+                      <div className="text-[10px] text-zinc-600 mt-0.5">
+                        Turns mmap off (<span className="mono">--load-mode none</span>, or{" "}
+                        <span className="mono">--no-mmap</span> on older builds) and flash attention
+                        on, in the form this llama-server's <span className="mono">--help</span>{" "}
+                        lists. Extra arguments come after them and win.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.recommended_flags}
+                      aria-label="Recommended flags"
+                      onClick={() =>
+                        setSettings({ ...settings, recommended_flags: !settings.recommended_flags })
+                      }
+                      className={`relative flex-shrink-0 w-9 h-5 rounded-full border transition-colors ${
+                        settings.recommended_flags
+                          ? "bg-sky-500 border-sky-400"
+                          : "bg-zinc-800 border-zinc-700"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+                          settings.recommended_flags ? "translate-x-4 bg-zinc-950" : "bg-zinc-500"
+                        }`}
+                      />
+                    </button>
                   </div>
                 </div>
               )}

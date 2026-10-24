@@ -323,7 +323,11 @@ export function Server() {
                   <input
                     type="text"
                     value={config.extra_args ?? ""}
-                    placeholder={defaults?.extra_args || "e.g. --flash-attn on --no-mmap"}
+                    placeholder={
+                      defaults?.extra_args
+                        ? `Settings adds: ${defaults.extra_args}`
+                        : 'e.g. --batch-size 512 --alias "Llama 3.3 70B"'
+                    }
                     onChange={(e) => setConfig({ extra_args: e.target.value || null })}
                     disabled={locked}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
