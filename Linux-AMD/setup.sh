@@ -56,18 +56,25 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 banner "Configuring CMake (Vulkan)"
 
-BUILD_PATH="$LLAMA_SRC/$BUILD_DIR"
+# Build output goes to BUILD_DIR (absolute, default $SCRIPT_DIR/build) so that
+# find_binaries, doctor, start-referee, the systemd unit and reset all agree.
+BUILD_PATH="$BUILD_DIR"
+[[ "$BUILD_PATH" = /* ]] || BUILD_PATH="$SCRIPT_DIR/$BUILD_PATH"
 
-# Wipe stale cache if the source path has changed (e.g. folder rename)
+# Wipe stale cache if the source path or generator has changed
 if [[ -f "$BUILD_PATH/CMakeCache.txt" ]]; then
-    cached_src="$(grep -m1 "^CMAKE_HOME_DIRECTORY" "$BUILD_PATH/CMakeCache.txt" | cut -d= -f2)"
+    cached_src="$(grep -m1 "^CMAKE_HOME_DIRECTORY" "$BUILD_PATH/CMakeCache.txt" | cut -d= -f2)" || true
+    cached_gen="$(grep -m1 "^CMAKE_GENERATOR:" "$BUILD_PATH/CMakeCache.txt" | cut -d= -f2)" || true
     if [[ -n "$cached_src" && "$cached_src" != "$LLAMA_SRC" ]]; then
         log_warn "Stale cmake cache (was: $cached_src). Cleaning build dir..."
+        rm -rf "$BUILD_PATH"
+    elif [[ -n "$cached_gen" && "$cached_gen" != "Ninja" ]]; then
+        log_warn "Stale cmake cache (generator was: $cached_gen). Cleaning build dir..."
         rm -rf "$BUILD_PATH"
     fi
 fi
 
-cmake -S "$LLAMA_SRC" -B "$BUILD_PATH" \
+cmake -S "$LLAMA_SRC" -B "$BUILD_PATH" -G Ninja \
     -DGGML_VULKAN=ON \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF || {

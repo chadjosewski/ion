@@ -39,7 +39,8 @@ LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
 
 # Flag files for idempotent setup
 KERNEL_FLAG_FILE="${SCRIPT_DIR}/.kernel-params-applied"
-DEPS_FLAG_FILE="${SCRIPT_DIR}/.deps-installed"
+# v2: package list gained vulkan-tools/libcurl-devel, so older setups re-run the install
+DEPS_FLAG_FILE="${SCRIPT_DIR}/.deps-installed-v2"
 
 # AMD Vulkan ICD — force RADV driver
 export AMD_VULKAN_ICD=RADV
@@ -224,7 +225,7 @@ check_hf() {
     banner "Checking huggingface_hub"
     if ! python3 -c "import huggingface_hub" &>/dev/null; then
         log_warn "huggingface_hub not installed. Installing..."
-        pip install --user -U pip huggingface_hub || { log_error "Failed to install huggingface_hub"; return 1; }
+        python3 -m pip install --user -U huggingface_hub || { log_error "Failed to install huggingface_hub"; return 1; }
     fi
     log_info "huggingface_hub OK"
 }
@@ -243,7 +244,7 @@ check_vulkan_sdk() {
     banner "Checking Vulkan SDK"
     local missing=()
 
-    command -v vulkaninfo &>/dev/null || missing+=("vulkaninfo (mesa-vulkan-drivers)")
+    command -v vulkaninfo &>/dev/null || missing+=("vulkaninfo (vulkan-tools)")
     command -v glslangValidator &>/dev/null || command -v glslang &>/dev/null || missing+=("glslang")
     command -v glslc &>/dev/null || missing+=("glslc")
 
@@ -255,7 +256,7 @@ check_vulkan_sdk() {
     if [[ ${#missing[@]} -gt 0 ]]; then
         log_error "Missing Vulkan components: ${missing[*]}"
         log_error "Run setup.sh to install dependencies, or manually:"
-        log_error "  sudo dnf install vulkan-headers vulkan-loader-devel mesa-vulkan-drivers glslang glslc"
+        log_error "  sudo dnf install vulkan-headers vulkan-loader-devel vulkan-tools mesa-vulkan-drivers glslang glslc"
         return 1
     fi
     log_info "Vulkan SDK OK"
@@ -413,10 +414,10 @@ install_system_deps() {
     local packages=(
         git cmake ninja-build gcc-c++ make
         vulkan-headers vulkan-loader-devel
-        mesa-vulkan-drivers mesa-libOpenCL
+        vulkan-tools mesa-vulkan-drivers
         glslang glslc
         python3 python3-pip
-        curl wget
+        curl wget libcurl-devel
     )
 
     log_info "Installing: ${packages[*]}"
@@ -440,13 +441,14 @@ find_binaries() {
     SERVER_EXE=""
     CLI_EXE=""
 
+    # BUILD_DIR first (current layout); llama.cpp/build kept for older installs
     local search_dirs=(
-        "$SCRIPT_DIR/llama.cpp/build/bin"
-        "$SCRIPT_DIR/llama.cpp/build/bin/Release"
-        "$SCRIPT_DIR/llama.cpp/build"
         "$BUILD_DIR/bin"
         "$BUILD_DIR/bin/Release"
         "$BUILD_DIR"
+        "$SCRIPT_DIR/llama.cpp/build/bin"
+        "$SCRIPT_DIR/llama.cpp/build/bin/Release"
+        "$SCRIPT_DIR/llama.cpp/build"
     )
 
     local dir
@@ -1245,7 +1247,7 @@ doctor_vulkan() {
     if command -v vulkaninfo &>/dev/null; then
         doctor_ok "vulkaninfo available"
     else
-        doctor_fail "vulkaninfo not found (install mesa-vulkan-drivers)"
+        doctor_fail "vulkaninfo not found (install vulkan-tools)"
     fi
 
     if [[ -f /usr/include/vulkan/vulkan.h ]]; then
@@ -1394,6 +1396,7 @@ doctor() {
 
 reset_build_only() {
     clean_dir "$BUILD_DIR"
+    clean_dir "$SCRIPT_DIR/llama.cpp/build"  # legacy location from older installs
     log_info "Build artifacts removed."
 }
 
