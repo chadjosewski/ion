@@ -111,7 +111,13 @@ export function Server() {
       return;
     }
     try {
-      await api.createPreset(savePresetName.trim(), config.model_path, config.host, config.port);
+      await api.createPreset(
+        savePresetName.trim(),
+        config.model_path,
+        config.host,
+        config.port,
+        config
+      );
       const store = await api.listPresets();
       setPresetStore(store.presets, store.default_id);
       setSavePresetName(null);

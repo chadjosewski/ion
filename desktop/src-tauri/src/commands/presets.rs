@@ -13,6 +13,15 @@ pub struct Preset {
     pub host: String,
     pub port: u16,
     pub created_at: u64,
+    // llama.cpp options (absent in presets saved before the Linux port).
+    #[serde(default)]
+    pub ctx_size: Option<u32>,
+    #[serde(default)]
+    pub n_gpu_layers: Option<i32>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -62,6 +71,10 @@ fn new_id() -> String {
     format!("p{nanos}")
 }
 
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -79,11 +92,16 @@ pub fn list_presets() -> HerdResult<PresetStore> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn create_preset(
     name: String,
     model_path: String,
     host: String,
     port: u16,
+    ctx_size: Option<u32>,
+    n_gpu_layers: Option<i32>,
+    threads: Option<u32>,
+    extra_args: Option<String>,
 ) -> HerdResult<Preset> {
     let mut store = load_store()?;
     let preset = Preset {
@@ -93,6 +111,10 @@ pub fn create_preset(
         host,
         port,
         created_at: now_secs(),
+        ctx_size,
+        n_gpu_layers,
+        threads,
+        extra_args: non_empty(extra_args),
     };
     store.presets.push(preset.clone());
     // First preset created becomes default automatically
@@ -104,12 +126,17 @@ pub fn create_preset(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn update_preset(
     id: String,
     name: String,
     model_path: String,
     host: String,
     port: u16,
+    ctx_size: Option<u32>,
+    n_gpu_layers: Option<i32>,
+    threads: Option<u32>,
+    extra_args: Option<String>,
 ) -> HerdResult<Preset> {
     let mut store = load_store()?;
     let p = store
@@ -121,6 +148,10 @@ pub fn update_preset(
     p.model_path = model_path;
     p.host = host;
     p.port = port;
+    p.ctx_size = ctx_size;
+    p.n_gpu_layers = n_gpu_layers;
+    p.threads = threads;
+    p.extra_args = non_empty(extra_args);
     let updated = p.clone();
     save_store(&store)?;
     Ok(updated)

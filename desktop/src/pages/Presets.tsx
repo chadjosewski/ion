@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { api, type Preset } from "../api/tauri";
+import { api, type LlamaOptions, type Preset } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 
-interface FormState {
+interface FormState extends LlamaOptions {
   id: string | null; // null = create, otherwise edit
   name: string;
   model_path: string;
@@ -65,6 +65,10 @@ export function Presets() {
       model_path: p.model_path,
       host: p.host,
       port: p.port,
+      ctx_size: p.ctx_size,
+      n_gpu_layers: p.n_gpu_layers,
+      threads: p.threads,
+      extra_args: p.extra_args,
     });
   };
 
@@ -80,9 +84,16 @@ export function Presets() {
     }
     try {
       if (form.id) {
-        await api.updatePreset(form.id, form.name.trim(), form.model_path, form.host, form.port);
+        await api.updatePreset(
+          form.id,
+          form.name.trim(),
+          form.model_path,
+          form.host,
+          form.port,
+          form
+        );
       } else {
-        await api.createPreset(form.name.trim(), form.model_path, form.host, form.port);
+        await api.createPreset(form.name.trim(), form.model_path, form.host, form.port, form);
       }
       setForm(null);
       await refresh();
@@ -124,17 +135,18 @@ export function Presets() {
     } catch {
       // ignore — no-op if nothing was running
     }
-    setServerConfig({
+    const launchConfig = {
       model_path: p.model_path,
       host: p.host,
       port: p.port,
-    });
+      ctx_size: p.ctx_size ?? null,
+      n_gpu_layers: p.n_gpu_layers ?? null,
+      threads: p.threads ?? null,
+      extra_args: p.extra_args ?? null,
+    };
+    setServerConfig(launchConfig);
     try {
-      await api.startServer({
-        model_path: p.model_path,
-        host: p.host,
-        port: p.port,
-      });
+      await api.startServer(launchConfig);
       setPage("server");
     } catch (e) {
       setError(String(e));

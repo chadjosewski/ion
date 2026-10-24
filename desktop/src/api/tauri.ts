@@ -22,7 +22,16 @@ export interface ServerStatus {
   model_id: string | null;
 }
 
-export interface ServerConfig {
+/** llama.cpp launch options shared by ServerConfig and Preset. */
+export interface LlamaOptions {
+  // llama.cpp options; null/absent falls back to Settings. Ignored by MLX.
+  ctx_size?: number | null;
+  n_gpu_layers?: number | null;
+  threads?: number | null;
+  extra_args?: string | null;
+}
+
+export interface ServerConfig extends LlamaOptions {
   model_path: string;
   host: string;
   port: number;
@@ -100,7 +109,7 @@ export interface DoctorReport {
   fail_count: number;
 }
 
-export interface Preset {
+export interface Preset extends LlamaOptions {
   id: string;
   name: string;
   model_path: string;
@@ -117,6 +126,11 @@ export interface PresetStore {
 export interface Settings {
   default_host: string;
   default_port: number;
+  llama_server_path: string | null;
+  ctx_size: number | null;
+  n_gpu_layers: number | null;
+  threads: number | null;
+  extra_args: string | null;
 }
 
 export interface EnvironmentInfo {
@@ -162,11 +176,43 @@ export const api = {
 
   listPresets: () => invoke<PresetStore>("list_presets"),
 
-  createPreset: (name: string, modelPath: string, host: string, port: number) =>
-    invoke<Preset>("create_preset", { name, modelPath, host, port }),
+  createPreset: (
+    name: string,
+    modelPath: string,
+    host: string,
+    port: number,
+    opts: LlamaOptions = {}
+  ) =>
+    invoke<Preset>("create_preset", {
+      name,
+      modelPath,
+      host,
+      port,
+      ctxSize: opts.ctx_size ?? null,
+      nGpuLayers: opts.n_gpu_layers ?? null,
+      threads: opts.threads ?? null,
+      extraArgs: opts.extra_args ?? null,
+    }),
 
-  updatePreset: (id: string, name: string, modelPath: string, host: string, port: number) =>
-    invoke<Preset>("update_preset", { id, name, modelPath, host, port }),
+  updatePreset: (
+    id: string,
+    name: string,
+    modelPath: string,
+    host: string,
+    port: number,
+    opts: LlamaOptions = {}
+  ) =>
+    invoke<Preset>("update_preset", {
+      id,
+      name,
+      modelPath,
+      host,
+      port,
+      ctxSize: opts.ctx_size ?? null,
+      nGpuLayers: opts.n_gpu_layers ?? null,
+      threads: opts.threads ?? null,
+      extraArgs: opts.extra_args ?? null,
+    }),
 
   deletePreset: (id: string) => invoke<void>("delete_preset", { id }),
 

@@ -19,10 +19,19 @@ const SYSTEMD_UNIT: &str = "herd-server.service";
 // Types
 // ========================================================================
 
+/// Missing keys fall back to `Settings::default()`, so older settings.json files load.
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(default)]
 pub struct Settings {
     pub default_host: String,
     pub default_port: u16,
+    /// Explicit llama-server binary; None searches PATH and the build trees.
+    pub llama_server_path: Option<String>,
+    /// llama.cpp defaults, used when a preset/config leaves them unset. Ignored by MLX.
+    pub ctx_size: Option<u32>,
+    pub n_gpu_layers: Option<i32>,
+    pub threads: Option<u32>,
+    pub extra_args: Option<String>,
 }
 
 impl Default for Settings {
@@ -30,6 +39,11 @@ impl Default for Settings {
         Self {
             default_host: "127.0.0.1".into(),
             default_port: 8080,
+            llama_server_path: None,
+            ctx_size: Some(32768),
+            n_gpu_layers: Some(999),
+            threads: None,
+            extra_args: None,
         }
     }
 }
@@ -169,7 +183,9 @@ fn llama_server_display() -> Option<String> {
 
 #[cfg(not(target_os = "macos"))]
 fn llama_server_display() -> Option<String> {
-    crate::engine::llamacpp::find_llama_server(None).map(|p| p.to_string_lossy().into_owned())
+    let configured = load_settings_internal().ok().and_then(|s| s.llama_server_path);
+    crate::engine::llamacpp::find_llama_server(configured.as_deref())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -446,6 +462,10 @@ fn install_autostart_impl() -> HerdResult<AutostartStatus> {
         model_path: preset.model_path.clone(),
         host: preset.host.clone(),
         port: preset.port,
+        ctx_size: preset.ctx_size,
+        n_gpu_layers: preset.n_gpu_layers,
+        threads: preset.threads,
+        extra_args: preset.extra_args.clone(),
     };
 
     // Reuse the engine's command so the unit matches what the Server page launches.

@@ -7,6 +7,7 @@ use tokio::process::Command;
 use super::InferenceEngine;
 use crate::commands::models::{split_shard, CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
+use crate::commands::settings;
 use crate::{HerdError, HerdResult};
 
 pub struct LlamaCpp;
@@ -104,10 +105,24 @@ impl InferenceEngine for LlamaCpp {
     const KIND: &'static str = "llamacpp";
 
     fn build_command(config: &ServerConfig) -> HerdResult<Command> {
-        let bin = find_llama_server(None).ok_or_else(|| {
+        let settings = settings::get_settings().unwrap_or_default();
+
+        let configured = settings
+            .llama_server_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(path) = configured {
+            if !Path::new(path).is_file() {
+                return Err(HerdError::Server(format!(
+                    "llama-server not found at {path} (set in Settings)."
+                )));
+            }
+        }
+        let bin = find_llama_server(configured).ok_or_else(|| {
             HerdError::Server(
                 "llama-server not found. Build it via Linux-AMD/llama-manager.sh → setup, \
-                 or put it on PATH."
+                 or set its path in Settings."
                     .into(),
             )
         })?;
@@ -116,6 +131,28 @@ impl InferenceEngine for LlamaCpp {
         cmd.args(["--model", &config.model_path])
             .args(["--host", &config.host])
             .args(["--port", &config.port.to_string()]);
+
+        // Per-launch values win; Settings supply the defaults.
+        if let Some(ctx) = config.ctx_size.or(settings.ctx_size) {
+            cmd.args(["--ctx-size", &ctx.to_string()]);
+        }
+        if let Some(ngl) = config.n_gpu_layers.or(settings.n_gpu_layers) {
+            cmd.args(["--n-gpu-layers", &ngl.to_string()]);
+        }
+        if let Some(threads) = config.threads.or(settings.threads) {
+            cmd.args(["--threads", &threads.to_string()]);
+        }
+        let extra = config
+            .extra_args
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or(settings.extra_args);
+        if let Some(extra) = extra {
+            cmd.args(extra.split_whitespace());
+        }
+
+        // RADV (Mesa) is the Vulkan driver the Linux-AMD build is tuned for.
+        cmd.env("AMD_VULKAN_ICD", "RADV");
         Ok(cmd)
     }
 

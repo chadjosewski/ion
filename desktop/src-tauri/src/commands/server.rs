@@ -23,6 +23,15 @@ pub struct ServerConfig {
     pub model_path: String,
     pub host: String,
     pub port: u16,
+    // llama.cpp options; None falls back to Settings. Ignored by MLX.
+    #[serde(default)]
+    pub ctx_size: Option<u32>,
+    #[serde(default)]
+    pub n_gpu_layers: Option<i32>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]

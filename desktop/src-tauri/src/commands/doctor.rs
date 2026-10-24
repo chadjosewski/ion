@@ -427,7 +427,8 @@ fn check_dependencies() -> Vec<CheckResult> {
 
 #[cfg(not(target_os = "macos"))]
 fn llama_server_check() -> CheckResult {
-    let found = crate::engine::llamacpp::find_llama_server(None);
+    let configured = settings::get_settings().ok().and_then(|s| s.llama_server_path);
+    let found = crate::engine::llamacpp::find_llama_server(configured.as_deref());
     check(
         "llama_server",
         "llama-server binary",
