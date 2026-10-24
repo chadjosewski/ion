@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
 import { api, type HardwareInfo } from "../api/tauri";
-import { useAppStore } from "../store/appStore";
+import { serverDisplay, useAppStore } from "../store/appStore";
 import { HardwareCard } from "../components/HardwareCard";
 import { StatusHero } from "../components/StatusHero";
 
 export function Dashboard() {
   const status = useAppStore((s) => s.serverStatus);
+  const server = useAppStore((s) => s.server);
+  const display = serverDisplay(server, status);
+  const managedModel = server.config?.model_path.split("/").pop();
+  // The poll's model id is what clients send; until it answers, name the file.
+  const activeModel =
+    status?.model_id ?? (display === "ready" || display === "stopping" ? managedModel : null);
   const platform = useAppStore((s) => s.platform);
   const isLlama = platform?.engine === "llamacpp";
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
@@ -27,7 +33,7 @@ export function Dashboard() {
         </div>
       </div>
 
-      <StatusHero status={status} />
+      <StatusHero display={display} server={server} status={status} />
 
       {error && (
         <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
@@ -40,11 +46,18 @@ export function Dashboard() {
 
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">Active model</div>
-          {status?.model_id ? (
+          {display === "starting" ? (
             <>
-              <div className="text-lg font-semibold mb-1 truncate">{status.model_id}</div>
+              <div className="text-lg font-semibold mb-1 truncate">{managedModel}</div>
+              <div className="text-xs text-orange-400">Loading model...</div>
+            </>
+          ) : activeModel ? (
+            <>
+              <div className="text-lg font-semibold mb-1 truncate">{activeModel}</div>
               <div className="text-xs text-zinc-400">
-                Serving via {isLlama ? "llama.cpp (Vulkan)" : "MLX"}
+                {display === "external"
+                  ? "Served by a server Herd does not manage"
+                  : `Serving via ${isLlama ? "llama.cpp (Vulkan)" : "MLX"}`}
               </div>
             </>
           ) : (

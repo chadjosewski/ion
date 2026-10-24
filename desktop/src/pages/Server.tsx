@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Settings as AppSettings } from "../api/tauri";
-import { useAppStore } from "../store/appStore";
+import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -60,14 +60,15 @@ function optionalInt(value: string): number | null {
 
 export function Server() {
   const status = useAppStore((s) => s.serverStatus);
+  const server = useAppStore((s) => s.server);
   const config = useAppStore((s) => s.serverConfig);
   const setConfig = useAppStore((s) => s.setServerConfig);
   const models = useAppStore((s) => s.models);
   const setModels = useAppStore((s) => s.setModels);
   const logs = useAppStore((s) => s.logs);
   const clearLogs = useAppStore((s) => s.clearLogs);
-  const isStarting = useAppStore((s) => s.isStarting);
-  const setStarting = useAppStore((s) => s.setStarting);
+  const busy = useAppStore((s) => s.serverBusy);
+  const setServerBusy = useAppStore((s) => s.setServerBusy);
   const startError = useAppStore((s) => s.startError);
   const setStartError = useAppStore((s) => s.setStartError);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
@@ -104,30 +105,47 @@ export function Server() {
     logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [logs.length]);
 
-  const running = status?.running ?? false;
+  // State comes from Herd's lifecycle events; the port poll only adds "external".
+  const display = serverDisplay(server, status);
+  const managed = server.phase !== "stopped";
+  const locked = managed || busy;
+  const endpoint = server.config
+    ? formatEndpoint(server.config.host, server.config.port)
+    : status?.endpoint;
+  // A stop that gave up leaves the server Stopping; allow another attempt.
+  const canStop =
+    !busy && (server.phase === "starting" || server.phase === "ready" || server.stop_error !== null);
 
+  // Guards read the store directly: a double-click fires before React re-renders.
   const handleStart = async () => {
+    const { serverBusy, server: current } = useAppStore.getState();
+    if (serverBusy || current.phase !== "stopped") return;
     if (!config.model_path) {
       setStartError("Select a model first");
       return;
     }
     setStartError(null);
-    setStarting(true);
+    setServerBusy(true);
     try {
       clearLogs();
       await api.startServer(config);
     } catch (e) {
       setStartError(String(e));
     } finally {
-      setStarting(false);
+      setServerBusy(false);
     }
   };
 
   const handleStop = async () => {
+    if (useAppStore.getState().serverBusy) return;
+    setStartError(null);
+    setServerBusy(true);
     try {
       await api.stopServer();
     } catch (e) {
       setStartError(String(e));
+    } finally {
+      setServerBusy(false);
     }
   };
 
@@ -167,24 +185,40 @@ export function Server() {
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-semibold tracking-tight">Server</h1>
         <div className="flex items-center gap-2 text-xs">
-          {running ? (
+          {display === "ready" && (
             <>
               <span className="pulse-dot" />
               <span className="text-cyan-400">Running</span>
-              <span className="text-zinc-500 mono">· {status?.endpoint}</span>
             </>
-          ) : (
+          )}
+          {(display === "starting" || display === "stopping") && (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-orange-400 animate-pulse" />
+              <span className="text-orange-400">
+                {display === "starting" ? "Starting (loading model)" : "Stopping"}
+              </span>
+            </>
+          )}
+          {display === "external" && (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
+              <span className="text-sky-400">External server</span>
+            </>
+          )}
+          {display === "stopped" ? (
             <>
               <span className="w-2.5 h-2.5 rounded-full bg-zinc-700" />
               <span className="text-zinc-500">Stopped</span>
             </>
+          ) : (
+            <span className="text-zinc-500 mono">· {endpoint}</span>
           )}
         </div>
       </div>
 
-      {startError && (
+      {(startError ?? server.stop_error) && (
         <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
-          {startError}
+          {startError ?? server.stop_error}
         </div>
       )}
 
@@ -204,7 +238,7 @@ export function Server() {
                 <select
                   value={config.model_path}
                   onChange={(e) => setConfig({ model_path: e.target.value })}
-                  disabled={running}
+                  disabled={locked}
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs disabled:opacity-50"
                 >
                   {models.map((m) => (
@@ -228,7 +262,7 @@ export function Server() {
                   type="text"
                   value={config.host}
                   onChange={(e) => setConfig({ host: e.target.value })}
-                  disabled={running}
+                  disabled={locked}
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                 />
               </div>
@@ -238,7 +272,7 @@ export function Server() {
                   type="number"
                   value={config.port}
                   onChange={(e) => setConfig({ port: parseInt(e.target.value || "8080", 10) })}
-                  disabled={running}
+                  disabled={locked}
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                 />
               </div>
@@ -257,7 +291,7 @@ export function Server() {
                       value={config.ctx_size ?? ""}
                       placeholder={String(defaults?.ctx_size ?? "default")}
                       onChange={(e) => setConfig({ ctx_size: optionalInt(e.target.value) })}
-                      disabled={running}
+                      disabled={locked}
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                     />
                   </div>
@@ -268,7 +302,7 @@ export function Server() {
                       value={config.n_gpu_layers ?? ""}
                       placeholder={String(defaults?.n_gpu_layers ?? "default")}
                       onChange={(e) => setConfig({ n_gpu_layers: optionalInt(e.target.value) })}
-                      disabled={running}
+                      disabled={locked}
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                     />
                   </div>
@@ -279,7 +313,7 @@ export function Server() {
                       value={config.threads ?? ""}
                       placeholder={defaults?.threads != null ? String(defaults.threads) : "auto"}
                       onChange={(e) => setConfig({ threads: optionalInt(e.target.value) })}
-                      disabled={running}
+                      disabled={locked}
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                     />
                   </div>
@@ -291,7 +325,7 @@ export function Server() {
                     value={config.extra_args ?? ""}
                     placeholder={defaults?.extra_args || "e.g. --flash-attn on --no-mmap"}
                     onChange={(e) => setConfig({ extra_args: e.target.value || null })}
-                    disabled={running}
+                    disabled={locked}
                     className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                   />
                 </div>
@@ -303,21 +337,33 @@ export function Server() {
           </div>
 
           <div className="pt-4 border-t border-zinc-800 space-y-2">
-            {running ? (
+            {managed ? (
               <button
                 onClick={handleStop}
-                className="w-full px-4 py-2.5 text-sm bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
+                disabled={!canStop}
+                className="w-full px-4 py-2.5 text-sm bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 disabled:hover:bg-rose-500/10 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
               >
-                Stop server
+                {server.phase !== "stopping"
+                  ? "Stop server"
+                  : canStop
+                    ? "Retry stop"
+                    : "Stopping..."}
               </button>
             ) : (
               <button
                 onClick={handleStart}
-                disabled={isStarting || !config.model_path}
+                disabled={busy || display === "external" || !config.model_path}
                 className="w-full px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
               >
-                {isStarting ? "Starting..." : "Start server"}
+                {busy ? "Starting..." : "Start server"}
               </button>
+            )}
+            {display === "external" && (
+              <div className="text-[11px] text-sky-400/80">
+                A server Herd does not manage is answering on{" "}
+                <span className="mono">{endpoint}</span>. Herd cannot stop it: stop it where
+                it was started, or choose another port.
+              </div>
             )}
             {savePresetName === null ? (
               <button
@@ -368,7 +414,7 @@ export function Server() {
           <div className="flex-1 overflow-y-auto py-2">
             {logs.length === 0 ? (
               <div className="text-center text-xs text-zinc-600 py-8">
-                {running ? "Waiting for output..." : "Start the server to see logs"}
+                {managed ? "Waiting for output..." : "Start the server to see logs"}
               </div>
             ) : (
               logs.map((line, i) => {

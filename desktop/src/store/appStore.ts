@@ -1,10 +1,13 @@
 import { create } from "zustand";
 import type {
   CatalogEntry,
+  ExitEvent,
   LocalModel,
   PlatformInfo,
   Preset,
   ServerConfig,
+  ServerPhase,
+  ServerState,
   ServerStatus,
 } from "../api/tauri";
 
@@ -29,7 +32,36 @@ export interface DownloadState {
   error?: string;
 }
 
+/** What the UI shows: Herd's own server phase, or a server Herd does not manage. */
+export type ServerDisplay = ServerPhase | "external";
+
+export function serverDisplay(server: ServerState, status: ServerStatus | null): ServerDisplay {
+  if (server.phase !== "stopped") return server.phase;
+  return status?.running ? "external" : "stopped";
+}
+
+/** host:port with IPv6 literals bracketed, as the backend formats endpoints. */
+export function formatEndpoint(host: string, port: number): string {
+  const bare = host.replace(/^\[(.*)\]$/, "$1");
+  return bare.includes(":") ? `[${bare}]:${port}` : `${bare}:${port}`;
+}
+
 const MAX_LOG_LINES = 500;
+
+const PHASE_ORDER: Record<ServerPhase, number> = {
+  starting: 0,
+  ready: 1,
+  stopping: 2,
+  stopped: 3,
+};
+
+/** Server ids only grow and a server's phases only move forward, so an
+ *  update older than what we hold is a late event from a previous server
+ *  (or a stale resync) and is ignored. */
+function isStale(next: ServerState, cur: ServerState): boolean {
+  if (next.id !== cur.id) return next.id < cur.id;
+  return PHASE_ORDER[next.phase] < PHASE_ORDER[cur.phase];
+}
 
 interface AppState {
   // Platform (OS + inference engine), loaded once at startup
@@ -40,9 +72,15 @@ interface AppState {
   page: Page;
   setPage: (page: Page) => void;
 
-  // Server status (from HTTP probe)
+  // Port poll (HTTP probe); only spots servers Herd does not manage
   serverStatus: ServerStatus | null;
-  setServerStatus: (status: ServerStatus) => void;
+  setServerStatus: (status: ServerStatus | null) => void;
+
+  // Managed server lifecycle (get_server_state + server://* events).
+  // The apply functions return false for stale updates.
+  server: ServerState;
+  applyServerState: (state: ServerState) => boolean;
+  applyServerExit: (evt: ExitEvent) => boolean;
 
   // Server config (what we intend to launch)
   serverConfig: ServerConfig;
@@ -73,14 +111,14 @@ interface AppState {
   appendLog: (line: LogLine) => void;
   clearLogs: () => void;
 
-  // Runtime flags
-  isStarting: boolean;
-  setStarting: (v: boolean) => void;
+  // Runtime flags. serverBusy: a start, stop or preset launch is in flight.
+  serverBusy: boolean;
+  setServerBusy: (v: boolean) => void;
   startError: string | null;
   setStartError: (v: string | null) => void;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   platform: null,
   setPlatform: (platform) => set({ platform }),
 
@@ -89,6 +127,21 @@ export const useAppStore = create<AppState>((set) => ({
 
   serverStatus: null,
   setServerStatus: (serverStatus) => set({ serverStatus }),
+
+  server: { id: 0, phase: "stopped", config: null, pid: null, stop_error: null },
+  applyServerState: (server) => {
+    if (isStale(server, get().server)) return false;
+    set({ server });
+    return true;
+  },
+  applyServerExit: (evt) =>
+    get().applyServerState({
+      id: evt.id,
+      phase: "stopped",
+      config: null,
+      pid: null,
+      stop_error: null,
+    }),
 
   serverConfig: {
     model_path: "",
@@ -123,8 +176,8 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   clearLogs: () => set({ logs: [] }),
 
-  isStarting: false,
-  setStarting: (isStarting) => set({ isStarting }),
+  serverBusy: false,
+  setServerBusy: (serverBusy) => set({ serverBusy }),
   startError: null,
   setStartError: (startError) => set({ startError }),
 }));

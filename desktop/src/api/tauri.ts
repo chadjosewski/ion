@@ -21,10 +21,24 @@ export interface PlatformInfo {
   engine: "mlx" | "llamacpp";
 }
 
+/** HTTP probe of host:port; answers for any server there, Herd's or not. */
 export interface ServerStatus {
   running: boolean;
   endpoint: string;
   model_id: string | null;
+}
+
+export type ServerPhase = "stopped" | "starting" | "ready" | "stopping";
+
+/** Lifecycle of the server Herd manages (get_server_state and server://* events). */
+export interface ServerState {
+  /** The current server, or the last one once it has exited (0 before the first start). */
+  id: number;
+  phase: ServerPhase;
+  config: ServerConfig | null;
+  pid: number | null;
+  /** Set when a stop gave up while the process may still be alive. */
+  stop_error: string | null;
 }
 
 /** llama.cpp launch options shared by ServerConfig and Preset. */
@@ -57,7 +71,11 @@ export interface CatalogEntry {
 }
 
 export interface ExitEvent {
+  id: number;
   code: number | null;
+  signal: number | null;
+  /** e.g. "exited with code 1", "killed by signal 9 (SIGKILL), possibly the kernel OOM killer" */
+  message: string;
 }
 
 export interface LogEvent {
@@ -164,6 +182,8 @@ export const api = {
   checkServerStatus: (host: string, port: number) =>
     invoke<ServerStatus>("check_server_status", { host, port }),
 
+  getServerState: () => invoke<ServerState>("get_server_state"),
+
   startServer: (config: ServerConfig) => invoke<void>("start_server", { config }),
 
   stopServer: () => invoke<void>("stop_server"),
@@ -239,11 +259,14 @@ export const events = {
   onLog: (handler: (evt: LogEvent) => void): Promise<UnlistenFn> =>
     listen<LogEvent>("server://log", (e) => handler(e.payload)),
 
-  onStarted: (handler: (config: ServerConfig) => void): Promise<UnlistenFn> =>
-    listen<ServerConfig>("server://started", (e) => handler(e.payload)),
+  onStarted: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
+    listen<ServerState>("server://started", (e) => handler(e.payload)),
 
-  onReady: (handler: (config: ServerConfig) => void): Promise<UnlistenFn> =>
-    listen<ServerConfig>("server://ready", (e) => handler(e.payload)),
+  onReady: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
+    listen<ServerState>("server://ready", (e) => handler(e.payload)),
+
+  onStopping: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
+    listen<ServerState>("server://stopping", (e) => handler(e.payload)),
 
   onExited: (handler: (evt: ExitEvent) => void): Promise<UnlistenFn> =>
     listen<ExitEvent>("server://exited", (e) => handler(e.payload)),

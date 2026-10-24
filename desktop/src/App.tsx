@@ -6,7 +6,7 @@ import { Models } from "./pages/Models";
 import { Doctor } from "./pages/Doctor";
 import { Presets } from "./pages/Presets";
 import { Settings } from "./pages/Settings";
-import { useAppStore } from "./store/appStore";
+import { formatEndpoint, useAppStore } from "./store/appStore";
 import { api, events } from "./api/tauri";
 
 export default function App() {
@@ -14,6 +14,10 @@ export default function App() {
   const setServerStatus = useAppStore((s) => s.setServerStatus);
   const appendLog = useAppStore((s) => s.appendLog);
   const config = useAppStore((s) => s.serverConfig);
+  const setServerConfig = useAppStore((s) => s.setServerConfig);
+  const server = useAppStore((s) => s.server);
+  const applyServerState = useAppStore((s) => s.applyServerState);
+  const applyServerExit = useAppStore((s) => s.applyServerExit);
   const setDownload = useAppStore((s) => s.setDownload);
   const patchDownload = useAppStore((s) => s.patchDownload);
   const platform = useAppStore((s) => s.platform);
@@ -24,19 +28,25 @@ export default function App() {
     api.getPlatformInfo().then(setPlatform).catch(() => {});
   }, [setPlatform]);
 
-  // Poll HTTP status every 3s
+  // Poll the port every 3s: Herd's own server state comes from the lifecycle
+  // events, so this only spots a server Herd does not manage (and model ids).
+  const pollHost = server.config?.host ?? config.host;
+  const pollPort = server.config?.port ?? config.port;
+  const phase = server.phase;
   useEffect(() => {
     let cancelled = false;
+    // A poll answered by Herd's own server must not read as an external one.
+    if (phase === "stopped") setServerStatus(null);
 
     const tick = async () => {
       try {
-        const status = await api.checkServerStatus(config.host, config.port);
+        const status = await api.checkServerStatus(pollHost, pollPort);
         if (!cancelled) setServerStatus(status);
       } catch {
         if (!cancelled) {
           setServerStatus({
             running: false,
-            endpoint: `${config.host}:${config.port}`,
+            endpoint: formatEndpoint(pollHost, pollPort),
             model_id: null,
           });
         }
@@ -49,10 +59,15 @@ export default function App() {
       cancelled = true;
       clearInterval(id);
     };
-  }, [setServerStatus, config.host, config.port]);
+  }, [setServerStatus, pollHost, pollPort, phase]);
 
-  // Subscribe to server log/lifecycle events from the Rust side
+  // Subscribe to server log/lifecycle events from the Rust side. Events from
+  // a previous server are stale and ignored, so a late exit cannot mark the
+  // current server dead.
   useEffect(() => {
+    let disposed = false;
+    const herdLog = (message: string) =>
+      appendLog({ ts: Date.now(), stream: "stdout", message: `[herd] ${message}` });
     const unlisteners: Array<Promise<() => void>> = [];
 
     unlisteners.push(
@@ -66,44 +81,46 @@ export default function App() {
     );
 
     unlisteners.push(
-      events.onStarted(() => {
-        appendLog({
-          ts: Date.now(),
-          stream: "stdout",
-          message: "[herd] server process started",
-        });
+      events.onStarted((state) => {
+        if (applyServerState(state)) herdLog("server process started");
       })
     );
 
     unlisteners.push(
-      events.onReady(() => {
-        appendLog({
-          ts: Date.now(),
-          stream: "stdout",
-          message: "[herd] server ready",
-        });
+      events.onReady((state) => {
+        if (applyServerState(state)) herdLog("server ready");
+      })
+    );
+
+    unlisteners.push(
+      events.onStopping((state) => {
+        if (applyServerState(state)) herdLog(state.stop_error ?? "stopping server");
       })
     );
 
     unlisteners.push(
       events.onExited((evt) => {
-        appendLog({
-          ts: Date.now(),
-          stream: "stdout",
-          message:
-            evt.code === null || evt.code === undefined
-              ? "[herd] server process exited"
-              : `[herd] server process exited (code ${evt.code})`,
-        });
+        if (applyServerExit(evt)) herdLog(`server process ${evt.message}`);
       })
     );
 
+    // Resync once the listeners are in place, so no transition is missed
+    // (e.g. after a webview reload while the server keeps running).
+    Promise.all(unlisteners)
+      .then(() => api.getServerState())
+      .then((state) => {
+        if (disposed || !applyServerState(state)) return;
+        if (state.config) setServerConfig(state.config);
+      })
+      .catch(() => {});
+
     return () => {
+      disposed = true;
       unlisteners.forEach((p) => {
         p.then((unlisten) => unlisten()).catch(() => {});
       });
     };
-  }, [appendLog]);
+  }, [appendLog, applyServerState, applyServerExit, setServerConfig]);
 
   // Subscribe to download events
   useEffect(() => {

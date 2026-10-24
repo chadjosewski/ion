@@ -26,6 +26,10 @@ export function Presets() {
   const setModels = useAppStore((s) => s.setModels);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
   const setPage = useAppStore((s) => s.setPage);
+  const serverPhase = useAppStore((s) => s.server.phase);
+  const serverBusy = useAppStore((s) => s.serverBusy);
+  const setServerBusy = useAppStore((s) => s.setServerBusy);
+  const launchBlocked = serverBusy || serverPhase === "starting" || serverPhase === "stopping";
 
   const [form, setForm] = useState<FormState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -129,27 +133,36 @@ export function Presets() {
   };
 
   const handleLaunch = async (p: Preset) => {
-    // Stop any running server first
+    // Read the store directly: a double-click fires before React re-renders.
+    const { serverBusy: busy, server } = useAppStore.getState();
+    if (busy || server.phase === "starting" || server.phase === "stopping") return;
+    setServerBusy(true);
+    setError(null);
     try {
-      await api.stopServer();
-    } catch {
-      // ignore — no-op if nothing was running
-    }
-    const launchConfig = {
-      model_path: p.model_path,
-      host: p.host,
-      port: p.port,
-      ctx_size: p.ctx_size ?? null,
-      n_gpu_layers: p.n_gpu_layers ?? null,
-      threads: p.threads ?? null,
-      extra_args: p.extra_args ?? null,
-    };
-    setServerConfig(launchConfig);
-    try {
+      // Stop the server Herd runs, if any (no-op otherwise). If that fails the
+      // old process may still be alive, so do not launch another one.
+      try {
+        await api.stopServer();
+      } catch (e) {
+        setError(`Could not stop the running server: ${String(e)}`);
+        return;
+      }
+      const launchConfig = {
+        model_path: p.model_path,
+        host: p.host,
+        port: p.port,
+        ctx_size: p.ctx_size ?? null,
+        n_gpu_layers: p.n_gpu_layers ?? null,
+        threads: p.threads ?? null,
+        extra_args: p.extra_args ?? null,
+      };
+      setServerConfig(launchConfig);
       await api.startServer(launchConfig);
       setPage("server");
     } catch (e) {
       setError(String(e));
+    } finally {
+      setServerBusy(false);
     }
   };
 
@@ -302,7 +315,8 @@ export function Presets() {
                   <div className="flex gap-2 flex-shrink-0">
                     <button
                       onClick={() => handleLaunch(p)}
-                      className="px-3 py-1.5 text-xs bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 rounded border border-cyan-500/30 font-semibold"
+                      disabled={launchBlocked}
+                      className="px-3 py-1.5 text-xs bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 disabled:hover:bg-cyan-500/10 text-cyan-400 rounded border border-cyan-500/30 font-semibold"
                     >
                       Launch
                     </button>
