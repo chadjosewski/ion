@@ -15,6 +15,7 @@
 #   --host HOST            Bind address (default: 127.0.0.1)
 #   --nano                 Use Nano model instead of Super
 #   --benchmark            Run a quick llama-bench benchmark then exit
+#   --stop                 Stop the server Llama Manager started, then exit
 #   -h, --help             Show this help
 #
 # Designed for: direct terminal use, systemd services, automation.
@@ -36,6 +37,7 @@ HOST="127.0.0.1"
 PORT="8080"
 NANO_MODE=0
 BENCHMARK_MODE=0
+STOP_MODE=0
 
 # ──────────────────────────────────────────────────────────────────────
 # Parse arguments
@@ -53,6 +55,8 @@ Options:
   --host HOST            Bind address (default: 127.0.0.1)
   --nano                 Use Nano model instead of Super
   --benchmark            Run a quick llama-bench benchmark then exit
+  --stop                 Stop the server Llama Manager started (its systemd
+                         unit or pidfile; never Herd's server), then exit
   -h, --help             Show this help
 EOF
 }
@@ -67,6 +71,7 @@ while [[ $# -gt 0 ]]; do
         --host)       HOST="$2"; shift 2 ;;
         --nano)       NANO_MODE=1; shift ;;
         --benchmark)  BENCHMARK_MODE=1; shift ;;
+        --stop)       STOP_MODE=1; shift ;;
         -h|--help)    usage; exit 0 ;;
         *)
             echo "Unknown option: $1" >&2
@@ -77,12 +82,28 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ──────────────────────────────────────────────────────────────────────
-# Auto-detect model if not specified
+# Stop mode (referee-stop): the TUI's own server only
+# ──────────────────────────────────────────────────────────────────────
+if [[ "$STOP_MODE" -eq 1 ]]; then
+    if stop_tui_server; then
+        exit 0
+    fi
+    exit 1
+fi
+
+# ──────────────────────────────────────────────────────────────────────
+# Auto-detect model if not specified. A split model is picked by its
+# first shard (-00001-of-N), which is the file llama.cpp has to load.
 # ──────────────────────────────────────────────────────────────────────
 if [[ -z "$MODEL" ]]; then
     if [[ "$NANO_MODE" -eq 1 ]]; then
         # Look for Nano model specifically
-        MODEL="$(find "$MODEL_DIR" -name "*Nano*" -name "*.gguf" -type f 2>/dev/null | head -n1)" || true
+        while IFS= read -r -d '' f; do
+            if is_gguf_entry_file "$f"; then
+                MODEL="$f"
+                break
+            fi
+        done < <(find -H "$MODEL_DIR" -name "*Nano*" -name "*.gguf" -type f -print0 2>/dev/null | sort -z)
         if [[ -z "$MODEL" ]]; then
             log_error "Nano model not found in $MODEL_DIR"
             log_error "Download it first: ./download-model.sh (choose Nemotron Nano)"
@@ -107,9 +128,17 @@ if [[ -z "$MODEL" ]]; then
             fi
         fi
 
-        # Fallback: largest GGUF file
+        # Fallback: largest model (a split set counts with all of its shards)
         if [[ -z "$MODEL" ]]; then
-            MODEL="$(find "$MODEL_DIR" -name "*.gguf" -type f -printf '%s %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)" || true
+            largest_bytes=0
+            while IFS= read -r -d '' f; do
+                is_gguf_entry_file "$f" || continue
+                detect_model_size "$f" || continue
+                if [[ "$MODEL_SIZE_BYTES" -gt "$largest_bytes" ]]; then
+                    largest_bytes="$MODEL_SIZE_BYTES"
+                    MODEL="$f"
+                fi
+            done < <(find -H "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null | sort -z)
         fi
 
         if [[ -z "$MODEL" ]]; then
@@ -178,8 +207,11 @@ if [[ "$BENCHMARK_MODE" -eq 1 ]]; then
         log_error "llama-bench not found. Run setup.sh to rebuild llama.cpp."
         exit 1
     fi
+    # -lm none on current builds, -mmp 0 on builds older than b10105
+    probe_bench_flags
     log_info "Running llama-bench (512 prompt tokens, 128 gen tokens)..."
-    "$BENCH_EXE" -m "$MODEL_FILE" -p 512 -n 128 -ngl "$TRY1_NGL" -t "$THREADS" -fa 1 -mmp 0
+    "$BENCH_EXE" -m "$MODEL_FILE" -p 512 -n 128 -ngl "$TRY1_NGL" -t "$THREADS" -fa 1 \
+        ${BENCH_LOAD_ARGS[@]+"${BENCH_LOAD_ARGS[@]}"}
     exit 0
 fi
 
@@ -189,14 +221,20 @@ if [[ -z "$SERVER_EXE" ]]; then
 fi
 
 # Check if port is in use
-if ss -ltnH "( sport = :$SERVER_PORT )" 2>/dev/null | grep -q .; then
+if port_in_use "$SERVER_PORT"; then
     log_warn "Port $SERVER_PORT is already in use."
     existing_pid="$(ss -ltnpH "( sport = :$SERVER_PORT )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -n1 | cut -d= -f2)" || true
     if [[ -n "$existing_pid" ]]; then
-        echo "  PID $existing_pid is using port $SERVER_PORT."
+        existing_name="$(cat "/proc/$existing_pid/comm" 2>/dev/null)" || existing_name="unknown"
+        echo "  PID $existing_pid ($existing_name) is using port $SERVER_PORT."
         if confirm_yes_no "Kill existing process?"; then
             kill "$existing_pid" 2>/dev/null || true
-            sleep 1
+            # Relaunch only once the port is actually free (a large model can take a while to unload)
+            if ! wait_for_port_free "$SERVER_PORT" 30; then
+                log_error "Port $SERVER_PORT is still in use 30 s after stopping PID $existing_pid."
+                exit 1
+            fi
+            log_info "Port $SERVER_PORT is free."
         else
             log_error "Port $SERVER_PORT in use. Choose a different port with --port."
             exit 1
@@ -244,6 +282,7 @@ cleanup() {
         wait "$SERVER_PID" 2>/dev/null || true
     fi
     [[ -n "${TAIL_PID:-}" ]] && kill "$TAIL_PID" 2>/dev/null || true
+    rm -f "$SERVER_PID_FILE"
     log_info "Server stopped."
     exit 0
 }
@@ -268,4 +307,5 @@ TAIL_PID=$!
 server_status=0
 wait "$SERVER_PID" || server_status=$?
 kill "$TAIL_PID" 2>/dev/null || true
+rm -f "$SERVER_PID_FILE"
 exit "$server_status"

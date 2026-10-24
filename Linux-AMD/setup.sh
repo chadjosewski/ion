@@ -134,8 +134,10 @@ echo "  llama-cli:    $CLI_EXE"
 echo "  GPU:          $GPU_NAME ($GPU_DRIVER)"
 echo ""
 
-if [[ -f "$KERNEL_FLAG_FILE" ]] && ! grep -q "amdgpu.sg_display=0" /proc/cmdline 2>/dev/null; then
-    log_warn "Remember to REBOOT for kernel parameters to take effect."
+# Every parameter setup_kernel_params applied (or found configured) that the
+# running kernel does not use yet
+if [[ "${#KERNEL_REBOOT_PENDING[@]}" -gt 0 ]]; then
+    log_warn "Remember to REBOOT for kernel parameters to take effect: ${KERNEL_REBOOT_PENDING[*]}"
 fi
 
 # Shell aliases (prompts before touching ~/.bashrc)

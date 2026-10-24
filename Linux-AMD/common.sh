@@ -40,14 +40,17 @@ SERVER_PORT="${SERVER_PORT:-8080}"
 OPEN_BROWSER="${OPEN_BROWSER:-1}"
 ENABLE_LOGGING="${ENABLE_LOGGING:-1}"
 LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
-# RAM left to the OS when sizing the GPU memory pool (ttm limits)
+# RAM left to the OS when sizing the GPU memory pool (ttm.pages_limit)
 OS_MEM_RESERVE_GB="${OS_MEM_RESERVE_GB:-8}"
+# PID (and start time) of the llama-server this TUI launched, so referee-stop can
+# stop it without matching by name (Herd runs its own llama-server)
+SERVER_PID_FILE="${SERVER_PID_FILE:-${XDG_RUNTIME_DIR:-$SCRIPT_DIR}/llama-manager-server.pid}"
 
-# Flag files for idempotent setup
-# v2: ttm.pages_limit/page_pool_size added, so older setups re-run the check
-KERNEL_FLAG_FILE="${SCRIPT_DIR}/.kernel-params-applied-v2"
-# v2: package list gained vulkan-tools/libcurl-devel, so older setups re-run the install
-DEPS_FLAG_FILE="${SCRIPT_DIR}/.deps-installed-v2"
+# Flag file for idempotent setup (kernel parameters are checked from their effective value)
+# v3: package list gained spirv-headers-devel (llama.cpp's ggml-vulkan has required
+# SPIRV-Headers since 2026-05) and openssl-devel replaced libcurl-devel, so older
+# setups re-run the install
+DEPS_FLAG_FILE="${SCRIPT_DIR}/.deps-installed-v3"
 
 # AMD Vulkan ICD — force RADV driver
 export AMD_VULKAN_ICD=RADV
@@ -68,19 +71,21 @@ c_cyan()   { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0;36m' || true; }
 c_bold()   { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[1m' || true; }
 c_reset()  { [[ "$_HAS_COLOR" -eq 1 ]] && printf '\033[0m' || true; }
 
+# The LOG_FILE test is written "[[ -z ]] || ..." so a helper still returns 0 when
+# logging is off; "[[ -n ]] && ..." would return 1 and stop a set -e caller.
 log_info() {
     printf "%s[INFO]%s %s\n" "$(c_green)" "$(c_reset)" "$*"
-    [[ -n "${LOG_FILE:-}" ]] && printf "[INFO] %s\n" "$*" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "[INFO] %s\n" "$*" >> "$LOG_FILE"
 }
 
 log_warn() {
     printf "%s[WARN]%s %s\n" "$(c_yellow)" "$(c_reset)" "$*" >&2
-    [[ -n "${LOG_FILE:-}" ]] && printf "[WARN] %s\n" "$*" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "[WARN] %s\n" "$*" >> "$LOG_FILE"
 }
 
 log_error() {
     printf "%s[ERROR]%s %s\n" "$(c_red)" "$(c_reset)" "$*" >&2
-    [[ -n "${LOG_FILE:-}" ]] && printf "[ERROR] %s\n" "$*" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "[ERROR] %s\n" "$*" >> "$LOG_FILE"
 }
 
 timestamp() {
@@ -105,7 +110,7 @@ banner() {
     printf "%s--------------------------------------------------%s\n" "$(c_cyan)" "$(c_reset)"
     printf "%s%s%s\n" "$(c_bold)" "$text" "$(c_reset)"
     printf "%s--------------------------------------------------%s\n" "$(c_cyan)" "$(c_reset)"
-    [[ -n "${LOG_FILE:-}" ]] && printf "\n--------------------------------------------------\n%s\n--------------------------------------------------\n" "$text" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "\n--------------------------------------------------\n%s\n--------------------------------------------------\n" "$text" >> "$LOG_FILE"
 }
 
 ensure_dir() {
@@ -247,6 +252,18 @@ check_cmake() {
     log_info "CMake OK"
 }
 
+# llama.cpp's ggml-vulkan runs find_package(SPIRV-Headers CONFIG REQUIRED) (since
+# 2026-05), so configure fails without this CMake package (Fedora: spirv-headers-devel)
+spirv_headers_installed() {
+    local prefix dir
+    for prefix in ${VULKAN_SDK:+"$VULKAN_SDK"} /usr /usr/local; do
+        for dir in share/cmake lib64/cmake lib/cmake; do
+            [[ -f "$prefix/$dir/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ]] && return 0
+        done
+    done
+    return 1
+}
+
 check_vulkan_sdk() {
     banner "Checking Vulkan SDK"
     local missing=()
@@ -259,11 +276,12 @@ check_vulkan_sdk() {
     if [[ ! -f /usr/include/vulkan/vulkan.h ]]; then
         missing+=("vulkan-headers")
     fi
+    spirv_headers_installed || missing+=("SPIRV-Headers (spirv-headers-devel)")
 
     if [[ ${#missing[@]} -gt 0 ]]; then
         log_error "Missing Vulkan components: ${missing[*]}"
         log_error "Run setup.sh to install dependencies, or manually:"
-        log_error "  sudo dnf install vulkan-headers vulkan-loader-devel vulkan-tools mesa-vulkan-drivers glslang glslc"
+        log_error "  sudo dnf install vulkan-headers vulkan-loader-devel spirv-headers-devel vulkan-tools mesa-vulkan-drivers glslang glslc"
         return 1
     fi
     log_info "Vulkan SDK OK"
@@ -275,7 +293,8 @@ check_vulkan_sdk() {
 
 GPU_NAME="Unknown"
 GPU_DRIVER="Unknown"
-GPU_ARCH="Unknown"
+GPU_DRIVER_INFO="Unknown"  # Vulkan driverInfo = driver version (RADV: "Mesa 25.2.7")
+GPU_ARCH="Unknown"         # GPU ISA target, e.g. gfx1151
 GPU_VRAM_MB=0
 GPU_GTT_MB=0        # GTT = system RAM the GPU may map (large on APUs)
 GPU_POOL_MB=0       # usable GPU memory = VRAM + GTT
@@ -286,6 +305,7 @@ UNIFIED_MEM=0
 detect_gpu() {
     GPU_NAME="Unknown"
     GPU_DRIVER="Unknown"
+    GPU_DRIVER_INFO="Unknown"
     GPU_ARCH="Unknown"
     GPU_TYPE="Unknown"
     GPU_VRAM_MB=0
@@ -317,11 +337,26 @@ detect_gpu() {
         GPU_DRIVER="$(echo "$driver_line" | sed 's/.*=\s*//')"
     fi
 
-    # Parse driver info for architecture (e.g. gfx1151)
+    # Parse driverInfo: the driver's version string (RADV reports "Mesa 25.2.7"), not the GPU ISA
     local info_line=""
     info_line="$(echo "$vk_summary" | grep -i "driverInfo" | head -n1)" || true
     if [[ -n "$info_line" ]]; then
-        GPU_ARCH="$(echo "$info_line" | sed 's/.*=\s*//')"
+        GPU_DRIVER_INFO="$(echo "$info_line" | sed 's/.*=\s*//')"
+    fi
+
+    # GPU ISA target. RADV's device name ends in "(RADV GFX1151)" up to Mesa 25.x but
+    # in "(RADV STRIX_HALO)" from Mesa 26, so fall back to the amdkfd topology, whose
+    # gfx_target_version 110501 means gfx1151 (CPU nodes report 0).
+    local radv_arch_re='\(RADV[[:space:]]+GFX([0-9A-Fa-f]+)\)'
+    if [[ "$GPU_NAME" =~ $radv_arch_re ]]; then
+        GPU_ARCH="gfx${BASH_REMATCH[1],,}"
+    else
+        local gtv=""
+        gtv="$(awk '$1 == "gfx_target_version" && $2 > 0 { print $2; exit }' \
+            /sys/class/kfd/kfd/topology/nodes/*/properties 2>/dev/null)" || true
+        if [[ "$gtv" =~ ^[0-9]+$ ]]; then
+            GPU_ARCH="$(printf 'gfx%d%x%x' $(( gtv / 10000 )) $(( gtv / 100 % 100 )) $(( gtv % 100 )))"
+        fi
     fi
 
     # Parse device type (INTEGRATED_GPU on APUs)
@@ -359,7 +394,7 @@ detect_gpu() {
 
     GPU_POOL_MB=$(( GPU_VRAM_MB + GPU_GTT_MB ))
 
-    log_info "GPU: $GPU_NAME | Driver: $GPU_DRIVER | Arch: $GPU_ARCH"
+    log_info "GPU: $GPU_NAME | Driver: $GPU_DRIVER ($GPU_DRIVER_INFO) | Arch: $GPU_ARCH"
     [[ "$GPU_POOL_MB" -gt 0 ]] && log_info "GPU memory: VRAM ${GPU_VRAM_MB} MB + GTT $GPU_GTT_MB MB = ${GPU_POOL_MB} MB usable"
     return 0
 }
@@ -374,19 +409,24 @@ detect_system_ram() {
 
 detect_unified_memory() {
     UNIFIED_MEM=0
-    # RADV on an APU (Ryzen AI MAX) = unified memory. MemTotal alone is not a
-    # reliable signal: the BIOS may carve most of the 128 GB out as VRAM, leaving
-    # little visible system RAM, and a discrete GPU on a big-RAM box would pass
-    # a plain RAM check. So treat it as unified when Vulkan reports an integrated
-    # GPU, or GTT exceeds VRAM (small carve-out + big shared pool), or - if neither
-    # is readable - system RAM + VRAM together reach 32 GB.
+    # RADV on an APU (Ryzen AI MAX) = unified memory. Only an integrated GPU is:
+    # Vulkan's deviceType INTEGRATED_GPU decides, and a DISCRETE_GPU never is (on a
+    # discrete Radeon, GTT > VRAM is normal because amdgpu's default GTT is about half
+    # of RAM). MemTotal alone is not reliable either: the BIOS may carve most of the
+    # 128 GB out as VRAM. Only when the device type is unknown, fall back to the
+    # memory shape: GTT above VRAM (small carve-out + big shared pool) or, with no
+    # GTT reading, system RAM + VRAM together reaching 32 GB.
     if [[ "$GPU_DRIVER" =~ [Rr][Aa][Dd][Vv] ]]; then
-        if [[ "$GPU_TYPE" =~ INTEGRATED ]] \
-            || [[ "$GPU_GTT_MB" -gt "$GPU_VRAM_MB" ]] \
-            || [[ "$GPU_TYPE" == "Unknown" && "$GPU_GTT_MB" -eq 0 && $(( SYS_RAM_MB + GPU_VRAM_MB )) -ge 32768 ]]; then
+        if [[ "$GPU_TYPE" =~ INTEGRATED ]]; then
             UNIFIED_MEM=1
-            log_info "Unified memory detected (RAM ${SYS_RAM_MB} MB, GPU pool ${GPU_POOL_MB} MB, APU shared pool)"
+        elif [[ ! "$GPU_TYPE" =~ DISCRETE ]] \
+            && { [[ "$GPU_GTT_MB" -gt "$GPU_VRAM_MB" ]] \
+                || [[ "$GPU_GTT_MB" -eq 0 && $(( SYS_RAM_MB + GPU_VRAM_MB )) -ge 32768 ]]; }; then
+            UNIFIED_MEM=1
         fi
+    fi
+    if [[ "$UNIFIED_MEM" -eq 1 ]]; then
+        log_info "Unified memory detected (RAM ${SYS_RAM_MB} MB, GPU pool ${GPU_POOL_MB} MB, APU shared pool)"
     fi
 }
 
@@ -430,65 +470,124 @@ check_memory_pressure() {
 # ============================================================================
 # Section G: Kernel parameters (Z13 / AMD specific)
 # ============================================================================
+#
+# Setup applies one parameter, ttm.pages_limit. It caps TTM's system-RAM
+# allocations, and amdgpu sizes GTT (the RAM the GPU can map) from it. The default
+# is about half of RAM, which starves large models on a unified-memory APU. Older
+# versions also added ttm.page_pool_size (it only sizes TTM's cache of freed pages,
+# not GTT) and amdgpu.sg_display=0 / amdgpu.noretry=0, which AMD's Strix Halo
+# guidance does not use; the doctor warns while any of them is still set.
+
+# Kernel parameters setup applied, or found configured, that wait for a reboot
+KERNEL_REBOOT_PENDING=()
+
+# MemTotal in KiB (0 if unreadable)
+get_mem_total_kb() {
+    local v=""
+    v="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null)" || v=""
+    [[ "$v" =~ ^[0-9]+$ ]] || v=0
+    echo "$v"
+}
+
+# Effective TTM page limit (4 KiB pages) from sysfs; 0 when ttm is not loaded
+get_ttm_pages_limit() {
+    local v=""
+    v="$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null)" || v=""
+    [[ "$v" =~ ^[0-9]+$ ]] || v=0
+    echo "$v"
+}
+
+# Succeeds when the TTM limit ($1 pages) is above the kernel default of half of
+# RAM ($2 = MemTotal in KiB)
+is_ttm_limit_raised() {
+    [[ "$2" -gt 0 && $(( $1 * 4 )) -gt $(( $2 * 55 / 100 )) ]]
+}
+
+# Succeeds when kernel command line $1 has a word matching glob $2 (e.g. "ttm.pages_limit=*")
+_cmdline_has() {
+    local word
+    local -a words=()
+    read -ra words <<< "$1"
+    for word in ${words[@]+"${words[@]}"}; do
+        [[ "$word" == $2 ]] && return 0
+    done
+    return 1
+}
+
+# Running kernel's command line
+_current_cmdline() {
+    cat /proc/cmdline 2>/dev/null || true
+}
+
+# Next boot's command line: grubby --update-kernel=ALL rewrites /etc/kernel/cmdline
+_next_boot_cmdline() {
+    cat /etc/kernel/cmdline 2>/dev/null || true
+}
+
+# "options ttm ... pages_limit=" in modprobe.d (AMD's amd-ttm writes /etc/modprobe.d/ttm.conf)
+ttm_limit_in_modprobe_d() {
+    local f
+    for f in /etc/modprobe.d/*.conf /run/modprobe.d/*.conf /usr/local/lib/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do
+        [[ -r "$f" ]] || continue
+        grep -qE '^[[:space:]]*options[[:space:]]+ttm[[:space:]](.*[[:space:]])?pages_limit=' "$f" && return 0
+    done
+    return 1
+}
+
+# Succeeds when ttm.pages_limit is set on the current or next-boot command line or in modprobe.d
+is_ttm_limit_configured() {
+    _cmdline_has "$(_current_cmdline)" "ttm.pages_limit=*" \
+        || _cmdline_has "$(_next_boot_cmdline)" "ttm.pages_limit=*" \
+        || ttm_limit_in_modprobe_d
+}
 
 setup_kernel_params() {
     banner "Kernel Parameters"
 
-    if [[ -f "$KERNEL_FLAG_FILE" ]]; then
-        log_info "Kernel parameters already configured (flag file exists). Skipping."
-        return 0
-    fi
-
-    local cmdline
-    cmdline="$(cat /proc/cmdline)"
-    local -a missing_args=()
-
-    if ! echo "$cmdline" | grep -q "amdgpu.sg_display=0"; then
-        missing_args+=("amdgpu.sg_display=0")
-    fi
-    if ! echo "$cmdline" | grep -q "amdgpu.noretry=0"; then
-        missing_args+=("amdgpu.noretry=0")
-    fi
-
-    # TTM limits cap how much system RAM the GPU can map (GTT). Default is about
-    # half of RAM, which starves large models on a unified-memory APU. Values are
-    # 4 KiB pages: (MemTotal - OS_MEM_RESERVE_GB) / 4 KiB. A user-set value is kept.
-    local total_kb pool_pages
-    total_kb="$(awk '/MemTotal/ { print $2 }' /proc/meminfo 2>/dev/null)" || total_kb=0
+    # ttm.pages_limit in 4 KiB pages: (MemTotal - OS_MEM_RESERVE_GB) / 4 KiB
+    local total_kb pool_pages ttm_pages cmdline
+    total_kb="$(get_mem_total_kb)"
     pool_pages=$(( (total_kb - OS_MEM_RESERVE_GB * 1024 * 1024) / 4 ))
     if [[ "$pool_pages" -le 0 ]]; then
-        log_warn "System RAM too small for ttm limits with ${OS_MEM_RESERVE_GB} GB OS reserve. Skipping ttm params."
-    else
-        if ! echo "$cmdline" | grep -q "ttm.pages_limit="; then
-            missing_args+=("ttm.pages_limit=${pool_pages}")
-        fi
-        if ! echo "$cmdline" | grep -q "ttm.page_pool_size="; then
-            missing_args+=("ttm.page_pool_size=${pool_pages}")
-        fi
-    fi
-
-    if [[ "${#missing_args[@]}" -eq 0 ]]; then
-        log_info "Kernel parameters already set in boot config."
-        touch "$KERNEL_FLAG_FILE"
+        log_warn "System RAM too small for ttm.pages_limit with ${OS_MEM_RESERVE_GB} GB OS reserve. Skipping."
         return 0
     fi
 
-    log_warn "Kernel parameters not set: ${missing_args[*]}"
-    log_warn "These are recommended for stable GPU offloading and a full-size unified memory pool on the Ryzen AI MAX."
+    # Decide from the limit in effect (sysfs), not from /proc/cmdline alone: AMD's
+    # amd-ttm sets it through modprobe.d. A value configured anywhere is kept, since
+    # a second copy on the command line would override it (kmod applies those last).
+    ttm_pages="$(get_ttm_pages_limit)"
+    if is_ttm_limit_raised "$ttm_pages" "$total_kb"; then
+        log_info "ttm.pages_limit active: ${ttm_pages} pages ($(( ttm_pages / 262144 )) GB). Nothing to change."
+        return 0
+    fi
+    if is_ttm_limit_configured; then
+        cmdline="$(_current_cmdline)"
+        if _cmdline_has "$cmdline" "ttm.pages_limit=*"; then
+            log_info "ttm.pages_limit is set on the kernel command line (${ttm_pages} pages active). Keeping it."
+        else
+            log_info "ttm.pages_limit is already configured for the next boot (grubby or modprobe.d). Keeping it."
+            KERNEL_REBOOT_PENDING+=("ttm.pages_limit")
+        fi
+        return 0
+    fi
+
+    log_warn "ttm.pages_limit not set: GPU memory (GTT) is capped near half of RAM."
+    log_warn "ttm.pages_limit=${pool_pages} (RAM minus ${OS_MEM_RESERVE_GB} GB) gives the Ryzen AI MAX a full-size unified memory pool."
     echo ""
 
-    if ! confirm_yes_no "Apply kernel parameters via grubby? (requires sudo)"; then
+    if ! confirm_yes_no "Apply ttm.pages_limit=${pool_pages} via grubby? (requires sudo)"; then
         log_warn "Skipping kernel parameter setup."
         return 0
     fi
 
-    sudo grubby --update-kernel=ALL --args="${missing_args[*]}" || {
+    sudo grubby --update-kernel=ALL --args="ttm.pages_limit=${pool_pages}" || {
         log_error "Failed to update kernel parameters."
         return 1
     }
 
-    touch "$KERNEL_FLAG_FILE"
-    log_info "Kernel parameters applied."
+    KERNEL_REBOOT_PENDING+=("ttm.pages_limit=${pool_pages}")
+    log_info "Kernel parameter applied: ttm.pages_limit=${pool_pages}"
     log_warn "A REBOOT is required for kernel parameters to take effect."
 }
 
@@ -505,13 +604,16 @@ install_system_deps() {
         return 0
     fi
 
+    # spirv-headers-devel: ggml-vulkan's CMake requires SPIRV-Headers.
+    # openssl-devel: llama.cpp's HTTPS support (LLAMA_OPENSSL); LLAMA_CURL is
+    # deprecated and ignored upstream, so libcurl-devel is no longer needed.
     local packages=(
         git cmake ninja-build gcc-c++ make
-        vulkan-headers vulkan-loader-devel
+        vulkan-headers vulkan-loader-devel spirv-headers-devel
         vulkan-tools mesa-vulkan-drivers
         glslang glslc
         python3 python3-pip
-        curl wget libcurl-devel
+        curl wget openssl-devel
     )
 
     log_info "Installing: ${packages[*]}"
@@ -555,12 +657,95 @@ find_binaries() {
     done
 
     if [[ -z "$SERVER_EXE" && -z "$CLI_EXE" ]]; then
-        log_error "Could not find llama-server or llama-cli under $BUILD_DIR"
+        log_error "Could not find llama-server or llama-cli under $BUILD_DIR. Run setup.sh to build llama.cpp."
         return 1
     fi
 
-    [[ -n "$SERVER_EXE" ]] && log_info "llama-server: $SERVER_EXE"
-    [[ -n "$CLI_EXE" ]]    && log_info "llama-cli:    $CLI_EXE"
+    [[ -z "$SERVER_EXE" ]] || log_info "llama-server: $SERVER_EXE"
+    [[ -z "$CLI_EXE" ]]    || log_info "llama-cli:    $CLI_EXE"
+}
+
+# ----------------------------------------------------------------------------
+# Flag probing. Upstream removed llama-server's --no-mmap and llama-bench's -mmp
+# on 2026-09-09 (14a9d09f75); their replacement, --load-mode none (-lm none),
+# exists from b10105 on. llama-server's -fa took no value before it became
+# -fa on|off|auto. So the forms are read from each binary's own --help.
+# ----------------------------------------------------------------------------
+
+SERVER_LOAD_ARGS=()   # no-mmap form the resolved llama-server accepts
+SERVER_FA_ARGS=()     # flash-attention form the resolved llama-server accepts
+BENCH_LOAD_ARGS=()    # no-mmap form the resolved llama-bench accepts
+_PROBED_SERVER_EXE=""
+_PROBED_BENCH_EXE=""
+
+# --help text of binary $1, or nothing if it fails or hangs. Kept in a variable
+# and matched with here-strings, so pipefail and SIGPIPE cannot fake a miss.
+_binary_help_text() {
+    local help=""
+    if command -v timeout &>/dev/null; then
+        help="$(timeout -k 5 20 "$1" --help 2>&1 < /dev/null)" || true
+    else
+        help="$("$1" --help 2>&1 < /dev/null)" || true
+    fi
+    printf '%s\n' "$help"
+}
+
+# The --help line that defines option $2 ("-lm,   --load-mode MODE ...",
+# "--mmap, --no-mmap ...", "  -mmp, --mmap <0|1> ..."), not a description that
+# mentions it: definitions start in the first columns, descriptions are indented
+_help_option_line() {
+    grep -m1 -E -- "^[[:space:]]{0,4}(-[-[:alnum:]]+,[[:space:]]*)*$2([[:space:],]|\$)" <<< "$1" || true
+}
+
+# Set SERVER_LOAD_ARGS / SERVER_FA_ARGS from llama-server --help text $1 (empty when
+# the help text has no known form, so the server's defaults apply)
+_server_flag_forms() {
+    local fa_line
+    SERVER_LOAD_ARGS=()
+    SERVER_FA_ARGS=()
+    if [[ -n "$(_help_option_line "$1" --load-mode)" ]]; then
+        SERVER_LOAD_ARGS=(--load-mode none)
+    elif [[ -n "$(_help_option_line "$1" --no-mmap)" ]]; then
+        SERVER_LOAD_ARGS=(--no-mmap)
+    fi
+    fa_line="$(_help_option_line "$1" --flash-attn)"
+    if [[ "$fa_line" == *"on|off"* ]]; then
+        SERVER_FA_ARGS=(-fa on)
+    elif [[ -n "$fa_line" ]]; then
+        SERVER_FA_ARGS=(-fa)
+    fi
+}
+
+# Probe SERVER_EXE once (re-probed only when the resolved path changes)
+probe_server_flags() {
+    [[ -n "$SERVER_EXE" ]] || return 0
+    [[ "$SERVER_EXE" != "$_PROBED_SERVER_EXE" ]] || return 0
+    _PROBED_SERVER_EXE="$SERVER_EXE"
+
+    local help
+    help="$(_binary_help_text "$SERVER_EXE")"
+    _server_flag_forms "$help"
+    if [[ -z "${help//[[:space:]]/}" ]]; then
+        log_warn "llama-server --help gave no output; launching without load-mode / flash-attention flags."
+    fi
+    log_info "llama-server flags: ${SERVER_LOAD_ARGS[*]:-(default load mode)} ${SERVER_FA_ARGS[*]:-(default flash attention)}"
+}
+
+# Probe BENCH_EXE once; -fa 1 is valid for every llama-bench, so only the load mode varies
+probe_bench_flags() {
+    [[ -n "$BENCH_EXE" ]] || return 0
+    [[ "$BENCH_EXE" != "$_PROBED_BENCH_EXE" ]] || return 0
+    _PROBED_BENCH_EXE="$BENCH_EXE"
+
+    local help
+    help="$(_binary_help_text "$BENCH_EXE")"
+    BENCH_LOAD_ARGS=()
+    if [[ -n "$(_help_option_line "$help" --load-mode)" ]]; then
+        BENCH_LOAD_ARGS=(-lm none)
+    elif [[ -n "$(_help_option_line "$help" --mmap)" ]]; then
+        BENCH_LOAD_ARGS=(-mmp 0)
+    fi
+    log_info "llama-bench flags: ${BENCH_LOAD_ARGS[*]:-(default load mode)}"
 }
 
 # ============================================================================
@@ -569,6 +754,16 @@ find_binaries() {
 
 MODEL_SIZE_BYTES=0
 MODEL_SIZE_GB="0"
+
+# Succeeds for a model's entry file: a single-file GGUF or shard 1 of a split set
+# (name-00001-of-00003.gguf), from which llama.cpp loads the other shards
+is_gguf_entry_file() {
+    local bname="${1##*/}"
+    if [[ "$bname" =~ -([0-9]+)-of-[0-9]+\.gguf$ ]] && (( 10#${BASH_REMATCH[1]} != 1 )); then
+        return 1
+    fi
+    return 0
+}
 
 detect_model_size() {
     local file="$1"
@@ -588,7 +783,7 @@ detect_model_size() {
             local s
             s="$(stat --printf='%s' "$shard" 2>/dev/null)" || s=0
             MODEL_SIZE_BYTES=$(( MODEL_SIZE_BYTES + s ))
-        done < <(find "$dir" -name "${prefix}-*-of-*.gguf" -print0 2>/dev/null)
+        done < <(find -H "$dir" -name "${prefix}-*-of-*.gguf" -print0 2>/dev/null)
     else
         MODEL_SIZE_BYTES="$(stat --printf='%s' "$file" 2>/dev/null)" || MODEL_SIZE_BYTES=0
     fi
@@ -724,6 +919,7 @@ try_launch_server() {
     log_info "Trying server with -ngl $ngl -c $ctx"
 
     [[ -z "$SERVER_EXE" ]] && { log_error "llama-server not found."; return 1; }
+    probe_server_flags
 
     rm -f "$logfile"
 
@@ -733,8 +929,8 @@ try_launch_server() {
         --port "$SERVER_PORT" \
         -c "$ctx" \
         -ngl "$ngl" \
-        --no-mmap \
-        -fa on \
+        ${SERVER_LOAD_ARGS[@]+"${SERVER_LOAD_ARGS[@]}"} \
+        ${SERVER_FA_ARGS[@]+"${SERVER_FA_ARGS[@]}"} \
         ${SERVER_EXTRA_ARGS[@]+"${SERVER_EXTRA_ARGS[@]}"} \
         > "$logfile" 2>&1 &
     SERVER_PID=$!
@@ -749,6 +945,7 @@ try_launch_server() {
         fi
         if curl -sf "http://${SERVER_HOST}:${SERVER_PORT}/health" &>/dev/null; then
             log_info "Server launched successfully: http://${SERVER_HOST}:${SERVER_PORT}/"
+            write_server_pid_file "$SERVER_PID"
             if [[ "$OPEN_BROWSER" == "1" ]] && command -v xdg-open &>/dev/null; then
                 xdg-open "http://${SERVER_HOST}:${SERVER_PORT}/" &>/dev/null &
             fi
@@ -810,6 +1007,87 @@ launch_cli() {
     "$CLI_EXE" -m "$MODEL_FILE" -c "$TRY1_CTX" -ngl "$TRY1_NGL" -p "Hello"
 }
 
+# ----------------------------------------------------------------------------
+# The TUI's own server: pidfile and stop. Never stop by process name: that would
+# also hit Herd's llama-server.
+# ----------------------------------------------------------------------------
+
+# Field 22 of /proc/PID/stat (start time in clock ticks since boot), so a reused
+# PID is not mistaken for the server that wrote the pidfile. Empty if unreadable.
+_proc_start_time() {
+    local stat="" close=') '
+    stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0
+    stat="${stat##*"$close"}"
+    local -a fields=()
+    read -ra fields <<< "$stat"
+    echo "${fields[19]:-}"
+}
+
+write_server_pid_file() {
+    { printf '%s %s\n' "$1" "$(_proc_start_time "$1")" > "$SERVER_PID_FILE"; } 2>/dev/null || true
+}
+
+# Succeeds when PID $1 is still the llama-server that wrote the pidfile (start time $2)
+_is_tui_server_pid() {
+    local comm=""
+    comm="$(cat "/proc/$1/comm" 2>/dev/null)" || return 1
+    [[ "$comm" == "llama-server" ]] || return 1
+    [[ -z "$2" || "$(_proc_start_time "$1")" == "$2" ]]
+}
+
+# Stop the server this TUI started: the systemd unit when it is running (a plain
+# kill would let Restart=on-failure bring it back), else the PID in SERVER_PID_FILE
+stop_tui_server() {
+    if systemctl --user is-active --quiet llama-server.service 2>/dev/null; then
+        log_info "Stopping llama-server.service..."
+        systemctl --user stop llama-server.service || { log_error "systemctl --user stop llama-server.service failed."; return 1; }
+        log_info "Server stopped."
+        return 0
+    fi
+
+    local pid="" start_time="" waited=0
+    if [[ -f "$SERVER_PID_FILE" ]]; then
+        read -r pid start_time < "$SERVER_PID_FILE" || true
+    fi
+    if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! _is_tui_server_pid "$pid" "$start_time"; then
+        rm -f "$SERVER_PID_FILE"
+        log_info "No server started by Llama Manager is running."
+        return 0
+    fi
+
+    log_info "Stopping llama-server (PID $pid)..."
+    kill "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null; do
+        if [[ "$waited" -ge 30 ]]; then
+            log_error "llama-server (PID $pid) is still running 30 s after SIGTERM."
+            return 1
+        fi
+        sleep 1
+        waited=$(( waited + 1 ))
+    done
+    rm -f "$SERVER_PID_FILE"
+    log_info "Server stopped."
+}
+
+# Succeeds while something listens on TCP port $1 (ss output is captured, not piped
+# into grep -q, which pipefail could misreport)
+port_in_use() {
+    [[ -n "$(ss -ltnH "( sport = :$1 )" 2>/dev/null)" ]]
+}
+
+# Wait up to $2 seconds (default 30) for TCP port $1 to be free; 1 if it never frees
+wait_for_port_free() {
+    local timeout_s="${2:-30}" waited=0
+    while port_in_use "$1"; do
+        if [[ "$waited" -ge "$timeout_s" ]]; then
+            return 1
+        fi
+        sleep 1
+        waited=$(( waited + 1 ))
+    done
+    return 0
+}
+
 # ============================================================================
 # Section M: State file I/O
 # ============================================================================
@@ -859,24 +1137,32 @@ EOF
 }
 
 write_run_script() {
-    cat > "$RUN_SCRIPT_FILE" <<SCRIPT
-#!/usr/bin/env bash
-set -euo pipefail
-export AMD_VULKAN_ICD=RADV
-MODEL_FILE="$MODEL_FILE"
-RUN_MODE="$RUN_MODE"
-SERVER_HOST="$SERVER_HOST"
-SERVER_PORT="$SERVER_PORT"
-NGL="$TRY1_NGL"
-CTX="$TRY1_CTX"
-SERVER_EXE="${SERVER_EXE:-}"
-CLI_EXE="${CLI_EXE:-}"
-if [[ "\$RUN_MODE" == "server" ]]; then
-    "\$SERVER_EXE" -m "\$MODEL_FILE" --host "\$SERVER_HOST" --port "\$SERVER_PORT" -c "\$CTX" -ngl "\$NGL" --no-mmap -fa on
+    # Values are written %q-quoted. The flag probe is embedded (same functions as
+    # try_launch_server) and runs each time, so a later llama.cpp rebuild that
+    # changes the accepted flags cannot break the script.
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'set -euo pipefail'
+        echo 'export AMD_VULKAN_ICD=RADV'
+        printf 'MODEL_FILE=%q\n' "$MODEL_FILE"
+        printf 'RUN_MODE=%q\n' "$RUN_MODE"
+        printf 'SERVER_HOST=%q\n' "$SERVER_HOST"
+        printf 'SERVER_PORT=%q\n' "$SERVER_PORT"
+        printf 'NGL=%q\n' "$TRY1_NGL"
+        printf 'CTX=%q\n' "$TRY1_CTX"
+        printf 'SERVER_EXE=%q\n' "${SERVER_EXE:-}"
+        printf 'CLI_EXE=%q\n' "${CLI_EXE:-}"
+        declare -f _binary_help_text _help_option_line _server_flag_forms
+        cat <<'SCRIPT'
+if [[ "$RUN_MODE" == "server" ]]; then
+    _server_flag_forms "$(_binary_help_text "$SERVER_EXE")"
+    "$SERVER_EXE" -m "$MODEL_FILE" --host "$SERVER_HOST" --port "$SERVER_PORT" -c "$CTX" -ngl "$NGL" \
+        ${SERVER_LOAD_ARGS[@]+"${SERVER_LOAD_ARGS[@]}"} ${SERVER_FA_ARGS[@]+"${SERVER_FA_ARGS[@]}"}
 else
-    "\$CLI_EXE" -m "\$MODEL_FILE" -c "\$CTX" -ngl "\$NGL" -p "Hello"
+    "$CLI_EXE" -m "$MODEL_FILE" -c "$CTX" -ngl "$NGL" -p "Hello"
 fi
 SCRIPT
+    } > "$RUN_SCRIPT_FILE"
     chmod +x "$RUN_SCRIPT_FILE"
 }
 
@@ -913,7 +1199,7 @@ list_presets() {
             printf "  %d) %s\n" "$count" "$(basename "${f%.env}")"
         done
     fi
-    [[ "$count" -eq 0 ]] && echo "No presets found."
+    [[ "$count" -ne 0 ]] || echo "No presets found."
 }
 
 show_preset() {
@@ -1171,13 +1457,13 @@ inventory_core() {
     local tmpfile="/tmp/llama_inventory_$$.txt"
     case "$sort_mode" in
         newest)
-            find "$MODEL_DIR" -name "*.gguf" -type f -printf '%T@ %s %p\n' 2>/dev/null | sort -rn > "$tmpfile"
+            find -H "$MODEL_DIR" -name "*.gguf" -type f -printf '%T@ %s %p\n' 2>/dev/null | sort -rn > "$tmpfile"
             ;;
         largest)
-            find "$MODEL_DIR" -name "*.gguf" -type f -printf '%s %T@ %p\n' 2>/dev/null | sort -rn > "$tmpfile"
+            find -H "$MODEL_DIR" -name "*.gguf" -type f -printf '%s %T@ %p\n' 2>/dev/null | sort -rn > "$tmpfile"
             ;;
         name)
-            find "$MODEL_DIR" -name "*.gguf" -type f -printf '%p %s %T@\n' 2>/dev/null | sort > "$tmpfile"
+            find -H "$MODEL_DIR" -name "*.gguf" -type f -printf '%p %s %T@\n' 2>/dev/null | sort > "$tmpfile"
             ;;
     esac
 
@@ -1368,6 +1654,12 @@ doctor_vulkan() {
         doctor_warn "Vulkan headers not found (install vulkan-headers)"
     fi
 
+    if spirv_headers_installed; then
+        doctor_ok "SPIRV-Headers present"
+    else
+        doctor_warn "SPIRV-Headers not found (install spirv-headers-devel)"
+    fi
+
     if command -v glslc &>/dev/null; then
         doctor_ok "glslc available"
     else
@@ -1376,23 +1668,35 @@ doctor_vulkan() {
 }
 
 doctor_kernel_params() {
-    local cmdline
-    cmdline="$(cat /proc/cmdline 2>/dev/null)" || cmdline=""
+    local cmdline boot_cmdlines
+    cmdline="$(_current_cmdline)"
+    # Current and next-boot command lines: a parameter counts until it is gone from both
+    boot_cmdlines="$cmdline $(_next_boot_cmdline)"
 
-    if echo "$cmdline" | grep -q "amdgpu.sg_display=0"; then
-        doctor_ok "amdgpu.sg_display=0 set"
-    else
-        doctor_warn "amdgpu.sg_display=0 not set (run setup.sh)"
+    # Added by older setup.sh versions; none of them is recommended for Strix Halo
+    if _cmdline_has "$boot_cmdlines" "amdgpu.sg_display=0"; then
+        doctor_warn "amdgpu.sg_display=0 is set: a display-flicker workaround that can cause framebuffer pin failures with a small VRAM carve-out"
+        echo "       Remove it, then reboot: sudo grubby --update-kernel=ALL --remove-args=amdgpu.sg_display=0"
+    fi
+    if _cmdline_has "$boot_cmdlines" "amdgpu.noretry=0"; then
+        doctor_warn "amdgpu.noretry=0 is set: it overrides this GPU's default (retry off), so page faults hang instead of being reported"
+        echo "       Remove it, then reboot: sudo grubby --update-kernel=ALL --remove-args=amdgpu.noretry=0"
+    fi
+    if _cmdline_has "$boot_cmdlines" "ttm.page_pool_size=*"; then
+        doctor_warn "ttm.page_pool_size is set: it only sizes TTM's cache of freed pages, not the GPU memory limit"
+        echo "       Remove it, then reboot: sudo grubby --update-kernel=ALL --remove-args=ttm.page_pool_size"
     fi
 
-    if echo "$cmdline" | grep -q "amdgpu.noretry=0"; then
-        doctor_ok "amdgpu.noretry=0 set"
-    else
-        doctor_warn "amdgpu.noretry=0 not set (run setup.sh)"
-    fi
-
-    if echo "$cmdline" | grep -q "ttm.pages_limit="; then
-        doctor_ok "ttm.pages_limit set"
+    # The TTM limit in effect (sysfs), which also reflects amd-ttm's modprobe.d setting
+    local total_kb ttm_pages
+    total_kb="$(get_mem_total_kb)"
+    ttm_pages="$(get_ttm_pages_limit)"
+    if is_ttm_limit_raised "$ttm_pages" "$total_kb"; then
+        doctor_ok "ttm.pages_limit active: ${ttm_pages} pages ($(( ttm_pages / 262144 )) GB)"
+    elif _cmdline_has "$cmdline" "ttm.pages_limit=*"; then
+        doctor_warn "ttm.pages_limit on the kernel command line only allows ${ttm_pages} pages ($(( ttm_pages / 262144 )) GB)"
+    elif is_ttm_limit_configured; then
+        doctor_warn "ttm.pages_limit configured but not active (${ttm_pages} pages in effect) - reboot"
     else
         doctor_warn "ttm.pages_limit not set - GPU memory capped near half of RAM (run setup.sh)"
     fi
@@ -1401,7 +1705,7 @@ doctor_kernel_params() {
 doctor_gpu() {
     detect_gpu
     if [[ "$GPU_NAME" != "Unknown" ]]; then
-        doctor_ok "GPU detected: $GPU_NAME ($GPU_DRIVER, $GPU_ARCH)"
+        doctor_ok "GPU detected: $GPU_NAME ($GPU_DRIVER $GPU_DRIVER_INFO, $GPU_ARCH)"
     else
         doctor_warn "GPU not detected"
     fi
@@ -1430,7 +1734,7 @@ doctor_models() {
         return
     fi
     local count
-    count="$(find "$MODEL_DIR" -name "*.gguf" -type f 2>/dev/null | wc -l)"
+    count="$(find -H "$MODEL_DIR" -name "*.gguf" -type f 2>/dev/null | wc -l)"
     if [[ "$count" -gt 0 ]]; then
         doctor_ok "GGUF files found: $count"
     else
@@ -1553,7 +1857,7 @@ delete_one_model() {
     local -a models=()
     while IFS= read -r -d '' f; do
         models+=("$f")
-    done < <(find "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null)
+    done < <(find -H "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null)
 
     if [[ ${#models[@]} -eq 0 ]]; then
         log_error "No GGUF files found."
@@ -1595,18 +1899,64 @@ delete_all_models() {
         log_error "Model directory not found: $MODEL_DIR"
         return 1
     fi
-    find "$MODEL_DIR" -name "*.gguf" -type f -delete
+    find -H "$MODEL_DIR" -name "*.gguf" -type f -delete
     remove_empty_model_dirs
     log_info "All GGUF files removed."
 }
 
 remove_empty_model_dirs() {
-    find "$MODEL_DIR" -type d -empty -delete 2>/dev/null || true
+    find -H "$MODEL_DIR" -type d -empty -delete 2>/dev/null || true
 }
 
 # ============================================================================
 # Section R: Systemd service management
 # ============================================================================
+
+# Escape % as %% (systemd specifiers). This is all WorkingDirectory= needs: it is
+# not unquoted and not $-expanded.
+_systemd_escape_percent() {
+    local s="$1" pct='%'
+    printf '%s' "${s//"$pct"/"$pct$pct"}"
+}
+
+# One double-quoted ExecStart= argument per systemd.syntax(7): \ and " are
+# backslash-escaped, % becomes %% and $ becomes $$ (arguments are env-expanded).
+# The patterns are quoted variables because bash 5.2's patsub_replacement would
+# otherwise eat the backslashes in the replacement.
+_systemd_exec_quote() {
+    local s="$1" bs='\' dq='"' dl='$'
+    s="${s//"$bs"/"$bs$bs"}"
+    s="${s//"$dq"/"$bs$dq"}"
+    s="$(_systemd_escape_percent "$s")"
+    s="${s//"$dl"/"$dl$dl"}"
+    printf '"%s"' "$s"
+}
+
+# The llama-server user unit. It runs start-referee.sh through bash, so the exec
+# bit is not needed (git checks the scripts out as 0644). The server binds
+# loopback, so no network ordering is needed (network-online.target is
+# system-only anyway). RestartSec=5 never trips systemd's default
+# 5-starts-in-10s limit, hence the explicit one: a broken setup stops after
+# 5 failed starts in 5 minutes.
+systemd_unit_text() {
+    cat <<EOF
+[Unit]
+Description=Llama Manager — Local LLM Server (llama.cpp Vulkan/RADV)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=$(_systemd_escape_percent "$SCRIPT_DIR")
+Environment=AMD_VULKAN_ICD=RADV
+ExecStart=/bin/bash $(_systemd_exec_quote "$SCRIPT_DIR/start-referee.sh")
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+}
 
 install_systemd_service() {
     banner "Install Systemd Service"
@@ -1619,26 +1969,21 @@ install_systemd_service() {
         log_error "start-referee.sh not found at $start_script"
         return 1
     fi
+    if [[ "$SCRIPT_DIR" == *$'\n'* ]]; then
+        log_error "The Llama Manager path contains a newline, which a systemd unit cannot hold."
+        return 1
+    fi
+
+    # Herd's autostart unit runs its own llama-server, on port 8080 by default too
+    if systemctl --user is-enabled --quiet herd-server.service 2>/dev/null \
+        || systemctl --user is-active --quiet herd-server.service 2>/dev/null; then
+        log_warn "Herd's herd-server.service is enabled or running. It uses the same port as this"
+        log_warn "service (8080 by default), so the two will fight over it. Keep only one: turn off"
+        log_warn "Herd's start-at-login, or run: systemctl --user disable --now herd-server.service"
+    fi
 
     ensure_dir "$unit_dir"
-
-    cat > "$unit_file" <<EOF
-[Unit]
-Description=Llama Manager — Local LLM Server (llama.cpp Vulkan/RADV)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory=$SCRIPT_DIR
-Environment=AMD_VULKAN_ICD=RADV
-ExecStart=$start_script
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
+    systemd_unit_text > "$unit_file"
 
     systemctl --user daemon-reload
     systemctl --user enable llama-server.service
@@ -1689,39 +2034,104 @@ systemd_service_journal() {
 # Section S: Shell aliases
 # ============================================================================
 
+# Markers of the ~/.bashrc block (unchanged from earlier versions, whose block
+# install_aliases replaces)
+ALIAS_BLOCK_START="# --- Llama Manager aliases ---"
+ALIAS_BLOCK_END="# --- end Llama Manager ---"
+
+# $1 as one double-quoted shell word (\ " $ and ` escaped)
+_shell_dquote() {
+    local s="$1" bs='\' dq='"' dl='$' bt='`'
+    s="${s//"$bs"/"$bs$bs"}"
+    s="${s//"$dq"/"$bs$dq"}"
+    s="${s//"$dl"/"$bs$dl"}"
+    s="${s//"$bt"/"$bs$bt"}"
+    printf '"%s"' "$s"
+}
+
+# $1 as one single-quoted shell word (each ' written as '\'')
+_shell_squote() {
+    local s="$1" q="'" bs='\'
+    printf "'%s'" "${s//"$q"/"$q$bs$q$q"}"
+}
+
+# Copy stdin to stdout without each block from line $1 through line $2, and
+# without the blank line just before it. An unterminated block is kept.
+_strip_marked_block() {
+    awk -v start="$1" -v end="$2" '
+        { line[NR] = $0 }
+        END {
+            n = 0
+            for (i = 1; i <= NR; i++) {
+                if (line[i] == start) {
+                    for (j = i + 1; j <= NR && line[j] != end; j++) { }
+                    if (j <= NR) {
+                        if (n > 0 && out[n] == "") n--
+                        i = j
+                        continue
+                    }
+                }
+                out[++n] = line[i]
+            }
+            for (i = 1; i <= n; i++) print out[i]
+        }'
+}
+
 install_aliases() {
     banner "Shell Aliases"
 
-    local start_script="$SCRIPT_DIR/start-referee.sh"
-    local aliases_block
-    aliases_block="$(cat <<ALIASES
+    local port="$SERVER_PORT"
+    if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+        log_error "SERVER_PORT must be a number (got: $port)."
+        return 1
+    fi
 
-# --- Llama Manager aliases ---
-alias referee='${start_script}'
-alias referee-nano='${start_script} --nano'
-alias referee-stop='pkill -f llama-server'
-alias referee-status='curl -s http://localhost:8080/health'
-alias referee-bench='${start_script} --benchmark'
-# --- end Llama Manager ---
+    # start-referee.sh runs through bash (no exec bit needed). Its path is quoted
+    # as a word of the alias command, which is quoted again for the alias itself.
+    # referee-stop stops only the TUI's own server (unit or pidfile), never Herd's.
+    local script aliases_block
+    script="$(_shell_dquote "$SCRIPT_DIR/start-referee.sh")"
+    aliases_block="$(cat <<ALIASES
+$ALIAS_BLOCK_START
+alias referee=$(_shell_squote "bash $script --port $port")
+alias referee-nano=$(_shell_squote "bash $script --nano --port $port")
+alias referee-stop=$(_shell_squote "bash $script --stop")
+alias referee-status=$(_shell_squote "curl -s http://127.0.0.1:$port/health")
+alias referee-bench=$(_shell_squote "bash $script --benchmark")
+$ALIAS_BLOCK_END
 ALIASES
 )"
 
-    echo "The following aliases will be added to ~/.bashrc:"
+    echo "The following block will be written to ~/.bashrc (replacing an earlier Llama Manager block):"
     echo "$aliases_block"
     echo ""
 
-    if ! confirm_yes_no "Add these aliases to ~/.bashrc?"; then
+    if ! confirm_yes_no "Write these aliases to ~/.bashrc?"; then
         echo ""
         echo "You can add them manually later:"
         echo "$aliases_block"
         return 0
     fi
 
-    if grep -q "Llama Manager aliases" "$HOME/.bashrc" 2>/dev/null; then
-        log_info "Aliases already present in ~/.bashrc"
-    else
-        echo "$aliases_block" >> "$HOME/.bashrc"
-        log_info "Aliases added to ~/.bashrc"
-        log_info "Run 'source ~/.bashrc' or open a new terminal to use them."
+    # Rewrite in place (cat >, not mv) so a symlinked ~/.bashrc and its mode survive
+    local bashrc="$HOME/.bashrc" tmp had_block=0
+    tmp="$(mktemp)" || { log_error "Could not create a temporary file."; return 1; }
+    if [[ -f "$bashrc" ]]; then
+        grep -qxF "$ALIAS_BLOCK_START" "$bashrc" && had_block=1
+        _strip_marked_block "$ALIAS_BLOCK_START" "$ALIAS_BLOCK_END" < "$bashrc" > "$tmp"
     fi
+    printf '\n%s\n' "$aliases_block" >> "$tmp"
+    if ! cat "$tmp" > "$bashrc"; then
+        log_error "Could not write $bashrc"
+        rm -f "$tmp"
+        return 1
+    fi
+    rm -f "$tmp"
+
+    if [[ "$had_block" -eq 1 ]]; then
+        log_info "Replaced the Llama Manager aliases in ~/.bashrc"
+    else
+        log_info "Aliases added to ~/.bashrc"
+    fi
+    log_info "Run 'source ~/.bashrc' or open a new terminal to use them."
 }

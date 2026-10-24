@@ -29,7 +29,8 @@ load_last_selection 2>/dev/null || true
 echo ""
 echo "Hardware detected:"
 echo "  GPU        : $GPU_NAME"
-echo "  Driver     : $GPU_DRIVER ($GPU_ARCH)"
+echo "  Driver     : $GPU_DRIVER ($GPU_DRIVER_INFO)"
+echo "  Arch       : $GPU_ARCH"
 echo "  System RAM : $SYS_RAM_MB MB"
 [[ "$UNIFIED_MEM" -eq 1 ]] && echo "  Memory     : Unified (shared GPU/CPU)"
 
@@ -97,7 +98,7 @@ if [[ "$USE_LAST_MODEL" -eq 0 ]]; then
             (( 10#${BASH_REMATCH[1]} == 1 )) || continue
         fi
         GGUF_LIST+=("$f")
-    done < <(find "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null | sort -z)
+    done < <(find -H "$MODEL_DIR" -name "*.gguf" -type f -print0 2>/dev/null | sort -z)
 
     if [[ ${#GGUF_LIST[@]} -eq 0 ]]; then
         log_error "No GGUF files found."
