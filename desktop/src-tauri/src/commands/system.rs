@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::process::Command;
 use sysinfo::System;
 
+use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::{HerdError, HerdResult};
 
 #[derive(Debug, Serialize)]
@@ -22,6 +23,20 @@ pub enum MemoryPressure {
     Normal,
     Warn,
     Critical,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlatformInfo {
+    pub os: String,     // std::env::consts::OS — "macos" | "linux" | ...
+    pub engine: String, // "mlx" | "llamacpp"
+}
+
+#[tauri::command]
+pub fn get_platform_info() -> PlatformInfo {
+    PlatformInfo {
+        os: std::env::consts::OS.to_string(),
+        engine: ActiveEngine::KIND.to_string(),
+    }
 }
 
 #[tauri::command]

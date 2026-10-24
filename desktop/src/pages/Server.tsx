@@ -57,7 +57,7 @@ export function Server() {
   // Load models on mount
   useEffect(() => {
     api
-      .listMlxModels()
+      .listModels()
       .then((list) => {
         setModels(list);
         // Auto-select the largest model if none selected

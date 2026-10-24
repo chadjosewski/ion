@@ -69,11 +69,24 @@ export default function App() {
     );
 
     unlisteners.push(
-      events.onExited(() => {
+      events.onReady(() => {
         appendLog({
           ts: Date.now(),
           stream: "stdout",
-          message: "[herd] server process exited",
+          message: "[herd] server ready",
+        });
+      })
+    );
+
+    unlisteners.push(
+      events.onExited((evt) => {
+        appendLog({
+          ts: Date.now(),
+          stream: "stdout",
+          message:
+            evt.code === null || evt.code === undefined
+              ? "[herd] server process exited"
+              : `[herd] server process exited (code ${evt.code})`,
         });
       })
     );

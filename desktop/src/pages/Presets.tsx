@@ -35,7 +35,7 @@ export function Presets() {
     try {
       const [store, modelList] = await Promise.all([
         api.listPresets(),
-        api.listMlxModels(),
+        api.listModels(),
       ]);
       setPresetStore(store.presets, store.default_id);
       setModels(modelList);

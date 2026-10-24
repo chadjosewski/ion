@@ -1,12 +1,22 @@
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::sync::oneshot;
 
+use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::state::{AppState, ServerHandle};
 use crate::{HerdError, HerdResult};
+
+static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// How long to wait after SIGTERM (and again after a force-kill) for the child to exit.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Large models can take many minutes to load from disk.
+const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ServerConfig {
@@ -19,6 +29,11 @@ pub struct ServerConfig {
 pub struct LogEvent {
     pub stream: String, // "stdout" | "stderr"
     pub message: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ExitEvent {
+    pub code: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -79,9 +94,10 @@ pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerSt
     })
 }
 
-/// Spawn mlx_lm.server as a managed child process.
+/// Spawn the platform inference server as a managed child process.
 /// Stdout and stderr are streamed to the frontend via Tauri events (`server://log`).
-/// Lifecycle events: `server://started`, `server://exited`.
+/// Lifecycle events: `server://started` (spawned), `server://ready` (readiness
+/// endpoint answered), `server://exited` (child reaped, carries the exit code).
 #[tauri::command]
 pub async fn start_server(
     app: AppHandle,
@@ -93,22 +109,8 @@ pub async fn start_server(
         return Err(HerdError::Server("server already running".into()));
     }
 
-    let venv_python = dirs::home_dir()
-        .ok_or_else(|| HerdError::System("no home directory".into()))?
-        .join("traveller-referee-env/bin/python");
-
-    if !venv_python.exists() {
-        return Err(HerdError::Server(format!(
-            "venv python not found at {}. Run setup first.",
-            venv_python.display()
-        )));
-    }
-
-    let mut child = Command::new(&venv_python)
-        .args(["-m", "mlx_lm.server"])
-        .args(["--model", &config.model_path])
-        .args(["--host", &config.host])
-        .args(["--port", &config.port.to_string()])
+    let mut cmd = ActiveEngine::build_command(&config)?;
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -157,33 +159,141 @@ pub async fn start_server(
         }
     });
 
-    *guard = Some(ServerHandle {
-        child,
-        config: config.clone(),
-        started_at: std::time::SystemTime::now(),
+    let id = NEXT_SERVER_ID.fetch_add(1, Ordering::Relaxed);
+    let pid = child.id();
+    let (kill_tx, kill_rx) = oneshot::channel::<()>();
+    let (exited_tx, exited_rx) = oneshot::channel::<()>();
+
+    // Exit watcher: owns the child, reaps it whether it dies on its own or is
+    // force-killed, clears the slot if it still belongs to us, then notifies.
+    let app_exit = app.clone();
+    let slot = state.server.clone();
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            s = child.wait() => s.ok(),
+            _ = kill_rx => {
+                let _ = child.kill().await;
+                child.wait().await.ok()
+            }
+        };
+        {
+            let mut guard = slot.lock().await;
+            if guard.as_ref().map(|h| h.id) == Some(id) {
+                *guard = None;
+            }
+        }
+        let _ = exited_tx.send(());
+        let _ = app_exit.emit(
+            "server://exited",
+            ExitEvent {
+                code: status.and_then(|s| s.code()),
+            },
+        );
     });
 
+    *guard = Some(ServerHandle {
+        id,
+        pid,
+        config: config.clone(),
+        started_at: std::time::SystemTime::now(),
+        kill_tx: Some(kill_tx),
+        exited_rx,
+    });
+    drop(guard);
+
     app.emit("server://started", &config)?;
+
+    // Readiness probe: poll the engine's health endpoint until it answers 2xx,
+    // the server goes away, or we give up.
+    let app_ready = app.clone();
+    let slot = state.server.clone();
+    let ready_config = config.clone();
+    tokio::spawn(async move {
+        let url = format!(
+            "http://{}:{}{}",
+            probe_host(&ready_config.host),
+            ready_config.port,
+            ActiveEngine::readiness_path()
+        );
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+        while tokio::time::Instant::now() < deadline {
+            let still_ours = slot.lock().await.as_ref().map(|h| h.id) == Some(id);
+            if !still_ours {
+                return;
+            }
+            if let Ok(r) = client.get(&url).send().await {
+                if r.status().is_success() {
+                    let _ = app_ready.emit("server://ready", &ready_config);
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+
     Ok(())
 }
 
-/// Kill the managed server child. No-op if nothing is running under our control.
+/// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
+/// is running under our control. `server://exited` is emitted by the watcher.
 #[tauri::command]
-pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn stop_server(state: State<'_, AppState>) -> HerdResult<()> {
     let handle_opt = {
         let mut guard = state.server.lock().await;
         guard.take()
     };
 
     if let Some(mut handle) = handle_opt {
-        handle
-            .child
-            .kill()
-            .await
-            .map_err(|e| HerdError::Server(format!("kill failed: {e}")))?;
-        let _ = handle.child.wait().await;
+        let exited = send_sigterm(handle.pid)
+            && tokio::time::timeout(STOP_GRACE, &mut handle.exited_rx)
+                .await
+                .is_ok();
+        if !exited {
+            if let Some(tx) = handle.kill_tx.take() {
+                let _ = tx.send(());
+            }
+            if tokio::time::timeout(STOP_GRACE, &mut handle.exited_rx)
+                .await
+                .is_err()
+            {
+                return Err(HerdError::Server("server did not exit after kill".into()));
+            }
+        }
     }
 
-    app.emit("server://exited", ())?;
     Ok(())
+}
+
+/// A server bound to the wildcard address is reachable on loopback.
+fn probe_host(host: &str) -> &str {
+    if host == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        host
+    }
+}
+
+#[cfg(unix)]
+fn send_sigterm(pid: Option<u32>) -> bool {
+    // Minimal libc shim — avoid adding the libc crate for one call.
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    match pid {
+        Some(p) => unsafe { kill(p as i32, SIGTERM) == 0 },
+        None => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn send_sigterm(_pid: Option<u32>) -> bool {
+    false
 }

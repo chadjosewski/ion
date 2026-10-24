@@ -1,4 +1,5 @@
 mod commands;
+mod engine;
 mod error;
 mod state;
 
@@ -11,11 +12,12 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
+            commands::system::get_platform_info,
             commands::system::get_hardware_info,
             commands::server::check_server_status,
             commands::server::start_server,
             commands::server::stop_server,
-            commands::models::list_mlx_models,
+            commands::models::list_models,
             commands::models::delete_model,
             commands::models::list_model_catalog,
             commands::models::check_hf_auth,

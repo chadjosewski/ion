@@ -256,7 +256,7 @@ fn check_dependencies() -> Vec<CheckResult> {
 fn check_models() -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
-    match models::list_mlx_models() {
+    match models::list_models() {
         Ok(list) => {
             let total_gb: u64 = list.iter().map(|m| m.size_bytes).sum::<u64>() / 1024 / 1024 / 1024;
             if list.is_empty() {

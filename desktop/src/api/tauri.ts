@@ -24,7 +24,7 @@ export interface ServerConfig {
   port: number;
 }
 
-export interface MlxModel {
+export interface LocalModel {
   name: string;
   path: string;
   size_bytes: number;
@@ -35,6 +35,10 @@ export interface CatalogEntry {
   display_name: string;
   size_estimate: string;
   description: string;
+}
+
+export interface ExitEvent {
+  code: number | null;
 }
 
 export interface LogEvent {
@@ -136,7 +140,7 @@ export const api = {
 
   stopServer: () => invoke<void>("stop_server"),
 
-  listMlxModels: () => invoke<MlxModel[]>("list_mlx_models"),
+  listModels: () => invoke<LocalModel[]>("list_models"),
 
   deleteModel: (path: string) => invoke<void>("delete_model", { path }),
 
@@ -177,8 +181,11 @@ export const events = {
   onStarted: (handler: (config: ServerConfig) => void): Promise<UnlistenFn> =>
     listen<ServerConfig>("server://started", (e) => handler(e.payload)),
 
-  onExited: (handler: () => void): Promise<UnlistenFn> =>
-    listen("server://exited", () => handler()),
+  onReady: (handler: (config: ServerConfig) => void): Promise<UnlistenFn> =>
+    listen<ServerConfig>("server://ready", (e) => handler(e.payload)),
+
+  onExited: (handler: (evt: ExitEvent) => void): Promise<UnlistenFn> =>
+    listen<ExitEvent>("server://exited", (e) => handler(e.payload)),
 
   onDownloadStarted: (
     handler: (evt: DownloadStarted) => void

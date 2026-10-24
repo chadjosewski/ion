@@ -33,7 +33,7 @@ export function Models() {
   const refresh = async () => {
     try {
       const [list, cat, authed] = await Promise.all([
-        api.listMlxModels(),
+        api.listModels(),
         api.listModelCatalog(),
         api.checkHfAuth(),
       ]);
@@ -56,7 +56,7 @@ export function Models() {
   // Refresh models when a download finishes
   useEffect(() => {
     if (download?.status === "finished") {
-      api.listMlxModels().then(setModels).catch(() => {});
+      api.listModels().then(setModels).catch(() => {});
     }
   }, [download?.status, setModels]);
 
@@ -81,7 +81,7 @@ export function Models() {
     setDeleting(path);
     try {
       await api.deleteModel(path);
-      const next = await api.listMlxModels();
+      const next = await api.listModels();
       setModels(next);
       // If the deleted model was selected in Server config, clear it
       if (serverConfig.model_path === path) {

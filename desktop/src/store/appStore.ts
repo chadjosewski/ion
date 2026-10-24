@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type {
   CatalogEntry,
-  MlxModel,
+  LocalModel,
   Preset,
   ServerConfig,
   ServerStatus,
@@ -44,8 +44,8 @@ interface AppState {
   setServerConfig: (patch: Partial<ServerConfig>) => void;
 
   // Models list
-  models: MlxModel[];
-  setModels: (models: MlxModel[]) => void;
+  models: LocalModel[];
+  setModels: (models: LocalModel[]) => void;
 
   // Catalog + HF auth
   catalog: CatalogEntry[];
