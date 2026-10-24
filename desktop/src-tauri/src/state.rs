@@ -1,7 +1,21 @@
+use serde::Serialize;
 use std::sync::Arc;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::server::ServerConfig;
+
+/// Lifecycle of the server Herd manages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerPhase {
+    Stopped,
+    /// Spawned; the readiness endpoint has not answered 2xx yet (model loading).
+    Starting,
+    /// The readiness endpoint answered while our child was alive.
+    Ready,
+    /// A stop was requested; kept until the exit watcher has reaped the child.
+    Stopping,
+}
 
 /// A server child owned by the exit-watcher task. The handle only carries
 /// the channels needed to stop it and to learn when it has gone.
@@ -10,20 +24,251 @@ pub struct ServerHandle {
     pub pid: Option<u32>,
     pub config: ServerConfig,
     pub started_at: std::time::SystemTime,
-    /// Fire to make the watcher force-kill the child.
+    pub phase: ServerPhase,
+    /// Why the last stop gave up while the process may still be alive.
+    pub stop_error: Option<String>,
+    /// Fire (or drop) to make the watcher force-kill the child.
     pub kill_tx: Option<oneshot::Sender<()>>,
-    /// Resolves once the watcher has reaped the child.
-    pub exited_rx: oneshot::Receiver<()>,
+    /// Turns true once the watcher has reaped the child.
+    pub exited: watch::Receiver<bool>,
+}
+
+/// What a stop needs, taken from the slot when it begins.
+pub struct StopTicket {
+    pub id: u64,
+    pub pid: Option<u32>,
+    /// None when an earlier stop already asked for the force-kill.
+    pub kill_tx: Option<oneshot::Sender<()>>,
+    pub exited: watch::Receiver<bool>,
+}
+
+/// Managed-server state for `get_server_state` and the lifecycle events.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerState {
+    /// The current server, or the last one once it has exited (0 before the
+    /// first start), so the UI can tell a late event from a newer server's.
+    pub id: u64,
+    pub phase: ServerPhase,
+    pub config: Option<ServerConfig>,
+    pub pid: Option<u32>,
+    pub stop_error: Option<String>,
+}
+
+/// The managed-server slot. Only the exit watcher empties it, so a handle is
+/// never dropped while its process may still be running.
+#[derive(Default)]
+pub struct ServerSlot {
+    /// Id of the newest server started (0 before the first start).
+    pub last_id: u64,
+    pub current: Option<ServerHandle>,
+}
+
+impl ServerSlot {
+    pub fn snapshot(&self) -> ServerState {
+        match &self.current {
+            Some(h) => ServerState {
+                id: h.id,
+                phase: h.phase,
+                config: Some(h.config.clone()),
+                pid: h.pid,
+                stop_error: h.stop_error.clone(),
+            },
+            None => ServerState {
+                id: self.last_id,
+                phase: ServerPhase::Stopped,
+                config: None,
+                pid: None,
+                stop_error: None,
+            },
+        }
+    }
+
+    /// Why a new server may not start now, if it may not.
+    pub fn start_blocker(&self) -> Option<&'static str> {
+        match self.current.as_ref()?.phase {
+            ServerPhase::Stopping => Some("the previous server is still stopping"),
+            _ => Some("server already running"),
+        }
+    }
+
+    /// Id for a server that has just been spawned.
+    pub fn next_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// Whether server `id` is current and still waiting to become ready.
+    pub fn is_starting(&self, id: u64) -> bool {
+        matches!(&self.current, Some(h) if h.id == id && h.phase == ServerPhase::Starting)
+    }
+
+    /// Starting → Ready, only while server `id` is still alive in the slot.
+    pub fn mark_ready(&mut self, id: u64) -> bool {
+        match self.current.as_mut() {
+            Some(h) if h.id == id && h.phase == ServerPhase::Starting => {
+                h.phase = ServerPhase::Ready;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Move the current server to Stopping. None when nothing is running.
+    pub fn begin_stop(&mut self) -> Option<StopTicket> {
+        let h = self.current.as_mut()?;
+        h.phase = ServerPhase::Stopping;
+        h.stop_error = None;
+        Some(StopTicket {
+            id: h.id,
+            pid: h.pid,
+            kill_tx: h.kill_tx.take(),
+            exited: h.exited.clone(),
+        })
+    }
+
+    /// Record a stop that gave up. The slot stays Stopping, so nothing new
+    /// starts while the old process may still hold the port and the memory.
+    pub fn fail_stop(&mut self, id: u64, error: String) -> bool {
+        match self.current.as_mut() {
+            Some(h) if h.id == id => {
+                h.stop_error = Some(error);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Empty the slot once server `id` has been reaped. Returns the phase it
+    /// was in (Stopping means the exit was requested).
+    pub fn finish(&mut self, id: u64) -> Option<ServerPhase> {
+        if self.current.as_ref().map(|h| h.id) != Some(id) {
+            return None;
+        }
+        self.current.take().map(|h| h.phase)
+    }
 }
 
 pub struct AppState {
-    pub server: Arc<Mutex<Option<ServerHandle>>>,
+    pub server: Arc<Mutex<ServerSlot>>,
+    /// One stop at a time, so concurrent callers do not double-signal the child.
+    pub stop_lock: Mutex<()>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
-            server: Arc::new(Mutex::new(None)),
+            server: Arc::new(Mutex::new(ServerSlot::default())),
+            stop_lock: Mutex::new(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slot holding one freshly started server, plus the watcher's ends.
+    fn started_slot() -> (ServerSlot, oneshot::Receiver<()>, watch::Sender<bool>) {
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": "/models/a.gguf",
+            "host": "127.0.0.1",
+            "port": 8080
+        }))
+        .unwrap();
+        let (kill_tx, kill_rx) = oneshot::channel();
+        let (exited_tx, exited) = watch::channel(false);
+        let mut slot = ServerSlot::default();
+        let id = slot.next_id();
+        slot.current = Some(ServerHandle {
+            id,
+            pid: Some(4242),
+            config,
+            started_at: std::time::SystemTime::now(),
+            phase: ServerPhase::Starting,
+            stop_error: None,
+            kill_tx: Some(kill_tx),
+            exited,
+        });
+        (slot, kill_rx, exited_tx)
+    }
+
+    #[test]
+    fn empty_slot_is_stopped_and_may_start() {
+        let slot = ServerSlot::default();
+        let s = slot.snapshot();
+        assert_eq!((s.id, s.phase), (0, ServerPhase::Stopped));
+        assert!(s.config.is_none());
+        assert_eq!(slot.start_blocker(), None);
+    }
+
+    #[test]
+    fn ready_only_from_starting_for_the_current_id() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert!(slot.is_starting(1));
+        assert!(!slot.mark_ready(2), "another server's probe");
+        assert!(slot.mark_ready(1));
+        assert_eq!(slot.snapshot().phase, ServerPhase::Ready);
+        assert!(!slot.mark_ready(1), "already ready");
+        assert!(!slot.is_starting(1));
+        assert_eq!(slot.start_blocker(), Some("server already running"));
+    }
+
+    #[test]
+    fn stop_keeps_the_handle_until_the_watcher_finishes() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        let ticket = slot.begin_stop().unwrap();
+        assert_eq!((ticket.id, ticket.pid), (1, Some(4242)));
+        assert!(ticket.kill_tx.is_some());
+        assert_eq!(slot.snapshot().phase, ServerPhase::Stopping);
+        assert_eq!(slot.start_blocker(), Some("the previous server is still stopping"));
+        assert!(!slot.mark_ready(1), "a late probe must not revive a stopping server");
+
+        // A second stop finds the force-kill already handed out.
+        assert!(slot.begin_stop().unwrap().kill_tx.is_none());
+
+        assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
+        let s = slot.snapshot();
+        assert_eq!((s.id, s.phase), (1, ServerPhase::Stopped));
+        assert_eq!(slot.start_blocker(), None);
+        assert!(slot.begin_stop().is_none());
+    }
+
+    #[test]
+    fn failed_stop_stays_stopping_and_blocks_start() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        slot.begin_stop().unwrap();
+        assert!(!slot.fail_stop(7, "other".into()));
+        assert!(slot.fail_stop(1, "did not exit".into()));
+        let s = slot.snapshot();
+        assert_eq!(s.phase, ServerPhase::Stopping);
+        assert_eq!(s.stop_error.as_deref(), Some("did not exit"));
+        assert!(slot.start_blocker().is_some());
+
+        // Retrying clears the old error until that attempt fails too.
+        slot.begin_stop().unwrap();
+        assert_eq!(slot.snapshot().stop_error, None);
+    }
+
+    #[test]
+    fn unrequested_exit_reports_the_phase_and_ignores_other_ids() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert_eq!(slot.finish(2), None);
+        assert!(slot.current.is_some());
+        assert_eq!(slot.finish(1), Some(ServerPhase::Starting));
+        assert_eq!(slot.next_id(), 2, "ids keep growing after an exit");
+    }
+
+    #[test]
+    fn phases_serialize_lowercase() {
+        let phases = [
+            ServerPhase::Stopped,
+            ServerPhase::Starting,
+            ServerPhase::Ready,
+            ServerPhase::Stopping,
+        ];
+        assert_eq!(
+            serde_json::to_string(&phases).unwrap(),
+            r#"["stopped","starting","ready","stopping"]"#
+        );
     }
 }

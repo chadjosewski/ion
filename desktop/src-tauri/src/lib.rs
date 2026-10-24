@@ -15,6 +15,7 @@ pub fn run() {
             commands::system::get_platform_info,
             commands::system::get_hardware_info,
             commands::server::check_server_status,
+            commands::server::get_server_state,
             commands::server::start_server,
             commands::server::stop_server,
             commands::models::list_models,
@@ -37,6 +38,12 @@ pub fn run() {
             commands::settings::install_autostart,
             commands::settings::uninstall_autostart,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Herd");
+        .build(tauri::generate_context!())
+        .expect("error while building Herd")
+        .run(|app, event| {
+            // The managed server must not outlive Herd.
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(commands::server::stop_on_exit(app));
+            }
+        });
 }

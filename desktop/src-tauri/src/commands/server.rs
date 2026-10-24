@@ -1,22 +1,34 @@
 use serde::{Deserialize, Serialize};
-use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::oneshot;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::engine::{ActiveEngine, InferenceEngine};
-use crate::state::{AppState, ServerHandle};
+use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
-
-static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// How long to wait after SIGTERM (and again after a force-kill) for the child to exit.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
+/// Upper bound for the stop while Herd exits: both grace periods plus slack.
+const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
+
 /// Large models can take many minutes to load from disk.
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// A listener answers a loopback connect at once; this only bounds odd hosts
+/// (slow name lookups, unroutable addresses).
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
+/// SIGBUS is 7 on Linux and 10 on macOS.
+const SIGBUS: i32 = if cfg!(target_os = "linux") { 7 } else { 10 };
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ServerConfig {
@@ -42,7 +54,13 @@ pub struct LogEvent {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct ExitEvent {
+    pub id: u64,
     pub code: Option<i32>,
+    /// Signal that ended the process (unix only).
+    pub signal: Option<i32>,
+    /// How it ended, e.g. "exited with code 1" or
+    /// "killed by signal 9 (SIGKILL), possibly the kernel OOM killer".
+    pub message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,8 +74,8 @@ pub struct ServerStatus {
 /// Works regardless of whether Herd manages the process.
 #[tauri::command]
 pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerStatus> {
-    let endpoint = format!("{host}:{port}");
-    let url = format!("http://{endpoint}/v1/models");
+    let endpoint = host_port(&host, port);
+    let url = format!("{}/v1/models", server_url(&host, port));
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(800))
@@ -103,27 +121,37 @@ pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerSt
     })
 }
 
+/// Lifecycle of the server Herd manages. The UI calls this on mount to
+/// resync, then follows the `server://*` events.
+#[tauri::command]
+pub async fn get_server_state(state: State<'_, AppState>) -> HerdResult<ServerState> {
+    Ok(state.server.lock().await.snapshot())
+}
+
 /// Spawn the platform inference server as a managed child process.
 /// Stdout and stderr are streamed to the frontend via Tauri events (`server://log`).
-/// Lifecycle events: `server://started` (spawned), `server://ready` (readiness
-/// endpoint answered), `server://exited` (child reaped, carries the exit code).
+/// Lifecycle events all carry the server id: `server://started`,
+/// `server://ready` (readiness endpoint answered) and `server://stopping` send
+/// the ServerState; `server://exited` (child reaped) sends an ExitEvent.
 #[tauri::command]
 pub async fn start_server(
     app: AppHandle,
     state: State<'_, AppState>,
     config: ServerConfig,
 ) -> HerdResult<()> {
-    let mut guard = state.server.lock().await;
-    if guard.is_some() {
-        return Err(HerdError::Server("server already running".into()));
+    // Held until the handle is in place, so the exit watcher always finds it.
+    let mut slot = state.server.lock().await;
+    if let Some(reason) = slot.start_blocker() {
+        return Err(HerdError::Server(reason.into()));
     }
+    ensure_port_free(&config.host, config.port).await?;
 
     let mut cmd = ActiveEngine::build_command(&config)?;
-    let mut child = cmd
-        .stdout(Stdio::piped())
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
+        .kill_on_drop(true);
+    let mut child = spawn_server_process(cmd)
+        .await
         .map_err(|e| HerdError::Server(format!("spawn failed: {e}")))?;
 
     // Capture streams for background readers.
@@ -135,93 +163,151 @@ pub async fn start_server(
         .stderr
         .take()
         .ok_or_else(|| HerdError::Server("failed to capture stderr".into()))?;
+    spawn_log_reader(app.clone(), "stdout", stdout);
+    spawn_log_reader(app.clone(), "stderr", stderr);
 
-    // stdout reader
-    let app_out = app.clone();
-    tokio::spawn(async move {
-        let reader = BufReader::new(stdout);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let _ = app_out.emit(
-                "server://log",
-                LogEvent {
-                    stream: "stdout".to_string(),
-                    message: line,
-                },
-            );
-        }
-    });
-
-    // stderr reader
-    let app_err = app.clone();
-    tokio::spawn(async move {
-        let reader = BufReader::new(stderr);
-        let mut lines = reader.lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let _ = app_err.emit(
-                "server://log",
-                LogEvent {
-                    stream: "stderr".to_string(),
-                    message: line,
-                },
-            );
-        }
-    });
-
-    let id = NEXT_SERVER_ID.fetch_add(1, Ordering::Relaxed);
+    let id = slot.next_id();
     let pid = child.id();
     let (kill_tx, kill_rx) = oneshot::channel::<()>();
-    let (exited_tx, exited_rx) = oneshot::channel::<()>();
+    let (exited_tx, exited) = watch::channel(false);
+    spawn_exit_watcher(app.clone(), state.server.clone(), id, child, kill_rx, exited_tx);
 
-    // Exit watcher: owns the child, reaps it whether it dies on its own or is
-    // force-killed, clears the slot if it still belongs to us, then notifies.
-    let app_exit = app.clone();
-    let slot = state.server.clone();
-    tokio::spawn(async move {
-        let status = tokio::select! {
-            s = child.wait() => s.ok(),
-            _ = kill_rx => {
-                let _ = child.kill().await;
-                child.wait().await.ok()
-            }
-        };
-        {
-            let mut guard = slot.lock().await;
-            if guard.as_ref().map(|h| h.id) == Some(id) {
-                *guard = None;
-            }
-        }
-        let _ = exited_tx.send(());
-        let _ = app_exit.emit(
-            "server://exited",
-            ExitEvent {
-                code: status.and_then(|s| s.code()),
-            },
-        );
-    });
-
-    *guard = Some(ServerHandle {
+    slot.current = Some(ServerHandle {
         id,
         pid,
         config: config.clone(),
         started_at: std::time::SystemTime::now(),
+        phase: ServerPhase::Starting,
+        stop_error: None,
         kill_tx: Some(kill_tx),
-        exited_rx,
+        exited,
     });
-    drop(guard);
+    let _ = app.emit("server://started", slot.snapshot());
+    drop(slot);
 
-    app.emit("server://started", &config)?;
+    spawn_readiness_probe(app, state.server.clone(), id, config);
+    Ok(())
+}
 
-    // Readiness probe: poll the engine's health endpoint until it answers 2xx,
-    // the server goes away, or we give up.
-    let app_ready = app.clone();
-    let slot = state.server.clone();
-    let ready_config = config.clone();
+/// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
+/// is running under our control. `server://exited` is emitted by the watcher.
+#[tauri::command]
+pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
+    stop_managed(&app, &state).await
+}
+
+/// Stop the managed server while Herd exits (RunEvent::Exit). tao ends the
+/// process with exit(), so the child's kill_on_drop would never run and the
+/// server would keep the port and the model's memory.
+pub async fn stop_on_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    match tokio::time::timeout(EXIT_STOP_BUDGET, stop_managed(app, &state)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("herd: {e}"),
+        Err(_) => eprintln!(
+            "herd: gave up stopping the server after {} s",
+            EXIT_STOP_BUDGET.as_secs()
+        ),
+    }
+}
+
+/// SIGTERM, wait, then force-kill and wait again. The slot stays Stopping
+/// until the watcher has reaped the child; if even the force-kill does not end
+/// it in time, the error is recorded in the slot and returned.
+async fn stop_managed(app: &AppHandle, state: &AppState) -> HerdResult<()> {
+    let _one_stop = state.stop_lock.lock().await;
+    let ticket = {
+        let mut slot = state.server.lock().await;
+        let Some(ticket) = slot.begin_stop() else {
+            return Ok(());
+        };
+        let _ = app.emit("server://stopping", slot.snapshot());
+        ticket
+    };
+    let mut exited = ticket.exited;
+
+    if send_sigterm(ticket.pid) && wait_exited(&mut exited, STOP_GRACE).await {
+        return Ok(());
+    }
+    if let Some(tx) = ticket.kill_tx {
+        let _ = tx.send(());
+    }
+    if wait_exited(&mut exited, STOP_GRACE).await {
+        return Ok(());
+    }
+
+    let message = format!(
+        "the server process{} did not exit within {} s of being force-killed. It may be \
+         stuck in the GPU driver; Herd keeps it marked as stopping and will not start \
+         another server until it exits.",
+        ticket.pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
+        STOP_GRACE.as_secs()
+    );
+    let mut slot = state.server.lock().await;
+    if slot.fail_stop(ticket.id, message.clone()) {
+        let _ = app.emit("server://stopping", slot.snapshot());
+    }
+    Err(HerdError::Server(message))
+}
+
+async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(limit, exited.wait_for(|done| *done)).await,
+        Ok(Ok(_))
+    )
+}
+
+/// Exit watcher: owns the child and reaps it whether it dies on its own or is
+/// force-killed, then empties the slot and reports how it ended.
+fn spawn_exit_watcher(
+    app: AppHandle,
+    slot: Arc<Mutex<ServerSlot>>,
+    id: u64,
+    mut child: Child,
+    kill_rx: oneshot::Receiver<()>,
+    exited_tx: watch::Sender<bool>,
+) {
+    tokio::spawn(async move {
+        let (status, force_killed) = tokio::select! {
+            s = child.wait() => (s.ok(), false),
+            _ = kill_rx => {
+                let _ = child.kill().await;
+                (child.wait().await.ok(), true)
+            }
+        };
+        let code = status.and_then(|s| s.code());
+        let signal = status.and_then(|s| exit_signal(&s));
+
+        // Empty the slot before announcing the exit, so a stop that sees it
+        // can start the next server at once. The lock also keeps a new
+        // server's `started` from overtaking this `exited`.
+        let mut slot = slot.lock().await;
+        let stop_requested = slot.finish(id) == Some(ServerPhase::Stopping);
+        let _ = exited_tx.send(true);
+        let _ = app.emit(
+            "server://exited",
+            ExitEvent {
+                id,
+                code,
+                signal,
+                message: describe_exit(code, signal, stop_requested, force_killed),
+            },
+        );
+    });
+}
+
+/// Readiness probe: poll the engine's health endpoint until it answers 2xx,
+/// the server is no longer starting (stopping or gone), or we give up.
+fn spawn_readiness_probe(
+    app: AppHandle,
+    slot: Arc<Mutex<ServerSlot>>,
+    id: u64,
+    config: ServerConfig,
+) {
     tokio::spawn(async move {
         let url = format!(
-            "http://{}:{}{}",
-            probe_host(&ready_config.host),
-            ready_config.port,
+            "{}{}",
+            server_url(&config.host, config.port),
             ActiveEngine::readiness_path()
         );
         let client = match reqwest::Client::builder()
@@ -233,59 +319,289 @@ pub async fn start_server(
         };
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         while tokio::time::Instant::now() < deadline {
-            let still_ours = slot.lock().await.as_ref().map(|h| h.id) == Some(id);
-            if !still_ours {
+            if !slot.lock().await.is_starting(id) {
                 return;
             }
-            if let Ok(r) = client.get(&url).send().await {
-                if r.status().is_success() {
-                    let _ = app_ready.emit("server://ready", &ready_config);
-                    return;
+            let answered = matches!(
+                client.get(&url).send().await,
+                Ok(r) if r.status().is_success()
+            );
+            if answered {
+                // The port was free at spawn, so this is our child's answer,
+                // provided the watcher has not reaped it in the meantime.
+                let mut slot = slot.lock().await;
+                if slot.mark_ready(id) {
+                    let _ = app.emit("server://ready", slot.snapshot());
                 }
+                return;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     });
-
-    Ok(())
 }
 
-/// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
-/// is running under our control. `server://exited` is emitted by the watcher.
-#[tauri::command]
-pub async fn stop_server(state: State<'_, AppState>) -> HerdResult<()> {
-    let handle_opt = {
-        let mut guard = state.server.lock().await;
-        guard.take()
-    };
+fn spawn_log_reader<R>(app: AppHandle, stream: &'static str, reader: R)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        read_lines(reader, |message| {
+            let _ = app.emit(
+                "server://log",
+                LogEvent {
+                    stream: stream.to_string(),
+                    message,
+                },
+            );
+        })
+        .await;
+    });
+}
 
-    if let Some(mut handle) = handle_opt {
-        let exited = send_sigterm(handle.pid)
-            && tokio::time::timeout(STOP_GRACE, &mut handle.exited_rx)
-                .await
-                .is_ok();
-        if !exited {
-            if let Some(tx) = handle.kill_tx.take() {
-                let _ = tx.send(());
-            }
-            if tokio::time::timeout(STOP_GRACE, &mut handle.exited_rx)
-                .await
-                .is_err()
-            {
-                return Err(HerdError::Server("server did not exit after kill".into()));
-            }
+/// Feed each line of `reader` to `on_line` until EOF or a read error.
+async fn read_lines<R: AsyncRead + Unpin>(reader: R, mut on_line: impl FnMut(String)) {
+    let mut reader = BufReader::new(reader);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => on_line(decode_line(&raw)),
         }
     }
+}
 
+/// One raw output line as text: invalid UTF-8 becomes U+FFFD instead of
+/// ending the reader, and the trailing LF or CRLF is dropped.
+fn decode_line(raw: &[u8]) -> String {
+    let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    String::from_utf8_lossy(line).into_owned()
+}
+
+/// Refuse to start when something already owns host:port: it accepts a
+/// connection, or binding the address fails with AddrInUse. Otherwise the
+/// readiness probe could take another server's answer for our child's.
+async fn ensure_port_free(host: &str, port: u16) -> HerdResult<()> {
+    let accepts = matches!(
+        tokio::time::timeout(
+            PORT_PROBE_TIMEOUT,
+            tokio::net::TcpStream::connect((probe_host(host), port))
+        )
+        .await,
+        Ok(Ok(_))
+    );
+    let bind_in_use = matches!(
+        tokio::time::timeout(
+            PORT_PROBE_TIMEOUT,
+            tokio::net::TcpListener::bind((bare_host(host), port))
+        )
+        .await,
+        Ok(Err(e)) if e.kind() == io::ErrorKind::AddrInUse
+    );
+    if accepts || bind_in_use {
+        return Err(HerdError::Server(port_in_use_message(host, port)));
+    }
     Ok(())
 }
 
-/// A server bound to the wildcard address is reachable on loopback.
-fn probe_host(host: &str) -> &str {
-    if host == "0.0.0.0" {
-        "127.0.0.1"
+fn port_in_use_message(host: &str, port: u16) -> String {
+    let (owners, how) = if cfg!(target_os = "linux") {
+        (
+            "Herd's auto-start unit (herd-server.service), the Linux-AMD TUI service \
+             (llama-server.service) or another app",
+            " (for the units: systemctl --user stop herd-server.service llama-server.service)",
+        )
+    } else if cfg!(target_os = "macos") {
+        (
+            "Herd's auto-start LaunchAgent (com.herd.app), a server started from the mac \
+             TUI or another app",
+            "",
+        )
     } else {
-        host
+        ("another app", "")
+    };
+    format!(
+        "{} is already in use, probably by {owners}. Stop it{how} or choose another port.",
+        host_port(host, port)
+    )
+}
+
+/// Base URL for talking to a server bound to `host:port`, e.g.
+/// `http://127.0.0.1:8080`. Wildcard binds are reached on loopback and IPv6
+/// literals are bracketed (`http://[::1]:8080`).
+pub(crate) fn server_url(host: &str, port: u16) -> String {
+    format!("http://{}", host_port(probe_host(host), port))
+}
+
+/// `host:port`, bracketing IPv6 literals: `[::1]:8080`.
+fn host_port(host: &str, port: u16) -> String {
+    let host = bare_host(host);
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// The host without URL-style brackets: `[::1]` → `::1`.
+fn bare_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// A server bound to a wildcard address is reachable on loopback.
+fn probe_host(host: &str) -> &str {
+    match bare_host(host) {
+        "0.0.0.0" => "127.0.0.1",
+        "::" => "::1",
+        h => h,
+    }
+}
+
+#[cfg(unix)]
+fn exit_signal(status: &ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &ExitStatus) -> Option<i32> {
+    None
+}
+
+/// How the server process ended, phrased to follow "server process".
+fn describe_exit(
+    code: Option<i32>,
+    signal: Option<i32>,
+    stop_requested: bool,
+    force_killed: bool,
+) -> String {
+    let Some(sig) = signal else {
+        return match code {
+            Some(code) => format!("exited with code {code}"),
+            None => "exited".into(),
+        };
+    };
+    let verb = if stop_requested { "stopped" } else { "killed" };
+    let name = signal_name(sig)
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    let cause = match sig {
+        SIGKILL if force_killed => " after SIGTERM did not stop it",
+        SIGKILL if !stop_requested => ", possibly the kernel OOM killer",
+        _ => "",
+    };
+    format!("{verb} by signal {sig}{name}{cause}")
+}
+
+/// Names of the signals that commonly end a server; the numbers below SIGBUS
+/// and the listed ones above it are the same on Linux and macOS.
+fn signal_name(signal: i32) -> Option<&'static str> {
+    Some(match signal {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        8 => "SIGFPE",
+        SIGKILL => "SIGKILL",
+        SIGBUS => "SIGBUS",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        14 => "SIGALRM",
+        SIGTERM => "SIGTERM",
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn spawn_server_process(cmd: Command) -> io::Result<Child> {
+    linux_spawner::spawn(cmd).await
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn spawn_server_process(mut cmd: Command) -> io::Result<Child> {
+    cmd.spawn()
+}
+
+/// Linux: the server gets PR_SET_PDEATHSIG, so it also dies when Herd dies
+/// without running its exit handler (crash, panic=abort, kill -9). prctl(2)
+/// sends that signal when the *thread* that forked the child exits, so every
+/// server is forked on one thread that lives as long as Herd, never on a tokio
+/// worker or blocking-pool thread, which can exit while the server runs.
+#[cfg(target_os = "linux")]
+mod linux_spawner {
+    use std::ffi::{c_int, c_ulong};
+    use std::io;
+    use std::sync::{mpsc, OnceLock};
+    use tokio::process::{Child, Command};
+    use tokio::runtime::Handle;
+    use tokio::sync::oneshot;
+
+    // Minimal libc shim — avoid adding the libc crate for two calls.
+    extern "C" {
+        fn prctl(option: c_int, ...) -> c_int;
+        fn getppid() -> c_int;
+    }
+    const PR_SET_PDEATHSIG: c_int = 1;
+    const ESRCH: i32 = 3;
+
+    type Job = (Command, Handle, oneshot::Sender<io::Result<Child>>);
+
+    static SPAWNER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+    pub async fn spawn(mut cmd: Command) -> io::Result<Child> {
+        set_death_signal(cmd.as_std_mut());
+        let gone = || io::Error::other("server spawner thread is gone");
+        let (reply_tx, reply_rx) = oneshot::channel();
+        spawner()?
+            .send((cmd, Handle::current(), reply_tx))
+            .map_err(|_| gone())?;
+        reply_rx.await.map_err(|_| gone())?
+    }
+
+    fn spawner() -> io::Result<&'static mpsc::Sender<Job>> {
+        if let Some(tx) = SPAWNER.get() {
+            return Ok(tx);
+        }
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("herd-spawner".into())
+            .spawn(move || {
+                for (mut cmd, runtime, reply) in rx {
+                    // tokio registers the child's pipes and reaper with the
+                    // runtime current on the spawning thread: the caller's.
+                    let _runtime = runtime.enter();
+                    let _ = reply.send(cmd.spawn());
+                }
+            })?;
+        Ok(SPAWNER.get_or_init(|| tx))
+    }
+
+    /// Have the kernel SIGKILL the child once the thread that forks it exits.
+    /// SIGKILL because nobody is left to escalate if a SIGTERM were ignored.
+    pub(super) fn set_death_signal(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id() as c_int;
+        // Runs in the forked child before exec: async-signal-safe calls only.
+        let hook = move || -> io::Result<()> {
+            unsafe {
+                if prctl(PR_SET_PDEATHSIG, super::SIGKILL as c_ulong) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Herd died before prctl took effect: no signal will come.
+                if getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(ESRCH));
+                }
+            }
+            Ok(())
+        };
+        unsafe {
+            cmd.pre_exec(hook);
+        }
     }
 }
 
@@ -295,7 +611,6 @@ fn send_sigterm(pid: Option<u32>) -> bool {
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
-    const SIGTERM: i32 = 15;
     match pid {
         Some(p) => unsafe { kill(p as i32, SIGTERM) == 0 },
         None => false,
@@ -305,4 +620,153 @@ fn send_sigterm(pid: Option<u32>) -> bool {
 #[cfg(not(unix))]
 fn send_sigterm(_pid: Option<u32>) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_url_brackets_ipv6_and_maps_wildcards_to_loopback() {
+        assert_eq!(server_url("127.0.0.1", 8080), "http://127.0.0.1:8080");
+        assert_eq!(server_url("localhost", 1234), "http://localhost:1234");
+        assert_eq!(server_url("0.0.0.0", 8080), "http://127.0.0.1:8080");
+        assert_eq!(server_url("::1", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("[::1]", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("::", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("[::]", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("fe80::1", 8080), "http://[fe80::1]:8080");
+    }
+
+    #[test]
+    fn server_url_parses_as_a_url() {
+        for host in ["127.0.0.1", "0.0.0.0", "localhost", "::1", "[::1]", "::"] {
+            let url = reqwest::Url::parse(&format!("{}/health", server_url(host, 8080)))
+                .unwrap_or_else(|e| panic!("{host}: {e}"));
+            assert_eq!(url.port(), Some(8080), "{host}");
+        }
+    }
+
+    #[test]
+    fn endpoint_keeps_the_configured_host() {
+        assert_eq!(host_port("0.0.0.0", 8080), "0.0.0.0:8080");
+        assert_eq!(host_port("::1", 8080), "[::1]:8080");
+        assert_eq!(host_port("[::1]", 8080), "[::1]:8080");
+        assert_eq!(bare_host("[::1]"), "::1");
+        assert_eq!(bare_host("127.0.0.1"), "127.0.0.1");
+    }
+
+    #[test]
+    fn decode_line_is_lossy_and_trims_the_line_ending() {
+        assert_eq!(decode_line(b"hello\n"), "hello");
+        assert_eq!(decode_line(b"hello\r\n"), "hello");
+        assert_eq!(decode_line(b"no newline"), "no newline");
+        assert_eq!(decode_line(b"\n"), "");
+        // A token cut mid-character, as llama.cpp does with long metadata values.
+        assert_eq!(decode_line(b"tok \xE2\x96\n"), "tok \u{FFFD}");
+        assert_eq!(decode_line(b"\xFF\xFE ok\r\n"), "\u{FFFD}\u{FFFD} ok");
+    }
+
+    #[tokio::test]
+    async fn reader_keeps_going_after_invalid_utf8() {
+        let input: &[u8] = b"first\n\xFF\xFE bad\r\nlast";
+        let mut lines = Vec::new();
+        read_lines(input, |line| lines.push(line)).await;
+        assert_eq!(lines, ["first", "\u{FFFD}\u{FFFD} bad", "last"]);
+    }
+
+    #[test]
+    fn describe_exit_reports_codes_and_signals() {
+        assert_eq!(describe_exit(Some(0), None, false, false), "exited with code 0");
+        assert_eq!(describe_exit(Some(1), None, true, false), "exited with code 1");
+        assert_eq!(describe_exit(None, None, false, false), "exited");
+        assert_eq!(
+            describe_exit(None, Some(9), false, false),
+            "killed by signal 9 (SIGKILL), possibly the kernel OOM killer"
+        );
+        assert_eq!(
+            describe_exit(None, Some(9), true, true),
+            "stopped by signal 9 (SIGKILL) after SIGTERM did not stop it"
+        );
+        assert_eq!(
+            describe_exit(None, Some(15), true, false),
+            "stopped by signal 15 (SIGTERM)"
+        );
+        assert_eq!(
+            describe_exit(None, Some(11), false, false),
+            "killed by signal 11 (SIGSEGV)"
+        );
+        assert_eq!(
+            describe_exit(None, Some(SIGBUS), false, false),
+            format!("killed by signal {SIGBUS} (SIGBUS)")
+        );
+        assert_eq!(describe_exit(None, Some(64), false, false), "killed by signal 64");
+    }
+
+    #[test]
+    fn port_message_names_the_address_and_likely_owners() {
+        let msg = port_in_use_message("::1", 8080);
+        assert!(msg.starts_with("[::1]:8080 is already in use"), "{msg}");
+        if cfg!(target_os = "linux") {
+            assert!(msg.contains("herd-server.service"), "{msg}");
+            assert!(msg.contains("llama-server.service"), "{msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn port_check_refuses_a_port_with_a_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let err = ensure_port_free("127.0.0.1", port)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("127.0.0.1:{port} is already in use")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn port_check_accepts_a_free_port() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        ensure_port_free("127.0.0.1", port).await.unwrap();
+    }
+
+    /// Why servers are forked on one long-lived thread: the death signal
+    /// fires as soon as the forking thread exits, while Herd is still alive.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn death_signal_fires_when_the_forking_thread_exits() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = std::thread::spawn(|| {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("30");
+            linux_spawner::set_death_signal(&mut cmd);
+            cmd.spawn().unwrap()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(SIGKILL));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_spawner_children_are_piped_and_reaped() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo $PPID"]).stdout(Stdio::piped());
+        let out = spawn_server_process(cmd)
+            .await
+            .unwrap()
+            .wait_with_output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let ppid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(ppid, std::process::id().to_string());
+    }
 }
