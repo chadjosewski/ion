@@ -39,6 +39,7 @@ export interface CatalogEntry {
   display_name: string;
   size_estimate: string;
   description: string;
+  quants: string[];
 }
 
 export interface ExitEvent {
@@ -154,7 +155,8 @@ export const api = {
 
   checkHfAuth: () => invoke<boolean>("check_hf_auth"),
 
-  downloadModel: (repoId: string) => invoke<void>("download_model", { repoId }),
+  downloadModel: (repoId: string, quant: string | null) =>
+    invoke<void>("download_model", { repoId, quant }),
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 

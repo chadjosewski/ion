@@ -25,6 +25,8 @@ export function Models() {
   const [showDownload, setShowDownload] = useState(false);
   const [customRepo, setCustomRepo] = useState("");
   const [selectedRepo, setSelectedRepo] = useState<string>("");
+  const [selectedQuant, setSelectedQuant] = useState<string>("");
+  const [customQuant, setCustomQuant] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -42,6 +44,7 @@ export function Models() {
       setHfAuthed(authed);
       if (cat.length > 0 && !selectedRepo) {
         setSelectedRepo(cat[0].repo_id);
+        setSelectedQuant(cat[0].quants[0] ?? "");
       }
     } catch (e) {
       setError(String(e));
@@ -94,8 +97,15 @@ export function Models() {
     }
   };
 
+  // GGUF catalogs carry quant tags; MLX repos are downloaded whole.
+  const ggufCatalog = catalog.some((c) => c.quants.length > 0);
+  const selectedEntry = catalog.find((c) => c.repo_id === selectedRepo);
+
   const handleStartDownload = async () => {
     const repo = customRepo.trim() || selectedRepo;
+    const quant = customRepo.trim()
+      ? customQuant.trim() || null
+      : selectedQuant || null;
     if (!repo) {
       setError("Pick a catalog entry or enter a custom repo id");
       return;
@@ -117,7 +127,7 @@ export function Models() {
       status: "downloading",
     });
     try {
-      await api.downloadModel(repo);
+      await api.downloadModel(repo, quant);
     } catch (e) {
       // Error event will also fire, but catch here in case
       setError(String(e));
@@ -180,6 +190,7 @@ export function Models() {
                     key={entry.repo_id}
                     onClick={() => {
                       setSelectedRepo(entry.repo_id);
+                      setSelectedQuant(entry.quants[0] ?? "");
                       setCustomRepo("");
                     }}
                     className={`text-left p-3 rounded-lg border transition-colors ${
@@ -200,6 +211,27 @@ export function Models() {
               </div>
             </div>
 
+            {!customRepo && selectedEntry && selectedEntry.quants.length > 0 && (
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1.5">Quantization</label>
+                <div className="flex flex-wrap gap-2">
+                  {selectedEntry.quants.map((q) => (
+                    <button
+                      key={q}
+                      onClick={() => setSelectedQuant(q)}
+                      className={`px-3 py-1.5 text-xs mono rounded border ${
+                        selectedQuant === q
+                          ? "bg-sky-500/10 border-sky-500/40 text-sky-400"
+                          : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:border-zinc-700"
+                      }`}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5">
                 Or enter a custom Hugging Face repo id
@@ -211,6 +243,15 @@ export function Models() {
                 onChange={(e) => setCustomRepo(e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
               />
+              {ggufCatalog && customRepo && (
+                <input
+                  type="text"
+                  placeholder="Quant filter, e.g. Q4_K_M (blank downloads every file)"
+                  value={customQuant}
+                  onChange={(e) => setCustomQuant(e.target.value)}
+                  className="w-full mt-2 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                />
+              )}
             </div>
 
             <button

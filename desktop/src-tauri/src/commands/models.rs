@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
@@ -26,6 +26,8 @@ pub struct CatalogEntry {
     pub display_name: String,
     pub size_estimate: String,
     pub description: String,
+    /// GGUF quant tags offered for this repo (first is the default). Empty for MLX.
+    pub quants: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +81,64 @@ fn target_dir_for(repo_id: &str) -> HerdResult<PathBuf> {
     Ok(models_dir()?.join(safe))
 }
 
+/// Split GGUF shard: "<base>-00001-of-00003.gguf" → Some(("<base>", 1)).
+pub(crate) fn split_shard(file_name: &str) -> Option<(&str, u32)> {
+    let lower = file_name.to_ascii_lowercase();
+    if !lower.ends_with(".gguf") {
+        return None;
+    }
+    let stem = &file_name[..file_name.len() - ".gguf".len()];
+    let (left, total) = stem.rsplit_once("-of-")?;
+    let (base, idx) = left.rsplit_once('-')?;
+    let all_digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    if !all_digits(total) || !all_digits(idx) {
+        return None;
+    }
+    Some((base, idx.parse().ok()?))
+}
+
+/// True if `quant` appears in `path` as a whole token (case-insensitive), so
+/// "Q4_K" does not match "Q4_K_M" and "Q4_0" does not match "IQ4_0".
+fn matches_quant(path: &str, quant: &str) -> bool {
+    let hay = path.to_ascii_lowercase();
+    let needle = quant.to_ascii_lowercase();
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    hay.match_indices(&needle).any(|(i, _)| {
+        let before_ok = hay[..i].chars().next_back().map_or(true, |c| !is_word(c));
+        let after_ok = hay[i + needle.len()..]
+            .chars()
+            .next()
+            .map_or(true, |c| !is_word(c));
+        before_ok && after_ok
+    })
+}
+
+/// Files that accompany weights (README, config, tokenizer …) but are not weights.
+fn is_small_metadata(entry: &HfTreeEntry) -> bool {
+    const WEIGHT_EXTS: [&str; 5] = [".gguf", ".safetensors", ".bin", ".pt", ".pth"];
+    let lower = entry.path.to_ascii_lowercase();
+    !WEIGHT_EXTS.iter().any(|ext| lower.ends_with(ext))
+        && entry.size.unwrap_or(0) <= 10 * 1024 * 1024
+}
+
+/// True if the directory tree still holds a .gguf file.
+fn contains_gguf(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    contains_gguf(&p)
+                } else {
+                    p.extension()
+                        .and_then(|x| x.to_str())
+                        .map_or(false, |x| x.eq_ignore_ascii_case("gguf"))
+                }
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn read_hf_token() -> Option<String> {
     if let Ok(t) = std::env::var("HF_TOKEN") {
         if !t.trim().is_empty() {
@@ -116,7 +176,43 @@ pub fn delete_model(path: String) -> HerdResult<()> {
     if !target.exists() {
         return Err(HerdError::System(format!("path does not exist: {path}")));
     }
-    fs::remove_dir_all(&target)?;
+
+    // MLX models (and whole repo dirs) are directories.
+    if target.is_dir() {
+        fs::remove_dir_all(&target)?;
+        return Ok(());
+    }
+
+    // GGUF: a single file, or every shard of a split set.
+    let parent = target
+        .parent()
+        .ok_or_else(|| HerdError::System(format!("no parent directory: {path}")))?
+        .to_path_buf();
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    match split_shard(&file_name) {
+        Some((base, _)) => {
+            for entry in fs::read_dir(&parent)?.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if matches!(split_shard(&name), Some((b, _)) if b == base) {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+        }
+        None => fs::remove_file(&target)?,
+    }
+
+    // Drop the downloaded repo dir once no weights remain in it.
+    if parent != dir
+        && parent.starts_with(&dir)
+        && !parent.join("config.json").exists()
+        && !contains_gguf(&parent)
+    {
+        fs::remove_dir_all(&parent)?;
+    }
     Ok(())
 }
 
@@ -135,8 +231,15 @@ pub fn check_hf_auth() -> bool {
 // ========================================================================
 
 #[tauri::command]
-pub async fn download_model(app: AppHandle, repo_id: String) -> HerdResult<()> {
-    let result = do_download(&app, &repo_id).await;
+pub async fn download_model(
+    app: AppHandle,
+    repo_id: String,
+    quant: Option<String>,
+) -> HerdResult<()> {
+    let quant = quant
+        .map(|q| q.trim().to_string())
+        .filter(|q| !q.is_empty());
+    let result = do_download(&app, &repo_id, quant.as_deref()).await;
     if let Err(e) = &result {
         let _ = app.emit(
             "download://error",
@@ -149,7 +252,9 @@ pub async fn download_model(app: AppHandle, repo_id: String) -> HerdResult<()> {
     result
 }
 
-async fn do_download(app: &AppHandle, repo_id: &str) -> HerdResult<()> {
+/// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
+/// files tagged with that quant (plus small metadata files) are fetched.
+async fn do_download(app: &AppHandle, repo_id: &str, quant: Option<&str>) -> HerdResult<()> {
     let token = read_hf_token();
     if token.is_none() {
         return Err(HerdError::Server(
@@ -203,7 +308,31 @@ async fn do_download(app: &AppHandle, repo_id: &str) -> HerdResult<()> {
         .await
         .map_err(|e| HerdError::Server(format!("tree parse failed: {e}")))?;
 
-    let files: Vec<&HfTreeEntry> = tree.iter().filter(|e| e.entry_type == "file").collect();
+    let files: Vec<&HfTreeEntry> = tree
+        .iter()
+        .filter(|e| e.entry_type == "file")
+        .filter(|e| match quant {
+            None => true,
+            Some(q) => {
+                let lower = e.path.to_ascii_lowercase();
+                if lower.ends_with(".gguf") {
+                    let file = lower.rsplit('/').next().unwrap_or(&lower);
+                    !file.starts_with("mmproj") && matches_quant(&e.path, q)
+                } else {
+                    is_small_metadata(e)
+                }
+            }
+        })
+        .collect();
+
+    if let Some(q) = quant {
+        if !files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".gguf")) {
+            return Err(HerdError::Server(format!(
+                "No .gguf files matching {q} in {repo_id}"
+            )));
+        }
+    }
+
     let total_files = files.len();
     let overall_total: u64 = files.iter().filter_map(|f| f.size).sum();
 
