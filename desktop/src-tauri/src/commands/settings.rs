@@ -32,6 +32,9 @@ pub struct Settings {
     pub n_gpu_layers: Option<i32>,
     pub threads: Option<u32>,
     pub extra_args: Option<String>,
+    /// Add mmap-off and flash-attention flags in the form the llama-server
+    /// binary's --help shows it accepts. Ignored by MLX.
+    pub recommended_flags: bool,
 }
 
 impl Default for Settings {
@@ -44,6 +47,7 @@ impl Default for Settings {
             n_gpu_layers: Some(999),
             threads: None,
             extra_args: None,
+            recommended_flags: true,
         }
     }
 }

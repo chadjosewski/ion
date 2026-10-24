@@ -6,7 +6,7 @@
 use std::path::Path;
 use tokio::process::Command;
 
-use crate::commands::models::{CatalogEntry, LocalModel};
+use crate::commands::models::{CatalogEntry, LocalModel, ModelEntry};
 use crate::commands::server::ServerConfig;
 use crate::HerdResult;
 
@@ -24,6 +24,15 @@ pub trait InferenceEngine {
 
     /// Find runnable models under the models directory.
     fn discover_models(dir: &Path) -> HerdResult<Vec<LocalModel>>;
+
+    /// Every model on disk: the runnable ones plus any that cannot be loaded
+    /// yet (e.g. a split GGUF set missing shards), so those can be deleted.
+    fn discover_all(dir: &Path) -> HerdResult<Vec<ModelEntry>> {
+        Ok(Self::discover_models(dir)?
+            .into_iter()
+            .map(ModelEntry::ready)
+            .collect())
+    }
 
     /// Recommended models offered in the download panel.
     fn catalog() -> Vec<CatalogEntry>;

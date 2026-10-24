@@ -115,7 +115,7 @@ impl InferenceEngine for Mlx {
                 repo_id: "mlx-community/Qwen2.5-Coder-14B-Instruct-4bit".into(),
                 display_name: "Qwen 2.5 Coder 14B".into(),
                 size_estimate: "~8 GB".into(),
-                description: "Best local model for code tasks.".into(),
+                description: "Code-specialized 14B model from Qwen (Nov 2024).".into(),
                 quants: Vec::new(),
             },
             CatalogEntry {
