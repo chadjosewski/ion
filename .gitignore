@@ -16,15 +16,19 @@ last-selection.env
 */runtime-config.json
 */run-selected-model.sh
 */last-selection.env
+llama-manager-server.pid
+*/llama-manager-server.pid
 
 # Logs
 logs/
 */logs/
 *.log
 
-# Setup flags
+# Setup flags, including versioned ones (.deps-installed-v3, .kernel-params-applied-v2)
 .*-installed
 .*-applied
+.*-installed-v[0-9]*
+.*-applied-v[0-9]*
 
 # OS / editor
 .DS_Store
