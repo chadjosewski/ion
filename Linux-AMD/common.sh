@@ -31,6 +31,10 @@ LOG_DIR="${LOG_DIR:-$SCRIPT_DIR/logs}"
 LAST_SELECTION_FILE="${LAST_SELECTION_FILE:-$SCRIPT_DIR/last-selection.env}"
 DEFAULT_PRESET_FILE="${DEFAULT_PRESET_FILE:-$SCRIPT_DIR/default-preset.env}"
 INVENTORY_CSV="${INVENTORY_CSV:-$SCRIPT_DIR/model-inventory.csv}"
+# Runtime state is written next to the scripts, not into the caller's CWD
+RUNTIME_ENV_FILE="${RUNTIME_ENV_FILE:-$SCRIPT_DIR/runtime.env}"
+RUNTIME_JSON_FILE="${RUNTIME_JSON_FILE:-$SCRIPT_DIR/runtime-config.json}"
+RUN_SCRIPT_FILE="${RUN_SCRIPT_FILE:-$SCRIPT_DIR/run-selected-model.sh}"
 SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 SERVER_PORT="${SERVER_PORT:-8080}"
 OPEN_BROWSER="${OPEN_BROWSER:-1}"
@@ -386,6 +390,43 @@ detect_unified_memory() {
     fi
 }
 
+get_free_memory_mb() {
+    # MemAvailable already counts reclaimable cache
+    awk '/^MemAvailable/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo 0
+}
+
+get_disk_free_gb() {
+    local target_dir="${1:-$HOME}"
+    df -BG --output=avail "$target_dir" 2>/dev/null | awk 'NR==2 { gsub(/G/, "", $1); print $1 }'
+}
+
+check_memory_pressure() {
+    # Prefer kernel PSI: "some avg10" = % of the last 10 s in which a task stalled on memory
+    local psi_avg10=""
+    if [[ -r /proc/pressure/memory ]]; then
+        psi_avg10="$(awk '/^some/ { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/avg10=/, "", $i); print $i } }' /proc/pressure/memory)" || true
+    fi
+
+    if [[ -n "$psi_avg10" ]]; then
+        if awk -v v="$psi_avg10" 'BEGIN { exit !(v >= 10) }'; then
+            log_warn "High memory pressure detected (PSI some avg10 = ${psi_avg10}%)."
+            log_warn "Consider closing memory-hungry apps (browsers, IDEs) for best performance."
+            return 1
+        fi
+        return 0
+    fi
+
+    # No PSI: fall back to swap usage as the pressure signal
+    local swap_used_mb=0
+    swap_used_mb="$(awk '/^SwapTotal/ { t = $2 } /^SwapFree/ { f = $2 } END { printf "%d", (t - f) / 1024 }' /proc/meminfo 2>/dev/null)" || swap_used_mb=0
+    if [[ "$swap_used_mb" -gt 4096 ]]; then
+        log_warn "High memory pressure detected (${swap_used_mb} MB swap in use)."
+        log_warn "Consider closing memory-hungry apps (browsers, IDEs) for best performance."
+        return 1
+    fi
+    return 0
+}
+
 # ============================================================================
 # Section G: Kernel parameters (Z13 / AMD specific)
 # ============================================================================
@@ -489,10 +530,12 @@ install_system_deps() {
 
 SERVER_EXE=""
 CLI_EXE=""
+BENCH_EXE=""
 
 find_binaries() {
     SERVER_EXE=""
     CLI_EXE=""
+    BENCH_EXE=""
 
     # BUILD_DIR first (current layout); llama.cpp/build kept for older installs
     local search_dirs=(
@@ -508,6 +551,7 @@ find_binaries() {
     for dir in "${search_dirs[@]}"; do
         [[ -x "$dir/llama-server" ]] && [[ -z "$SERVER_EXE" ]] && SERVER_EXE="$dir/llama-server"
         [[ -x "$dir/llama-cli" ]]    && [[ -z "$CLI_EXE" ]]    && CLI_EXE="$dir/llama-cli"
+        [[ -x "$dir/llama-bench" ]]  && [[ -z "$BENCH_EXE" ]]  && BENCH_EXE="$dir/llama-bench"
     done
 
     if [[ -z "$SERVER_EXE" && -z "$CLI_EXE" ]]; then
@@ -669,11 +713,13 @@ _apply_vram_profile() {
 # ============================================================================
 
 SERVER_PID=""
+SERVER_LOG_FILE=""           # optional: keep server output here instead of /tmp
+SERVER_EXTRA_ARGS=()         # optional: extra llama-server args (e.g. -t, -b)
 
 try_launch_server() {
     local ngl="$1"
     local ctx="$2"
-    local logfile="/tmp/llama_server_startup_$$.log"
+    local logfile="${SERVER_LOG_FILE:-/tmp/llama_server_startup_$$.log}"
 
     log_info "Trying server with -ngl $ngl -c $ctx"
 
@@ -689,6 +735,7 @@ try_launch_server() {
         -ngl "$ngl" \
         --no-mmap \
         -fa on \
+        ${SERVER_EXTRA_ARGS[@]+"${SERVER_EXTRA_ARGS[@]}"} \
         > "$logfile" 2>&1 &
     SERVER_PID=$!
 
@@ -727,7 +774,7 @@ try_launch_server() {
         log_warn "Last 40 lines of server log:"
         tail -n 40 "$logfile" >&2
     fi
-    rm -f "$logfile"
+    [[ -z "$SERVER_LOG_FILE" ]] && rm -f "$logfile"
     return 1
 }
 
@@ -780,7 +827,7 @@ load_env_file() {
 }
 
 write_runtime_env() {
-    cat > runtime.env <<EOF
+    cat > "$RUNTIME_ENV_FILE" <<EOF
 MODEL_FILE=$MODEL_FILE
 MODEL_SIZE_GB=$MODEL_SIZE_GB
 RUN_MODE=$RUN_MODE
@@ -795,7 +842,7 @@ EOF
 }
 
 write_runtime_json() {
-    cat > runtime-config.json <<EOF
+    cat > "$RUNTIME_JSON_FILE" <<EOF
 {
   "model_file": "$MODEL_FILE",
   "model_size_gb": $MODEL_SIZE_GB,
@@ -812,7 +859,7 @@ EOF
 }
 
 write_run_script() {
-    cat > run-selected-model.sh <<SCRIPT
+    cat > "$RUN_SCRIPT_FILE" <<SCRIPT
 #!/usr/bin/env bash
 set -euo pipefail
 export AMD_VULKAN_ICD=RADV
@@ -830,7 +877,7 @@ else
     "\$CLI_EXE" -m "\$MODEL_FILE" -c "\$CTX" -ngl "\$NGL" -p "Hello"
 fi
 SCRIPT
-    chmod +x run-selected-model.sh
+    chmod +x "$RUN_SCRIPT_FILE"
 }
 
 save_last_selection() {
@@ -882,7 +929,7 @@ show_preset() {
 }
 
 save_preset_from_current() {
-    if [[ ! -f "runtime.env" ]]; then
+    if [[ ! -f "$RUNTIME_ENV_FILE" ]]; then
         log_error "runtime.env not found. Run a model first."
         return 1
     fi
@@ -890,7 +937,7 @@ save_preset_from_current() {
     read -rp "Enter preset name: " name
     [[ -z "$name" ]] && return 1
     ensure_dir "$PRESET_DIR"
-    cp -f "runtime.env" "$PRESET_DIR/${name}.env"
+    cp -f "$RUNTIME_ENV_FILE" "$PRESET_DIR/${name}.env"
     echo "PRESET_NAME=$name" >> "$PRESET_DIR/${name}.env"
     log_info "Saved preset: $name"
 }
@@ -1091,7 +1138,7 @@ preset_manager() {
             9)  if command -v xdg-open &>/dev/null; then
                     xdg-open "$PRESET_DIR" &>/dev/null &
                 else
-                    log_info "Presets directory: $(pwd)/$PRESET_DIR"
+                    log_info "Presets directory: $PRESET_DIR"
                 fi ;;
             10) return 0 ;;
             *)  echo "Invalid selection." ;;
@@ -1393,8 +1440,8 @@ doctor_models() {
 
 doctor_state() {
     [[ -f "$LAST_SELECTION_FILE" ]] && doctor_ok "$LAST_SELECTION_FILE found" || doctor_warn "$LAST_SELECTION_FILE not found"
-    [[ -f "runtime.env" ]] && doctor_ok "runtime.env found" || doctor_warn "runtime.env not found"
-    [[ -f "runtime-config.json" ]] && doctor_ok "runtime-config.json found" || doctor_warn "runtime-config.json not found"
+    [[ -f "$RUNTIME_ENV_FILE" ]] && doctor_ok "runtime.env found" || doctor_warn "runtime.env not found"
+    [[ -f "$RUNTIME_JSON_FILE" ]] && doctor_ok "runtime-config.json found" || doctor_warn "runtime-config.json not found"
 
     if [[ -f "$DEFAULT_PRESET_FILE" ]]; then
         local default_name=""
@@ -1413,6 +1460,10 @@ doctor_state() {
     else
         doctor_warn "default-preset.env not found"
     fi
+}
+
+doctor_memory_pressure() {
+    check_memory_pressure 2>/dev/null && doctor_ok "Memory pressure: normal" || doctor_warn "Memory pressure: elevated"
 }
 
 doctor_systemd() {
@@ -1443,6 +1494,7 @@ doctor() {
     doctor_binaries
     doctor_models
     doctor_state
+    doctor_memory_pressure
     doctor_systemd
 
     echo ""
@@ -1475,7 +1527,7 @@ reset_build_only() {
 }
 
 reset_runtime_only() {
-    rm -f runtime.env runtime-config.json run-selected-model.sh "$LAST_SELECTION_FILE"
+    rm -f "$RUNTIME_ENV_FILE" "$RUNTIME_JSON_FILE" "$RUN_SCRIPT_FILE" "$LAST_SELECTION_FILE"
     log_info "Runtime state removed."
 }
 
@@ -1573,10 +1625,12 @@ install_systemd_service() {
     cat > "$unit_file" <<EOF
 [Unit]
 Description=Llama Manager — Local LLM Server (llama.cpp Vulkan/RADV)
-After=graphical-session.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
+WorkingDirectory=$SCRIPT_DIR
 Environment=AMD_VULKAN_ICD=RADV
 ExecStart=$start_script
 Restart=on-failure
@@ -1629,4 +1683,45 @@ systemd_service_journal() {
         return 0
     fi
     journalctl --user -u llama-server.service -n 50 --no-pager
+}
+
+# ============================================================================
+# Section S: Shell aliases
+# ============================================================================
+
+install_aliases() {
+    banner "Shell Aliases"
+
+    local start_script="$SCRIPT_DIR/start-referee.sh"
+    local aliases_block
+    aliases_block="$(cat <<ALIASES
+
+# --- Llama Manager aliases ---
+alias referee='${start_script}'
+alias referee-nano='${start_script} --nano'
+alias referee-stop='pkill -f llama-server'
+alias referee-status='curl -s http://localhost:8080/health'
+alias referee-bench='${start_script} --benchmark'
+# --- end Llama Manager ---
+ALIASES
+)"
+
+    echo "The following aliases will be added to ~/.bashrc:"
+    echo "$aliases_block"
+    echo ""
+
+    if ! confirm_yes_no "Add these aliases to ~/.bashrc?"; then
+        echo ""
+        echo "You can add them manually later:"
+        echo "$aliases_block"
+        return 0
+    fi
+
+    if grep -q "Llama Manager aliases" "$HOME/.bashrc" 2>/dev/null; then
+        log_info "Aliases already present in ~/.bashrc"
+    else
+        echo "$aliases_block" >> "$HOME/.bashrc"
+        log_info "Aliases added to ~/.bashrc"
+        log_info "Run 'source ~/.bashrc' or open a new terminal to use them."
+    fi
 }

@@ -14,6 +14,7 @@
 #   -p, --port PORT        Server port (default: 8080)
 #   --host HOST            Bind address (default: 127.0.0.1)
 #   --nano                 Use Nano model instead of Super
+#   --benchmark            Run a quick llama-bench benchmark then exit
 #   -h, --help             Show this help
 #
 # Designed for: direct terminal use, systemd services, automation.
@@ -34,6 +35,7 @@ THREADS="$(nproc)"
 HOST="127.0.0.1"
 PORT="8080"
 NANO_MODE=0
+BENCHMARK_MODE=0
 
 # ──────────────────────────────────────────────────────────────────────
 # Parse arguments
@@ -50,6 +52,7 @@ Options:
   -p, --port PORT        Server port (default: 8080)
   --host HOST            Bind address (default: 127.0.0.1)
   --nano                 Use Nano model instead of Super
+  --benchmark            Run a quick llama-bench benchmark then exit
   -h, --help             Show this help
 EOF
 }
@@ -63,6 +66,7 @@ while [[ $# -gt 0 ]]; do
         -p|--port)    PORT="$2"; shift 2 ;;
         --host)       HOST="$2"; shift 2 ;;
         --nano)       NANO_MODE=1; shift ;;
+        --benchmark)  BENCHMARK_MODE=1; shift ;;
         -h|--help)    usage; exit 0 ;;
         *)
             echo "Unknown option: $1" >&2
@@ -146,21 +150,61 @@ if [[ "$GPU_NAME" == "Unknown" ]]; then
     log_warn "No GPU detected via vulkaninfo. Server may run CPU-only."
 fi
 
-# Memory warning
-free_mem_mb=0
-free_mem_mb="$(awk '/MemAvailable/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null)" || true
-if [[ "$free_mem_mb" -gt 0 && "$free_mem_mb" -lt 71680 ]]; then
-    log_warn "Available memory is ${free_mem_mb} MB (below 70 GB). Large models may fail."
+# ──────────────────────────────────────────────────────────────────────
+# Pre-flight checks
+# ──────────────────────────────────────────────────────────────────────
+free_mb="$(get_free_memory_mb)"
+free_gb=$(( free_mb / 1024 ))
+
+if [[ "$NANO_MODE" -eq 0 && "$free_gb" -lt 70 ]]; then
+    log_warn "Available memory is ${free_gb} GB (below 70 GB). Large models may be slow or fail."
+elif [[ "$NANO_MODE" -eq 1 && "$free_gb" -lt 16 ]]; then
+    log_warn "Available memory is ${free_gb} GB (below 16 GB for Nano)."
 fi
 
+check_memory_pressure || true
+
 # ──────────────────────────────────────────────────────────────────────
-# Find server binary
+# Find binaries
 # ──────────────────────────────────────────────────────────────────────
 find_binaries || exit 1
+
+# ──────────────────────────────────────────────────────────────────────
+# Benchmark mode
+# ──────────────────────────────────────────────────────────────────────
+if [[ "$BENCHMARK_MODE" -eq 1 ]]; then
+    banner "Benchmark"
+    if [[ -z "$BENCH_EXE" ]]; then
+        log_error "llama-bench not found. Run setup.sh to rebuild llama.cpp."
+        exit 1
+    fi
+    log_info "Running llama-bench (512 prompt tokens, 128 gen tokens)..."
+    "$BENCH_EXE" -m "$MODEL_FILE" -p 512 -n 128 -ngl "$TRY1_NGL" -t "$THREADS" -fa 1 -mmp 0
+    exit 0
+fi
 
 if [[ -z "$SERVER_EXE" ]]; then
     log_error "llama-server not found. Run setup.sh first."
     exit 1
+fi
+
+# Check if port is in use
+if ss -ltnH "( sport = :$SERVER_PORT )" 2>/dev/null | grep -q .; then
+    log_warn "Port $SERVER_PORT is already in use."
+    existing_pid="$(ss -ltnpH "( sport = :$SERVER_PORT )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -n1 | cut -d= -f2)" || true
+    if [[ -n "$existing_pid" ]]; then
+        echo "  PID $existing_pid is using port $SERVER_PORT."
+        if confirm_yes_no "Kill existing process?"; then
+            kill "$existing_pid" 2>/dev/null || true
+            sleep 1
+        else
+            log_error "Port $SERVER_PORT in use. Choose a different port with --port."
+            exit 1
+        fi
+    else
+        log_error "Port $SERVER_PORT in use. Choose a different port with --port."
+        exit 1
+    fi
 fi
 
 # ──────────────────────────────────────────────────────────────────────
@@ -199,6 +243,7 @@ cleanup() {
         kill "$SERVER_PID" 2>/dev/null
         wait "$SERVER_PID" 2>/dev/null || true
     fi
+    [[ -n "${TAIL_PID:-}" ]] && kill "$TAIL_PID" 2>/dev/null || true
     log_info "Server stopped."
     exit 0
 }
@@ -206,19 +251,21 @@ cleanup() {
 trap cleanup SIGINT SIGTERM
 
 # ──────────────────────────────────────────────────────────────────────
-# Launch server
+# Launch server (polls /health, retries with smaller profiles on failure)
 # ──────────────────────────────────────────────────────────────────────
-"$SERVER_EXE" \
-    -m "$MODEL_FILE" \
-    -ngl "$TRY1_NGL" \
-    -t "$THREADS" \
-    -c "$TRY1_CTX" \
-    -b 512 \
-    --no-mmap \
-    -fa on \
-    --host "$SERVER_HOST" \
-    --port "$SERVER_PORT" &
-SERVER_PID=$!
+OPEN_BROWSER=0
+ensure_dir "$LOG_DIR"
+SERVER_LOG_FILE="$LOG_DIR/llama-server_$(timestamp).log"
+SERVER_EXTRA_ARGS=(-t "$THREADS" -b 512)
 
-# Wait for server process
-wait "$SERVER_PID"
+launch_server_with_fallbacks || exit 1
+
+# Stream server output (kept in SERVER_LOG_FILE) to the terminal / journal
+tail -n +1 -F "$SERVER_LOG_FILE" 2>/dev/null &
+TAIL_PID=$!
+
+# Wait for server process; propagate its exit status (systemd Restart=on-failure)
+server_status=0
+wait "$SERVER_PID" || server_status=$?
+kill "$TAIL_PID" 2>/dev/null || true
+exit "$server_status"

@@ -18,6 +18,8 @@ source "$SCRIPT_DIR/common.sh"
 start_log setup
 banner "Build / Setup"
 
+log_info "Disk free: $(get_disk_free_gb "$SCRIPT_DIR") GB | Memory available: $(get_free_memory_mb) MB"
+
 # ──────────────────────────────────────────────────────────────────────
 # Step 1: Kernel parameters (idempotent — skips if flag file exists)
 # ──────────────────────────────────────────────────────────────────────
@@ -135,5 +137,8 @@ echo ""
 if [[ -f "$KERNEL_FLAG_FILE" ]] && ! grep -q "amdgpu.sg_display=0" /proc/cmdline 2>/dev/null; then
     log_warn "Remember to REBOOT for kernel parameters to take effect."
 fi
+
+# Shell aliases (prompts before touching ~/.bashrc)
+install_aliases || true
 
 echo "Next: Run download-model.sh to fetch a model."

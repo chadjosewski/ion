@@ -117,7 +117,7 @@ do_logs() {
     if command -v xdg-open &>/dev/null; then
         xdg-open "$LOG_DIR" &>/dev/null &
     else
-        log_info "Log directory: $(pwd)/$LOG_DIR"
+        log_info "Log directory: $LOG_DIR"
         ls -lt "$LOG_DIR" | head -n 20
     fi
 }
@@ -149,6 +149,16 @@ do_launch_traveller() {
         pause_prompt
         return
     fi
+    if [[ ! -d "$traveller_dir/node_modules" ]]; then
+        log_info "node_modules not found — running npm install..."
+        ( cd "$traveller_dir" && npm install ) || {
+            log_error "npm install failed."
+            echo ""
+            pause_prompt
+            return
+        }
+    fi
+
     banner "Traveller AI Dev Server"
     log_info "Directory : $traveller_dir"
     log_info "URL       : http://localhost:5173"

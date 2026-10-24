@@ -58,15 +58,17 @@ echo "Include       : $MODEL_INCLUDE"
 echo "Target folder : $TARGET_DIR"
 echo ""
 
-python3 - <<PYEOF
+# Values are passed via the environment (quoted heredoc) so they are never parsed as Python code
+if ! MODEL_REPO="$MODEL_REPO" MODEL_INCLUDE="$MODEL_INCLUDE" TARGET_DIR="$TARGET_DIR" python3 - <<'PYEOF'
+import os
 from huggingface_hub import snapshot_download
 snapshot_download(
-    repo_id="$MODEL_REPO",
-    allow_patterns=["$MODEL_INCLUDE"],
-    local_dir="$TARGET_DIR",
+    repo_id=os.environ["MODEL_REPO"],
+    allow_patterns=[os.environ["MODEL_INCLUDE"]],
+    local_dir=os.environ["TARGET_DIR"],
 )
 PYEOF
-if [[ $? -ne 0 ]]; then
+then
     log_error "Model download failed."
     exit 1
 fi
