@@ -4,10 +4,10 @@
 Referencing these workflows when implementing or debugging the full setup → download → run flow for Linux-AMD or Windows-Nvidia platforms.
 
 ## Setup Flow (Linux)
-1. `setup.sh` installs `vulkan-tools`, `cmake`, `ninja-build`, `python3-pip` via `dnf`
-2. Clones llama.cpp into `Linux-AMD/llama.cpp/` if not present
-3. Runs CMake with `-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF -G Ninja`
-4. Writes `.llama-installed` flag file to skip on subsequent runs
+1. `setup.sh` offers one kernel parameter, `ttm.pages_limit` (via `grubby`), when the limit in effect (`/sys/module/ttm/parameters/pages_limit`) is still the default of about half of RAM. It adds nothing else: no `ttm.page_pool_size`, `amdgpu.sg_display=0` or `amdgpu.noretry=0`
+2. Installs the build dependencies via `dnf`, including `vulkan-tools`, `cmake`, `ninja-build`, `python3-pip` and `spirv-headers-devel` (required by the Vulkan backend since 2026-05); the `.deps-installed-v3` flag file skips this step on later runs
+3. Clones llama.cpp into `Linux-AMD/llama.cpp/` if not present (otherwise pulls master)
+4. Runs CMake with `-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF -G Ninja` into `Linux-AMD/build/`
 5. Doctor (option 7) verifies `llama-server` binary exists and GPU is detected
 
 ## Model Download → Run Flow

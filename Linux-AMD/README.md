@@ -24,10 +24,16 @@ These are installed automatically by `setup.sh` (option 1 in the menu):
 
 ```
 git  cmake  ninja-build  gcc-c++  make
-vulkan-headers  vulkan-loader-devel  mesa-vulkan-drivers
+vulkan-headers  vulkan-loader-devel  spirv-headers-devel
+vulkan-tools  mesa-vulkan-drivers
 glslang  glslc
 python3  python3-pip
+curl  wget  openssl-devel
 ```
+
+`spirv-headers-devel` is required: llama.cpp's Vulkan backend has needed SPIRV-Headers
+since 2026-05, and CMake configure fails without it. `openssl-devel` gives llama.cpp
+HTTPS support (`LLAMA_CURL` is deprecated upstream, so `libcurl-devel` is no longer installed).
 
 You also need:
 - `huggingface_hub` Python package (installed automatically)
@@ -95,23 +101,40 @@ Optional flags for `start-referee.sh`:
 -t 16                     CPU threads
 --port 8080               Server port
 --no-browser              Don't auto-open browser
+--stop                    Stop the server Llama Manager started (never Herd's), then exit
 ```
 
 The server exposes an OpenAI-compatible API at `http://127.0.0.1:8080`.
 
 ---
 
-## Kernel parameters (applied automatically by setup)
+## Kernel parameter (applied by setup)
 
-These AMD kernel parameters improve GPU offloading stability on Ryzen AI MAX:
+Setup sets one parameter, following AMD's Strix Halo guidance:
 
 ```
-amdgpu.sg_display=0    Disables scatter-gather for display (prevents crashes)
-amdgpu.noretry=0       Allows GPU memory retry on allocation failure
+ttm.pages_limit=<pages>   How much system RAM the GPU may map (GTT), in 4 KiB pages
 ```
 
-Setup applies them via `grubby` and prompts you to reboot.
-They only need to be set once. A reboot is required for them to take effect.
+The kernel default is about half of RAM, which starves large models. Setup uses
+RAM minus `OS_MEM_RESERVE_GB` (8 GB by default) and applies it with `grubby` after
+asking you. A reboot is required for it to take effect.
+
+Setup and Doctor read the limit that is actually in effect
+(`/sys/module/ttm/parameters/pages_limit`), so a value you set yourself is kept,
+including one set through modprobe.d with AMD's `amd-ttm` tool.
+
+Older versions of setup also added `amdgpu.sg_display=0`, `amdgpu.noretry=0` and
+`ttm.page_pool_size`. None of them is recommended for Strix Halo, and `page_pool_size`
+does not change the GPU memory limit. Doctor warns while any of them is set. To remove them:
+
+```bash
+sudo grubby --update-kernel=ALL --remove-args=amdgpu.sg_display=0
+sudo grubby --update-kernel=ALL --remove-args=amdgpu.noretry=0
+sudo grubby --update-kernel=ALL --remove-args=ttm.page_pool_size
+```
+
+Then reboot.
 
 ---
 
@@ -121,7 +144,8 @@ They only need to be set once. A reboot is required for them to take effect.
 |-----------|--------|
 | GPU driver | RADV (open-source Mesa Vulkan) |
 | GPU compute | Vulkan via `GGML_VULKAN=ON` |
-| Flash attention | Enabled (`-fa on`) |
+| Flash attention | Enabled: `-fa on`, or plain `-fa` on older builds where it takes no value |
+| Model loading | No mmap: `--load-mode none` (`--no-mmap` on builds before b10105; upstream removed `--no-mmap` in 2026-09). The form is read from `llama-server --help` |
 | Shared libraries | Disabled (`BUILD_SHARED_LIBS=OFF`) — required when repo is on NTFS |
 | llama.cpp location | `Linux-AMD/llama.cpp/` (cloned by setup) |
 | Models location | `Linux-AMD/models/` |
@@ -146,16 +170,31 @@ sudo dnf install vulkan-tools
 ```
 
 **Model runs on CPU instead of GPU**
-Check that `AMD_VULKAN_ICD=RADV` is exported (set automatically by the scripts).
-Run Doctor (option 7) to verify GPU detection.
+```bash
+vulkaninfo --summary | grep -E "deviceType|deviceName|driverName"
+./build/bin/llama-server --list-devices
+```
+- **Expected:** `deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU`, a Radeon device name,
+  `driverName = radv`, and a `Vulkan0` entry from `--list-devices`.
+- **Only `llvmpipe`, or nothing, is listed:** RADV is not working. Run
+  `sudo dnf install mesa-vulkan-drivers` and check that the `amdgpu` kernel driver is loaded.
+- **The GPU is listed:** look in the server log for `offloaded N/N layers to GPU`. For very
+  large models the launcher's last fallback attempts use `-ngl 0`, which runs on the CPU.
+  Free some memory or apply the `ttm.pages_limit` kernel parameter, then relaunch.
+- Doctor (option 7) shows the same driver name, which should read `radv`, not `llvmpipe`.
+- `AMD_VULKAN_ICD=RADV`, which the scripts export, only picks RADV over AMDVLK when AMDVLK
+  is installed. It does not decide between GPU and CPU.
 
 **Server won't start — port in use**
 ```bash
 ./start-referee.sh --port 8081
 ```
 
-**Kernel parameters not taking effect**
-A reboot is required after grubby applies them. Verify with:
+**Kernel parameter not taking effect**
+A reboot is required after grubby applies it. Verify the limit in effect (in 4 KiB pages)
+and where it comes from:
 ```bash
-cat /proc/cmdline | grep amdgpu
+cat /sys/module/ttm/parameters/pages_limit
+grep -so 'ttm.pages_limit=[0-9]*' /proc/cmdline /etc/kernel/cmdline
+grep -s 'pages_limit' /etc/modprobe.d/*.conf
 ```

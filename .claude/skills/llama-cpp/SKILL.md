@@ -10,7 +10,7 @@ This skill covers llama.cpp integration across the Linux-AMD (Vulkan/RADV) and W
 
 ## Quick Start
 
-- **Linux build:** `setup.sh` clones llama.cpp and compiles with Vulkan support (`-DGGML_VULKAN=ON`), output in `Linux-AMD/llama.cpp/build/`
+- **Linux build:** `setup.sh` clones llama.cpp into `Linux-AMD/llama.cpp/` and compiles it with Vulkan support (`-DGGML_VULKAN=ON`) into `Linux-AMD/build/` (binaries in `build/bin/`). Build dependency: `spirv-headers-devel` — ggml-vulkan's CMake has required SPIRV-Headers (`find_package(SPIRV-Headers CONFIG REQUIRED)`) since 2026-05
 - **Windows build:** `setup.bat` detects VS Build Tools and compiles with CUDA support, output in `C:\llama.cpp\build\`
 - **Launch server:** `llama-server` binary accepts `--model`, `--ctx-size`, `--n-gpu-layers`, `--host`, `--port`
 - **Non-interactive:** Use `start-referee.sh` or `start-referee.bat` with flags instead of the TUI menu
@@ -19,7 +19,9 @@ This skill covers llama.cpp integration across the Linux-AMD (Vulkan/RADV) and W
 
 - **GGUF format:** Models must be in GGUF (4-bit, 5-bit, or 8-bit quantization); downloaded via `download-model.sh/bat` using `huggingface_hub`
 - **GPU layers:** `-ngl 999` offloads all layers to GPU; reduce if VRAM is insufficient
-- **Vulkan ICD (Linux):** `AMD_VULKAN_ICD=RADV` must be exported before launching `llama-server`
+- **Vulkan ICD (Linux):** `AMD_VULKAN_ICD=RADV` only matters when AMDVLK is installed: AMDVLK's switchable-graphics layer then hides RADV unless it is set. Fedora ships RADV only (AMDVLK is not packaged and is discontinued), so there it does nothing; the scripts still export it
+- **No mmap:** `--load-mode none` (`-lm none`) replaces `--no-mmap`, and `-lm none` replaces llama-bench's `-mmp 0`. Upstream removed the old flags on 2026-09-09 (commit 14a9d09f75, b10875); `--load-mode` exists from b10105. An unknown flag makes llama-server exit 1 at argument parsing, so Linux-AMD reads the supported form from `--help`. Likewise `-fa on` needs a build where `-fa` takes `on|off|auto`; older builds take a bare `-fa`. llama-bench accepts `-fa 1` in every version
+- **Kernel (Strix Halo):** only `ttm.pages_limit` (4 KiB pages; amdgpu sizes GTT from it). Do not add `ttm.page_pool_size` (it only sizes TTM's cache of freed pages), `amdgpu.sg_display=0` or `amdgpu.noretry=0`: AMD's Strix Halo guidance uses none of them
 - **BUILD_SHARED_LIBS=OFF:** Required on Linux to avoid NTFS/filesystem compatibility issues during CMake build
 - **Context window:** Default 16384; increase with `-c 32768` for larger models on 128GB unified memory hardware
 - **API endpoint:** Server listens on `http://127.0.0.1:8080/v1/chat/completions` (OpenAI-compatible)
@@ -29,7 +31,7 @@ This skill covers llama.cpp integration across the Linux-AMD (Vulkan/RADV) and W
 
 **Check if llama-server binary exists (Bash):**
 ```bash
-local llama_bin="$SCRIPT_DIR/llama.cpp/build/bin/llama-server"
+local llama_bin="$BUILD_DIR/bin/llama-server"   # BUILD_DIR defaults to Linux-AMD/build
 if [[ ! -x "$llama_bin" ]]; then
     log_error "llama-server not found — run setup first"
     return 1
