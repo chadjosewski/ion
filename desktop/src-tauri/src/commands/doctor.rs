@@ -1,7 +1,7 @@
 use serde::Serialize;
-use std::path::Path;
+use std::path::PathBuf;
 
-use crate::commands::{models, server, system};
+use crate::commands::{models, server, settings, system};
 use crate::HerdResult;
 
 #[derive(Debug, Serialize, Clone, Copy)]
@@ -37,6 +37,8 @@ pub struct DoctorReport {
 
 #[tauri::command]
 pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
+    let app_settings = settings::get_settings().unwrap_or_default();
+
     let sections = vec![
         CheckSection {
             title: "Hardware".to_string(),
@@ -52,7 +54,7 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
         },
         CheckSection {
             title: "Server".to_string(),
-            checks: check_server().await,
+            checks: check_server(&app_settings).await,
         },
         CheckSection {
             title: "Integrations".to_string(),
@@ -80,7 +82,38 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
 }
 
 // ========================================================================
-// Individual check groups
+// Helpers
+// ========================================================================
+
+/// Pass when `ok`, otherwise `bad` with the hint.
+fn check(
+    id: &str,
+    label: &str,
+    ok: bool,
+    bad: CheckStatus,
+    detail: String,
+    hint: &str,
+) -> CheckResult {
+    CheckResult {
+        id: id.into(),
+        label: label.into(),
+        status: if ok { CheckStatus::Pass } else { bad },
+        detail,
+        hint: if ok { None } else { Some(hint.into()) },
+    }
+}
+
+/// Search PATH for an executable.
+fn which(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+}
+
+// ========================================================================
+// Hardware
 // ========================================================================
 
 fn check_hardware() -> Vec<CheckResult> {
@@ -98,26 +131,9 @@ fn check_hardware() -> Vec<CheckResult> {
     };
 
     let mut checks = Vec::new();
+    platform_hardware_checks(&info, &mut checks);
 
-    // Chip family
-    let known_chip = !matches!(info.chip_family.as_str(), "Apple Silicon" | "Unknown");
-    checks.push(CheckResult {
-        id: "chip".into(),
-        label: "Apple Silicon chip".into(),
-        status: if known_chip {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: format!("{} · {}", info.chip_family, info.memory_bandwidth),
-        hint: if known_chip {
-            None
-        } else {
-            Some("Herd is optimized for Apple Silicon M1–M4 Macs.".into())
-        },
-    });
-
-    // Unified memory
+    // Memory: unified on Apple Silicon / Strix Halo, system RAM elsewhere
     let ram_status = if info.total_memory_gb >= 64 {
         CheckStatus::Pass
     } else if info.total_memory_gb >= 32 {
@@ -127,7 +143,11 @@ fn check_hardware() -> Vec<CheckResult> {
     };
     checks.push(CheckResult {
         id: "ram".into(),
-        label: "Unified memory".into(),
+        label: if cfg!(target_os = "macos") {
+            "Unified memory".into()
+        } else {
+            "System memory".into()
+        },
         status: ram_status,
         detail: format!("{} GB", info.total_memory_gb),
         hint: match ram_status {
@@ -137,90 +157,156 @@ fn check_hardware() -> Vec<CheckResult> {
         },
     });
 
+    checks
+}
+
+#[cfg(target_os = "macos")]
+fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckResult>) {
+    // Chip family
+    let known_chip = !matches!(info.platform_family.as_str(), "Apple Silicon" | "Unknown");
+    checks.push(check(
+        "chip",
+        "Apple Silicon chip",
+        known_chip,
+        CheckStatus::Warn,
+        format!(
+            "{} · {}",
+            info.platform_family,
+            info.memory_bandwidth.as_deref().unwrap_or("Unknown")
+        ),
+        "Herd is optimized for Apple Silicon M1–M4 Macs.",
+    ));
+
     // macOS version — 15+ (Sequoia) for full Metal GPU support
     let major: u32 = info
-        .macos_version
+        .os_version
         .split('.')
         .next()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let macos_ok = major >= 15;
-    checks.push(CheckResult {
-        id: "macos".into(),
-        label: "macOS version".into(),
-        status: if macos_ok {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: info.macos_version.clone(),
-        hint: if macos_ok {
-            None
-        } else {
-            Some("macOS 15 Sequoia or later recommended for full MLX GPU support.".into())
-        },
-    });
-
-    checks
+    checks.push(check(
+        "macos",
+        "macOS version",
+        major >= 15,
+        CheckStatus::Warn,
+        info.os_version.clone(),
+        "macOS 15 Sequoia or later recommended for full MLX GPU support.",
+    ));
 }
 
+#[cfg(target_os = "linux")]
+fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckResult>) {
+    let gb = |b: u64| b / 1024 / 1024 / 1024;
+
+    // GPU via /sys/class/drm
+    let gpu_detail = match &info.gpu_name {
+        Some(name) => {
+            let mut d = name.clone();
+            if let Some(v) = info.gpu_memory_bytes {
+                d.push_str(&format!(" · VRAM {} GB", gb(v)));
+            }
+            if let Some(g) = info.gpu_gtt_bytes {
+                d.push_str(&format!(" · GTT {} GB", gb(g)));
+            }
+            d
+        }
+        None => "No GPU found in /sys/class/drm".into(),
+    };
+    checks.push(check(
+        "gpu",
+        "GPU",
+        info.gpu_name.is_some(),
+        CheckStatus::Fail,
+        gpu_detail,
+        "Install the amdgpu driver and mesa-vulkan-drivers.",
+    ));
+
+    // Distro
+    let is_fedora = info.os_name.to_ascii_lowercase().contains("fedora");
+    checks.push(check(
+        "distro",
+        "Linux distribution",
+        is_fedora,
+        CheckStatus::Warn,
+        format!("{} {}", info.os_name, info.os_version),
+        "Herd's Linux build is tested on Fedora; other distros may need different packages.",
+    ));
+
+    // Kernel params — large GTT pool so the iGPU can address most of system RAM
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let has_ttm = cmdline.contains("ttm.pages_limit=");
+    checks.push(check(
+        "kernel_params",
+        "Kernel GPU memory limit",
+        has_ttm,
+        CheckStatus::Warn,
+        if has_ttm {
+            "ttm.pages_limit set".into()
+        } else {
+            "ttm.pages_limit not set — GPU limited to default GTT size".into()
+        },
+        "Run Linux-AMD/llama-manager.sh → setup to apply kernel parameters via grubby, then reboot.",
+    ));
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckResult>) {
+    checks.push(check(
+        "cpu",
+        "CPU",
+        true,
+        CheckStatus::Warn,
+        format!("{} · {} {}", info.cpu_name, info.os_name, info.os_version),
+        "",
+    ));
+}
+
+// ========================================================================
+// Dependencies
+// ========================================================================
+
+#[cfg(target_os = "macos")]
 fn check_dependencies() -> Vec<CheckResult> {
+    use std::path::Path;
+
     let mut checks = Vec::new();
-    let home = dirs::home_dir();
+    let venv = crate::engine::mlx::venv_dir();
 
     // Homebrew
     let brew_exists = Path::new("/opt/homebrew/bin/brew").exists()
         || Path::new("/usr/local/bin/brew").exists();
-    checks.push(CheckResult {
-        id: "brew".into(),
-        label: "Homebrew".into(),
-        status: if brew_exists {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Fail
-        },
-        detail: if brew_exists {
-            "Installed".into()
-        } else {
-            "Not found".into()
-        },
-        hint: if brew_exists {
-            None
-        } else {
-            Some("Install from https://brew.sh".into())
-        },
-    });
+    checks.push(check(
+        "brew",
+        "Homebrew",
+        brew_exists,
+        CheckStatus::Fail,
+        if brew_exists { "Installed".into() } else { "Not found".into() },
+        "Install from https://brew.sh",
+    ));
 
     // Python venv
-    let venv_path = home
+    let venv_exists = venv
         .as_ref()
-        .map(|h| h.join("traveller-referee-env/bin/python"));
-    let venv_exists = venv_path.as_ref().map(|p| p.exists()).unwrap_or(false);
-    checks.push(CheckResult {
-        id: "venv".into(),
-        label: "Python virtual environment".into(),
-        status: if venv_exists {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Fail
-        },
-        detail: if venv_exists {
+        .map(|v| v.join("bin/python").exists())
+        .unwrap_or(false);
+    checks.push(check(
+        "venv",
+        "Python virtual environment",
+        venv_exists,
+        CheckStatus::Fail,
+        if venv_exists {
             "~/traveller-referee-env".into()
         } else {
             "Not created".into()
         },
-        hint: if venv_exists {
-            None
-        } else {
-            Some("Run the macOS setup script: mac/llama-manager.zsh → option 1.".into())
-        },
-    });
+        "Run the macOS setup script: mac/llama-manager.zsh → option 1.",
+    ));
 
     // MLX installed in venv (scan site-packages under any python version dir)
-    let mlx_found = home
+    let mlx_found = venv
         .as_ref()
-        .and_then(|h| {
-            let lib = h.join("traveller-referee-env/lib");
+        .and_then(|v| {
+            let lib = v.join("lib");
             if !lib.exists() {
                 return None;
             }
@@ -230,28 +316,133 @@ fn check_dependencies() -> Vec<CheckResult> {
             })
         })
         .unwrap_or(false);
-    checks.push(CheckResult {
-        id: "mlx".into(),
-        label: "MLX framework".into(),
-        status: if mlx_found {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: if mlx_found {
+    checks.push(check(
+        "mlx",
+        "MLX framework",
+        mlx_found,
+        CheckStatus::Warn,
+        if mlx_found {
             "Installed in venv".into()
         } else {
             "Not detected".into()
         },
-        hint: if mlx_found {
-            None
-        } else {
-            Some("Activate venv and run: pip install mlx mlx-lm".into())
-        },
-    });
+        "Activate venv and run: pip install mlx mlx-lm",
+    ));
 
     checks
 }
+
+#[cfg(target_os = "linux")]
+fn check_dependencies() -> Vec<CheckResult> {
+    let mut checks = Vec::new();
+
+    // dnf
+    let dnf = which("dnf");
+    checks.push(check(
+        "dnf",
+        "dnf package manager",
+        dnf.is_some(),
+        CheckStatus::Warn,
+        dnf.map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Not found".into()),
+        "Herd's Linux setup hints assume Fedora (dnf). Install equivalents with your package manager.",
+    ));
+
+    // Vulkan: one vulkaninfo --summary run feeds the device and driver checks
+    let summary = std::process::Command::new("vulkaninfo")
+        .arg("--summary")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let values = |key: &str| -> Vec<String> {
+        summary
+            .as_deref()
+            .unwrap_or("")
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix(key)
+                    .and_then(|rest| rest.split_once('='))
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .collect()
+    };
+
+    match &summary {
+        None => checks.push(check(
+            "vulkan",
+            "Vulkan device",
+            false,
+            CheckStatus::Fail,
+            "vulkaninfo not found".into(),
+            "sudo dnf install vulkan-tools mesa-vulkan-drivers",
+        )),
+        Some(_) => {
+            let device = values("deviceName")
+                .into_iter()
+                .find(|n| !n.to_ascii_lowercase().contains("llvmpipe"));
+            checks.push(check(
+                "vulkan",
+                "Vulkan device",
+                device.is_some(),
+                CheckStatus::Fail,
+                device.unwrap_or_else(|| "Only software (llvmpipe) device found".into()),
+                "sudo dnf install mesa-vulkan-drivers",
+            ));
+        }
+    }
+
+    // RADV — Herd launches llama-server with AMD_VULKAN_ICD=RADV
+    let env_radv = std::env::var("AMD_VULKAN_ICD")
+        .map(|v| v.eq_ignore_ascii_case("RADV"))
+        .unwrap_or(false);
+    let driver_radv = values("driverName")
+        .iter()
+        .any(|d| d.to_ascii_lowercase().contains("radv"));
+    checks.push(check(
+        "radv",
+        "RADV Vulkan driver",
+        driver_radv,
+        CheckStatus::Warn,
+        if driver_radv {
+            if env_radv {
+                "radv · AMD_VULKAN_ICD=RADV".into()
+            } else {
+                "radv".into()
+            }
+        } else {
+            "RADV driver not reported by vulkaninfo".into()
+        },
+        "sudo dnf install mesa-vulkan-drivers (Herd sets AMD_VULKAN_ICD=RADV for the server).",
+    ));
+
+    checks.push(llama_server_check());
+    checks
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn check_dependencies() -> Vec<CheckResult> {
+    vec![llama_server_check()]
+}
+
+#[cfg(not(target_os = "macos"))]
+fn llama_server_check() -> CheckResult {
+    let found = crate::engine::llamacpp::find_llama_server(None);
+    check(
+        "llama_server",
+        "llama-server binary",
+        found.is_some(),
+        CheckStatus::Fail,
+        found
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Not found".into()),
+        "Build llama.cpp via Linux-AMD/llama-manager.sh → setup, or set the binary path in Settings.",
+    )
+}
+
+// ========================================================================
+// Models
+// ========================================================================
 
 fn check_models() -> Vec<CheckResult> {
     let mut checks = Vec::new();
@@ -294,34 +485,33 @@ fn check_models() -> Vec<CheckResult> {
     }
 
     let authed = models::check_hf_auth();
-    checks.push(CheckResult {
-        id: "hf_auth".into(),
-        label: "Hugging Face auth".into(),
-        status: if authed {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: if authed {
+    checks.push(check(
+        "hf_auth",
+        "Hugging Face auth",
+        authed,
+        CheckStatus::Warn,
+        if authed {
             "Token found".into()
         } else {
             "Not logged in".into()
         },
-        hint: if authed {
-            None
-        } else {
-            Some("Open Terminal and run: hf auth login".into())
-        },
-    });
+        "Open Terminal and run: hf auth login",
+    ));
 
     checks
 }
 
-async fn check_server() -> Vec<CheckResult> {
+// ========================================================================
+// Server
+// ========================================================================
+
+async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // Server endpoint health (via HTTP probe — doesn't require managed child)
-    match server::check_server_status("127.0.0.1".into(), 8080).await {
+    let host = app_settings.default_host.clone();
+    let port = app_settings.default_port;
+    match server::check_server_status(host.clone(), port).await {
         Ok(s) if s.running => {
             checks.push(CheckResult {
                 id: "server_health".into(),
@@ -336,62 +526,69 @@ async fn check_server() -> Vec<CheckResult> {
                 id: "server_health".into(),
                 label: "Server endpoint".into(),
                 status: CheckStatus::Warn,
-                detail: "Not running on 127.0.0.1:8080".into(),
+                detail: format!("Not running on {host}:{port}"),
                 hint: Some("Open the Server page and click Start server.".into()),
             });
         }
     }
 
-    // LaunchAgent (Phase 5 will install this; for now just report)
-    let plist_exists = dirs::home_dir()
-        .map(|h| h.join("Library/LaunchAgents/com.herd.app.plist").exists())
-        .unwrap_or(false);
-    checks.push(CheckResult {
-        id: "launchagent".into(),
-        label: "LaunchAgent (auto-start)".into(),
-        status: if plist_exists {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: if plist_exists {
-            "Installed".into()
-        } else {
-            "Not installed — server won't auto-start at login".into()
-        },
-        hint: if plist_exists {
-            None
-        } else {
-            Some("Install from Settings (coming in Phase 5).".into())
-        },
-    });
+    // Auto-start (LaunchAgent on macOS, systemd user unit on Linux)
+    if let Ok(status) = settings::autostart_status() {
+        if status.kind != "unsupported" {
+            let label = if status.kind == "launchagent" {
+                "LaunchAgent (auto-start)"
+            } else {
+                "systemd user unit (auto-start)"
+            };
+            checks.push(check(
+                "autostart",
+                label,
+                status.installed,
+                CheckStatus::Warn,
+                if status.installed {
+                    "Installed".into()
+                } else {
+                    "Not installed — server won't auto-start at login".into()
+                },
+                "Install from Settings → Auto-start on login.",
+            ));
+        }
+    }
 
     checks
 }
 
+// ========================================================================
+// Integrations
+// ========================================================================
+
 fn check_integrations() -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
-    // Node.js
-    let node_paths = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
-    let node_found = node_paths.iter().find(|p| Path::new(p).exists());
-    checks.push(CheckResult {
-        id: "node".into(),
-        label: "Node.js (for Traveller AI)".into(),
-        status: if node_found.is_some() {
-            CheckStatus::Pass
-        } else {
-            CheckStatus::Warn
-        },
-        detail: node_found
-            .map(|p| p.to_string())
+    // Node.js — PATH first; GUI apps on macOS get a minimal PATH, so also try Homebrew
+    let mut node = which("node");
+    if node.is_none() && cfg!(target_os = "macos") {
+        node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.exists());
+    }
+    let node_hint = if cfg!(target_os = "macos") {
+        "Install: brew install node"
+    } else if cfg!(target_os = "linux") {
+        "Install: sudo dnf install nodejs npm"
+    } else {
+        "Install Node.js from https://nodejs.org"
+    };
+    checks.push(check(
+        "node",
+        "Node.js (for Traveller AI)",
+        node.is_some(),
+        CheckStatus::Warn,
+        node.map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Not found".into()),
-        hint: if node_found.is_some() {
-            None
-        } else {
-            Some("Install: brew install node".into())
-        },
-    });
+        node_hint,
+    ));
 
     // Traveller AI repo — try a few common spots
     if let Some(home) = dirs::home_dir() {

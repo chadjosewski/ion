@@ -33,9 +33,9 @@ pub fn run() {
             commands::settings::get_environment_info,
             commands::settings::clear_hf_token,
             commands::settings::clear_all_presets,
-            commands::settings::get_launchagent_status,
-            commands::settings::install_launchagent,
-            commands::settings::remove_launchagent,
+            commands::settings::get_autostart_status,
+            commands::settings::install_autostart,
+            commands::settings::uninstall_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Herd");

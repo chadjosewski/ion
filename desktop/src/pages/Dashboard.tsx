@@ -76,8 +76,10 @@ export function Dashboard() {
         <div className="px-5 py-4 text-xs text-zinc-400 space-y-1 mono">
           {hardware ? (
             <>
-              <div>Chip: {hardware.chip_name}</div>
-              <div>macOS: {hardware.macos_version}</div>
+              <div>Chip: {hardware.cpu_name}</div>
+              <div>
+                {hardware.os_name}: {hardware.os_version}
+              </div>
               <div>
                 Memory: {hardware.used_memory_gb} used / {hardware.free_memory_gb} free /{" "}
                 {hardware.total_memory_gb} total (GB)

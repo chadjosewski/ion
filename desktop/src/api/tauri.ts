@@ -2,13 +2,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface HardwareInfo {
-  chip_name: string;
-  chip_family: string;
-  memory_bandwidth: string;
+  cpu_name: string;
+  platform_family: string;
+  os_name: string;
+  os_version: string;
+  memory_bandwidth: string | null;
+  gpu_name: string | null;
+  gpu_memory_bytes: number | null;
+  gpu_gtt_bytes: number | null;
   total_memory_gb: number;
   used_memory_gb: number;
   free_memory_gb: number;
-  macos_version: string;
   memory_pressure: "normal" | "warn" | "critical";
 }
 
@@ -116,15 +120,17 @@ export interface Settings {
 
 export interface EnvironmentInfo {
   models_dir: string;
-  venv_path: string;
+  venv_path: string | null;
+  llama_server_path: string | null;
   presets_path: string;
   settings_path: string;
   app_version: string;
 }
 
-export interface LaunchAgentStatus {
+export interface AutostartStatus {
+  kind: "launchagent" | "systemd" | "unsupported";
   installed: boolean;
-  plist_path: string;
+  path: string;
   label: string;
   loaded: boolean;
   bound_preset_name: string | null;
@@ -169,9 +175,9 @@ export const api = {
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
   clearHfToken: () => invoke<void>("clear_hf_token"),
   clearAllPresets: () => invoke<void>("clear_all_presets"),
-  getLaunchAgentStatus: () => invoke<LaunchAgentStatus>("get_launchagent_status"),
-  installLaunchAgent: () => invoke<LaunchAgentStatus>("install_launchagent"),
-  removeLaunchAgent: () => invoke<LaunchAgentStatus>("remove_launchagent"),
+  getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
+  installAutostart: () => invoke<AutostartStatus>("install_autostart"),
+  uninstallAutostart: () => invoke<AutostartStatus>("uninstall_autostart"),
 };
 
 export const events = {

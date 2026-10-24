@@ -32,8 +32,12 @@ export function HardwareCard({ hardware }: Props) {
         <div className="text-xs uppercase tracking-wider text-zinc-500">Hardware</div>
         <div className="text-[10px] text-cyan-400">Metal ready</div>
       </div>
-      <div className="text-lg font-semibold mb-1">{hardware.chip_family}</div>
-      <div className="text-xs text-zinc-400 mb-4">{hardware.memory_bandwidth} unified bandwidth</div>
+      <div className="text-lg font-semibold mb-1 truncate">{hardware.platform_family}</div>
+      <div className="text-xs text-zinc-400 mb-4 truncate">
+        {hardware.memory_bandwidth
+          ? `${hardware.memory_bandwidth} unified bandwidth`
+          : hardware.gpu_name ?? "No GPU detected"}
+      </div>
       <div className="text-xs text-zinc-500 mb-1.5">Memory used</div>
       <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden mb-1">
         <div className="h-full bg-sky-500 transition-all" style={{ width: `${usedPct}%` }} />

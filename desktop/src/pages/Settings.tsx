@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   type EnvironmentInfo,
-  type LaunchAgentStatus,
+  type AutostartStatus,
   type Settings as AppSettings,
 } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
@@ -10,7 +10,7 @@ import { useAppStore } from "../store/appStore";
 export function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
-  const [agent, setAgent] = useState<LaunchAgentStatus | null>(null);
+  const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -26,7 +26,7 @@ export function Settings() {
       const [s, e, a] = await Promise.all([
         api.getSettings(),
         api.getEnvironmentInfo(),
-        api.getLaunchAgentStatus(),
+        api.getAutostartStatus(),
       ]);
       setSettings(s);
       setEnv(e);
@@ -54,7 +54,7 @@ export function Settings() {
     setBusy(true);
     setError(null);
     try {
-      const status = await api.installLaunchAgent();
+      const status = await api.installAutostart();
       setAgent(status);
     } catch (e) {
       setError(String(e));
@@ -67,7 +67,7 @@ export function Settings() {
     setBusy(true);
     setError(null);
     try {
-      const status = await api.removeLaunchAgent();
+      const status = await api.uninstallAutostart();
       setAgent(status);
     } catch (e) {
       setError(String(e));
@@ -199,7 +199,11 @@ export function Settings() {
                   <div className="text-[11px] text-zinc-500 mt-0.5">
                     {agent.installed
                       ? `Bound to preset: ${agent.bound_preset_name ?? "unknown"}`
-                      : "Installs a macOS LaunchAgent that starts your default preset on login"}
+                      : agent.kind === "systemd"
+                      ? "Installs a systemd user unit that starts your default preset on login"
+                      : agent.kind === "launchagent"
+                      ? "Installs a macOS LaunchAgent that starts your default preset on login"
+                      : "Auto-start is not supported on this platform"}
                   </div>
                 </div>
                 {agent.installed ? (
@@ -213,7 +217,7 @@ export function Settings() {
                 ) : (
                   <button
                     onClick={handleInstallAgent}
-                    disabled={busy || !defaultPreset}
+                    disabled={busy || !defaultPreset || agent.kind === "unsupported"}
                     className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
                   >
                     {busy ? "Installing…" : "Install"}
@@ -222,18 +226,18 @@ export function Settings() {
               </div>
               {!defaultPreset && !agent.installed && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2">
-                  Set a default preset first — the LaunchAgent needs to know which model to
-                  load at login.
+                  Set a default preset first — auto-start needs to know which model to load at
+                  login.
                 </div>
               )}
               {agent.installed && defaultPreset && agent.bound_preset_name !== defaultPreset.name && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-2">
-                  The LaunchAgent is bound to "{agent.bound_preset_name}" but the default preset
+                  Auto-start is bound to "{agent.bound_preset_name}" but the default preset
                   is now "{defaultPreset.name}". Remove and re-install to refresh.
                 </div>
               )}
               <div className="mt-3 text-[10px] text-zinc-600 mono">
-                {agent.plist_path}
+                {agent.path}
               </div>
             </>
           ) : (
@@ -247,7 +251,10 @@ export function Settings() {
           {env ? (
             <div className="space-y-2.5 text-xs">
               <PathRow label="Models" value={env.models_dir} />
-              <PathRow label="Python venv" value={env.venv_path} />
+              {env.venv_path && <PathRow label="Python venv" value={env.venv_path} />}
+              {env.llama_server_path && (
+                <PathRow label="llama-server" value={env.llama_server_path} />
+              )}
               <PathRow label="Presets" value={env.presets_path} />
               <PathRow label="Settings" value={env.settings_path} />
             </div>
