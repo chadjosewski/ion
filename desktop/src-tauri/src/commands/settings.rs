@@ -766,7 +766,8 @@ pub(crate) mod unit {
         /// e.g. "running", "auto-restart", "dead", "failed", or "start-pre"
         /// while ExecStartPre waits for the binary and the model.
         pub sub_state: String,
-        /// How the last run ended: "success", "exit-code", "signal", "start-limit-hit", …
+        /// How the last run ended: "success", "exit-code", "signal", "timeout",
+        /// "start-limit-hit", …
         pub result: String,
         /// "enabled", "disabled", "static", …; empty without a unit file.
         pub unit_file_state: String,
@@ -791,7 +792,8 @@ pub(crate) mod unit {
         }
 
         /// Herd's unit waits for llama-server and the model: in ExecStartPre,
-        /// or for its next start after one that gave up on them.
+        /// or for its next start after one that ended before llama-server
+        /// ran, e.g. one that gave up on them.
         pub fn waits_for_files(&self) -> bool {
             self.sub_state == "start-pre" || (self.sub_state == "auto-restart" && !self.main_started)
         }
@@ -799,7 +801,18 @@ pub(crate) mod unit {
         /// Herd's unit failed before llama-server ran: its last start gave
         /// up waiting for llama-server and the model.
         pub fn gave_up_on_files(&self) -> bool {
-            self.active_state == "failed" && !self.main_started
+            self.active_state == "failed" && self.start_gave_up()
+        }
+
+        /// The latest start ended before llama-server ran because it gave up
+        /// on llama-server and the model: the wait ran out (exit-code) or
+        /// systemd's start timeout cut it short (timeout), or the start limit
+        /// refused a start after such ones (start-limit-hit). A stop during
+        /// the wait (systemctl --user stop) also ends a start before
+        /// llama-server runs, with "signal"; that is no give-up.
+        fn start_gave_up(&self) -> bool {
+            !self.main_started
+                && matches!(self.result.as_str(), "exit-code" | "timeout" | "start-limit-hit")
         }
     }
 
@@ -1384,11 +1397,31 @@ mod tests {
         // ... until the start limit: then it failed before llama-server ran.
         let gave_up = unit("failed", "failed", "exit-code", false);
         assert!(gave_up.gave_up_on_files() && !gave_up.waits_for_files());
+        // systemd's start timeout cut a wait short, or the start limit
+        // refused a start after give-ups: those gave up too.
+        assert!(unit("activating", "auto-restart", "timeout", false).waits_for_files());
+        assert!(unit("failed", "failed", "timeout", false).gave_up_on_files());
+        assert!(unit("failed", "failed", "start-limit-hit", false).gave_up_on_files());
+        // A wait killed by a signal outside a stop did not give up, but
+        // systemd starts the unit again, and that start waits for them too.
+        assert!(unit("activating", "auto-restart", "signal", false).waits_for_files());
         // llama-server itself exited: no file is missing.
         let crashed = unit("activating", "auto-restart", "signal", true);
         assert!(!crashed.waits_for_files() && !crashed.gave_up_on_files());
         assert!(!unit("failed", "failed", "exit-code", true).gave_up_on_files());
         assert!(!unit("active", "running", "success", true).waits_for_files());
+    }
+
+    #[test]
+    fn a_stop_during_the_wait_is_no_give_up() {
+        // What systemd 259 reports after `systemctl --user stop` while
+        // ExecStartPre waits for a missing model: the wait is killed, which
+        // fails the unit with Result=signal before llama-server ran.
+        let text = "Id=herd-server.service\nLoadState=loaded\nActiveState=failed\n\
+                    SubState=failed\nUnitFileState=enabled\nResult=signal\nExecMainPID=0\n";
+        let stopped = &parse_show(text)["herd-server.service"];
+        assert!(!stopped.main_started);
+        assert!(!stopped.gave_up_on_files() && !stopped.waits_for_files());
     }
 
     #[test]

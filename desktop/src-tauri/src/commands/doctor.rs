@@ -1171,7 +1171,8 @@ mod linux {
                 (CheckStatus::Warn, format!("Failed ({})", u.result), Some(logs.into()))
             }
             // ExecStartPre waits until llama-server and the model exist, or a
-            // start that gave up on them is about to be retried.
+            // start that ended before llama-server ran (e.g. one that gave up
+            // on them) is about to be retried.
             (Some(u), true) if u.waits_for_files() => (
                 CheckStatus::Warn,
                 "Waiting for llama-server and the model to appear".to_string(),
@@ -1612,6 +1613,21 @@ mod tests {
                     .into()
             )
         );
+        // So did a start whose wait systemd's start timeout cut short. A
+        // stop during the wait (systemctl --user stop) also fails the unit
+        // before llama-server ran, but with Result=signal: no give-up.
+        assert!(state(waiting("failed", "failed", "timeout"))
+            .1
+            .starts_with("Failed (timeout): llama-server or the model did not appear"));
+        let stopped = systemd_autostart_check(&systemd_status(
+            waiting("failed", "failed", "signal"),
+            None,
+        ));
+        assert_eq!(
+            (stopped.status, stopped.detail.as_str()),
+            (CheckStatus::Warn, "Failed (signal)")
+        );
+        assert!(stopped.hint.unwrap().starts_with("See journalctl --user -u herd-server.service"));
         let hint = systemd_autostart_check(&systemd_status(
             waiting("activating", "start-pre", "success"),
             None,

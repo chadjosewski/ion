@@ -210,7 +210,7 @@ export interface UnitState {
   /** e.g. "running", "auto-restart", "dead", "failed", or "start-pre" while Herd's unit waits
    *  for llama-server and the model */
   sub_state: string;
-  /** How the last run ended: "success", "exit-code", "start-limit-hit", ... */
+  /** How the last run ended: "success", "exit-code", "signal", "timeout", "start-limit-hit", ... */
   result: string;
   /** "enabled", "disabled", ...; empty without a unit file */
   unit_file_state: string;

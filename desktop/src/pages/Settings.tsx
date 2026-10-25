@@ -152,6 +152,12 @@ export function Settings() {
     setPendingClearPresets(false);
   };
 
+  // Why the installed systemd unit is failing, and what to do about it.
+  const failure =
+    agent?.installed && agent.unit && isFailing(agent.unit)
+      ? describeFailure(agent, agent.unit)
+      : null;
+
   return (
     <div className="px-8 py-6">
       <h1 className="text-2xl font-semibold tracking-tight mb-6">Settings</h1>
@@ -368,23 +374,17 @@ export function Settings() {
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mb-2">
                   {agent.unit.sub_state === "start-pre"
                     ? "The unit is waiting for llama-server and the model to appear, e.g. for their drive to be mounted, and starts the server once they are there."
-                    : "llama-server or the model did not appear in time, so systemd starts the unit again in a moment."}{" "}
+                    : startGaveUp(agent.unit)
+                    ? "llama-server or the model did not appear in time, so systemd starts the unit again in a moment."
+                    : `The unit's last start ended (${agent.unit.result}) before llama-server ran, so systemd starts it again in a moment.`}{" "}
                   Each start waits up to {waitTime(agent)}, and systemd tries a few starts before
                   it gives up. See <span className="mono">journalctl --user -u {agent.label}</span>.
                 </div>
               )}
-              {agent.installed && agent.unit && isFailing(agent.unit) && (
+              {failure && (
                 <div className="text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2">
-                  {agent.unit.active_state !== "failed"
-                    ? `The server exited (${agent.unit.result}) and the unit is restarting it.`
-                    : agent.unit.main_started
-                    ? `The unit failed (${agent.unit.result}).`
-                    : `The unit gave up (${agent.unit.result}): llama-server or the model did not appear within ${waitTime(agent)} of its starts.`}{" "}
-                  See <span className="mono">journalctl --user -u {agent.label}</span>,{" "}
-                  {agent.unit.main_started
-                    ? "fix the preset or the binary"
-                    : "mount their drive or point the default preset at a model that exists"}
-                  , then remove and re-install.
+                  {failure.what} See{" "}
+                  <span className="mono">journalctl --user -u {agent.label}</span>, {failure.todo}.
                 </div>
               )}
               {agent.conflict && (
@@ -500,14 +500,55 @@ export function Settings() {
 }
 
 /** Herd's unit waits for llama-server and the model: in ExecStartPre, or for its next start
- *  after one that gave up on them (llama-server never ran). */
+ *  after one that ended before llama-server ran, e.g. one that gave up on them. */
 function waitsForFiles(unit: UnitState): boolean {
   return unit.sub_state === "start-pre" || (unit.sub_state === "auto-restart" && !unit.main_started);
+}
+
+/** Herd's unit failed before llama-server ran: its last start gave up waiting for llama-server
+ *  and the model. */
+function gaveUpOnFiles(unit: UnitState): boolean {
+  return unit.active_state === "failed" && startGaveUp(unit);
+}
+
+/** How a start that gave up on its files ends: the wait ran out, systemd's start timeout cut it
+ *  short, or the start limit refused a start after such ones. */
+const GAVE_UP_RESULTS = ["exit-code", "timeout", "start-limit-hit"];
+
+/** The latest start gave up on llama-server and the model before llama-server ran (as
+ *  UnitState::start_gave_up in settings.rs). A stop during the wait (systemctl --user stop) also
+ *  ends a start before llama-server runs, with "signal"; that is no give-up. */
+function startGaveUp(unit: UnitState): boolean {
+  return !unit.main_started && GAVE_UP_RESULTS.includes(unit.result);
 }
 
 /** Failed for good, or restarting after the server exited. */
 function isFailing(unit: UnitState): boolean {
   return unit.active_state === "failed" || (unit.sub_state === "auto-restart" && unit.main_started);
+}
+
+/** What a failing unit's note says happened, and what to do about it. */
+function describeFailure(agent: AutostartStatus, unit: UnitState): { what: string; todo: string } {
+  const fixServer = "fix the preset or the binary, then remove and re-install";
+  if (unit.active_state !== "failed") {
+    return {
+      what: `The server exited (${unit.result}) and the unit is restarting it.`,
+      todo: fixServer,
+    };
+  }
+  if (gaveUpOnFiles(unit)) {
+    return {
+      what: `The unit gave up (${unit.result}): llama-server or the model did not appear within ${waitTime(agent)} of its starts.`,
+      todo: "mount their drive or point the default preset at a model that exists, then remove and re-install",
+    };
+  }
+  if (unit.main_started) return { what: `The unit failed (${unit.result}).`, todo: fixServer };
+  const how =
+    unit.result === "signal" ? ": its wait for llama-server and the model was stopped or killed" : "";
+  return {
+    what: `The unit failed (${unit.result}) before llama-server started${how}.`,
+    todo: `then start it again (systemctl --user start ${agent.label}) or remove and re-install`,
+  };
 }
 
 /** How long each start of the unit waits for its files, e.g. "5 minutes". */
@@ -531,7 +572,7 @@ function UnitBadge({ unit }: { unit: UnitState | null }) {
     : unit.load_state !== "loaded"
     ? ["not loaded", "orange"]
     : unit.active_state === "failed"
-    ? [unit.main_started ? "failed" : "files missing", "rose"]
+    ? [gaveUpOnFiles(unit) ? "files missing" : "failed", "rose"]
     : waitsForFiles(unit)
     ? ["waiting for files", "orange"]
     : unit.sub_state === "auto-restart"
