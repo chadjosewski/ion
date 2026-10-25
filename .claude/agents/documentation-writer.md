@@ -94,7 +94,7 @@ Always include:
 - Inference: `llama-server` (compiled llama.cpp binary with Vulkan backend)
 - Models: GGUF format (4-bit, 5-bit, 8-bit), stored in `./models`
 - Build: CMake + Ninja, 10–20 minute compile time
-- Required env var: `AMD_VULKAN_ICD=RADV`
+- `AMD_VULKAN_ICD=RADV` is exported by the scripts but only matters when AMDVLK is installed (it selects RADV over AMDVLK)
 - Dependency manager: `dnf` + `pip`
 - Reboot required after kernel parameter changes during setup
 

@@ -50,7 +50,7 @@ zsh -n mac/common.zsh              # zsh syntax check
 - **macOS chip detection:** Look for `detect_chip()` in `mac/common.zsh` — uses `sysctl hw.chip` or `system_profiler`
 - **Linux GPU detection:** Look for Vulkan detection in `Linux-AMD/common.sh` — uses `vulkaninfo` or `lspci`
 - **GPU memory profiling:** Functions like `get_gpu_memory()`, `calculate_gpu_layers()` — check return values
-- **AMD Vulkan ICD:** Must have `AMD_VULKAN_ICD=RADV` exported; check `Linux-AMD/common.sh` setup
+- **AMD Vulkan ICD:** `AMD_VULKAN_ICD=RADV` only selects RADV over AMDVLK when AMDVLK is installed; it never decides GPU vs CPU. For a CPU-only run, check `vulkaninfo --summary` (driverName `radv`, not `llvmpipe`) and `llama-server --list-devices`
 
 ### 4. Inference Engine Failures
 - **mlx_lm.server (macOS):** Python subprocess; check venv at `~/traveller-referee-env` exists and `mlx-lm` is installed
@@ -137,4 +137,4 @@ If functions like `log_info` are not found, the source path is wrong.
 7. **Model inventory CSV** must have exact header `name,path,size_gb,quantization,type` — extra columns or wrong delimiters break parsing
 8. **Preset env files** must use `export` keyword — sourcing without `export` means variables don't propagate to subprocesses (inference engine)
 9. **Port 8080 conflicts** are a common silent failure — always check if a prior server instance is still running
-10. **`AMD_VULKAN_ICD=RADV`** must be set before launching llama-server on Linux AMD — without it, Vulkan may use wrong ICD
+10. **`AMD_VULKAN_ICD=RADV`** only matters when AMDVLK is installed (it makes Vulkan pick RADV over AMDVLK); on RADV-only Fedora it does nothing. It never decides GPU vs CPU — a CPU run means no usable Vulkan device (`vulkaninfo --summary`, `llama-server --list-devices`) or an `-ngl 0` fallback attempt

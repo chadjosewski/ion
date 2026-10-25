@@ -291,7 +291,7 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 ### Linux
 - **Vulkan not detected:** Run doctor (option 7); install missing packages via `sudo dnf install vulkan-tools`
 - **Build fails with NTFS error:** Already handled by setup with `BUILD_SHARED_LIBS=OFF`
-- **AMD Vulkan ICD not set:** Ensure `AMD_VULKAN_ICD=RADV` is exported
+- **Model runs on CPU instead of GPU:** `AMD_VULKAN_ICD=RADV` (exported by the scripts) only picks RADV over AMDVLK when AMDVLK is installed; it never decides GPU vs CPU. Check `vulkaninfo --summary` (driverName `radv`, not `llvmpipe`) and `llama-server --list-devices`
 
 ### Windows
 - **VS Build Tools not found:** Install from Microsoft, ensure C++ workload is selected
