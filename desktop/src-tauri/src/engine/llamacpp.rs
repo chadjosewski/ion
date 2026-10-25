@@ -1267,9 +1267,10 @@ mod tests {
         );
     }
 
+    type Splitter = fn(&str) -> Option<Vec<String>>;
+
     /// Both splitters, so each is tested on every platform.
-    const SPLITTERS: [(&str, fn(&str) -> Option<Vec<String>>); 2] =
-        [("posix", split_posix), ("windows", split_windows)];
+    const SPLITTERS: [(&str, Splitter); 2] = [("posix", split_posix), ("windows", split_windows)];
 
     #[test]
     fn a_hash_is_an_ordinary_character() {
