@@ -30,7 +30,7 @@ Load when configuring the legacy shell TUIs, troubleshooting install/deployment,
 **Linux only:**
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `AMD_VULKAN_ICD` | `RADV` | Force AMD Vulkan driver (required) |
+| `AMD_VULKAN_ICD` | `RADV` | Picks RADV over AMDVLK when AMDVLK is installed; no effect on RADV-only systems and never decides GPU vs CPU |
 
 **Windows only:**
 | Variable | Default | Description |
