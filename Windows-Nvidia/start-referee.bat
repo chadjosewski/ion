@@ -181,6 +181,20 @@ echo +--------------------------------------------------+
 echo.
 
 REM ────────────────────────────────────────────────────────────────────
+REM No-mmap flag this build accepts: upstream removed --no-mmap on
+REM 2026-09-09 (b10875), and --load-mode none replaces it from b10105 on.
+REM Only option definitions count (they start the line), not descriptions.
+REM ────────────────────────────────────────────────────────────────────
+set "LOAD_ARGS="
+set "HELP_FILE=%TEMP%\llama-server-help-%RANDOM%.txt"
+"%SERVER_EXE%" --help > "%HELP_FILE%" 2>&1
+findstr /R /C:"^-lm, *--load-mode " "%HELP_FILE%" >nul && set "LOAD_ARGS=--load-mode none"
+if not defined LOAD_ARGS (
+    findstr /R /C:"^--no-mmap " /C:"^--mmap, --no-mmap " "%HELP_FILE%" >nul && set "LOAD_ARGS=--no-mmap"
+)
+del "%HELP_FILE%" 2>nul
+
+REM ────────────────────────────────────────────────────────────────────
 REM Launch server
 REM ────────────────────────────────────────────────────────────────────
 if "%ARG_NO_BROWSER%"=="0" (
@@ -193,7 +207,7 @@ if "%ARG_NO_BROWSER%"=="0" (
     -c %TRY1_CTX% ^
     -ngl %TRY1_NGL% ^
     -t %ARG_THREADS% ^
-    --no-mmap ^
+    %LOAD_ARGS% ^
     -fa on
 
 echo.
