@@ -336,19 +336,82 @@ pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// Shell-style words (shlex): quotes group words and are removed, and a
-/// backslash escapes the next character. None for an unclosed quote or a
-/// trailing backslash.
-#[cfg(unix)]
-fn split_words(value: &str) -> Option<Vec<String>> {
-    shlex::split(value)
+/// When `value` splits into other words than at whitespace alone, as Herd
+/// split extra arguments before quotes counted: the words Start passes now,
+/// then the old ones. A value saved back then may mean something else now.
+pub(crate) fn resplit(value: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let now = split_words(value)?;
+    let before: Vec<String> = value.split_whitespace().map(String::from).collect();
+    (now != before).then_some((now, before))
 }
 
-/// Windows: as on unix, but a backslash is kept as typed, so
-/// C:\models\x.gguf survives (POSIX rules would turn it into C:modelsx.gguf).
-/// None for an unclosed quote.
-#[cfg(not(unix))]
+/// The words Start passes for an extra-arguments string: POSIX quoting on
+/// unix (`split_posix`), Windows-style quotes only elsewhere
+/// (`split_windows`). None for an unclosed quote or, on unix, a trailing
+/// backslash.
 fn split_words(value: &str) -> Option<Vec<String>> {
+    if cfg!(unix) {
+        split_posix(value)
+    } else {
+        split_windows(value)
+    }
+}
+
+/// Words as a POSIX shell splits them, without expanding anything:
+/// whitespace separates words; single quotes keep what they hold as typed;
+/// double quotes too, except that a backslash there escapes $ ` " \ and a
+/// line break; outside quotes a backslash escapes any character. `#` is an
+/// ordinary character, never a comment (shells and shlex drop the rest of
+/// the line after one). None for an unclosed quote or a trailing backslash.
+fn split_posix(value: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                '\n' => {}
+                escaped => word.get_or_insert_with(String::new).push(escaped),
+            },
+            '\'' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                            '\n' => {}
+                            c => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            c if c.is_whitespace() => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
+/// Words split at whitespace, with single or double quotes grouping them
+/// and removed; every other character is kept as typed, the backslash
+/// included, so C:\models\x.gguf survives (POSIX rules would turn it into
+/// C:modelsx.gguf). None for an unclosed quote.
+fn split_windows(value: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut quote: Option<char> = None;
@@ -1202,6 +1265,80 @@ mod tests {
             "have JSON outside single quotes ({\"a\":1}), so its double quotes would be \
              removed. Wrap it in single quotes, e.g. '{\"enable_thinking\":false}'."
         );
+    }
+
+    /// Both splitters, so each is tested on every platform.
+    const SPLITTERS: [(&str, fn(&str) -> Option<Vec<String>>); 2] =
+        [("posix", split_posix), ("windows", split_windows)];
+
+    #[test]
+    fn a_hash_is_an_ordinary_character() {
+        for (name, split) in SPLITTERS {
+            assert_eq!(
+                split("--alias #1 -b 512 # not a comment").unwrap(),
+                ["--alias", "#1", "-b", "512", "#", "not", "a", "comment"],
+                "{name}"
+            );
+            assert_eq!(split("--alias team#2").unwrap(), ["--alias", "team#2"], "{name}");
+            assert_eq!(split(r##"'#x' "#y""##).unwrap(), ["#x", "#y"], "{name}");
+        }
+        assert_eq!(
+            parse_extra_args("--alias #1 -b 512", "Settings").unwrap(),
+            ["--alias", "#1", "-b", "512"]
+        );
+    }
+
+    #[test]
+    fn windows_style_words_keep_backslashes() {
+        assert_eq!(
+            split_windows(r#"--mmproj C:\models\x.gguf --lora "C:\My Models\l.gguf" --alias 'a\b'"#)
+                .unwrap(),
+            ["--mmproj", r"C:\models\x.gguf", "--lora", r"C:\My Models\l.gguf", "--alias", r"a\b"]
+        );
+        assert_eq!(split_windows(r"\\nas\share\m.gguf").unwrap(), [r"\\nas\share\m.gguf"]);
+        assert_eq!(split_windows(r"C:\models\").unwrap(), [r"C:\models\"]);
+        assert_eq!(split_windows(r#"--alias "Llama"#), None);
+        // POSIX rules would eat them.
+        assert_eq!(split_posix(r"C:\models\x.gguf").unwrap(), ["C:modelsx.gguf"]);
+    }
+
+    #[test]
+    fn posix_words_follow_the_shell_rules() {
+        assert_eq!(split_posix(r"--mmproj /m/a\ b.gguf").unwrap(), ["--mmproj", "/m/a b.gguf"]);
+        assert_eq!(split_posix(r#""a \"b\" \$c \\ \x""#).unwrap(), [r#"a "b" $c \ \x"#]);
+        assert_eq!(split_posix(r#"'a \"b\" \x'"#).unwrap(), [r#"a \"b\" \x"#]);
+        assert_eq!(split_posix(r#"a''b """#).unwrap(), ["ab", ""]);
+        assert_eq!(split_posix(r"-b 512 \"), None);
+        assert_eq!(split_posix("'open"), None);
+        assert_eq!(split_posix("\"open"), None);
+        assert_eq!(split_posix(" \t "), Some(Vec::new()));
+    }
+
+    #[test]
+    fn values_that_split_otherwise_now_are_told_apart() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Plain words, '#' included, split as they always did.
+        assert_eq!(resplit("-b 512 --alias #1"), None);
+        assert_eq!(resplit(""), None);
+        assert_eq!(
+            resplit(r#"--alias "Llama 3 70B""#),
+            Some((
+                words(&["--alias", "Llama 3 70B"]),
+                words(&["--alias", "\"Llama", "3", "70B\""])
+            ))
+        );
+        // An unclosed quote is a problem of its own, not another split.
+        assert_eq!(resplit("--alias 'x"), None);
+        // Backslashes change the words only under POSIX rules.
+        let lora = r"--lora C:\m\l.gguf";
+        if cfg!(unix) {
+            assert_eq!(
+                resplit(lora),
+                Some((words(&["--lora", "C:ml.gguf"]), words(&["--lora", r"C:\m\l.gguf"])))
+            );
+        } else {
+            assert_eq!(resplit(lora), None);
+        }
     }
 
     fn server_config(extra: Option<&str>) -> ServerConfig {

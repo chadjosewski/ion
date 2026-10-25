@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type LlamaOptions, type Preset } from "../api/tauri";
+import { PresetExtraArgsNotice } from "../components/ExtraArgsField";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { useAppStore } from "../store/appStore";
@@ -330,6 +331,7 @@ export function Presets() {
                     <div className="text-[10px] text-zinc-600 mono truncate mt-0.5">
                       {p.model_path}
                     </div>
+                    {isLlama && p.extra_args && <PresetExtraArgsNotice value={p.extra_args} />}
                   </div>
                   <div className="flex gap-2 flex-shrink-0">
                     <button

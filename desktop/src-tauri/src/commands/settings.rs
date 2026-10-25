@@ -222,25 +222,55 @@ fn llama_server_display() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Why Start would refuse this extra-arguments value, or None. The forms
-/// check what is typed and what was saved, so a value that worked before
-/// quotes were honoured (bare JSON) is flagged before a launch fails.
+/// How Start reads an extra-arguments value (`check_extra_args`).
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct ExtraArgsCheck {
+    /// Why Start would refuse it, phrased to follow "These arguments", e.g.
+    /// "have an unclosed quote."; None when it would not.
+    pub problem: Option<String>,
+    /// Set when Start splits it into other words than at whitespace alone,
+    /// as Herd split extra arguments before quotes counted.
+    pub resplit: Option<Resplit>,
+}
+
+/// The words of a value that splits otherwise since quotes count.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Resplit {
+    /// The words Start passes now.
+    pub now: Vec<String>,
+    /// The words of the whitespace split.
+    pub before: Vec<String>,
+}
+
+/// How Start reads this extra-arguments value. The forms check what is
+/// typed and what was saved, so a value that worked before quotes were
+/// honoured (bare JSON) is flagged before a launch fails, and a saved one
+/// that splits otherwise now is pointed out.
 #[tauri::command]
-pub fn check_extra_args(value: String) -> Option<String> {
-    extra_args_problem(&value)
+pub fn check_extra_args(value: String) -> ExtraArgsCheck {
+    extra_args_check(&value)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn extra_args_problem(value: &str) -> Option<String> {
-    crate::engine::llamacpp::extra_args_words(value)
-        .err()
-        .map(|why| format!("These arguments {why}"))
+fn extra_args_check(value: &str) -> ExtraArgsCheck {
+    use crate::engine::llamacpp::{extra_args_words, resplit};
+    match extra_args_words(value) {
+        Err(why) => ExtraArgsCheck {
+            problem: Some(why),
+            resplit: None,
+        },
+        Ok(_) => ExtraArgsCheck {
+            problem: None,
+            resplit: resplit(value).map(|(now, before)| Resplit { now, before }),
+        },
+    }
 }
 
 /// MLX takes no extra arguments.
 #[cfg(target_os = "macos")]
-fn extra_args_problem(_value: &str) -> Option<String> {
-    None
+fn extra_args_check(_value: &str) -> ExtraArgsCheck {
+    ExtraArgsCheck::default()
 }
 
 #[tauri::command]
@@ -1148,6 +1178,29 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         assert!(out.stdout.is_empty(), "{out:?}");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn extra_args_check_names_problems_and_other_splits() {
+        use serde_json::json;
+        let check = |v: &str| serde_json::to_value(super::extra_args_check(v)).unwrap();
+        assert_eq!(check("-b 512 --alias #1"), json!({"problem": null, "resplit": null}));
+        assert_eq!(
+            check("--alias 'Llama 3'"),
+            json!({
+                "problem": null,
+                "resplit": {"now": ["--alias", "Llama 3"], "before": ["--alias", "'Llama", "3'"]}
+            })
+        );
+        let refused = check("--alias 'x --port 9000");
+        assert!(refused["problem"].as_str().unwrap().contains("unclosed quote"), "{refused}");
+        assert_eq!(refused["resplit"], serde_json::Value::Null);
+        let managed = check("--port 9000");
+        assert!(
+            managed["problem"].as_str().unwrap().starts_with("set --port, which Herd manages"),
+            "{managed}"
+        );
     }
 
     #[test]

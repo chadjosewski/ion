@@ -176,6 +176,23 @@ export interface Settings {
   recommended_flags: boolean;
 }
 
+/** How Start reads an extra-arguments value (check_extra_args). */
+export interface ExtraArgsCheck {
+  /** Why Start would refuse it, phrased to follow "These arguments", e.g. "have an unclosed
+   *  quote."; null when it would not. */
+  problem: string | null;
+  /** Set when Start splits it into other words than at whitespace alone, as Herd did before
+   *  quotes counted: a value saved back then may mean something else now. */
+  resplit: Resplit | null;
+}
+
+export interface Resplit {
+  /** The words Start passes now. */
+  now: string[];
+  /** The words of the whitespace split. */
+  before: string[];
+}
+
 export interface EnvironmentInfo {
   models_dir: string;
   venv_path: string | null;
@@ -295,8 +312,8 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
-  /** Why Start would refuse these llama-server extra arguments, or null. */
-  checkExtraArgs: (value: string) => invoke<string | null>("check_extra_args", { value }),
+  /** How Start reads these llama-server extra arguments: refused, or split otherwise than before. */
+  checkExtraArgs: (value: string) => invoke<ExtraArgsCheck>("check_extra_args", { value }),
   clearHfToken: () => invoke<void>("clear_hf_token"),
   clearAllPresets: () => invoke<void>("clear_all_presets"),
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
