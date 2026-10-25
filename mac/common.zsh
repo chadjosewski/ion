@@ -706,23 +706,47 @@ typeset -a SERVER_LOAD_ARGS=()   # no-mmap form the probed llama-server accepts
 typeset -a SERVER_FA_ARGS=()     # flash-attention form the probed llama-server accepts
 _PROBED_SERVER_EXE=""
 
+# PIDs of process $1 and of every process below it, from one ps snapshot, in reply
+# (no command substitution, so Ctrl-\ stays ignored in the probe below). timeout(1)
+# signals its own process group, but a job here stays in the script's group, so the
+# tree is walked instead; that also reaches what a wrapper script runs without exec.
+_process_tree() {
+    local -A children
+    local p pp i
+    reply=("$1")
+    ps -A -o pid= -o ppid= 2>/dev/null | while read -r p pp; do
+        children[$pp]+=" $p"
+    done || true
+    for (( i = 1; i <= ${#reply[@]}; i++ )); do
+        reply+=(${=children[${reply[$i]}]:-})
+    done
+    return 0
+}
+
 # --help text of binary $1, or nothing if it fails. macOS has no timeout(1), so the
 # binary runs as a background job writing to a temp file, polled every 0.1 s. As with
-# timeout -k 5 20, it gets SIGTERM at 20 s and SIGKILL 5 s later, and the function then
-# returns 1. Background jobs ignore Ctrl-C, so the trap stops it on an interrupt.
+# timeout -k 5 20, it and the processes below it get SIGTERM at 20 s and SIGKILL 5 s
+# later, and the function then returns 1. Background jobs ignore Ctrl-C, so the trap
+# stops them on an interrupt. Ctrl-\ is ignored throughout, as zsh itself ignores it;
+# a command substitution would reset that, so mktemp's output is read from a pipe.
 _binary_help_text() {
     setopt local_options local_traps
     local out pid ticks=0 rc=0
-    out="$(mktemp "${TMPDIR:-/tmp}/llama-help.XXXXXX")" || return 0
+    local -a tree reply
+    trap '' QUIT
+    mktemp "${TMPDIR:-/tmp}/llama-help.XXXXXX" | read -r out || return 0
     "$1" --help > "$out" 2>&1 < /dev/null &
     pid=$!
-    trap 'rm -f "$out"; kill -9 "$pid" 2>/dev/null; exit 130' HUP INT QUIT TERM
+    trap 'rm -f "$out"; _process_tree "$pid"; kill -9 "${reply[@]}" 2>/dev/null; exit 130' HUP INT TERM
     while kill -0 "$pid" 2>/dev/null; do
         if (( ticks == 200 )); then
             rc=1
-            kill "$pid" 2>/dev/null || true
+            _process_tree "$pid"
+            tree=("${reply[@]}")
+            kill "${tree[@]}" 2>/dev/null || true
         elif (( ticks == 250 )); then
-            kill -9 "$pid" 2>/dev/null || true
+            _process_tree "$pid"
+            kill -9 "${tree[@]}" "${reply[@]}" 2>/dev/null || true
             break
         fi
         sleep 0.1
@@ -735,9 +759,18 @@ _binary_help_text() {
 
 # The --help line that defines option $2 ("-lm,   --load-mode MODE ...",
 # "--mmap, --no-mmap ..."), not a description that mentions it: definitions start
-# in the first columns, descriptions are indented
+# in the first columns, descriptions are indented. Set in REPLY, empty if there is
+# none. Builtins only: a grep in a command substitution would not ignore Ctrl-\.
 _help_option_line() {
-    grep -m1 -E -- "^[[:space:]]{0,4}(-[-[:alnum:]]+,[[:space:]]*)*$2([[:space:],]|\$)" <<< "$1" || true
+    local line re="^[[:space:]]{0,4}(-[-[:alnum:]]+,[[:space:]]*)*$2([[:space:],]|\$)"
+    REPLY=""
+    for line in "${(@f)1}"; do
+        if [[ "$line" =~ $re ]]; then
+            REPLY="$line"
+            return 0
+        fi
+    done
+    return 0
 }
 
 # Succeeds when definition line $1 names a value after its options ("--flash-attn FA",
@@ -752,18 +785,22 @@ _help_line_has_value_hint() {
 # Set SERVER_LOAD_ARGS / SERVER_FA_ARGS from llama-server --help text $1 (empty when
 # the help text has no known form, so the server's defaults apply)
 _server_flag_forms() {
-    local fa_line
+    local REPLY load_line nommap_line
     SERVER_LOAD_ARGS=()
     SERVER_FA_ARGS=()
-    if [[ -n "$(_help_option_line "$1" --load-mode)" ]]; then
+    _help_option_line "$1" --load-mode
+    load_line="$REPLY"
+    _help_option_line "$1" --no-mmap
+    nommap_line="$REPLY"
+    if [[ -n "$load_line" ]]; then
         SERVER_LOAD_ARGS=(--load-mode none)
-    elif [[ -n "$(_help_option_line "$1" --no-mmap)" ]]; then
+    elif [[ -n "$nommap_line" ]]; then
         SERVER_LOAD_ARGS=(--no-mmap)
     fi
     # Any value hint means -fa takes a value, and every such build accepts "on"
-    fa_line="$(_help_option_line "$1" --flash-attn)"
-    if [[ -n "$fa_line" ]]; then
-        if _help_line_has_value_hint "$fa_line"; then
+    _help_option_line "$1" --flash-attn
+    if [[ -n "$REPLY" ]]; then
+        if _help_line_has_value_hint "$REPLY"; then
             SERVER_FA_ARGS=(-fa on)
         else
             SERVER_FA_ARGS=(-fa)
