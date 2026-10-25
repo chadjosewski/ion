@@ -73,6 +73,9 @@ pub struct AutostartStatus {
     /// systemd: why the Linux-AMD TUI's llama-server.service conflicts with
     /// Herd's unit, when it is enabled or running.
     pub conflict: Option<String>,
+    /// systemd: how long each start of the unit waits for llama-server and
+    /// the model to appear, in seconds.
+    pub file_wait_secs: Option<u64>,
 }
 
 /// What `install_autostart` did.
@@ -370,6 +373,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
         bound_preset_name,
         unit: None,
         conflict: None,
+        file_wait_secs: None,
     })
 }
 
@@ -569,7 +573,7 @@ async fn unit_states() -> std::collections::BTreeMap<String, unit::UnitState> {
         "show",
         SYSTEMD_UNIT,
         TUI_UNIT,
-        "--property=Id,LoadState,ActiveState,SubState,Result,UnitFileState",
+        "--property=Id,LoadState,ActiveState,SubState,Result,UnitFileState,ExecMainPID",
     ];
     match systemctl_user(&show).await {
         Ok(out) if out.status.success() => unit::parse_show(&String::from_utf8_lossy(&out.stdout)),
@@ -603,6 +607,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
         bound_preset_name,
         unit,
         conflict,
+        file_wait_secs: Some(unit::FILE_WAIT_SECS),
     })
 }
 
@@ -640,8 +645,8 @@ async fn install_autostart_impl(
     systemctl_ok(&["daemon-reload"], "Is a systemd user session running?").await?;
 
     let logs = format!("Check: journalctl --user -u {SYSTEMD_UNIT}");
+    systemctl_ok(&["enable", SYSTEMD_UNIT], &logs).await?;
     let note = if herd_server || taken {
-        systemctl_ok(&["enable", SYSTEMD_UNIT], &logs).await?;
         let why = if herd_server {
             "Herd's own server is running".to_string()
         } else {
@@ -652,7 +657,10 @@ async fn install_autostart_impl(
              it sooner, stop that server, then run: systemctl --user start {SYSTEMD_UNIT}"
         ))
     } else {
-        systemctl_ok(&["enable", "--now", SYSTEMD_UNIT], &logs).await?;
+        // --no-block: the start job lasts while ExecStartPre waits for files
+        // that are missing (up to unit::FILE_WAIT_SECS); the state read after
+        // START_SETTLE shows that wait.
+        systemctl_ok(&["start", "--no-block", SYSTEMD_UNIT], &logs).await?;
         tokio::time::sleep(START_SETTLE).await;
         None
     };
@@ -762,6 +770,10 @@ pub(crate) mod unit {
         pub result: String,
         /// "enabled", "disabled", "static", …; empty without a unit file.
         pub unit_file_state: String,
+        /// The main process (ExecStart) ran in the unit's latest start
+        /// (ExecMainPID is set). False until it runs, and after a start that
+        /// failed before it, e.g. one that gave up waiting for its files.
+        pub main_started: bool,
     }
 
     impl UnitState {
@@ -777,31 +789,78 @@ pub(crate) mod unit {
                 "active" | "activating" | "reloading" | "refreshing"
             )
         }
+
+        /// Herd's unit waits for llama-server and the model: in ExecStartPre,
+        /// or for its next start after one that gave up on them.
+        pub fn waits_for_files(&self) -> bool {
+            self.sub_state == "start-pre" || (self.sub_state == "auto-restart" && !self.main_started)
+        }
+
+        /// Herd's unit failed before llama-server ran: its last start gave
+        /// up waiting for llama-server and the model.
+        pub fn gave_up_on_files(&self) -> bool {
+            self.active_state == "failed" && !self.main_started
+        }
     }
 
-    /// The ExecStartPre loop: it waits until each path given exists and says
-    /// in the journal what it waits for.
-    pub const WAIT_SCRIPT: &str = "for f; do [ -e \"$f\" ] || echo \"herd: waiting for $f \
-                               (is its drive mounted?)\"; until [ -e \"$f\" ]; do sleep 5; \
-                               done; done";
+    /// How long one start waits for the program and the model, in seconds;
+    /// then it fails and says why in the journal.
+    pub const FILE_WAIT_SECS: u64 = 300;
+
+    /// TimeoutStartSec, just above the wait: systemd's own timeout only ends
+    /// a wait that hangs, e.g. on a stuck network mount.
+    const START_TIMEOUT_SECS: u64 = FILE_WAIT_SECS + 30;
+
+    /// Restart=on-failure starts the unit again after this many seconds.
+    const RESTART_SECS: u64 = 5;
+
+    /// At most START_LIMIT_BURST starts per START_LIMIT_INTERVAL_SECS.
+    const START_LIMIT_BURST: u64 = 5;
+    const START_LIMIT_INTERVAL_SECS: u64 = 3600;
+
+    // A start that waits in vain lasts at most TimeoutStartSec, and the next
+    // one comes RestartSec later. START_LIMIT_BURST of them must fit in the
+    // window, or files that stay missing would keep the unit waiting without
+    // end; and TimeoutStartSec must leave the wait its full time.
+    const _: () = assert!(START_TIMEOUT_SECS > FILE_WAIT_SECS);
+    const _: () = assert!(
+        START_LIMIT_BURST * (START_TIMEOUT_SECS + RESTART_SECS) < START_LIMIT_INTERVAL_SECS
+    );
+
+    /// The ExecStartPre script, run as `sh -c WAIT_SCRIPT herd-wait <seconds>
+    /// <path>...`: it waits until each path exists, at most <seconds> in all,
+    /// and says in the journal what it waits for and finds. When the time is
+    /// up it says so and exits 1, which fails that start.
+    pub const WAIT_SCRIPT: &str = "limit=$1; shift; waited=0; for f; do [ -e \"$f\" ] && continue; \
+                               echo \"herd: waiting up to $limit s for $f (is its drive mounted?)\"; \
+                               until [ -e \"$f\" ]; do if [ \"$waited\" -ge \"$limit\" ]; then \
+                               echo \"herd: gave up: $f did not appear within $limit s. Mount its \
+                               drive, or point Herd's default preset at a model that exists and \
+                               install auto-start again.\"; exit 1; fi; sleep 5; \
+                               waited=$((waited + 5)); done; echo \"herd: found $f\"; done";
 
     /// The herd-server.service text; `program` must be absolute.
     ///
     /// There is no After=network.target: that target exists only in the
     /// system manager, and the server binds loopback by default.
     ///
-    /// RestartSec=5 never reaches systemd's default start limit (5 starts in
-    /// 10 s), so a failing server would restart forever. systemd counts starts
-    /// in fixed windows, so the window has to outlast the failing runs:
-    /// with 5 starts per hour, a server that dies within about 12 minutes of
-    /// each start, model load included, stops after 5 tries, while a crash
-    /// now and then is still restarted.
-    ///
     /// ExecStartPre waits for the program and `model` first: they may sit on
     /// a drive that is mounted after login (~/models linked to a data drive),
-    /// and a server started before that would use up its starts at once.
-    /// TimeoutStartSec=infinity lets it wait; Type=simple counts the server
-    /// as started as soon as ExecStart runs, so it bounds nothing else.
+    /// and a server started before that would use up its starts at once. The
+    /// wait is bounded (FILE_WAIT_SECS), so a start whose files never come,
+    /// e.g. for a deleted model, fails with a journal message instead of
+    /// holding its start job, and default.target's at login, forever.
+    /// TimeoutStartSec is just above it; Type=simple counts the server as
+    /// started as soon as ExecStart runs, so it bounds nothing else.
+    ///
+    /// RestartSec=5 never reaches systemd's default start limit (5 starts in
+    /// 10 s), so a failing server would restart forever. systemd counts starts
+    /// in fixed windows, so the window has to outlast the failing runs: with
+    /// 5 starts per hour, a server that dies within about 12 minutes of each
+    /// start, model load included, stops after 5 tries, while a crash now and
+    /// then is still restarted. A start that gives up on its files fails and
+    /// is restarted too; 5 of those fit in the hour as well, so files that
+    /// stay missing stop the unit after about 25 minutes of waiting.
     pub fn unit_text(
         preset_name: &str,
         program: &str,
@@ -814,8 +873,9 @@ pub(crate) mod unit {
         for arg in args {
             exec.push(systemd_quote(arg)?);
         }
+        let wait_secs = FILE_WAIT_SECS.to_string();
         let mut wait = vec![exec_program("/bin/sh")?];
-        for arg in ["-c", WAIT_SCRIPT, "herd-wait", program, model] {
+        for arg in ["-c", WAIT_SCRIPT, "herd-wait", wait_secs.as_str(), program, model] {
             wait.push(systemd_quote(arg)?);
         }
         let mut env_lines = String::new();
@@ -827,17 +887,17 @@ pub(crate) mod unit {
             "# herd-preset: {preset_name}\n\
              [Unit]\n\
              Description=Herd inference server\n\
-             StartLimitIntervalSec=1h\n\
-             StartLimitBurst=5\n\
+             StartLimitIntervalSec={START_LIMIT_INTERVAL_SECS}\n\
+             StartLimitBurst={START_LIMIT_BURST}\n\
              \n\
              [Service]\n\
              Type=simple\n\
              {env_lines}\
              ExecStartPre={wait}\n\
-             TimeoutStartSec=infinity\n\
+             TimeoutStartSec={START_TIMEOUT_SECS}\n\
              ExecStart={exec}\n\
              Restart=on-failure\n\
-             RestartSec=5\n\
+             RestartSec={RESTART_SECS}\n\
              \n\
              [Install]\n\
              WantedBy=default.target\n",
@@ -928,6 +988,7 @@ pub(crate) mod unit {
                     "SubState" => state.sub_state = value,
                     "Result" => state.result = value,
                     "UnitFileState" => state.unit_file_state = value,
+                    "ExecMainPID" => state.main_started = !matches!(value.as_str(), "" | "0"),
                     _ => {}
                 }
             }
@@ -971,6 +1032,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
         bound_preset_name: None,
         unit: None,
         conflict: None,
+        file_wait_secs: None,
     })
 }
 
@@ -1103,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn unit_text_waits_for_its_files_and_limits_starts_per_hour() {
+    fn unit_text_waits_a_bounded_time_for_its_files_and_limits_starts_per_hour() {
         let bin = "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server";
         let model = "/home/u/models/My 100% Models/x-Q4_K_M.gguf";
         let text = unit_text(
@@ -1114,21 +1176,26 @@ mod tests {
             model,
         )
         .unwrap();
-        let wait = r#"ExecStartPre=/bin/sh "-c" "for f; do [ -e \"$$f\" ] || echo \"herd: waiting for $$f (is its drive mounted?)\"; until [ -e \"$$f\" ]; do sleep 5; done; done" "herd-wait" "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server" "/home/u/models/My 100%% Models/x-Q4_K_M.gguf""#;
+        let wait = format!(
+            "ExecStartPre=/bin/sh \"-c\" {} \"herd-wait\" \"300\" \
+             \"/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server\" \
+             \"/home/u/models/My 100%% Models/x-Q4_K_M.gguf\"",
+            systemd_quote(WAIT_SCRIPT).unwrap()
+        );
         assert_eq!(
             text,
             format!(
                 "# herd-preset: Llama 70B\n\
                  [Unit]\n\
                  Description=Herd inference server\n\
-                 StartLimitIntervalSec=1h\n\
+                 StartLimitIntervalSec=3600\n\
                  StartLimitBurst=5\n\
                  \n\
                  [Service]\n\
                  Type=simple\n\
                  Environment=\"AMD_VULKAN_ICD=RADV\"\n\
                  {wait}\n\
-                 TimeoutStartSec=infinity\n\
+                 TimeoutStartSec=330\n\
                  ExecStart=/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server \"--model\" \
                  \"/home/u/models/My 100%% Models/x-Q4_K_M.gguf\" \"--alias\" \"$$HOME\"\n\
                  Restart=on-failure\n\
@@ -1139,6 +1206,9 @@ mod tests {
             )
         );
         assert!(!text.contains("network"));
+        assert!(!text.contains("infinity"));
+        // The script's $ reach sh doubled, so systemd expands none of them.
+        assert!(wait.contains(r#"waited=$$((waited + 5)); done; echo \"herd: found $$f\""#), "{wait}");
     }
 
     /// What systemd makes of one double-quoted ExecStart= word written by
@@ -1169,15 +1239,75 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn wait_script_returns_at_once_when_its_paths_exist() {
-        let _forking = crate::commands::server::FORKS.blocking_read();
-        let out = std::process::Command::new("/bin/sh")
-            .args(["-c", WAIT_SCRIPT, "herd-wait", "/", "/bin/sh"])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        assert!(out.stdout.is_empty(), "{out:?}");
+    mod wait_script {
+        use super::WAIT_SCRIPT;
+        use crate::commands::models::test_dirs::{write_file, TempDir};
+        use crate::commands::server::FORKS;
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::{Command, Stdio};
+
+        /// `sh -c WAIT_SCRIPT herd-wait <limit> <paths>`, as ExecStartPre runs it.
+        fn wait(limit: &str, paths: &[&str]) -> Command {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", WAIT_SCRIPT, "herd-wait", limit]).args(paths);
+            cmd
+        }
+
+        #[test]
+        fn it_returns_at_once_when_its_paths_exist() {
+            let _forking = FORKS.blocking_read();
+            let out = wait("300", &["/", "/bin/sh"]).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+        }
+
+        #[test]
+        fn it_gives_up_with_a_message_when_its_time_is_up() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("waitgone");
+            let gone = dir.path().join("deleted.gguf");
+            let gone = gone.to_str().unwrap();
+            let out = wait("0", &["/bin/sh", gone]).output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            let journal = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(
+                journal.lines().collect::<Vec<_>>(),
+                [
+                    format!("herd: waiting up to 0 s for {gone} (is its drive mounted?)"),
+                    format!(
+                        "herd: gave up: {gone} did not appear within 0 s. Mount its drive, or \
+                         point Herd's default preset at a model that exists and install \
+                         auto-start again."
+                    ),
+                ]
+            );
+        }
+
+        #[test]
+        fn it_goes_on_once_a_missing_file_appears() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("waitmount");
+            let model = dir.path().join("mnt/data/x.gguf");
+            let model_arg = model.to_str().unwrap().to_string();
+            let mut child = wait("60", &[&model_arg])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut journal = BufReader::new(child.stdout.take().unwrap());
+            let mut first = String::new();
+            journal.read_line(&mut first).unwrap();
+            assert_eq!(
+                first.trim_end(),
+                format!("herd: waiting up to 60 s for {model_arg} (is its drive mounted?)")
+            );
+            // The drive turns up while the script sleeps.
+            write_file(&model, 1);
+            let status = child.wait().unwrap();
+            let mut rest = String::new();
+            journal.read_to_string(&mut rest).unwrap();
+            assert!(status.success(), "{status:?}: {rest}");
+            assert_eq!(rest.trim_end(), format!("herd: found {model_arg}"));
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1207,9 +1337,10 @@ mod tests {
     fn show_output_is_split_per_unit() {
         // The layout systemd 259 prints for two units with -p.
         let text = "Id=herd-server.service\nLoadState=loaded\nActiveState=failed\n\
-                    SubState=failed\nUnitFileState=enabled\nResult=start-limit-hit\n\n\
+                    SubState=failed\nUnitFileState=enabled\nResult=start-limit-hit\n\
+                    ExecMainPID=4242\n\n\
                     Id=llama-server.service\nLoadState=not-found\nActiveState=inactive\n\
-                    SubState=dead\nUnitFileState=\nResult=success\n";
+                    SubState=dead\nUnitFileState=\nResult=success\nExecMainPID=0\n";
         let units = parse_show(text);
         let herd = &units["herd-server.service"];
         assert_eq!(
@@ -1220,17 +1351,44 @@ mod tests {
                 sub_state: "failed".into(),
                 result: "start-limit-hit".into(),
                 unit_file_state: "enabled".into(),
+                main_started: true,
             }
         );
         assert!(herd.enabled() && !herd.running());
+        assert!(!herd.gave_up_on_files() && !herd.waits_for_files());
         let tui = &units["llama-server.service"];
         assert_eq!(
             (tui.load_state.as_str(), tui.unit_file_state.as_str()),
             ("not-found", "")
         );
-        assert!(!tui.enabled() && !tui.running());
+        assert!(!tui.enabled() && !tui.running() && !tui.main_started);
         assert!(parse_show("").is_empty());
         assert!(parse_show("Failed to connect to bus: No medium found\n").is_empty());
+    }
+
+    #[test]
+    fn a_wait_for_files_is_told_from_a_server_that_exited() {
+        let unit = |active: &str, sub: &str, result: &str, main_started: bool| UnitState {
+            load_state: "loaded".into(),
+            active_state: active.into(),
+            sub_state: sub.into(),
+            result: result.into(),
+            unit_file_state: "enabled".into(),
+            main_started,
+        };
+        // ExecStartPre is waiting.
+        assert!(unit("activating", "start-pre", "success", false).waits_for_files());
+        // The last start gave up on its files; systemd starts it again soon ...
+        let retry = unit("activating", "auto-restart", "exit-code", false);
+        assert!(retry.waits_for_files() && !retry.gave_up_on_files());
+        // ... until the start limit: then it failed before llama-server ran.
+        let gave_up = unit("failed", "failed", "exit-code", false);
+        assert!(gave_up.gave_up_on_files() && !gave_up.waits_for_files());
+        // llama-server itself exited: no file is missing.
+        let crashed = unit("activating", "auto-restart", "signal", true);
+        assert!(!crashed.waits_for_files() && !crashed.gave_up_on_files());
+        assert!(!unit("failed", "failed", "exit-code", true).gave_up_on_files());
+        assert!(!unit("active", "running", "success", true).waits_for_files());
     }
 
     #[test]
@@ -1241,6 +1399,7 @@ mod tests {
             sub_state: sub.into(),
             result: "success".into(),
             unit_file_state: file.into(),
+            main_started: false,
         };
         assert_eq!(tui_conflict(&unit("inactive", "dead", "")), None);
         assert_eq!(tui_conflict(&unit("inactive", "dead", "disabled")), None);

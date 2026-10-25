@@ -1136,6 +1136,7 @@ mod linux {
     pub fn systemd_autostart_check(status: &AutostartStatus) -> CheckResult {
         let logs = "See journalctl --user -u herd-server.service, then re-install it from \
                     Settings → Auto-start on login.";
+        let wait_min = crate::commands::settings::unit::FILE_WAIT_SECS / 60;
         let (mut level, detail, mut hint) = match (&status.unit, status.installed) {
             (_, false) => (
                 CheckStatus::Warn,
@@ -1152,9 +1153,34 @@ mod linux {
                 format!("Installed but not loaded ({})", u.load_state),
                 Some("Run systemctl --user daemon-reload, or re-install from Settings.".into()),
             ),
+            (Some(u), true) if u.gave_up_on_files() => (
+                CheckStatus::Warn,
+                format!(
+                    "Failed ({}): llama-server or the model did not appear within {wait_min} \
+                     min of its starts",
+                    u.result
+                ),
+                Some(
+                    "Mount their drive, or point the default preset at a model that exists, \
+                     then re-install it from Settings → Auto-start on login. journalctl --user \
+                     -u herd-server.service names the missing file."
+                        .into(),
+                ),
+            ),
             (Some(u), true) if u.active_state == "failed" => {
                 (CheckStatus::Warn, format!("Failed ({})", u.result), Some(logs.into()))
             }
+            // ExecStartPre waits until llama-server and the model exist, or a
+            // start that gave up on them is about to be retried.
+            (Some(u), true) if u.waits_for_files() => (
+                CheckStatus::Warn,
+                "Waiting for llama-server and the model to appear".to_string(),
+                Some(format!(
+                    "Their drive may not be mounted yet; the server starts once it is. Each \
+                     start waits up to {wait_min} min, and systemd tries a few starts before it \
+                     gives up. journalctl --user -u herd-server.service says what it waits for."
+                )),
+            ),
             (Some(u), true) if u.sub_state == "auto-restart" => (
                 CheckStatus::Warn,
                 format!("Restarting after a failure ({})", u.result),
@@ -1163,16 +1189,6 @@ mod linux {
             (Some(u), true) if u.active_state == "active" => {
                 (CheckStatus::Pass, "Running".to_string(), None)
             }
-            // ExecStartPre waits until llama-server and the model exist.
-            (Some(u), true) if u.sub_state == "start-pre" => (
-                CheckStatus::Warn,
-                "Waiting for llama-server and the model to appear".to_string(),
-                Some(
-                    "Their drive may not be mounted yet; the server starts once it is. \
-                     journalctl --user -u herd-server.service says what it waits for."
-                        .into(),
-                ),
-            ),
             (Some(u), true) if u.active_state == "activating" => {
                 (CheckStatus::Pass, "Starting".to_string(), None)
             }
@@ -1526,9 +1542,11 @@ mod tests {
             bound_preset_name: Some("Big".into()),
             unit,
             conflict: conflict.map(String::from),
+            file_wait_secs: Some(300),
         }
     }
 
+    /// A unit whose server ran in its latest start.
     fn unit(active: &str, sub: &str, result: &str, file: &str) -> Option<UnitState> {
         Some(UnitState {
             load_state: "loaded".into(),
@@ -1536,6 +1554,15 @@ mod tests {
             sub_state: sub.into(),
             result: result.into(),
             unit_file_state: file.into(),
+            main_started: true,
+        })
+    }
+
+    /// An enabled unit whose latest start has not run llama-server (yet).
+    fn waiting(active: &str, sub: &str, result: &str) -> Option<UnitState> {
+        unit(active, sub, result, "enabled").map(|u| UnitState {
+            main_started: false,
+            ..u
         })
     }
 
@@ -1567,15 +1594,33 @@ mod tests {
                 "Restarting after a failure (exit-code)".into()
             )
         );
+        // ExecStartPre waits; a start that gave up on the files is retried,
+        // and once the start limit stops that, the unit failed before
+        // llama-server ever ran.
+        let waits = (
+            CheckStatus::Warn,
+            "Waiting for llama-server and the model to appear".to_string(),
+        );
+        assert_eq!(state(waiting("activating", "start-pre", "success")), waits);
+        assert_eq!(state(waiting("activating", "auto-restart", "exit-code")), waits);
         assert_eq!(
-            state(unit("activating", "start-pre", "success", "enabled")),
+            state(waiting("failed", "failed", "exit-code")),
             (
                 CheckStatus::Warn,
-                "Waiting for llama-server and the model to appear".into()
+                "Failed (exit-code): llama-server or the model did not appear within 5 min of \
+                 its starts"
+                    .into()
             )
         );
+        let hint = systemd_autostart_check(&systemd_status(
+            waiting("activating", "start-pre", "success"),
+            None,
+        ))
+        .hint
+        .unwrap();
+        assert!(hint.contains("Each start waits up to 5 min"), "{hint}");
         assert_eq!(
-            state(unit("activating", "start", "success", "enabled")),
+            state(waiting("activating", "start", "success")),
             (CheckStatus::Pass, "Starting".into())
         );
         assert_eq!(

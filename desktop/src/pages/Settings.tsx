@@ -364,20 +364,27 @@ export function Settings() {
                   </button>
                 )}
               </div>
-              {agent.installed && agent.unit?.sub_state === "start-pre" && (
+              {agent.installed && agent.unit && waitsForFiles(agent.unit) && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mb-2">
-                  The unit is waiting for llama-server and the model to appear, e.g. for their
-                  drive to be mounted, and starts the server once they are there. See{" "}
-                  <span className="mono">journalctl --user -u {agent.label}</span>.
+                  {agent.unit.sub_state === "start-pre"
+                    ? "The unit is waiting for llama-server and the model to appear, e.g. for their drive to be mounted, and starts the server once they are there."
+                    : "llama-server or the model did not appear in time, so systemd starts the unit again in a moment."}{" "}
+                  Each start waits up to {waitTime(agent)}, and systemd tries a few starts before
+                  it gives up. See <span className="mono">journalctl --user -u {agent.label}</span>.
                 </div>
               )}
               {agent.installed && agent.unit && isFailing(agent.unit) && (
                 <div className="text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2">
-                  {agent.unit.active_state === "failed"
+                  {agent.unit.active_state !== "failed"
+                    ? `The server exited (${agent.unit.result}) and the unit is restarting it.`
+                    : agent.unit.main_started
                     ? `The unit failed (${agent.unit.result}).`
-                    : `The server exited (${agent.unit.result}) and the unit is restarting it.`}{" "}
-                  See <span className="mono">journalctl --user -u {agent.label}</span>, fix the
-                  preset or the binary, then remove and re-install.
+                    : `The unit gave up (${agent.unit.result}): llama-server or the model did not appear within ${waitTime(agent)} of its starts.`}{" "}
+                  See <span className="mono">journalctl --user -u {agent.label}</span>,{" "}
+                  {agent.unit.main_started
+                    ? "fix the preset or the binary"
+                    : "mount their drive or point the default preset at a model that exists"}
+                  , then remove and re-install.
                 </div>
               )}
               {agent.conflict && (
@@ -492,9 +499,22 @@ export function Settings() {
   );
 }
 
-/** Failed for good, or restarting after a failure. */
+/** Herd's unit waits for llama-server and the model: in ExecStartPre, or for its next start
+ *  after one that gave up on them (llama-server never ran). */
+function waitsForFiles(unit: UnitState): boolean {
+  return unit.sub_state === "start-pre" || (unit.sub_state === "auto-restart" && !unit.main_started);
+}
+
+/** Failed for good, or restarting after the server exited. */
 function isFailing(unit: UnitState): boolean {
-  return unit.active_state === "failed" || unit.sub_state === "auto-restart";
+  return unit.active_state === "failed" || (unit.sub_state === "auto-restart" && unit.main_started);
+}
+
+/** How long each start of the unit waits for its files, e.g. "5 minutes". */
+function waitTime(agent: AutostartStatus): string {
+  if (agent.file_wait_secs === null) return "a few minutes";
+  const minutes = Math.round(agent.file_wait_secs / 60);
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
 }
 
 const BADGE_TONES = {
@@ -511,11 +531,11 @@ function UnitBadge({ unit }: { unit: UnitState | null }) {
     : unit.load_state !== "loaded"
     ? ["not loaded", "orange"]
     : unit.active_state === "failed"
-    ? ["failed", "rose"]
+    ? [unit.main_started ? "failed" : "files missing", "rose"]
+    : waitsForFiles(unit)
+    ? ["waiting for files", "orange"]
     : unit.sub_state === "auto-restart"
     ? ["restarting", "orange"]
-    : unit.sub_state === "start-pre"
-    ? ["waiting for files", "orange"]
     : unit.active_state === "active"
     ? ["running", "cyan"]
     : unit.active_state === "activating"

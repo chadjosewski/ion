@@ -207,12 +207,16 @@ export interface UnitState {
   load_state: string;
   /** "active" | "activating" (also between restarts) | "inactive" | "failed" | ... */
   active_state: string;
-  /** e.g. "running", "auto-restart", "dead", "failed" */
+  /** e.g. "running", "auto-restart", "dead", "failed", or "start-pre" while Herd's unit waits
+   *  for llama-server and the model */
   sub_state: string;
   /** How the last run ended: "success", "exit-code", "start-limit-hit", ... */
   result: string;
   /** "enabled", "disabled", ...; empty without a unit file */
   unit_file_state: string;
+  /** The server process ran in the unit's latest start; false until it does, and after a start
+   *  that failed before it (e.g. gave up waiting for its files). */
+  main_started: boolean;
 }
 
 export interface AutostartStatus {
@@ -226,6 +230,8 @@ export interface AutostartStatus {
   unit: UnitState | null;
   /** systemd: why the Linux-AMD TUI's llama-server.service conflicts (enabled or running). */
   conflict: string | null;
+  /** systemd: how long each start waits for llama-server and the model to appear, in seconds. */
+  file_wait_secs: number | null;
 }
 
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */
