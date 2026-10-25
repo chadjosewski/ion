@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type LlamaOptions, type Settings } from "../api/tauri";
+import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "./ExtraArgsField";
 import { CTX_SIZE, GPU_LAYERS, IntField, THREADS } from "./IntField";
 
 interface Props {
@@ -63,17 +64,14 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
       </div>
       <div>
         <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
-        <input
-          type="text"
-          value={options.extra_args ?? ""}
+        <ExtraArgsField
+          value={options.extra_args}
           placeholder={
-            defaults?.extra_args
-              ? `Settings adds: ${defaults.extra_args}`
-              : 'e.g. --batch-size 512 --alias "Llama 3.3 70B"'
+            defaults?.extra_args ? `Settings adds: ${defaults.extra_args}` : EXTRA_ARGS_EXAMPLE
           }
-          onChange={(e) => onChange({ extra_args: e.target.value || null })}
+          onChange={(extra_args) => onChange({ extra_args })}
+          onValidity={onValidity}
           disabled={disabled}
-          className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
         />
       </div>
       <div className="text-[10px] text-zinc-600">{note}</div>

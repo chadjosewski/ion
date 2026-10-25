@@ -144,8 +144,8 @@ export function Models() {
 
     // With no quant filter a GGUF repo downloads every file: the first click
     // fetches the total size, the confirming second click starts the download.
-    const wholeRepo = isLlama && quant === null;
-    if (wholeRepo && pendingAll?.repo !== repo) {
+    const confirmed = quant === null && pendingAll?.repo === repo;
+    if (isLlama && quant === null && !confirmed) {
       setDownload(null);
       setSizing(true);
       try {
@@ -174,7 +174,13 @@ export function Models() {
       status: "downloading",
     });
     try {
-      await api.downloadModel(repo, quant, wholeRepo);
+      const outcome = await api.downloadModel(repo, quant, confirmed);
+      // The backend asks for the size check itself when the engine was not
+      // known here (platform detection failed): confirm, then click again.
+      if (outcome.status === "confirm_all") {
+        setDownload(null);
+        setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+      }
     } catch (e) {
       // Error event will also fire, but catch here in case
       setError(String(e));
@@ -441,6 +447,7 @@ export function Models() {
                   <DeleteControls
                     pending={pendingDelete === m.path}
                     deleting={deleting === m.path}
+                    locked={m.downloading === true}
                     onDelete={() => handleDeleteClick(m.path)}
                     onCancel={() => setPendingDelete(null)}
                   />
@@ -468,14 +475,16 @@ export function Models() {
                 </div>
                 <div className="text-[11px] text-zinc-500 mono truncate">{m.path}</div>
                 <div className="text-[11px] text-orange-400/80 mt-1">
-                  {formatBytes(m.size_bytes)} · {m.incomplete}. Cannot be loaded until its download
-                  is finished: download it again to resume, or delete it.
+                  {m.downloading
+                    ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
+                    : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`}
                 </div>
               </div>
               <div className="flex gap-2 flex-shrink-0 items-center">
                 <DeleteControls
                   pending={pendingDelete === m.path}
                   deleting={deleting === m.path}
+                  locked={m.downloading === true}
                   onDelete={() => handleDeleteClick(m.path)}
                   onCancel={() => setPendingDelete(null)}
                 />
@@ -488,21 +497,24 @@ export function Models() {
   );
 }
 
-/** The 2-click inline delete: the first click arms it, the second deletes. */
+/** The 2-click inline delete: the first click arms it, the second deletes.
+ *  `locked` while a download is writing to the model. */
 function DeleteControls({
   pending,
   deleting,
+  locked,
   onDelete,
   onCancel,
 }: {
   pending: boolean;
   deleting: boolean;
+  locked: boolean;
   onDelete: () => void;
   onCancel: () => void;
 }) {
   return (
     <>
-      {pending && (
+      {pending && !locked && (
         <button
           onClick={onCancel}
           className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
@@ -512,7 +524,8 @@ function DeleteControls({
       )}
       <button
         onClick={onDelete}
-        disabled={deleting}
+        disabled={deleting || locked}
+        title={locked ? "A download is writing to this model" : undefined}
         className={`px-3 py-1.5 text-xs rounded border font-semibold disabled:opacity-50 ${
           pending
             ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"

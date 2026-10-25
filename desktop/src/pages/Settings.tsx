@@ -6,6 +6,7 @@ import {
   type Settings as AppSettings,
   type UnitState,
 } from "../api/tauri";
+import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -22,7 +23,7 @@ export function Settings() {
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // An invalid number field blocks saving the server defaults.
+  // An invalid number field or extra-arguments value blocks saving the server defaults.
   const [hasInvalid, reportValidity] = useInvalidFields();
 
   const defaultPresetId = useAppStore((s) => s.defaultPresetId);
@@ -206,7 +207,10 @@ export function Settings() {
                     <input
                       type="text"
                       value={settings.llama_server_path ?? ""}
-                      placeholder={env?.llama_server_path ?? "Auto-detect (PATH, Linux-AMD/llama.cpp/build/bin)"}
+                      placeholder={
+                        env?.llama_server_path ??
+                        "Auto-detect (Linux-AMD/build/bin, then PATH, then ~/llama.cpp/build/bin)"
+                      }
                       onChange={(e) =>
                         setSettings({ ...settings, llama_server_path: e.target.value || null })
                       }
@@ -248,14 +252,11 @@ export function Settings() {
                   </div>
                   <div>
                     <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
-                    <input
-                      type="text"
-                      value={settings.extra_args ?? ""}
-                      placeholder='e.g. --batch-size 512 --alias "Llama 3.3 70B"'
-                      onChange={(e) =>
-                        setSettings({ ...settings, extra_args: e.target.value || null })
-                      }
-                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                    <ExtraArgsField
+                      value={settings.extra_args}
+                      placeholder={EXTRA_ARGS_EXAMPLE}
+                      onChange={(extra_args) => setSettings({ ...settings, extra_args })}
+                      onValidity={reportValidity}
                     />
                   </div>
                   <div className="flex items-start justify-between gap-4">
@@ -360,6 +361,13 @@ export function Settings() {
                   </button>
                 )}
               </div>
+              {agent.installed && agent.unit?.sub_state === "start-pre" && (
+                <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mb-2">
+                  The unit is waiting for llama-server and the model to appear, e.g. for their
+                  drive to be mounted, and starts the server once they are there. See{" "}
+                  <span className="mono">journalctl --user -u {agent.label}</span>.
+                </div>
+              )}
               {agent.installed && agent.unit && isFailing(agent.unit) && (
                 <div className="text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2">
                   {agent.unit.active_state === "failed"
@@ -503,6 +511,8 @@ function UnitBadge({ unit }: { unit: UnitState | null }) {
     ? ["failed", "rose"]
     : unit.sub_state === "auto-restart"
     ? ["restarting", "orange"]
+    : unit.sub_state === "start-pre"
+    ? ["waiting for files", "orange"]
     : unit.active_state === "active"
     ? ["running", "cyan"]
     : unit.active_state === "activating"

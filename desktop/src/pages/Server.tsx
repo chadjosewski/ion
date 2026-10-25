@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/tauri";
+import { api, type PlatformInfo } from "../api/tauri";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
@@ -20,8 +20,17 @@ type LogLevel = "info" | "ok" | "access" | "warn" | "error";
 
 // llama.cpp's level marker (common/log.cpp): an optional "M.ss.ms.us" timestamp,
 // then I, W, E or D and a space. Printed by default since 2026-05-14; older
-// builds print it only with --log-prefix.
+// builds print it only with --log-prefix, which Herd passes when --help lists it.
+// Read on llama.cpp lines only: an MLX line may start with "I " too.
 const LLAMA_LEVEL = /^(?:\d+\.\d{2}\.\d{3}\.\d{3} )?([IWED]) /;
+
+// A request llama-server answered with 4xx/5xx. Builds until 2026-06-12 log each
+// request (by default only before 2026-05-14, e.g. Fedora 43/44's b5904/b6153):
+// "srv  log_server_r: request: POST /v1/chat/completions 127.0.0.1 500", later
+// "done request: ...", at the I level when the line has a prefix. /health answers 503
+// while the model loads, which is expected. Current builds log no requests; a failed
+// one shows as a W "got exception" line.
+const FAILED_REQUEST = /request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) (?!\/health\b)\S+ \S+ [45]\d{2}\b/;
 
 // mlx_lm.server logs "%(asctime)s - %(levelname)s - %(message)s".
 const PYTHON_LEVEL =
@@ -38,12 +47,14 @@ const MILESTONE = /model loaded|listening on (?:https?|unix):\/\/|\[herd\] serve
 
 // Classify an mlx_lm.server or llama-server log line by content.
 // Both write most output to stderr, so we cannot trust the stream alone.
-function classifyLine(message: string): LogLevel {
-  // A level the line states outright wins over the words in it.
-  const llama = LLAMA_LEVEL.exec(message)?.[1];
+function classifyLine(message: string, engine: PlatformInfo["engine"] | undefined): LogLevel {
+  // A level the line states outright wins over the words in it, except that
+  // llama-server logs a failed request at the I level.
+  const llama = engine === "llamacpp" ? LLAMA_LEVEL.exec(message)?.[1] : undefined;
   const python = PYTHON_LEVEL.exec(message)?.[1];
   if (llama === "E" || python === "ERROR" || python === "CRITICAL") return "error";
   if (llama === "W" || python === "WARNING") return "warn";
+  if (FAILED_REQUEST.test(message)) return "error";
 
   // Lines without a level: judge by what they say.
   if (!llama && !python) {
@@ -54,12 +65,6 @@ function classifyLine(message: string): LogLevel {
     if (/Traceback|CRITICAL|FATAL/.test(message)) return "error";
     if (PYTHON_EXCEPTION.test(message)) return "error";
     if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [45]\d{2} /.test(message)) return "error";
-    // llama-server logged each request until 2026-06-12 (by default only before 2026-05-14,
-    // e.g. Fedora 43/44's b5904/b6153): "srv  log_server_r: request: POST
-    // /v1/chat/completions 127.0.0.1 500", later "done request: ...". /health answers 503
-    // while the model loads, which is expected. Current builds log no requests; a failed
-    // one shows as a W "got exception" line.
-    if (/request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) (?!\/health\b)\S+ \S+ [45]\d{2}\b/.test(message)) return "error";
     // ERROR/Error words, and unmarked llama.cpp errors: "error loading model", "failed to load model".
     if (/\b(error|failed)\b/i.test(message) && !/UserWarning/.test(message)) return "error";
 
@@ -399,7 +404,7 @@ export function Server() {
               </div>
             ) : (
               logs.map((line, i) => {
-                const level = classifyLine(line.message);
+                const level = classifyLine(line.message, platform?.engine);
                 const style = LEVEL_STYLES[level];
                 return (
                   <div

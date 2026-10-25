@@ -70,6 +70,8 @@ export interface LocalModel {
   size_bytes: number;
   /** Why it cannot be loaded yet (e.g. "missing shard 2 of 3"); unset when it can. */
   incomplete?: string | null;
+  /** A download is writing part of it now, so it cannot be deleted yet. */
+  downloading?: boolean;
 }
 
 /** What download_model did: finished, or (llama.cpp, no quant filter) waiting for confirmation. */
@@ -292,6 +294,8 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
+  /** Why Start would refuse these llama-server extra arguments, or null. */
+  checkExtraArgs: (value: string) => invoke<string | null>("check_extra_args", { value }),
   clearHfToken: () => invoke<void>("clear_hf_token"),
   clearAllPresets: () => invoke<void>("clear_all_presets"),
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),

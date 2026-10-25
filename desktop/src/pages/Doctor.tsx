@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type CheckStatus, type DoctorReport } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
 
 function StatusIcon({ status }: { status: CheckStatus }) {
   if (status === "pass") {
@@ -55,6 +56,9 @@ export function Doctor() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastRunAt, setLastRunAt] = useState<Date | null>(null);
+  // The Linux checks' long details (paths, grubby commands) wrap at the
+  // right; macOS keeps its one-line details as they were.
+  const wrapDetails = useAppStore((s) => s.platform?.os !== "macos");
 
   const runChecks = async () => {
     setLoading(true);
@@ -190,7 +194,9 @@ export function Doctor() {
                       <StatusIcon status={check.status} />
                       <div className="flex-1 text-sm">{check.label}</div>
                       <div
-                        className={`text-xs mono text-right min-w-0 max-w-[65%] wrap-anywhere ${
+                        className={`text-xs mono ${
+                          wrapDetails ? "text-right min-w-0 max-w-[65%] wrap-anywhere " : ""
+                        }${
                           check.status === "pass"
                             ? "text-zinc-400"
                             : check.status === "warn"
