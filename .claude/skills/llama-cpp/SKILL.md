@@ -23,9 +23,9 @@ This skill covers llama.cpp integration across the Linux-AMD (Vulkan/RADV) and W
 - **No mmap:** `--load-mode none` (`-lm none`) replaces `--no-mmap`, and `-lm none` replaces llama-bench's `-mmp 0`. Upstream removed the old flags on 2026-09-09 (commit 14a9d09f75, b10875); `--load-mode` exists from b10105. An unknown flag makes llama-server exit 1 at argument parsing, so Linux-AMD reads the supported form from `--help`. Likewise `-fa on` needs a build where `-fa` takes `on|off|auto`; older builds take a bare `-fa`. llama-bench accepts `-fa 1` in every version
 - **Kernel (Strix Halo):** only `ttm.pages_limit` (4 KiB pages; amdgpu sizes GTT from it). Do not add `ttm.page_pool_size` (it only sizes TTM's cache of freed pages), `amdgpu.sg_display=0` or `amdgpu.noretry=0`: AMD's Strix Halo guidance uses none of them
 - **BUILD_SHARED_LIBS=OFF:** Required on Linux to avoid NTFS/filesystem compatibility issues during CMake build
-- **Context window:** Default 16384; increase with `-c 32768` for larger models on 128GB unified memory hardware
+- **Context window:** No fixed default — `apply_runtime_profile` picks it from GPU memory and model size (Linux unified-memory tiers 512–32768, Windows VRAM tiers 1024–8192); override with `-c 32768`
 - **API endpoint:** Server listens on `http://127.0.0.1:8080/v1/chat/completions` (OpenAI-compatible)
-- **Presets:** Saved as `.env` files in `{platform}/presets/`; sourced directly by shell scripts — no JSON parsing needed
+- **Presets:** Saved as `.env` files in `{platform}/presets/`; plain `KEY=value` lines read by `load_env_file` (bash) or `for /f` (batch), not sourced — no JSON parsing needed
 
 ## Common Patterns
 
@@ -40,13 +40,15 @@ fi
 
 **Launch llama-server with standard flags (Bash):**
 ```bash
-"$llama_bin" \
-    --model "$MODEL_PATH" \
-    --ctx-size "$CONTEXT_SIZE" \
-    --n-gpu-layers "$GPU_LAYERS" \
+probe_server_flags   # SERVER_LOAD_ARGS / SERVER_FA_ARGS from "$SERVER_EXE" --help
+"$SERVER_EXE" \
+    -m "$MODEL_FILE" \
     --host "$SERVER_HOST" \
     --port "$SERVER_PORT" \
-    --log-disable
+    -c "$TRY1_CTX" \
+    -ngl "$TRY1_NGL" \
+    ${SERVER_LOAD_ARGS[@]+"${SERVER_LOAD_ARGS[@]}"} \
+    ${SERVER_FA_ARGS[@]+"${SERVER_FA_ARGS[@]}"}
 ```
 
 **Force AMD Vulkan driver (Bash):**
@@ -57,27 +59,27 @@ export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
 
 **CMake build invocation (Bash):**
 ```bash
-cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" \
+cmake -S "$LLAMA_SRC" -B "$BUILD_DIR" \
     -DGGML_VULKAN=ON \
     -DBUILD_SHARED_LIBS=OFF \
     -G Ninja
-cmake --build "$LLAMA_BUILD" --config Release -j"$(nproc)"
+cmake --build "$BUILD_DIR" --config Release -j"$(nproc)"
 ```
 
 **Parse -ngl flag in start-referee (Bash):**
 ```bash
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -ngl) GPU_LAYERS="$2"; shift 2 ;;
-        -c)   CONTEXT_SIZE="$2"; shift 2 ;;
-        -m)   MODEL_PATH="$2"; shift 2 ;;
-        *)    shift ;;
+        -ngl|--ngl)   NGL="$2"; shift 2 ;;
+        -c|--context) CTX="$2"; shift 2 ;;
+        -m|--model)   MODEL="$2"; shift 2 ;;
+        *)            echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
 done
 ```
 
 **Windows: launch llama-server (Batch):**
 ```batch
-set LLAMA_BIN=%LLAMA_BUILD%\bin\llama-server.exe
-"%LLAMA_BIN%" --model "%MODEL_PATH%" --ctx-size %CONTEXT_SIZE% --n-gpu-layers %GPU_LAYERS% --host %SERVER_HOST% --port %SERVER_PORT%
+set "SERVER_EXE=%BUILD_DIR%\bin\llama-server.exe"
+"%SERVER_EXE%" -m "%MODEL_FILE%" --host %SERVER_HOST% --port %SERVER_PORT% -c %TRY1_CTX% -ngl %TRY1_NGL% -t %ARG_THREADS% %LOAD_ARGS% -fa on
 ```

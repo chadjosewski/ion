@@ -47,26 +47,26 @@ zsh -n mac/common.zsh              # zsh syntax check
 ```
 
 ### 3. Hardware Detection Issues
-- **macOS chip detection:** Look for `detect_chip()` in `mac/common.zsh` — uses `sysctl hw.chip` or `system_profiler`
-- **Linux GPU detection:** Look for Vulkan detection in `Linux-AMD/common.sh` — uses `vulkaninfo` or `lspci`
-- **GPU memory profiling:** Functions like `get_gpu_memory()`, `calculate_gpu_layers()` — check return values
+- **macOS chip detection:** Look for `detect_chip()` in `mac/common.zsh` — reads the name with `sysctl -n machdep.cpu.brand_string`, then derives `CHIP_FAMILY` and `MEM_BANDWIDTH` from it
+- **Linux GPU detection:** Look for `detect_gpu()` in `Linux-AMD/common.sh` — parses `vulkaninfo --summary` (deviceName, driverName, driverInfo, deviceType), reads VRAM/GTT from amdgpu sysfs and the gfx target from the amdkfd topology; `nvidia-smi` is the fallback
+- **GPU memory profiling:** `detect_gpu()` (sets `GPU_VRAM_MB`, `GPU_GTT_MB`, `GPU_POOL_MB`), `detect_system_ram()`, `detect_unified_memory()` and `apply_runtime_profile()` (sets the `TRY1`–`TRY5` `-ngl`/`-c` tiers) — they set globals rather than return values, and `detect_gpu` returns 0 even when `vulkaninfo` is missing
 - **AMD Vulkan ICD:** `AMD_VULKAN_ICD=RADV` only selects RADV over AMDVLK when AMDVLK is installed; it never decides GPU vs CPU. For a CPU-only run, check `vulkaninfo --summary` (driverName `radv`, not `llvmpipe`) and `llama-server --list-devices`
 
 ### 4. Inference Engine Failures
 - **mlx_lm.server (macOS):** Python subprocess; check venv at `~/traveller-referee-env` exists and `mlx-lm` is installed
-- **llama-server (Linux/Windows):** Binary at `Linux-AMD/llama.cpp/build/bin/llama-server` or Windows equivalent; must be compiled first
+- **llama-server (Linux/Windows):** Binary at `Linux-AMD/build/bin/llama-server` (older installs: `Linux-AMD/llama.cpp/build/bin/`, which `find_binaries` still checks) or `C:\llama.cpp\build\bin\llama-server.exe` on Windows; must be compiled first
 - **Port conflicts:** Default port 8080; check with `lsof -i :8080` (macOS/Linux) or `netstat -ano | findstr :8080` (Windows)
-- **Server startup:** Look for `run_inference()` or `launch_server()` functions in common library
+- **Server startup:** Look for `try_launch_server()` (one `-ngl`/`-c` attempt, polls `/health`) and `launch_server_with_fallbacks()` (tries profiles `TRY1`–`TRY5`) in `Linux-AMD/common.sh`; macOS's `launch_server_with_fallbacks()` calls `launch_mlx_server()` / `launch_ollama_server()`
 
 ### 5. Preset / Config Issues
-- Presets are `.env` files in `{platform}/presets/` — sourced directly by shell
-- Format: `export MODEL_PATH="..."`, `export CONTEXT_SIZE="16384"`, `export GPU_LAYERS="999"`
-- Corruption: Check for missing quotes, special characters, or non-exported variables
-- Inventory: `model-inventory.csv` — headers must be `name,path,size_gb,quantization,type`
+- Presets are `.env` files in `{platform}/presets/` — plain `KEY=value` lines that `load_env_file` reads and `export`s one by one (nothing `source`s them); Windows reads them with `for /f "tokens=1,* delims=="`
+- Format: `MODEL_FILE=/path/to/model.gguf`, `RUN_MODE=server`, `TRY1_CTX=16384`, `TRY1_NGL=999`, `PRESET_NAME=name` (macOS presets carry `FRAMEWORK` and `MODEL_FORMAT` instead of `RUN_MODE`/`TRY1_NGL`)
+- Corruption: each line is split at the first `=` and the rest is kept literally, so quotes stay in the value, an `export ` prefix makes the key invalid, and CRLF line endings leave a `\r` on every value
+- Inventory: `model-inventory.csv` is export-only (Inventory → Export); no script reads it back. Header: `Index,SizeGB,Modified,Path` (Linux), `Index,Type,SizeGB,Path` (macOS), `"Index","Mark","SizeGB","Modified","Path","Bytes"` (Windows)
 
-### 6. Windows Batch Env Propagation (Critical)
-- `call file.bat :label` does **NOT** propagate env vars back to caller — architectural limitation
-- Windows scripts must inline logic instead of relying on common.bat for variable-setting operations
+### 6. Windows Batch `call common.bat :label` (Critical)
+- `call file.bat :label` does **NOT** jump to the label: it runs `file.bat` from line 1 with `:label` as `%1`. `common.bat` opens with `goto :eof`, so the call returns without running the label (variables a called batch file does set persist in the caller)
+- Windows scripts must inline logic instead of relying on common.bat — their existing `call common.bat :...` lines are no-ops (e.g. `start-referee.bat` stops at "llama-server.exe not found" because `:find_binaries` never runs)
 - Use `setlocal enabledelayedexpansion` when variables change inside loops or conditionals
 - Look for `%VAR%` vs `!VAR!` issues when delayed expansion is needed
 
@@ -87,13 +87,13 @@ For each issue investigated:
 
 ## Key Patterns from This Codebase
 
-### Logging Functions (all platforms)
+### Logging Functions (macOS/Linux; Windows has `:log` in common.bat)
 ```bash
 log_info "message"   # informational
 log_warn "message"   # non-fatal warning
 log_error "message"  # fatal — always call before return 1
 ```
-Logs write to `{platform}/logs/{function}_YYYYmmdd_HHMMSS.log`.
+Logs write to `{platform}/logs/{label}_YYYYmmdd_HHMMSS.log`, one file per `start_log <label>` call (`llama_manager`, `setup`, `run_model`, `doctor`, ...). Linux `start-referee.sh` also keeps llama-server's output in `logs/llama-server_YYYYmmdd_HHMMSS.log`.
 
 ### Function Structure Pattern
 ```bash
@@ -116,7 +116,8 @@ bash "$SCRIPT_DIR/setup.sh" || true
 If a subscript exits 1 and the menu exits too, check whether `|| true` is missing.
 
 ### Flag Files for Idempotent Setup
-- `.{name}-installed`, `.{name}-applied` — presence = step completed
+- `.{name}-installed`, `.{name}-created`, versioned `-vN` when a step changes so older setups redo it: `Linux-AMD/.deps-installed-v3`, `mac/.deps-installed`, `mac/.venv-created` — presence = step completed
+- Kernel parameters have no flag file: setup reads the limit in effect (`/sys/module/ttm/parameters/pages_limit`) each run
 - If setup reruns from scratch, check whether these flag files exist but are stale
 
 ### Sourcing Pattern (Bash/Zsh)
@@ -129,12 +130,12 @@ If functions like `log_info` are not found, the source path is wrong.
 ## CRITICAL for This Project
 
 1. **Never mix bash and zsh syntax** — macOS is zsh-only; Linux is bash-only
-2. **Windows env var propagation is broken by design** — do not attempt to fix by calling common.bat for side effects; inline the logic
-3. **Hardware detection functions vary per platform** — `sysctl` (macOS), `/proc/meminfo` + `vulkaninfo` (Linux), `wmic` (Windows)
-4. **llama-server binary must be compiled** before Linux/Windows can run models — check `Linux-AMD/llama.cpp/build/` exists
+2. **`call common.bat :label` runs nothing** — `common.bat` opens with `goto :eof`, so the label is never reached; do not attempt to fix by calling common.bat for side effects; inline the logic
+3. **Hardware detection functions vary per platform** — `sysctl` (macOS), `/proc/meminfo` + `vulkaninfo` + amdgpu sysfs (Linux), `nvidia-smi` + PowerShell `Get-CimInstance` (Windows)
+4. **llama-server binary must be compiled** before Linux/Windows can run models — check `Linux-AMD/build/bin/` exists (older installs: `Linux-AMD/llama.cpp/build/bin/`)
 5. **MLX requires the Python venv** at `~/traveller-referee-env` — if `mlx_lm` import fails, venv is missing or corrupt
-6. **GPU layer calculation** (`-ngl` flag) is critical for large models (70B–120B) — if set too high for available VRAM, inference will OOM silently
-7. **Model inventory CSV** must have exact header `name,path,size_gb,quantization,type` — extra columns or wrong delimiters break parsing
-8. **Preset env files** must use `export` keyword — sourcing without `export` means variables don't propagate to subprocesses (inference engine)
+6. **GPU layer calculation** (`-ngl` flag) is critical for large models (70B–120B) — if set too high for available VRAM, the load fails: `try_launch_server` prints the last 40 lines of the server log and `launch_server_with_fallbacks` moves on to the next, smaller profile
+7. **Model inventory CSV** is export-only — no script parses it back. Its header is `Index,SizeGB,Modified,Path` on Linux, `Index,Type,SizeGB,Path` on macOS and `"Index","Mark","SizeGB","Modified","Path","Bytes"` on Windows
+8. **Preset env files** are plain `KEY=value` lines — `load_env_file` exports each one, so no `export` keyword is needed (an `export ` prefix breaks the line)
 9. **Port 8080 conflicts** are a common silent failure — always check if a prior server instance is still running
 10. **`AMD_VULKAN_ICD=RADV`** only matters when AMDVLK is installed (it makes Vulkan pick RADV over AMDVLK); on RADV-only Fedora it does nothing. It never decides GPU vs CPU — a CPU run means no usable Vulkan device (`vulkaninfo --summary`, `llama-server --list-devices`) or an `-ngl 0` fallback attempt

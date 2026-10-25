@@ -12,7 +12,7 @@ The file write needs your approval. Please allow the write to `/Users/chadjosews
 The content I'm writing customizes the base template with:
 
 - **Platform-specific rules** for each of the three platforms (Bash/Zsh/Batch shebangs, `read` syntax, sourcing patterns)
-- **Batch env propagation gotcha** called out as Critical — the architectural limitation where `call common.bat :label` doesn't propagate env vars back
+- **Batch `call common.bat :label` gotcha** called out as Critical — the label never runs, because `common.bat` opens with `goto :eof`
 - **Cross-platform parity table** covering menu option counts, ports, preset formats, inference engines
 - **Naming convention table** pulled directly from CLAUDE.md
 - **Preset and inventory format specs** so the reviewer catches format violations

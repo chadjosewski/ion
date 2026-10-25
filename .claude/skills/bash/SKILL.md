@@ -20,7 +20,7 @@ To work on a Linux-AMD script:
 - **Sourcing:** Scripts source `common.sh` using `SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"` then `source "$SCRIPT_DIR/common.sh"`
 - **Logging:** Use `log_info`, `log_warn`, `log_error` from common.sh — never raw `echo` for status output
 - **Error handling:** Use `set -euo pipefail` or `|| true` for non-fatal failures; always `log_error` before `return 1`
-- **Presets:** Env files in `Linux-AMD/presets/` are sourced directly — keep them shell-compatible
+- **Presets:** Env files in `Linux-AMD/presets/` are read by `load_env_file`, not sourced — keep them one plain `KEY=value` per line (no `export`, no quotes)
 - **Guards:** Library files (`common.sh`) guard against direct execution with `[[ "${BASH_SOURCE[0]}" == "${0}" ]]`
 
 ## Common Patterns
@@ -47,4 +47,4 @@ bash -n Linux-AMD/script.sh
 bash "$SCRIPT_DIR/setup.sh" || true
 ```
 
-**Hardware-aware GPU layer calculation** uses `common.sh` functions — call `detect_gpu_memory` and `calculate_gpu_layers` rather than hardcoding values.
+**Hardware-aware GPU layer calculation** uses `common.sh` functions — call `detect_gpu`, `detect_system_ram`, `detect_unified_memory` and `detect_model_size`, then `apply_runtime_profile` (sets `TRY1_NGL`/`TRY1_CTX` through `TRY5_*`) rather than hardcoding values.

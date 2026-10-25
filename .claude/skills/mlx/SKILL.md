@@ -24,7 +24,7 @@ This skill assists with developing, debugging, and extending the MLX inference i
 
 **Model format:** macOS uses native MLX 4-bit models (not GGUF). Models are downloaded from Hugging Face via `huggingface_hub` and stored in `~/models` by default (`MODEL_DIR`).
 
-**Presets:** Saved as `.env` files in `mac/presets/` and sourced directly by zsh scripts. Keys: `MODEL_PATH`, `CONTEXT_SIZE`, `SERVER_PORT`, `SERVER_HOST`.
+**Presets:** Saved as `.env` files in `mac/presets/` and read by `load_env_file` (plain `KEY=value` lines, not sourced). Keys: `MODEL_FILE`, `FRAMEWORK`, `TRY1_CTX`, `SERVER_PORT`, `SERVER_HOST`.
 
 **API surface:** Server listens on `http://127.0.0.1:8080` with OpenAI-compatible endpoints (`GET /v1/models`, `POST /v1/chat/completions`).
 
@@ -33,23 +33,22 @@ This skill assists with developing, debugging, and extending the MLX inference i
 **Sourcing common.zsh in a mac script:**
 ```zsh
 #!/bin/zsh
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="${0:A:h}"
 source "$SCRIPT_DIR/common.zsh"
 ```
 
 **Launching mlx_lm.server:**
 ```zsh
 source "$VENV_DIR/bin/activate"
-python -m mlx_lm.server \
-    --model "$MODEL_PATH" \
-    --host "$SERVER_HOST" \
+mlx_lm.server \
+    --model "$MODEL_FILE" \
     --port "$SERVER_PORT" \
-    --max-tokens 4096
+    --host "$SERVER_HOST" &
 ```
 
 **Detecting Apple Silicon chip in common.zsh:**
 ```zsh
-detect_chip()  # returns chip name via sysctl -n machdep.cpu.brand_string
+detect_chip()  # sets CHIP_NAME via sysctl -n machdep.cpu.brand_string, plus CHIP_FAMILY and MEM_BANDWIDTH
 ```
 
 **Non-interactive launch with flags:**

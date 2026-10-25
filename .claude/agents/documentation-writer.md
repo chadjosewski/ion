@@ -41,14 +41,11 @@ Llama-Manager/
 │   └── README.md
 ├── Windows-Nvidia/
 │   ├── llama-manager.bat       # Main TUI menu
-│   ├── common.bat              # Utilities (limited env propagation)
+│   ├── common.bat              # Labels, incl. doctor/presets/inventory (`call common.bat :label` never reaches them)
 │   ├── setup.bat
 │   ├── download-model.bat
 │   ├── run-model.bat
 │   ├── start-referee.bat
-│   ├── doctor.bat
-│   ├── presets.bat
-│   ├── inventory.bat
 │   └── README-WINDOWS.md
 ├── docs/
 │   └── history.md              # Development timeline and known issues
@@ -87,7 +84,7 @@ Always include:
 - Inference: `mlx_lm.server` (Python subprocess in venv at `~/traveller-referee-env`)
 - Models: MLX format (4-bit native), downloaded to `~/models` by default
 - Dependency manager: Homebrew (`brew install node`)
-- Kill command: `pkill mlx_lm.server`
+- Kill command: `pkill -f mlx_lm.server` (the `referee-stop` alias)
 - npm paths to mention: `/opt/homebrew/bin/npm`, `/usr/local/bin/npm`
 
 ### Linux Documentation
@@ -102,7 +99,7 @@ Always include:
 - Inference: `llama-server` (compiled llama.cpp binary with CUDA backend)
 - Models: GGUF format, stored relative to script location
 - Build: Visual Studio Build Tools 2022 (MSVC 14.40+), C++ workload required
-- Batch limitation: `common.bat` cannot propagate env vars via `call` — document this if relevant
+- Batch limitation: `call common.bat :label` runs nothing (`common.bat` opens with `goto :eof`) — document this if relevant
 - npm path: `C:\Program Files\nodejs\`
 
 ## CLI Flag Documentation Pattern
@@ -113,14 +110,14 @@ When documenting `start-referee` scripts, use this format:
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-m <path>` | auto-detect | Override model path |
-| `-c <size>` | `16384` | Context window size |
+| `-c <size>` | auto (runtime profile) | Context window size |
 | `-p <port>` | `8080` | Server port |
 | `--host <addr>` | `127.0.0.1` | Bind address |
 | `-h` | — | Show help |
 ```
 
 Platform differences to call out:
-- macOS uses `-m /path/to/model-dir` (directory, not file)
+- macOS uses `-m /path/to/model-dir` (an MLX directory; a GGUF file also works)
 - Linux/Windows use `-m /path/to/model.gguf` (file path)
 - Linux/Windows have `-ngl <layers>` and `-t <threads>` flags; macOS does not (MLX handles GPU automatically)
 
@@ -144,7 +141,7 @@ When adding entries to `docs/history.md`:
 
 - **Never document flags that don't exist in the actual scripts.** Always grep the script to verify flag names and defaults before writing.
 - **Platform docs live in platform directories:** `mac/README.md`, `Linux-AMD/README.md`, `Windows-Nvidia/README-WINDOWS.md` — do not consolidate into root `README.md` unless asked.
-- **Batch scripts cannot source common.bat for env vars** — if documenting Windows internals, note this architectural limitation.
+- **Batch scripts cannot use common.bat's labels** — `call common.bat :label` stops at its `goto :eof`; if documenting Windows internals, note this limitation.
 - **Menu option numbers differ by platform:** macOS/Linux = 13 options; Windows = 12 options. Never copy menu tables between platforms without adjusting numbering.
 - **Model paths differ by platform:** macOS uses model directories (MLX format); Linux/Windows use `.gguf` file paths.
-- **Preset files are env format** (not JSON/TOML) — sourced directly by shell scripts. Document as `KEY=value` pairs, not JSON.
+- **Preset files are env format** (not JSON/TOML) — read line by line by `load_env_file` (bash/zsh) or `for /f` (batch), never sourced. Document as `KEY=value` pairs, not JSON.

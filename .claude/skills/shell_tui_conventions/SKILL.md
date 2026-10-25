@@ -14,11 +14,11 @@ Extracted from the historic `CLAUDE.md` Development Guidelines section. Load thi
 - **Shebang:** `#!/usr/bin/env bash` (Linux) or `#!/bin/zsh` (macOS)
 - **File naming:** kebab-case (`setup.sh`, `download-model.sh`)
 - **Function naming:** snake_case with descriptive verb prefix
-  - `do_setup()`, `do_download()`, `run_inference()` (main menu actions)
-  - `check_dependencies()`, `detect_chip()` (validation/detection)
+  - `do_setup()`, `do_download()`, `do_run()` (main menu actions)
+  - `check_python()`, `detect_chip()` (validation/detection)
   - `log_info()`, `ensure_dir()` (utility functions)
 - **Variable naming:**
-  - Constants: `SCREAMING_SNAKE_CASE` (exported environment)
+  - Constants: `SCREAMING_SNAKE_CASE` (script globals, overridable from the environment; most are not exported)
   - Local vars: `snake_case` (lowercase, descriptive)
   - Function locals: Declare with `local` keyword
 - **Special names:**
@@ -33,16 +33,14 @@ Extracted from the historic `CLAUDE.md` Development Guidelines section. Load thi
 - **Label naming:** `:label_name_here` in lowercase with underscores
 - **String prefixes:** Use `setlocal enabledelayedexpansion` when variables change mid-block
 - **Comments:** `REM comment` or `:: comment` at start of line
-- **Note:** Avoid `call :label` for variable propagation — inline logic instead. This is an architectural constraint of batch, not a style choice.
+- **Note:** `call :label` inside one file works (its `set`s persist; `common.bat` relies on this), but `call common.bat :label` from another script never reaches the label — `common.bat` opens with `goto :eof`. Inline logic instead.
 
 ## Import/Sourcing Order (Bash/Zsh)
 
 ```bash
-#!/bin/bash
-# 1. Guard against direct execution
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    exit 1
-fi
+#!/usr/bin/env bash
+# 1. Strict mode (the guard against direct execution lives in common.sh)
+set -euo pipefail
 
 # 2. Set script directory and source common library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,7 +51,7 @@ ensure_dir "$LOG_DIR"
 log_info "Starting setup"
 ```
 
-Zsh variant uses `SCRIPT_DIR="${0:A:h}"` instead and guards with `[[ "${ZSH_EVAL_CONTEXT}" != *:file* ]]`.
+Zsh variant uses `setopt ERR_EXIT PIPE_FAIL` and `SCRIPT_DIR="${0:A:h}"` instead; `common.zsh` guards with `[[ "${ZSH_EVAL_CONTEXT}" != *:file* ]]` (`common.sh` with `[[ "${BASH_SOURCE[0]}" == "${0}" ]]`).
 
 ## Function Structure
 
@@ -81,15 +79,15 @@ my_function() {
 
 ## Configuration and State Files
 
-- **Presets:** `{platform}/presets/{name}.env` — sourced directly by scripts
+- **Presets:** `{platform}/presets/{name}.env` — plain `KEY=value` lines read by `load_env_file`, which exports each one (never sourced; no `export`, no quotes)
   ```bash
-  export MODEL_PATH="$HOME/models/model.gguf"
-  export CONTEXT_SIZE="16384"
-  export GPU_LAYERS="999"
+  MODEL_FILE=/home/user/models/model.gguf
+  TRY1_CTX=16384
+  TRY1_NGL=999
   ```
-- **Flags:** `.{name}-installed`, `.{name}-applied` — presence indicates completion (for idempotent setup)
-- **Inventory:** `model-inventory.csv` — comma-separated, headers: `name,path,size_gb,quantization,type`
-- **Logs:** `logs/{function}_YYYYmmdd_HHMMSS.log` — appended to, timestamped
+- **Flags:** `.{name}-installed`, `.{name}-created`, with a `-vN` suffix when the step changes (`.deps-installed-v3`) — presence indicates completion (for idempotent setup); kernel parameters are read from their effective value, not flagged
+- **Inventory:** `model-inventory.csv` — comma-separated export (never read back), headers: `Index,SizeGB,Modified,Path` (Linux), `Index,Type,SizeGB,Path` (macOS), `"Index","Mark","SizeGB","Modified","Path","Bytes"` (Windows)
+- **Logs:** `logs/{label}_YYYYmmdd_HHMMSS.log` (one per `start_log <label>` call) — appended to, timestamped
 
 ## Error Handling
 
@@ -97,7 +95,7 @@ my_function() {
 - **Exit codes:** 0 = success, 1 = general error, use `return 1` in functions, `exit 1` in main
 - **Logging:** Always `log_error` before returning failure
 - **User feedback:** Pause with `pause_prompt` before exiting on error so user sees message
-- **Script chaining:** Use `|| true` when calling scripts from menu to prevent menu exit. **This is critical** — without it, a sub-script failure (e.g. `load_last_selection` returning 1 when no saved state exists) triggers ERR_EXIT in the parent menu and exits the whole TUI.
+- **Script chaining:** Use `|| true` when calling scripts from menu to prevent menu exit. **This is critical** — without it, a sub-script failure (e.g. `run-model.sh` exiting 1 on an invalid selection) triggers ERR_EXIT in the parent menu and exits the whole TUI.
 - **Functions that legitimately have no-op / nothing-found paths should `return 0` explicitly** so they don't trip ERR_EXIT in their callers. See `load_last_selection()` in `mac/common.zsh` and `Linux-AMD/common.sh` for the pattern.
 
 ## Naming Conventions Summary
@@ -105,11 +103,11 @@ my_function() {
 | What | Convention | Example | Location |
 |------|-----------|---------|----------|
 | Shell scripts | kebab-case | `setup.sh`, `run-model.zsh` | File names |
-| Functions | snake_case + prefix | `do_setup()`, `check_deps()`, `log_info()` | Code |
-| Constants | SCREAMING_SNAKE | `MODEL_DIR`, `SERVER_PORT`, `BUILD_DIR` | Exported vars |
+| Functions | snake_case + prefix | `do_setup()`, `check_python()`, `log_info()` | Code |
+| Constants | SCREAMING_SNAKE | `MODEL_DIR`, `SERVER_PORT`, `BUILD_DIR` | Globals (env-overridable) |
 | Local variables | snake_case | `model_path`, `gpu_layers`, `is_running` | Code |
 | Boolean variables | is/has/should prefix | `is_valid`, `has_deps`, `should_skip` | Code |
-| Data files | snake_case.ext | `model-inventory.csv`, `last-selection.env` | File names |
+| Data files | kebab-case.ext | `model-inventory.csv`, `last-selection.env` | File names |
 | Directories | kebab-case or lowercase | `Linux-AMD/`, `presets/`, `logs/` | Directory names |
 
 ## Known ERR_EXIT Gotchas

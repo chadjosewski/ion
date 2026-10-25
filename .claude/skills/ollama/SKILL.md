@@ -6,7 +6,7 @@ allowed-tools: Read, Edit, Write, Glob, Grep, Bash
 
 # Ollama Skill
 
-Handles integration of Ollama as an optional fallback inference backend on macOS. The primary engine is `mlx_lm.server` (MLX via Metal), but Ollama provides a GGUF-compatible alternative when MLX is unavailable or the user passes `--ollama` to `start-referee.zsh`. Ollama exposes an OpenAI-compatible API on `localhost:11434` by default; Llama Manager re-binds it to `localhost:8080` to match the unified API interface used by all platforms.
+Handles integration of Ollama as an optional fallback inference backend on macOS. The primary engine is `mlx_lm.server` (MLX via Metal), but Ollama provides a GGUF-compatible alternative when MLX is unavailable or the user passes `--ollama` to `start-referee.zsh`. Ollama exposes an OpenAI-compatible API on `localhost:11434` by default; Llama Manager starts it with a plain `ollama serve` and does not re-bind it, so it stays on 11434 rather than the `localhost:8080` the other backends use.
 
 ## Quick Start
 
@@ -58,6 +58,5 @@ pkill -x ollama || true
 
 **Key flag in `start-referee.zsh`:**
 ```zsh
-./start-referee.zsh --ollama          # Force Ollama backend
-./start-referee.zsh --ollama -p 8081  # Custom port
+./start-referee.zsh --ollama          # Force Ollama backend (serves on 11434; -p does not move it)
 ```

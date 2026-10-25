@@ -6,7 +6,7 @@ allowed-tools: Read, Edit, Write, Glob, Grep, Bash
 
 # Batch Skill
 
-Assists with reading, editing, and creating Windows batch scripts in `Windows-Nvidia/` for Llama Manager's NVIDIA CUDA platform. Applies project conventions for `.bat` files, respects the env-var propagation constraint of batch scripting, and keeps logic consistent with the equivalent Linux/macOS scripts.
+Assists with reading, editing, and creating Windows batch scripts in `Windows-Nvidia/` for Llama Manager's NVIDIA CUDA platform. Applies project conventions for `.bat` files, respects the `call common.bat :label` constraint (the label never runs), and keeps logic consistent with the equivalent Linux/macOS scripts.
 
 ## Quick Start
 
@@ -19,7 +19,7 @@ Read Windows-Nvidia/common.bat
 
 ## Key Concepts
 
-**Env var propagation limitation** — `call file.bat :label` does NOT propagate variable changes back to the caller. Windows scripts must inline logic rather than delegating to `common.bat` for anything that sets variables. `common.bat` is only used for internal label-to-label calls.
+**`call common.bat :label` limitation** — `call file.bat :label` does NOT jump to the label: it runs `file.bat` from line 1 with `:label` as `%1`, and `common.bat` opens with `goto :eof`, so the call returns without running anything. (Variables a called batch file does set persist in the caller, and `call :label` inside one file works — `common.bat`'s own label-to-label calls rely on it.) Windows scripts must inline logic rather than delegating to `common.bat`; the `call common.bat :...` lines the current scripts use are no-ops.
 
 **Variable naming** — Use `%VAR_NAME%` with SCREAMING_SNAKE_CASE. Use `setlocal enabledelayedexpansion` and `!VAR!` syntax when variables change inside loops or blocks.
 
@@ -27,20 +27,17 @@ Read Windows-Nvidia/common.bat
 
 **Comments** — Use `REM` or `::` at the start of a line. Never inline after a command.
 
-**Preset format** — Stored in `Windows-Nvidia/presets/*.env`, one `set KEY=VALUE` per line. Cannot be sourced like shell env files; scripts read them with `for /f` loops.
+**Preset format** — Stored in `Windows-Nvidia/presets/*.env`, one `KEY=VALUE` per line (no `set` prefix: `for /f` would make `set KEY` the name). Batch cannot source them; scripts read them with `for /f` loops.
 
 **Script inventory:**
 | File | Purpose |
 |------|---------|
 | `llama-manager.bat` | Main TUI menu (options 1–12) |
-| `common.bat` | Shared utilities (limited scope) |
+| `common.bat` | Shared labels, incl. `:doctor`, `:preset_manager`, `:inventory_manager` (no `doctor.bat`, `presets.bat` or `inventory.bat` exists) |
 | `setup.bat` | VS Build Tools detection, llama.cpp compilation |
 | `download-model.bat` | Model download via Python API |
 | `run-model.bat` | Model selection and server launch |
 | `start-referee.bat` | Non-interactive server launcher |
-| `doctor.bat` | Dependency verification |
-| `presets.bat` | Preset save/load management |
-| `inventory.bat` | Model discovery |
 
 ## Common Patterns
 
@@ -59,10 +56,11 @@ for /f "usebackq tokens=1,* delims==" %%A in ("presets\my-preset.env") do (
 )
 ```
 
-**Logging to file:**
+**Logging to file** (as `common.bat`'s `:timestamp`, `:start_log` and `:log` do it; the timestamp comes from PowerShell, not locale-dependent `%DATE%` slicing):
 ```batch
-set LOG_FILE=logs\setup_%DATE:~-4%%DATE:~4,2%%DATE:~7,2%_%TIME:~0,2%%TIME:~3,2%%TIME:~6,2%.log
-echo [INFO] Starting setup >> "%LOG_FILE%"
+for /f "usebackq delims=" %%T in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-Date).ToString('yyyyMMdd_HHmmss')"`) do set "NOW_TS=%%T"
+set "LOG_FILE=%LOG_DIR%\setup_%NOW_TS%.log"
+>> "%LOG_FILE%" echo [%DATE% %TIME%] Starting setup
 ```
 
 **Checking for a dependency:**
@@ -77,9 +75,10 @@ if errorlevel 1 (
 **Parsing CLI flags (start-referee.bat style):**
 ```batch
 :parse_args
-if "%~1"=="" goto :done_args
-if "%~1"=="-m" (set "MODEL_PATH=%~2" & shift & shift & goto :parse_args)
-if "%~1"=="-c" (set "CONTEXT_SIZE=%~2" & shift & shift & goto :parse_args)
-if "%~1"=="--nano" (set "USE_NANO=1" & shift & goto :parse_args)
-shift & goto :parse_args
+if "%~1"=="" goto args_done
+if /I "%~1"=="-m" ( set "ARG_MODEL=%~2" & shift & shift & goto parse_args )
+if /I "%~1"=="-c" ( set "ARG_CTX=%~2" & shift & shift & goto parse_args )
+if /I "%~1"=="--no-browser" ( set "ARG_NO_BROWSER=1" & shift & goto parse_args )
+echo Unknown option: %~1
+goto show_help
 ```

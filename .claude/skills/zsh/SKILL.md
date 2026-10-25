@@ -20,18 +20,18 @@ Handles authoring, editing, and validating zsh scripts under `mac/` for the macO
 - **Shebang:** Always `#!/bin/zsh` (not bash) for mac/ scripts.
 - **Sourcing:** Feature scripts source `common.zsh` using `source "$SCRIPT_DIR/common.zsh"` after computing `SCRIPT_DIR`.
 - **Read syntax:** Use `read -r "var?prompt: "` (zsh style), not `read -p`.
-- **Function naming:** snake_case with verb prefix — `do_setup`, `check_dependencies`, `log_info`, `ensure_dir`.
+- **Function naming:** snake_case with verb prefix — `do_setup`, `check_venv`, `log_info`, `ensure_dir`.
 - **Variable scope:** Declare function-local vars with `local`. Constants use `SCREAMING_SNAKE_CASE`.
 - **Error handling:** Use `|| true` for non-fatal calls from menu dispatch to prevent menu exit.
-- **Presets:** Env files sourced directly (`source presets/name.env`); format is `export KEY="value"`.
-- **Logs:** Written to `mac/logs/` with timestamp suffix: `logs/{function}_YYYYmmdd_HHMMSS.log`.
+- **Presets:** Env files read by `load_env_file`, not sourced; format is plain `KEY=value` (no `export`, no quotes).
+- **Logs:** Written to `mac/logs/` with timestamp suffix: `logs/{label}_YYYYmmdd_HHMMSS.log`, one per `start_log <label>` call.
 
 ## Common Patterns
 
 **Script header with sourcing:**
 ```zsh
 #!/bin/zsh
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="${0:A:h}"
 source "$SCRIPT_DIR/common.zsh"
 ```
 
@@ -49,7 +49,7 @@ do_something() {
 
 **Menu dispatch (non-fatal):**
 ```zsh
-3) source "$SCRIPT_DIR/run-model.zsh" || true ;;
+3) zsh "$SCRIPT_DIR/run-model.zsh" || true ;;
 ```
 
 **Syntax check:**

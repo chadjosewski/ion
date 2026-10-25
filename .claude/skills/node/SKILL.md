@@ -17,8 +17,8 @@ Manages Node.js integration for the Traveller AI client within Llama Manager. Ha
 
 ## Key Concepts
 
-- **npm path detection:** Scripts probe known install locations before falling back to PATH; the `do_launch_traveller` function in each platform's common library handles this
-- **Auto-install:** If `node_modules` is absent in the Traveller AI directory, scripts run `npm install` automatically before starting the dev server
+- **npm path detection:** `do_launch_traveller` in each platform's main menu script (`llama-manager.{zsh,sh,bat}`) handles this — macOS tries PATH first, then `/opt/homebrew/bin/npm` and `/usr/local/bin/npm`; Linux and Windows use PATH only
+- **Auto-install:** If `node_modules` is absent in the Traveller AI directory, the macOS and Linux scripts run `npm install` automatically before starting the dev server (Windows does not)
 - **Inference dependency:** Traveller AI requires the inference server to be running first (`localhost:8080`); launch order matters
 - **Menu integration:** Option 12 (macOS/Linux) or option 11 (Windows) in the TUI triggers Traveller AI launch
 
@@ -26,15 +26,16 @@ Manages Node.js integration for the Traveller AI client within Llama Manager. Ha
 
 **Check Node.js availability before launching:**
 ```bash
-# Bash/Zsh — probe known paths first
-NPM_BIN=""
-for candidate in /opt/homebrew/bin/npm /usr/local/bin/npm; do
-    if [[ -x "$candidate" ]]; then
-        NPM_BIN="$candidate"
-        break
-    fi
-done
-[[ -z "$NPM_BIN" ]] && NPM_BIN="$(command -v npm 2>/dev/null)"
+# Bash/Zsh — PATH first, then known paths (macOS)
+NPM_BIN="$(command -v npm 2>/dev/null)"
+if [[ -z "$NPM_BIN" ]]; then
+    for candidate in /opt/homebrew/bin/npm /usr/local/bin/npm; do
+        if [[ -x "$candidate" ]]; then
+            NPM_BIN="$candidate"
+            break
+        fi
+    done
+fi
 [[ -z "$NPM_BIN" ]] && { log_error "npm not found"; return 1; }
 ```
 

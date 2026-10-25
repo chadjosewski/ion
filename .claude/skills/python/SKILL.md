@@ -35,22 +35,29 @@ source "$VENV_DIR/bin/activate"
 
 **Install mlx dependencies into venv (macOS setup.zsh):**
 ```zsh
-pip install --upgrade pip mlx mlx-lm huggingface_hub
+pip install --upgrade pip || true
+pip install mlx mlx-lm huggingface-hub
 ```
 
-**Download model via huggingface_hub (Linux/Windows):**
+**Download model via huggingface_hub (Linux; Windows runs `python -m huggingface_hub.cli download` instead):**
 ```bash
-python3 -c "
+# Values go through the environment (quoted heredoc), never into the Python source
+MODEL_REPO="$MODEL_REPO" MODEL_INCLUDE="$MODEL_INCLUDE" TARGET_DIR="$TARGET_DIR" python3 - <<'PYEOF'
+import os
 from huggingface_hub import snapshot_download
-snapshot_download(repo_id='$REPO_ID', local_dir='$MODEL_DIR/$MODEL_NAME')
-"
+snapshot_download(
+    repo_id=os.environ["MODEL_REPO"],
+    allow_patterns=[os.environ["MODEL_INCLUDE"]],
+    local_dir=os.environ["TARGET_DIR"],
+)
+PYEOF
 ```
 
 **Launch mlx_lm.server subprocess (macOS common.zsh):**
 ```zsh
-"$VENV_DIR/bin/python" -m mlx_lm.server \
-    --model "$MODEL_PATH" \
-    --host "$SERVER_HOST" \
-    --port "$SERVER_PORT" \
-    --max-tokens "$MAX_TOKENS"
+activate_venv || return 1
+mlx_lm.server \
+    --model "$model_path" \
+    --port "$port" \
+    --host "$host" &
 ```

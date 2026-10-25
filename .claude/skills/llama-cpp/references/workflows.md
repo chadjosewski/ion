@@ -12,8 +12,8 @@ Referencing these workflows when implementing or debugging the full setup → do
 
 ## Model Download → Run Flow
 1. `download-model.sh/bat` uses `huggingface_hub` Python API to fetch GGUF files into `MODEL_DIR`
-2. `run-model.sh/bat` reads `model-inventory.csv` (columns: `name,path,size_gb,quantization,type`)
-3. User selects model; script calculates `GPU_LAYERS` based on available VRAM
+2. `run-model.sh/bat` lists the `.gguf` files under `MODEL_DIR` (`find` / `dir /s`; `run-model.sh` shows a split model by its first shard only). `model-inventory.csv` is only an export (Inventory → Export; header `Index,SizeGB,Modified,Path` on Linux, `"Index","Mark","SizeGB","Modified","Path","Bytes"` on Windows) and is never read
+3. User selects model; `apply_runtime_profile` sets the `TRY1`–`TRY5` `-ngl`/`-c` profiles from GPU memory and model size
 4. `llama-server` launched with resolved flags; server ready at `http://127.0.0.1:8080`
 
 ## Non-Interactive Launch (start-referee)
@@ -21,19 +21,19 @@ Referencing these workflows when implementing or debugging the full setup → do
 # Parse flags, then launch
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -ngl) GPU_LAYERS="$2"; shift 2 ;;
-        -c)   CONTEXT_SIZE="$2"; shift 2 ;;
-        -m)   MODEL_PATH="$2"; shift 2 ;;
-        -p)   SERVER_PORT="$2"; shift 2 ;;
-        --host) SERVER_HOST="$2"; shift 2 ;;
-        *)    shift ;;
+        -ngl|--ngl)   NGL="$2"; shift 2 ;;
+        -c|--context) CTX="$2"; shift 2 ;;
+        -m|--model)   MODEL="$2"; shift 2 ;;
+        -p|--port)    PORT="$2"; shift 2 ;;
+        --host)       HOST="$2"; shift 2 ;;
+        *)            echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
 done
-# Falls back to default preset if MODEL_PATH unset
-[[ -z "$MODEL_PATH" ]] && source "$PRESET_DIR/default.env"
+# Without -m: last selection, then the default preset (default-preset.env names it), then the largest GGUF
+[[ -n "$MODEL" ]] || { load_last_selection; MODEL="${LAST_MODEL_FILE:-}"; }
 ```
 
 ## Pitfalls
-- **Preset sourcing order:** CLI flags must override preset values — source preset first, then apply parsed args
+- **Override order:** CLI flags must override preset values — the preset (read with `load_env_file`) only supplies the model; `-c`/`-ngl` are applied after `apply_runtime_profile`, and `--host`/`--port` always replace the preset's values
 - **GPU layer default of 999:** Safe for 128GB unified memory hardware; reduce to `0` for CPU-only testing
-- **Windows path quoting:** Always quote `%MODEL_PATH%` in batch — paths with spaces will break the command without quotes
+- **Windows path quoting:** Always quote `%MODEL_FILE%` in batch — paths with spaces will break the command without quotes

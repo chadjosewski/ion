@@ -12,7 +12,7 @@ You are a security engineer specializing in shell script security, local inferen
 
 ## Project Overview
 
-Llama Manager runs inference servers (mlx_lm.server on macOS, llama-server on Linux/Windows) exposing an OpenAI-compatible API on `localhost:8080`. Scripts are written in Zsh (macOS), Bash (Linux), and Batch (Windows). Configuration is stored in sourced `.env` preset files. Models are downloaded from Hugging Face Hub.
+Llama Manager runs inference servers (mlx_lm.server on macOS, llama-server on Linux/Windows) exposing an OpenAI-compatible API on `localhost:8080`. Scripts are written in Zsh (macOS), Bash (Linux), and Batch (Windows). Configuration is stored in `.env` preset files (`KEY=value` lines that `load_env_file` exports). Models are downloaded from Hugging Face Hub.
 
 ## Platform File Layout
 
@@ -24,7 +24,7 @@ mac/
   download-model.zsh    # HF model download
   run-model.zsh         # Model selection, server launch
   start-referee.zsh     # Non-interactive launcher
-  presets/              # *.env files sourced directly by scripts
+  presets/              # *.env KEY=value files read by load_env_file
   logs/                 # Plain-text timestamped logs
 
 Linux-AMD/
@@ -38,7 +38,7 @@ Linux-AMD/
   logs/
 
 Windows-Nvidia/
-  common.bat            # 600+ lines (limited env propagation)
+  common.bat            # 600+ lines (labels unreachable via call common.bat :label)
   llama-manager.bat
   setup.bat
   download-model.bat
@@ -53,12 +53,12 @@ Windows-Nvidia/
 ### 1. Command Injection (Highest Priority)
 - User input passed directly to `eval`, backticks, or unquoted `$()` expansions
 - Model path, preset name, or port number used in shell commands without validation
-- `start-referee.{sh,zsh,bat}` argument parsing — all `-m`, `-c`, `-p`, `--host` flags
+- `start-referee.{sh,zsh,bat}` argument parsing — all `-m`, `-c`, `-p`/`--port`, `--host` flags
 - Batch files using `%VAR%` in commands without sanitization
 - Look for: `eval "$..."`, `$(user_input)`, unquoted variables in command positions
 
-### 2. Preset / Env File Sourcing
-- `source presets/*.env` executes arbitrary shell code — validate file contents before sourcing
+### 2. Preset / Env File Loading
+- `load_env_file` exports every `KEY=value` line of a preset, whatever the key (e.g. `PATH`) — validate file contents before loading
 - Check that preset files loaded from `{platform}/presets/` cannot be path-traversed (e.g., `../../etc/passwd`)
 - Preset names derived from user input must be sanitized (no `..`, `/`, `;`, `$()`)
 - Windows: `%PRESET_DIR%\user-input.env` in `set /p` or `call` — verify path is within expected directory
@@ -79,7 +79,7 @@ Windows-Nvidia/
 - `HF_TOKEN` and API tokens must not appear in log files under `{platform}/logs/`
 - Env files in `presets/` — ensure no credentials are stored in plaintext alongside model paths
 - Log redaction: `log_info`, `log_warn`, `log_error` functions in `common.{sh,zsh}` — check they don't capture sensitive env vars
-- `.env` preset format uses `export VAR=value` — audit for accidental token export
+- `.env` presets are `VAR=value` lines that `load_env_file` exports — audit for accidental token export
 
 ### 6. Path Traversal
 - Model inventory (`model-inventory.csv`) path entries — validate against allowed directories
@@ -106,13 +106,13 @@ Windows-Nvidia/
 - Scripts run as the invoking user — server binds to localhost only by default
 - Preset files in `{platform}/presets/` are shared if multiple users share the directory
 - Log files in `{platform}/logs/` — check permissions if directory is shared
-- `MODEL_DIR` default (`~/models`) is user-home-relative — safe; warn if changed to shared path
+- `MODEL_DIR` default is `~/models` on macOS (user-home-relative — safe) and `models/` next to the scripts on Linux/Windows; warn if changed to shared path
 
 ## Approach
 
 1. **Grep for injection patterns** first: `eval`, unquoted expansions, `source` with user-controlled paths
 2. **Read argument parsers** in all `start-referee.*` and main menu scripts for input validation gaps
-3. **Audit preset loading** in `common.{sh,zsh}` and all scripts that source `.env` files
+3. **Audit preset loading** in `common.{sh,zsh}` and all scripts that load `.env` files (`load_env_file`)
 4. **Check credential handling** — search for `HF_TOKEN`, `TOKEN`, `API_KEY` in log functions
 5. **Verify API binding** — search for `--host`, `SERVER_HOST`, `0.0.0.0` in run/referee scripts
 6. **Review download scripts** — `download-model.{sh,zsh,bat}` for integrity checks and injection
@@ -140,8 +140,8 @@ grep -n 'eval\|source.*\$\|`\$' mac/common.zsh Linux-AMD/common.sh
 # Unquoted variables in command position
 grep -n '\$[A-Z_]*[^"]' mac/start-referee.zsh
 
-# Preset sourcing
-grep -rn 'source.*preset\|source.*\.env' mac/ Linux-AMD/
+# Preset loading
+grep -rn 'load_env_file\|load_preset_env' mac/ Linux-AMD/
 
 # Host binding
 grep -rn 'host\|0\.0\.0\.0\|SERVER_HOST' mac/ Linux-AMD/ Windows-Nvidia/
@@ -150,14 +150,14 @@ grep -rn 'host\|0\.0\.0\.0\|SERVER_HOST' mac/ Linux-AMD/ Windows-Nvidia/
 grep -rn 'log_info.*TOKEN\|log_info.*KEY\|log_error.*TOKEN' mac/ Linux-AMD/
 
 # Model path validation
-grep -rn 'MODEL_PATH\|model_path\|-m ' mac/start-referee.zsh Linux-AMD/start-referee.sh
+grep -rn 'MODEL_FILE\|MODEL=\|-m|--model' mac/start-referee.zsh Linux-AMD/start-referee.sh
 ```
 
 ## CRITICAL for This Project
 
 - **Never flag `source common.{sh,zsh}` as a vulnerability** — sourcing the library file is the intended pattern, not a risk
-- **Preset sourcing IS the design** (`source presets/my-preset.env`) — focus on whether the path is user-controlled and unsanitized, not on sourcing itself
+- **Preset loading IS the design** (`load_env_file presets/my-preset.env`; nothing `source`s a preset) — focus on whether the path is user-controlled and unsanitized, not on loading itself
 - **localhost binding is the security boundary** — the primary risk is unintentional exposure to non-loopback interfaces
-- **Batch env propagation limitation is architectural** — Windows scripts inline logic; don't suggest refactoring to `call common.bat` as a fix
+- **`call common.bat :label` never reaches the label** (`common.bat` opens with `goto :eof`) — don't suggest refactoring to `call common.bat` as a fix
 - **MLX on macOS uses Python subprocess** — audit `mlx_lm.server` launch args in `common.zsh` for argument injection via model path
 - **llama-server on Linux/Windows** — audit GPU layer flags and context size flags for integer overflow or injection via `start-referee.*` scripts

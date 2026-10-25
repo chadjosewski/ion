@@ -6,18 +6,20 @@ allowed-tools: Read, Edit, Write, Glob, Grep, Bash
 
 # Shell TUI Ops Skill
 
-Load when configuring the legacy shell TUIs, troubleshooting install/deployment, or answering env-var questions. For Herd (`desktop/`), settings live in `~/Library/Application Support/com.herd.app/settings.json` instead — see the Herd runtime file locations in the main CLAUDE.md.
+Load when configuring the legacy shell TUIs, troubleshooting install/deployment, or answering env-var questions. For Herd (`desktop/`), settings live in `com.herd.app/settings.json` under the user config dir instead (`~/Library/Application Support` on macOS, `~/.config` on Linux) — see the Herd runtime file locations in the main CLAUDE.md.
 
 ## Runtime Environment Variables (User-configurable)
+
+The macOS and Linux scripts read these from the environment; the Windows scripts set their own values at the top of each `.bat`, so an environment value there is overwritten.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `MODEL_DIR` | No | `~/models` (macOS) or `./models` (Linux/Windows) | Where to store downloaded models |
 | `PRESET_DIR` | No | `./presets` | Where to save model configurations |
 | `LOG_DIR` | No | `./logs` | Where to write execution logs |
-| `SERVER_HOST` | No | `127.0.0.1` | Bind address for inference server |
-| `SERVER_PORT` | No | `8080` | Listen port for inference server |
-| `OPEN_BROWSER` | No | `1` | Auto-open browser on server start |
+| `SERVER_HOST` | No | `127.0.0.1` | Bind address for inference server (`start-referee` takes `--host` instead) |
+| `SERVER_PORT` | No | `8080` | Listen port for inference server (`start-referee` takes `--port` instead) |
+| `OPEN_BROWSER` | No | `1` | Auto-open browser on server start (Linux only; `start-referee.sh` turns it off, macOS never reads it) |
 | `ENABLE_LOGGING` | No | `1` | Write log files (set to 0 to disable) |
 
 ## Platform-Specific Variables
@@ -35,8 +37,8 @@ Load when configuring the legacy shell TUIs, troubleshooting install/deployment,
 **Windows only:**
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LLAMA_SRC` | `C:\llama.cpp` | llama.cpp repository location |
-| `LLAMA_BUILD` | `C:\llama.cpp\build` | llama.cpp build output directory |
+| `LLAMA_SRC` | `C:\llama.cpp` | llama.cpp repository location (set at the top of each script that uses it; edit it there) |
+| `BUILD_DIR` | `C:\llama.cpp\build` | llama.cpp build output directory (`%LLAMA_SRC%\build`) |
 
 ## Example Usage
 
@@ -50,22 +52,21 @@ export LOG_DIR="/tmp/llama-logs"
 ./start-referee.sh -c 32768
 
 # Windows: Run non-interactively on port 8081
-set SERVER_PORT=8081
-start-referee.bat
+start-referee.bat --port 8081
 ```
 
 ## Deployment Notes
 
 ### macOS
 - Run setup once: `./setup.zsh` creates `~/traveller-referee-env`
-- Recommend installing shell aliases for daily use (menu option 8)
+- Setup (menu option 1) ends by offering shell aliases for daily use (`referee`, `referee-nano`, `referee-stop`, ...)
 - Optional LaunchAgent for auto-start at login (menu option 10)
 - Logs stored in `mac/logs/`, accessible via menu option 9
 - npm required for Traveller AI integration (install via `brew install node`)
 
 ### Linux
 - Run setup once: `./setup.sh` compiles llama.cpp (takes 10–20 minutes)
-- Kernel parameters applied by setup (reboot required)
+- Setup offers one kernel parameter, `ttm.pages_limit`, when the limit in effect is still the default (reboot required)
 - Optional systemd user service for auto-start (menu option 10)
 - Logs stored in `Linux-AMD/logs/`
 - npm required for Traveller AI integration (install via `sudo dnf install nodejs npm`)

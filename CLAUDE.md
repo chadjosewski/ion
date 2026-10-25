@@ -31,7 +31,7 @@ When extending local-LLM management features, default to **Herd (`desktop/`)** u
 | Runtime | Bash / Zsh / Batch | Linux / macOS / Windows | Cross-platform script execution |
 | Inference Engine | MLX (mlx-lm) | macOS | Native Apple Silicon GPU via Metal, no compilation |
 | Inference Engine | llama.cpp | Linux, Windows | GGUF quantization support, Vulkan (AMD) & CUDA (NVIDIA) |
-| Fallback Engine | Ollama | macOS (optional) | Dockerized inference for GGUF models on Apple Silicon |
+| Fallback Engine | Ollama | macOS (optional) | Native `ollama serve` (Homebrew) for GGUF models on Apple Silicon |
 | Model Format | MLX (4-bit native) | macOS | Apple Silicon optimized, full precision without conversion loss |
 | Model Format | GGUF (4-bit, 5-bit, 8-bit) | Linux, Windows | Quantized format compatible with llama.cpp |
 | Package Manager | Homebrew | macOS | Dependency installation |
@@ -74,14 +74,11 @@ Llama-Manager/
 │
 ├── Windows-Nvidia/               # Windows / NVIDIA CUDA
 │   ├── llama-manager.bat         # Main TUI menu
-│   ├── common.bat                # Standalone utilities (limited env propagation)
+│   ├── common.bat                # Shared labels, incl. doctor/presets/inventory (`call common.bat :label` never reaches them)
 │   ├── setup.bat                 # Environment setup, llama.cpp build
 │   ├── download-model.bat        # Model download via Python API
 │   ├── run-model.bat             # Model selection and server launch
 │   ├── start-referee.bat         # Non-interactive server launcher
-│   ├── doctor.bat                # Dependency verification
-│   ├── presets.bat               # Preset management
-│   ├── inventory.bat             # Model discovery
 │   ├── README-WINDOWS.md         # Platform-specific docs
 │   ├── logs/                     # Timestamped execution logs
 │   └── presets/                  # Saved model configurations (env format)
@@ -165,8 +162,6 @@ Each platform directory contains a complete, standalone implementation of Llama 
 │  download-model.sh/zsh/bat → Fetch model from HF        │
 │  run-model.sh/zsh/bat      → Select model, launch       │
 │  start-referee.sh/zsh/bat  → Non-interactive launcher   │
-│  doctor.sh/zsh/bat         → Verify dependencies        │
-│  presets.sh/zsh/bat        → Save/load configurations   │
 └─────────────────────────────────────────────────────────┘
             ↓
 ┌─────────────────────────────────────────────────────────┐
@@ -175,6 +170,7 @@ Each platform directory contains a complete, standalone implementation of Llama 
 │  - UI: banner, pause_prompt, menu selection            │
 │  - Hardware: chip detection, memory profiling           │
 │  - File I/O: ensure_dir, preset load/save              │
+│  - Menus: doctor, preset manager, inventory manager     │
 │  - Execution: run inference engine with configured args │
 └─────────────────────────────────────────────────────────┘
             ↓
@@ -195,7 +191,7 @@ Each platform directory contains a complete, standalone implementation of Llama 
 
 **Why separate implementations per platform?**
 - Shell scripting syntax differs (bash vs zsh vs batch) — no cross-platform shell code reuse
-- Hardware detection is fundamentally different (sysctl vs /proc vs wmic)
+- Hardware detection is fundamentally different (sysctl vs /proc + sysfs vs nvidia-smi + PowerShell CIM)
 - Build systems are incompatible (pip vs cmake vs Visual Studio Build Tools)
 - Driver setup varies (Metal metal-cpp vs Vulkan RADV vs CUDA SDK)
 
@@ -206,18 +202,18 @@ Each platform directory contains a complete, standalone implementation of Llama 
 
 **Why common.zsh/sh but limited common.bat?**
 - Bash/Zsh `source` naturally propagates environment to the caller
-- Batch `call file.bat :label` does NOT propagate env vars back — architectural limitation
-- Solution: Windows scripts inline their logic instead of calling common.bat; common.bat only used for internal label-to-label calls
+- Batch has no `source`, and `call file.bat :label` does NOT jump to the label: it runs the file from line 1 with `:label` as `%1`. `common.bat` opens with `goto :eof`, so `call common.bat :label` returns without running anything (variables a called batch file does set persist in the caller)
+- Solution: Windows scripts inline their logic instead of calling common.bat; the `call common.bat :label` lines the current scripts still use (logging, detection, presets, launch) do nothing
 
 **Why env files for presets instead of JSON/TOML?**
 - Shell scripts cannot parse JSON natively without external tools
-- Env files are shell-compatible — can be sourced directly (`source presets/my-preset.env`)
-- Format: `MODEL_PATH=/path/to/model.gguf`, `CONTEXT_SIZE=16384`, etc.
+- Env files need no parser — `load_env_file` (bash/zsh) and a `for /f "tokens=1,* delims=="` loop (batch) read one `KEY=value` per line, split at the first `=`; they are never `source`d (a saved value such as `GPU_NAME=Radeon 8060S Graphics (RADV GFX1151)` is not valid shell)
+- Format: `MODEL_FILE=/path/to/model.gguf`, `TRY1_CTX=16384`, etc.
 
 ### Inference Flow
 
 1. **User starts TUI** → `./llama-manager.{sh/zsh/bat}`
-2. **User selects model** → run-model script queries local inventory or downloads new
+2. **User selects model** → run-model script lists the models under `MODEL_DIR` (new ones come from download-model)
 3. **Common library detects hardware** → CPU count, RAM, GPU memory
 4. **Runtime profile applied** → GPU layers calculated based on available unified memory
 5. **Inference engine launched** → mlx_lm.server or llama-server subprocess
@@ -259,7 +255,7 @@ This is primarily a shell script project, so testing is manual and script-focuse
 
 ## Integration with Traveller AI
 
-Llama Manager exposes an OpenAI-compatible inference API at `http://localhost:8080/v1/chat/completions` that Traveller AI consumes. The legacy shell TUIs have a menu option that launches Traveller AI's Vite dev server (auto-runs `npm install` if missing). Herd's Dashboard has a "Open Traveller AI" quick action that opens the sibling Tauri app via Launch Services.
+Llama Manager exposes an OpenAI-compatible inference API at `http://localhost:8080/v1/chat/completions` that Traveller AI consumes. The legacy shell TUIs have a menu option that launches Traveller AI's Vite dev server (macOS/Linux auto-run `npm install` if `node_modules` is missing). Herd's Dashboard has a "Open Traveller AI" quick action that opens the sibling Tauri app via Launch Services.
 
 Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and polls Herd's `/v1/models` to show a "Launch Herd" banner when the server isn't running. Full details (architecture, phases, provider abstraction plan, image generation design notes) are in the **`TAI_desktop_wrap` skill** inside `Traveller_AI/.claude/skills/` — load that skill when working on anything in the Traveller_AI repo.
 
@@ -269,18 +265,18 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 |------|-------|---------|
 | `mac/common.zsh` | 1531+ | Logging, color output, chip detection, hardware profiling |
 | `Linux-AMD/common.sh` | 1530+ | Logging, Vulkan detection, kernel parameter setup |
-| `Windows-Nvidia/common.bat` | 600+ | Utilities for batch scripts (limited scope due to env var propagation issues) |
+| `Windows-Nvidia/common.bat` | 600+ | Labels for the batch scripts (unreachable from them: `call common.bat :label` stops at its `goto :eof`) |
 | `{platform}/llama-manager.*` | 200–300 | Main TUI loop and menu dispatch |
-| `{platform}/setup.*` | 300–600 | Dependency install and compilation orchestration |
-| `{platform}/run-model.*` | 200–400 | Model inventory, selection, and server launch |
-| `{platform}/start-referee.*` | 150–300 | Non-interactive server launcher with argument parsing |
+| `{platform}/setup.*` | 120–220 | Dependency install and compilation orchestration |
+| `{platform}/run-model.*` | 130–190 | Model inventory, selection, and server launch |
+| `{platform}/start-referee.*` | 210–330 | Non-interactive server launcher with argument parsing |
 
 ## Troubleshooting
 
 ### General
 - **Commands fail silently:** Check logs with menu option 9, or manually: `tail -f {platform}/logs/*.log`
-- **Port already in use:** Kill existing server (`pkill mlx_lm.server` on macOS, or use `--port 8081`)
-- **Stale cache:** Run menu option 8 (clean/reset) to remove build/preset files
+- **Port already in use:** Kill existing server (`pkill -f mlx_lm.server` on macOS, or use `--port 8081`)
+- **Stale cache:** Run menu option 8 (clean/reset) to remove build artifacts (macOS: the venv) or runtime state files; presets are kept
 - **npm not found for Traveller AI:** Install Node.js (macOS: `brew install node`, Linux: `sudo dnf install nodejs npm`, Windows: nodejs.org)
 
 ### macOS
@@ -289,7 +285,7 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 - **Path issues with npm:** Script automatically checks `/opt/homebrew/bin/npm` and `/usr/local/bin/npm`
 
 ### Linux
-- **Vulkan not detected:** Run doctor (option 7); install missing packages via `sudo dnf install vulkan-tools`
+- **Vulkan not detected:** Run doctor (option 7). `sudo dnf install vulkan-tools` only adds the `vulkaninfo` tool, not a driver; if `vulkaninfo --summary` lists only `llvmpipe`, RADV is not working: `sudo dnf install mesa-vulkan-drivers` (and check that the `amdgpu` kernel driver is loaded)
 - **Build fails with NTFS error:** Already handled by setup with `BUILD_SHARED_LIBS=OFF`
 - **Model runs on CPU instead of GPU:** `AMD_VULKAN_ICD=RADV` (exported by the scripts) only picks RADV over AMDVLK when AMDVLK is installed; it never decides GPU vs CPU. Check `vulkaninfo --summary` (driverName `radv`, not `llvmpipe`) and `llama-server --list-devices`
 

@@ -19,7 +19,7 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 | 5 | (Menu option) | Manage saved presets |
 | 6 | (Menu option) | View or refresh model inventory |
 | 7 | (Menu option) | Doctor: verify dependencies and hardware |
-| 8 | (Menu option) | Clean / Reset (remove builds, presets, etc.) |
+| 8 | (Menu option) | Clean / Reset (venv, runtime state, logs, models; presets are kept) |
 | 9 | (Menu option) | View execution logs |
 | 10 | (Menu option) | Configure LaunchAgent (auto-start at login) |
 | 11 | `./start-referee.zsh` | Quick launch without menu (non-interactive) |
@@ -34,13 +34,13 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 
 **start-referee.zsh flags:**
 ```bash
-./start-referee.zsh                # Use default preset or auto-detect
+./start-referee.zsh                # Use last selection, default preset or auto-detect
 ./start-referee.zsh --nano         # Use Nano model (smaller/faster)
 ./start-referee.zsh -m /path/to/model-dir    # Override model path
 ./start-referee.zsh -c 32768       # Context window size
 ./start-referee.zsh -p 8080        # Server port (default: 8080)
 ./start-referee.zsh --host 127.0.0.1          # Bind address
-./start-referee.zsh --ollama       # Force Ollama backend (if available)
+./start-referee.zsh --ollama       # Force Ollama backend (must be installed; serves on 11434)
 ./start-referee.zsh --benchmark    # Run benchmark and exit
 ./start-referee.zsh -h             # Show help
 ```
@@ -56,7 +56,7 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 | 5 | (Menu option) | Manage saved presets |
 | 6 | (Menu option) | View or refresh model inventory |
 | 7 | (Menu option) | Doctor: verify dependencies and hardware |
-| 8 | (Menu option) | Clean / Reset (remove builds, presets, etc.) |
+| 8 | (Menu option) | Clean / Reset (build, runtime state, logs, GGUF models; presets are kept) |
 | 9 | (Menu option) | View execution logs |
 | 10 | (Menu option) | Configure systemd user service (auto-start) |
 | 11 | `./start-referee.sh` | Quick launch without menu (non-interactive) |
@@ -71,7 +71,7 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 
 **start-referee.sh flags:**
 ```bash
-./start-referee.sh                           # Use default preset or auto-detect
+./start-referee.sh                           # Use last selection, default preset or auto-detect
 ./start-referee.sh --nano                   # Use Nano model (smaller/faster)
 ./start-referee.sh -m /path/to/model.gguf   # Override model file
 ./start-referee.sh -c 16384                 # Context window size
@@ -93,7 +93,7 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 | 5 | (Menu option) | Manage saved presets |
 | 6 | (Menu option) | View or refresh model inventory |
 | 7 | (Menu option) | Doctor: verify dependencies and hardware |
-| 8 | (Menu option) | Clean / Reset (remove builds, presets, etc.) |
+| 8 | (Menu option) | Clean / Reset (build, runtime state, logs, GGUF models; presets are kept) |
 | 9 | (Menu option) | View execution logs |
 | 10 | `start-referee.bat` | Quick launch without menu (non-interactive) |
 | 11 | (Menu option) | Launch Traveller AI client |
@@ -107,8 +107,7 @@ start-referee.bat [OPTIONS]         REM Non-interactive server launch
 
 **start-referee.bat flags:**
 ```batch
-start-referee.bat                    REM Use default preset or auto-detect
-start-referee.bat --nano             REM Use Nano model (smaller/faster)
+start-referee.bat                    REM Use last selection, default preset or auto-detect
 start-referee.bat -m C:\path\to\model.gguf  REM Override model file
 start-referee.bat -c 16384           REM Context window
 start-referee.bat -ngl 999           REM GPU layers (999 = all)
