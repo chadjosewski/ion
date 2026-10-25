@@ -728,13 +728,16 @@ _process_tree() {
 # timeout -k 5 20, it and the processes below it get SIGTERM at 20 s and SIGKILL 5 s
 # later, and the function then returns 1. Background jobs ignore Ctrl-C, so the trap
 # stops them on an interrupt. Ctrl-\ is ignored throughout, as zsh itself ignores it;
-# a command substitution would reset that, so mktemp's output is read from a pipe.
+# a command substitution would reset that, so mktemp's output is read from a pipe, in
+# one NUL-delimited read so a TMPDIR with leading spaces or newlines survives intact.
 _binary_help_text() {
     setopt local_options local_traps
     local out pid ticks=0 rc=0
     local -a tree reply
     trap '' QUIT
-    mktemp "${TMPDIR:-/tmp}/llama-help.XXXXXX" | read -r out || return 0
+    mktemp "${TMPDIR:-/tmp}/llama-help.XXXXXX" | IFS= read -r -d '' out || true
+    out=${out%$'\n'}
+    [[ -n "$out" && -f "$out" ]] || return 0
     "$1" --help > "$out" 2>&1 < /dev/null &
     pid=$!
     trap 'rm -f "$out"; _process_tree "$pid"; kill -9 "${reply[@]}" 2>/dev/null; exit 130' HUP INT TERM
