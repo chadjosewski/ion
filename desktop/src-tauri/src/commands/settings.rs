@@ -1399,8 +1399,8 @@ mod tests {
         // ... until the start limit: then it failed before llama-server ran.
         let gave_up = unit("failed", "failed", "exit-code", false);
         assert!(gave_up.gave_up_on_files() && !gave_up.waits_for_files());
-        // systemd's start timeout cut a wait short, or the start limit
-        // refused a start after give-ups: those gave up too.
+        // systemd's start timeout cut a wait short: that gave up too.
+        // start-limit-hit, listed for completeness, counts as a give-up too.
         assert!(unit("activating", "auto-restart", "timeout", false).waits_for_files());
         assert!(unit("failed", "failed", "timeout", false).gave_up_on_files());
         assert!(unit("failed", "failed", "start-limit-hit", false).gave_up_on_files());

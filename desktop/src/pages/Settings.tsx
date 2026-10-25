@@ -549,7 +549,7 @@ function describeFailure(agent: AutostartStatus, unit: UnitState): { what: strin
     unit.result === "signal" ? ": its wait for llama-server and the model was stopped or killed" : "";
   return {
     what: `The unit failed (${unit.result}) before llama-server started${how}.`,
-    todo: `then clear its start limit and start it again (systemctl --user reset-failed ${agent.label} && systemctl --user start ${agent.label}) or remove and re-install`,
+    todo: `then clear its start limit and start it again (systemctl --user reset-failed ${agent.label} && systemctl --user start --no-block ${agent.label}) or remove and re-install`,
   };
 }
 
