@@ -1,10 +1,16 @@
 use serde::Serialize;
+#[cfg(not(target_os = "macos"))]
+use std::path::Path;
 use std::path::PathBuf;
+#[cfg(not(target_os = "macos"))]
+use std::time::Duration;
 
 use crate::commands::{models, server, settings, system};
-use crate::HerdResult;
+#[cfg(not(target_os = "macos"))]
+use crate::engine::llamacpp::ServerBinary;
+use crate::{HerdError, HerdResult};
 
-#[derive(Debug, Serialize, Clone, Copy)]
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
     Pass,
@@ -39,18 +45,35 @@ pub struct DoctorReport {
 pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
     let app_settings = settings::get_settings().unwrap_or_default();
 
+    // vulkaninfo, the llama-server probes and the model scan block, so they
+    // run off the async workers.
+    let blocking_settings = app_settings.clone();
+    let (hardware, dependencies, models, integrations) = tokio::task::spawn_blocking(move || {
+        // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
+        #[cfg(target_os = "linux")]
+        system::refresh_vulkan_probe();
+        (
+            check_hardware(),
+            check_dependencies(&blocking_settings),
+            check_models(),
+            check_integrations(),
+        )
+    })
+    .await
+    .map_err(|e| HerdError::System(format!("doctor checks stopped: {e}")))?;
+
     let sections = vec![
         CheckSection {
             title: "Hardware".to_string(),
-            checks: check_hardware(),
+            checks: hardware,
         },
         CheckSection {
             title: "Dependencies".to_string(),
-            checks: check_dependencies(),
+            checks: dependencies,
         },
         CheckSection {
             title: "Models".to_string(),
-            checks: check_models(),
+            checks: models,
         },
         CheckSection {
             title: "Server".to_string(),
@@ -58,7 +81,7 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
         },
         CheckSection {
             title: "Integrations".to_string(),
-            checks: check_integrations(),
+            checks: integrations,
         },
     ];
 
@@ -112,12 +135,21 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// An error's message without the variant's prefix ("server request failed: ").
+#[cfg(not(target_os = "macos"))]
+fn error_text(e: &HerdError) -> String {
+    match e {
+        HerdError::System(msg) | HerdError::Server(msg) => msg.clone(),
+        other => other.to_string(),
+    }
+}
+
 // ========================================================================
 // Hardware
 // ========================================================================
 
 fn check_hardware() -> Vec<CheckResult> {
-    let info = match system::get_hardware_info() {
+    let info = match system::hardware_info() {
         Ok(i) => i,
         Err(e) => {
             return vec![CheckResult {
@@ -133,7 +165,8 @@ fn check_hardware() -> Vec<CheckResult> {
     let mut checks = Vec::new();
     platform_hardware_checks(&info, &mut checks);
 
-    // Memory: unified on Apple Silicon / Strix Halo, system RAM elsewhere
+    // Memory: unified on Apple Silicon. Elsewhere system RAM, plus the VRAM
+    // carve-out of an integrated GPU (Strix Halo), which MemTotal leaves out.
     let ram_status = if info.total_memory_gb >= 64 {
         CheckStatus::Pass
     } else if info.total_memory_gb >= 32 {
@@ -141,15 +174,12 @@ fn check_hardware() -> Vec<CheckResult> {
     } else {
         CheckStatus::Fail
     };
+    let (label, detail) = memory_label_and_detail(&info);
     checks.push(CheckResult {
         id: "ram".into(),
-        label: if cfg!(target_os = "macos") {
-            "Unified memory".into()
-        } else {
-            "System memory".into()
-        },
+        label,
         status: ram_status,
-        detail: format!("{} GB", info.total_memory_gb),
+        detail,
         hint: match ram_status {
             CheckStatus::Pass => None,
             CheckStatus::Warn => Some("64 GB+ recommended for 70B models and larger.".into()),
@@ -158,6 +188,27 @@ fn check_hardware() -> Vec<CheckResult> {
     });
 
     checks
+}
+
+/// The memory check's label and detail, naming what the total counts.
+fn memory_label_and_detail(info: &system::HardwareInfo) -> (String, String) {
+    match info.gpu_carveout_gb {
+        Some(carveout) => (
+            "Memory (system RAM + GPU carve-out)".into(),
+            format!(
+                "{} GB: {} GB system RAM + {carveout} GB GPU carve-out",
+                info.total_memory_gb, info.system_memory_gb
+            ),
+        ),
+        None if cfg!(target_os = "macos") => (
+            "Unified memory".into(),
+            format!("{} GB", info.total_memory_gb),
+        ),
+        None => (
+            "System memory".into(),
+            format!("{} GB", info.total_memory_gb),
+        ),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -232,21 +283,62 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
         "Herd's Linux build is tested on Fedora; other distros may need different packages.",
     ));
 
-    // Kernel params — large GTT pool so the iGPU can address most of system RAM
-    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    let has_ttm = cmdline.contains("ttm.pages_limit=");
-    checks.push(check(
-        "kernel_params",
-        "Kernel GPU memory limit",
-        has_ttm,
-        CheckStatus::Warn,
-        if has_ttm {
-            "ttm.pages_limit set".into()
-        } else {
-            "ttm.pages_limit not set — GPU limited to default GTT size".into()
-        },
-        "Run Linux-AMD/llama-manager.sh → setup to apply kernel parameters via grubby, then reboot.",
-    ));
+    // Kernel params — the TTM limit sizes GTT, the RAM the iGPU can map
+    checks.push(linux::ttm_check(read_ttm_verdict()));
+}
+
+/// The TTM limit in effect (sysfs, which also reflects amd-ttm's modprobe.d
+/// setting) against the one Linux-AMD's setup_kernel_params sets.
+#[cfg(target_os = "linux")]
+fn read_ttm_verdict() -> linux::TtmVerdict {
+    use std::fs;
+
+    let active = fs::read_to_string("/sys/module/ttm/parameters/pages_limit")
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    let mem_total_kib = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| linux::meminfo_kib(&m, "MemTotal"))
+        .unwrap_or(0);
+    // The next boot's value: grubby --update-kernel=ALL also rewrites
+    // /etc/kernel/cmdline, and a command-line value beats modprobe.d (kmod
+    // applies it last).
+    let next_boot = fs::read_to_string("/etc/kernel/cmdline")
+        .ok()
+        .and_then(|c| linux::cmdline_ttm_limit(&c))
+        .or_else(modprobe_d_ttm_limit);
+    linux::ttm_verdict(active, mem_total_kib, next_boot)
+}
+
+/// `options ttm … pages_limit=N` in modprobe.d (AMD's amd-ttm writes
+/// /etc/modprobe.d/ttm.conf). Like kmod: a file in an earlier directory hides
+/// one of the same name in a later one, files are read in name order, and the
+/// last value wins.
+#[cfg(target_os = "linux")]
+fn modprobe_d_ttm_limit() -> Option<u64> {
+    let dirs = [
+        "/etc/modprobe.d",
+        "/run/modprobe.d",
+        "/usr/local/lib/modprobe.d",
+        "/usr/lib/modprobe.d",
+    ];
+    let mut files = std::collections::BTreeMap::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if Path::new(&name).extension().is_some_and(|x| x == "conf") {
+                files.entry(name).or_insert_with(|| entry.path());
+            }
+        }
+    }
+    files
+        .values()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|text| linux::modprobe_ttm_limit(&text))
+        .last()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -266,7 +358,7 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
 // ========================================================================
 
 #[cfg(target_os = "macos")]
-fn check_dependencies() -> Vec<CheckResult> {
+fn check_dependencies(_app_settings: &settings::Settings) -> Vec<CheckResult> {
     use std::path::Path;
 
     let mut checks = Vec::new();
@@ -333,7 +425,7 @@ fn check_dependencies() -> Vec<CheckResult> {
 }
 
 #[cfg(target_os = "linux")]
-fn check_dependencies() -> Vec<CheckResult> {
+fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // dnf
@@ -348,97 +440,195 @@ fn check_dependencies() -> Vec<CheckResult> {
         "Herd's Linux setup hints assume Fedora (dnf). Install equivalents with your package manager.",
     ));
 
-    // Vulkan: one vulkaninfo --summary run feeds the device and driver checks
-    let summary = std::process::Command::new("vulkaninfo")
-        .arg("--summary")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let values = |key: &str| -> Vec<String> {
-        summary
-            .as_deref()
-            .unwrap_or("")
-            .lines()
-            .filter_map(|l| {
-                l.trim()
-                    .strip_prefix(key)
-                    .and_then(|rest| rest.split_once('='))
-                    .map(|(_, v)| v.trim().to_string())
-            })
-            .collect()
+    // Vulkan: vulkaninfo, and the device list of the llama-server Start launches
+    let probe = system::vulkan_probe();
+    let server = resolve_server(app_settings);
+    let listed = match &server {
+        Ok(bin) => list_server_devices(&bin.path),
+        Err(_) => linux::ServerDevices::NotRun,
     };
-
-    match &summary {
-        None => checks.push(check(
-            "vulkan",
-            "Vulkan device",
-            false,
-            CheckStatus::Fail,
-            "vulkaninfo not found".into(),
-            "sudo dnf install vulkan-tools mesa-vulkan-drivers",
-        )),
-        Some(_) => {
-            let device = values("deviceName")
-                .into_iter()
-                .find(|n| !n.to_ascii_lowercase().contains("llvmpipe"));
-            checks.push(check(
-                "vulkan",
-                "Vulkan device",
-                device.is_some(),
-                CheckStatus::Fail,
-                device.unwrap_or_else(|| "Only software (llvmpipe) device found".into()),
-                "sudo dnf install mesa-vulkan-drivers",
-            ));
-        }
-    }
-
+    checks.push(linux::vulkan_check(&probe, &listed));
     // RADV — Herd launches llama-server with AMD_VULKAN_ICD=RADV
-    let env_radv = std::env::var("AMD_VULKAN_ICD")
-        .map(|v| v.eq_ignore_ascii_case("RADV"))
-        .unwrap_or(false);
-    let driver_radv = values("driverName")
-        .iter()
-        .any(|d| d.to_ascii_lowercase().contains("radv"));
-    checks.push(check(
-        "radv",
-        "RADV Vulkan driver",
-        driver_radv,
-        CheckStatus::Warn,
-        if driver_radv {
-            if env_radv {
-                "radv · AMD_VULKAN_ICD=RADV".into()
-            } else {
-                "radv".into()
-            }
-        } else {
-            "RADV driver not reported by vulkaninfo".into()
-        },
-        "sudo dnf install mesa-vulkan-drivers (Herd sets AMD_VULKAN_ICD=RADV for the server).",
-    ));
+    checks.push(linux::radv_check(&probe, &listed));
 
-    checks.push(llama_server_check());
+    checks.push(llama_server_check(app_settings, &server));
     checks
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn check_dependencies() -> Vec<CheckResult> {
-    vec![llama_server_check()]
+fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
+    vec![llama_server_check(
+        app_settings,
+        &resolve_server(app_settings),
+    )]
+}
+
+/// How long `llama-server --version` and `--list-devices` may run; both load
+/// the GPU backends first.
+#[cfg(not(target_os = "macos"))]
+const SERVER_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The llama-server Start would launch, found by the same resolver.
+#[cfg(not(target_os = "macos"))]
+fn resolve_server(app_settings: &settings::Settings) -> HerdResult<ServerBinary> {
+    crate::engine::llamacpp::resolve_llama_server(app_settings.llama_server_path.as_deref())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn llama_server_check() -> CheckResult {
-    let configured = settings::get_settings().ok().and_then(|s| s.llama_server_path);
-    let found = crate::engine::llamacpp::find_llama_server(configured.as_deref());
-    check(
-        "llama_server",
-        "llama-server binary",
-        found.is_some(),
-        CheckStatus::Fail,
-        found
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Not found".into()),
-        "Build llama.cpp via Linux-AMD/llama-manager.sh → setup, or set the binary path in Settings.",
-    )
+fn llama_server_check(
+    app_settings: &settings::Settings,
+    found: &HerdResult<ServerBinary>,
+) -> CheckResult {
+    let configured = app_settings
+        .llama_server_path
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty());
+    let version = found.as_ref().ok().map(|bin| server_version(&bin.path));
+    server_binary_check(configured, found, version)
+}
+
+/// What `<llama-server> --version` gave.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug)]
+enum VersionProbe {
+    /// Its "version: …" line.
+    Version(String),
+    /// It could not run or exited with an error, and why.
+    Failed(String),
+    TimedOut,
+}
+
+#[cfg(not(target_os = "macos"))]
+fn server_version(bin: &Path) -> VersionProbe {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--version").env("AMD_VULKAN_ICD", "RADV");
+    match system::run_with_timeout(&mut cmd, SERVER_PROBE_TIMEOUT) {
+        Err(e) => VersionProbe::Failed(format!("cannot run it: {e}")),
+        Ok(None) => VersionProbe::TimedOut,
+        Ok(Some(out)) => {
+            // llama.cpp prints its build info to stderr.
+            let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
+            text.push('\n');
+            text.push_str(&String::from_utf8_lossy(&out.stdout));
+            let line = version_line(&text);
+            match (out.status.success(), line) {
+                (true, Some(line)) => VersionProbe::Version(line),
+                (true, None) => VersionProbe::Failed("--version printed nothing".into()),
+                (false, line) => VersionProbe::Failed(format!(
+                    "--version failed ({}){}",
+                    out.status,
+                    line.map(|l| format!(": {l}")).unwrap_or_default()
+                )),
+            }
+        }
+    }
+}
+
+/// The "version: …" line of llama.cpp's build info, else the first line.
+#[cfg(not(target_os = "macos"))]
+fn version_line(text: &str) -> Option<String> {
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines()
+        .find(|l| l.starts_with("version:"))
+        .or_else(|| lines().next())
+        .map(String::from)
+}
+
+/// The binary check: a Settings path Start refuses fails; otherwise the
+/// resolved path, where it came from, and its version.
+#[cfg(not(target_os = "macos"))]
+fn server_binary_check(
+    configured: bool,
+    found: &HerdResult<ServerBinary>,
+    version: Option<VersionProbe>,
+) -> CheckResult {
+    const ID: &str = "llama_server";
+    const LABEL: &str = "llama-server binary";
+    let result = |status, detail: String, hint: Option<String>| CheckResult {
+        id: ID.into(),
+        label: LABEL.into(),
+        status,
+        detail,
+        hint,
+    };
+    let bin = match found {
+        Ok(bin) => bin,
+        Err(e) if configured => {
+            return result(
+                CheckStatus::Fail,
+                error_text(e),
+                Some(
+                    "Start refuses this path too. Fix it in Settings, or clear it to auto-detect."
+                        .into(),
+                ),
+            );
+        }
+        Err(e) => {
+            let packages = if cfg!(target_os = "linux") {
+                " Setup installs the build packages; by hand: sudo dnf install vulkan-headers \
+                 vulkan-loader-devel spirv-headers-devel vulkan-tools mesa-vulkan-drivers \
+                 glslang glslc"
+            } else {
+                ""
+            };
+            return result(
+                CheckStatus::Fail,
+                "Not found".into(),
+                Some(format!("{}{packages}", error_text(e))),
+            );
+        }
+    };
+    let found_at = format!("{} ({})", bin.path.display(), bin.source.label());
+    let skipped =
+        (!bin.skipped.is_empty()).then(|| format!("Passed over: {}.", bin.skipped.join("; ")));
+    let rebuild = "Start runs this binary too. Rebuild it via Linux-AMD/llama-manager.sh → setup, \
+                   or set another binary in Settings.";
+    match version {
+        Some(VersionProbe::Version(v)) => {
+            result(CheckStatus::Pass, format!("{found_at} · {v}"), skipped)
+        }
+        Some(VersionProbe::Failed(why)) => result(
+            CheckStatus::Fail,
+            format!("{found_at}: {why}"),
+            Some(rebuild.into()),
+        ),
+        Some(VersionProbe::TimedOut) => result(
+            CheckStatus::Warn,
+            format!(
+                "{found_at}: --version did not finish within {} s",
+                SERVER_PROBE_TIMEOUT.as_secs()
+            ),
+            Some(rebuild.into()),
+        ),
+        None => result(CheckStatus::Pass, found_at, skipped),
+    }
+}
+
+/// `<llama-server> --list-devices`, run as Start runs it (AMD_VULKAN_ICD=RADV).
+#[cfg(target_os = "linux")]
+fn list_server_devices(bin: &Path) -> linux::ServerDevices {
+    use linux::ServerDevices;
+
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--list-devices").env("AMD_VULKAN_ICD", "RADV");
+    match system::run_with_timeout(&mut cmd, SERVER_PROBE_TIMEOUT) {
+        Err(e) => ServerDevices::Failed(format!("cannot run it: {e}")),
+        Ok(None) => ServerDevices::Failed(format!(
+            "it did not finish within {} s",
+            SERVER_PROBE_TIMEOUT.as_secs()
+        )),
+        Ok(Some(out)) => {
+            let listed = linux::parse_list_devices(&String::from_utf8_lossy(&out.stdout))
+                .or_else(|| linux::parse_list_devices(&String::from_utf8_lossy(&out.stderr)));
+            match listed {
+                Some(devices) => ServerDevices::Listed(devices),
+                None => ServerDevices::Failed(
+                    system::first_line(&out.stderr)
+                        .unwrap_or_else(|| format!("it printed no device list ({})", out.status)),
+                ),
+            }
+        }
+    }
 }
 
 // ========================================================================
@@ -509,7 +699,8 @@ fn check_models() -> Vec<CheckResult> {
 async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
-    // Server endpoint health (via HTTP probe — doesn't require managed child)
+    // Server endpoint health (via HTTP probe — doesn't require managed child).
+    // The endpoint is host:port as server.rs formats it, IPv6 bracketed.
     let host = app_settings.default_host.clone();
     let port = app_settings.default_port;
     match server::check_server_status(host.clone(), port).await {
@@ -522,28 +713,31 @@ async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
                 hint: None,
             });
         }
-        _ => {
+        probe => {
+            let detail = match probe {
+                Ok(s) => format!("Not running on {}", s.endpoint),
+                Err(e) => format!(
+                    "{} answers, but not with a model list: {e}",
+                    server::server_url(&host, port)
+                ),
+            };
             checks.push(CheckResult {
                 id: "server_health".into(),
                 label: "Server endpoint".into(),
                 status: CheckStatus::Warn,
-                detail: format!("Not running on {host}:{port}"),
+                detail,
                 hint: Some("Open the Server page and click Start server.".into()),
             });
         }
     }
 
     // Auto-start (LaunchAgent on macOS, systemd user unit on Linux)
-    if let Ok(status) = settings::autostart_status() {
-        if status.kind != "unsupported" {
-            let label = if status.kind == "launchagent" {
-                "LaunchAgent (auto-start)"
-            } else {
-                "systemd user unit (auto-start)"
-            };
-            checks.push(check(
+    if let Ok(status) = settings::autostart_status().await {
+        match status.kind.as_str() {
+            "unsupported" => {}
+            "launchagent" => checks.push(check(
                 "autostart",
-                label,
+                "LaunchAgent (auto-start)",
                 status.installed,
                 CheckStatus::Warn,
                 if status.installed {
@@ -552,7 +746,8 @@ async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
                     "Not installed — server won't auto-start at login".into()
                 },
                 "Install from Settings → Auto-start on login.",
-            ));
+            )),
+            _ => checks.push(linux::systemd_autostart_check(&status)),
         }
     }
 
@@ -620,4 +815,857 @@ fn check_integrations() -> Vec<CheckResult> {
     }
 
     checks
+}
+
+// ========================================================================
+// Linux check logic
+// ========================================================================
+
+/// The Linux checks' decisions, free of I/O so they are tested on every platform.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux {
+    use super::{CheckResult, CheckStatus};
+    use crate::commands::settings::AutostartStatus;
+    use crate::commands::system::vulkan::VulkanProbe;
+
+    // --------------------------------------------------------------------
+    // TTM limit (kernel parameter ttm.pages_limit)
+    // --------------------------------------------------------------------
+
+    /// RAM that Linux-AMD's setup_kernel_params leaves to the OS
+    /// (OS_MEM_RESERVE_GB=8 in common.sh), in KiB.
+    const TTM_OS_RESERVE_KIB: u64 = 8 * 1024 * 1024;
+
+    /// 4 KiB pages per GiB.
+    const PAGES_PER_GIB: u64 = 262_144;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum TtmVerdict {
+        /// No /sys/module/ttm: no GPU driver that uses TTM is loaded.
+        NotLoaded,
+        /// RAM is not above the OS reserve, so setup raises nothing.
+        TooLittleRam,
+        /// The limit in effect covers what setup sets.
+        Raised { pages: u64 },
+        /// A limit that covers it is set for the next boot.
+        RebootPending { configured: u64, active: u64 },
+        /// Lower than what setup sets; `target` is that value.
+        Low { active: u64, target: u64 },
+    }
+
+    /// A /proc/meminfo field in KiB ("MemTotal:  131072000 kB").
+    pub fn meminfo_kib(meminfo: &str, key: &str) -> Option<u64> {
+        meminfo.lines().find_map(|line| {
+            line.strip_prefix(key)?
+                .strip_prefix(':')?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+    }
+
+    /// setup_kernel_params' ttm.pages_limit: (MemTotal_KiB - reserve_KiB) / 4
+    /// KiB pages. None when RAM is not above the reserve.
+    pub fn ttm_target_pages(mem_total_kib: u64) -> Option<u64> {
+        mem_total_kib
+            .checked_sub(TTM_OS_RESERVE_KIB)
+            .map(|kib| kib / 4)
+            .filter(|&pages| pages > 0)
+    }
+
+    /// The value of the last `ttm.pages_limit=` word on a kernel command line
+    /// (the kernel applies the last one). Whole words only.
+    pub fn cmdline_ttm_limit(cmdline: &str) -> Option<u64> {
+        cmdline
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("ttm.pages_limit="))
+            .last()
+            .and_then(|v| v.trim_matches('"').parse().ok())
+    }
+
+    /// pages_limit from the `options ttm …` lines of a modprobe.d file; the
+    /// last one wins, as when the module parses its options.
+    pub fn modprobe_ttm_limit(conf: &str) -> Option<u64> {
+        conf.lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                (words.next() == Some("options") && words.next() == Some("ttm")).then_some(words)
+            })
+            .flatten()
+            .filter_map(|word| word.strip_prefix("pages_limit="))
+            .last()
+            .and_then(|v| v.trim_matches('"').parse().ok())
+    }
+
+    /// `active`: /sys/module/ttm/parameters/pages_limit. `next_boot`: the value
+    /// configured for the next boot, if any.
+    pub fn ttm_verdict(
+        active: Option<u64>,
+        mem_total_kib: u64,
+        next_boot: Option<u64>,
+    ) -> TtmVerdict {
+        let Some(active) = active else {
+            return TtmVerdict::NotLoaded;
+        };
+        let Some(target) = ttm_target_pages(mem_total_kib) else {
+            return TtmVerdict::TooLittleRam;
+        };
+        if active >= target {
+            return TtmVerdict::Raised { pages: active };
+        }
+        match next_boot {
+            Some(configured) if configured >= target => {
+                TtmVerdict::RebootPending { configured, active }
+            }
+            _ => TtmVerdict::Low { active, target },
+        }
+    }
+
+    pub fn ttm_check(verdict: TtmVerdict) -> CheckResult {
+        let gb = |pages: u64| pages / PAGES_PER_GIB;
+        let (status, detail, hint) = match verdict {
+            TtmVerdict::Raised { pages } => (
+                CheckStatus::Pass,
+                format!("TTM limit {} GB ({pages} pages)", gb(pages)),
+                None,
+            ),
+            TtmVerdict::TooLittleRam => (
+                CheckStatus::Pass,
+                "Default TTM limit: RAM is not above the 8 GB OS reserve".into(),
+                None,
+            ),
+            TtmVerdict::RebootPending { configured, active } => (
+                CheckStatus::Warn,
+                format!(
+                    "ttm.pages_limit={configured} ({} GB) is set for the next boot; {} GB in effect",
+                    gb(configured),
+                    gb(active)
+                ),
+                Some("Reboot to apply it.".to_string()),
+            ),
+            TtmVerdict::Low { active, target } => (
+                CheckStatus::Warn,
+                format!(
+                    "TTM limit {} GB, below the {} GB setup sets (RAM minus 8 GB), so GPU \
+                     memory stays capped",
+                    gb(active),
+                    gb(target)
+                ),
+                Some(format!(
+                    "Raise it, then reboot: sudo grubby --update-kernel=ALL \
+                     --args=\"ttm.pages_limit={target}\""
+                )),
+            ),
+            TtmVerdict::NotLoaded => (
+                CheckStatus::Warn,
+                "The ttm module is not loaded, so the GPU memory limit is unknown".into(),
+                Some("The amdgpu driver loads ttm; see the GPU check above.".to_string()),
+            ),
+        };
+        CheckResult {
+            id: "kernel_params".into(),
+            label: "Kernel GPU memory limit".into(),
+            status,
+            detail,
+            hint,
+        }
+    }
+
+    // --------------------------------------------------------------------
+    // Vulkan
+    // --------------------------------------------------------------------
+
+    /// What `llama-server --list-devices` printed.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum ServerDevices {
+        /// llama-server did not resolve.
+        NotRun,
+        /// It could not run, failed or timed out, and why.
+        Failed(String),
+        /// Its device lines, e.g. "Vulkan0: AMD Radeon 8060S Graphics (RADV
+        /// GFX1151) (98304 MiB, 97000 MiB free)".
+        Listed(Vec<String>),
+    }
+
+    /// The indented lines after "Available devices:" (llama.cpp
+    /// common_print_available_devices); "(none)" means no lines. None when
+    /// the output has no such list.
+    pub fn parse_list_devices(output: &str) -> Option<Vec<String>> {
+        let mut lines = output
+            .lines()
+            .skip_while(|l| l.trim() != "Available devices:");
+        lines.next()?;
+        Some(
+            lines
+                .take_while(|l| l.starts_with([' ', '\t']))
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && *l != "(none)")
+                .map(String::from)
+                .collect(),
+        )
+    }
+
+    /// A ggml Vulkan device line: "Vulkan<n>: …".
+    pub fn is_vulkan_device(line: &str) -> bool {
+        line.strip_prefix("Vulkan")
+            .and_then(|rest| rest.split_once(':'))
+            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    fn vulkan_result(status: CheckStatus, detail: String, hint: Option<String>) -> CheckResult {
+        CheckResult {
+            id: "vulkan".into(),
+            label: "Vulkan device".into(),
+            status,
+            detail,
+            hint,
+        }
+    }
+
+    /// llama-server's own device list decides when it ran; vulkaninfo
+    /// otherwise, and a missing vulkaninfo only means nothing could be checked.
+    pub fn vulkan_check(probe: &VulkanProbe, server: &ServerDevices) -> CheckResult {
+        let gpu = match probe {
+            VulkanProbe::Devices(devices) => devices.iter().find(|d| !d.is_software()),
+            _ => None,
+        };
+        if let ServerDevices::Listed(lines) = server {
+            if let Some(device) = lines.iter().find(|l| is_vulkan_device(l)) {
+                return vulkan_result(CheckStatus::Pass, device.clone(), None);
+            }
+            let (detail, hint) = match gpu {
+                Some(d) => (
+                    format!("llama-server lists no Vulkan device, though vulkaninfo sees {}", d.name),
+                    "This llama-server was built without Vulkan. Build llama.cpp via \
+                     Linux-AMD/llama-manager.sh → setup, or set a Vulkan build's path in Settings.",
+                ),
+                None => (
+                    "llama-server lists no Vulkan device".to_string(),
+                    "sudo dnf install mesa-vulkan-drivers, and check that the amdgpu driver is loaded.",
+                ),
+            };
+            return vulkan_result(CheckStatus::Fail, detail, Some(hint.into()));
+        }
+        let server_note = match server {
+            ServerDevices::Failed(why) => {
+                Some(format!("llama-server --list-devices failed: {why}"))
+            }
+            _ => None,
+        };
+        match probe {
+            VulkanProbe::Missing => vulkan_result(
+                CheckStatus::Warn,
+                "vulkaninfo not found".into(),
+                Some(join_hint(
+                    "Install vulkan-tools to verify: sudo dnf install vulkan-tools",
+                    server_note,
+                )),
+            ),
+            VulkanProbe::Failed(why) => vulkan_result(
+                CheckStatus::Warn,
+                format!("vulkaninfo failed: {why}"),
+                Some(join_hint(
+                    "sudo dnf install vulkan-tools mesa-vulkan-drivers",
+                    server_note,
+                )),
+            ),
+            VulkanProbe::Devices(_) => match gpu {
+                Some(d) => vulkan_result(CheckStatus::Pass, d.name.clone(), server_note),
+                None => vulkan_result(
+                    CheckStatus::Fail,
+                    "Only software (llvmpipe) device found".into(),
+                    Some(join_hint(
+                        "sudo dnf install mesa-vulkan-drivers",
+                        server_note,
+                    )),
+                ),
+            },
+        }
+    }
+
+    fn join_hint(hint: &str, note: Option<String>) -> String {
+        match note {
+            Some(note) => format!("{hint}. {note}."),
+            None => hint.to_string(),
+        }
+    }
+
+    pub fn radv_check(probe: &VulkanProbe, server: &ServerDevices) -> CheckResult {
+        let by_vulkaninfo = matches!(probe, VulkanProbe::Devices(devices)
+            if devices.iter().any(|d| d.driver_name.to_ascii_lowercase().contains("radv")));
+        // RADV names its devices "… (RADV <chip>)", and llama-server lists those names.
+        let by_server = matches!(server, ServerDevices::Listed(lines)
+            if lines.iter().any(|l| is_vulkan_device(l) && l.contains("(RADV ")));
+        let (status, detail, hint) = if by_vulkaninfo || by_server {
+            (CheckStatus::Pass, "radv".to_string(), None)
+        } else if *probe == VulkanProbe::Missing {
+            (
+                CheckStatus::Warn,
+                "vulkaninfo not found".to_string(),
+                Some("Install vulkan-tools to verify: sudo dnf install vulkan-tools"),
+            )
+        } else {
+            (
+                CheckStatus::Warn,
+                "RADV driver not reported by vulkaninfo".to_string(),
+                Some("sudo dnf install mesa-vulkan-drivers (Herd sets AMD_VULKAN_ICD=RADV for the server)."),
+            )
+        };
+        CheckResult {
+            id: "radv".into(),
+            label: "RADV Vulkan driver".into(),
+            status,
+            detail,
+            hint: hint.map(String::from),
+        }
+    }
+
+    // --------------------------------------------------------------------
+    // Auto-start (systemd user unit)
+    // --------------------------------------------------------------------
+
+    /// From the unit's real state (`systemctl --user show`), not just its file.
+    pub fn systemd_autostart_check(status: &AutostartStatus) -> CheckResult {
+        let logs = "See journalctl --user -u herd-server.service, then re-install it from \
+                    Settings → Auto-start on login.";
+        let (mut level, detail, mut hint) = match (&status.unit, status.installed) {
+            (_, false) => (
+                CheckStatus::Warn,
+                "Not installed — server won't auto-start at login".to_string(),
+                Some("Install from Settings → Auto-start on login.".to_string()),
+            ),
+            (None, true) => (
+                CheckStatus::Warn,
+                "Installed, but systemctl --user cannot report its state".to_string(),
+                Some("Is a systemd user session running? Check: systemctl --user status herd-server.service".into()),
+            ),
+            (Some(u), true) if u.load_state != "loaded" => (
+                CheckStatus::Warn,
+                format!("Installed but not loaded ({})", u.load_state),
+                Some("Run systemctl --user daemon-reload, or re-install from Settings.".into()),
+            ),
+            (Some(u), true) if u.active_state == "failed" => {
+                (CheckStatus::Warn, format!("Failed ({})", u.result), Some(logs.into()))
+            }
+            (Some(u), true) if u.sub_state == "auto-restart" => (
+                CheckStatus::Warn,
+                format!("Restarting after a failure ({})", u.result),
+                Some(logs.into()),
+            ),
+            (Some(u), true) if u.active_state == "active" => {
+                (CheckStatus::Pass, "Running".to_string(), None)
+            }
+            (Some(u), true) if u.active_state == "activating" => {
+                (CheckStatus::Pass, "Starting".to_string(), None)
+            }
+            (Some(u), true) if u.enabled() => (
+                CheckStatus::Pass,
+                "Enabled; starts at the next login".to_string(),
+                None,
+            ),
+            (Some(u), true) => (
+                CheckStatus::Warn,
+                format!("Installed but {} and not enabled", u.active_state),
+                Some("Re-install from Settings → Auto-start on login.".into()),
+            ),
+        };
+        if let (Some(conflict), true) = (&status.conflict, status.installed) {
+            level = CheckStatus::Warn;
+            hint = Some(match hint {
+                Some(h) => format!("{h} {conflict}"),
+                None => conflict.clone(),
+            });
+        }
+        CheckResult {
+            id: "autostart".into(),
+            label: "systemd user unit (auto-start)".into(),
+            status: level,
+            detail,
+            hint,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linux::*;
+    use super::*;
+    use crate::commands::settings::{unit::UnitState, AutostartStatus};
+    use crate::commands::system::vulkan::{VulkanDevice, VulkanProbe};
+
+    const GIB_KIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn meminfo_fields_are_read_in_kib() {
+        let meminfo =
+            "MemTotal:       131072000 kB\nMemFree:        1000 kB\nMemAvailable:   2000 kB\n";
+        assert_eq!(meminfo_kib(meminfo, "MemTotal"), Some(131_072_000));
+        assert_eq!(meminfo_kib(meminfo, "MemAvailable"), Some(2000));
+        assert_eq!(meminfo_kib(meminfo, "Mem"), None);
+        assert_eq!(meminfo_kib("", "MemTotal"), None);
+    }
+
+    #[test]
+    fn ttm_target_follows_setup_kernel_params() {
+        // (MemTotal_KiB - 8 GiB) / 4 KiB: 120 GiB of pages for exactly 128 GiB.
+        assert_eq!(ttm_target_pages(128 * GIB_KIB), Some(120 * 262_144));
+        // Strix Halo with a 96 GB carve-out: Linux sees about 31.6 GB.
+        assert_eq!(
+            ttm_target_pages(33_100_000),
+            Some((33_100_000 - 8 * GIB_KIB) / 4)
+        );
+        assert_eq!(ttm_target_pages(8 * GIB_KIB), None);
+        assert_eq!(ttm_target_pages(4 * GIB_KIB), None);
+        assert_eq!(ttm_target_pages(0), None);
+    }
+
+    #[test]
+    fn cmdline_values_are_whole_words_and_the_last_wins() {
+        let cmdline =
+            "BOOT_IMAGE=(hd0,gpt2)/vmlinuz root=UUID=x ro rhgb quiet ttm.pages_limit=31457280";
+        assert_eq!(cmdline_ttm_limit(cmdline), Some(31_457_280));
+        assert_eq!(
+            cmdline_ttm_limit("ttm.pages_limit=1 ttm.pages_limit=2\n"),
+            Some(2)
+        );
+        assert_eq!(
+            cmdline_ttm_limit("xttm.pages_limit=5 ttm.pages_limit_x=6"),
+            None
+        );
+        assert_eq!(
+            cmdline_ttm_limit("amdgpu.gttsize=1 ttm.page_pool_size=9"),
+            None
+        );
+        assert_eq!(cmdline_ttm_limit("ttm.pages_limit=lots"), None);
+        assert_eq!(cmdline_ttm_limit(""), None);
+    }
+
+    #[test]
+    fn modprobe_options_lines_are_read() {
+        // What amd-ttm writes to /etc/modprobe.d/ttm.conf.
+        assert_eq!(
+            modprobe_ttm_limit("options ttm pages_limit=26214400\n"),
+            Some(26_214_400)
+        );
+        let conf = "# raise GTT\n  options   ttm  page_pool_size=1 pages_limit=\"7\"\noptions ttm pages_limit=9\n";
+        assert_eq!(modprobe_ttm_limit(conf), Some(9));
+        assert_eq!(modprobe_ttm_limit("#options ttm pages_limit=1\n"), None);
+        assert_eq!(modprobe_ttm_limit("options amdgpu pages_limit=1\n"), None);
+        assert_eq!(modprobe_ttm_limit("options ttm page_pool_size=1\n"), None);
+        assert_eq!(modprobe_ttm_limit("blacklist ttm\n"), None);
+    }
+
+    #[test]
+    fn ttm_verdicts() {
+        let mem = 128 * GIB_KIB;
+        let target = 120 * 262_144;
+        assert_eq!(ttm_verdict(None, mem, Some(target)), TtmVerdict::NotLoaded);
+        assert_eq!(
+            ttm_verdict(Some(1), 6 * GIB_KIB, None),
+            TtmVerdict::TooLittleRam
+        );
+        assert_eq!(
+            ttm_verdict(Some(target), mem, None),
+            TtmVerdict::Raised { pages: target }
+        );
+        // The kernel default is half of RAM.
+        let default = 64 * 262_144;
+        assert_eq!(
+            ttm_verdict(Some(default), mem, None),
+            TtmVerdict::Low {
+                active: default,
+                target
+            }
+        );
+        assert_eq!(
+            ttm_verdict(Some(default), mem, Some(target)),
+            TtmVerdict::RebootPending {
+                configured: target,
+                active: default
+            }
+        );
+        // A next-boot value that still falls short is not a fix.
+        assert_eq!(
+            ttm_verdict(Some(default), mem, Some(target - 1)),
+            TtmVerdict::Low {
+                active: default,
+                target
+            }
+        );
+    }
+
+    #[test]
+    fn ttm_check_gives_the_grubby_command() {
+        let target = 120 * 262_144;
+        let low = ttm_check(TtmVerdict::Low {
+            active: 64 * 262_144,
+            target,
+        });
+        assert_eq!(low.status, CheckStatus::Warn);
+        assert!(
+            low.detail.contains("64 GB, below the 120 GB"),
+            "{}",
+            low.detail
+        );
+        assert_eq!(
+            low.hint.as_deref(),
+            Some("Raise it, then reboot: sudo grubby --update-kernel=ALL --args=\"ttm.pages_limit=31457280\"")
+        );
+        let raised = ttm_check(TtmVerdict::Raised { pages: target });
+        assert_eq!((raised.status, raised.hint), (CheckStatus::Pass, None));
+        assert_eq!(raised.detail, "TTM limit 120 GB (31457280 pages)");
+        for verdict in [
+            TtmVerdict::Low { active: 1, target },
+            TtmVerdict::Raised { pages: target },
+            TtmVerdict::RebootPending {
+                configured: target,
+                active: 1,
+            },
+            TtmVerdict::NotLoaded,
+            TtmVerdict::TooLittleRam,
+        ] {
+            let c = ttm_check(verdict);
+            assert!(!c.detail.contains("page_pool_size"));
+            assert!(!c.hint.unwrap_or_default().contains("page_pool_size"));
+        }
+    }
+
+    fn radv_gpu() -> VulkanDevice {
+        VulkanDevice {
+            vendor_id: Some(0x1002),
+            device_id: Some(0x1586),
+            device_type: "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU".into(),
+            name: "AMD Radeon 8060S Graphics (RADV GFX1151)".into(),
+            driver_name: "radv".into(),
+        }
+    }
+
+    fn llvmpipe() -> VulkanDevice {
+        VulkanDevice {
+            device_type: "PHYSICAL_DEVICE_TYPE_CPU".into(),
+            name: "llvmpipe (LLVM 20.1.8, 256 bits)".into(),
+            driver_name: "llvmpipe".into(),
+            ..VulkanDevice::default()
+        }
+    }
+
+    const LIST_DEVICES: &str = "Available devices:\n  Vulkan0: AMD Radeon 8060S Graphics (RADV GFX1151) (98304 MiB, 97000 MiB free)\n";
+
+    #[test]
+    fn list_devices_output_is_parsed() {
+        assert_eq!(
+            parse_list_devices(LIST_DEVICES),
+            Some(vec![
+                "Vulkan0: AMD Radeon 8060S Graphics (RADV GFX1151) (98304 MiB, 97000 MiB free)"
+                    .to_string()
+            ])
+        );
+        assert_eq!(
+            parse_list_devices("Available devices:\n  (none)\n"),
+            Some(vec![])
+        );
+        assert_eq!(parse_list_devices("Available devices:\n"), Some(vec![]));
+        // Lines after the indented list are not devices.
+        assert_eq!(
+            parse_list_devices("ggml_vulkan: Found 1 Vulkan devices:\nAvailable devices:\n  Vulkan0: GPU (1 MiB, 1 MiB free)\nmain: exiting\n")
+                .map(|d| d.len()),
+            Some(1)
+        );
+        assert_eq!(
+            parse_list_devices("error: invalid argument: --list-devices"),
+            None
+        );
+        assert!(is_vulkan_device("Vulkan0: x"));
+        assert!(is_vulkan_device("Vulkan12: x"));
+        assert!(!is_vulkan_device("CUDA0: x"));
+        assert!(!is_vulkan_device("Vulkan_Host: x"));
+        assert!(!is_vulkan_device("ggml_vulkan: 0 = x"));
+    }
+
+    #[test]
+    fn llama_servers_device_list_decides_the_vulkan_check() {
+        let listed = ServerDevices::Listed(parse_list_devices(LIST_DEVICES).unwrap());
+        // Passes on llama-server's list even without vulkaninfo.
+        let c = vulkan_check(&VulkanProbe::Missing, &listed);
+        assert_eq!(c.status, CheckStatus::Pass);
+        assert!(
+            c.detail.starts_with("Vulkan0: AMD Radeon 8060S"),
+            "{}",
+            c.detail
+        );
+        // A CPU-only build fails even when vulkaninfo sees the GPU.
+        let cpu_only = ServerDevices::Listed(vec![]);
+        let c = vulkan_check(&VulkanProbe::Devices(vec![radv_gpu()]), &cpu_only);
+        assert_eq!(c.status, CheckStatus::Fail);
+        assert!(c.hint.unwrap().contains("built without Vulkan"));
+        let c = vulkan_check(&VulkanProbe::Missing, &cpu_only);
+        assert_eq!(c.status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn without_llama_server_vulkaninfo_decides_and_its_absence_only_warns() {
+        let c = vulkan_check(&VulkanProbe::Missing, &ServerDevices::NotRun);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.hint.unwrap().contains("Install vulkan-tools to verify"));
+        let c = vulkan_check(
+            &VulkanProbe::Devices(vec![radv_gpu(), llvmpipe()]),
+            &ServerDevices::NotRun,
+        );
+        assert_eq!(
+            (c.status, c.detail.as_str()),
+            (
+                CheckStatus::Pass,
+                "AMD Radeon 8060S Graphics (RADV GFX1151)"
+            )
+        );
+        let c = vulkan_check(
+            &VulkanProbe::Devices(vec![llvmpipe()]),
+            &ServerDevices::NotRun,
+        );
+        assert_eq!(c.status, CheckStatus::Fail);
+        let c = vulkan_check(
+            &VulkanProbe::Failed("it did not finish within 5 s".into()),
+            &ServerDevices::Failed("cannot run it: Permission denied".into()),
+        );
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c
+            .hint
+            .unwrap()
+            .contains("--list-devices failed: cannot run it"));
+    }
+
+    #[test]
+    fn radv_is_seen_by_vulkaninfo_or_in_llama_servers_list() {
+        let listed = ServerDevices::Listed(parse_list_devices(LIST_DEVICES).unwrap());
+        assert_eq!(
+            radv_check(&VulkanProbe::Missing, &listed).status,
+            CheckStatus::Pass
+        );
+        let c = radv_check(
+            &VulkanProbe::Devices(vec![radv_gpu()]),
+            &ServerDevices::NotRun,
+        );
+        assert_eq!((c.status, c.detail.as_str()), (CheckStatus::Pass, "radv"));
+        let c = radv_check(&VulkanProbe::Missing, &ServerDevices::NotRun);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.hint.unwrap().contains("Install vulkan-tools to verify"));
+        let amdvlk = ServerDevices::Listed(vec![
+            "Vulkan0: AMD Radeon 8060S Graphics (1 MiB, 1 MiB free)".into(),
+        ]);
+        let c = radv_check(&VulkanProbe::Devices(vec![llvmpipe()]), &amdvlk);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.hint.unwrap().contains("mesa-vulkan-drivers"));
+    }
+
+    fn systemd_status(unit: Option<UnitState>, conflict: Option<&str>) -> AutostartStatus {
+        AutostartStatus {
+            kind: "systemd".into(),
+            installed: true,
+            path: "/home/u/.config/systemd/user/herd-server.service".into(),
+            label: "herd-server.service".into(),
+            loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
+            bound_preset_name: Some("Big".into()),
+            unit,
+            conflict: conflict.map(String::from),
+        }
+    }
+
+    fn unit(active: &str, sub: &str, result: &str, file: &str) -> Option<UnitState> {
+        Some(UnitState {
+            load_state: "loaded".into(),
+            active_state: active.into(),
+            sub_state: sub.into(),
+            result: result.into(),
+            unit_file_state: file.into(),
+        })
+    }
+
+    #[test]
+    fn autostart_check_reports_the_units_real_state() {
+        let state = |u: Option<UnitState>| {
+            let c = systemd_autostart_check(&systemd_status(u, None));
+            (c.status, c.detail)
+        };
+        assert_eq!(
+            state(unit("active", "running", "success", "enabled")),
+            (CheckStatus::Pass, "Running".into())
+        );
+        assert_eq!(
+            state(unit("inactive", "dead", "success", "enabled")),
+            (
+                CheckStatus::Pass,
+                "Enabled; starts at the next login".into()
+            )
+        );
+        assert_eq!(
+            state(unit("failed", "failed", "start-limit-hit", "enabled")),
+            (CheckStatus::Warn, "Failed (start-limit-hit)".into())
+        );
+        assert_eq!(
+            state(unit("activating", "auto-restart", "exit-code", "enabled")),
+            (
+                CheckStatus::Warn,
+                "Restarting after a failure (exit-code)".into()
+            )
+        );
+        assert_eq!(
+            state(unit("inactive", "dead", "success", "disabled")).0,
+            CheckStatus::Warn
+        );
+        let mut not_loaded = unit("inactive", "dead", "success", "").unwrap();
+        not_loaded.load_state = "not-found".into();
+        assert_eq!(state(Some(not_loaded)).0, CheckStatus::Warn);
+        assert_eq!(state(None).0, CheckStatus::Warn);
+
+        let mut absent = systemd_status(None, Some("TUI unit"));
+        absent.installed = false;
+        let c = systemd_autostart_check(&absent);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.detail.starts_with("Not installed"));
+    }
+
+    #[test]
+    fn autostart_check_warns_about_the_tui_unit() {
+        let c = systemd_autostart_check(&systemd_status(
+            unit("active", "running", "success", "enabled"),
+            Some("The Linux-AMD TUI's llama-server.service is enabled."),
+        ));
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert_eq!(
+            c.hint.as_deref(),
+            Some("The Linux-AMD TUI's llama-server.service is enabled.")
+        );
+    }
+
+    #[test]
+    fn memory_detail_names_the_carveout() {
+        let mut info = system::HardwareInfo {
+            cpu_name: "AMD RYZEN AI MAX+ 395".into(),
+            platform_family: "AMD RYZEN AI MAX+ 395".into(),
+            os_name: "Fedora Linux".into(),
+            os_version: "44".into(),
+            memory_bandwidth: None,
+            gpu_name: Some("AMD Radeon 8060S Graphics (RADV GFX1151)".into()),
+            gpu_memory_bytes: Some(96u64 << 30),
+            gpu_gtt_bytes: Some(15u64 << 30),
+            gpu_integrated: Some(true),
+            total_memory_gb: 127,
+            used_memory_gb: 10,
+            free_memory_gb: 117,
+            system_memory_gb: 31,
+            gpu_carveout_gb: Some(96),
+            memory_pressure: system::MemoryPressure::Normal,
+        };
+        assert_eq!(
+            memory_label_and_detail(&info),
+            (
+                "Memory (system RAM + GPU carve-out)".to_string(),
+                "127 GB: 31 GB system RAM + 96 GB GPU carve-out".to_string()
+            )
+        );
+        info.gpu_carveout_gb = None;
+        info.total_memory_gb = 31;
+        let (label, detail) = memory_label_and_detail(&info);
+        assert_eq!(detail, "31 GB");
+        if !cfg!(target_os = "macos") {
+            assert_eq!(label, "System memory");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    mod binary {
+        use super::*;
+        use crate::engine::llamacpp::ServerSource;
+
+        fn found(skipped: Vec<String>) -> HerdResult<ServerBinary> {
+            Ok(ServerBinary {
+                path: PathBuf::from("/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server"),
+                source: ServerSource::LlamaManager,
+                skipped,
+            })
+        }
+
+        #[test]
+        fn a_settings_path_start_refuses_fails() {
+            let err = Err(HerdError::Server(
+                "llama-server not found at /opt/x (set in Settings).".into(),
+            ));
+            let c = server_binary_check(true, &err, None);
+            assert_eq!(c.status, CheckStatus::Fail);
+            assert_eq!(
+                c.detail,
+                "llama-server not found at /opt/x (set in Settings)."
+            );
+            assert!(c.hint.unwrap().contains("Start refuses this path too"));
+        }
+
+        #[test]
+        fn a_missing_binary_hints_at_the_build_packages() {
+            let err = Err(HerdError::Server(
+                "llama-server not found. Build it via setup.".into(),
+            ));
+            let c = server_binary_check(false, &err, None);
+            assert_eq!(
+                (c.status, c.detail.as_str()),
+                (CheckStatus::Fail, "Not found")
+            );
+            let hint = c.hint.unwrap();
+            assert!(
+                hint.starts_with("llama-server not found. Build it via setup."),
+                "{hint}"
+            );
+            if cfg!(target_os = "linux") {
+                assert!(hint.contains("spirv-headers-devel"), "{hint}");
+                assert!(hint.contains("vulkan-tools"), "{hint}");
+            }
+        }
+
+        #[test]
+        fn the_resolved_binary_shows_its_source_and_version() {
+            let v = VersionProbe::Version("version: 8702 (c5ce4bc22)".into());
+            let c = server_binary_check(false, &found(vec![]), Some(v));
+            assert_eq!(c.status, CheckStatus::Pass);
+            assert_eq!(
+                c.detail,
+                "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server (Llama-Manager build) · \
+                 version: 8702 (c5ce4bc22)"
+            );
+            assert_eq!(c.hint, None);
+
+            let skipped =
+                vec!["/tmp/Linux-AMD/build/bin/llama-server: /tmp is world-writable".to_string()];
+            let v = VersionProbe::Version("version: 1".into());
+            let c = server_binary_check(false, &found(skipped), Some(v));
+            assert_eq!(c.status, CheckStatus::Pass);
+            assert!(c.hint.unwrap().starts_with("Passed over: /tmp/"));
+
+            let v =
+                VersionProbe::Failed("--version failed (exit status: 127): libvulkan.so.1".into());
+            let c = server_binary_check(false, &found(vec![]), Some(v));
+            assert_eq!(c.status, CheckStatus::Fail);
+            assert!(c.detail.ends_with("libvulkan.so.1"), "{}", c.detail);
+            let c = server_binary_check(false, &found(vec![]), Some(VersionProbe::TimedOut));
+            assert_eq!(c.status, CheckStatus::Warn);
+        }
+
+        #[test]
+        fn version_lines_old_and_new() {
+            // b8702 and earlier.
+            assert_eq!(
+                version_line("version: 8702 (c5ce4bc22)\nbuilt with cc (GCC) 15.2.1 for x86_64-redhat-linux\n").as_deref(),
+                Some("version: 8702 (c5ce4bc22)")
+            );
+            // Master prints the version string with the build number and commit.
+            assert_eq!(
+                version_line("ggml_vulkan: Found 1 Vulkan devices:\nversion: b11869 (build 11869, commit d327bf1f)\n").as_deref(),
+                Some("version: b11869 (build 11869, commit d327bf1f)")
+            );
+            assert_eq!(
+                version_line("\nllama-server: error while loading shared libraries\n").as_deref(),
+                Some("llama-server: error while loading shared libraries")
+            );
+            assert_eq!(version_line(" \n"), None);
+        }
+    }
 }

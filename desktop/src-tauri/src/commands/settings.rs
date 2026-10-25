@@ -1,10 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use tauri::State;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::process::Command;
+use tokio::process::Command;
 
 use crate::commands::presets;
+use crate::state::AppState;
 use crate::{HerdError, HerdResult};
 
 #[cfg(target_os = "macos")]
@@ -59,9 +63,34 @@ pub struct AutostartStatus {
     pub installed: bool,
     pub path: String,
     pub label: String,
-    /// launchctl list succeeds (macOS) / systemctl --user is-active (Linux).
+    /// launchctl list succeeds (macOS) / the unit's ActiveState is active (Linux).
     pub loaded: bool,
     pub bound_preset_name: Option<String>,
+    /// systemd: the installed unit as `systemctl --user show` reports it; None
+    /// when the user manager cannot be reached.
+    pub unit: Option<unit::UnitState>,
+    /// systemd: why the Linux-AMD TUI's llama-server.service conflicts with
+    /// Herd's unit, when it is enabled or running.
+    pub conflict: Option<String>,
+}
+
+/// What `install_autostart` did.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AutostartInstall {
+    /// Installed. `note` says when the server starts if it did not start now.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    Installed {
+        autostart: AutostartStatus,
+        note: Option<String>,
+    },
+    /// Nothing changed: the Linux-AMD TUI's llama-server.service is enabled or
+    /// running. Install again with `confirm_conflict` to go ahead anyway.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    ConfirmConflict {
+        autostart: AutostartStatus,
+        conflict: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -214,20 +243,26 @@ pub fn clear_all_presets() -> HerdResult<()> {
 // ========================================================================
 // Auto-start commands
 // ========================================================================
+//
+// Async, because systemctl and launchctl block: Tauri runs synchronous
+// commands on the main thread.
 
 #[tauri::command]
-pub fn get_autostart_status() -> HerdResult<AutostartStatus> {
-    autostart_status()
+pub async fn get_autostart_status() -> HerdResult<AutostartStatus> {
+    autostart_status().await
 }
 
 #[tauri::command]
-pub fn install_autostart() -> HerdResult<AutostartStatus> {
-    install_autostart_impl()
+pub async fn install_autostart(
+    state: State<'_, AppState>,
+    confirm_conflict: bool,
+) -> HerdResult<AutostartInstall> {
+    install_autostart_impl(&state, confirm_conflict).await
 }
 
 #[tauri::command]
-pub fn uninstall_autostart() -> HerdResult<AutostartStatus> {
-    uninstall_autostart_impl()
+pub async fn uninstall_autostart() -> HerdResult<AutostartStatus> {
+    uninstall_autostart_impl().await
 }
 
 // ------------------------------------------------------------------------
@@ -251,7 +286,7 @@ fn xml_escape(s: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
+pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
     let plist_path = launchagent_plist_path()?;
     let installed = plist_path.exists();
 
@@ -260,6 +295,7 @@ pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
         Command::new("launchctl")
             .args(["list", LAUNCHAGENT_LABEL])
             .output()
+            .await
             .map(|o| o.status.success())
             .unwrap_or(false)
     } else {
@@ -280,11 +316,16 @@ pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
         label: LAUNCHAGENT_LABEL.to_string(),
         loaded,
         bound_preset_name,
+        unit: None,
+        conflict: None,
     })
 }
 
 #[cfg(target_os = "macos")]
-fn install_autostart_impl() -> HerdResult<AutostartStatus> {
+async fn install_autostart_impl(
+    _state: &AppState,
+    _confirm_conflict: bool,
+) -> HerdResult<AutostartInstall> {
     let preset = default_preset_config()?;
 
     let python = crate::engine::mlx::venv_dir()
@@ -349,6 +390,7 @@ fn install_autostart_impl() -> HerdResult<AutostartStatus> {
     let bootstrap_ok = Command::new("launchctl")
         .args(["bootstrap", &domain, plist_path.to_string_lossy().as_ref()])
         .status()
+        .await
         .map(|s| s.success())
         .unwrap_or(false);
 
@@ -356,14 +398,18 @@ fn install_autostart_impl() -> HerdResult<AutostartStatus> {
         // Ignore failure silently here; some macOS versions return non-zero if already loaded
         let _ = Command::new("launchctl")
             .args(["load", plist_path.to_string_lossy().as_ref()])
-            .status();
+            .status()
+            .await;
     }
 
-    autostart_status()
+    Ok(AutostartInstall::Installed {
+        autostart: autostart_status().await?,
+        note: None,
+    })
 }
 
 #[cfg(target_os = "macos")]
-fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
+async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
     let plist_path = launchagent_plist_path()?;
 
     if plist_path.exists() {
@@ -372,14 +418,16 @@ fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
         // bootout (modern) then fallback to unload
         let _ = Command::new("launchctl")
             .args(["bootout", &format!("{domain}/{LAUNCHAGENT_LABEL}")])
-            .status();
+            .status()
+            .await;
         let _ = Command::new("launchctl")
             .args(["unload", plist_path.to_string_lossy().as_ref()])
-            .status();
+            .status()
+            .await;
         fs::remove_file(&plist_path)?;
     }
 
-    autostart_status()
+    autostart_status().await
 }
 
 // Minimal libc getuid shim — avoid adding the libc crate for one call.
@@ -397,6 +445,24 @@ unsafe fn libc_getuid() -> u32 {
 // Linux: systemd user unit
 // ------------------------------------------------------------------------
 
+/// The Linux-AMD TUI's unit (common.sh install_systemd_service). It runs its
+/// own llama-server, on port 8080 by default like Herd's.
+#[cfg(target_os = "linux")]
+const TUI_UNIT: &str = "llama-server.service";
+
+/// How long one `systemctl --user` call may take.
+#[cfg(target_os = "linux")]
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a freshly started unit runs before its state is read, so a
+/// server that fails at once shows as failed rather than running.
+#[cfg(target_os = "linux")]
+const START_SETTLE: Duration = Duration::from_secs(1);
+
+/// A listener answers a loopback connect at once.
+#[cfg(target_os = "linux")]
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
 #[cfg(target_os = "linux")]
 fn systemd_unit_path() -> HerdResult<PathBuf> {
     let dir = dirs::config_dir()
@@ -406,39 +472,73 @@ fn systemd_unit_path() -> HerdResult<PathBuf> {
     Ok(dir.join(SYSTEMD_UNIT))
 }
 
-/// Quote one ExecStart/Environment word for systemd: double quotes, escape
-/// backslash and quote, and double `%` / `$` so specifiers are not expanded.
+/// `systemctl --user <args>` with its output captured, or why it did not run.
 #[cfg(target_os = "linux")]
-fn systemd_quote(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%")
-        .replace('$', "$$");
-    format!("\"{escaped}\"")
-}
-
-#[cfg(target_os = "linux")]
-fn systemctl_user(args: &[&str]) -> bool {
-    Command::new("systemctl")
+async fn systemctl_user(args: &[&str]) -> Result<std::process::Output, String> {
+    let run = Command::new("systemctl")
         .arg("--user")
         .args(args)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(SYSTEMCTL_TIMEOUT, run).await {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(e)) => Err(format!("systemctl --user {}: {e}", args.join(" "))),
+        Err(_) => Err(format!(
+            "systemctl --user {} did not finish within {} s",
+            args.join(" "),
+            SYSTEMCTL_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// `systemctl --user <args>`, which must succeed. The error carries
+/// systemctl's own message, then `hint`.
+#[cfg(target_os = "linux")]
+async fn systemctl_ok(args: &[&str], hint: &str) -> HerdResult<()> {
+    let out = systemctl_user(args)
+        .await
+        .map_err(|e| HerdError::System(format!("{e}. {hint}")))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let why = match stderr.trim() {
+        "" => String::new(),
+        msg => format!(": {msg}"),
+    };
+    Err(HerdError::System(format!(
+        "systemctl --user {} failed{why}. {hint}",
+        args.join(" ")
+    )))
+}
+
+/// Herd's unit and the TUI's, as `systemctl --user show` reports them. Empty
+/// when the user manager cannot be reached.
+#[cfg(target_os = "linux")]
+async fn unit_states() -> std::collections::BTreeMap<String, unit::UnitState> {
+    let show = [
+        "show",
+        SYSTEMD_UNIT,
+        TUI_UNIT,
+        "--property=Id,LoadState,ActiveState,SubState,Result,UnitFileState",
+    ];
+    match systemctl_user(&show).await {
+        Ok(out) if out.status.success() => unit::parse_show(&String::from_utf8_lossy(&out.stdout)),
+        _ => Default::default(),
+    }
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
+pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
     let unit_path = systemd_unit_path()?;
     let installed = unit_path.exists();
 
-    let loaded = installed
-        && Command::new("systemctl")
-            .args(["--user", "is-active", "--quiet", SYSTEMD_UNIT])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+    let mut states = unit_states().await;
+    let unit = states.remove(SYSTEMD_UNIT).filter(|_| installed);
+    let conflict = states
+        .remove(TUI_UNIT)
+        .and_then(|tui| unit::tui_conflict(&tui));
 
     let bound_preset_name = if installed {
         read_bound_preset(&unit_path, "# herd-preset:", "")
@@ -451,17 +551,97 @@ pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
         installed,
         path: unit_path.to_string_lossy().into_owned(),
         label: SYSTEMD_UNIT.to_string(),
-        loaded,
+        loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
         bound_preset_name,
+        unit,
+        conflict,
     })
 }
 
 #[cfg(target_os = "linux")]
-fn install_autostart_impl() -> HerdResult<AutostartStatus> {
+async fn install_autostart_impl(
+    state: &AppState,
+    confirm_conflict: bool,
+) -> HerdResult<AutostartInstall> {
+    use crate::commands::server::server_url;
+    use crate::state::ServerPhase;
+
+    let preset = default_preset_config()?;
+    let (host, port) = (preset.host.clone(), preset.port);
+    // Building the engine's command can probe llama-server --help, which blocks.
+    let unit = tokio::task::spawn_blocking(move || herd_unit_text(&preset))
+        .await
+        .map_err(|e| HerdError::System(format!("building the unit stopped: {e}")))??;
+
+    let before = autostart_status().await?;
+    if let Some(conflict) = before.conflict.clone().filter(|_| !confirm_conflict) {
+        return Ok(AutostartInstall::ConfirmConflict {
+            autostart: before,
+            conflict,
+        });
+    }
+
+    // Started now, the unit could only fail to bind a port that is taken and
+    // restart until its start limit, so it is enabled for the next login.
+    let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
+    let taken = !herd_server && port_accepts(&host, port).await;
+
+    let unit_path = systemd_unit_path()?;
+    fs::write(&unit_path, unit)?;
+    systemctl_ok(&["daemon-reload"], "Is a systemd user session running?").await?;
+
+    let logs = format!("Check: journalctl --user -u {SYSTEMD_UNIT}");
+    let note = if herd_server || taken {
+        systemctl_ok(&["enable", SYSTEMD_UNIT], &logs).await?;
+        let why = if herd_server {
+            "Herd's own server is running".to_string()
+        } else {
+            format!("something already answers at {}", server_url(&host, port))
+        };
+        Some(format!(
+            "Enabled without starting it now: {why}. It starts at your next login. To start \
+             it sooner, stop that server, then run: systemctl --user start {SYSTEMD_UNIT}"
+        ))
+    } else {
+        systemctl_ok(&["enable", "--now", SYSTEMD_UNIT], &logs).await?;
+        tokio::time::sleep(START_SETTLE).await;
+        None
+    };
+
+    Ok(AutostartInstall::Installed {
+        autostart: autostart_status().await?,
+        note,
+    })
+}
+
+/// Whether something accepts connections where a server bound to host:port
+/// answers (server_url maps a wildcard bind to loopback).
+#[cfg(target_os = "linux")]
+async fn port_accepts(host: &str, port: u16) -> bool {
+    let url = crate::commands::server::server_url(host, port);
+    let Some(target) = reqwest::Url::parse(&url).ok().and_then(|u| {
+        u.host_str()
+            .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string())
+    }) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(
+            PORT_PROBE_TIMEOUT,
+            tokio::net::TcpStream::connect((target.as_str(), port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+/// The unit for `preset`, from the engine's own command so it runs what the
+/// Server page launches. Blocking: building the command can probe the binary.
+#[cfg(target_os = "linux")]
+fn herd_unit_text(preset: &presets::Preset) -> HerdResult<String> {
     use crate::commands::server::ServerConfig;
     use crate::engine::{ActiveEngine, InferenceEngine};
 
-    let preset = default_preset_config()?;
     let config = ServerConfig {
         model_path: preset.model_path.clone(),
         host: preset.host.clone(),
@@ -471,71 +651,255 @@ fn install_autostart_impl() -> HerdResult<AutostartStatus> {
         threads: preset.threads,
         extra_args: preset.extra_args.clone(),
     };
-
-    // Reuse the engine's command so the unit matches what the Server page launches.
     let cmd = ActiveEngine::build_command(&config)?;
     let std_cmd = cmd.as_std();
 
-    let mut exec = vec![systemd_quote(&std_cmd.get_program().to_string_lossy())];
-    for arg in std_cmd.get_args() {
-        exec.push(systemd_quote(&arg.to_string_lossy()));
-    }
+    // systemd needs an absolute program path. A relative Settings path is
+    // relative to Herd's working directory, as when Start launches it.
+    let program = std::path::Path::new(std_cmd.get_program());
+    let program = if program.is_absolute() {
+        program.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(program)
+    };
+    let args = std_cmd
+        .get_args()
+        .map(|a| utf8(a, "llama-server argument"))
+        .collect::<HerdResult<Vec<_>>>()?;
+    let envs = std_cmd
+        .get_envs()
+        .filter_map(|(key, value)| Some((key, value?)))
+        .map(|(key, value)| {
+            Ok((
+                utf8(key, "environment variable")?,
+                utf8(value, "environment variable")?,
+            ))
+        })
+        .collect::<HerdResult<Vec<_>>>()?;
+    unit::unit_text(
+        &preset.name,
+        &utf8(program.as_os_str(), "llama-server path")?,
+        &args,
+        &envs,
+    )
+}
 
-    let mut env_lines = String::new();
-    for (key, value) in std_cmd.get_envs() {
-        if let Some(value) = value {
-            let pair = format!("{}={}", key.to_string_lossy(), value.to_string_lossy());
-            env_lines.push_str(&format!("Environment={}\n", systemd_quote(&pair)));
-        }
-    }
-
-    let preset_name = preset.name.replace(['\r', '\n'], " ");
-    let unit = format!(
-        "# herd-preset: {preset_name}\n\
-         [Unit]\n\
-         Description=Herd inference server\n\
-         After=network.target\n\
-         \n\
-         [Service]\n\
-         Type=simple\n\
-         {env_lines}\
-         ExecStart={exec}\n\
-         Restart=on-failure\n\
-         RestartSec=5\n\
-         \n\
-         [Install]\n\
-         WantedBy=default.target\n",
-        exec = exec.join(" "),
-    );
-
-    let unit_path = systemd_unit_path()?;
-    fs::write(&unit_path, unit)?;
-
-    if !systemctl_user(&["daemon-reload"]) {
-        return Err(HerdError::System(
-            "systemctl --user daemon-reload failed. Is a systemd user session running?".into(),
-        ));
-    }
-    if !systemctl_user(&["enable", "--now", SYSTEMD_UNIT]) {
-        return Err(HerdError::System(format!(
-            "systemctl --user enable --now {SYSTEMD_UNIT} failed. Check: journalctl --user -u {SYSTEMD_UNIT}"
-        )));
-    }
-
-    autostart_status()
+/// `s` as UTF-8. A unit file is text, and a lossy conversion would point the
+/// unit at another file.
+#[cfg(target_os = "linux")]
+fn utf8(s: &std::ffi::OsStr, what: &str) -> HerdResult<String> {
+    s.to_str().map(String::from).ok_or_else(|| {
+        HerdError::System(format!(
+            "Auto-start cannot write this {what} into a systemd unit, because it is not valid \
+             UTF-8: {}",
+            s.to_string_lossy()
+        ))
+    })
 }
 
 #[cfg(target_os = "linux")]
-fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
+async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
     let unit_path = systemd_unit_path()?;
 
     if unit_path.exists() {
-        let _ = systemctl_user(&["disable", "--now", SYSTEMD_UNIT]);
+        let _ = systemctl_user(&["disable", "--now", SYSTEMD_UNIT]).await;
         fs::remove_file(&unit_path)?;
-        let _ = systemctl_user(&["daemon-reload"]);
+        let _ = systemctl_user(&["daemon-reload"]).await;
     }
 
-    autostart_status()
+    autostart_status().await
+}
+
+/// Herd's systemd user unit: its text, the quoting each kind of value needs,
+/// and `systemctl show` parsing. Free of I/O, so it is tested on every platform.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod unit {
+    use serde::Serialize;
+    use std::collections::BTreeMap;
+
+    use crate::{HerdError, HerdResult};
+
+    /// A unit as `systemctl --user show` reports it.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+    pub struct UnitState {
+        /// "loaded", or e.g. "not-found" before a daemon-reload.
+        pub load_state: String,
+        /// "active", "activating" (also between restarts), "inactive", "failed", …
+        pub active_state: String,
+        /// e.g. "running", "auto-restart", "dead", "failed".
+        pub sub_state: String,
+        /// How the last run ended: "success", "exit-code", "signal", "start-limit-hit", …
+        pub result: String,
+        /// "enabled", "disabled", "static", …; empty without a unit file.
+        pub unit_file_state: String,
+    }
+
+    impl UnitState {
+        /// Starts at login.
+        pub fn enabled(&self) -> bool {
+            self.unit_file_state.starts_with("enabled")
+        }
+
+        /// Running, starting, or waiting to restart after a failure.
+        pub fn running(&self) -> bool {
+            matches!(
+                self.active_state.as_str(),
+                "active" | "activating" | "reloading" | "refreshing"
+            )
+        }
+    }
+
+    /// The herd-server.service text; `program` must be absolute.
+    ///
+    /// There is no After=network.target: that target exists only in the
+    /// system manager, and the server binds loopback by default. RestartSec=5
+    /// never reaches systemd's default start limit (5 starts in 10 s), so a
+    /// server that keeps failing would restart forever; StartLimitIntervalSec
+    /// and StartLimitBurst stop it after 5 failed starts in 5 minutes.
+    pub fn unit_text(
+        preset_name: &str,
+        program: &str,
+        args: &[String],
+        envs: &[(String, String)],
+    ) -> HerdResult<String> {
+        let preset_name = single_line(preset_name, "preset name")?;
+        let mut exec = vec![exec_program(program)?];
+        for arg in args {
+            exec.push(systemd_quote(arg)?);
+        }
+        let mut env_lines = String::new();
+        for (key, value) in envs {
+            let assignment = systemd_env_quote(&format!("{key}={value}"))?;
+            env_lines.push_str(&format!("Environment={assignment}\n"));
+        }
+        Ok(format!(
+            "# herd-preset: {preset_name}\n\
+             [Unit]\n\
+             Description=Herd inference server\n\
+             StartLimitIntervalSec=300\n\
+             StartLimitBurst=5\n\
+             \n\
+             [Service]\n\
+             Type=simple\n\
+             {env_lines}\
+             ExecStart={exec}\n\
+             Restart=on-failure\n\
+             RestartSec=5\n\
+             \n\
+             [Install]\n\
+             WantedBy=default.target\n",
+            exec = exec.join(" "),
+        ))
+    }
+
+    /// The ExecStart program word (argv[0]). systemd expands only
+    /// %-specifiers in it, never $VARS, and refuses quotes, backslashes and
+    /// control characters there however they are escaped (from v261 also
+    /// * ? [). Whitespace is refused as well, so the word is never quoted and
+    /// `%` → `%%` is its only escape.
+    pub fn exec_program(path: &str) -> HerdResult<String> {
+        let refused = path.chars().find_map(|c| match c {
+            '"' | '\'' => Some("quotes"),
+            '\\' => Some("backslashes"),
+            '*' | '?' | '[' => Some("the glob characters * ? ["),
+            c if c.is_control() => Some("control characters"),
+            c if c.is_whitespace() => Some("whitespace"),
+            _ => None,
+        });
+        if let Some(what) = refused {
+            return Err(HerdError::System(format!(
+                "Auto-start cannot use {path:?} as the program of a systemd unit: it contains \
+                 {what}. Move llama-server to a path without quotes, backslashes, control \
+                 characters, whitespace or * ? [, and set that path in Settings."
+            )));
+        }
+        if !path.starts_with('/') {
+            return Err(HerdError::System(format!(
+                "Auto-start needs an absolute llama-server path, not {path:?}."
+            )));
+        }
+        Ok(path.replace('%', "%%"))
+    }
+
+    /// Quote one ExecStart argument (argv[1..]): double quotes, backslash
+    /// and quote escaped, `%` doubled against specifier expansion and `$`
+    /// doubled against variable expansion.
+    pub fn systemd_quote(s: &str) -> HerdResult<String> {
+        let s = single_line(s, "llama-server argument")?;
+        Ok(format!("\"{}\"", escape(s).replace('$', "$$")))
+    }
+
+    /// Quote one Environment= assignment like an argument but leave `$`
+    /// alone: there "the "$" character has no special meaning" (systemd.exec(5)).
+    pub fn systemd_env_quote(s: &str) -> HerdResult<String> {
+        let s = single_line(s, "environment variable")?;
+        Ok(format!("\"{}\"", escape(s)))
+    }
+
+    /// Backslash and double quote escaped, `%` doubled.
+    fn escape(s: &str) -> String {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    }
+
+    /// systemd ends a setting at a line break, so one inside a value would
+    /// start a directive of its own: refuse it.
+    fn single_line<'a>(s: &'a str, what: &str) -> HerdResult<&'a str> {
+        if s.contains(['\n', '\r']) {
+            return Err(HerdError::System(format!(
+                "Auto-start cannot write this {what} into a systemd unit, because it contains \
+                 a line break: {s:?}"
+            )));
+        }
+        Ok(s)
+    }
+
+    /// `systemctl show -p Id,…` output for one or more units: a block of
+    /// Key=value lines per unit, blocks separated by blank lines. Keyed by Id.
+    pub fn parse_show(text: &str) -> BTreeMap<String, UnitState> {
+        let mut units = BTreeMap::new();
+        for block in text.split("\n\n") {
+            let mut id = None;
+            let mut state = UnitState::default();
+            for line in block.lines() {
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                let value = value.trim().to_string();
+                match key.trim() {
+                    "Id" => id = Some(value),
+                    "LoadState" => state.load_state = value,
+                    "ActiveState" => state.active_state = value,
+                    "SubState" => state.sub_state = value,
+                    "Result" => state.result = value,
+                    "UnitFileState" => state.unit_file_state = value,
+                    _ => {}
+                }
+            }
+            if let Some(id) = id {
+                units.insert(id, state);
+            }
+        }
+        units
+    }
+
+    /// Why the Linux-AMD TUI's unit conflicts with Herd's, if it does: it
+    /// starts its own llama-server, on port 8080 by default.
+    pub fn tui_conflict(tui: &UnitState) -> Option<String> {
+        let state = match (tui.enabled(), tui.running()) {
+            (true, true) => "enabled and running",
+            (true, false) => "enabled",
+            (false, true) => "running",
+            (false, false) => return None,
+        };
+        Some(format!(
+            "The Linux-AMD TUI's llama-server.service is {state}. It runs its own llama-server, \
+             on port 8080 by default, so with both units the two servers fight over the port \
+             and the GPU memory. Keep one; to turn the TUI's off: systemctl --user disable \
+             --now llama-server.service"
+        ))
+    }
 }
 
 // ------------------------------------------------------------------------
@@ -543,7 +907,7 @@ fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
 // ------------------------------------------------------------------------
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
+pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
     Ok(AutostartStatus {
         kind: "unsupported".into(),
         installed: false,
@@ -551,17 +915,218 @@ pub(crate) fn autostart_status() -> HerdResult<AutostartStatus> {
         label: String::new(),
         loaded: false,
         bound_preset_name: None,
+        unit: None,
+        conflict: None,
     })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn install_autostart_impl() -> HerdResult<AutostartStatus> {
+async fn install_autostart_impl(
+    _state: &AppState,
+    _confirm_conflict: bool,
+) -> HerdResult<AutostartInstall> {
     Err(HerdError::System(
         "Auto-start is not supported on this platform.".into(),
     ))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
-    autostart_status()
+async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
+    autostart_status().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unit::{
+        exec_program, parse_show, systemd_env_quote, systemd_quote, tui_conflict, unit_text,
+        UnitState,
+    };
+
+    #[test]
+    fn program_word_doubles_percent_and_nothing_else() {
+        let bin = "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server";
+        assert_eq!(exec_program(bin).unwrap(), bin);
+        assert_eq!(
+            exec_program("/data/100%/llama-server").unwrap(),
+            "/data/100%%/llama-server"
+        );
+        // systemd never expands $ in the program word, so it is not doubled.
+        assert_eq!(
+            exec_program("/opt/a$b/llama-server").unwrap(),
+            "/opt/a$b/llama-server"
+        );
+    }
+
+    #[test]
+    fn program_word_refuses_what_a_unit_cannot_run() {
+        for (path, what) in [
+            ("/opt/My Models/llama-server", "whitespace"),
+            ("/opt/a\u{a0}b/llama-server", "whitespace"),
+            ("/opt/it's/llama-server", "quotes"),
+            ("/opt/a\"b/llama-server", "quotes"),
+            (r"/opt/a\b/llama-server", "backslashes"),
+            ("/opt/a\nb/llama-server", "control characters"),
+            ("/opt/a\tb/llama-server", "control characters"),
+            ("/opt/a\u{7f}b/llama-server", "control characters"),
+            ("/opt/llama-*/llama-server", "glob characters"),
+            ("/opt/v?/llama-server", "glob characters"),
+            ("/opt/[x]/llama-server", "glob characters"),
+            ("bin/llama-server", "absolute"),
+        ] {
+            let err = exec_program(path).unwrap_err().to_string();
+            assert!(err.contains(what), "{path:?}: {err}");
+        }
+        let err = exec_program("/opt/My Models/llama-server")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Move llama-server to a path without"), "{err}");
+    }
+
+    #[test]
+    fn arguments_escape_quotes_backslashes_and_double_percent_and_dollar() {
+        assert_eq!(
+            systemd_quote("/m/My Models/x.gguf").unwrap(),
+            r#""/m/My Models/x.gguf""#
+        );
+        assert_eq!(
+            systemd_quote("/m/100%/a$b.gguf").unwrap(),
+            r#""/m/100%%/a$$b.gguf""#
+        );
+        assert_eq!(systemd_quote("$HOME").unwrap(), r#""$$HOME""#);
+        assert_eq!(
+            systemd_quote(r#"{"a":"b\c"}"#).unwrap(),
+            r#""{\"a\":\"b\\c\"}""#
+        );
+        assert_eq!(systemd_quote("it's").unwrap(), r#""it's""#);
+    }
+
+    #[test]
+    fn environment_assignments_keep_dollar() {
+        assert_eq!(
+            systemd_env_quote("AMD_VULKAN_ICD=RADV").unwrap(),
+            r#""AMD_VULKAN_ICD=RADV""#
+        );
+        assert_eq!(systemd_env_quote("FOO=a$b%c").unwrap(), r#""FOO=a$b%%c""#);
+        assert_eq!(systemd_env_quote(r#"X=a"b\c"#).unwrap(), r#""X=a\"b\\c""#);
+    }
+
+    #[test]
+    fn line_breaks_are_refused_not_replaced() {
+        for s in ["a\nb", "a\rb", "a\r\nb", "\n"] {
+            assert!(systemd_quote(s)
+                .unwrap_err()
+                .to_string()
+                .contains("line break"));
+            assert!(systemd_env_quote(s)
+                .unwrap_err()
+                .to_string()
+                .contains("line break"));
+        }
+        let bin = "/opt/llama-server";
+        let ok = |name: &str, arg: &str, env: &str| {
+            unit_text(
+                name,
+                bin,
+                &[arg.to_string()],
+                &[("V".to_string(), env.to_string())],
+            )
+        };
+        assert!(ok("Big", "--model", "RADV").is_ok());
+        for (name, arg, env) in [
+            ("Big\nExecStartPre=/bin/evil", "--model", "RADV"),
+            ("Big", "/m/x.gguf\nExecStartPre=/bin/evil", "RADV"),
+            ("Big", "--model", "RADV\rx"),
+        ] {
+            let err = ok(name, arg, env).unwrap_err().to_string();
+            assert!(err.contains("line break"), "{err}");
+        }
+    }
+
+    #[test]
+    fn unit_text_has_start_limits_and_no_network_target() {
+        let text = unit_text(
+            "Llama 70B",
+            "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server",
+            &[
+                "--model".into(),
+                "/home/u/models/My 100% Models/x-Q4_K_M.gguf".into(),
+                "--alias".into(),
+                "$HOME".into(),
+            ],
+            &[("AMD_VULKAN_ICD".into(), "RADV".into())],
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            "# herd-preset: Llama 70B\n\
+             [Unit]\n\
+             Description=Herd inference server\n\
+             StartLimitIntervalSec=300\n\
+             StartLimitBurst=5\n\
+             \n\
+             [Service]\n\
+             Type=simple\n\
+             Environment=\"AMD_VULKAN_ICD=RADV\"\n\
+             ExecStart=/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server \"--model\" \
+             \"/home/u/models/My 100%% Models/x-Q4_K_M.gguf\" \"--alias\" \"$$HOME\"\n\
+             Restart=on-failure\n\
+             RestartSec=5\n\
+             \n\
+             [Install]\n\
+             WantedBy=default.target\n"
+        );
+        assert!(!text.contains("network"));
+    }
+
+    #[test]
+    fn show_output_is_split_per_unit() {
+        // The layout systemd 259 prints for two units with -p.
+        let text = "Id=herd-server.service\nLoadState=loaded\nActiveState=failed\n\
+                    SubState=failed\nUnitFileState=enabled\nResult=start-limit-hit\n\n\
+                    Id=llama-server.service\nLoadState=not-found\nActiveState=inactive\n\
+                    SubState=dead\nUnitFileState=\nResult=success\n";
+        let units = parse_show(text);
+        let herd = &units["herd-server.service"];
+        assert_eq!(
+            *herd,
+            UnitState {
+                load_state: "loaded".into(),
+                active_state: "failed".into(),
+                sub_state: "failed".into(),
+                result: "start-limit-hit".into(),
+                unit_file_state: "enabled".into(),
+            }
+        );
+        assert!(herd.enabled() && !herd.running());
+        let tui = &units["llama-server.service"];
+        assert_eq!(
+            (tui.load_state.as_str(), tui.unit_file_state.as_str()),
+            ("not-found", "")
+        );
+        assert!(!tui.enabled() && !tui.running());
+        assert!(parse_show("").is_empty());
+        assert!(parse_show("Failed to connect to bus: No medium found\n").is_empty());
+    }
+
+    #[test]
+    fn tui_unit_conflicts_when_enabled_or_running() {
+        let unit = |active: &str, sub: &str, file: &str| UnitState {
+            load_state: "loaded".into(),
+            active_state: active.into(),
+            sub_state: sub.into(),
+            result: "success".into(),
+            unit_file_state: file.into(),
+        };
+        assert_eq!(tui_conflict(&unit("inactive", "dead", "")), None);
+        assert_eq!(tui_conflict(&unit("inactive", "dead", "disabled")), None);
+        assert_eq!(tui_conflict(&unit("failed", "failed", "disabled")), None);
+        let enabled = tui_conflict(&unit("inactive", "dead", "enabled")).unwrap();
+        assert!(enabled.contains("is enabled."), "{enabled}");
+        assert!(enabled.contains("systemctl --user disable --now llama-server.service"));
+        // A crash-looping unit waits in activating/auto-restart.
+        let looping = tui_conflict(&unit("activating", "auto-restart", "disabled")).unwrap();
+        assert!(looping.contains("is running."), "{looping}");
+        let both = tui_conflict(&unit("active", "running", "enabled")).unwrap();
+        assert!(both.contains("enabled and running"), "{both}");
+    }
 }
