@@ -4,6 +4,7 @@ import {
   type EnvironmentInfo,
   type AutostartStatus,
   type Settings as AppSettings,
+  type UnitState,
 } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 
@@ -52,12 +53,29 @@ export function Settings() {
     }
   };
 
+  // A conflicting Linux-AMD llama-server.service needs a confirming second click.
+  const [pendingInstall, setPendingInstall] = useState(false);
+  // When the unit did not start right away, and when it will.
+  const [installNote, setInstallNote] = useState<string | null>(null);
+
   const handleInstallAgent = async () => {
+    if (agent?.conflict && !pendingInstall) {
+      setPendingInstall(true);
+      return;
+    }
     setBusy(true);
     setError(null);
+    setInstallNote(null);
     try {
-      const status = await api.installAutostart();
-      setAgent(status);
+      const outcome = await api.installAutostart(pendingInstall);
+      setAgent(outcome.autostart);
+      if (outcome.status === "confirm_conflict") {
+        // The TUI's unit turned up after the status was read: confirm first.
+        setPendingInstall(true);
+      } else {
+        setPendingInstall(false);
+        setInstallNote(outcome.note);
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -68,6 +86,8 @@ export function Settings() {
   const handleRemoveAgent = async () => {
     setBusy(true);
     setError(null);
+    setInstallNote(null);
+    setPendingInstall(false);
     try {
       const status = await api.uninstallAutostart();
       setAgent(status);
@@ -292,10 +312,13 @@ export function Settings() {
                     ) : (
                       <span className="text-zinc-500">Not installed</span>
                     )}
-                    {agent.installed && agent.loaded && (
+                    {agent.installed && agent.kind === "launchagent" && agent.loaded && (
                       <span className="ml-2 text-[10px] uppercase tracking-wider text-cyan-400 bg-cyan-500/10 border border-cyan-500/30 rounded px-1.5 py-0.5">
                         loaded
                       </span>
+                    )}
+                    {agent.installed && agent.kind === "systemd" && (
+                      <UnitBadge unit={agent.unit} />
                     )}
                   </div>
                   <div className="text-[11px] text-zinc-500 mt-0.5">
@@ -320,12 +343,38 @@ export function Settings() {
                   <button
                     onClick={handleInstallAgent}
                     disabled={busy || !defaultPreset || agent.kind === "unsupported"}
-                    className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
+                    className={`px-3 py-1.5 text-xs disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${
+                      pendingInstall
+                        ? "bg-orange-500 hover:bg-orange-400"
+                        : "bg-sky-500 hover:bg-sky-400"
+                    }`}
                   >
-                    {busy ? "Installing…" : "Install"}
+                    {busy ? "Installing…" : pendingInstall ? "Confirm install" : "Install"}
                   </button>
                 )}
               </div>
+              {agent.installed && agent.unit && isFailing(agent.unit) && (
+                <div className="text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2">
+                  {agent.unit.active_state === "failed"
+                    ? `The unit failed (${agent.unit.result}).`
+                    : `The server exited (${agent.unit.result}) and the unit is restarting it.`}{" "}
+                  See <span className="mono">journalctl --user -u {agent.label}</span>, fix the
+                  preset or the binary, then remove and re-install.
+                </div>
+              )}
+              {agent.conflict && (
+                <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mb-2">
+                  {agent.conflict}
+                  {!agent.installed &&
+                    pendingInstall &&
+                    " Click Confirm install to install Herd's unit anyway."}
+                </div>
+              )}
+              {installNote && (
+                <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2">
+                  {installNote}
+                </div>
+              )}
               {!defaultPreset && !agent.installed && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2">
                   Set a default preset first — auto-start needs to know which model to load at
@@ -430,6 +479,44 @@ function optionalInt(value: string): number | null {
   if (value.trim() === "") return null;
   const n = parseInt(value, 10);
   return Number.isNaN(n) ? null : n;
+}
+
+/** Failed for good, or restarting after a failure. */
+function isFailing(unit: UnitState): boolean {
+  return unit.active_state === "failed" || unit.sub_state === "auto-restart";
+}
+
+const BADGE_TONES = {
+  cyan: "text-cyan-400 bg-cyan-500/10 border-cyan-500/30",
+  orange: "text-orange-400 bg-orange-500/10 border-orange-500/30",
+  rose: "text-rose-400 bg-rose-500/10 border-rose-500/30",
+  zinc: "text-zinc-400 bg-zinc-800 border-zinc-700",
+};
+
+/** The systemd unit's real state, from systemctl --user show. */
+function UnitBadge({ unit }: { unit: UnitState | null }) {
+  const [label, tone]: [string, keyof typeof BADGE_TONES] = !unit
+    ? ["state unknown", "zinc"]
+    : unit.load_state !== "loaded"
+    ? ["not loaded", "orange"]
+    : unit.active_state === "failed"
+    ? ["failed", "rose"]
+    : unit.sub_state === "auto-restart"
+    ? ["restarting", "orange"]
+    : unit.active_state === "active"
+    ? ["running", "cyan"]
+    : unit.active_state === "activating"
+    ? ["starting", "cyan"]
+    : unit.unit_file_state.startsWith("enabled")
+    ? ["starts at login", "zinc"]
+    : [`${unit.active_state}, not enabled`, "orange"];
+  return (
+    <span
+      className={`ml-2 text-[10px] uppercase tracking-wider border rounded px-1.5 py-0.5 ${BADGE_TONES[tone]}`}
+    >
+      {label}
+    </span>
+  );
 }
 
 function PathRow({ label, value }: { label: string; value: string }) {

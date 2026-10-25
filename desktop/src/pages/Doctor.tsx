@@ -190,7 +190,7 @@ export function Doctor() {
                       <StatusIcon status={check.status} />
                       <div className="flex-1 text-sm">{check.label}</div>
                       <div
-                        className={`text-xs mono ${
+                        className={`text-xs mono text-right min-w-0 max-w-[65%] wrap-anywhere ${
                           check.status === "pass"
                             ? "text-zinc-400"
                             : check.status === "warn"

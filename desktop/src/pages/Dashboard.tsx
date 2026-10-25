@@ -103,6 +103,8 @@ export function Dashboard() {
               <div>
                 Memory: {hardware.used_memory_gb} used / {hardware.free_memory_gb} free /{" "}
                 {hardware.total_memory_gb} total (GB)
+                {hardware.gpu_carveout_gb !== null &&
+                  ` · ${hardware.system_memory_gb} system RAM + ${hardware.gpu_carveout_gb} GPU carve-out`}
               </div>
             </>
           ) : (

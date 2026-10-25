@@ -10,9 +10,17 @@ export interface HardwareInfo {
   gpu_name: string | null;
   gpu_memory_bytes: number | null;
   gpu_gtt_bytes: number | null;
+  /** From the GPU's Vulkan deviceType: true integrated, false discrete, null unknown. */
+  gpu_integrated: boolean | null;
+  /** Unified memory on macOS; elsewhere system RAM, plus gpu_carveout_gb when set. */
   total_memory_gb: number;
   used_memory_gb: number;
   free_memory_gb: number;
+  /** RAM the OS sees (MemTotal on Linux). */
+  system_memory_gb: number;
+  /** VRAM carve-out of an integrated GPU, counted in the totals; null otherwise. */
+  gpu_carveout_gb: number | null;
+  /** From system RAM use alone. */
   memory_pressure: "normal" | "warn" | "critical";
 }
 
@@ -174,6 +182,19 @@ export interface EnvironmentInfo {
   app_version: string;
 }
 
+/** A systemd unit as `systemctl --user show` reports it. */
+export interface UnitState {
+  load_state: string;
+  /** "active" | "activating" (also between restarts) | "inactive" | "failed" | ... */
+  active_state: string;
+  /** e.g. "running", "auto-restart", "dead", "failed" */
+  sub_state: string;
+  /** How the last run ended: "success", "exit-code", "start-limit-hit", ... */
+  result: string;
+  /** "enabled", "disabled", ...; empty without a unit file */
+  unit_file_state: string;
+}
+
 export interface AutostartStatus {
   kind: "launchagent" | "systemd" | "unsupported";
   installed: boolean;
@@ -181,7 +202,16 @@ export interface AutostartStatus {
   label: string;
   loaded: boolean;
   bound_preset_name: string | null;
+  /** systemd: the installed unit's state; null when systemctl --user cannot tell. */
+  unit: UnitState | null;
+  /** systemd: why the Linux-AMD TUI's llama-server.service conflicts (enabled or running). */
+  conflict: string | null;
 }
+
+/** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */
+export type AutostartInstall =
+  | { status: "installed"; autostart: AutostartStatus; note: string | null }
+  | { status: "confirm_conflict"; autostart: AutostartStatus; conflict: string };
 
 export const api = {
   getPlatformInfo: () => invoke<PlatformInfo>("get_platform_info"),
@@ -265,7 +295,8 @@ export const api = {
   clearHfToken: () => invoke<void>("clear_hf_token"),
   clearAllPresets: () => invoke<void>("clear_all_presets"),
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
-  installAutostart: () => invoke<AutostartStatus>("install_autostart"),
+  installAutostart: (confirmConflict = false) =>
+    invoke<AutostartInstall>("install_autostart", { confirmConflict }),
   uninstallAutostart: () => invoke<AutostartStatus>("uninstall_autostart"),
 };
 

@@ -64,8 +64,16 @@ export function HardwareCard({ hardware }: Props) {
         <span>
           {hardware.used_memory_gb} / {hardware.total_memory_gb} GB
         </span>
-        <span className={pressureColor}>Pressure: {hardware.memory_pressure}</span>
+        <span className={pressureColor}>
+          {hardware.gpu_carveout_gb !== null ? "RAM pressure" : "Pressure"}:{" "}
+          {hardware.memory_pressure}
+        </span>
       </div>
+      {hardware.gpu_carveout_gb !== null && (
+        <div className="text-[10px] text-zinc-600 mono mt-1 truncate">
+          {hardware.system_memory_gb} GB system RAM + {hardware.gpu_carveout_gb} GB GPU carve-out
+        </div>
+      )}
     </div>
   );
 }
