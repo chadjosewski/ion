@@ -698,6 +698,97 @@ launch_ollama_server() {
     return 1
 }
 
+# llama-server flag forms are read from the binary's own --help, with the rules of
+# Linux-AMD/common.sh. Upstream removed --no-mmap on 2026-09-09 (14a9d09f75); its
+# replacement, --load-mode none, exists from b10105 on. -fa was a switch until
+# b6325, which made it take a value ("FA", shown as [on|off|auto] from b6393).
+typeset -a SERVER_LOAD_ARGS=()   # no-mmap form the probed llama-server accepts
+typeset -a SERVER_FA_ARGS=()     # flash-attention form the probed llama-server accepts
+_PROBED_SERVER_EXE=""
+
+# --help text of binary $1, or nothing if it fails. macOS has no timeout(1), so the
+# binary runs as a background job writing to a temp file, polled every 0.1 s. As with
+# timeout -k 5 20, it gets SIGTERM at 20 s and SIGKILL 5 s later, and the function then
+# returns 1. Background jobs ignore Ctrl-C, so the trap stops it on an interrupt.
+_binary_help_text() {
+    setopt local_options local_traps
+    local out pid ticks=0 rc=0
+    out="$(mktemp "${TMPDIR:-/tmp}/llama-help.XXXXXX")" || return 0
+    "$1" --help > "$out" 2>&1 < /dev/null &
+    pid=$!
+    trap 'rm -f "$out"; kill -9 "$pid" 2>/dev/null; exit 130' HUP INT QUIT TERM
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( ticks == 200 )); then
+            rc=1
+            kill "$pid" 2>/dev/null || true
+        elif (( ticks == 250 )); then
+            kill -9 "$pid" 2>/dev/null || true
+            break
+        fi
+        sleep 0.1
+        ticks=$(( ticks + 1 ))
+    done
+    printf '%s\n' "$(<"$out")"
+    rm -f "$out"
+    return "$rc"
+}
+
+# The --help line that defines option $2 ("-lm,   --load-mode MODE ...",
+# "--mmap, --no-mmap ..."), not a description that mentions it: definitions start
+# in the first columns, descriptions are indented
+_help_option_line() {
+    grep -m1 -E -- "^[[:space:]]{0,4}(-[-[:alnum:]]+,[[:space:]]*)*$2([[:space:],]|\$)" <<< "$1" || true
+}
+
+# Succeeds when definition line $1 names a value after its options ("--flash-attn FA",
+# "--flash-attn [on|off|auto]"). llama.cpp prints the value hint one space after the
+# last option name, and pads a line without one to its description with 3+ spaces
+# (or ends the line there when the names are long).
+_help_line_has_value_hint() {
+    local re='^[[:space:]]*(-[-[:alnum:]]+,[[:space:]]*)*-[-[:alnum:]]+ [^[:space:]]'
+    [[ "$1" =~ $re ]]
+}
+
+# Set SERVER_LOAD_ARGS / SERVER_FA_ARGS from llama-server --help text $1 (empty when
+# the help text has no known form, so the server's defaults apply)
+_server_flag_forms() {
+    local fa_line
+    SERVER_LOAD_ARGS=()
+    SERVER_FA_ARGS=()
+    if [[ -n "$(_help_option_line "$1" --load-mode)" ]]; then
+        SERVER_LOAD_ARGS=(--load-mode none)
+    elif [[ -n "$(_help_option_line "$1" --no-mmap)" ]]; then
+        SERVER_LOAD_ARGS=(--no-mmap)
+    fi
+    # Any value hint means -fa takes a value, and every such build accepts "on"
+    fa_line="$(_help_option_line "$1" --flash-attn)"
+    if [[ -n "$fa_line" ]]; then
+        if _help_line_has_value_hint "$fa_line"; then
+            SERVER_FA_ARGS=(-fa on)
+        else
+            SERVER_FA_ARGS=(-fa)
+        fi
+    fi
+}
+
+# Probe SERVER_EXE once per binary. The key is the symlink-resolved path, so a brew
+# upgrade that re-points /opt/homebrew/bin/llama-server is probed again.
+probe_server_flags() {
+    [[ -n "${SERVER_EXE:-}" ]] || return 0
+    [[ "${SERVER_EXE:A}" != "$_PROBED_SERVER_EXE" ]] || return 0
+    _PROBED_SERVER_EXE="${SERVER_EXE:A}"
+
+    local help
+    if ! help="$(_binary_help_text "$SERVER_EXE")"; then
+        log_warn "llama-server --help did not exit within 20s and was stopped."
+    fi
+    _server_flag_forms "$help"
+    if [[ -z "${help//[[:space:]]/}" ]]; then
+        log_warn "llama-server --help gave no output; launching without load-mode / flash-attention flags."
+    fi
+    log_info "llama-server flags: ${SERVER_LOAD_ARGS[*]:-(default load mode)} ${SERVER_FA_ARGS[*]:-(default flash attention)}"
+}
+
 launch_server_with_fallbacks() {
     local model_path="$1"
     local framework="${2:-mlx}"
@@ -716,6 +807,7 @@ launch_server_with_fallbacks() {
         gguf)
             # If llama.cpp is built, use it
             if [[ -n "${SERVER_EXE:-}" && -x "${SERVER_EXE:-}" ]]; then
+                probe_server_flags
                 log_info "Starting llama-server..."
                 "$SERVER_EXE" \
                     -m "$model_path" \
@@ -723,8 +815,8 @@ launch_server_with_fallbacks() {
                     --port "$SERVER_PORT" \
                     -c "$TRY1_CTX" \
                     -ngl "$TRY1_NGL" \
-                    --no-mmap \
-                    -fa on &
+                    "${SERVER_LOAD_ARGS[@]}" \
+                    "${SERVER_FA_ARGS[@]}" &
                 SERVER_PID=$!
 
                 local deadline=30 elapsed=0
