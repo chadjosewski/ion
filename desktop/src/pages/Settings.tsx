@@ -511,8 +511,10 @@ function gaveUpOnFiles(unit: UnitState): boolean {
   return unit.active_state === "failed" && startGaveUp(unit);
 }
 
-/** How a start that gave up on its files ends: the wait ran out, systemd's start timeout cut it
- *  short, or the start limit refused a start after such ones. */
+/** How a start that gave up on its files ends: the wait ran out (exit-code) or systemd's start
+ *  timeout cut it short (timeout). A start the start limit refuses keeps the previous start's
+ *  result (exit-code after give-ups, signal after a stop), so start-limit-hit is only listed for
+ *  completeness. */
 const GAVE_UP_RESULTS = ["exit-code", "timeout", "start-limit-hit"];
 
 /** The latest start gave up on llama-server and the model before llama-server ran (as
@@ -547,7 +549,7 @@ function describeFailure(agent: AutostartStatus, unit: UnitState): { what: strin
     unit.result === "signal" ? ": its wait for llama-server and the model was stopped or killed" : "";
   return {
     what: `The unit failed (${unit.result}) before llama-server started${how}.`,
-    todo: `then start it again (systemctl --user start ${agent.label}) or remove and re-install`,
+    todo: `then clear its start limit and start it again (systemctl --user reset-failed ${agent.label} && systemctl --user start ${agent.label}) or remove and re-install`,
   };
 }
 

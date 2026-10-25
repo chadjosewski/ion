@@ -806,10 +806,12 @@ pub(crate) mod unit {
 
         /// The latest start ended before llama-server ran because it gave up
         /// on llama-server and the model: the wait ran out (exit-code) or
-        /// systemd's start timeout cut it short (timeout), or the start limit
-        /// refused a start after such ones (start-limit-hit). A stop during
-        /// the wait (systemctl --user stop) also ends a start before
-        /// llama-server runs, with "signal"; that is no give-up.
+        /// systemd's start timeout cut it short (timeout). A start that the
+        /// start limit refuses keeps the previous start's result (exit-code
+        /// after give-ups, signal after a stop), so start-limit-hit is only
+        /// listed for completeness. A stop during the wait (systemctl --user
+        /// stop) also ends a start before llama-server runs, with "signal";
+        /// that is no give-up.
         fn start_gave_up(&self) -> bool {
             !self.main_started
                 && matches!(self.result.as_str(), "exit-code" | "timeout" | "start-limit-hit")
