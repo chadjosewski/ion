@@ -79,9 +79,10 @@ my_function() {
 
 ## Configuration and State Files
 
-- **Presets:** `{platform}/presets/{name}.env` — plain `KEY=value` lines read by `load_env_file`, which exports each one (never sourced; no `export`, no quotes)
+- **Presets:** `presets/{name}.env` — next to the scripts on Linux and Windows, under the working directory on macOS — plain `KEY=value` lines read by `load_env_file`, which exports each one (never sourced; no `export`, no quotes). Linux's `validate_loaded_preset` requires an existing `MODEL_FILE` and `RUN_MODE=server` or `cli`
   ```bash
   MODEL_FILE=/home/user/models/model.gguf
+  RUN_MODE=server
   TRY1_CTX=16384
   TRY1_NGL=999
   ```
