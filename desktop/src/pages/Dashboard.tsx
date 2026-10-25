@@ -12,8 +12,9 @@ export function Dashboard() {
   // The poll's model id is what clients send; until it answers, name the file.
   const activeModel =
     status?.model_id ?? (display === "ready" || display === "stopping" ? managedModel : null);
-  const platform = useAppStore((s) => s.platform);
-  const isLlama = platform?.engine === "llamacpp";
+  // Unset when the platform could not be detected: labels stay neutral then.
+  const engine = useAppStore((s) => s.platform?.engine);
+  const isLlama = engine === "llamacpp";
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,7 +58,9 @@ export function Dashboard() {
               <div className="text-xs text-zinc-400">
                 {display === "external"
                   ? "Served by a server Herd does not manage"
-                  : `Serving via ${isLlama ? "llama.cpp (Vulkan)" : "MLX"}`}
+                  : engine
+                  ? `Serving via ${isLlama ? "llama.cpp (Vulkan)" : "MLX"}`
+                  : "Serving requests"}
               </div>
             </>
           ) : (
@@ -94,7 +97,7 @@ export function Dashboard() {
           {hardware ? (
             <>
               <div>
-                {isLlama ? "CPU" : "Chip"}: {hardware.cpu_name}
+                {engine === "mlx" ? "Chip" : "CPU"}: {hardware.cpu_name}
               </div>
               {isLlama && <div>GPU: {hardware.gpu_name ?? "not detected"}</div>}
               <div>

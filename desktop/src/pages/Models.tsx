@@ -26,8 +26,9 @@ export function Models() {
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
 
-  const platform = useAppStore((s) => s.platform);
-  const isLlama = platform?.engine === "llamacpp";
+  // Unset when the platform could not be detected: labels stay neutral then.
+  const engine = useAppStore((s) => s.platform?.engine);
+  const isLlama = engine === "llamacpp";
 
   const serverConfig = useAppStore((s) => s.serverConfig);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
@@ -229,7 +230,7 @@ export function Models() {
           <div className="space-y-4">
             <div>
               <label className="text-[11px] text-zinc-400 block mb-1.5">
-                Recommended models ({isLlama ? "GGUF" : "MLX format"})
+                Recommended models{engine && ` (${isLlama ? "GGUF" : "MLX format"})`}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {catalog.map((entry) => (
@@ -381,8 +382,8 @@ export function Models() {
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-8 text-center">
           <div className="text-sm text-zinc-400 mb-1">No models yet</div>
           <div className="text-xs text-zinc-600">
-            Click "Download model" above to get started with{" "}
-            {isLlama ? "gpt-oss 120B" : "Nemotron Super"}.
+            Click "Download model" above to get started
+            {engine && ` with ${isLlama ? "gpt-oss 120B" : "Nemotron Super"}`}.
           </div>
         </div>
       ) : (

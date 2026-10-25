@@ -64,9 +64,13 @@ function isStale(next: ServerState, cur: ServerState): boolean {
 }
 
 interface AppState {
-  // Platform (OS + inference engine), loaded once at startup
+  // Platform (OS + inference engine), loaded once at startup. Until then the
+  // app shows a neutral loading screen; if it fails, platformError says why
+  // and the pages use neutral labels.
   platform: PlatformInfo | null;
+  platformError: string | null;
   setPlatform: (platform: PlatformInfo) => void;
+  setPlatformError: (error: string) => void;
 
   // Navigation
   page: Page;
@@ -120,7 +124,9 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => ({
   platform: null,
-  setPlatform: (platform) => set({ platform }),
+  platformError: null,
+  setPlatform: (platform) => set({ platform, platformError: null }),
+  setPlatformError: (platformError) => set({ platformError }),
 
   page: "dashboard",
   setPage: (page) => set({ page }),

@@ -71,7 +71,7 @@ export function Sidebar() {
   const setPage = useAppStore((s) => s.setPage);
   const status = useAppStore((s) => s.serverStatus);
   const platform = useAppStore((s) => s.platform);
-  const overlayTitleBar = platform === null || platform.os === "macos";
+  const overlayTitleBar = platform?.os === "macos";
 
   const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
   const noDragStyle = { WebkitAppRegion: "no-drag" } as React.CSSProperties;

@@ -22,11 +22,16 @@ export default function App() {
   const patchDownload = useAppStore((s) => s.patchDownload);
   const platform = useAppStore((s) => s.platform);
   const setPlatform = useAppStore((s) => s.setPlatform);
+  const platformError = useAppStore((s) => s.platformError);
+  const setPlatformError = useAppStore((s) => s.setPlatformError);
 
   // Platform drives engine-specific labels and the title bar layout
   useEffect(() => {
-    api.getPlatformInfo().then(setPlatform).catch(() => {});
-  }, [setPlatform]);
+    api
+      .getPlatformInfo()
+      .then(setPlatform)
+      .catch((e) => setPlatformError(String(e)));
+  }, [setPlatform, setPlatformError]);
 
   // Poll the port every 3s: Herd's own server state comes from the lifecycle
   // events, so this only spots a server Herd does not manage (and model ids).
@@ -175,15 +180,32 @@ export default function App() {
     };
   }, [setDownload, patchDownload]);
 
+  // Nothing OS- or engine-specific renders until the platform is known.
+  if (!platform && !platformError) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-zinc-900 text-xs text-zinc-500">
+        Loading…
+      </div>
+    );
+  }
+
   const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
   // macOS uses an overlay title bar; other platforms keep native decorations.
-  const overlayTitleBar = platform === null || platform.os === "macos";
+  const overlayTitleBar = platform?.os === "macos";
 
   return (
     <div className="flex h-screen bg-zinc-900 text-zinc-100 overflow-hidden">
       <Sidebar />
       <main className="flex-1 overflow-y-auto">
         {overlayTitleBar && <div style={dragStyle} className="h-9 w-full" />}
+        {platformError && (
+          <div className="px-8 pt-6">
+            <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
+              Herd could not detect the platform, so engine-specific labels and options are
+              hidden. Restart Herd to try again. ({platformError})
+            </div>
+          </div>
+        )}
         {page === "dashboard" && <Dashboard />}
         {page === "models" && <Models />}
         {page === "server" && <Server />}

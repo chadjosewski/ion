@@ -19,8 +19,9 @@ export function Settings() {
   const presets = useAppStore((s) => s.presets);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
-  const platform = useAppStore((s) => s.platform);
-  const isLlama = platform?.engine === "llamacpp";
+  // Unset when the platform could not be detected: labels stay neutral then.
+  const engine = useAppStore((s) => s.platform?.engine);
+  const isLlama = engine === "llamacpp";
 
   const defaultPreset = presets.find((p) => p.id === defaultPresetId);
 
@@ -463,7 +464,7 @@ export function Settings() {
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">About</div>
           <div className="text-sm mb-1">Herd {env?.app_version ?? ""}</div>
           <div className="text-[11px] text-zinc-500">
-            Built with Tauri 2 · Rust · React 19 · {isLlama ? "llama.cpp" : "MLX"}
+            Built with Tauri 2 · Rust · React 19{engine && ` · ${isLlama ? "llama.cpp" : "MLX"}`}
           </div>
           <div className="text-[11px] text-zinc-500 mt-0.5">
             Local LLM inference. Full GPU memory. No cloud required.
