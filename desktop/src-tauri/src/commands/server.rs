@@ -141,14 +141,23 @@ pub async fn start_server(
     state: State<'_, AppState>,
     config: ServerConfig,
 ) -> HerdResult<()> {
+    let blocked = state.server.lock().await.start_blocker();
+    if let Some(reason) = blocked {
+        return Err(HerdError::Server(reason.into()));
+    }
+    // Before the slot is locked: resolving llama-server and reading its
+    // --help (once per binary, never with the Recommended flags toggle off)
+    // can take seconds, and state reads and stops would wait on the lock.
+    let (mut cmd, notes) = ActiveEngine::build_launch(&config)?;
+
     // Held until the handle is in place, so the exit watcher always finds it.
     let mut slot = state.server.lock().await;
+    // Another start may have won the slot meanwhile.
     if let Some(reason) = slot.start_blocker() {
         return Err(HerdError::Server(reason.into()));
     }
     ensure_port_free(&config.host, config.port).await?;
 
-    let (mut cmd, notes) = ActiveEngine::build_launch(&config)?;
     for note in notes {
         let _ = app.emit(
             "server://log",

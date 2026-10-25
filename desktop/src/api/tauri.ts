@@ -171,7 +171,8 @@ export interface Settings {
   n_gpu_layers: number | null;
   threads: number | null;
   extra_args: string | null;
-  /** Add mmap-off and flash-attention flags in the form the llama-server binary accepts. */
+  /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
+   *  --help lists; off adds none of them and runs no --help. */
   recommended_flags: boolean;
 }
 

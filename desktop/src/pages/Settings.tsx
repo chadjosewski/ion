@@ -263,10 +263,13 @@ export function Settings() {
                     <div>
                       <div className="text-[11px] text-zinc-400">Recommended flags</div>
                       <div className="text-[10px] text-zinc-600 mt-0.5">
-                        Turns mmap off (<span className="mono">--load-mode none</span>, or{" "}
-                        <span className="mono">--no-mmap</span> on older builds) and flash attention
-                        on, in the form this llama-server's <span className="mono">--help</span>{" "}
-                        lists. Extra arguments come after them and win.
+                        Adds flash attention (<span className="mono">--flash-attn on</span>), mmap
+                        off (<span className="mono">--load-mode none</span>, or{" "}
+                        <span className="mono">--no-mmap</span> on older builds) and the log prefix
+                        (<span className="mono">--log-prefix</span>), each in the form this
+                        llama-server's <span className="mono">--help</span> lists. Off, Herd adds
+                        none of them and does not run <span className="mono">--help</span>. Extra
+                        arguments come after them and win.
                       </div>
                     </div>
                     <button

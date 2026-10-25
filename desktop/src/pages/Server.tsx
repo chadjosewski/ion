@@ -20,7 +20,8 @@ type LogLevel = "info" | "ok" | "access" | "warn" | "error";
 
 // llama.cpp's level marker (common/log.cpp): an optional "M.ss.ms.us" timestamp,
 // then I, W, E or D and a space. Printed by default since 2026-05-14; older
-// builds print it only with --log-prefix, which Herd passes when --help lists it.
+// builds print it only with --log-prefix, which Herd passes when --help lists it
+// and the Recommended flags toggle is on (without it, the content rules below decide).
 // Read on llama.cpp lines only: an MLX line may start with "I " too.
 const LLAMA_LEVEL = /^(?:\d+\.\d{2}\.\d{3}\.\d{3} )?([IWED]) /;
 

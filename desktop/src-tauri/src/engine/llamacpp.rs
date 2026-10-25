@@ -412,15 +412,23 @@ fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<Stri
     Ok(args)
 }
 
+/// What Start passes to `bin`: `launch_args` with the flags the Recommended
+/// flags toggle adds (`added_flags`). Blocking: with the toggle on, the first
+/// launch of a binary runs its `--help`.
+fn server_args(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<String>> {
+    let extra = extra_args(settings, config)?;
+    Ok(launch_args(config, settings, &added_flags(settings, bin), extra))
+}
+
 /// Arguments after the program. llama.cpp lets a later flag override an
 /// earlier one, so they go from general to specific: Herd's own (model,
-/// host, port, then context, GPU layers, threads and --log-prefix when the
-/// build has it), the recommended flags unless Settings turn them off, then
-/// `extra` (Settings first, then the preset).
+/// host, port, then context, GPU layers and threads), the flags the
+/// Recommended flags toggle adds (`added`: --log-prefix, then the
+/// recommended ones), then `extra` (Settings first, then the preset).
 fn launch_args(
     config: &ServerConfig,
     settings: &Settings,
-    flags: &HelpFlags,
+    added: &HelpFlags,
     extra: Vec<String>,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
@@ -441,12 +449,10 @@ fn launch_args(
     if let Some(threads) = config.threads.or(settings.threads) {
         args.extend(["--threads".to_string(), threads.to_string()]);
     }
-    if flags.log_prefix {
+    if added.log_prefix {
         args.push("--log-prefix".into());
     }
-    if settings.recommended_flags {
-        args.extend_from_slice(&flags.recommended);
-    }
+    args.extend_from_slice(&added.recommended);
     args.extend(extra);
     args
 }
@@ -544,6 +550,17 @@ struct HelpFlags {
     /// (67b2b7f2), such as Fedora's b5904/b6153, print the I/W/E/D level
     /// letter the log pane reads only with it; later ones print it anyway.
     log_prefix: bool,
+}
+
+/// The flags the Recommended flags toggle adds for `bin`: what its `--help`
+/// offers (`probed_flags`). With the toggle off it adds none, --log-prefix
+/// included, and `--help` is not run at all.
+fn added_flags(settings: &Settings, bin: &Path) -> HelpFlags {
+    if settings.recommended_flags {
+        probed_flags(bin)
+    } else {
+        HelpFlags::default()
+    }
 }
 
 /// `--help` results per binary, with the mtime and size they were read at.
@@ -785,11 +802,10 @@ impl InferenceEngine for LlamaCpp {
         let settings = settings::get_settings().unwrap_or_default();
         let binary = resolve_llama_server(settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
-        let extra = extra_args(&settings, config)?;
-        let flags = probed_flags(&binary.path);
+        let args = server_args(config, &settings, &binary.path)?;
 
         let mut cmd = Command::new(&binary.path);
-        cmd.args(launch_args(config, &settings, &flags, extra));
+        cmd.args(args);
         // RADV (Mesa) is the Vulkan driver the Linux-AMD build is tuned for.
         cmd.env("AMD_VULKAN_ICD", "RADV");
         Ok((cmd, launch_notes(&binary)))
@@ -1201,7 +1217,7 @@ mod tests {
         let extra = extra_args(&settings, &config).unwrap();
         let flags = help_flags(MASTER_HELP);
         assert_eq!(
-            launch_args(&config, &settings, &flags, extra.clone()),
+            launch_args(&config, &settings, &flags, extra),
             [
                 "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
                 "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
@@ -1211,16 +1227,27 @@ mod tests {
                 "--parallel", "4",
             ]
         );
-        // The toggle drops the recommended flags but not --log-prefix, and a
-        // build without it gets neither.
+        // A build whose --help lists none of them gets no added flags.
+        let args = launch_args(&config, &settings, &HelpFlags::default(), Vec::new());
+        assert_eq!(args.len(), 12);
+        // With the toggle off nothing is added and the binary is not probed:
+        // a probe would leave it in the cache, even one that cannot run.
         let off = Settings {
             recommended_flags: false,
             ..settings.clone()
         };
-        let args = launch_args(&config, &off, &flags, Vec::new());
-        assert_eq!(&args[12..], ["--log-prefix"]);
-        let args = launch_args(&config, &settings, &HelpFlags::default(), Vec::new());
-        assert_eq!(args.len(), 12);
+        let nowhere = Path::new("/herd-test/no-such/llama-server");
+        assert_eq!(
+            server_args(&config, &off, nowhere).unwrap(),
+            [
+                "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
+                "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
+                "--parallel", "2", "--alias", "From Settings",
+                "--parallel", "4",
+            ]
+        );
+        let cache = FLAG_CACHE.get_or_init(Default::default);
+        assert!(!cache.lock().unwrap_or_else(|e| e.into_inner()).contains_key(nowhere));
         // A bad preset string is named as such.
         let err = extra_args(&settings, &server_config(Some("--port 1")))
             .unwrap_err()
@@ -1473,6 +1500,39 @@ mod tests {
             // A --help that fails and prints nothing gives no flags at all.
             fake_server(&bin, "exit 1");
             assert_eq!(probed_flags(&bin), HelpFlags::default());
+        }
+
+        #[test]
+        fn the_recommended_flags_toggle_adds_all_or_nothing() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("toggle");
+            let runs = dir.path().join("runs");
+            let help = dir.path().join("help.txt");
+            fs::write(&help, MASTER_HELP).unwrap();
+            let bin = dir.path().join("bin").join(SERVER_EXE);
+            fake_server(&bin, &format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display()));
+            let config = server_config(Some("--parallel 4"));
+            let herd = [
+                "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
+                "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
+            ];
+
+            // Off: not even --log-prefix, and --help never runs.
+            let off = Settings {
+                recommended_flags: false,
+                ..Settings::default()
+            };
+            let mut want: Vec<&str> = herd.to_vec();
+            want.extend(["--parallel", "4"]);
+            assert_eq!(server_args(&config, &off, &bin).unwrap(), want);
+            assert!(!runs.exists(), "--help ran with the toggle off");
+
+            // On: what this build's --help lists, before the extra arguments.
+            let mut want: Vec<&str> = herd.to_vec();
+            want.extend(["--log-prefix", "--load-mode", "none", "--flash-attn", "on"]);
+            want.extend(["--parallel", "4"]);
+            assert_eq!(server_args(&config, &Settings::default(), &bin).unwrap(), want);
+            assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
         }
 
         #[test]
