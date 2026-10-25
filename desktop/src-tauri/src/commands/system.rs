@@ -809,6 +809,7 @@ GPU1:
     #[cfg(target_os = "linux")]
     #[test]
     fn helper_commands_are_captured_and_timed_out() {
+        let _forking = crate::commands::server::FORKS.blocking_read();
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo out; echo err >&2"]);
         let out = run_with_timeout(&mut cmd, Duration::from_secs(10))

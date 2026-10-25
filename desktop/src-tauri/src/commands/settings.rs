@@ -1140,6 +1140,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn wait_script_returns_at_once_when_its_paths_exist() {
+        let _forking = crate::commands::server::FORKS.blocking_read();
         let out = std::process::Command::new("/bin/sh")
             .args(["-c", WAIT_SCRIPT, "herd-wait", "/", "/bin/sh"])
             .output()

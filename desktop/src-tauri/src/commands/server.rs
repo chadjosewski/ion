@@ -668,6 +668,15 @@ fn send_sigterm(_pid: Option<u32>) -> bool {
     false
 }
 
+/// Test-only. A forked child holds a copy of every socket the test process
+/// has open until it execs, which closes them (they are CLOEXEC), so a socket
+/// one test drops can stay bound for a moment while another test starts a
+/// process. Tests that start processes hold this for reading, any number at
+/// once (`spawn` returns only once the child has exec'd); tests that need a
+/// dropped socket gone at once hold it for writing, so no fork copies theirs.
+#[cfg(test)]
+pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -775,6 +784,9 @@ mod tests {
 
     #[tokio::test]
     async fn port_check_refuses_a_port_that_is_bound_but_not_listening() {
+        // A child another test forked meanwhile would keep `holder` bound
+        // after the drop below until it execs.
+        let _no_forks = FORKS.write().await;
         let holder = TcpSocket::new_v4().unwrap();
         holder.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let port = holder.local_addr().unwrap().port();
@@ -791,6 +803,7 @@ mod tests {
 
     #[tokio::test]
     async fn port_check_accepts_a_free_port() {
+        let _no_forks = FORKS.write().await;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -805,6 +818,7 @@ mod tests {
     #[test]
     fn death_signal_fires_when_the_forking_thread_exits() {
         use std::os::unix::process::ExitStatusExt;
+        let _forking = FORKS.blocking_read();
         let mut child = std::thread::spawn(|| {
             let mut cmd = std::process::Command::new("sleep");
             cmd.arg("30");
@@ -819,6 +833,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_spawner_children_are_piped_and_reaped() {
+        let _forking = FORKS.read().await;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo $PPID"]).stdout(Stdio::piped());
         let out = spawn_server_process(cmd)

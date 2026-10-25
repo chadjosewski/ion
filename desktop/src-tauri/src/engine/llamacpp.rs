@@ -1434,6 +1434,7 @@ mod tests {
     #[cfg(unix)]
     mod unix {
         use super::*;
+        use crate::commands::server::FORKS;
         use std::os::unix::fs::PermissionsExt;
 
         fn chmod(path: &Path, mode: u32) {
@@ -1449,6 +1450,7 @@ mod tests {
 
         #[test]
         fn probe_runs_once_per_binary_version() {
+            let _forking = FORKS.blocking_read();
             let dir = TempDir::new("probe");
             let runs = dir.path().join("runs");
             let help = dir.path().join("help.txt");
@@ -1475,6 +1477,7 @@ mod tests {
 
         #[test]
         fn a_hanging_help_times_out() {
+            let _forking = FORKS.blocking_read();
             let dir = TempDir::new("hang");
             let bin = dir.path().join(SERVER_EXE);
             fake_server(&bin, "exec sleep 30");
