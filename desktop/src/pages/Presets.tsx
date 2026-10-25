@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type LlamaOptions, type Preset } from "../api/tauri";
+import { IntField, PORT, useInvalidFields } from "../components/IntField";
+import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { useAppStore } from "../store/appStore";
 
 interface FormState extends LlamaOptions {
@@ -30,10 +32,13 @@ export function Presets() {
   const serverBusy = useAppStore((s) => s.serverBusy);
   const setServerBusy = useAppStore((s) => s.setServerBusy);
   const launchBlocked = serverBusy || serverPhase === "starting" || serverPhase === "stopping";
+  const isLlama = useAppStore((s) => s.platform?.engine === "llamacpp");
 
   const [form, setForm] = useState<FormState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  // An invalid number field in the form blocks saving it.
+  const [hasInvalid, reportValidity] = useInvalidFields();
 
   const refresh = async () => {
     try {
@@ -198,9 +203,12 @@ export function Presets() {
         </div>
       )}
 
-      {/* Create/Edit form */}
+      {/* Create/Edit form; the key gives each preset fresh fields */}
       {form && (
-        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
+        <div
+          key={form.id ?? "new"}
+          className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5"
+        >
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">
             {form.id ? "Edit preset" : "New preset"}
           </div>
@@ -251,21 +259,32 @@ export function Presets() {
               </div>
               <div>
                 <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
-                <input
-                  type="number"
+                <IntField
+                  name="port"
+                  bounds={PORT}
                   value={form.port}
-                  onChange={(e) =>
-                    setForm({ ...form, port: parseInt(e.target.value || "8080", 10) })
-                  }
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                  onChange={(port) => {
+                    if (port !== null) setForm({ ...form, port });
+                  }}
+                  onValidity={reportValidity}
                 />
               </div>
             </div>
 
+            {isLlama && (
+              <LlamaOptionsFields
+                options={form}
+                onChange={(patch) => setForm({ ...form, ...patch })}
+                onValidity={reportValidity}
+                note="Blank fields use the defaults from Settings."
+              />
+            )}
+
             <div className="flex gap-2 pt-2">
               <button
                 onClick={handleSave}
-                className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg"
+                disabled={hasInvalid}
+                className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
                 {form.id ? "Save changes" : "Create preset"}
               </button>

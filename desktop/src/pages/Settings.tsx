@@ -6,6 +6,14 @@ import {
   type Settings as AppSettings,
   type UnitState,
 } from "../api/tauri";
+import {
+  CTX_SIZE,
+  GPU_LAYERS,
+  IntField,
+  PORT,
+  THREADS,
+  useInvalidFields,
+} from "../components/IntField";
 import { useAppStore } from "../store/appStore";
 
 export function Settings() {
@@ -14,6 +22,8 @@ export function Settings() {
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // An invalid number field blocks saving the server defaults.
+  const [hasInvalid, reportValidity] = useInvalidFields();
 
   const defaultPresetId = useAppStore((s) => s.defaultPresetId);
   const presets = useAppStore((s) => s.presets);
@@ -173,16 +183,14 @@ export function Settings() {
                 </div>
                 <div>
                   <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
-                  <input
-                    type="number"
+                  <IntField
+                    name="default_port"
+                    bounds={PORT}
                     value={settings.default_port}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        default_port: parseInt(e.target.value || "8080", 10),
-                      })
-                    }
-                    className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                    onChange={(port) => {
+                      if (port !== null) setSettings({ ...settings, default_port: port });
+                    }}
+                    onValidity={reportValidity}
                   />
                 </div>
               </div>
@@ -208,36 +216,33 @@ export function Settings() {
                   <div className="grid grid-cols-3 gap-3">
                     <div>
                       <label className="text-[11px] text-zinc-400 block mb-1.5">Context size</label>
-                      <input
-                        type="number"
-                        value={settings.ctx_size ?? ""}
-                        onChange={(e) =>
-                          setSettings({ ...settings, ctx_size: optionalInt(e.target.value) })
-                        }
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                      <IntField
+                        name="ctx_size"
+                        bounds={CTX_SIZE}
+                        value={settings.ctx_size}
+                        onChange={(ctx_size) => setSettings({ ...settings, ctx_size })}
+                        onValidity={reportValidity}
                       />
                     </div>
                     <div>
                       <label className="text-[11px] text-zinc-400 block mb-1.5">GPU layers</label>
-                      <input
-                        type="number"
-                        value={settings.n_gpu_layers ?? ""}
-                        onChange={(e) =>
-                          setSettings({ ...settings, n_gpu_layers: optionalInt(e.target.value) })
-                        }
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                      <IntField
+                        name="n_gpu_layers"
+                        bounds={GPU_LAYERS}
+                        value={settings.n_gpu_layers}
+                        onChange={(n_gpu_layers) => setSettings({ ...settings, n_gpu_layers })}
+                        onValidity={reportValidity}
                       />
                     </div>
                     <div>
                       <label className="text-[11px] text-zinc-400 block mb-1.5">Threads</label>
-                      <input
-                        type="number"
-                        value={settings.threads ?? ""}
+                      <IntField
+                        name="threads"
+                        bounds={THREADS}
+                        value={settings.threads}
                         placeholder="auto"
-                        onChange={(e) =>
-                          setSettings({ ...settings, threads: optionalInt(e.target.value) })
-                        }
-                        className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                        onChange={(threads) => setSettings({ ...settings, threads })}
+                        onValidity={reportValidity}
                       />
                     </div>
                   </div>
@@ -288,7 +293,8 @@ export function Settings() {
               )}
               <button
                 onClick={handleSaveServerDefaults}
-                className="px-4 py-2 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg"
+                disabled={hasInvalid}
+                className="px-4 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
                 Save defaults
               </button>
@@ -473,13 +479,6 @@ export function Settings() {
       </div>
     </div>
   );
-}
-
-/** Parse an optional numeric input; blank means "unset". */
-function optionalInt(value: string): number | null {
-  if (value.trim() === "") return null;
-  const n = parseInt(value, 10);
-  return Number.isNaN(n) ? null : n;
 }
 
 /** Failed for good, or restarting after a failure. */

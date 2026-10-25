@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Settings as AppSettings } from "../api/tauri";
+import { api } from "../api/tauri";
+import { IntField, PORT, useInvalidFields } from "../components/IntField";
+import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
@@ -85,13 +87,6 @@ const LEVEL_STYLES: Record<LogLevel, { label: string; color: string }> = {
   error: { label: "ERR ", color: "text-rose-400" },
 };
 
-/** Parse an optional numeric input; blank means "use the default". */
-function optionalInt(value: string): number | null {
-  if (value.trim() === "") return null;
-  const n = parseInt(value, 10);
-  return Number.isNaN(n) ? null : n;
-}
-
 export function Server() {
   const status = useAppStore((s) => s.serverStatus);
   const server = useAppStore((s) => s.server);
@@ -109,9 +104,10 @@ export function Server() {
   const platform = useAppStore((s) => s.platform);
   const isLlama = platform?.engine === "llamacpp";
 
-  const [defaults, setDefaults] = useState<AppSettings | null>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const [savePresetName, setSavePresetName] = useState<string | null>(null);
+  // The config holds the last valid numbers; an invalid field blocks start and save.
+  const [hasInvalid, reportValidity] = useInvalidFields();
 
   // Load models on mount
   useEffect(() => {
@@ -127,12 +123,6 @@ export function Server() {
       .catch((e) => setStartError(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Settings supply the llama.cpp defaults shown as placeholders
-  useEffect(() => {
-    if (!isLlama) return;
-    api.getSettings().then(setDefaults).catch(() => {});
-  }, [isLlama]);
 
   // Auto-scroll logs
   useEffect(() => {
@@ -302,75 +292,27 @@ export function Server() {
               </div>
               <div>
                 <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
-                <input
-                  type="number"
+                <IntField
+                  name="port"
+                  bounds={PORT}
                   value={config.port}
-                  onChange={(e) => setConfig({ port: parseInt(e.target.value || "8080", 10) })}
+                  onChange={(port) => {
+                    if (port !== null) setConfig({ port });
+                  }}
+                  onValidity={reportValidity}
                   disabled={locked}
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
                 />
               </div>
             </div>
 
             {isLlama && (
-              <div className="pt-3 border-t border-zinc-800/60 space-y-3">
-                <div className="text-[11px] uppercase tracking-wider text-zinc-500">
-                  llama.cpp options
-                </div>
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1.5">Context size</label>
-                    <input
-                      type="number"
-                      value={config.ctx_size ?? ""}
-                      placeholder={String(defaults?.ctx_size ?? "default")}
-                      onChange={(e) => setConfig({ ctx_size: optionalInt(e.target.value) })}
-                      disabled={locked}
-                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1.5">GPU layers</label>
-                    <input
-                      type="number"
-                      value={config.n_gpu_layers ?? ""}
-                      placeholder={String(defaults?.n_gpu_layers ?? "default")}
-                      onChange={(e) => setConfig({ n_gpu_layers: optionalInt(e.target.value) })}
-                      disabled={locked}
-                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1.5">Threads</label>
-                    <input
-                      type="number"
-                      value={config.threads ?? ""}
-                      placeholder={defaults?.threads != null ? String(defaults.threads) : "auto"}
-                      onChange={(e) => setConfig({ threads: optionalInt(e.target.value) })}
-                      disabled={locked}
-                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
-                  <input
-                    type="text"
-                    value={config.extra_args ?? ""}
-                    placeholder={
-                      defaults?.extra_args
-                        ? `Settings adds: ${defaults.extra_args}`
-                        : 'e.g. --batch-size 512 --alias "Llama 3.3 70B"'
-                    }
-                    onChange={(e) => setConfig({ extra_args: e.target.value || null })}
-                    disabled={locked}
-                    className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
-                  />
-                </div>
-                <div className="text-[10px] text-zinc-600">
-                  Blank fields use the defaults from Settings. Saved with presets.
-                </div>
-              </div>
+              <LlamaOptionsFields
+                options={config}
+                onChange={setConfig}
+                onValidity={reportValidity}
+                disabled={locked}
+                note="Blank fields use the defaults from Settings. Saved with presets."
+              />
             )}
           </div>
 
@@ -390,7 +332,7 @@ export function Server() {
             ) : (
               <button
                 onClick={handleStart}
-                disabled={busy || display === "external" || !config.model_path}
+                disabled={busy || display === "external" || !config.model_path || hasInvalid}
                 className="w-full px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
               >
                 {busy ? "Starting..." : "Start server"}
@@ -406,7 +348,7 @@ export function Server() {
             {savePresetName === null ? (
               <button
                 onClick={() => setSavePresetName("")}
-                disabled={!config.model_path}
+                disabled={!config.model_path || hasInvalid}
                 className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700"
               >
                 Save current config as preset
@@ -423,7 +365,8 @@ export function Server() {
                 />
                 <button
                   onClick={handleSavePreset}
-                  className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded"
+                  disabled={hasInvalid}
+                  className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
                 >
                   Save
                 </button>
