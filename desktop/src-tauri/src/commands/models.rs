@@ -381,6 +381,12 @@ fn is_imatrix(file_name_lower: &str) -> bool {
     file_name_lower.ends_with(".imatrix") || file_name_lower.starts_with("imatrix")
 }
 
+/// A vision projector (`mmproj*.gguf`) by file name: it goes with a model
+/// and is never loaded as one.
+pub(crate) fn is_projector(file_name: &str) -> bool {
+    file_name.to_ascii_lowercase().starts_with("mmproj")
+}
+
 /// Whether a quant-filtered download fetches this repo file: a .gguf tagged
 /// with the quant (vision projectors excluded), or small metadata other than
 /// imatrix data.
@@ -388,7 +394,7 @@ fn wanted_with_quant(path: &str, size: Option<u64>, quant: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let file = lower.rsplit('/').next().unwrap_or(&lower);
     if lower.ends_with(".gguf") {
-        !file.starts_with("mmproj") && matches_quant(path, quant)
+        !is_projector(file) && matches_quant(path, quant)
     } else {
         is_small_metadata(&lower, size.unwrap_or(0)) && !is_imatrix(file)
     }
@@ -557,13 +563,18 @@ pub(crate) fn model_file_name(file_name: &str) -> (&str, bool) {
 /// The files of the GGUF model at `target` (its file or its `.part`): the
 /// file and its partial download, or every shard of its split set in the
 /// same folder (same base name and shard count), finished or partial, in
-/// shard order. Only files that exist are named.
+/// shard order. A vision projector's partial download is listed on its own
+/// and is only itself: a finished projector beside it is no model entry and
+/// stays. Only files that exist are named.
 fn model_files(target: &Path) -> HerdResult<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
     else {
         return Ok(vec![target.to_path_buf()]);
     };
-    let (model, _) = model_file_name(name);
+    let (model, partial) = model_file_name(name);
+    if partial && is_projector(model) {
+        return Ok(vec![target.to_path_buf()]);
+    }
     let Some(shard) = split_shard(model) else {
         let file = dir.join(model);
         let part = with_suffix(&file, ".part");
@@ -2359,6 +2370,49 @@ mod tests {
             assert_eq!(listed[0].incomplete, None);
             delete(&models, &repo.join("Y.gguf")).unwrap();
             assert!(!repo.exists());
+        }
+
+        #[test]
+        fn a_projectors_partial_download_is_listed_and_deleted_alone() {
+            let dir = TempDir::new("projector");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            write_file(&repo.join("M-Q4_K_M.gguf"), 8);
+            write_file(&repo.join("mmproj-M-f16.gguf"), 4);
+            write_file(&repo.join("mmproj-M-f16.gguf.part"), 2);
+            let f32_part = repo.join("mmproj-M-f32.gguf.part");
+            write_file(&f32_part, 3);
+            let writing = Writing::new(&f32_part);
+
+            let mut incomplete: Vec<(String, u64, Option<String>, bool)> =
+                ActiveEngine::discover_all(&models)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|m| m.incomplete.is_some())
+                    .map(|m| (m.model.name, m.model.size_bytes, m.incomplete, m.downloading))
+                    .collect();
+            incomplete.sort();
+            assert_eq!(
+                incomplete,
+                [
+                    ("mmproj-M-f16".into(), 2, Some("vision projector, download cut off".into()), false),
+                    ("mmproj-M-f32".into(), 3, Some("vision projector, still downloading".into()), true),
+                ]
+            );
+
+            // Its finished projector is no model entry, so it stays.
+            delete(&models, &repo.join("mmproj-M-f16.gguf.part")).unwrap();
+            assert!(!repo.join("mmproj-M-f16.gguf.part").exists());
+            assert!(repo.join("mmproj-M-f16.gguf").exists());
+            assert!(delete(&models, &repo.join("mmproj-M-f16.gguf")).is_err());
+
+            // One a download is writing is refused, as for any model.
+            let err = delete(&models, &f32_part).unwrap_err().to_string();
+            assert!(err.contains("still downloading"), "{err}");
+            drop(writing);
+            delete(&models, &f32_part).unwrap();
+            assert!(!f32_part.exists());
+            assert!(repo.join("M-Q4_K_M.gguf").exists());
         }
 
         #[test]

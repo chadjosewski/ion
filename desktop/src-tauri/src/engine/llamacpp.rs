@@ -12,8 +12,8 @@ use tokio::process::Command;
 
 use super::InferenceEngine;
 use crate::commands::models::{
-    is_downloading, model_file_name, split_shard, with_suffix, CatalogEntry, LocalModel,
-    ModelEntry,
+    is_downloading, is_projector, model_file_name, split_shard, with_suffix, CatalogEntry,
+    LocalModel, ModelEntry,
 };
 use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, Settings};
@@ -825,14 +825,17 @@ impl InferenceEngine for LlamaCpp {
     /// all there, and otherwise the first shard present, marked incomplete.
     /// A partial download (`.gguf.part`) is never loadable: a shard that is
     /// only partial is missing, and a lone one is listed as an incomplete
-    /// model of its own, so it can be deleted. Vision projector files
-    /// (mmproj*) are skipped.
+    /// model of its own, so it can be resumed or deleted. A finished vision
+    /// projector (mmproj*) is skipped, as it is no model; its partial
+    /// download is listed as incomplete like a lone one, even beside a
+    /// finished projector.
     fn discover_all(dir: &Path) -> HerdResult<Vec<ModelEntry>> {
         let mut files = Vec::new();
         collect_gguf(dir, SCAN_DEPTH, &mut files);
 
         let mut out = Vec::new();
         let mut splits = SplitSets::new();
+        // Partial downloads listed on their own: (path, size, projector).
         let mut partials = Vec::new();
 
         for path in files {
@@ -840,10 +843,13 @@ impl InferenceEngine for LlamaCpp {
                 continue;
             };
             let (model, partial) = model_file_name(file_name);
-            if model.to_ascii_lowercase().starts_with("mmproj") {
+            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if is_projector(model) {
+                if partial {
+                    partials.push((path, size, true));
+                }
                 continue;
             }
-            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             if let Some(shard) = split_shard(model) {
                 let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
                 let key = (folder, shard.base.to_string(), shard.total);
@@ -854,7 +860,7 @@ impl InferenceEngine for LlamaCpp {
                     files.done = Some((path, size));
                 }
             } else if partial {
-                partials.push((path, size));
+                partials.push((path, size, false));
             } else {
                 let name = path
                     .file_stem()
@@ -873,14 +879,16 @@ impl InferenceEngine for LlamaCpp {
             }
         }
 
-        // A lone partial download; beside its finished file, deleting that
-        // file removes it too.
-        for (path, size) in partials {
+        // A lone partial download (beside its finished file, deleting that
+        // file removes it too), or a projector's, whose finished file is no
+        // model entry.
+        for (path, size, projector) in partials {
             let model = path.with_extension("");
-            if model.is_file() {
+            if !projector && model.is_file() {
                 continue;
             }
             let downloading = is_downloading(&path);
+            let state = if downloading { "still downloading" } else { "download cut off" };
             out.push(ModelEntry {
                 model: LocalModel {
                     name: model
@@ -891,7 +899,11 @@ impl InferenceEngine for LlamaCpp {
                     path: path.to_string_lossy().into_owned(),
                     size_bytes: size,
                 },
-                incomplete: Some(if downloading { "still downloading" } else { "download cut off" }.into()),
+                incomplete: Some(if projector {
+                    format!("vision projector, {state}")
+                } else {
+                    state.to_string()
+                }),
                 downloading,
             });
         }
@@ -1333,19 +1345,22 @@ mod tests {
             .map(|m| (m.name.as_str(), m.size_bytes, m.incomplete.as_deref()))
             .collect();
         // A shard that is only partly downloaded is missing, and a cut-off
-        // single file is listed so it can be deleted.
+        // single file is listed so it can be deleted. So is a projector's
+        // cut-off download; a finished projector is no model.
         assert_eq!(
             summary,
             [
                 ("big-Q4_K_M", 7, None),
                 ("big-Q8_0", 2, Some("missing shards 2-3 of 3")),
+                ("mmproj-model-f32", 5, Some("vision projector, download cut off")),
                 ("single-Q4_K_M", 5, None),
                 ("single-Q8_0", 5, Some("download cut off")),
             ]
         );
         assert!(all[0].path.ends_with("big-Q4_K_M-00001-of-00002.gguf"));
         assert!(all[1].path.ends_with("big-Q8_0-00001-OF-00003.GGUF"));
-        assert!(all[3].path.ends_with("single-Q8_0.gguf.part"));
+        assert!(all[2].path.ends_with("mmproj-model-f32.gguf.part"));
+        assert!(all[4].path.ends_with("single-Q8_0.gguf.part"));
         assert!(all.iter().all(|m| !m.downloading));
         assert_eq!(LlamaCpp::discover_models(models).unwrap().len(), 2);
     }
