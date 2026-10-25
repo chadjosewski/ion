@@ -11,7 +11,10 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::process::Command;
 
 use super::InferenceEngine;
-use crate::commands::models::{split_shard, CatalogEntry, LocalModel, ModelEntry};
+use crate::commands::models::{
+    is_downloading, model_file_name, split_shard, with_suffix, CatalogEntry, LocalModel,
+    ModelEntry,
+};
 use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, Settings};
 use crate::{HerdError, HerdResult};
@@ -720,21 +723,30 @@ fn help_flags(help: &str) -> HelpFlags {
 /// How deep to look below ~/models (repo dir → quant subfolder → file).
 const SCAN_DEPTH: u32 = 3;
 
-/// Split GGUF shards found by discovery:
-/// (folder, base name, shard count) → shard number → (path, size).
-type SplitSets = BTreeMap<(PathBuf, String, u32), BTreeMap<u32, (PathBuf, u64)>>;
+/// One shard of a split set as discovery finds it: the finished file and the
+/// partial download (`.gguf.part`), each with its size.
+#[derive(Default)]
+struct ShardFiles {
+    done: Option<(PathBuf, u64)>,
+    part: Option<(PathBuf, u64)>,
+}
 
+/// Split GGUF shards found by discovery:
+/// (folder, base name, shard count) → shard number → its files.
+type SplitSets = BTreeMap<(PathBuf, String, u32), BTreeMap<u32, ShardFiles>>;
+
+/// A .gguf file or a partial download of one (`<name>.gguf.part`).
 fn is_gguf(path: &Path) -> bool {
     path.is_file()
         && path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("gguf"))
-            .unwrap_or(false)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| Path::new(model_file_name(name).0))
+            .and_then(|model| model.extension()?.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
 }
 
-/// .gguf files up to `depth` folders down. Partial downloads (`.gguf.part`)
-/// do not count.
+/// .gguf files and partial downloads of them up to `depth` folders down.
 fn collect_gguf(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -795,45 +807,94 @@ impl InferenceEngine for LlamaCpp {
     /// dir. A split set (`-00001-of-0000N.gguf`) counts as one model whose
     /// size is the sum of its shards; its path is shard 1 when shards 1..N are
     /// all there, and otherwise the first shard present, marked incomplete.
-    /// Vision projector files (mmproj*) are skipped.
+    /// A partial download (`.gguf.part`) is never loadable: a shard that is
+    /// only partial is missing, and a lone one is listed as an incomplete
+    /// model of its own, so it can be deleted. Vision projector files
+    /// (mmproj*) are skipped.
     fn discover_all(dir: &Path) -> HerdResult<Vec<ModelEntry>> {
         let mut files = Vec::new();
         collect_gguf(dir, SCAN_DEPTH, &mut files);
 
         let mut out = Vec::new();
         let mut splits = SplitSets::new();
+        let mut partials = Vec::new();
 
         for path in files {
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if file_name.to_ascii_lowercase().starts_with("mmproj") {
+            let (model, partial) = model_file_name(file_name);
+            if model.to_ascii_lowercase().starts_with("mmproj") {
                 continue;
             }
             let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if let Some(shard) = split_shard(file_name) {
+            if let Some(shard) = split_shard(model) {
                 let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
                 let key = (folder, shard.base.to_string(), shard.total);
-                let index = shard.index;
-                splits.entry(key).or_default().insert(index, (path, size));
+                let files = splits.entry(key).or_default().entry(shard.index).or_default();
+                if partial {
+                    files.part = Some((path, size));
+                } else {
+                    files.done = Some((path, size));
+                }
+            } else if partial {
+                partials.push((path, size));
             } else {
                 let name = path
                     .file_stem()
                     .and_then(|n| n.to_str())
                     .unwrap_or("unknown")
                     .to_string();
-                out.push(ModelEntry::ready(LocalModel {
-                    name,
-                    path: path.to_string_lossy().into_owned(),
-                    size_bytes: size,
-                }));
+                let downloading = is_downloading(&with_suffix(&path, ".part"));
+                out.push(ModelEntry {
+                    downloading,
+                    ..ModelEntry::ready(LocalModel {
+                        name,
+                        path: path.to_string_lossy().into_owned(),
+                        size_bytes: size,
+                    })
+                });
             }
         }
 
+        // A lone partial download; beside its finished file, deleting that
+        // file removes it too.
+        for (path, size) in partials {
+            let model = path.with_extension("");
+            if model.is_file() {
+                continue;
+            }
+            let downloading = is_downloading(&path);
+            out.push(ModelEntry {
+                model: LocalModel {
+                    name: model
+                        .file_stem()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    path: path.to_string_lossy().into_owned(),
+                    size_bytes: size,
+                },
+                incomplete: Some(if downloading { "still downloading" } else { "download cut off" }.into()),
+                downloading,
+            });
+        }
+
         for ((_, base, total), shards) in splits {
-            let size_bytes: u64 = shards.values().map(|(_, size)| size).sum();
-            let missing: Vec<u32> = (1..=total).filter(|i| !shards.contains_key(i)).collect();
-            let Some((first, _)) = shards.into_values().next() else {
+            // A finished shard counts; a partial one only in its place.
+            let size_bytes: u64 = shards
+                .values()
+                .filter_map(|s| s.done.as_ref().or(s.part.as_ref()))
+                .map(|(_, size)| size)
+                .sum();
+            let missing: Vec<u32> = (1..=total)
+                .filter(|i| !shards.get(i).is_some_and(|s| s.done.is_some()))
+                .collect();
+            let downloading = shards
+                .values()
+                .filter_map(|s| s.part.as_ref())
+                .any(|(part, _)| is_downloading(part));
+            let Some((first, _)) = shards.into_values().next().and_then(|s| s.done.or(s.part)) else {
                 continue;
             };
             out.push(ModelEntry {
@@ -843,6 +904,7 @@ impl InferenceEngine for LlamaCpp {
                     size_bytes,
                 },
                 incomplete: (!missing.is_empty()).then(|| describe_missing(&missing, total)),
+                downloading,
             });
         }
         Ok(out)
@@ -1225,12 +1287,13 @@ mod tests {
     }
 
     #[test]
-    fn discovery_groups_split_sets_and_ignores_partials() {
+    fn discovery_groups_split_sets_and_never_loads_partials() {
         let dir = TempDir::new("discover");
         let models = dir.path();
         write_file(&models.join("o__r/single-Q4_K_M.gguf"), 5);
         write_file(&models.join("o__r/single-Q8_0.gguf.part"), 5);
         write_file(&models.join("o__r/mmproj-model-f16.gguf"), 5);
+        write_file(&models.join("o__r/mmproj-model-f32.gguf.part"), 5);
         write_file(&models.join("o__r/Q4_K_M/big-Q4_K_M-00001-of-00002.gguf"), 3);
         write_file(&models.join("o__r/Q4_K_M/big-Q4_K_M-00002-of-00002.gguf"), 4);
         write_file(&models.join("o__r/Q8_0/big-Q8_0-00001-OF-00003.GGUF"), 1);
@@ -1242,16 +1305,21 @@ mod tests {
             .iter()
             .map(|m| (m.name.as_str(), m.size_bytes, m.incomplete.as_deref()))
             .collect();
+        // A shard that is only partly downloaded is missing, and a cut-off
+        // single file is listed so it can be deleted.
         assert_eq!(
             summary,
             [
                 ("big-Q4_K_M", 7, None),
-                ("big-Q8_0", 1, Some("missing shards 2-3 of 3")),
+                ("big-Q8_0", 2, Some("missing shards 2-3 of 3")),
                 ("single-Q4_K_M", 5, None),
+                ("single-Q8_0", 5, Some("download cut off")),
             ]
         );
         assert!(all[0].path.ends_with("big-Q4_K_M-00001-of-00002.gguf"));
         assert!(all[1].path.ends_with("big-Q8_0-00001-OF-00003.GGUF"));
+        assert!(all[3].path.ends_with("single-Q8_0.gguf.part"));
+        assert!(all.iter().all(|m| !m.downloading));
         assert_eq!(LlamaCpp::discover_models(models).unwrap().len(), 2);
     }
 

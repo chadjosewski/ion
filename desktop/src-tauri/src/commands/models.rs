@@ -1,9 +1,12 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
@@ -30,6 +33,8 @@ pub struct ModelEntry {
     /// Why the model cannot be loaded yet, e.g. "missing shard 2 of 3"; None
     /// when it can. Incomplete models are listed so they can be deleted.
     pub incomplete: Option<String>,
+    /// A download is writing part of it now, so it cannot be deleted yet.
+    pub downloading: bool,
 }
 
 impl ModelEntry {
@@ -37,6 +42,7 @@ impl ModelEntry {
         Self {
             model,
             incomplete: None,
+            downloading: false,
         }
     }
 }
@@ -66,6 +72,9 @@ struct HfTreeEntry {
     entry_type: String,
     path: String,
     size: Option<u64>,
+    /// Git blob id. For a file stored in LFS it is the id of the pointer,
+    /// which names the content's sha256, so it changes with the content.
+    oid: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -126,6 +135,96 @@ const DISK_HEADROOM: u64 = 1_000_000_000;
 /// Reading the mounts can hang on a stuck network or FUSE mount; the space
 /// check is skipped then.
 const DISK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The manifest in a folder Herd's llama.cpp downloads write into (see
+/// `Manifest`), and the temporary file it is saved through.
+const MANIFEST: &str = ".herd-download.json";
+const MANIFEST_TMP: &str = ".herd-download.json.tmp";
+
+/// Every file a llama.cpp download wrote into its `owner__name` folder, by
+/// repo path (`<path>.part` while it is still downloading), with the repo
+/// oid of the content written there. A delete tidies exactly these files,
+/// and a `.part` is continued only while the repo still has its content.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Manifest {
+    files: BTreeMap<String, String>,
+}
+
+impl Manifest {
+    /// None when `dir` has no manifest; an error when it cannot be read.
+    fn load(dir: &Path) -> HerdResult<Option<Self>> {
+        match fs::read_to_string(dir.join(MANIFEST)) {
+            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| {
+                HerdError::System(format!("{MANIFEST} in {} is unreadable: {e}", dir.display()))
+            }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Written to MANIFEST_TMP first and renamed, so it is never half there.
+    fn save(&self, dir: &Path) -> HerdResult<()> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| HerdError::System(format!("{MANIFEST}: {e}")))?;
+        fs::write(dir.join(MANIFEST_TMP), json)?;
+        fs::rename(dir.join(MANIFEST_TMP), dir.join(MANIFEST))?;
+        Ok(())
+    }
+
+    /// Record what `key` (a repo path, or its `.part`) holds; saved at once.
+    fn record(&mut self, dir: &Path, key: String, oid: &str) -> HerdResult<()> {
+        if self.files.get(&key).map(String::as_str) == Some(oid) {
+            return Ok(());
+        }
+        self.files.insert(key, oid.to_string());
+        self.save(dir)
+    }
+}
+
+/// Manifest key of the partial download of `repo_path`.
+fn part_key(repo_path: &str) -> String {
+    format!("{repo_path}.part")
+}
+
+/// `.part` files downloads are writing now, by canonical folder and name.
+/// Discovery shows their models as downloading, and deletes leave them alone.
+static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn writing() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `path` with its folder canonicalized; the file itself need not exist.
+fn canonical_name(path: &Path) -> Option<PathBuf> {
+    Some(fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?))
+}
+
+/// Marks a `.part` as being written until dropped.
+struct Writing(Option<PathBuf>);
+
+impl Writing {
+    fn new(part: &Path) -> Self {
+        let key = canonical_name(part);
+        if let Some(key) = &key {
+            writing().insert(key.clone());
+        }
+        Self(key)
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            writing().remove(&key);
+        }
+    }
+}
+
+/// Whether a download is writing `path` now.
+pub(crate) fn is_downloading(path: &Path) -> bool {
+    let set = writing();
+    !set.is_empty() && canonical_name(path).is_some_and(|key| set.contains(&key))
+}
 
 pub(crate) fn models_dir() -> HerdResult<PathBuf> {
     let d = dirs::home_dir()
@@ -249,12 +348,33 @@ fn ends_with_ud_prefix(before: &str) -> bool {
         .is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
+/// A weight file or a partial download of one, by name.
+fn is_weight(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.strip_suffix(".part").unwrap_or(&lower);
+    WEIGHT_EXTS.iter().any(|ext| name.ends_with(ext))
+}
+
 /// Files that accompany weights (README, config, chat template …): not a
 /// weight or a partial download of one, and at most METADATA_MAX_BYTES.
 fn is_small_metadata(path: &str, size: u64) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let name = lower.strip_suffix(".part").unwrap_or(&lower);
-    !WEIGHT_EXTS.iter().any(|ext| name.ends_with(ext)) && size <= METADATA_MAX_BYTES
+    !is_weight(path) && size <= METADATA_MAX_BYTES
+}
+
+/// Hugging Face metadata by file name: README*, LICENSE*, .gitattributes,
+/// config.json, params, template, *.imatrix and imatrix*.dat, but no partial
+/// download. What a folder downloaded before manifests may hold besides
+/// weights and still be tidied.
+fn is_hf_metadata(file_name: &str) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    if name.ends_with(".part") {
+        return false;
+    }
+    name.starts_with("readme")
+        || name.starts_with("license")
+        || matches!(name.as_str(), ".gitattributes" | "config.json" | "params" | "template")
+        || name.ends_with(".imatrix")
+        || (name.starts_with("imatrix") && name.ends_with(".dat"))
 }
 
 /// Importance matrices (`*.imatrix`, `imatrix*.dat`) only matter for making
@@ -316,7 +436,7 @@ fn local_path_for(target: &Path, repo_path: &str) -> Option<PathBuf> {
 }
 
 /// `path` with `suffix` added to its file name.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
@@ -365,8 +485,10 @@ pub fn delete_model(path: String) -> HerdResult<()> {
 
 /// Delete `path`, which must be exactly one of the `listed` models found under
 /// `models_dir`. A model directory (MLX) is removed whole. A GGUF loses only
-/// its own file, or every shard of its split set; the Herd download folder it
-/// sat in goes too once nothing but metadata Herd fetched is left there.
+/// its own file, or every shard of its split set, with their partial
+/// downloads; the Herd download folder it sat in goes too once nothing but
+/// metadata Herd fetched is left there. A model a download is writing to is
+/// refused.
 pub(crate) fn delete_listed_model(
     models_dir: &Path,
     path: &str,
@@ -388,7 +510,14 @@ pub(crate) fn delete_listed_model(
         return Ok(());
     }
 
-    remove_all_or_nothing(&model_files(&target)?)?;
+    let files = model_files(&target)?;
+    if let Some(busy) = files.iter().find(|f| is_downloading(f)) {
+        return Err(HerdError::System(format!(
+            "{} is still downloading. Let the download finish, then delete the model.",
+            busy.display()
+        )));
+    }
+    remove_all_or_nothing(&files)?;
     tidy_download_dir(&base, &target);
     Ok(())
 }
@@ -418,34 +547,51 @@ fn resolve_inside(models_dir: &Path, target: &Path) -> HerdResult<(PathBuf, Path
     Ok((base, resolved))
 }
 
-/// The files of the GGUF model at `target`: the file itself, or every shard of
-/// its split set in the same folder (same base name and shard count), in
-/// shard order.
+/// The file name of a GGUF model or of its partial download
+/// (`<name>.gguf.part`): the model's own name, and whether it is the partial.
+pub(crate) fn model_file_name(file_name: &str) -> (&str, bool) {
+    match file_name.strip_suffix(".part") {
+        Some(name) => (name, true),
+        None => (file_name, false),
+    }
+}
+
+/// The files of the GGUF model at `target` (its file or its `.part`): the
+/// file and its partial download, or every shard of its split set in the
+/// same folder (same base name and shard count), finished or partial, in
+/// shard order. Only files that exist are named.
 fn model_files(target: &Path) -> HerdResult<Vec<PathBuf>> {
-    let shard = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(split_shard);
-    let (Some(shard), Some(dir)) = (shard, target.parent()) else {
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
+    else {
         return Ok(vec![target.to_path_buf()]);
+    };
+    let (model, _) = model_file_name(name);
+    let Some(shard) = split_shard(model) else {
+        let file = dir.join(model);
+        let part = with_suffix(&file, ".part");
+        return Ok([file, part]
+            .into_iter()
+            .filter(|p| fs::symlink_metadata(p).is_ok())
+            .collect());
     };
     let mut shards = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let index = name
-            .to_str()
-            .and_then(split_shard)
+        let Some((other, partial)) = name.to_str().map(model_file_name) else {
+            continue;
+        };
+        let index = split_shard(other)
             .filter(|s| s.base == shard.base && s.total == shard.total)
             .map(|s| s.index);
         if let Some(index) = index {
             if !entry.file_type()?.is_dir() {
-                shards.push((index, entry.path()));
+                shards.push((index, partial, entry.path()));
             }
         }
     }
     shards.sort();
-    Ok(shards.into_iter().map(|(_, path)| path).collect())
+    Ok(shards.into_iter().map(|(_, _, path)| path).collect())
 }
 
 /// Remove every file in `files` or none of them. Each is first renamed to a
@@ -492,13 +638,65 @@ fn remove_all_or_nothing(files: &[PathBuf]) -> HerdResult<()> {
     Ok(())
 }
 
+/// What tidying a Herd download folder may remove besides its manifest.
+#[derive(Debug)]
+enum Leftovers {
+    /// The files its manifest lists, weights and their `.part`s excepted.
+    Listed(Manifest),
+    /// No manifest (a download from before them): Hugging Face metadata by
+    /// name (`is_hf_metadata`), at most METADATA_MAX_BYTES each.
+    HfMetadata,
+    /// The manifest cannot be read: nothing.
+    Nothing,
+}
+
+impl Leftovers {
+    fn for_folder(repo_dir: &Path) -> Self {
+        match Manifest::load(repo_dir) {
+            Ok(Some(manifest)) => Leftovers::Listed(manifest),
+            Ok(None) => Leftovers::HfMetadata,
+            Err(_) => Leftovers::Nothing,
+        }
+    }
+
+    /// Whether the file at `path` (`len` bytes) in `repo_dir` may go.
+    fn removes(&self, repo_dir: &Path, path: &Path, len: u64) -> bool {
+        match self {
+            Leftovers::Listed(manifest) => repo_path(repo_dir, path)
+                .is_some_and(|rel| manifest.files.contains_key(&rel) && !is_weight(&rel)),
+            Leftovers::HfMetadata => {
+                len <= METADATA_MAX_BYTES
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(is_hf_metadata)
+            }
+            Leftovers::Nothing => false,
+        }
+    }
+}
+
+/// `path` below `repo_dir` as a repo path ("Q4_K_M/x.gguf").
+fn repo_path(repo_dir: &Path, path: &Path) -> Option<String> {
+    let parts = path
+        .strip_prefix(repo_dir)
+        .ok()?
+        .components()
+        .map(|c| match c {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join("/"))
+}
+
 /// After a GGUF delete, tidy the Herd download folder (`owner__name` directly
-/// under the models dir) the model sat in: when all that is left there is
-/// small metadata Herd fetched with the weights (README.md, .gitattributes,
-/// params, template, *.imatrix …), remove those files and the then-empty
-/// folders one by one, never recursively. Anything else (a weight, a large or
-/// unreadable entry, a symlink) keeps the folder; then only the emptied quant
-/// subfolder the model sat in is removed.
+/// under the models dir) the model sat in. When nothing is left there but
+/// files Herd fetched with the weights (`Leftovers`) and its manifest, remove
+/// those files and the then-empty folders one by one, never recursively; the
+/// manifest goes last. Anything else (a weight, another file, a symlink, an
+/// entry that cannot be read, a file being downloaded) keeps the folder; then
+/// only the emptied quant subfolder the model sat in is removed.
 fn tidy_download_dir(base: &Path, removed: &Path) {
     let Ok(rel) = removed.strip_prefix(base) else {
         return;
@@ -514,9 +712,10 @@ fn tidy_download_dir(base: &Path, removed: &Path) {
         return;
     }
 
+    let rule = Leftovers::for_folder(&repo_dir);
     let mut files = Vec::new();
     let mut dirs = Vec::new();
-    if collect_leftovers(&repo_dir, CLEANUP_DEPTH, &mut files, &mut dirs) {
+    if collect_leftovers(&repo_dir, &repo_dir, CLEANUP_DEPTH, &rule, &mut files, &mut dirs) {
         for file in &files {
             if fs::remove_file(file).is_err() {
                 return;
@@ -529,6 +728,12 @@ fn tidy_download_dir(base: &Path, removed: &Path) {
                 return;
             }
         }
+        for own in [MANIFEST_TMP, MANIFEST] {
+            match fs::remove_file(repo_dir.join(own)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return,
+                _ => {}
+            }
+        }
         let _ = fs::remove_dir(&repo_dir);
     } else if let Some(parent) = removed.parent() {
         if parent != repo_dir && parent.starts_with(&repo_dir) {
@@ -538,12 +743,15 @@ fn tidy_download_dir(base: &Path, removed: &Path) {
     }
 }
 
-/// Collect what tidying `dir` would remove: small metadata files and the
-/// folders (at most `depth` levels down) that hold them. False if anything
-/// else is there or an entry cannot be read.
+/// Collect what tidying `dir` (in `repo_dir`) would remove: the files `rule`
+/// allows and the folders (at most `depth` levels down) that hold them.
+/// False if anything else is there or an entry cannot be read. The manifest
+/// is left to the caller.
 fn collect_leftovers(
+    repo_dir: &Path,
     dir: &Path,
     depth: u32,
+    rule: &Leftovers,
     files: &mut Vec<PathBuf>,
     dirs: &mut Vec<PathBuf>,
 ) -> bool {
@@ -558,13 +766,15 @@ fn collect_leftovers(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return false;
         };
+        let own = dir == repo_dir && (entry.file_name() == MANIFEST || entry.file_name() == MANIFEST_TMP);
         if meta.is_dir() {
-            if depth == 0 || !collect_leftovers(&path, depth - 1, files, dirs) {
+            if depth == 0 || !collect_leftovers(repo_dir, &path, depth - 1, rule, files, dirs) {
                 return false;
             }
             dirs.push(path);
-        } else if meta.is_file() && is_small_metadata(&entry.file_name().to_string_lossy(), meta.len())
-        {
+        } else if meta.is_file() && own {
+            continue;
+        } else if meta.is_file() && rule.removes(repo_dir, &path, meta.len()) && !is_downloading(&path) {
             files.push(path);
         } else {
             return false;
@@ -612,12 +822,13 @@ pub async fn download_model(
     result
 }
 
-/// One file of a download: its path in the repo, where it goes and its size
-/// from the repo tree.
+/// One file of a download: its path in the repo, where it goes, and its size
+/// and oid from the repo tree.
 struct PlannedFile<'a> {
     repo_path: &'a str,
     local: PathBuf,
     size: Option<u64>,
+    oid: Option<&'a str>,
 }
 
 /// Download progress across all files, reported as `download://progress`.
@@ -649,17 +860,26 @@ impl Progress<'_> {
 
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
 /// files tagged with that quant (plus small metadata files) are fetched.
-/// Each file is written to `<name>.part` and renamed once its size matches
-/// the repo tree, so a cut-off download is never listed as a model; running
-/// the download again resumes the `.part`.
+///
+/// llama.cpp downloads are checked (`CheckedDownload`): a valid repo id,
+/// room on disk, every file from the commit `main` points at, written to
+/// `<name>.part` and renamed once its size matches the tree, and a manifest
+/// of what was written. Running one again resumes a `.part` that still
+/// holds the repo's content. MLX downloads work as they always have
+/// (`fetch_direct`).
 async fn do_download(
     app: &AppHandle,
     repo_id: &str,
     quant: Option<&str>,
     confirm_all: bool,
 ) -> HerdResult<DownloadOutcome> {
+    let checked = ActiveEngine::KIND == "llamacpp";
     let models = models_dir()?;
-    let target = target_dir_for(&models, repo_id)?;
+    let target = if checked {
+        target_dir_for(&models, repo_id)?
+    } else {
+        models.join(repo_id.replace('/', "__"))
+    };
 
     let token = read_hf_token().ok_or_else(|| {
         HerdError::Server(
@@ -667,44 +887,22 @@ async fn do_download(
         )
     })?;
 
-    // Build reqwest client with a long timeout for the tree listing.
+    // Build reqwest client with a long timeout for the API calls.
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| HerdError::Server(e.to_string()))?;
 
-    // 1. List repo tree
-    let tree_url = format!("https://huggingface.co/api/models/{repo_id}/tree/main?recursive=true");
-    let tree_resp = client
-        .get(&tree_url)
-        .bearer_auth(&token)
-        .send()
-        .await
-        .map_err(|e| HerdError::Server(format!("tree listing failed: {e}")))?;
-
-    if tree_resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(HerdError::Server(
-            "Hugging Face token is invalid or expired. Re-run `hf auth login`.".into(),
-        ));
-    }
-    if tree_resp.status() == reqwest::StatusCode::FORBIDDEN {
-        return Err(HerdError::Server(format!(
-            "Access denied to {repo_id}. You may need to accept the model license on huggingface.co."
-        )));
-    }
-    if tree_resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(HerdError::Server(format!(
-            "Repository not found: {repo_id}"
-        )));
-    }
-    if !tree_resp.status().is_success() {
-        return Err(HerdError::Server(format!(
-            "tree listing failed with status {}",
-            tree_resp.status()
-        )));
-    }
-
-    let tree: Vec<HfTreeEntry> = tree_resp
+    // 1. The commit to fetch from, and its file tree
+    let revision = if checked {
+        main_commit(&client, &token, repo_id).await?
+    } else {
+        "main".to_string()
+    };
+    let tree_url =
+        format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true");
+    let tree: Vec<HfTreeEntry> = hf_api_get(&client, &token, &tree_url, repo_id, "tree listing")
+        .await?
         .json()
         .await
         .map_err(|e| HerdError::Server(format!("tree parse failed: {e}")))?;
@@ -718,6 +916,10 @@ async fn do_download(
     }
     let mut files = Vec::with_capacity(selected.len());
     for entry in selected {
+        // Herd's own file names in the folder; no model repo has them.
+        if checked && (entry.path == MANIFEST || entry.path == MANIFEST_TMP) {
+            continue;
+        }
         let local = local_path_for(&target, &entry.path).ok_or_else(|| {
             HerdError::Server(format!("{repo_id} lists an unsafe file path: {}", entry.path))
         })?;
@@ -725,6 +927,7 @@ async fn do_download(
             repo_path: &entry.path,
             local,
             size: entry.size,
+            oid: entry.oid.as_deref(),
         });
     }
 
@@ -732,12 +935,21 @@ async fn do_download(
     let overall_total: u64 = files.iter().filter_map(|f| f.size).sum();
 
     // 3. Room on disk, and a confirmation before fetching a whole GGUF repo
-    ensure_disk_space(&models, bytes_still_needed(&files)).await?;
-    if quant.is_none() && !confirm_all && ActiveEngine::KIND == "llamacpp" {
-        return Ok(DownloadOutcome::ConfirmAll {
-            total_files,
-            total_bytes: overall_total,
-        });
+    let mut checked_download = None;
+    if checked {
+        // Unreadable, it is replaced; without its records no .part resumes.
+        let manifest = Manifest::load(&target).ok().flatten().unwrap_or_default();
+        let steps: Vec<FileStep> = files.iter().map(|f| file_step(f, &manifest)).collect();
+        // The repo folder may itself link to another drive.
+        let lands_on = if target.is_dir() { &target } else { &models };
+        ensure_disk_space(lands_on, bytes_still_needed(&files, &steps)).await?;
+        if quant.is_none() && !confirm_all {
+            return Ok(DownloadOutcome::ConfirmAll {
+                total_files,
+                total_bytes: overall_total,
+            });
+        }
+        checked_download = Some((manifest, steps));
     }
     fs::create_dir_all(&target)?;
 
@@ -763,8 +975,21 @@ async fn do_download(
         overall_total,
         overall_done: 0,
     };
-    for (idx, file) in files.iter().enumerate() {
-        fetch_file(&stream_client, &token, repo_id, file, idx + 1, &mut progress).await?;
+    if let Some((manifest, steps)) = checked_download {
+        let mut download = CheckedDownload {
+            client: &stream_client,
+            token: &token,
+            base_url: format!("https://huggingface.co/{repo_id}/resolve/{revision}/"),
+            target: &target,
+            manifest,
+        };
+        for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
+            download.fetch(file, step, idx + 1, &mut progress).await?;
+        }
+    } else {
+        for (idx, file) in files.iter().enumerate() {
+            fetch_direct(&stream_client, &token, repo_id, file, idx + 1, &mut progress).await?;
+        }
     }
 
     let local_path = target.to_string_lossy().into_owned();
@@ -778,78 +1003,218 @@ async fn do_download(
     Ok(DownloadOutcome::Finished { local_path })
 }
 
-/// Fetch one file into `<name>.part`, continuing a partial one when the server
-/// honours the range, check its size against the repo tree, then rename it
-/// into place. A file that is already complete is skipped.
-async fn fetch_file(
+/// GET a Hugging Face API URL; the statuses a repo answers with become clear
+/// errors. `what` names the call in the others.
+async fn hf_api_get(
     client: &reqwest::Client,
     token: &str,
+    url: &str,
     repo_id: &str,
-    file: &PlannedFile<'_>,
-    index: usize,
-    progress: &mut Progress<'_>,
-) -> HerdResult<()> {
-    // Ensure parent dirs exist (repo files can be nested)
-    if let Some(parent) = file.local.parent() {
-        fs::create_dir_all(parent)?;
+    what: &str,
+) -> HerdResult<reqwest::Response> {
+    let resp = client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| HerdError::Server(format!("{what} failed: {e}")))?;
+    match resp.status() {
+        reqwest::StatusCode::UNAUTHORIZED => Err(HerdError::Server(
+            "Hugging Face token is invalid or expired. Re-run `hf auth login`.".into(),
+        )),
+        reqwest::StatusCode::FORBIDDEN => Err(HerdError::Server(format!(
+            "Access denied to {repo_id}. You may need to accept the model license on huggingface.co."
+        ))),
+        reqwest::StatusCode::NOT_FOUND => Err(HerdError::Server(format!(
+            "Repository not found: {repo_id}"
+        ))),
+        status if !status.is_success() => Err(HerdError::Server(format!(
+            "{what} failed with status {status}"
+        ))),
+        _ => Ok(resp),
     }
-    if let Some(size) = file.size.filter(|&size| file_len(&file.local) == Some(size)) {
-        progress.overall_done += size;
-        progress.emit(file.repo_path, index, size, size);
-        return Ok(());
-    }
+}
 
-    let part = with_suffix(&file.local, ".part");
-    let mut have = file_len(&part).unwrap_or(0);
-    // A partial file longer than the real one is stale: start over.
-    if file.size.is_some_and(|size| have > size) {
-        fs::remove_file(&part)?;
-        have = 0;
-    }
+/// The commit `main` points at now. A checked download takes the tree and
+/// every file from it, so a resumed `.part` never mixes two uploads of a file
+/// that was replaced under the same name.
+async fn main_commit(client: &reqwest::Client, token: &str, repo_id: &str) -> HerdResult<String> {
+    let url = format!("https://huggingface.co/api/models/{repo_id}/revision/main?expand%5B%5D=sha");
+    let info: serde_json::Value = hf_api_get(client, token, &url, repo_id, "revision lookup")
+        .await?
+        .json()
+        .await
+        .map_err(|e| HerdError::Server(format!("revision lookup failed: {e}")))?;
+    info.get("sha")
+        .and_then(|sha| sha.as_str())
+        .filter(|sha| is_commit_id(sha))
+        .map(String::from)
+        .ok_or_else(|| HerdError::Server(format!("Hugging Face names no commit for {repo_id}")))
+}
 
-    if have > 0 && file.size == Some(have) {
-        // Fully downloaded before; only the rename is left.
-        progress.overall_done += have;
-        progress.emit(file.repo_path, index, have, have);
-    } else {
-        let url = format!("https://huggingface.co/{repo_id}/resolve/main/{}", file.repo_path);
-        let mut resp = request_from(client, &url, token, have).await?;
-        if have > 0 && resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            // The partial file no longer fits the remote one: start over.
-            fs::remove_file(&part)?;
-            have = 0;
-            resp = request_from(client, &url, token, 0).await?;
+/// A full git commit id: 40 lowercase hex digits.
+fn is_commit_id(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What a checked download still has to do for one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileStep {
+    /// It is in place: its size matches, and no record says it holds other
+    /// content than the repo lists now (with no oid either way, the size
+    /// decides).
+    Done,
+    /// `<name>.part` holds all of it; only the rename is left.
+    Rename,
+    /// Continue `<name>.part`, which holds this many bytes of the content.
+    Resume(u64),
+    /// Fetch it from the start.
+    Fetch,
+}
+
+/// The step for `file`. A `.part` counts only when the manifest says it holds
+/// the content the repo lists now (the same oid); otherwise it starts over.
+fn file_step(file: &PlannedFile, manifest: &Manifest) -> FileStep {
+    let Some(size) = file.size else {
+        return FileStep::Fetch;
+    };
+    let recorded = |key: &str| manifest.files.get(key).map(String::as_str);
+    let replaced = matches!(
+        (recorded(file.repo_path), file.oid),
+        (Some(was), Some(now)) if was != now
+    );
+    if file_len(&file.local) == Some(size) && !replaced {
+        return FileStep::Done;
+    }
+    let part = file_len(&with_suffix(&file.local, ".part"));
+    match (part, file.oid) {
+        (Some(have), Some(oid)) if have <= size && recorded(&part_key(file.repo_path)) == Some(oid) => {
+            match have {
+                0 => FileStep::Fetch,
+                have if have == size => FileStep::Rename,
+                have => FileStep::Resume(have),
+            }
         }
-        if !resp.status().is_success() {
+        _ => FileStep::Fetch,
+    }
+}
+
+/// Bytes a checked download still has to write: files in place count
+/// nothing and a `.part` that resumes only what it is missing.
+fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> u64 {
+    files
+        .iter()
+        .zip(steps)
+        .map(|(file, step)| match step {
+            FileStep::Done | FileStep::Rename => 0,
+            FileStep::Resume(have) => file.size.unwrap_or(0).saturating_sub(*have),
+            FileStep::Fetch => file.size.unwrap_or(0),
+        })
+        .sum()
+}
+
+/// A llama.cpp download: where it fetches from (one commit) and the manifest
+/// of what it writes into `target`.
+struct CheckedDownload<'a> {
+    client: &'a reqwest::Client,
+    token: &'a str,
+    /// `https://huggingface.co/<repo>/resolve/<commit>/`
+    base_url: String,
+    target: &'a Path,
+    manifest: Manifest,
+}
+
+impl CheckedDownload<'_> {
+    /// Carry out `step` for `file`: fetch or resume its `.part`, check the
+    /// size against the repo tree, rename it into place, and keep the
+    /// manifest up to date throughout.
+    async fn fetch(
+        &mut self,
+        file: &PlannedFile<'_>,
+        step: FileStep,
+        index: usize,
+        progress: &mut Progress<'_>,
+    ) -> HerdResult<()> {
+        // Ensure parent dirs exist (repo files can be nested)
+        if let Some(parent) = file.local.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let oid = file.oid.unwrap_or_default();
+        let part = with_suffix(&file.local, ".part");
+        let size = file.size.unwrap_or(0);
+        if step == FileStep::Done {
+            progress.overall_done += size;
+            progress.emit(file.repo_path, index, size, size);
+            // An older partial download Herd left beside it is of no use.
+            if self.manifest.files.remove(&part_key(file.repo_path)).is_some() {
+                let _ = fs::remove_file(&part);
+                self.manifest.save(self.target)?;
+            }
+            // A file from before manifests is listed from now on.
+            if !self.manifest.files.contains_key(file.repo_path) {
+                self.manifest.record(self.target, file.repo_path.to_string(), oid)?;
+            }
+            return Ok(());
+        }
+
+        let _writing = Writing::new(&part);
+        match step {
+            FileStep::Resume(have) => self.stream_into(&part, file, have, index, progress).await?,
+            FileStep::Fetch => {
+                // Empty the .part before recording what it will hold.
+                if fs::symlink_metadata(&part).is_ok() {
+                    fs::remove_file(&part)?;
+                }
+                self.manifest.record(self.target, part_key(file.repo_path), oid)?;
+                self.stream_into(&part, file, 0, index, progress).await?;
+            }
+            FileStep::Done | FileStep::Rename => {
+                progress.overall_done += size;
+                progress.emit(file.repo_path, index, size, size);
+            }
+        }
+
+        let got = file_len(&part).unwrap_or(0);
+        if let Some(size) = file.size.filter(|&size| size != got) {
+            let next = if got > size {
+                let _ = fs::remove_file(&part);
+                "fetch it again"
+            } else {
+                "resume it"
+            };
             return Err(HerdError::Server(format!(
-                "failed to fetch {}: status {}",
-                file.repo_path,
-                resp.status()
+                "{} came out at {got} bytes but Hugging Face lists {size}. Start the download again to {next}.",
+                file.repo_path
             )));
         }
-        let resumed = have > 0
-            && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
-            && resp
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(content_range_start)
-                == Some(have);
-        if !resumed {
-            // The server sent the whole file.
-            have = 0;
-        }
+        tokio::fs::rename(&part, &file.local).await?;
+        self.manifest.files.remove(&part_key(file.repo_path));
+        self.manifest.files.insert(file.repo_path.to_string(), oid.to_string());
+        self.manifest.save(self.target)
+    }
 
+    /// Stream `file` into `part`, which holds `have` bytes of it: appended to
+    /// when the server sends the rest, written anew when it sends it all.
+    async fn stream_into(
+        &self,
+        part: &Path,
+        file: &PlannedFile<'_>,
+        have: u64,
+        index: usize,
+        progress: &mut Progress<'_>,
+    ) -> HerdResult<()> {
+        let url = format!("{}{}", self.base_url, file.repo_path);
+        let (resp, from) = open_from(self.client, &url, self.token, have, file.repo_path).await?;
         let file_total = file
             .size
-            .unwrap_or_else(|| have + resp.content_length().unwrap_or(0));
-        let mut out = if resumed {
-            tokio::fs::OpenOptions::new().append(true).open(&part).await?
+            .unwrap_or_else(|| from + resp.content_length().unwrap_or(0));
+        let mut out = if from > 0 {
+            tokio::fs::OpenOptions::new().append(true).open(part).await?
         } else {
-            tokio::fs::File::create(&part).await?
+            tokio::fs::File::create(part).await?
         };
-        let mut file_done = have;
-        progress.overall_done += have;
+        let mut file_done = from;
+        progress.overall_done += from;
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now();
 
@@ -870,22 +1235,106 @@ async fn fetch_file(
         out.sync_all().await?;
         // Final per-file emit
         progress.emit(file.repo_path, index, file_done, file_total);
+        Ok(())
+    }
+}
+
+/// GET a repo file for a `.part` that holds `have` bytes of it. Returns the
+/// response and the offset its body starts at: `have` for a 206 whose
+/// Content-Range starts there, else 0, the whole file. A 206 for any other
+/// range is not trusted, nor is a 416: then the whole file is asked for.
+async fn open_from(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    have: u64,
+    repo_path: &str,
+) -> HerdResult<(reqwest::Response, u64)> {
+    if have > 0 {
+        let resp = request_from(client, url, token, have).await?;
+        match resp.status() {
+            reqwest::StatusCode::PARTIAL_CONTENT => {
+                let start = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(content_range_start);
+                if start == Some(have) {
+                    return Ok((resp, have));
+                }
+            }
+            reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {}
+            // The range was ignored (the whole file follows) or refused.
+            _ => return whole_file(resp, repo_path).map(|resp| (resp, 0)),
+        }
+    }
+    let resp = request_from(client, url, token, 0).await?;
+    whole_file(resp, repo_path).map(|resp| (resp, 0))
+}
+
+/// `resp` if it carries a whole file: a 2xx other than 206.
+fn whole_file(resp: reqwest::Response, repo_path: &str) -> HerdResult<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Ok(resp);
+    }
+    Err(HerdError::Server(format!(
+        "failed to fetch {repo_path}: status {status}"
+    )))
+}
+
+/// MLX: fetch one file straight to its final name, as Herd always has. A file
+/// whose size already matches the repo tree is skipped.
+async fn fetch_direct(
+    client: &reqwest::Client,
+    token: &str,
+    repo_id: &str,
+    file: &PlannedFile<'_>,
+    index: usize,
+    progress: &mut Progress<'_>,
+) -> HerdResult<()> {
+    // Ensure parent dirs exist (repo files can be nested)
+    if let Some(parent) = file.local.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let size_hint = file.size.unwrap_or(0);
+    if size_hint > 0 && file_len(&file.local) == Some(size_hint) {
+        progress.overall_done += size_hint;
+        progress.emit(file.repo_path, index, size_hint, size_hint);
+        return Ok(());
     }
 
-    let got = file_len(&part).unwrap_or(0);
-    if let Some(size) = file.size.filter(|&size| size != got) {
-        let next = if got > size {
-            let _ = fs::remove_file(&part);
-            "fetch it again"
-        } else {
-            "resume it"
-        };
+    let url = format!("https://huggingface.co/{repo_id}/resolve/main/{}", file.repo_path);
+    let resp = request_from(client, &url, token, 0).await?;
+    if !resp.status().is_success() {
         return Err(HerdError::Server(format!(
-            "{} came out at {got} bytes but Hugging Face lists {size}. Start the download again to {next}.",
-            file.repo_path
+            "failed to fetch {}: status {}",
+            file.repo_path,
+            resp.status()
         )));
     }
-    tokio::fs::rename(&part, &file.local).await?;
+    let actual_total = resp.content_length().unwrap_or(size_hint);
+    let mut stream = resp.bytes_stream();
+    let mut out = tokio::fs::File::create(&file.local).await?;
+    let mut file_done: u64 = 0;
+    let mut last_emit = Instant::now();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res
+            .map_err(|e| HerdError::Server(format!("stream error: {e}")))?;
+        out.write_all(&chunk).await?;
+        file_done += chunk.len() as u64;
+        progress.overall_done += chunk.len() as u64;
+
+        if last_emit.elapsed() > Duration::from_millis(250) {
+            progress.emit(file.repo_path, index, file_done, actual_total);
+            last_emit = Instant::now();
+        }
+    }
+
+    out.flush().await?;
+    // Final per-file emit
+    progress.emit(file.repo_path, index, file_done, actual_total);
     Ok(())
 }
 
@@ -910,32 +1359,15 @@ fn content_range_start(value: &str) -> Option<u64> {
     value.strip_prefix("bytes ")?.split('-').next()?.trim().parse().ok()
 }
 
-/// Bytes a download still has to write: complete files count nothing and a
-/// `.part` only what it is missing.
-fn bytes_still_needed(files: &[PlannedFile]) -> u64 {
-    files
-        .iter()
-        .map(|f| {
-            let Some(size) = f.size else {
-                return 0;
-            };
-            if file_len(&f.local) == Some(size) {
-                return 0;
-            }
-            let part = file_len(&with_suffix(&f.local, ".part")).filter(|&p| p <= size);
-            size - part.unwrap_or(0)
-        })
-        .sum()
-}
-
 /// Refuse a download that would not fit, with DISK_HEADROOM to spare, on the
-/// disk holding the (canonical) models dir. A disk sysinfo does not list, or
-/// one it cannot read in time, is not checked.
-async fn ensure_disk_space(models_dir: &Path, needed: u64) -> HerdResult<()> {
+/// filesystem holding `dir` (canonicalized, so through a symlinked models
+/// dir). One sysinfo does not list (it leaves out tmpfs, NFS, CIFS and most
+/// of /run), or cannot read in time, is not checked.
+async fn ensure_disk_space(dir: &Path, needed: u64) -> HerdResult<()> {
     if needed == 0 {
         return Ok(());
     }
-    let dir = fs::canonicalize(models_dir)?;
+    let dir = fs::canonicalize(dir)?;
     let probe = tokio::task::spawn_blocking(move || {
         let disks = sysinfo::Disks::new_with_refreshed_list();
         let mounts: Vec<(PathBuf, u64)> = disks
@@ -951,12 +1383,32 @@ async fn ensure_disk_space(models_dir: &Path, needed: u64) -> HerdResult<()> {
     }
 }
 
-/// The mount holding `path`: the longest mount point it starts with.
+/// The listed mount holding `path`: `longest_mount`, if `path` really is on
+/// that filesystem.
 fn free_space_for<'a>(path: &Path, mounts: &'a [(PathBuf, u64)]) -> Option<&'a (PathBuf, u64)> {
+    longest_mount(path, mounts).filter(|(mount, _)| same_filesystem(mount, path))
+}
+
+/// The longest mount point `path` starts with. When the filesystem `path` is
+/// on is not listed, that is a mount above it, such as /.
+fn longest_mount<'a>(path: &Path, mounts: &'a [(PathBuf, u64)]) -> Option<&'a (PathBuf, u64)> {
     mounts
         .iter()
         .filter(|(mount, _)| path.starts_with(mount))
         .max_by_key(|(mount, _)| mount.components().count())
+}
+
+/// Whether `a` and `b` are on one filesystem: the same device id.
+#[cfg(unix)]
+fn same_filesystem(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev())
+}
+
+/// Windows: sysinfo lists every volume, so the mount found is the one.
+#[cfg(not(unix))]
+fn same_filesystem(_a: &Path, _b: &Path) -> bool {
+    true
 }
 
 fn check_room(needed: u64, available: u64, mount: &Path) -> HerdResult<()> {
@@ -1033,6 +1485,7 @@ mod tests {
                 entry_type: "file".into(),
                 path: path.into(),
                 size: Some(size),
+                oid: Some(format!("oid-of-{path}")),
             })
             .collect()
     }
@@ -1252,6 +1705,42 @@ mod tests {
         assert!(is_imatrix("model.imatrix"));
         assert!(is_imatrix("imatrix_unsloth.dat"));
         assert!(!is_imatrix("readme.md"));
+        for name in [
+            "README.md", "readme", "LICENSE", "LICENSE.txt", ".gitattributes", "config.json",
+            "params", "template", "Qwen2.5-Coder-14B-Instruct.imatrix", "imatrix_unsloth.dat",
+        ] {
+            assert!(is_hf_metadata(name), "{name}");
+        }
+        for name in [
+            "my-notes.txt", "my-chat-template.jinja", "cat.png", "adapter.onnx", "x.gguf",
+            "tokenizer.json", "imatrix.txt", "configs.json", "README.md.part",
+        ] {
+            assert!(!is_hf_metadata(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn manifest_round_trips_and_says_when_it_is_missing_or_bad() {
+        let dir = TempDir::new("manifest");
+        assert_eq!(Manifest::load(dir.path()).unwrap(), None);
+        let mut m = Manifest::default();
+        m.record(dir.path(), "README.md".into(), "a1").unwrap();
+        m.record(dir.path(), part_key("Q4_K_M/x.gguf"), "b2").unwrap();
+        let loaded = Manifest::load(dir.path()).unwrap().unwrap();
+        assert_eq!(loaded, m);
+        assert_eq!(loaded.files["Q4_K_M/x.gguf.part"], "b2");
+        assert!(!dir.path().join(MANIFEST_TMP).exists());
+        fs::write(dir.path().join(MANIFEST), "{not json").unwrap();
+        assert!(Manifest::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn commit_ids_are_40_lowercase_hex_digits() {
+        assert!(is_commit_id("d5b1d57bd0b504ac62ae6c725904e96ef228dc74"));
+        assert!(!is_commit_id("main"));
+        assert!(!is_commit_id("D5B1D57BD0B504AC62AE6C725904E96EF228DC74"));
+        assert!(!is_commit_id("d5b1d57bd0b504ac62ae6c725904e96ef228dc7"));
+        assert!(!is_commit_id("../../../../d5b1d57bd0b504ac62ae6c72590"));
     }
 
     #[test]
@@ -1262,28 +1751,144 @@ mod tests {
         assert_eq!(content_range_start("items 1-2/3"), None);
     }
 
+    /// An HTTP server for one file that answers every request with
+    /// `respond(its Range header)`.
+    async fn serve(respond: fn(Option<&str>) -> String) -> String {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let range = String::from_utf8_lossy(&head).lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("range").then(|| value.trim().to_string())
+                });
+                let _ = sock.write_all(respond(range.as_deref()).as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        url
+    }
+
+    fn reply(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Where `open_from` says the body starts, and the body.
+    async fn open(url: &str, have: u64) -> HerdResult<(u64, String)> {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (resp, from) = open_from(&client, url, "token", have, "x.gguf").await?;
+        Ok((from, resp.text().await.unwrap()))
+    }
+
+    #[tokio::test]
+    async fn resume_trusts_only_a_206_that_starts_where_the_part_ends() {
+        // The rest of the file, as asked for.
+        let url = serve(|range| match range {
+            Some("bytes=3-") => reply("206 Partial Content", "Content-Range: bytes 3-7/8\r\n", "defgh"),
+            _ => reply("200 OK", "", "abcdefgh"),
+        })
+        .await;
+        assert_eq!(open(&url, 3).await.unwrap(), (3, "defgh".into()));
+        assert_eq!(open(&url, 0).await.unwrap(), (0, "abcdefgh".into()));
+
+        // A 206 for another range is not appended: the whole file is fetched.
+        let url = serve(|range| match range {
+            Some(_) => reply("206 Partial Content", "Content-Range: bytes 0-4/8\r\n", "abcde"),
+            None => reply("200 OK", "", "abcdefgh"),
+        })
+        .await;
+        assert_eq!(open(&url, 3).await.unwrap(), (0, "abcdefgh".into()));
+
+        // Nor is a 416 the end of it.
+        let url = serve(|range| match range {
+            Some(_) => reply("416 Range Not Satisfiable", "Content-Range: bytes */8\r\n", ""),
+            None => reply("200 OK", "", "abcdefgh"),
+        })
+        .await;
+        assert_eq!(open(&url, 3).await.unwrap(), (0, "abcdefgh".into()));
+
+        // A server that ignores the range sends the whole file at once.
+        let url = serve(|_| reply("200 OK", "", "abcdefgh")).await;
+        assert_eq!(open(&url, 3).await.unwrap(), (0, "abcdefgh".into()));
+
+        // Part of a file nobody asked for, or a failure, is an error.
+        let url = serve(|_| reply("206 Partial Content", "Content-Range: bytes 3-7/8\r\n", "defgh")).await;
+        assert!(open(&url, 0).await.is_err());
+        let url = serve(|_| reply("404 Not Found", "", "")).await;
+        let err = open(&url, 3).await.unwrap_err().to_string();
+        assert!(err.contains("failed to fetch x.gguf: status 404"), "{err}");
+    }
+
     #[test]
-    fn bytes_still_needed_counts_only_what_is_missing() {
-        let dir = TempDir::new("needed");
-        let complete = dir.path().join("complete.gguf");
-        write_file(&complete, 10);
-        let partial = dir.path().join("partial.gguf");
-        write_file(&with_suffix(&partial, ".part"), 3);
-        let stale = dir.path().join("stale.gguf");
-        write_file(&with_suffix(&stale, ".part"), 50);
-        let plan = |name: &'static str, local: PathBuf, size: Option<u64>| PlannedFile {
+    fn steps_resume_only_a_part_recorded_with_the_repos_content() {
+        let dir = TempDir::new("steps");
+        let at = |name: &str| dir.path().join(name);
+        let plan = |name: &'static str, size: Option<u64>| PlannedFile {
             repo_path: name,
-            local,
+            local: at(name),
             size,
+            oid: Some("new"),
         };
+        let mut m = Manifest::default();
+        let mut record = |key: &str, oid: &str| m.files.insert(key.into(), oid.into());
+        // In place: from before manifests (no record) or recorded as the same.
+        write_file(&at("legacy.gguf"), 10);
+        write_file(&at("same.gguf"), 10);
+        record("same.gguf", "new");
+        // In place, but replaced upstream under the same name since.
+        write_file(&at("replaced.gguf"), 10);
+        record("replaced.gguf", "old");
+        // Partial downloads of the content the repo has now ...
+        write_file(&with_suffix(&at("resume.gguf"), ".part"), 3);
+        record("resume.gguf.part", "new");
+        write_file(&with_suffix(&at("whole.gguf"), ".part"), 10);
+        record("whole.gguf.part", "new");
+        write_file(&with_suffix(&at("stale.gguf"), ".part"), 50);
+        record("stale.gguf.part", "new");
+        // ... of an older upload, and of nothing known.
+        write_file(&with_suffix(&at("spliced.gguf"), ".part"), 3);
+        record("spliced.gguf.part", "old");
+        write_file(&with_suffix(&at("unrecorded.gguf"), ".part"), 3);
         let files = [
-            plan("complete.gguf", complete, Some(10)),
-            plan("partial.gguf", partial, Some(10)),
-            plan("stale.gguf", stale, Some(10)),
-            plan("missing.gguf", dir.path().join("missing.gguf"), Some(10)),
-            plan("unknown", dir.path().join("unknown"), None),
+            plan("legacy.gguf", Some(10)),
+            plan("same.gguf", Some(10)),
+            plan("replaced.gguf", Some(10)),
+            plan("resume.gguf", Some(10)),
+            plan("whole.gguf", Some(10)),
+            plan("stale.gguf", Some(10)),
+            plan("spliced.gguf", Some(10)),
+            plan("unrecorded.gguf", Some(10)),
+            plan("missing.gguf", Some(10)),
+            plan("unknown", None),
         ];
-        assert_eq!(bytes_still_needed(&files), 7 + 10 + 10);
+        let steps: Vec<FileStep> = files.iter().map(|f| file_step(f, &m)).collect();
+        use FileStep::{Done, Fetch, Rename, Resume};
+        assert_eq!(
+            steps,
+            [Done, Done, Fetch, Resume(3), Rename, Fetch, Fetch, Fetch, Fetch, Fetch]
+        );
+        // replaced, resume (7 left), stale, spliced, unrecorded, missing.
+        assert_eq!(bytes_still_needed(&files, &steps), 10 + 7 + 10 + 10 + 10 + 10);
+
+        // A tree entry without an oid: the size decides, and nothing resumes.
+        let blind = |name: &'static str| PlannedFile {
+            oid: None,
+            ..plan(name, Some(10))
+        };
+        assert_eq!(file_step(&blind("replaced.gguf"), &m), Done);
+        assert_eq!(file_step(&blind("resume.gguf"), &m), Fetch);
     }
 
     #[test]
@@ -1294,12 +1899,29 @@ mod tests {
             (PathBuf::from("/home/u/data"), 10),
             (PathBuf::from("/home/u/datastore"), 1),
         ];
-        let pick = |p: &str| free_space_for(Path::new(p), &mounts).map(|(_, free)| *free);
+        let pick = |p: &str| longest_mount(Path::new(p), &mounts).map(|(_, free)| *free);
         assert_eq!(pick("/home/u/models"), Some(50));
         assert_eq!(pick("/home/u/data/models"), Some(10));
         assert_eq!(pick("/home/u/datastorage/models"), Some(50));
         assert_eq!(pick("/srv/models"), Some(100));
-        assert_eq!(free_space_for(Path::new("/x"), &[]), None);
+        assert_eq!(longest_mount(Path::new("/x"), &[]), None);
+    }
+
+    /// sysinfo leaves out tmpfs, NFS, CIFS and most of /run, so the longest
+    /// listed prefix of a models dir there is a filesystem above it, like /.
+    #[cfg(unix)]
+    #[test]
+    fn a_filesystem_sysinfo_does_not_list_is_not_checked() {
+        // /dev is devtmpfs on Linux and devfs on macOS, never the root's.
+        let root_only = vec![(PathBuf::from("/"), 100)];
+        assert_eq!(longest_mount(Path::new("/dev"), &root_only), Some(&root_only[0]));
+        assert_eq!(free_space_for(Path::new("/dev"), &root_only), None);
+
+        let dir = TempDir::new("samefs");
+        let models = dir.path().join("models");
+        fs::create_dir_all(&models).unwrap();
+        let mounts = vec![(dir.path().to_path_buf(), 7)];
+        assert_eq!(free_space_for(&models, &mounts).map(|(_, free)| *free), Some(7));
     }
 
     #[test]
@@ -1333,10 +1955,11 @@ mod tests {
                 size_bytes: 1,
             },
             incomplete: Some("missing shard 2 of 2".into()),
+            downloading: true,
         };
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
-            serde_json::json!({"name": "m", "path": "/m.gguf", "size_bytes": 1, "incomplete": "missing shard 2 of 2"})
+            serde_json::json!({"name": "m", "path": "/m.gguf", "size_bytes": 1, "incomplete": "missing shard 2 of 2", "downloading": true})
         );
     }
 
@@ -1369,20 +1992,43 @@ mod tests {
         assert!(root.path().join("outside/victim.gguf").exists());
     }
 
+    /// A manifest listing `paths`.
+    fn listing(paths: &[&str]) -> Manifest {
+        Manifest {
+            files: paths.iter().map(|p| (p.to_string(), format!("oid-of-{p}"))).collect(),
+        }
+    }
+
     #[test]
-    fn leftover_metadata_rules_for_tidying() {
+    fn leftover_rules_for_tidying() {
         let dir = TempDir::new("leftovers");
         let repo = dir.path().join("o__r");
         write_file(&repo.join("README.md"), 100);
         write_file(&repo.join("Q4_K_M/params"), 10);
-        let (mut files, mut dirs) = (Vec::new(), Vec::new());
-        assert!(collect_leftovers(&repo, CLEANUP_DEPTH, &mut files, &mut dirs));
-        assert_eq!(files.len(), 2);
-        assert_eq!(dirs, [repo.join("Q4_K_M")]);
-
+        // The files and folders tidying would remove, or None to keep it all.
+        let collect = |rule: &Leftovers| {
+            let (mut files, mut dirs) = (Vec::new(), Vec::new());
+            collect_leftovers(&repo, &repo, CLEANUP_DEPTH, rule, &mut files, &mut dirs)
+                .then_some((files.len(), dirs))
+        };
+        let quant_dir = vec![repo.join("Q4_K_M")];
+        assert_eq!(collect(&Leftovers::HfMetadata), Some((2, quant_dir.clone())));
+        assert_eq!(collect(&Leftovers::Nothing), None);
+        // With a manifest, exactly the files it lists may go, weights never.
+        let listed = Leftovers::Listed(listing(&["README.md", "Q4_K_M/params"]));
+        assert_eq!(collect(&listed), Some((2, quant_dir.clone())));
+        assert_eq!(collect(&Leftovers::Listed(listing(&["README.md"]))), None);
+        write_file(&repo.join("x.gguf.part"), 1);
+        let with_weight = Leftovers::Listed(listing(&["README.md", "Q4_K_M/params", "x.gguf.part"]));
+        assert_eq!(collect(&with_weight), None);
+        fs::remove_file(repo.join("x.gguf.part")).unwrap();
+        // Herd's own manifest files never keep the folder, and are left out.
+        write_file(&repo.join(MANIFEST), 2);
+        write_file(&repo.join(MANIFEST_TMP), 2);
+        assert_eq!(collect(&Leftovers::HfMetadata), Some((2, quant_dir)));
         // Too deep counts as "keep".
         write_file(&repo.join("a/b/c/d/e/f.md"), 1);
-        assert!(!collect_leftovers(&repo, CLEANUP_DEPTH, &mut Vec::new(), &mut Vec::new()));
+        assert_eq!(collect(&Leftovers::HfMetadata), None);
     }
 
     /// GGUF deletes run discovery for real, so they need the llama.cpp engine.
@@ -1390,6 +2036,7 @@ mod tests {
     mod gguf_delete {
         use super::super::test_dirs::{write_file, TempDir};
         use super::super::*;
+        use super::listing;
 
         /// Delete as the Models page does: with the path string discovery
         /// listed (paths built here may use other separators on Windows).
@@ -1536,6 +2183,160 @@ mod tests {
             assert!(repo.join("M-00001-of-00002.gguf").exists());
             assert!(repo.join("M-00002-of-00002.gguf").exists());
             assert!(!repo.join("M-00001-of-00002.gguf.herd-delete").exists());
+        }
+
+        /// The verifier's case: a Herd folder from before manifests, with the
+        /// user's own files in it.
+        #[test]
+        fn a_herd_folder_with_the_users_files_keeps_them_all() {
+            let dir = TempDir::new("userfiles");
+            let models = dir.path().join("models");
+            let repo = models.join("bartowski__Llama-3.3-70B-Instruct-GGUF");
+            write_file(&repo.join("Llama-3.3-70B-Instruct-Q4_K_M.gguf"), 8);
+            write_file(&repo.join("README.md"), 10);
+            let user = [
+                "my-notes.txt",
+                "my-chat-template.jinja",
+                "photos/cat.png",
+                "adapter.onnx",
+            ];
+            for f in user {
+                write_file(&repo.join(f), 100);
+            }
+            delete(&models, &repo.join("Llama-3.3-70B-Instruct-Q4_K_M.gguf")).unwrap();
+            for f in user.iter().chain(&["README.md"]) {
+                assert!(repo.join(f).exists(), "{f}");
+            }
+
+            // Its manifest does not list them either.
+            write_file(&repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf"), 8);
+            listing(&["README.md", "Llama-3.3-70B-Instruct-Q8_0.gguf"])
+                .save(&repo)
+                .unwrap();
+            delete(&models, &repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf")).unwrap();
+            for f in user.iter().chain(&["README.md", MANIFEST]) {
+                assert!(repo.join(f).exists(), "{f}");
+            }
+        }
+
+        #[test]
+        fn a_manifest_lets_the_folder_go_with_exactly_its_files() {
+            let dir = TempDir::new("listed");
+            let models = dir.path().join("models");
+            let repo = models.join("unsloth__Qwen3-30B-A3B-GGUF");
+            let files = [
+                "Q4_K_M/Qwen3-30B-A3B-Q4_K_M.gguf",
+                "README.md",
+                "chat_template.jinja",
+                "params",
+            ];
+            for f in files {
+                write_file(&repo.join(f), 8);
+            }
+            listing(&files).save(&repo).unwrap();
+            delete(&models, &repo.join("Q4_K_M/Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
+            assert!(!repo.exists());
+            assert!(models.exists());
+        }
+
+        #[test]
+        fn an_unreadable_manifest_keeps_the_folder() {
+            let dir = TempDir::new("badmanifest");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            write_file(&repo.join("m.gguf"), 4);
+            write_file(&repo.join("README.md"), 4);
+            fs::write(repo.join(MANIFEST), "{").unwrap();
+            delete(&models, &repo.join("m.gguf")).unwrap();
+            assert!(repo.join("README.md").exists());
+        }
+
+        /// The verifier's second case: an incomplete split set whose missing
+        /// shard is a partial download.
+        #[test]
+        fn deleting_a_split_set_takes_its_partial_shards_along() {
+            let dir = TempDir::new("partshards");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            write_file(&repo.join("M-00001-of-00002.gguf"), 4);
+            write_file(&repo.join("M-00002-of-00002.gguf.part"), 2);
+            write_file(&repo.join("README.md"), 4);
+            let listed = ActiveEngine::discover_all(&models).unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].incomplete.as_deref(), Some("missing shard 2 of 2"));
+            assert_eq!(listed[0].size_bytes, 6);
+            delete(&models, &repo.join("M-00001-of-00002.gguf")).unwrap();
+            assert!(!repo.exists());
+
+            // Another set's partial download is not this set's.
+            write_file(&repo.join("M-00001-of-00002.gguf"), 4);
+            write_file(&repo.join("M-00002-of-00003.gguf.part"), 2);
+            delete(&models, &repo.join("M-00001-of-00002.gguf")).unwrap();
+            assert!(repo.join("M-00002-of-00003.gguf.part").exists());
+        }
+
+        #[test]
+        fn a_set_of_partial_shards_only_is_listed_and_deletable() {
+            let dir = TempDir::new("allparts");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            write_file(&repo.join("M-00001-of-00002.gguf.part"), 3);
+            let listed = ActiveEngine::discover_all(&models).unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].incomplete.as_deref(), Some("missing shards 1-2 of 2"));
+            assert!(listed[0].path.ends_with("M-00001-of-00002.gguf.part"));
+            delete(&models, Path::new(&listed[0].path)).unwrap();
+            assert!(!repo.exists());
+        }
+
+        #[test]
+        fn a_cut_off_download_is_listed_and_deletable() {
+            let dir = TempDir::new("cutoff");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            write_file(&repo.join("X-Q4_K_M.gguf.part"), 4);
+            write_file(&repo.join("README.md"), 4);
+            let listed = ActiveEngine::discover_all(&models).unwrap();
+            assert_eq!(listed.len(), 1);
+            let entry = &listed[0];
+            assert_eq!(
+                (entry.name.as_str(), entry.incomplete.as_deref(), entry.downloading),
+                ("X-Q4_K_M", Some("download cut off"), false)
+            );
+            delete(&models, Path::new(&entry.path)).unwrap();
+            assert!(!repo.exists());
+
+            // Beside its finished file it is not a model of its own, and goes
+            // with that file.
+            write_file(&repo.join("Y.gguf"), 4);
+            write_file(&repo.join("Y.gguf.part"), 2);
+            let listed = ActiveEngine::discover_all(&models).unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].incomplete, None);
+            delete(&models, &repo.join("Y.gguf")).unwrap();
+            assert!(!repo.exists());
+        }
+
+        #[test]
+        fn a_file_being_downloaded_is_shown_and_not_deleted() {
+            let dir = TempDir::new("inflight");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            let part = repo.join("Z.gguf.part");
+            write_file(&part, 4);
+            let writing = Writing::new(&part);
+            let listed = ActiveEngine::discover_all(&models).unwrap();
+            assert_eq!(
+                (listed[0].incomplete.as_deref(), listed[0].downloading),
+                (Some("still downloading"), true)
+            );
+            let err = delete(&models, &part).unwrap_err().to_string();
+            assert!(err.contains("still downloading"), "{err}");
+            assert!(part.exists());
+            drop(writing);
+            assert!(!ActiveEngine::discover_all(&models).unwrap()[0].downloading);
+            delete(&models, &part).unwrap();
+            assert!(!part.exists());
         }
 
         #[test]
