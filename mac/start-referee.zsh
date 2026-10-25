@@ -273,7 +273,7 @@ cleanup() {
     log_info "Shutting down server..."
     if [[ -n "${SERVER_PID:-}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null
-        wait "$SERVER_PID" 2>/dev/null
+        wait "$SERVER_PID" 2>/dev/null || true
     fi
     log_info "Server stopped."
     exit 0

@@ -48,7 +48,7 @@ local requested_fw=""
 case "$fw_choice" in
     1) requested_fw="mlx" ;;
     2) requested_fw="ollama" ;;
-    3) detect_framework 2>/dev/null; requested_fw="$DETECTED_FRAMEWORK" ;;
+    3) detect_framework 2>/dev/null || true; requested_fw="$DETECTED_FRAMEWORK" ;;
     4) [[ -n "${LAST_FRAMEWORK:-}" ]] && requested_fw="$LAST_FRAMEWORK" ;;
 esac
 

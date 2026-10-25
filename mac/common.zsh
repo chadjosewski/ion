@@ -56,19 +56,21 @@ c_cyan()   { (( _HAS_COLOR )) && printf '\033[0;36m'; }
 c_bold()   { (( _HAS_COLOR )) && printf '\033[1m'; }
 c_reset()  { (( _HAS_COLOR )) && printf '\033[0m'; }
 
+# The LOG_FILE test is written "[[ -z ]] || ..." so a helper still returns 0 when
+# logging is off; "[[ -n ]] && ..." would return 1 and stop an ERR_EXIT caller.
 log_info() {
     printf "%s[INFO]%s %s\n" "$(c_green)" "$(c_reset)" "$*"
-    [[ -n "${LOG_FILE:-}" ]] && printf "[INFO] %s\n" "$*" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "[INFO] %s\n" "$*" >> "$LOG_FILE"
 }
 
 log_warn() {
     printf "%s[WARN]%s %s\n" "$(c_yellow)" "$(c_reset)" "$*" >&2
-    [[ -n "${LOG_FILE:-}" ]] && printf "[WARN] %s\n" "$*" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "[WARN] %s\n" "$*" >> "$LOG_FILE"
 }
 
 log_error() {
     printf "%s[ERROR]%s %s\n" "$(c_red)" "$(c_reset)" "$*" >&2
-    [[ -n "${LOG_FILE:-}" ]] && printf "[ERROR] %s\n" "$*" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "[ERROR] %s\n" "$*" >> "$LOG_FILE"
 }
 
 timestamp() {
@@ -93,7 +95,7 @@ banner() {
     printf "%s--------------------------------------------------%s\n" "$(c_cyan)" "$(c_reset)"
     printf "%s%s%s\n" "$(c_bold)" "$text" "$(c_reset)"
     printf "%s--------------------------------------------------%s\n" "$(c_cyan)" "$(c_reset)"
-    [[ -n "${LOG_FILE:-}" ]] && printf "\n--------------------------------------------------\n%s\n--------------------------------------------------\n" "$text" >> "$LOG_FILE"
+    [[ -z "${LOG_FILE:-}" ]] || printf "\n--------------------------------------------------\n%s\n--------------------------------------------------\n" "$text" >> "$LOG_FILE"
 }
 
 ensure_dir() {
@@ -223,9 +225,11 @@ get_disk_free_gb() {
 }
 
 check_memory_pressure() {
-    # Check if macOS is under memory pressure
+    # Check if macOS is under memory pressure. vm_stat prints "Pages occupied by
+    # compressor:  N.", so the count is field 5 (field 4 is "compressor:", which the
+    # arithmetic below rejects with a math error that ends the script).
     local compressor_pages
-    compressor_pages="$(vm_stat | awk '/occupied by compressor/ { gsub(/\./,"",$4); print $4 }')" || compressor_pages=0
+    compressor_pages="$(vm_stat | awk '/occupied by compressor/ { gsub(/\./,"",$5); print $5 }')" || compressor_pages=0
     local page_size
     page_size="$(sysctl -n hw.pagesize 2>/dev/null)" || page_size=16384
     local compressed_mb=$(( compressor_pages * page_size / 1024 / 1024 ))
@@ -455,10 +459,11 @@ MODEL_FORMAT=""
 detect_framework() {
     DETECTED_FRAMEWORK="none"
 
-    # Priority 1: MLX model directory
+    # Priority 1: MLX model directory. (N) drops a pattern with no match; without it
+    # zsh reports "no matches found" and ends the script, whatever the caller does.
     if [[ -d "$MODEL_DIR" ]]; then
         local mlx_dir
-        for mlx_dir in "$MODEL_DIR"/*mlx* "$MODEL_DIR"/*MLX* "$MODEL_DIR"/*bit*; do
+        for mlx_dir in "$MODEL_DIR"/*mlx*(N) "$MODEL_DIR"/*MLX*(N) "$MODEL_DIR"/*bit*(N); do
             if [[ -d "$mlx_dir" ]] && [[ -f "$mlx_dir/config.json" || -f "$mlx_dir/weights.npz" ]]; then
                 DETECTED_FRAMEWORK="mlx"
                 log_info "Framework: MLX (found model at $mlx_dir)"
@@ -502,11 +507,11 @@ find_mlx_model() {
     # Search for MLX model directories
     if [[ -d "$MODEL_DIR" ]]; then
         # Prefer Super
-        for d in "$MODEL_DIR"/*[Ss]uper*; do
+        for d in "$MODEL_DIR"/*[Ss]uper*(N); do
             [[ -d "$d" && -f "$d/config.json" ]] && { echo "$d"; return 0; }
         done
         # Then any MLX model (has config.json)
-        for d in "$MODEL_DIR"/*/; do
+        for d in "$MODEL_DIR"/*/(N); do
             [[ -f "${d}config.json" ]] && { echo "${d%/}"; return 0; }
         done
     fi
@@ -534,7 +539,7 @@ find_gguf_model() {
 find_nano_model() {
     # Look for Nano model specifically
     if [[ -d "$MODEL_DIR" ]]; then
-        for d in "$MODEL_DIR"/*[Nn]ano*; do
+        for d in "$MODEL_DIR"/*[Nn]ano*(N); do
             [[ -d "$d" && -f "$d/config.json" ]] && { echo "$d"; return 0; }
         done
         # GGUF nano
@@ -553,18 +558,20 @@ MODEL_SIZE_BYTES=0
 MODEL_SIZE_GB="0"
 
 detect_model_size() {
-    local path="$1"
+    # Named model_path: a local "path" is zsh's array tied to PATH, and would hide
+    # find, stat and awk from this function.
+    local model_path="$1"
     MODEL_SIZE_BYTES=0
     MODEL_SIZE_GB="0"
 
-    if [[ -f "$path" ]]; then
+    if [[ -f "$model_path" ]]; then
         # Single file (GGUF)
-        MODEL_SIZE_BYTES="$(stat -f '%z' "$path" 2>/dev/null)" || MODEL_SIZE_BYTES=0
-    elif [[ -d "$path" ]]; then
+        MODEL_SIZE_BYTES="$(stat -f '%z' "$model_path" 2>/dev/null)" || MODEL_SIZE_BYTES=0
+    elif [[ -d "$model_path" ]]; then
         # Directory (MLX) — sum all weight files
-        MODEL_SIZE_BYTES="$(find "$path" \( -name "*.safetensors" -o -name "*.npz" -o -name "*.bin" \) -exec stat -f '%z' {} + 2>/dev/null | awk '{ s += $1 } END { print s+0 }')"
+        MODEL_SIZE_BYTES="$(find "$model_path" \( -name "*.safetensors" -o -name "*.npz" -o -name "*.bin" \) -exec stat -f '%z' {} + 2>/dev/null | awk '{ s += $1 } END { print s+0 }')"
     else
-        log_error "Model path not found: $path"
+        log_error "Model path not found: $model_path"
         return 1
     fi
 
@@ -1499,6 +1506,8 @@ reset_runtime_only() {
 
 reset_logs_only() {
     [[ -d "$LOG_DIR" ]] && rm -rf "$LOG_DIR"
+    # The session log was in LOG_DIR: appending to it now would fail and stop the menu
+    LOG_FILE=""
     log_info "Logs removed."
 }
 
@@ -1548,7 +1557,7 @@ delete_one_model() {
 
 delete_all_models() {
     [[ -d "$MODEL_DIR" ]] || { log_error "Model directory not found: $MODEL_DIR"; return 1; }
-    rm -rf "$MODEL_DIR"/*
+    rm -rf "$MODEL_DIR"/*(N)
     log_info "All models removed."
 }
 
@@ -1635,7 +1644,7 @@ launchagent_logs() {
         echo "=== stderr (last 20 lines) ==="
         tail -n 20 "$errfile"
     fi
-    [[ ! -f "$logfile" && ! -f "$errfile" ]] && log_warn "No log files found."
+    [[ -f "$logfile" || -f "$errfile" ]] || log_warn "No log files found."
 }
 
 # ============================================================================

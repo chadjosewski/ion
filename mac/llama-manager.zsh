@@ -165,7 +165,7 @@ do_launch_traveller() {
     log_info "URL       : http://localhost:5173"
     log_info "Press Ctrl+C to stop and return to menu."
     echo ""
-    ( cd "$traveller_dir" && "$npm_cmd" run dev )
+    ( cd "$traveller_dir" && "$npm_cmd" run dev ) || true
     echo ""
     pause_prompt
 }
