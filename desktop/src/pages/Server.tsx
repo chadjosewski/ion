@@ -16,26 +16,60 @@ function formatTime(ts: number): string {
 
 type LogLevel = "info" | "ok" | "access" | "warn" | "error";
 
+// llama.cpp's level marker (common/log.cpp): an optional "M.ss.ms.us" timestamp,
+// then I, W, E or D and a space. Printed by default since 2026-05-14; older
+// builds print it only with --log-prefix.
+const LLAMA_LEVEL = /^(?:\d+\.\d{2}\.\d{3}\.\d{3} )?([IWED]) /;
+
+// mlx_lm.server logs "%(asctime)s - %(levelname)s - %(message)s".
+const PYTHON_LEVEL =
+  /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} - (DEBUG|INFO|WARNING|ERROR|CRITICAL) - /;
+
+// The line that ends a Python traceback: "ValueError: ...", "KeyError: 'x'",
+// "huggingface_hub.errors.RepositoryNotFoundError: ...".
+const PYTHON_EXCEPTION = /^(?:[A-Za-z_]\w*\.)*(?:[A-Z]\w*)?(?:Error|Exception)(?::|$)/;
+
+// Milestones: the model is loaded and the server is ready to serve. llama-server
+// prints "listening on http://..." after the model loads (older builds: "server is
+// listening on http://..."); the pre-load "HTTP server is listening, ..." is no milestone.
+const MILESTONE = /model loaded|listening on (?:https?|unix):\/\/|\[herd\] server ready/;
+
 // Classify an mlx_lm.server or llama-server log line by content.
 // Both write most output to stderr, so we cannot trust the stream alone.
 function classifyLine(message: string): LogLevel {
-  // Errors first: tracebacks, explicit ERROR/CRITICAL/FATAL, or HTTP 4xx/5xx.
-  if (/Traceback|CRITICAL|FATAL/.test(message)) return "error";
-  if (/\b(ERROR|Error)\b/.test(message) && !/UserWarning/.test(message)) return "error";
-  if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [45]\d{2} /.test(message)) return "error";
-  // llama-server: "request: POST /v1/chat/completions 127.0.0.1 500", lowercase error/failed
-  // (/health answers 503 while the model loads — expected, not an error.)
-  if (/request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) (?!\/health\b)\S+ \S+ [45]\d{2}\b/.test(message)) return "error";
-  if (/\b(error|failed)\b/i.test(message) && !/UserWarning/.test(message)) return "error";
+  // A level the line states outright wins over the words in it.
+  const llama = LLAMA_LEVEL.exec(message)?.[1];
+  const python = PYTHON_LEVEL.exec(message)?.[1];
+  if (llama === "E" || python === "ERROR" || python === "CRITICAL") return "error";
+  if (llama === "W" || python === "WARNING") return "warn";
 
-  // Warnings: Python UserWarning, Warning, warnings.warn, or llama.cpp "warn"/"warning".
-  if (/UserWarning|Warning:|warnings\.warn/.test(message)) return "warn";
-  if (/\bwarn(ing)?\b/i.test(message)) return "warn";
+  // Lines without a level: judge by what they say.
+  if (!llama && !python) {
+    // Raw fprintf warnings: "warning: failed to mlock ...", "warn: failed to set thread priority".
+    if (/^\s*warn(?:ing)?\s*:/i.test(message)) return "warn";
 
-  // Milestones: model ready to serve.
-  if (/model loaded|server is listening|\[herd\] server ready/.test(message)) return "ok";
+    // Errors: tracebacks and the exception that ends them, CRITICAL/FATAL, HTTP 4xx/5xx.
+    if (/Traceback|CRITICAL|FATAL/.test(message)) return "error";
+    if (PYTHON_EXCEPTION.test(message)) return "error";
+    if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [45]\d{2} /.test(message)) return "error";
+    // llama-server logged each request until 2026-06-12 (by default only before 2026-05-14,
+    // e.g. Fedora 43/44's b5904/b6153): "srv  log_server_r: request: POST
+    // /v1/chat/completions 127.0.0.1 500", later "done request: ...". /health answers 503
+    // while the model loads, which is expected. Current builds log no requests; a failed
+    // one shows as a W "got exception" line.
+    if (/request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) (?!\/health\b)\S+ \S+ [45]\d{2}\b/.test(message)) return "error";
+    // ERROR/Error words, and unmarked llama.cpp errors: "error loading model", "failed to load model".
+    if (/\b(error|failed)\b/i.test(message) && !/UserWarning/.test(message)) return "error";
 
-  // HTTP access lines: llama-server log_server_r, uvicorn-style "GET /path HTTP/1.1" 200.
+    // Warnings: Python UserWarning, Warning, warnings.warn, or llama.cpp "warn"/"warning".
+    if (/UserWarning|Warning:|warnings\.warn/.test(message)) return "warn";
+    if (/\bwarn(ing)?\b/i.test(message)) return "warn";
+  }
+
+  if (MILESTONE.test(message)) return "ok";
+
+  // HTTP access lines: llama-server's log_server_r (builds before 2026-06-12, as above;
+  // Fedora 45's b9840 and later log none), mlx_lm.server's "GET /path HTTP/1.1" 200.
   if (/log_server_r: request:|request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) /.test(message)) return "access";
   if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [23]\d{2}\b/.test(message)) return "access";
 
