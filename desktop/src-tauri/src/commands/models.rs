@@ -361,21 +361,19 @@ fn is_small_metadata(path: &str, size: u64) -> bool {
     !is_weight(path) && size <= METADATA_MAX_BYTES
 }
 
-/// Hugging Face metadata by file name: README*, LICENSE*, .gitattributes,
-/// config.json, params, template, *.imatrix and imatrix*.dat, but no partial
-/// download. What a folder downloaded before manifests may hold besides
-/// weights and still be tidied.
-fn is_hf_metadata(file_name: &str) -> bool {
-    let name = file_name.to_ascii_lowercase();
-    if name.ends_with(".part") {
-        return false;
-    }
-    name.starts_with("readme")
-        || name.starts_with("license")
-        || matches!(name.as_str(), ".gitattributes" | "config.json" | "params" | "template")
-        || name.ends_with(".imatrix")
-        || (name.starts_with("imatrix") && name.ends_with(".dat"))
-}
+/// What a Herd folder downloaded before manifests may hold besides weights
+/// and still be tidied: the metadata files Hugging Face model repos keep at
+/// their top level and Herd's downloads fetched with the weights, by exact
+/// repo path. Never a prefix or a pattern, so README-notes.txt, LICENSE.mine
+/// or an imatrix file keeps the folder.
+const PRE_MANIFEST_METADATA: [&str; 6] = [
+    ".gitattributes",
+    "README.md",
+    "LICENSE",
+    "config.json",
+    "params",
+    "template",
+];
 
 /// Importance matrices (`*.imatrix`, `imatrix*.dat`) only matter for making
 /// quants, never for running one.
@@ -641,11 +639,12 @@ fn remove_all_or_nothing(files: &[PathBuf]) -> HerdResult<()> {
 /// What tidying a Herd download folder may remove besides its manifest.
 #[derive(Debug)]
 enum Leftovers {
-    /// The files its manifest lists, weights and their `.part`s excepted.
+    /// The files its manifest lists, by exact repo path, weights and their
+    /// `.part`s excepted.
     Listed(Manifest),
-    /// No manifest (a download from before them): Hugging Face metadata by
-    /// name (`is_hf_metadata`), at most METADATA_MAX_BYTES each.
-    HfMetadata,
+    /// No manifest (a download from before them): the files named exactly
+    /// as in PRE_MANIFEST_METADATA, at most METADATA_MAX_BYTES each.
+    PreManifest,
     /// The manifest cannot be read: nothing.
     Nothing,
 }
@@ -654,22 +653,20 @@ impl Leftovers {
     fn for_folder(repo_dir: &Path) -> Self {
         match Manifest::load(repo_dir) {
             Ok(Some(manifest)) => Leftovers::Listed(manifest),
-            Ok(None) => Leftovers::HfMetadata,
+            Ok(None) => Leftovers::PreManifest,
             Err(_) => Leftovers::Nothing,
         }
     }
 
     /// Whether the file at `path` (`len` bytes) in `repo_dir` may go.
     fn removes(&self, repo_dir: &Path, path: &Path, len: u64) -> bool {
+        let Some(rel) = repo_path(repo_dir, path) else {
+            return false;
+        };
         match self {
-            Leftovers::Listed(manifest) => repo_path(repo_dir, path)
-                .is_some_and(|rel| manifest.files.contains_key(&rel) && !is_weight(&rel)),
-            Leftovers::HfMetadata => {
-                len <= METADATA_MAX_BYTES
-                    && path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(is_hf_metadata)
+            Leftovers::Listed(manifest) => manifest.files.contains_key(&rel) && !is_weight(&rel),
+            Leftovers::PreManifest => {
+                len <= METADATA_MAX_BYTES && PRE_MANIFEST_METADATA.contains(&rel.as_str())
             }
             Leftovers::Nothing => false,
         }
@@ -1705,18 +1702,27 @@ mod tests {
         assert!(is_imatrix("model.imatrix"));
         assert!(is_imatrix("imatrix_unsloth.dat"));
         assert!(!is_imatrix("readme.md"));
-        for name in [
-            "README.md", "readme", "LICENSE", "LICENSE.txt", ".gitattributes", "config.json",
-            "params", "template", "Qwen2.5-Coder-14B-Instruct.imatrix", "imatrix_unsloth.dat",
-        ] {
-            assert!(is_hf_metadata(name), "{name}");
+    }
+
+    #[test]
+    fn a_folder_from_before_manifests_tidies_exact_names_only() {
+        let repo = Path::new("models").join("o__r");
+        let removes = |rel: &str| Leftovers::PreManifest.removes(&repo, &repo.join(rel), 100);
+        for name in PRE_MANIFEST_METADATA {
+            assert!(removes(name), "{name}");
         }
         for name in [
-            "my-notes.txt", "my-chat-template.jinja", "cat.png", "adapter.onnx", "x.gguf",
-            "tokenizer.json", "imatrix.txt", "configs.json", "README.md.part",
+            "README-notes.txt", "README.md.bak", "readme.md", "README", "LICENSE.mine",
+            "LICENSE.txt", "LICENSES", "Qwen2.5-Coder-14B-Instruct.imatrix",
+            "imatrix_unsloth.dat", "configs.json", "README.md.part", "Q4_K_M/README.md",
+            "my-notes.txt", "tokenizer.json",
         ] {
-            assert!(!is_hf_metadata(name), "{name}");
+            assert!(!removes(name), "{name}");
         }
+        let big = repo.join("README.md");
+        assert!(!Leftovers::PreManifest.removes(&repo, &big, METADATA_MAX_BYTES + 1));
+        // Outside the folder nothing is a leftover of it.
+        assert!(!Leftovers::PreManifest.removes(&repo, Path::new("README.md"), 1));
     }
 
     #[test]
@@ -2012,7 +2018,8 @@ mod tests {
                 .then_some((files.len(), dirs))
         };
         let quant_dir = vec![repo.join("Q4_K_M")];
-        assert_eq!(collect(&Leftovers::HfMetadata), Some((2, quant_dir.clone())));
+        // Without a manifest only top-level names count: Q4_K_M/params stays.
+        assert_eq!(collect(&Leftovers::PreManifest), None);
         assert_eq!(collect(&Leftovers::Nothing), None);
         // With a manifest, exactly the files it lists may go, weights never.
         let listed = Leftovers::Listed(listing(&["README.md", "Q4_K_M/params"]));
@@ -2025,10 +2032,12 @@ mod tests {
         // Herd's own manifest files never keep the folder, and are left out.
         write_file(&repo.join(MANIFEST), 2);
         write_file(&repo.join(MANIFEST_TMP), 2);
-        assert_eq!(collect(&Leftovers::HfMetadata), Some((2, quant_dir)));
-        // Too deep counts as "keep".
+        assert_eq!(collect(&listed), Some((2, quant_dir.clone())));
+        fs::remove_file(repo.join("Q4_K_M/params")).unwrap();
+        assert_eq!(collect(&Leftovers::PreManifest), Some((1, quant_dir)));
+        // Too deep counts as "keep", even for a file the manifest lists.
         write_file(&repo.join("a/b/c/d/e/f.md"), 1);
-        assert_eq!(collect(&Leftovers::HfMetadata), None);
+        assert_eq!(collect(&Leftovers::Listed(listing(&["README.md", "a/b/c/d/e/f.md"]))), None);
     }
 
     /// GGUF deletes run discovery for real, so they need the llama.cpp engine.
@@ -2068,14 +2077,49 @@ mod tests {
             let dir = TempDir::new("tidy");
             let models = dir.path().join("models");
             let repo = models.join("unsloth__Qwen3-30B-A3B-GGUF");
-            for name in ["README.md", ".gitattributes", "params", "template", "config.json"] {
+            for name in PRE_MANIFEST_METADATA {
                 write_file(&repo.join(name), 10);
             }
+            write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
+            write_file(&repo.join("Qwen3-30B-A3B-Q8_0.gguf"), 8);
+            // An imatrix file is no metadata name Herd knows: it keeps the folder.
             write_file(&repo.join("Qwen3-30B-A3B.imatrix"), 10);
+            delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
+            delete(&models, &repo.join("Qwen3-30B-A3B-Q8_0.gguf")).unwrap();
+            assert!(repo.join("Qwen3-30B-A3B.imatrix").exists());
+            assert!(repo.join("README.md").exists());
+
+            fs::remove_file(repo.join("Qwen3-30B-A3B.imatrix")).unwrap();
             write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
             delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
             assert!(!repo.exists());
             assert!(models.exists());
+        }
+
+        /// Names that only start like Hugging Face metadata are the user's,
+        /// with a manifest and without one.
+        #[test]
+        fn files_named_like_metadata_survive_the_tidy() {
+            for manifest in [false, true] {
+                let dir = TempDir::new("lookalike");
+                let models = dir.path().join("models");
+                let repo = models.join("unsloth__Qwen3-30B-A3B-GGUF");
+                write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
+                write_file(&repo.join("README.md"), 10);
+                write_file(&repo.join("LICENSE"), 10);
+                write_file(&repo.join("README-notes.txt"), 10);
+                write_file(&repo.join("LICENSE.mine"), 10);
+                if manifest {
+                    listing(&["Qwen3-30B-A3B-Q4_K_M.gguf", "README.md", "LICENSE"])
+                        .save(&repo)
+                        .unwrap();
+                }
+                delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
+                assert!(!repo.join("Qwen3-30B-A3B-Q4_K_M.gguf").exists());
+                for f in ["README-notes.txt", "LICENSE.mine", "README.md", "LICENSE"] {
+                    assert!(repo.join(f).exists(), "{f}, manifest: {manifest}");
+                }
+            }
         }
 
         #[test]
