@@ -21,7 +21,7 @@ banner "Build / Setup"
 log_info "Disk free: $(get_disk_free_gb "$SCRIPT_DIR") GB | Memory available: $(get_free_memory_mb) MB"
 
 # ──────────────────────────────────────────────────────────────────────
-# Step 1: Kernel parameters (idempotent — skips if flag file exists)
+# Step 1: Kernel parameters (idempotent — re-checks the limit in effect each run)
 # ──────────────────────────────────────────────────────────────────────
 setup_kernel_params
 

@@ -42,8 +42,8 @@ ENABLE_LOGGING="${ENABLE_LOGGING:-1}"
 LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
 # RAM left to the OS when sizing the GPU memory pool (ttm.pages_limit)
 OS_MEM_RESERVE_GB="${OS_MEM_RESERVE_GB:-8}"
-# PID (and start time) of the llama-server this TUI launched, so referee-stop can
-# stop it without matching by name (Herd runs its own llama-server)
+# PID and start time of each llama-server this TUI launched (one line each), so
+# referee-stop can stop them without matching by name (Herd runs its own llama-server)
 SERVER_PID_FILE="${SERVER_PID_FILE:-${XDG_RUNTIME_DIR:-$SCRIPT_DIR}/llama-manager-server.pid}"
 
 # Flag file for idempotent setup (kernel parameters are checked from their effective value)
@@ -489,7 +489,8 @@ get_mem_total_kb() {
     echo "$v"
 }
 
-# Effective TTM page limit (4 KiB pages) from sysfs; 0 when ttm is not loaded
+# Effective TTM page limit (4 KiB pages) from sysfs. 0 means unknown: ttm is not
+# loaded, or no GPU driver has initialized it yet (it reads 0 until one does)
 get_ttm_pages_limit() {
     local v=""
     v="$(cat /sys/module/ttm/parameters/pages_limit 2>/dev/null)" || v=""
@@ -563,8 +564,10 @@ setup_kernel_params() {
     fi
     if is_ttm_limit_configured; then
         cmdline="$(_current_cmdline)"
-        if _cmdline_has "$cmdline" "ttm.pages_limit=*"; then
+        if _cmdline_has "$cmdline" "ttm.pages_limit=*" && [[ "$ttm_pages" -gt 0 ]]; then
             log_info "ttm.pages_limit is set on the kernel command line (${ttm_pages} pages active). Keeping it."
+        elif _cmdline_has "$cmdline" "ttm.pages_limit=*"; then
+            log_info "ttm.pages_limit is set on the kernel command line. Keeping it (the ttm module is not loaded, so the limit in effect cannot be read)."
         else
             log_info "ttm.pages_limit is already configured for the next boot (grubby or modprobe.d). Keeping it."
             KERNEL_REBOOT_PENDING+=("ttm.pages_limit")
@@ -668,8 +671,9 @@ find_binaries() {
 # ----------------------------------------------------------------------------
 # Flag probing. Upstream removed llama-server's --no-mmap and llama-bench's -mmp
 # on 2026-09-09 (14a9d09f75); their replacement, --load-mode none (-lm none),
-# exists from b10105 on. llama-server's -fa took no value before it became
-# -fa on|off|auto. So the forms are read from each binary's own --help.
+# exists from b10105 on. llama-server's -fa was a switch until b6325, which made
+# it take a value ("FA", shown as [on|off|auto] from b6393). So the forms are
+# read from each binary's own --help.
 # ----------------------------------------------------------------------------
 
 SERVER_LOAD_ARGS=()   # no-mmap form the resolved llama-server accepts
@@ -697,6 +701,15 @@ _help_option_line() {
     grep -m1 -E -- "^[[:space:]]{0,4}(-[-[:alnum:]]+,[[:space:]]*)*$2([[:space:],]|\$)" <<< "$1" || true
 }
 
+# Succeeds when definition line $1 names a value after its options ("--flash-attn FA",
+# "--flash-attn [on|off|auto]"). llama.cpp prints the value hint one space after the
+# last option name, and pads a line without one to its description with 3+ spaces
+# (or ends the line there when the names are long).
+_help_line_has_value_hint() {
+    local re='^[[:space:]]*(-[-[:alnum:]]+,[[:space:]]*)*-[-[:alnum:]]+ [^[:space:]]'
+    [[ "$1" =~ $re ]]
+}
+
 # Set SERVER_LOAD_ARGS / SERVER_FA_ARGS from llama-server --help text $1 (empty when
 # the help text has no known form, so the server's defaults apply)
 _server_flag_forms() {
@@ -708,11 +721,14 @@ _server_flag_forms() {
     elif [[ -n "$(_help_option_line "$1" --no-mmap)" ]]; then
         SERVER_LOAD_ARGS=(--no-mmap)
     fi
+    # Any value hint means -fa takes a value, and every such build accepts "on"
     fa_line="$(_help_option_line "$1" --flash-attn)"
-    if [[ "$fa_line" == *"on|off"* ]]; then
-        SERVER_FA_ARGS=(-fa on)
-    elif [[ -n "$fa_line" ]]; then
-        SERVER_FA_ARGS=(-fa)
+    if [[ -n "$fa_line" ]]; then
+        if _help_line_has_value_hint "$fa_line"; then
+            SERVER_FA_ARGS=(-fa on)
+        else
+            SERVER_FA_ARGS=(-fa)
+        fi
     fi
 }
 
@@ -934,18 +950,27 @@ try_launch_server() {
         ${SERVER_EXTRA_ARGS[@]+"${SERVER_EXTRA_ARGS[@]}"} \
         > "$logfile" 2>&1 &
     SERVER_PID=$!
+    # Listed from the start, so referee-stop also reaches a server that is still loading
+    local listed=0
+    add_server_pid "$SERVER_PID" && listed=1
 
     # Poll health endpoint — large models on NTFS can take 10+ minutes to load
     local deadline=1200
     local elapsed=0
     while [[ "$elapsed" -lt "$deadline" ]]; do
         if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            # stop_tui_server unlists a server before signalling it: a requested stop
+            if [[ "$listed" -eq 1 ]] && ! server_pid_listed "$SERVER_PID"; then
+                echo ""
+                log_info "Server stopped on request (referee-stop) while loading; no further attempts."
+                [[ -n "$SERVER_LOG_FILE" ]] || rm -f "$logfile"
+                return 2
+            fi
             log_warn "Server process exited early."
             break
         fi
         if curl -sf "http://${SERVER_HOST}:${SERVER_PORT}/health" &>/dev/null; then
             log_info "Server launched successfully: http://${SERVER_HOST}:${SERVER_PORT}/"
-            write_server_pid_file "$SERVER_PID"
             if [[ "$OPEN_BROWSER" == "1" ]] && command -v xdg-open &>/dev/null; then
                 xdg-open "http://${SERVER_HOST}:${SERVER_PORT}/" &>/dev/null &
             fi
@@ -962,9 +987,10 @@ try_launch_server() {
 
     # Timeout or early exit — kill and report
     if kill -0 "$SERVER_PID" 2>/dev/null; then
-        kill "$SERVER_PID" 2>/dev/null
+        kill "$SERVER_PID" 2>/dev/null || true
         wait "$SERVER_PID" 2>/dev/null || true
     fi
+    remove_server_pid "$SERVER_PID"
 
     log_warn "Launch failed for -ngl $ngl -c $ctx"
     if [[ -f "$logfile" ]]; then
@@ -983,11 +1009,21 @@ launch_server_with_fallbacks() {
         return 1
     fi
 
-    try_launch_server "$TRY1_NGL" "$TRY1_CTX" && return 0
-    try_launch_server "$TRY2_NGL" "$TRY2_CTX" && { TRY1_NGL="$TRY2_NGL"; TRY1_CTX="$TRY2_CTX"; return 0; }
-    try_launch_server "$TRY3_NGL" "$TRY3_CTX" && { TRY1_NGL="$TRY3_NGL"; TRY1_CTX="$TRY3_CTX"; return 0; }
-    try_launch_server "$TRY4_NGL" "$TRY4_CTX" && { TRY1_NGL="$TRY4_NGL"; TRY1_CTX="$TRY4_CTX"; return 0; }
-    try_launch_server "$TRY5_NGL" "$TRY5_CTX" && { TRY1_NGL="$TRY5_NGL"; TRY1_CTX="$TRY5_CTX"; return 0; }
+    # Profiles 1-5 until one comes up; the one that did is kept as TRY1. Status 2
+    # (stopped on request while loading) ends the attempts and is passed on.
+    local i rc ngl_var ctx_var
+    for i in 1 2 3 4 5; do
+        ngl_var="TRY${i}_NGL"
+        ctx_var="TRY${i}_CTX"
+        rc=0
+        try_launch_server "${!ngl_var}" "${!ctx_var}" || rc=$?
+        if [[ "$rc" -eq 0 ]]; then
+            TRY1_NGL="${!ngl_var}"
+            TRY1_CTX="${!ctx_var}"
+            return 0
+        fi
+        [[ "$rc" -ne 2 ]] || return 2
+    done
 
     log_error "All server launch attempts failed."
     return 1
@@ -1008,7 +1044,7 @@ launch_cli() {
 }
 
 # ----------------------------------------------------------------------------
-# The TUI's own server: pidfile and stop. Never stop by process name: that would
+# The TUI's own servers: pidfile and stop. Never stop by process name: that would
 # also hit Herd's llama-server.
 # ----------------------------------------------------------------------------
 
@@ -1023,8 +1059,30 @@ _proc_start_time() {
     echo "${fields[19]:-}"
 }
 
-write_server_pid_file() {
-    { printf '%s %s\n' "$1" "$(_proc_start_time "$1")" > "$SERVER_PID_FILE"; } 2>/dev/null || true
+# SERVER_PID_FILE holds one "PID START_TIME" line per server a launcher started
+# (run-model.sh and start-referee.sh can each have one running, on different
+# ports). A launcher adds its line when it spawns the server and removes only that
+# line. add_server_pid fails when the file cannot be written.
+add_server_pid() {
+    { printf '%s %s\n' "$1" "$(_proc_start_time "$1")" >> "$SERVER_PID_FILE"; } 2>/dev/null
+}
+
+# Drop PID $1's line (and any malformed one); the file goes once no line is left
+remove_server_pid() {
+    [[ -f "$SERVER_PID_FILE" ]] || return 0
+    local rest=""
+    rest="$(awk -v pid="$1" '$1 ~ /^[0-9]+$/ && $1 != pid' "$SERVER_PID_FILE" 2>/dev/null)" || return 0
+    if [[ -n "$rest" ]]; then
+        { printf '%s\n' "$rest" > "$SERVER_PID_FILE"; } 2>/dev/null || true
+    else
+        rm -f "$SERVER_PID_FILE"
+    fi
+}
+
+# Succeeds while SERVER_PID_FILE lists PID $1
+server_pid_listed() {
+    [[ -f "$SERVER_PID_FILE" ]] || return 1
+    awk -v pid="$1" '$1 == pid { found = 1 } END { exit !found }' "$SERVER_PID_FILE" 2>/dev/null
 }
 
 # Succeeds when PID $1 is still the llama-server that wrote the pidfile (start time $2)
@@ -1035,38 +1093,59 @@ _is_tui_server_pid() {
     [[ -z "$2" || "$(_proc_start_time "$1")" == "$2" ]]
 }
 
-# Stop the server this TUI started: the systemd unit when it is running (a plain
-# kill would let Restart=on-failure bring it back), else the PID in SERVER_PID_FILE
+# Stop the servers this TUI started: the systemd unit when it is running (a plain
+# kill would let Restart=on-failure bring it back), then every llama-server listed in
+# SERVER_PID_FILE, including one that is still loading. A line is removed before its
+# server is signalled, so the launcher waiting on that server knows the stop was
+# requested and makes no further attempt.
 stop_tui_server() {
+    local stopped=0 failed=0
     if systemctl --user is-active --quiet llama-server.service 2>/dev/null; then
         log_info "Stopping llama-server.service..."
-        systemctl --user stop llama-server.service || { log_error "systemctl --user stop llama-server.service failed."; return 1; }
-        log_info "Server stopped."
-        return 0
-    fi
-
-    local pid="" start_time="" waited=0
-    if [[ -f "$SERVER_PID_FILE" ]]; then
-        read -r pid start_time < "$SERVER_PID_FILE" || true
-    fi
-    if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! _is_tui_server_pid "$pid" "$start_time"; then
-        rm -f "$SERVER_PID_FILE"
-        log_info "No server started by Llama Manager is running."
-        return 0
-    fi
-
-    log_info "Stopping llama-server (PID $pid)..."
-    kill "$pid" 2>/dev/null || true
-    while kill -0 "$pid" 2>/dev/null; do
-        if [[ "$waited" -ge 30 ]]; then
-            log_error "llama-server (PID $pid) is still running 30 s after SIGTERM."
-            return 1
+        if systemctl --user stop llama-server.service; then
+            log_info "llama-server.service stopped."
+            stopped=1
+        else
+            log_error "systemctl --user stop llama-server.service failed."
+            failed=1
         fi
-        sleep 1
-        waited=$(( waited + 1 ))
+    fi
+
+    local -a lines=()
+    if [[ -f "$SERVER_PID_FILE" ]]; then
+        mapfile -t lines < "$SERVER_PID_FILE" || true
+    fi
+    local line pid start_time waited
+    for line in ${lines[@]+"${lines[@]}"}; do
+        pid="" start_time=""
+        read -r pid start_time _ <<< "$line" || true
+        [[ "$pid" =~ ^[0-9]+$ ]] || continue
+        remove_server_pid "$pid"
+        _is_tui_server_pid "$pid" "$start_time" || continue
+
+        log_info "Stopping llama-server (PID $pid)..."
+        kill "$pid" 2>/dev/null || true
+        waited=0
+        while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt 30 ]]; do
+            sleep 1
+            waited=$(( waited + 1 ))
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            log_error "llama-server (PID $pid) is still running 30 s after SIGTERM."
+            # Listed again, so a later --stop can retry it
+            { printf '%s %s\n' "$pid" "$start_time" >> "$SERVER_PID_FILE"; } 2>/dev/null || true
+            failed=1
+        else
+            log_info "llama-server (PID $pid) stopped."
+            stopped=1
+        fi
     done
-    rm -f "$SERVER_PID_FILE"
-    log_info "Server stopped."
+
+    [[ "$failed" -eq 0 ]] || return 1
+    if [[ "$stopped" -eq 0 ]]; then
+        log_info "No server started by Llama Manager is running."
+    fi
+    return 0
 }
 
 # Succeeds while something listens on TCP port $1 (ss output is captured, not piped
@@ -1152,7 +1231,7 @@ write_run_script() {
         printf 'CTX=%q\n' "$TRY1_CTX"
         printf 'SERVER_EXE=%q\n' "${SERVER_EXE:-}"
         printf 'CLI_EXE=%q\n' "${CLI_EXE:-}"
-        declare -f _binary_help_text _help_option_line _server_flag_forms
+        declare -f _binary_help_text _help_option_line _help_line_has_value_hint _server_flag_forms
         cat <<'SCRIPT'
 if [[ "$RUN_MODE" == "server" ]]; then
     _server_flag_forms "$(_binary_help_text "$SERVER_EXE")"
@@ -1691,7 +1770,14 @@ doctor_kernel_params() {
     local total_kb ttm_pages
     total_kb="$(get_mem_total_kb)"
     ttm_pages="$(get_ttm_pages_limit)"
-    if is_ttm_limit_raised "$ttm_pages" "$total_kb"; then
+    if [[ "$ttm_pages" -eq 0 ]]; then
+        doctor_warn "GPU memory limit unknown: the ttm module is not loaded or not in use (is the amdgpu driver running?)"
+        if is_ttm_limit_configured; then
+            echo "       ttm.pages_limit is configured (kernel command line or modprobe.d)."
+        else
+            echo "       ttm.pages_limit is not configured either; run setup.sh."
+        fi
+    elif is_ttm_limit_raised "$ttm_pages" "$total_kb"; then
         doctor_ok "ttm.pages_limit active: ${ttm_pages} pages ($(( ttm_pages / 262144 )) GB)"
     elif _cmdline_has "$cmdline" "ttm.pages_limit=*"; then
         doctor_warn "ttm.pages_limit on the kernel command line only allows ${ttm_pages} pages ($(( ttm_pages / 262144 )) GB)"
@@ -1932,12 +2018,12 @@ _systemd_exec_quote() {
     printf '"%s"' "$s"
 }
 
-# The llama-server user unit. It runs start-referee.sh through bash, so the exec
-# bit is not needed (git checks the scripts out as 0644). The server binds
-# loopback, so no network ordering is needed (network-online.target is
-# system-only anyway). RestartSec=5 never trips systemd's default
-# 5-starts-in-10s limit, hence the explicit one: a broken setup stops after
-# 5 failed starts in 5 minutes.
+# The llama-server user unit. It runs start-referee.sh through bash, so it does
+# not depend on the exec bit (lost on a noexec mount or by a copy that drops it).
+# The server binds loopback, so no network ordering is needed
+# (network-online.target is system-only anyway). RestartSec=5 never trips
+# systemd's default 5-starts-in-10s limit, hence the explicit one: a broken
+# setup stops after 5 failed starts in 5 minutes.
 systemd_unit_text() {
     cat <<EOF
 [Unit]
@@ -2088,7 +2174,7 @@ install_aliases() {
 
     # start-referee.sh runs through bash (no exec bit needed). Its path is quoted
     # as a word of the alias command, which is quoted again for the alias itself.
-    # referee-stop stops only the TUI's own server (unit or pidfile), never Herd's.
+    # referee-stop stops only the TUI's own servers (unit or pidfile), never Herd's.
     local script aliases_block
     script="$(_shell_dquote "$SCRIPT_DIR/start-referee.sh")"
     aliases_block="$(cat <<ALIASES

@@ -15,7 +15,7 @@
 #   --host HOST            Bind address (default: 127.0.0.1)
 #   --nano                 Use Nano model instead of Super
 #   --benchmark            Run a quick llama-bench benchmark then exit
-#   --stop                 Stop the server Llama Manager started, then exit
+#   --stop                 Stop the servers Llama Manager started, then exit
 #   -h, --help             Show this help
 #
 # Designed for: direct terminal use, systemd services, automation.
@@ -55,8 +55,9 @@ Options:
   --host HOST            Bind address (default: 127.0.0.1)
   --nano                 Use Nano model instead of Super
   --benchmark            Run a quick llama-bench benchmark then exit
-  --stop                 Stop the server Llama Manager started (its systemd
-                         unit or pidfile; never Herd's server), then exit
+  --stop                 Stop the servers Llama Manager started, also one still
+                         loading (its systemd unit and pidfile; never Herd's
+                         server), then exit
   -h, --help             Show this help
 EOF
 }
@@ -82,7 +83,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ──────────────────────────────────────────────────────────────────────
-# Stop mode (referee-stop): the TUI's own server only
+# Stop mode (referee-stop): the TUI's own servers only
 # ──────────────────────────────────────────────────────────────────────
 if [[ "$STOP_MODE" -eq 1 ]]; then
     if stop_tui_server; then
@@ -278,11 +279,12 @@ cleanup() {
     echo ""
     log_info "Shutting down llama-server..."
     if [[ -n "${SERVER_PID:-}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
-        kill "$SERVER_PID" 2>/dev/null
+        kill "$SERVER_PID" 2>/dev/null || true
         wait "$SERVER_PID" 2>/dev/null || true
     fi
     [[ -n "${TAIL_PID:-}" ]] && kill "$TAIL_PID" 2>/dev/null || true
-    rm -f "$SERVER_PID_FILE"
+    # Only this launcher's line: the pidfile may also list another launcher's server
+    [[ -z "${SERVER_PID:-}" ]] || remove_server_pid "$SERVER_PID"
     log_info "Server stopped."
     exit 0
 }
@@ -297,7 +299,11 @@ ensure_dir "$LOG_DIR"
 SERVER_LOG_FILE="$LOG_DIR/llama-server_$(timestamp).log"
 SERVER_EXTRA_ARGS=(-t "$THREADS" -b 512)
 
-launch_server_with_fallbacks || exit 1
+# Status 2: --stop ended the server while it loaded, which is not a failure
+launch_status=0
+launch_server_with_fallbacks || launch_status=$?
+[[ "$launch_status" -ne 2 ]] || exit 0
+[[ "$launch_status" -eq 0 ]] || exit 1
 
 # Stream server output (kept in SERVER_LOG_FILE) to the terminal / journal
 tail -n +1 -F "$SERVER_LOG_FILE" 2>/dev/null &
@@ -307,5 +313,5 @@ TAIL_PID=$!
 server_status=0
 wait "$SERVER_PID" || server_status=$?
 kill "$TAIL_PID" 2>/dev/null || true
-rm -f "$SERVER_PID_FILE"
+remove_server_pid "$SERVER_PID"
 exit "$server_status"

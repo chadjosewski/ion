@@ -48,6 +48,9 @@ cd Linux-AMD
 ./llama-manager.sh
 ```
 
+The scripts are committed as executable. On a mount that does not allow running
+programs (`noexec`), start them through bash instead: `bash ./llama-manager.sh`.
+
 Follow this order on first run:
 
 | Step | Menu option | What it does |
@@ -101,7 +104,7 @@ Optional flags for `start-referee.sh`:
 -t 16                     CPU threads
 --port 8080               Server port
 --no-browser              Don't auto-open browser
---stop                    Stop the server Llama Manager started (never Herd's), then exit
+--stop                    Stop the servers Llama Manager started, also one still loading (never Herd's), then exit
 ```
 
 The server exposes an OpenAI-compatible API at `http://127.0.0.1:8080`.
