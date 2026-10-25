@@ -22,6 +22,12 @@ pub trait InferenceEngine {
     /// Build the server command (program, args, env). Stdio is set by the caller.
     fn build_command(config: &ServerConfig) -> HerdResult<Command>;
 
+    /// `build_command`, plus lines for the server log on how the command came
+    /// about (e.g. which binary was picked and what was passed over).
+    fn build_launch(config: &ServerConfig) -> HerdResult<(Command, Vec<String>)> {
+        Ok((Self::build_command(config)?, Vec::new()))
+    }
+
     /// Find runnable models under the models directory.
     fn discover_models(dir: &Path) -> HerdResult<Vec<LocalModel>>;
 

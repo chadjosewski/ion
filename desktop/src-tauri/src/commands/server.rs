@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::io;
+use std::net::SocketAddr;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::net::TcpSocket;
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch, Mutex};
 
@@ -146,7 +148,16 @@ pub async fn start_server(
     }
     ensure_port_free(&config.host, config.port).await?;
 
-    let mut cmd = ActiveEngine::build_command(&config)?;
+    let (mut cmd, notes) = ActiveEngine::build_launch(&config)?;
+    for note in notes {
+        let _ = app.emit(
+            "server://log",
+            LogEvent {
+                stream: "stdout".into(),
+                message: format!("[herd] {note}"),
+            },
+        );
+    }
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -244,9 +255,12 @@ async fn stop_managed(app: &AppHandle, state: &AppState) -> HerdResult<()> {
         STOP_GRACE.as_secs()
     );
     let mut slot = state.server.lock().await;
-    if slot.fail_stop(ticket.id, message.clone()) {
-        let _ = app.emit("server://stopping", slot.snapshot());
+    // The watcher can reap the child between the wait giving up and this
+    // lock; then the slot no longer holds it and the stop succeeded.
+    if !slot.fail_stop(ticket.id, message.clone()) {
+        return Ok(());
     }
+    let _ = app.emit("server://stopping", slot.snapshot());
     Err(HerdError::Server(message))
 }
 
@@ -379,10 +393,20 @@ fn decode_line(raw: &[u8]) -> String {
     String::from_utf8_lossy(line).into_owned()
 }
 
-/// Refuse to start when something already owns host:port: it accepts a
-/// connection, or binding the address fails with AddrInUse. Otherwise the
-/// readiness probe could take another server's answer for our child's.
+/// Refuse to start when something already owns host:port (see
+/// `port_in_use`). Otherwise the readiness probe could take another
+/// server's answer for our child's.
 async fn ensure_port_free(host: &str, port: u16) -> HerdResult<()> {
+    if port_in_use(host, port).await {
+        return Err(HerdError::Server(port_in_use_message(host, port)));
+    }
+    Ok(())
+}
+
+/// Whether something already owns host:port: it accepts a connection, or
+/// binding the address fails with AddrInUse (e.g. 0.0.0.0:8080 is held while
+/// `host` is `::`, so nothing answers on [::1]).
+pub(crate) async fn port_in_use(host: &str, port: u16) -> bool {
     let accepts = matches!(
         tokio::time::timeout(
             PORT_PROBE_TIMEOUT,
@@ -391,18 +415,40 @@ async fn ensure_port_free(host: &str, port: u16) -> HerdResult<()> {
         .await,
         Ok(Ok(_))
     );
-    let bind_in_use = matches!(
-        tokio::time::timeout(
-            PORT_PROBE_TIMEOUT,
-            tokio::net::TcpListener::bind((bare_host(host), port))
-        )
-        .await,
-        Ok(Err(e)) if e.kind() == io::ErrorKind::AddrInUse
-    );
-    if accepts || bind_in_use {
-        return Err(HerdError::Server(port_in_use_message(host, port)));
+    accepts || bind_in_use(host, port).await
+}
+
+/// Whether binding host:port fails with AddrInUse, as a listener bind would
+/// report it (for every address `host` resolves to, the last error counts).
+/// The socket is bound but never listens: a listening socket on a LAN address
+/// can make the macOS firewall ask whether Herd may accept connections.
+async fn bind_in_use(host: &str, port: u16) -> bool {
+    let lookup = tokio::net::lookup_host((bare_host(host), port));
+    let Ok(Ok(addrs)) = tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await else {
+        return false;
+    };
+    let mut in_use = false;
+    for addr in addrs {
+        match bind_only(addr) {
+            Ok(()) => return false,
+            Err(e) => in_use = e.kind() == io::ErrorKind::AddrInUse,
+        }
     }
-    Ok(())
+    in_use
+}
+
+fn bind_only(addr: SocketAddr) -> io::Result<()> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // SO_REUSEADDR as a listener bind (std, mio) sets it: on unix, so a port
+    // left in TIME_WAIT can be bound again; never on Windows, where it would
+    // let a bind take over a port in use.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)
 }
 
 fn port_in_use_message(host: &str, port: u16) -> String {
@@ -435,7 +481,7 @@ pub(crate) fn server_url(host: &str, port: u16) -> String {
 }
 
 /// `host:port`, bracketing IPv6 literals: `[::1]:8080`.
-fn host_port(host: &str, port: u16) -> String {
+pub(crate) fn host_port(host: &str, port: u16) -> String {
     let host = bare_host(host);
     if host.contains(':') {
         format!("[{host}]:{port}")
@@ -725,6 +771,22 @@ mod tests {
             err.contains(&format!("127.0.0.1:{port} is already in use")),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn port_check_refuses_a_port_that_is_bound_but_not_listening() {
+        let holder = TcpSocket::new_v4().unwrap();
+        holder.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        // Nothing accepts there, so only the bind test can tell it is taken.
+        let connect = tokio::net::TcpStream::connect(("127.0.0.1", port));
+        assert!(!matches!(
+            tokio::time::timeout(PORT_PROBE_TIMEOUT, connect).await,
+            Ok(Ok(_))
+        ));
+        assert!(port_in_use("127.0.0.1", port).await);
+        drop(holder);
+        assert!(!port_in_use("127.0.0.1", port).await);
     }
 
     #[tokio::test]

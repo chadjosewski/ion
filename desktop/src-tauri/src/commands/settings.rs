@@ -221,6 +221,27 @@ fn llama_server_display() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Why Start would refuse this extra-arguments value, or None. The forms
+/// check what is typed and what was saved, so a value that worked before
+/// quotes were honoured (bare JSON) is flagged before a launch fails.
+#[tauri::command]
+pub fn check_extra_args(value: String) -> Option<String> {
+    extra_args_problem(&value)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn extra_args_problem(value: &str) -> Option<String> {
+    crate::engine::llamacpp::extra_args_words(value)
+        .err()
+        .map(|why| format!("These arguments {why}"))
+}
+
+/// MLX takes no extra arguments.
+#[cfg(target_os = "macos")]
+fn extra_args_problem(_value: &str) -> Option<String> {
+    None
+}
+
 #[tauri::command]
 pub fn clear_hf_token() -> HerdResult<()> {
     let home = dirs::home_dir().ok_or_else(|| HerdError::System("no home dir".into()))?;
@@ -459,10 +480,6 @@ const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(target_os = "linux")]
 const START_SETTLE: Duration = Duration::from_secs(1);
 
-/// A listener answers a loopback connect at once.
-#[cfg(target_os = "linux")]
-const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-
 #[cfg(target_os = "linux")]
 fn systemd_unit_path() -> HerdResult<PathBuf> {
     let dir = dirs::config_dir()
@@ -563,7 +580,7 @@ async fn install_autostart_impl(
     state: &AppState,
     confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
-    use crate::commands::server::server_url;
+    use crate::commands::server::{host_port, port_in_use};
     use crate::state::ServerPhase;
 
     let preset = default_preset_config()?;
@@ -582,9 +599,10 @@ async fn install_autostart_impl(
     }
 
     // Started now, the unit could only fail to bind a port that is taken and
-    // restart until its start limit, so it is enabled for the next login.
+    // restart until its start limit, so it is enabled for the next login. The
+    // port check is Start's: connect, then bind.
     let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
-    let taken = !herd_server && port_accepts(&host, port).await;
+    let taken = !herd_server && port_in_use(&host, port).await;
 
     let unit_path = systemd_unit_path()?;
     fs::write(&unit_path, unit)?;
@@ -596,7 +614,7 @@ async fn install_autostart_impl(
         let why = if herd_server {
             "Herd's own server is running".to_string()
         } else {
-            format!("something already answers at {}", server_url(&host, port))
+            format!("{} is already in use", host_port(&host, port))
         };
         Some(format!(
             "Enabled without starting it now: {why}. It starts at your next login. To start \
@@ -612,27 +630,6 @@ async fn install_autostart_impl(
         autostart: autostart_status().await?,
         note,
     })
-}
-
-/// Whether something accepts connections where a server bound to host:port
-/// answers (server_url maps a wildcard bind to loopback).
-#[cfg(target_os = "linux")]
-async fn port_accepts(host: &str, port: u16) -> bool {
-    let url = crate::commands::server::server_url(host, port);
-    let Some(target) = reqwest::Url::parse(&url).ok().and_then(|u| {
-        u.host_str()
-            .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_string())
-    }) else {
-        return false;
-    };
-    matches!(
-        tokio::time::timeout(
-            PORT_PROBE_TIMEOUT,
-            tokio::net::TcpStream::connect((target.as_str(), port))
-        )
-        .await,
-        Ok(Ok(_))
-    )
 }
 
 /// The unit for `preset`, from the engine's own command so it runs what the
@@ -681,6 +678,7 @@ fn herd_unit_text(preset: &presets::Preset) -> HerdResult<String> {
         &utf8(program.as_os_str(), "llama-server path")?,
         &args,
         &envs,
+        &preset.model_path,
     )
 }
 
@@ -726,7 +724,8 @@ pub(crate) mod unit {
         pub load_state: String,
         /// "active", "activating" (also between restarts), "inactive", "failed", …
         pub active_state: String,
-        /// e.g. "running", "auto-restart", "dead", "failed".
+        /// e.g. "running", "auto-restart", "dead", "failed", or "start-pre"
+        /// while ExecStartPre waits for the binary and the model.
         pub sub_state: String,
         /// How the last run ended: "success", "exit-code", "signal", "start-limit-hit", …
         pub result: String,
@@ -749,23 +748,44 @@ pub(crate) mod unit {
         }
     }
 
+    /// The ExecStartPre loop: it waits until each path given exists and says
+    /// in the journal what it waits for.
+    pub const WAIT_SCRIPT: &str = "for f; do [ -e \"$f\" ] || echo \"herd: waiting for $f \
+                               (is its drive mounted?)\"; until [ -e \"$f\" ]; do sleep 5; \
+                               done; done";
+
     /// The herd-server.service text; `program` must be absolute.
     ///
     /// There is no After=network.target: that target exists only in the
-    /// system manager, and the server binds loopback by default. RestartSec=5
-    /// never reaches systemd's default start limit (5 starts in 10 s), so a
-    /// server that keeps failing would restart forever; StartLimitIntervalSec
-    /// and StartLimitBurst stop it after 5 failed starts in 5 minutes.
+    /// system manager, and the server binds loopback by default.
+    ///
+    /// RestartSec=5 never reaches systemd's default start limit (5 starts in
+    /// 10 s), so a failing server would restart forever. systemd counts starts
+    /// in fixed windows, so the window has to outlast the failing runs:
+    /// with 5 starts per hour, a server that dies within about 12 minutes of
+    /// each start, model load included, stops after 5 tries, while a crash
+    /// now and then is still restarted.
+    ///
+    /// ExecStartPre waits for the program and `model` first: they may sit on
+    /// a drive that is mounted after login (~/models linked to a data drive),
+    /// and a server started before that would use up its starts at once.
+    /// TimeoutStartSec=infinity lets it wait; Type=simple counts the server
+    /// as started as soon as ExecStart runs, so it bounds nothing else.
     pub fn unit_text(
         preset_name: &str,
         program: &str,
         args: &[String],
         envs: &[(String, String)],
+        model: &str,
     ) -> HerdResult<String> {
         let preset_name = single_line(preset_name, "preset name")?;
         let mut exec = vec![exec_program(program)?];
         for arg in args {
             exec.push(systemd_quote(arg)?);
+        }
+        let mut wait = vec![exec_program("/bin/sh")?];
+        for arg in ["-c", WAIT_SCRIPT, "herd-wait", program, model] {
+            wait.push(systemd_quote(arg)?);
         }
         let mut env_lines = String::new();
         for (key, value) in envs {
@@ -776,18 +796,21 @@ pub(crate) mod unit {
             "# herd-preset: {preset_name}\n\
              [Unit]\n\
              Description=Herd inference server\n\
-             StartLimitIntervalSec=300\n\
+             StartLimitIntervalSec=1h\n\
              StartLimitBurst=5\n\
              \n\
              [Service]\n\
              Type=simple\n\
              {env_lines}\
+             ExecStartPre={wait}\n\
+             TimeoutStartSec=infinity\n\
              ExecStart={exec}\n\
              Restart=on-failure\n\
              RestartSec=5\n\
              \n\
              [Install]\n\
              WantedBy=default.target\n",
+            wait = wait.join(" "),
             exec = exec.join(" "),
         ))
     }
@@ -843,13 +866,13 @@ pub(crate) mod unit {
             .replace('%', "%%")
     }
 
-    /// systemd ends a setting at a line break, so one inside a value would
-    /// start a directive of its own: refuse it.
+    /// systemd ends a unit-file line at a line break and also at a NUL byte,
+    /// so one inside a value would start a directive of its own: refuse it.
     fn single_line<'a>(s: &'a str, what: &str) -> HerdResult<&'a str> {
-        if s.contains(['\n', '\r']) {
+        if s.contains(['\n', '\r', '\0']) {
             return Err(HerdError::System(format!(
                 "Auto-start cannot write this {what} into a systemd unit, because it contains \
-                 a line break: {s:?}"
+                 a line break or a NUL byte: {s:?}"
             )));
         }
         Ok(s)
@@ -939,7 +962,7 @@ async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
 mod tests {
     use super::unit::{
         exec_program, parse_show, systemd_env_quote, systemd_quote, tui_conflict, unit_text,
-        UnitState,
+        UnitState, WAIT_SCRIPT,
     };
 
     #[test]
@@ -1011,71 +1034,118 @@ mod tests {
     }
 
     #[test]
-    fn line_breaks_are_refused_not_replaced() {
-        for s in ["a\nb", "a\rb", "a\r\nb", "\n"] {
+    fn line_breaks_and_nul_are_refused_not_replaced() {
+        for s in ["a\nb", "a\rb", "a\r\nb", "\n", "a\0b", "\0"] {
             assert!(systemd_quote(s)
                 .unwrap_err()
                 .to_string()
-                .contains("line break"));
+                .contains("a line break or a NUL byte"));
             assert!(systemd_env_quote(s)
                 .unwrap_err()
                 .to_string()
-                .contains("line break"));
+                .contains("a line break or a NUL byte"));
         }
         let bin = "/opt/llama-server";
-        let ok = |name: &str, arg: &str, env: &str| {
+        let ok = |name: &str, arg: &str, env: &str, model: &str| {
             unit_text(
                 name,
                 bin,
                 &[arg.to_string()],
                 &[("V".to_string(), env.to_string())],
+                model,
             )
         };
-        assert!(ok("Big", "--model", "RADV").is_ok());
-        for (name, arg, env) in [
-            ("Big\nExecStartPre=/bin/evil", "--model", "RADV"),
-            ("Big", "/m/x.gguf\nExecStartPre=/bin/evil", "RADV"),
-            ("Big", "--model", "RADV\rx"),
+        assert!(ok("Big", "--model", "RADV", "/m/x.gguf").is_ok());
+        for (name, arg, env, model) in [
+            ("Big\nExecStartPre=/bin/evil", "--model", "RADV", "/m/x.gguf"),
+            ("Big", "/m/x.gguf\nExecStartPre=/bin/evil", "RADV", "/m/x.gguf"),
+            ("Big", "--model", "RADV\rx", "/m/x.gguf"),
+            ("Big", "--model", "RADV", "/m/x.gguf\nExecStartPre=/bin/evil"),
+            // systemd also ends a line at NUL: the name is a comment line.
+            ("Big\0[Service]\0ExecStartPre=/usr/bin/touch /tmp/x", "--model", "RADV", "/m/x.gguf"),
+            ("Big", "--model\0ExecStartPre=/bin/evil", "RADV", "/m/x.gguf"),
+            ("Big", "--model", "RADV\0x", "/m/x.gguf"),
         ] {
-            let err = ok(name, arg, env).unwrap_err().to_string();
-            assert!(err.contains("line break"), "{err}");
+            let err = ok(name, arg, env, model).unwrap_err().to_string();
+            assert!(err.contains("a line break or a NUL byte"), "{err}");
         }
     }
 
     #[test]
-    fn unit_text_has_start_limits_and_no_network_target() {
+    fn unit_text_waits_for_its_files_and_limits_starts_per_hour() {
+        let bin = "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server";
+        let model = "/home/u/models/My 100% Models/x-Q4_K_M.gguf";
         let text = unit_text(
             "Llama 70B",
-            "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server",
-            &[
-                "--model".into(),
-                "/home/u/models/My 100% Models/x-Q4_K_M.gguf".into(),
-                "--alias".into(),
-                "$HOME".into(),
-            ],
+            bin,
+            &["--model".into(), model.into(), "--alias".into(), "$HOME".into()],
             &[("AMD_VULKAN_ICD".into(), "RADV".into())],
+            model,
         )
         .unwrap();
+        let wait = r#"ExecStartPre=/bin/sh "-c" "for f; do [ -e \"$$f\" ] || echo \"herd: waiting for $$f (is its drive mounted?)\"; until [ -e \"$$f\" ]; do sleep 5; done; done" "herd-wait" "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server" "/home/u/models/My 100%% Models/x-Q4_K_M.gguf""#;
         assert_eq!(
             text,
-            "# herd-preset: Llama 70B\n\
-             [Unit]\n\
-             Description=Herd inference server\n\
-             StartLimitIntervalSec=300\n\
-             StartLimitBurst=5\n\
-             \n\
-             [Service]\n\
-             Type=simple\n\
-             Environment=\"AMD_VULKAN_ICD=RADV\"\n\
-             ExecStart=/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server \"--model\" \
-             \"/home/u/models/My 100%% Models/x-Q4_K_M.gguf\" \"--alias\" \"$$HOME\"\n\
-             Restart=on-failure\n\
-             RestartSec=5\n\
-             \n\
-             [Install]\n\
-             WantedBy=default.target\n"
+            format!(
+                "# herd-preset: Llama 70B\n\
+                 [Unit]\n\
+                 Description=Herd inference server\n\
+                 StartLimitIntervalSec=1h\n\
+                 StartLimitBurst=5\n\
+                 \n\
+                 [Service]\n\
+                 Type=simple\n\
+                 Environment=\"AMD_VULKAN_ICD=RADV\"\n\
+                 {wait}\n\
+                 TimeoutStartSec=infinity\n\
+                 ExecStart=/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server \"--model\" \
+                 \"/home/u/models/My 100%% Models/x-Q4_K_M.gguf\" \"--alias\" \"$$HOME\"\n\
+                 Restart=on-failure\n\
+                 RestartSec=5\n\
+                 \n\
+                 [Install]\n\
+                 WantedBy=default.target\n"
+            )
         );
         assert!(!text.contains("network"));
+    }
+
+    /// What systemd makes of one double-quoted ExecStart= word written by
+    /// systemd_quote: the quotes go, `\\` and `\"` are its only C-style
+    /// escapes (systemd.syntax(7)), `%%` is % and `$$` is $.
+    fn systemd_unquote(word: &str) -> String {
+        let inner = word.strip_prefix('"').and_then(|w| w.strip_suffix('"')).unwrap();
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => out.push(chars.next().unwrap()),
+                '%' | '$' => {
+                    assert_eq!(chars.next(), Some(c), "a lone {c} in {word}");
+                    out.push(c);
+                }
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn quoted_words_reach_the_program_unchanged() {
+        for word in [WAIT_SCRIPT, "/m/My 100% Models/a$b.gguf", r#"{"a":"b\c"}"#, "it's"] {
+            assert_eq!(systemd_unquote(&systemd_quote(word).unwrap()), word);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_script_returns_at_once_when_its_paths_exist() {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", WAIT_SCRIPT, "herd-wait", "/", "/bin/sh"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
     }
 
     #[test]

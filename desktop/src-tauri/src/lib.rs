@@ -32,6 +32,7 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::settings::get_environment_info,
+            commands::settings::check_extra_args,
             commands::settings::clear_hf_token,
             commands::settings::clear_all_presets,
             commands::settings::get_autostart_status,

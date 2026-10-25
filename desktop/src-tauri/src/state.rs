@@ -250,6 +250,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_that_gives_up_after_the_reap_finds_nothing_to_fail() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        slot.begin_stop().unwrap();
+        // The watcher reaps the child just after the stop's wait timed out.
+        assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
+        assert!(!slot.fail_stop(1, "did not exit".into()));
+        let s = slot.snapshot();
+        assert_eq!((s.phase, s.stop_error), (ServerPhase::Stopped, None));
+    }
+
+    #[test]
     fn unrequested_exit_reports_the_phase_and_ignores_other_ids() {
         let (mut slot, _kill_rx, _exited_tx) = started_slot();
         assert_eq!(slot.finish(2), None);

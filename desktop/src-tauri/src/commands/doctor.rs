@@ -839,6 +839,11 @@ mod linux {
     /// 4 KiB pages per GiB.
     const PAGES_PER_GIB: u64 = 262_144;
 
+    /// How far below the target a limit may fall and still count. MemTotal
+    /// leaves out the kernel image, so it moves by a few pages between kernel
+    /// versions, and a limit setup applied would then miss the new target.
+    pub const TTM_MARGIN_PAGES: u64 = PAGES_PER_GIB;
+
     #[derive(Debug, PartialEq, Eq)]
     pub enum TtmVerdict {
         /// No /sys/module/ttm: no GPU driver that uses TTM is loaded.
@@ -899,7 +904,8 @@ mod linux {
     }
 
     /// `active`: /sys/module/ttm/parameters/pages_limit. `next_boot`: the value
-    /// configured for the next boot, if any.
+    /// configured for the next boot, if any. A limit within TTM_MARGIN_PAGES
+    /// of the target counts as reaching it.
     pub fn ttm_verdict(
         active: Option<u64>,
         mem_total_kib: u64,
@@ -911,11 +917,12 @@ mod linux {
         let Some(target) = ttm_target_pages(mem_total_kib) else {
             return TtmVerdict::TooLittleRam;
         };
-        if active >= target {
+        let covers = |pages: u64| pages >= target.saturating_sub(TTM_MARGIN_PAGES);
+        if covers(active) {
             return TtmVerdict::Raised { pages: active };
         }
         match next_boot {
-            Some(configured) if configured >= target => {
+            Some(configured) if covers(configured) => {
                 TtmVerdict::RebootPending { configured, active }
             }
             _ => TtmVerdict::Low { active, target },
@@ -1156,6 +1163,16 @@ mod linux {
             (Some(u), true) if u.active_state == "active" => {
                 (CheckStatus::Pass, "Running".to_string(), None)
             }
+            // ExecStartPre waits until llama-server and the model exist.
+            (Some(u), true) if u.sub_state == "start-pre" => (
+                CheckStatus::Warn,
+                "Waiting for llama-server and the model to appear".to_string(),
+                Some(
+                    "Their drive may not be mounted yet; the server starts once it is. \
+                     journalctl --user -u herd-server.service says what it waits for."
+                        .into(),
+                ),
+            ),
             (Some(u), true) if u.active_state == "activating" => {
                 (CheckStatus::Pass, "Starting".to_string(), None)
             }
@@ -1285,13 +1302,54 @@ mod tests {
                 active: default
             }
         );
-        // A next-boot value that still falls short is not a fix.
+        // A next-boot value that still falls short is not a fix ...
+        let short = target - TTM_MARGIN_PAGES - 1;
         assert_eq!(
-            ttm_verdict(Some(default), mem, Some(target - 1)),
+            ttm_verdict(Some(default), mem, Some(short)),
             TtmVerdict::Low {
                 active: default,
                 target
             }
+        );
+        assert_eq!(
+            ttm_verdict(Some(short), mem, None),
+            TtmVerdict::Low {
+                active: short,
+                target
+            }
+        );
+        // ... but one within the margin is.
+        assert_eq!(
+            ttm_verdict(Some(default), mem, Some(target - 1)),
+            TtmVerdict::RebootPending {
+                configured: target - 1,
+                active: default
+            }
+        );
+    }
+
+    #[test]
+    fn a_limit_setup_applied_survives_memtotal_drift() {
+        // setup_kernel_params ran when MemTotal was 131072000 kB ...
+        let applied = ttm_target_pages(131_072_000).unwrap();
+        assert_eq!(applied, 30_670_848);
+        // ... and a later kernel image is smaller, so MemTotal grew by 512 kB.
+        assert_eq!(ttm_target_pages(131_072_512), Some(30_670_976));
+        assert_eq!(
+            ttm_verdict(Some(applied), 131_072_512, None),
+            TtmVerdict::Raised { pages: applied }
+        );
+        assert_eq!(
+            ttm_verdict(Some(1), 131_072_512, Some(applied)),
+            TtmVerdict::RebootPending {
+                configured: applied,
+                active: 1
+            }
+        );
+        // A bigger kernel shrinks MemTotal: the old limit is above the target.
+        assert_eq!(
+            ttm_verdict(Some(applied), 131_071_000, None),
+            TtmVerdict::Raised { pages: applied }
         );
     }
 
@@ -1508,6 +1566,17 @@ mod tests {
                 CheckStatus::Warn,
                 "Restarting after a failure (exit-code)".into()
             )
+        );
+        assert_eq!(
+            state(unit("activating", "start-pre", "success", "enabled")),
+            (
+                CheckStatus::Warn,
+                "Waiting for llama-server and the model to appear".into()
+            )
+        );
+        assert_eq!(
+            state(unit("activating", "start", "success", "enabled")),
+            (CheckStatus::Pass, "Starting".into())
         );
         assert_eq!(
             state(unit("inactive", "dead", "success", "disabled")).0,

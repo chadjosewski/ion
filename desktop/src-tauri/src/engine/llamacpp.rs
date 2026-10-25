@@ -298,22 +298,98 @@ fn find_on_path(path_var: &OsStr) -> Option<PathBuf> {
 /// Flags Herd sets itself from the server config.
 const MANAGED_FLAGS: [&str; 4] = ["--host", "--port", "-m", "--model"];
 
-/// Split an extra-arguments string shell-style: quotes group words and are
-/// removed, and a backslash escapes the next character. Unbalanced quotes
-/// and the flags Herd manages (also as `--flag=value`) are refused.
+/// The words of an extra-arguments string (see `extra_args_words`), or an
+/// error naming `source`, the place the string was set.
 pub(crate) fn parse_extra_args(value: &str, source: &str) -> HerdResult<Vec<String>> {
-    let words = shlex::split(value).ok_or_else(|| {
-        HerdError::Server(format!(
-            "Extra arguments in {source} have an unclosed quote or a trailing backslash: {value}"
-        ))
+    extra_args_words(value)
+        .map_err(|why| HerdError::Server(format!("Extra arguments in {source} {why}")))
+}
+
+/// Split an extra-arguments string into words (`split_words`). Refused,
+/// with the reason phrased to follow "Extra arguments in …": unbalanced
+/// quotes; JSON outside single quotes, whose double quotes the split would
+/// remove (bare `{"a":1}` worked before quotes were honoured); and the flags
+/// Herd manages, also as `--flag=value`.
+pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
+    let words = split_words(value).ok_or_else(|| {
+        if cfg!(unix) {
+            "have an unclosed quote or a trailing backslash.".to_string()
+        } else {
+            "have an unclosed quote.".to_string()
+        }
     })?;
+    if let Some(json) = bare_json(value) {
+        return Err(format!(
+            "have JSON outside single quotes ({json}), so its double quotes would be removed. \
+             Wrap it in single quotes, e.g. '{{\"enable_thinking\":false}}'."
+        ));
+    }
     if let Some(flag) = words.iter().find_map(|w| managed_flag(w)) {
-        return Err(HerdError::Server(format!(
-            "Extra arguments in {source} set {flag}, which Herd manages. Choose the model, \
-             host and port in the server config instead."
-        )));
+        return Err(format!(
+            "set {flag}, which Herd manages. Choose the model, host and port in the server \
+             config instead."
+        ));
     }
     Ok(words)
+}
+
+/// Shell-style words (shlex): quotes group words and are removed, and a
+/// backslash escapes the next character. None for an unclosed quote or a
+/// trailing backslash.
+#[cfg(unix)]
+fn split_words(value: &str) -> Option<Vec<String>> {
+    shlex::split(value)
+}
+
+/// Windows: as on unix, but a backslash is kept as typed, so
+/// C:\models\x.gguf survives (POSIX rules would turn it into C:modelsx.gguf).
+/// None for an unclosed quote.
+#[cfg(not(unix))]
+fn split_words(value: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    for c in value.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.get_or_insert_with(String::new).push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_with(String::new);
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            None => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    words.extend(word);
+    Some(words)
+}
+
+/// The start of JSON that `split_words` would mangle: a `{` or `[` outside
+/// quotes followed by a `"` that opens a quoted part, as in bare
+/// `{"enable_thinking":false}`, which would reach llama-server as
+/// `{enable_thinking:false}`.
+fn bare_json(value: &str) -> Option<&str> {
+    let mut chars = value.char_indices().peekable();
+    let (mut single, mut double) = (false, false);
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '\\' if cfg!(unix) && !single => {
+                chars.next();
+            }
+            '{' | '[' if !single && !double && chars.peek().is_some_and(|&(_, n)| n == '"') => {
+                let rest = &value[i..];
+                return Some(&rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())]);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn managed_flag(word: &str) -> Option<&'static str> {
@@ -335,12 +411,13 @@ fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<Stri
 
 /// Arguments after the program. llama.cpp lets a later flag override an
 /// earlier one, so they go from general to specific: Herd's own (model,
-/// host, port, then context, GPU layers and threads), the recommended flags,
-/// then `extra` (Settings first, then the preset).
+/// host, port, then context, GPU layers, threads and --log-prefix when the
+/// build has it), the recommended flags unless Settings turn them off, then
+/// `extra` (Settings first, then the preset).
 fn launch_args(
     config: &ServerConfig,
     settings: &Settings,
-    recommended: &[String],
+    flags: &HelpFlags,
     extra: Vec<String>,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
@@ -361,9 +438,29 @@ fn launch_args(
     if let Some(threads) = config.threads.or(settings.threads) {
         args.extend(["--threads".to_string(), threads.to_string()]);
     }
-    args.extend_from_slice(recommended);
+    if flags.log_prefix {
+        args.push("--log-prefix".into());
+    }
+    if settings.recommended_flags {
+        args.extend_from_slice(&flags.recommended);
+    }
     args.extend(extra);
     args
+}
+
+/// Server-log lines about the binary Start runs: its path, where it came
+/// from and any builds passed over, plus a warning when there were some, so
+/// a fallback to an older llama-server on PATH is not silent.
+fn launch_notes(binary: &ServerBinary) -> Vec<String> {
+    let mut notes = vec![format!("llama-server: {binary}")];
+    if !binary.skipped.is_empty() {
+        notes.push(
+            "warning: Herd passed over the llama-server builds noted above; to use one \
+             anyway, set its path in Settings."
+                .into(),
+        );
+    }
+    notes
 }
 
 /// Refuse a split GGUF unless all its shards sit next to it; llama.cpp would
@@ -435,15 +532,26 @@ fn describe_missing(missing: &[u32], total: u32) -> String {
 /// How long `llama-server --help` may take; it loads the GPU backends first.
 const HELP_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// What Herd reads from a llama-server's `--help`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HelpFlags {
+    /// The recommended flags, in the form this build accepts them.
+    recommended: Vec<String>,
+    /// It has --log-prefix (b4000 and later). Builds before 2026-05-14
+    /// (67b2b7f2), such as Fedora's b5904/b6153, print the I/W/E/D level
+    /// letter the log pane reads only with it; later ones print it anyway.
+    log_prefix: bool,
+}
+
 /// `--help` results per binary, with the mtime and size they were read at.
-type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, Vec<String>)>;
+type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, HelpFlags)>;
 
 static FLAG_CACHE: OnceLock<Mutex<FlagCache>> = OnceLock::new();
 
-/// The recommended flags for `bin`, read from its `--help` once per binary
-/// and again only when its mtime or size changes. A probe that fails or
-/// times out gives none, so the server's own defaults apply.
-fn recommended_flags(bin: &Path) -> Vec<String> {
+/// The flags `bin`'s `--help` offers, read once per binary and again only
+/// when its mtime or size changes. A probe that fails or times out gives
+/// none, so the server's own defaults apply.
+fn probed_flags(bin: &Path) -> HelpFlags {
     let meta = fs::metadata(bin).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
     let size = meta.as_ref().map_or(0, |m| m.len());
@@ -455,7 +563,7 @@ fn recommended_flags(bin: &Path) -> Vec<String> {
         }
     }
     let flags = blocking(|| help_text(bin, HELP_TIMEOUT))
-        .map(|help| recommended_flags_from_help(&help))
+        .map(|help| help_flags(&help))
         .unwrap_or_default();
     lock().insert(bin.to_path_buf(), (mtime, size, flags.clone()));
     flags
@@ -572,12 +680,13 @@ fn flag_name(s: &str) -> Option<&str> {
     (name.starts_with('-') && body.starts_with(|c: char| c.is_ascii_alphanumeric())).then_some(name)
 }
 
-/// The flags Herd recommends, in the form this llama-server's `--help`
-/// shows it accepts: mmap off as `--load-mode none` (b10105 and later) or
-/// else `--no-mmap` (removed upstream on 2026-09-09, 14a9d09f75), and flash
-/// attention as `--flash-attn on` or the bare `--flash-attn` of older builds.
-/// A form it does not show is left out.
-pub(crate) fn recommended_flags_from_help(help: &str) -> Vec<String> {
+/// The flags Herd adds, in the form this llama-server's `--help` shows it
+/// accepts. Recommended: mmap off as `--load-mode none` (b10105 and later)
+/// or else `--no-mmap` (removed upstream on 2026-09-09, 14a9d09f75), and
+/// flash attention as `--flash-attn on` or the bare `--flash-attn` of older
+/// builds; a form it does not show is left out. Also whether it has
+/// `--log-prefix`.
+fn help_flags(help: &str) -> HelpFlags {
     let options = help_options(help);
     let hint_of = |flag: &'static str| {
         options
@@ -598,7 +707,10 @@ pub(crate) fn recommended_flags_from_help(help: &str) -> Vec<String> {
         Some(None) => flags.push("--flash-attn"),
         _ => {}
     }
-    flags.into_iter().map(String::from).collect()
+    HelpFlags {
+        recommended: flags.into_iter().map(String::from).collect(),
+        log_prefix: hint_of("--log-prefix").is_some(),
+    }
 }
 
 // ========================================================================
@@ -654,21 +766,21 @@ impl InferenceEngine for LlamaCpp {
     const KIND: &'static str = "llamacpp";
 
     fn build_command(config: &ServerConfig) -> HerdResult<Command> {
+        Self::build_launch(config).map(|(cmd, _)| cmd)
+    }
+
+    fn build_launch(config: &ServerConfig) -> HerdResult<(Command, Vec<String>)> {
         let settings = settings::get_settings().unwrap_or_default();
-        let bin = resolve_llama_server(settings.llama_server_path.as_deref())?.path;
+        let binary = resolve_llama_server(settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
         let extra = extra_args(&settings, config)?;
-        let recommended = if settings.recommended_flags {
-            recommended_flags(&bin)
-        } else {
-            Vec::new()
-        };
+        let flags = probed_flags(&binary.path);
 
-        let mut cmd = Command::new(&bin);
-        cmd.args(launch_args(config, &settings, &recommended, extra));
+        let mut cmd = Command::new(&binary.path);
+        cmd.args(launch_args(config, &settings, &flags, extra));
         // RADV (Mesa) is the Vulkan driver the Linux-AMD build is tuned for.
         cmd.env("AMD_VULKAN_ICD", "RADV");
-        Ok(cmd)
+        Ok((cmd, launch_notes(&binary)))
     }
 
     fn discover_models(dir: &Path) -> HerdResult<Vec<LocalModel>> {
@@ -814,6 +926,8 @@ mod tests {
                                         - mmap+mlock: mmap + force system to keep model in RAM rather than
                                         swapping or compressing
                                         - dio: use DirectIO if available
+--log-prefix, --no-log-prefix           Enable prefix in log messages
+                                        (env: LLAMA_ARG_LOG_PREFIX)
 "#;
 
     const B10874_HELP: &str = r#"----- common params -----
@@ -831,6 +945,8 @@ mod tests {
                                         - mmap+mlock: mmap + force system to keep model in RAM rather than
                                         swapping or compressing
                                         - dio: use DirectIO if available
+--log-prefix, --no-log-prefix           Enable prefix in log messages
+                                        (env: LLAMA_ARG_LOG_PREFIX)
 "#;
 
     const B8702_HELP: &str = r#"----- common params -----
@@ -839,6 +955,8 @@ mod tests {
 --mlock                                 force system to keep model in RAM rather than swapping or compressing
 --mmap, --no-mmap                       whether to memory-map model. (if mmap disabled, slower load but may
                                         reduce pageouts if not using mlock) (default: enabled)
+--log-prefix                            Enable prefix in log messages
+                                        (env: LLAMA_LOG_PREFIX)
 "#;
 
     const B6153_HELP: &str = r#"----- common params -----
@@ -847,45 +965,49 @@ mod tests {
 --mlock                                 force system to keep model in RAM rather than swapping or compressing
 --no-mmap                               do not memory-map model (slower load but may reduce pageouts if not
                                         using mlock)
+--log-prefix                            Enable prefix in log messages
+                                        (env: LLAMA_LOG_PREFIX)
 "#;
+
+    fn recommended(help: &str) -> Vec<String> {
+        help_flags(help).recommended
+    }
 
     #[test]
     fn flags_follow_each_llama_server_version() {
         assert_eq!(
-            recommended_flags_from_help(MASTER_HELP),
+            recommended(MASTER_HELP),
             ["--load-mode", "none", "--flash-attn", "on"]
         );
         assert_eq!(
-            recommended_flags_from_help(B10874_HELP),
+            recommended(B10874_HELP),
             ["--load-mode", "none", "--flash-attn", "on"]
         );
-        assert_eq!(
-            recommended_flags_from_help(B8702_HELP),
-            ["--no-mmap", "--flash-attn", "on"]
-        );
-        assert_eq!(recommended_flags_from_help(B6153_HELP), ["--no-mmap", "--flash-attn"]);
+        assert_eq!(recommended(B8702_HELP), ["--no-mmap", "--flash-attn", "on"]);
+        assert_eq!(recommended(B6153_HELP), ["--no-mmap", "--flash-attn"]);
+        for help in [MASTER_HELP, B10874_HELP, B8702_HELP, B6153_HELP] {
+            assert!(help_flags(help).log_prefix);
+        }
     }
 
     #[test]
     fn unknown_or_missing_forms_give_no_flags() {
-        assert!(recommended_flags_from_help("").is_empty());
-        assert!(recommended_flags_from_help(
-            "llama-server: error while loading shared libraries: libvulkan.so.1"
-        )
-        .is_empty());
+        assert_eq!(help_flags(""), HelpFlags::default());
+        assert_eq!(
+            help_flags("llama-server: error while loading shared libraries: libvulkan.so.1"),
+            HelpFlags::default()
+        );
         // Mentions inside descriptions are not definitions.
         let prose = "--mlock                                 keep the model in RAM\n\
-                     \x20                                       see --load-mode none or --no-mmap\n";
-        assert!(recommended_flags_from_help(prose).is_empty());
+                     \x20                                       see --load-mode none, --no-mmap \
+                     or --log-prefix\n";
+        assert_eq!(help_flags(prose), HelpFlags::default());
         // --no-mmproj is not --no-mmap.
         let without_load_mode = MASTER_HELP.replace("--load-mode", "--lazy-thing");
-        assert_eq!(
-            recommended_flags_from_help(&without_load_mode),
-            ["--flash-attn", "on"]
-        );
+        assert_eq!(recommended(&without_load_mode), ["--flash-attn", "on"]);
         // A flash-attention value Herd does not know: pass nothing rather than guess.
         let odd = "-fa,   --flash-attn MODE                set Flash Attention mode\n";
-        assert!(recommended_flags_from_help(odd).is_empty());
+        assert!(recommended(odd).is_empty());
     }
 
     #[test]
@@ -896,6 +1018,7 @@ mod tests {
                 (vec!["-fa", "--flash-attn"], Some("[on|off|auto]")),
                 (vec!["--mmproj-auto", "--no-mmproj", "--no-mmproj-auto"], None),
                 (vec!["-lm", "--load-mode"], Some("MODE")),
+                (vec!["--log-prefix", "--no-log-prefix"], None),
             ]
         );
         assert_eq!(
@@ -919,13 +1042,24 @@ mod tests {
             parse(r#"--chat-template-kwargs '{"enable_thinking":false}'"#),
             ["--chat-template-kwargs", r#"{"enable_thinking":false}"#]
         );
-        assert_eq!(parse(r"--mmproj /m/a\ b.gguf"), ["--mmproj", "/m/a b.gguf"]);
+        assert_eq!(parse(r#"--alias 'say "hi"'"#), ["--alias", r#"say "hi""#]);
+        assert_eq!(parse(r#"-a""b -c"#), ["-ab", "-c"]);
         assert_eq!(parse("  "), Vec::<String>::new());
         // Flags that merely start like a managed one are fine.
         assert_eq!(
             parse("--model-draft d.gguf -md d.gguf -mg 0 --models-dir x --hostname y"),
             ["--model-draft", "d.gguf", "-md", "d.gguf", "-mg", "0", "--models-dir", "x", "--hostname", "y"]
         );
+        if cfg!(unix) {
+            assert_eq!(parse(r"--mmproj /m/a\ b.gguf"), ["--mmproj", "/m/a b.gguf"]);
+            assert_eq!(parse(r#"--alias "a \"b\"""#), ["--alias", r#"a "b""#]);
+        } else {
+            // Windows paths keep their backslashes.
+            assert_eq!(
+                parse(r#"--mmproj C:\models\x.gguf --lora "C:\My Models\l.gguf""#),
+                ["--mmproj", r"C:\models\x.gguf", "--lora", r"C:\My Models\l.gguf"]
+            );
+        }
     }
 
     #[test]
@@ -933,7 +1067,9 @@ mod tests {
         let err = |s: &str| parse_extra_args(s, "Settings").unwrap_err().to_string();
         assert!(err(r#"--alias "Llama"#).contains("unclosed quote"));
         assert!(err("--alias it's").contains("unclosed quote"));
-        assert!(err(r"-b 512 \").contains("trailing backslash"));
+        if cfg!(unix) {
+            assert!(err(r"-b 512 \").contains("trailing backslash"));
+        }
         for (args, flag) in [
             ("--port 9000", "--port"),
             ("--port=9000", "--port"),
@@ -948,6 +1084,34 @@ mod tests {
             assert!(e.contains(&format!("set {flag},")), "{args}: {e}");
             assert!(e.contains("in Settings"), "{args}: {e}");
         }
+    }
+
+    #[test]
+    fn json_outside_single_quotes_is_refused_not_mangled() {
+        // Bare compact JSON worked while extra arguments were split at
+        // whitespace only; splitting now would strip its double quotes.
+        for (args, shown) in [
+            (r#"--chat-template-kwargs {"enable_thinking":false}"#, r#"{"enable_thinking":false}"#),
+            (r#"--json-schema {"type": "object"}"#, r#"{"type":"#),
+            (r#"-b 512 --override-x ["a","b"]"#, r#"["a","b"]"#),
+        ] {
+            let e = parse_extra_args(args, "the Server page or preset")
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(&format!("JSON outside single quotes ({shown})")), "{args}: {e}");
+            assert!(e.contains("Wrap it in single quotes"), "{args}: {e}");
+        }
+        let ok = |s: &str| parse_extra_args(s, "Settings").unwrap();
+        assert_eq!(
+            ok(r#"--chat-template-kwargs "{\"a\":1}""#)[1],
+            if cfg!(unix) { r#"{"a":1}"# } else { r"{\a\:1}" }
+        );
+        assert_eq!(ok("--grammar {x} [y]"), ["--grammar", "{x}", "[y]"]);
+        assert_eq!(
+            extra_args_words(r#"{"a":1}"#).unwrap_err(),
+            "have JSON outside single quotes ({\"a\":1}), so its double quotes would be \
+             removed. Wrap it in single quotes, e.g. '{\"enable_thinking\":false}'."
+        );
     }
 
     fn server_config(extra: Option<&str>) -> ServerConfig {
@@ -973,24 +1137,58 @@ mod tests {
         };
         let config = server_config(Some("--parallel 4"));
         let extra = extra_args(&settings, &config).unwrap();
-        let recommended: Vec<String> = ["--load-mode", "none", "--flash-attn", "on"]
-            .map(String::from)
-            .to_vec();
+        let flags = help_flags(MASTER_HELP);
         assert_eq!(
-            launch_args(&config, &settings, &recommended, extra),
+            launch_args(&config, &settings, &flags, extra.clone()),
             [
                 "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
                 "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
+                "--log-prefix",
                 "--load-mode", "none", "--flash-attn", "on",
                 "--parallel", "2", "--alias", "From Settings",
                 "--parallel", "4",
             ]
         );
+        // The toggle drops the recommended flags but not --log-prefix, and a
+        // build without it gets neither.
+        let off = Settings {
+            recommended_flags: false,
+            ..settings.clone()
+        };
+        let args = launch_args(&config, &off, &flags, Vec::new());
+        assert_eq!(&args[12..], ["--log-prefix"]);
+        let args = launch_args(&config, &settings, &HelpFlags::default(), Vec::new());
+        assert_eq!(args.len(), 12);
         // A bad preset string is named as such.
         let err = extra_args(&settings, &server_config(Some("--port 1")))
             .unwrap_err()
             .to_string();
         assert!(err.contains("the Server page or preset"), "{err}");
+    }
+
+    #[test]
+    fn start_logs_the_binary_and_warns_about_skipped_builds() {
+        let picked = ServerBinary {
+            path: PathBuf::from("/usr/bin/llama-server"),
+            source: ServerSource::Path,
+            skipped: vec!["/h/Llama-Manager/Linux-AMD/build/bin/llama-server: /h is world-writable".into()],
+        };
+        let notes = launch_notes(&picked);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(
+            notes[0],
+            format!(
+                "llama-server: {} (found on PATH); skipped \
+                 /h/Llama-Manager/Linux-AMD/build/bin/llama-server: /h is world-writable",
+                picked.path.display()
+            )
+        );
+        assert!(notes[1].starts_with("warning: "), "{}", notes[1]);
+        let clean = ServerBinary {
+            skipped: Vec::new(),
+            ..picked
+        };
+        assert_eq!(launch_notes(&clean).len(), 1);
     }
 
     #[test]
@@ -1192,15 +1390,19 @@ mod tests {
             fake_server(&bin, &script);
             let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
 
-            assert_eq!(recommended_flags(&bin), ["--load-mode", "none", "--flash-attn", "on"]);
-            assert_eq!(recommended_flags(&bin), ["--load-mode", "none", "--flash-attn", "on"]);
+            assert_eq!(probed_flags(&bin), help_flags(MASTER_HELP));
+            assert_eq!(probed_flags(&bin).recommended, ["--load-mode", "none", "--flash-attn", "on"]);
             assert_eq!(run_count(), 1);
 
             // A rebuilt binary (another size) is probed again.
             fs::write(&help, B6153_HELP).unwrap();
             fake_server(&bin, &format!("{script}\n# rebuilt"));
-            assert_eq!(recommended_flags(&bin), ["--no-mmap", "--flash-attn"]);
+            assert_eq!(probed_flags(&bin).recommended, ["--no-mmap", "--flash-attn"]);
             assert_eq!(run_count(), 2);
+
+            // A --help that fails and prints nothing gives no flags at all.
+            fake_server(&bin, "exit 1");
+            assert_eq!(probed_flags(&bin), HelpFlags::default());
         }
 
         #[test]
