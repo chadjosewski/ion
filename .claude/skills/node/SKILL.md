@@ -12,7 +12,7 @@ Manages Node.js integration for the Traveller AI client within Llama Manager. Ha
 
 - **macOS:** `brew install node` — npm resolves via `/opt/homebrew/bin/npm` or `/usr/local/bin/npm`
 - **Linux (Fedora):** `sudo dnf install nodejs npm`
-- **Windows:** Install from nodejs.org; ensure npm is in `C:\Program Files\nodejs\` or added to PATH
+- **Windows:** Install from nodejs.org and make sure its folder (default `C:\Program Files\nodejs\`) is on PATH — `llama-manager.bat` finds npm only through `where npm`
 - Traveller AI dev server starts on `http://localhost:5173` via `npm run dev`
 
 ## Key Concepts

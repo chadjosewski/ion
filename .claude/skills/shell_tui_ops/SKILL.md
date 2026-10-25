@@ -14,9 +14,9 @@ The macOS and Linux scripts read these from the environment; the Windows scripts
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `MODEL_DIR` | No | `~/models` (macOS) or `./models` (Linux/Windows) | Where to store downloaded models |
-| `PRESET_DIR` | No | `./presets` | Where to save model configurations |
-| `LOG_DIR` | No | `./logs` | Where to write execution logs |
+| `MODEL_DIR` | No | `~/models` (macOS) or `models/` next to the scripts (Linux/Windows) | Where to store downloaded models |
+| `PRESET_DIR` | No | `presets/` next to the scripts (macOS: in the working directory) | Where to save model configurations |
+| `LOG_DIR` | No | `logs/` next to the scripts (macOS: in the working directory) | Where to write execution logs |
 | `SERVER_HOST` | No | `127.0.0.1` | Bind address for inference server (`start-referee` takes `--host` instead) |
 | `SERVER_PORT` | No | `8080` | Listen port for inference server (`start-referee` takes `--port` instead) |
 | `OPEN_BROWSER` | No | `1` | Auto-open browser on server start (Linux only; `start-referee.sh` turns it off, macOS never reads it) |
@@ -61,7 +61,7 @@ start-referee.bat --port 8081
 - Run setup once: `./setup.zsh` creates `~/traveller-referee-env`
 - Setup (menu option 1) ends by offering shell aliases for daily use (`referee`, `referee-nano`, `referee-stop`, ...)
 - Optional LaunchAgent for auto-start at login (menu option 10)
-- Logs stored in `mac/logs/`, accessible via menu option 9
+- Logs stored in `logs/` under the working directory (`mac/logs/` when started from `mac/`; the scripts never `cd`), accessible via menu option 9
 - npm required for Traveller AI integration (install via `brew install node`)
 
 ### Linux
@@ -75,5 +75,5 @@ start-referee.bat --port 8081
 - Run setup once: `setup.bat` finds VS Build Tools and compiles
 - Requires VS Build Tools 2022 (14.40+) or Visual Studio Community with C++ workload
 - Presets stored relative to script location (no expansion of %USERPROFILE%)
-- Logs stored in `Windows-Nvidia\logs\`
+- No log files are written (`call common.bat :start_log` never reaches the label), so menu option 9 has nothing to show
 - npm required for Traveller AI integration (install from nodejs.org)

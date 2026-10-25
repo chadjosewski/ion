@@ -11,10 +11,10 @@ Referencing these workflows when implementing or debugging the full setup → do
 5. Doctor (option 7) verifies `llama-server` binary exists and GPU is detected
 
 ## Model Download → Run Flow
-1. `download-model.sh/bat` uses `huggingface_hub` Python API to fetch GGUF files into `MODEL_DIR`
-2. `run-model.sh/bat` lists the `.gguf` files under `MODEL_DIR` (`find` / `dir /s`; `run-model.sh` shows a split model by its first shard only). `model-inventory.csv` is only an export (Inventory → Export; header `Index,SizeGB,Modified,Path` on Linux, `"Index","Mark","SizeGB","Modified","Path","Bytes"` on Windows) and is never read
+1. `download-model.sh` fetches GGUF files into `MODEL_DIR` with the `huggingface_hub` Python API (`snapshot_download`); `download-model.bat` runs its CLI (`python -m huggingface_hub.cli download`)
+2. `run-model.sh/bat` lists the `.gguf` files under `MODEL_DIR` (`find` / `dir /s`; `run-model.sh` shows a split model by its first shard only). `model-inventory.csv` is only an export (Inventory → Export; header `Index,SizeGB,Modified,Path` on Linux; Windows' `"Index","Mark","SizeGB","Modified","Path","Bytes"` export is in a `common.bat` label that is never reached) and is never read
 3. User selects model; `apply_runtime_profile` sets the `TRY1`–`TRY5` `-ngl`/`-c` profiles from GPU memory and model size
-4. `llama-server` launched with resolved flags; server ready at `http://127.0.0.1:8080`
+4. `llama-server` launched with resolved flags; server ready at `http://127.0.0.1:8080` (Linux; `run-model.bat` does neither step 3 nor 4, since its `call common.bat :apply_runtime_profile` and `:launch_server_with_fallbacks` lines never reach the labels)
 
 ## Non-Interactive Launch (start-referee)
 ```bash
@@ -35,5 +35,5 @@ done
 
 ## Pitfalls
 - **Override order:** CLI flags must override preset values — the preset (read with `load_env_file`) only supplies the model; `-c`/`-ngl` are applied after `apply_runtime_profile`, and `--host`/`--port` always replace the preset's values
-- **GPU layer default of 999:** Safe for 128GB unified memory hardware; reduce to `0` for CPU-only testing
+- **No fixed GPU layer default:** `apply_runtime_profile` uses `-ngl 999` (all layers) only where memory allows it (unified headroom of 48 GB or more, or a first try on more than 12 GB of VRAM); other tiers start at 120 or 80 (unified), 20 or 40 (up to 8 / 12 GB VRAM) and 80 without a VRAM reading, and a preset without `TRY1_NGL` gets 80. Use `-ngl 0` for CPU-only testing
 - **Windows path quoting:** Always quote `%MODEL_FILE%` in batch — paths with spaces will break the command without quotes

@@ -79,6 +79,8 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 ./start-referee.sh -t 16                    # CPU threads (default: nproc)
 ./start-referee.sh -p 8080                  # Server port (default: 8080)
 ./start-referee.sh --host 127.0.0.1         # Bind address
+./start-referee.sh --benchmark              # Run llama-bench and exit
+./start-referee.sh --stop                   # Stop the servers Llama Manager started (never Herd's), then exit
 ./start-referee.sh -h                       # Show help
 ```
 
@@ -98,6 +100,8 @@ Load this skill when the user asks about menu options, start-referee flags, or w
 | 10 | `start-referee.bat` | Quick launch without menu (non-interactive) |
 | 11 | (Menu option) | Launch Traveller AI client |
 | 12 | (Menu option) | Exit menu |
+
+On the current scripts, options 4–8 only run `call common.bat :label` lines, which never reach the label (`common.bat` opens with `goto :eof`), so their actions never run; option 9 opens `logs\`, which no Windows script writes, and options 3 and 10 cannot start a server (`run-model.bat`'s `:launch_server_with_fallbacks` and `start-referee.bat`'s `:find_binaries` calls never run).
 
 **Direct usage:**
 ```batch

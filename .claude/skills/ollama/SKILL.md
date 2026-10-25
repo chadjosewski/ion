@@ -18,8 +18,8 @@ Handles integration of Ollama as an optional fallback inference backend on macOS
 ## Key Concepts
 
 - **Backend selection:** `start-referee.zsh` checks for the `--ollama` flag; without it, MLX is preferred
-- **GGUF vs MLX:** Ollama runs GGUF-quantized models; MLX runs native 4-bit MLX format — different model directories apply
-- **API compatibility:** Ollama serves `/v1/chat/completions` at port 11434; scripts must redirect or configure port to match `SERVER_PORT` (default 8080)
+- **GGUF vs MLX:** Ollama runs GGUF-quantized models from its own store (`ollama pull` / `ollama create`); MLX runs native 4-bit MLX format — different model directories apply. The scripts never hand a `.gguf` file to Ollama: `launch_ollama_server` only runs `ollama serve`
+- **API compatibility:** Ollama serves `/v1/chat/completions` at port 11434; the scripts set no `OLLAMA_HOST`, so it stays there and does not follow `SERVER_PORT` (default 8080) — clients must use 11434
 - **Detection functions:** `mac/common.zsh` contains helper logic for detecting installed backends and available models
 - **No Linux/Windows:** Ollama integration is macOS-only; Linux uses llama.cpp+Vulkan, Windows uses llama.cpp+CUDA
 
@@ -34,9 +34,9 @@ else
 fi
 ```
 
-**Launch Ollama server with correct port:**
+**Launch Ollama server (as `launch_ollama_server` in `mac/common.zsh` does):**
 ```zsh
-OLLAMA_HOST="127.0.0.1:${SERVER_PORT:-8080}" ollama serve &
+ollama serve &>/dev/null &   # no OLLAMA_HOST: listens on 11434, not SERVER_PORT
 ```
 
 **Pull a GGUF model via Ollama:**

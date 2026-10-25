@@ -13,7 +13,7 @@ Handles authoring, editing, and validating zsh scripts under `mac/` for the macO
 1. Read the relevant script(s) before editing.
 2. Validate syntax with `zsh -n <script>.zsh` after changes.
 3. Ensure all functions are declared before use; source order matters in zsh.
-4. Test interactively via `./mac/llama-manager.zsh` or non-interactively via `./mac/start-referee.zsh`.
+4. Test from inside `mac/`: `./llama-manager.zsh` interactively or `./start-referee.zsh` non-interactively (run from the repo root, they keep `logs/`, `presets/` and their state files there).
 
 ## Key Concepts
 
@@ -24,7 +24,7 @@ Handles authoring, editing, and validating zsh scripts under `mac/` for the macO
 - **Variable scope:** Declare function-local vars with `local`. Constants use `SCREAMING_SNAKE_CASE`.
 - **Error handling:** Use `|| true` for non-fatal calls from menu dispatch to prevent menu exit.
 - **Presets:** Env files read by `load_env_file`, not sourced; format is plain `KEY=value` (no `export`, no quotes).
-- **Logs:** Written to `mac/logs/` with timestamp suffix: `logs/{label}_YYYYmmdd_HHMMSS.log`, one per `start_log <label>` call.
+- **Logs:** Written to `logs/` under the working directory (`LOG_DIR=logs`; `mac/logs/` only when run from `mac/`, as no script runs `cd`) with timestamp suffix: `logs/{label}_YYYYmmdd_HHMMSS.log`, one per `start_log <label>` call.
 
 ## Common Patterns
 

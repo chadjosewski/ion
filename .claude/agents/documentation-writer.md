@@ -89,7 +89,7 @@ Always include:
 
 ### Linux Documentation
 - Inference: `llama-server` (compiled llama.cpp binary with Vulkan backend)
-- Models: GGUF format (4-bit, 5-bit, 8-bit), stored in `./models`
+- Models: GGUF format (4-bit, 5-bit, 8-bit), stored in `models/` next to the scripts
 - Build: CMake + Ninja, 10–20 minute compile time
 - `AMD_VULKAN_ICD=RADV` is exported by the scripts but only matters when AMDVLK is installed (it selects RADV over AMDVLK)
 - Dependency manager: `dnf` + `pip`
@@ -100,7 +100,7 @@ Always include:
 - Models: GGUF format, stored relative to script location
 - Build: Visual Studio Build Tools 2022 (MSVC 14.40+), C++ workload required
 - Batch limitation: `call common.bat :label` runs nothing (`common.bat` opens with `goto :eof`) — document this if relevant
-- npm path: `C:\Program Files\nodejs\`
+- npm: `llama-manager.bat` finds it only on PATH (`where npm`) — document adding `C:\Program Files\nodejs\` to PATH
 
 ## CLI Flag Documentation Pattern
 
@@ -117,7 +117,7 @@ When documenting `start-referee` scripts, use this format:
 ```
 
 Platform differences to call out:
-- macOS uses `-m /path/to/model-dir` (an MLX directory; a GGUF file also works)
+- macOS uses `-m /path/to/model-dir` (an MLX directory; a `.gguf` file is accepted but only starts a plain `ollama serve` on 11434, which never loads it, and exits 1 without Ollama)
 - Linux/Windows use `-m /path/to/model.gguf` (file path)
 - Linux/Windows have `-ngl <layers>` and `-t <threads>` flags; macOS does not (MLX handles GPU automatically)
 

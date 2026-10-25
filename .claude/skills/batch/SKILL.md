@@ -35,7 +35,7 @@ Read Windows-Nvidia/common.bat
 | `llama-manager.bat` | Main TUI menu (options 1–12) |
 | `common.bat` | Shared labels, incl. `:doctor`, `:preset_manager`, `:inventory_manager` (no `doctor.bat`, `presets.bat` or `inventory.bat` exists) |
 | `setup.bat` | VS Build Tools detection, llama.cpp compilation |
-| `download-model.bat` | Model download via Python API |
+| `download-model.bat` | Model download via the huggingface_hub CLI (`python -m huggingface_hub.cli download`) |
 | `run-model.bat` | Model selection and server launch |
 | `start-referee.bat` | Non-interactive server launcher |
 

@@ -40,7 +40,7 @@ When extending local-LLM management features, default to **Herd (`desktop/`)** u
 | Build System | Visual Studio Build Tools | Windows | C++ compiler toolchain (MSVC 14.50+) |
 | API Interface | OpenAI-compatible /v1/chat/completions | All platforms | Standardized inference endpoint |
 | Configuration | Preset env files | All platforms | Saved model + server configurations |
-| Logging | Plain text timestamped logs | All platforms | Execution history in `{platform}/logs/` |
+| Logging | Plain text timestamped logs | macOS, Linux | Execution history in `logs/` (`Linux-AMD/logs/`; macOS: under the working directory). Windows writes none: `call common.bat :start_log` never reaches the label |
 | Client Integration | Traveller AI | All platforms | Client app for interacting with inference server |
 
 ## Project Structure
@@ -55,7 +55,7 @@ Llama-Manager/
 │   ├── run-model.zsh             # Model selection and server launch
 │   ├── start-referee.zsh         # Non-interactive server launcher
 │   ├── README.md                 # Platform-specific docs
-│   ├── logs/                     # Timestamped execution logs
+│   ├── logs/                     # Timestamped execution logs (logs/, presets/ and the CSV are cwd-relative: run from mac/)
 │   ├── presets/                  # Saved model configurations (env format)
 │   └── model-inventory.csv       # Discovered models metadata
 │
@@ -76,11 +76,11 @@ Llama-Manager/
 │   ├── llama-manager.bat         # Main TUI menu
 │   ├── common.bat                # Shared labels, incl. doctor/presets/inventory (`call common.bat :label` never reaches them)
 │   ├── setup.bat                 # Environment setup, llama.cpp build
-│   ├── download-model.bat        # Model download via Python API
+│   ├── download-model.bat        # Model download via the huggingface_hub CLI
 │   ├── run-model.bat             # Model selection and server launch
 │   ├── start-referee.bat         # Non-interactive server launcher
 │   ├── README-WINDOWS.md         # Platform-specific docs
-│   ├── logs/                     # Timestamped execution logs
+│   ├── logs/                     # Opened by menu option 9; no script writes logs (`:start_log` is never reached)
 │   └── presets/                  # Saved model configurations (env format)
 │
 ├── docs/
@@ -274,9 +274,9 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 ## Troubleshooting
 
 ### General
-- **Commands fail silently:** Check logs with menu option 9, or manually: `tail -f {platform}/logs/*.log`
+- **Commands fail silently:** Check logs with menu option 9, or manually: `tail -f {platform}/logs/*.log` (macOS: `logs/` of the directory you ran from; Windows writes no logs)
 - **Port already in use:** Kill existing server (`pkill -f mlx_lm.server` on macOS, or use `--port 8081`)
-- **Stale cache:** Run menu option 8 (clean/reset) to remove build artifacts (macOS: the venv) or runtime state files; presets are kept
+- **Stale cache:** Run menu option 8 (clean/reset) to remove build artifacts (macOS: the venv) or runtime state files; presets are kept. On Windows its `call common.bat :reset_*` / `:delete_*` lines remove nothing
 - **npm not found for Traveller AI:** Install Node.js (macOS: `brew install node`, Linux: `sudo dnf install nodejs npm`, Windows: nodejs.org)
 
 ### macOS
@@ -293,7 +293,7 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 - **VS Build Tools not found:** Install from Microsoft, ensure C++ workload is selected
 - **cl.exe missing:** Run `setup.bat` to re-detect and configure VS Build Tools path
 - **GPU not detected:** Verify NVIDIA drivers are installed and CUDA Toolkit is available
-- **npm path issues:** Add Node.js to PATH or ensure npm is in `C:\Program Files\nodejs\`
+- **npm path issues:** Add Node.js (`C:\Program Files\nodejs\` by default) to PATH: `llama-manager.bat` finds npm only with `where npm`
 
 ## Additional Resources
 

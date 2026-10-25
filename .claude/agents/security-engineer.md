@@ -26,6 +26,7 @@ mac/
   start-referee.zsh     # Non-interactive launcher
   presets/              # *.env KEY=value files read by load_env_file
   logs/                 # Plain-text timestamped logs
+  # presets/, logs/ and the *.env state files are relative to the working directory (no script cds)
 
 Linux-AMD/
   common.sh             # 1530+ lines
@@ -59,6 +60,7 @@ Windows-Nvidia/
 
 ### 2. Preset / Env File Loading
 - `load_env_file` exports every `KEY=value` line of a preset, whatever the key (e.g. `PATH`) — validate file contents before loading
+- On macOS loading can also run code: zsh's `export "$key=$value"` evaluates a subscripted key, so a preset line `x[$(cmd)1]=v` runs `cmd` (bash rejects that key as not a valid identifier)
 - Check that preset files loaded from `{platform}/presets/` cannot be path-traversed (e.g., `../../etc/passwd`)
 - Preset names derived from user input must be sanitized (no `..`, `/`, `;`, `$()`)
 - Windows: `%PRESET_DIR%\user-input.env` in `set /p` or `call` — verify path is within expected directory
@@ -156,7 +158,7 @@ grep -rn 'MODEL_FILE\|MODEL=\|-m|--model' mac/start-referee.zsh Linux-AMD/start-
 ## CRITICAL for This Project
 
 - **Never flag `source common.{sh,zsh}` as a vulnerability** — sourcing the library file is the intended pattern, not a risk
-- **Preset loading IS the design** (`load_env_file presets/my-preset.env`; nothing `source`s a preset) — focus on whether the path is user-controlled and unsanitized, not on loading itself
+- **Preset loading IS the design** (`load_env_file presets/my-preset.env`; nothing `source`s a preset) — don't flag reading presets as such; focus on whether the path is user-controlled and unsanitized and on what a loaded file can do: any key is exported, and on macOS a subscripted key's `$(...)` runs (zsh's `export` evaluates the subscript)
 - **localhost binding is the security boundary** — the primary risk is unintentional exposure to non-loopback interfaces
 - **`call common.bat :label` never reaches the label** (`common.bat` opens with `goto :eof`) — don't suggest refactoring to `call common.bat` as a fix
 - **MLX on macOS uses Python subprocess** — audit `mlx_lm.server` launch args in `common.zsh` for argument injection via model path

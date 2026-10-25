@@ -23,7 +23,7 @@ This skill covers llama.cpp integration across the Linux-AMD (Vulkan/RADV) and W
 - **No mmap:** `--load-mode none` (`-lm none`) replaces `--no-mmap`, and `-lm none` replaces llama-bench's `-mmp 0`. Upstream removed the old flags on 2026-09-09 (commit 14a9d09f75, b10875); `--load-mode` exists from b10105. An unknown flag makes llama-server exit 1 at argument parsing, so Linux-AMD reads the supported form from `--help`. Likewise `-fa on` needs a build where `-fa` takes `on|off|auto`; older builds take a bare `-fa`. llama-bench accepts `-fa 1` in every version
 - **Kernel (Strix Halo):** only `ttm.pages_limit` (4 KiB pages; amdgpu sizes GTT from it). Do not add `ttm.page_pool_size` (it only sizes TTM's cache of freed pages), `amdgpu.sg_display=0` or `amdgpu.noretry=0`: AMD's Strix Halo guidance uses none of them
 - **BUILD_SHARED_LIBS=OFF:** Required on Linux to avoid NTFS/filesystem compatibility issues during CMake build
-- **Context window:** No fixed default — `apply_runtime_profile` picks it from GPU memory and model size (Linux unified-memory tiers 512–32768, Windows VRAM tiers 1024–8192); override with `-c 32768`
+- **Context window:** No fixed default — on Linux `apply_runtime_profile` picks it from GPU memory and model size (unified-memory tiers 512–32768, discrete-VRAM tiers 1024–8192); on Windows `call common.bat :apply_runtime_profile` never reaches the label, so only `-c` (or `LAST_TRY1_CTX` in `last-selection.env`) sets it; override with `-c 32768`
 - **API endpoint:** Server listens on `http://127.0.0.1:8080/v1/chat/completions` (OpenAI-compatible)
 - **Presets:** Saved as `.env` files in `{platform}/presets/`; plain `KEY=value` lines read by `load_env_file` (bash) or `for /f` (batch), not sourced — no JSON parsing needed
 
@@ -51,10 +51,9 @@ probe_server_flags   # SERVER_LOAD_ARGS / SERVER_FA_ARGS from "$SERVER_EXE" --he
     ${SERVER_FA_ARGS[@]+"${SERVER_FA_ARGS[@]}"}
 ```
 
-**Force AMD Vulkan driver (Bash):**
+**Prefer RADV over an installed AMDVLK (Bash; the only Vulkan variable the scripts set):**
 ```bash
 export AMD_VULKAN_ICD=RADV
-export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
 ```
 
 **CMake build invocation (Bash):**

@@ -86,7 +86,7 @@ my_function() {
   TRY1_NGL=999
   ```
 - **Flags:** `.{name}-installed`, `.{name}-created`, with a `-vN` suffix when the step changes (`.deps-installed-v3`) — presence indicates completion (for idempotent setup); kernel parameters are read from their effective value, not flagged
-- **Inventory:** `model-inventory.csv` — comma-separated export (never read back), headers: `Index,SizeGB,Modified,Path` (Linux), `Index,Type,SizeGB,Path` (macOS), `"Index","Mark","SizeGB","Modified","Path","Bytes"` (Windows)
+- **Inventory:** `model-inventory.csv` — comma-separated export (never read back), headers: `Index,SizeGB,Modified,Path` (Linux), `Index,Type,SizeGB,Path` (macOS), `"Index","Mark","SizeGB","Modified","Path","Bytes"` (Windows `common.bat`, in a label `call common.bat` never reaches, so Windows writes none)
 - **Logs:** `logs/{label}_YYYYmmdd_HHMMSS.log` (one per `start_log <label>` call) — appended to, timestamped
 
 ## Error Handling

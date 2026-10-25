@@ -6,7 +6,7 @@ allowed-tools: Read, Edit, Write, Glob, Grep, Bash
 
 # Cmake Skill
 
-Manages CMake configuration and build logic for llama.cpp within the Llama Manager project. Applies to `Linux-AMD/setup.sh` and `Windows-Nvidia/setup.bat`, where llama.cpp is cloned and compiled with platform-specific GPU backends (Vulkan for AMD, CUDA for NVIDIA).
+Manages CMake configuration and build logic for llama.cpp within the Llama Manager project. Applies to `Linux-AMD/setup.sh` and `Windows-Nvidia/setup.bat`, where llama.cpp is compiled with platform-specific GPU backends (Vulkan for AMD, CUDA for NVIDIA). `setup.sh` also clones it; `setup.bat` expects an existing clone at `%LLAMA_SRC%` and exits with clone instructions when there is none.
 
 ## Quick Start
 

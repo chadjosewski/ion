@@ -33,10 +33,10 @@ Key large files: `mac/common.zsh` (1531+ lines), `Linux-AMD/common.sh` (1530+ li
 ### 1. Read Logs First
 ```bash
 # macOS/Linux: check most recent log
-ls -t mac/logs/*.log | head -1    # then Read that file
+ls -t logs/*.log | head -1        # macOS: logs/ of the directory the scripts ran from (they never cd); then Read that file
 ls -t Linux-AMD/logs/*.log | head -1
 
-# Windows: logs in Windows-Nvidia/logs/
+# Windows: no log files (call common.bat :start_log never reaches the label)
 ```
 
 ### 2. Syntax Validation
@@ -61,8 +61,8 @@ zsh -n mac/common.zsh              # zsh syntax check
 ### 5. Preset / Config Issues
 - Presets are `.env` files in `{platform}/presets/` — plain `KEY=value` lines that `load_env_file` reads and `export`s one by one (nothing `source`s them); Windows reads them with `for /f "tokens=1,* delims=="`
 - Format: `MODEL_FILE=/path/to/model.gguf`, `RUN_MODE=server`, `TRY1_CTX=16384`, `TRY1_NGL=999`, `PRESET_NAME=name` (macOS presets carry `FRAMEWORK` and `MODEL_FORMAT` instead of `RUN_MODE`/`TRY1_NGL`)
-- Corruption: each line is split at the first `=` and the rest is kept literally, so quotes stay in the value, an `export ` prefix makes the key invalid, and CRLF line endings leave a `\r` on every value
-- Inventory: `model-inventory.csv` is export-only (Inventory → Export); no script reads it back. Header: `Index,SizeGB,Modified,Path` (Linux), `Index,Type,SizeGB,Path` (macOS), `"Index","Mark","SizeGB","Modified","Path","Bytes"` (Windows)
+- Corruption: each line is split at the first `=` and the rest is kept literally, so quotes stay in the value and CRLF line endings leave a `\r` on every value (bash's `read` also drops a trailing `=` from a value with no other `=`: `K=trail=` loads `trail`). A key that is not a valid name (an `export ` prefix, `K = v`, the bare `\r` of a CRLF blank line) is fatal in zsh (`not valid in this context`; the script exits 1 even when the call is under `||`); bash prints `not a valid identifier` and skips the line, which still ends a `set -e` script when the call is not under `||`/`if` (e.g. the default-preset load in `start-referee.sh`)
+- Inventory: `model-inventory.csv` is export-only (Inventory → Export); no script reads it back. Header: `Index,SizeGB,Modified,Path` (Linux), `Index,Type,SizeGB,Path` (macOS); Windows' export (`"Index","Mark","SizeGB","Modified","Path","Bytes"`) sits in a `common.bat` label that is never reached
 
 ### 6. Windows Batch `call common.bat :label` (Critical)
 - `call file.bat :label` does **NOT** jump to the label: it runs `file.bat` from line 1 with `:label` as `%1`. `common.bat` opens with `goto :eof`, so the call returns without running the label (variables a called batch file does set persist in the caller)
@@ -93,7 +93,7 @@ log_info "message"   # informational
 log_warn "message"   # non-fatal warning
 log_error "message"  # fatal — always call before return 1
 ```
-Logs write to `{platform}/logs/{label}_YYYYmmdd_HHMMSS.log`, one file per `start_log <label>` call (`llama_manager`, `setup`, `run_model`, `doctor`, ...). Linux `start-referee.sh` also keeps llama-server's output in `logs/llama-server_YYYYmmdd_HHMMSS.log`.
+Logs write to `logs/{label}_YYYYmmdd_HHMMSS.log` (`Linux-AMD/logs/`; on macOS `logs/` under the working directory), one file per `start_log <label>` call (`llama_manager`, `setup`, `run_model`, `doctor`, ...). Linux `start-referee.sh` also keeps llama-server's output in `logs/llama-server_YYYYmmdd_HHMMSS.log`.
 
 ### Function Structure Pattern
 ```bash
@@ -135,7 +135,7 @@ If functions like `log_info` are not found, the source path is wrong.
 4. **llama-server binary must be compiled** before Linux/Windows can run models — check `Linux-AMD/build/bin/` exists (older installs: `Linux-AMD/llama.cpp/build/bin/`)
 5. **MLX requires the Python venv** at `~/traveller-referee-env` — if `mlx_lm` import fails, venv is missing or corrupt
 6. **GPU layer calculation** (`-ngl` flag) is critical for large models (70B–120B) — if set too high for available VRAM, the load fails: `try_launch_server` prints the last 40 lines of the server log and `launch_server_with_fallbacks` moves on to the next, smaller profile
-7. **Model inventory CSV** is export-only — no script parses it back. Its header is `Index,SizeGB,Modified,Path` on Linux, `Index,Type,SizeGB,Path` on macOS and `"Index","Mark","SizeGB","Modified","Path","Bytes"` on Windows
-8. **Preset env files** are plain `KEY=value` lines — `load_env_file` exports each one, so no `export` keyword is needed (an `export ` prefix breaks the line)
+7. **Model inventory CSV** is export-only — no script parses it back. Its header is `Index,SizeGB,Modified,Path` on Linux and `Index,Type,SizeGB,Path` on macOS; Windows writes none (its `"Index","Mark","SizeGB","Modified","Path","Bytes"` export is in a `common.bat` label that is never reached)
+8. **Preset env files** are plain `KEY=value` lines — `load_env_file` exports each one, so no `export` keyword is needed (an `export ` prefix makes the key invalid: fatal in zsh even under `||`, and fatal in a bash `set -e` script unless the call is under `||`/`if`)
 9. **Port 8080 conflicts** are a common silent failure — always check if a prior server instance is still running
 10. **`AMD_VULKAN_ICD=RADV`** only matters when AMDVLK is installed (it makes Vulkan pick RADV over AMDVLK); on RADV-only Fedora it does nothing. It never decides GPU vs CPU — a CPU run means no usable Vulkan device (`vulkaninfo --summary`, `llama-server --list-devices`) or an `-ngl 0` fallback attempt

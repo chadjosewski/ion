@@ -13,7 +13,7 @@ Manages Python environment setup, virtual environment configuration, and model d
 - **macOS:** Python venv lives at `~/traveller-referee-env`; activate with `source ~/traveller-referee-env/bin/activate` before running `mlx_lm.server`
 - **Linux:** Uses system Python with `pip install huggingface_hub` for model downloads; no venv required
 - **Windows:** Uses system Python from PATH; `download-model.bat` calls Python directly for HuggingFace downloads
-- Setup is handled by `{platform}/setup.{zsh,sh,bat}` — run menu option 1 to install all Python dependencies
+- Setup is handled by `{platform}/setup.{zsh,sh,bat}` — menu option 1 installs the Python dependencies on macOS and Linux; `setup.bat` installs none (its `call common.bat :check_python` / `:check_hf` lines never reach the labels), so on Windows install `huggingface_hub` yourself
 
 ## Key Concepts
 

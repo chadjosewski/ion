@@ -14,7 +14,7 @@ This skill assists with developing, debugging, and extending the MLX inference i
 - Shared library: `mac/common.zsh` (sourced by all mac scripts)
 - Setup: `mac/setup.zsh` — creates `~/traveller-referee-env`, installs `mlx-lm` via pip
 - Run server: `mac/run-model.zsh` or `mac/start-referee.zsh`
-- Logs: `mac/logs/` — timestamped plain-text files
+- Logs: `logs/` in the working directory (`mac/logs/` when run from `mac/`; the scripts never `cd`) — timestamped plain-text files
 
 ## Key Concepts
 
@@ -24,7 +24,7 @@ This skill assists with developing, debugging, and extending the MLX inference i
 
 **Model format:** macOS uses native MLX 4-bit models (not GGUF). Models are downloaded from Hugging Face via `huggingface_hub` and stored in `~/models` by default (`MODEL_DIR`).
 
-**Presets:** Saved as `.env` files in `mac/presets/` and read by `load_env_file` (plain `KEY=value` lines, not sourced). Keys: `MODEL_FILE`, `FRAMEWORK`, `TRY1_CTX`, `SERVER_PORT`, `SERVER_HOST`.
+**Presets:** Saved as `.env` files in `presets/` under the working directory (`mac/presets/` when run from `mac/`) and read by `load_env_file` (plain `KEY=value` lines, not sourced). Keys: `MODEL_FILE`, `FRAMEWORK`, `TRY1_CTX`, `SERVER_PORT`, `SERVER_HOST`.
 
 **API surface:** Server listens on `http://127.0.0.1:8080` with OpenAI-compatible endpoints (`GET /v1/models`, `POST /v1/chat/completions`).
 
