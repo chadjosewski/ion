@@ -1115,6 +1115,8 @@ preset_manager() {
     banner "Preset manager"
     ensure_dir "$PRESET_DIR"
 
+    # Before the loop: zsh's "local x", run again in the same function, prints x=value
+    local choice
     while true; do
         echo ""
         echo "=================================================="
@@ -1131,7 +1133,6 @@ preset_manager() {
         echo "   9) Open presets folder"
         echo "  10) Back"
         echo "=================================================="
-        local choice
         read -r "choice?Enter selection [1-10]: "
 
         case "$choice" in
@@ -1169,20 +1170,19 @@ inventory_core() {
 
     # Gather MLX model directories
     local -a items=()
+    local dir_size dir_date
     for d in "$MODEL_DIR"/*(N/); do
         if [[ -f "$d/config.json" || -f "$d/weights.npz" ]]; then
-            local dir_size
             dir_size="$(find "$d" \( -name "*.safetensors" -o -name "*.npz" -o -name "*.bin" \) -exec stat -f '%z' {} + 2>/dev/null | awk '{ s += $1 } END { print s+0 }')"
-            local dir_date
             dir_date="$(stat -f '%m' "$d" 2>/dev/null)" || dir_date=0
             items+=("${dir_date} ${dir_size} mlx ${d}")
         fi
     done
 
     # Gather GGUF files
+    local fdate fsize fpath
     while IFS= read -r line; do
         [[ -z "$line" ]] && continue
-        local fdate fsize fpath
         fdate="$(echo "$line" | awk '{ print $1 }')"
         fsize="$(echo "$line" | awk '{ print $2 }')"
         fpath="$(echo "$line" | cut -d' ' -f3-)"
@@ -1210,15 +1210,14 @@ inventory_core() {
     printf "%-4s %-3s %-4s %10s  %s\n" "---" "---" "----" "--------" "----"
 
     local idx=0 total_bytes=0
+    local edate esize etype epath size_gb
     for entry in "${sorted[@]}"; do
-        local edate esize etype epath
         edate="$(echo "$entry" | awk '{ print $1 }')"
         esize="$(echo "$entry" | awk '{ print $2 }')"
         etype="$(echo "$entry" | awk '{ print $3 }')"
         epath="$(echo "$entry" | cut -d' ' -f4-)"
 
         idx=$(( idx + 1 ))
-        local size_gb
         size_gb="$(awk "BEGIN { printf \"%.2f\", $esize / 1073741824 }")"
         local mark=""
         [[ "$epath" == "$last_model" ]] && mark="*"
@@ -1244,10 +1243,12 @@ export_inventory_csv() {
     local sort_mode="${1:-newest}"
     inventory_core "$sort_mode" || return 1
 
+    # Before the loop: zsh's "local x", run again in the same function, prints x=value,
+    # and here that output would go into the CSV
+    local size_gb
     {
         echo "Index,Type,SizeGB,Path"
         for (( i = 1; i <= ${#_INV_PATHS[@]}; i++ )); do
-            local size_gb
             size_gb="$(awk "BEGIN { printf \"%.2f\", ${_INV_SIZES[$i]} / 1073741824 }")"
             printf "%d,%s,%s,%s\n" "$i" "${_INV_TYPES[$i]}" "$size_gb" "${_INV_PATHS[$i]}"
         done
@@ -1289,6 +1290,7 @@ inventory_manager() {
     banner "Model inventory manager"
     load_last_selection 2>/dev/null
     local inv_mode="newest"
+    local choice
 
     while true; do
         echo ""
@@ -1302,7 +1304,6 @@ inventory_manager() {
         echo "  5) Delete model by index"
         echo "  6) Back"
         echo "=================================================="
-        local choice
         read -r "choice?Enter selection [1-6]: "
 
         case "$choice" in

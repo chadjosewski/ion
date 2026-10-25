@@ -20,6 +20,8 @@ banner "Mac Local Model Manager v1.0"
 # Main menu
 # ──────────────────────────────────────────────────────────────────────
 main_menu() {
+    # Before the loop: zsh's "local x", run again in the same function, prints x=value
+    local choice
     while true; do
         echo ""
         echo "=================================================="
@@ -39,7 +41,6 @@ main_menu() {
         echo "  12) Launch Traveller AI"
         echo "  13) Exit"
         echo "=================================================="
-        local choice
         read -r "choice?Enter selection [1-13]: "
 
         case "$choice" in
@@ -117,7 +118,12 @@ do_logs() {
 }
 
 do_quick_launch() {
+    # Ctrl+C stops the server, but the terminal sends it to this shell too, and a
+    # non-interactive zsh dies of SIGINT. A no-op trap keeps the menu running; '' would
+    # not do, as the child would inherit SIGINT ignored.
+    trap ':' INT
     zsh "$SCRIPT_DIR/start-referee.zsh" || true
+    trap - INT
     echo ""
     pause_prompt
 }
@@ -165,7 +171,10 @@ do_launch_traveller() {
     log_info "URL       : http://localhost:5173"
     log_info "Press Ctrl+C to stop and return to menu."
     echo ""
+    # The no-op INT trap of do_quick_launch: Ctrl+C stops the dev server, not the menu
+    trap ':' INT
     ( cd "$traveller_dir" && "$npm_cmd" run dev ) || true
+    trap - INT
     echo ""
     pause_prompt
 }
@@ -174,6 +183,7 @@ do_launch_traveller() {
 # Clean / Reset sub-menu
 # ──────────────────────────────────────────────────────────────────────
 do_reset_menu() {
+    local choice
     while true; do
         echo ""
         echo "=================================================="
@@ -187,7 +197,6 @@ do_reset_menu() {
         echo "  6) Purge all models"
         echo "  7) Back"
         echo "=================================================="
-        local choice
         read -r "choice?Enter selection [1-7]: "
 
         case "$choice" in
@@ -208,11 +217,11 @@ do_reset_menu() {
                 confirm_keyword "YES" && reset_logs_only
                 ;;
             5)
-                delete_one_model
+                delete_one_model || true
                 ;;
             6)
                 echo "This will delete ALL models under $MODEL_DIR"
-                confirm_keyword "YES" && delete_all_models
+                confirm_keyword "YES" && delete_all_models || true
                 ;;
             7)
                 return 0
@@ -230,6 +239,7 @@ do_reset_menu() {
 # LaunchAgent sub-menu
 # ──────────────────────────────────────────────────────────────────────
 do_launchagent_menu() {
+    local choice
     while true; do
         echo ""
         echo "=================================================="
@@ -241,7 +251,6 @@ do_launchagent_menu() {
         echo "  4) View recent logs"
         echo "  5) Back"
         echo "=================================================="
-        local choice
         read -r "choice?Enter selection [1-5]: "
 
         case "$choice" in
