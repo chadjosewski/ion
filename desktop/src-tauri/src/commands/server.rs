@@ -145,6 +145,7 @@ pub async fn start_server(
     if let Some(reason) = blocked {
         return Err(HerdError::Server(reason.into()));
     }
+    ensure_port_free(&config.host, config.port).await?;
     // Before the slot is locked: resolving llama-server and reading its
     // --help (once per binary, never with the Recommended flags toggle off)
     // can take seconds, and state reads and stops would wait on the lock.
@@ -156,7 +157,6 @@ pub async fn start_server(
     if let Some(reason) = slot.start_blocker() {
         return Err(HerdError::Server(reason.into()));
     }
-    ensure_port_free(&config.host, config.port).await?;
 
     for note in notes {
         let _ = app.emit(
