@@ -1,1 +1,87 @@
-# Llama Manager
+# Herd
+
+**A cross-platform manager for local LLM inference servers.** Herd downloads models, supervises the inference engine, checks the hardware, keeps presets, autostarts on login, and exposes an OpenAI-compatible API on `localhost:8080`. It is the serving and operations layer for running open models on hardware you control.
+
+Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zustand.
+
+## Status
+
+| Platform | Engine | State |
+| --- | --- | --- |
+| macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Dashboard, Models, Server, Presets, Doctor, Settings; LaunchAgent autostart |
+| Linux (AMD, Vulkan) | llama.cpp via `llama-server` | Ported; tested on a 128 GB unified-memory laptop; systemd user-service autostart |
+| Windows (NVIDIA, CUDA) | llama.cpp | Earlier build runs; latest build being ported |
+| Linux (NVIDIA) | vLLM | Planned: tensor-parallel serving on multi-GPU nodes |
+
+Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
+
+## What it does
+
+- **Models** — browse a catalog, download from Hugging Face with per-file resume and quantization filtering, delete without touching other models' files. Shared models folder (`~/models`).
+- **Server** — start, stop and restart the engine as a supervised subprocess with live log streaming, Starting/Ready/Stopping states, a port check and stop-on-quit. Engine-specific launch options.
+- **Presets** — saved model and server configurations, a default preset, one-click launch.
+- **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, organized by the setup journey.
+- **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, with drift detection when the bound preset changes.
+- **API** — `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect.
+
+## Architecture
+
+```
+Clients (any OpenAI-compatible client)
+        │
+        ▼
+Herd (Tauri desktop app)
+  React UI ── Tauri IPC ── Rust backend
+                              │  InferenceEngine trait
+                              ├── MLX (macOS)
+                              └── llama.cpp (Linux, Windows)
+                              │
+                              ▼
+                     engine subprocess → http://localhost:8080/v1
+```
+
+The `InferenceEngine` abstraction (`desktop/src-tauri/src/engine/`) is the seam for new engines; vLLM is next.
+
+## Repository layout
+
+```
+desktop/          Herd — the Tauri 2 desktop app (primary interface)
+  src/            React frontend: pages, components, Zustand store, typed IPC wrappers
+  src-tauri/      Rust backend: commands, engine implementations, state, errors
+mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
+Linux-AMD/        Legacy bash TUI for Fedora / AMD Vulkan
+Windows-Nvidia/   Legacy batch TUI for Windows / NVIDIA CUDA
+docs/             Development history and handoff notes
+CLAUDE.md         Working notes for agentic development on this repo
+```
+
+The shell TUIs predate the desktop app and are kept for reference; new work goes into `desktop/`.
+
+## Running from source
+
+Requirements: Node 20+, Rust stable, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location Herd's Doctor reports.
+
+```bash
+cd desktop
+npm install
+npm run tauri dev      # Vite on :1420, Rust backend with hot reload
+npm run tauri build    # platform bundle
+```
+
+Rust tests: `cd desktop/src-tauri && cargo test`.
+
+## Roadmap
+
+1. Windows port of the current build (CUDA `llama-server`, hardware detection, Task Scheduler autostart, installer)
+2. Release hardening: error handling, packaging, tests, docs
+3. vLLM engine for Linux + NVIDIA, tensor-parallel across multi-GPU nodes
+4. Headless daemon mode with a web admin UI; the desktop app becomes one client
+5. Auth, multi-user and an audit trail
+6. Multi-model serving: several models pinned to GPUs on one node, routed by task
+7. **Werd** — a thin client for people, over Herd's API
+
+Herd is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
+
+## License
+
+[To be decided — see note below]
