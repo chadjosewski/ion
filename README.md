@@ -84,4 +84,4 @@ Herd is the serving layer of a larger project: governed agentic tooling for engi
 
 ## License
 
-[To be decided — see note below]
+All rights reserved
