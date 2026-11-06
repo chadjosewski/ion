@@ -501,7 +501,8 @@ enum VersionProbe {
 #[cfg(not(target_os = "macos"))]
 fn server_version(bin: &Path) -> VersionProbe {
     let mut cmd = std::process::Command::new(bin);
-    cmd.arg("--version").env("AMD_VULKAN_ICD", "RADV");
+    cmd.arg("--version");
+    crate::engine::llamacpp::apply_platform_env(&mut cmd);
     match system::run_with_timeout(&mut cmd, SERVER_PROBE_TIMEOUT) {
         Err(e) => VersionProbe::Failed(format!("cannot run it: {e}")),
         Ok(None) => VersionProbe::TimedOut,

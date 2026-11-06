@@ -21,6 +21,14 @@ use crate::{HerdError, HerdResult};
 
 pub struct LlamaCpp;
 
+/// RADV is specific to the Linux-AMD backend, never the Windows CUDA engine.
+pub(crate) fn apply_platform_env(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    cmd.env("AMD_VULKAN_ICD", "RADV");
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 const SERVER_EXE: &str = if cfg!(windows) {
     "llama-server.exe"
 } else {
@@ -673,8 +681,9 @@ const TEXT_FILE_BUSY: i32 = 26;
 /// longer than `timeout` (it is killed then).
 fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = std::process::Command::new(bin);
+    crate::process::hide_console(&mut cmd);
+    apply_platform_env(&mut cmd);
     cmd.arg("--help")
-        .env("AMD_VULKAN_ICD", "RADV")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -869,8 +878,8 @@ impl InferenceEngine for LlamaCpp {
 
         let mut cmd = Command::new(&binary.path);
         cmd.args(args);
-        // RADV (Mesa) is the Vulkan driver the Linux-AMD build is tuned for.
-        cmd.env("AMD_VULKAN_ICD", "RADV");
+        crate::process::hide_console(cmd.as_std_mut());
+        apply_platform_env(cmd.as_std_mut());
         Ok((cmd, launch_notes(&binary)))
     }
 
@@ -1057,6 +1066,20 @@ impl InferenceEngine for LlamaCpp {
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::{write_file, TempDir};
+
+    #[test]
+    fn platform_env_only_selects_radv_on_linux() {
+        let mut cmd = std::process::Command::new("unused-test-command");
+        apply_platform_env(&mut cmd);
+        let value = cmd
+            .get_envs()
+            .find_map(|(name, value)| (name == "AMD_VULKAN_ICD").then_some(value));
+        if cfg!(target_os = "linux") {
+            assert_eq!(value, Some(Some(OsStr::new("RADV"))));
+        } else {
+            assert_eq!(value, None);
+        }
+    }
 
     // `llama-server --help` excerpts, rendered the way common_arg::to_string()
     // prints them, from the option definitions in common/arg.cpp at each tag:

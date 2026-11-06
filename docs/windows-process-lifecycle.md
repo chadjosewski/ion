@@ -1,0 +1,80 @@
+# Windows process lifecycle
+
+This is the first implementation milestone of the Windows port. Engine pinning,
+authentication, GPU diagnostics, autostart and installer acceptance follow in
+later milestones. The complete Windows port is not yet accepted.
+
+## Engine ownership
+
+`desktop/src-tauri/src/process.rs` creates one unnamed, non-inheritable Windows
+Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The process keeps its handle
+for its lifetime. Only inference engines join it; Herd itself, diagnostic tools
+and installers do not. Windows closes the handle even if Herd is force-killed.
+Descendants created after assignment inherit job membership.
+
+The server command routes Windows launches through `spawn_engine` before
+publishing a running server. Initialization failures can be retried. Assignment
+failures refuse Start and attempt to kill and reap the child within five seconds.
+An unconfirmed child stays owned in a separate quarantine, including if cleanup
+is cancelled. Another Start is refused until its exit is confirmed; the error
+identifies the process to stop. The server slot is not held indefinitely by a
+cleanup wait.
+
+The current implementation assigns immediately after spawning. It does not claim
+to eliminate the interval between spawn and assignment. A future engine that
+creates descendants during that interval needs suspended creation or assignment
+at process creation before it can use this contract.
+
+`hide_console` applies `CREATE_NO_WINDOW` to the engine and the current Windows
+probe paths. `system32` resolves inbox tools beneath an absolute Windows system
+root and rejects rooted or traversing tool paths. RADV's `AMD_VULKAN_ICD` override
+is set only on Linux. Linux's existing parent-death handling and macOS's existing
+process path are unchanged.
+
+## Verification
+
+Run from `desktop/src-tauri/`:
+
+```powershell
+cargo test --locked
+cargo test --locked --lib process:: -- --nocapture
+```
+
+The Windows tests use short-lived fixtures, real process handles and bounded
+waits. They check job membership, child/descendant termination, console hiding,
+assignment-failure cleanup, retryable initialization and System32 path handling.
+The supervisor hard-kill test includes an unmanaged negative control. These are
+process-layer tests; they do not substitute for an actual model-serving/VRAM run.
+
+The baseline frontend production build uses `npm run build` in `desktop/`.
+
+## Scheduler spike
+
+`tools/windows/task-scheduler-spike.ps1` is an explicit, isolated probe, not the
+production autostart installer. It requires an unelevated, medium-integrity user
+session and an evidence directory outside the public repository. It registers
+uniquely named test tasks and removes only its own tasks and processes.
+
+```powershell
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+  -NoProfile -File .\tools\windows\task-scheduler-spike.ps1 `
+  -Execute -EvidenceDirectory <private-evidence-directory>
+```
+
+The initial workstation probe on 2026-11-06 accepted UTF-16LE XML with a BOM and
+the current user's SID in both the principal and logon trigger. Registration,
+manual run, query, end and deletion succeeded without elevation. After deletion,
+queries returned exit code 1. Raw account and process records remain private.
+
+Two limitations were observed:
+
+- `schtasks /end` ended the task's parent but left its child and grandchild alive.
+  The probe then cleaned up those exact owned processes. Production autostart
+  must retain the Job Object protection.
+- A helper exited with code 23, but no restart was observed within 95 seconds
+  with `RestartOnFailure` set to three attempts at a one-minute interval. This
+  does not establish behavior outside that observation window or at sign-in.
+  Automatic recovery remains unverified before autostart acceptance.
+
+Actual Herd hard-kill/VRAM evidence, a windowless release walkthrough and the
+sign-out/sign-in cycle remain separate acceptance checks.

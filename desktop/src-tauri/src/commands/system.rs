@@ -546,6 +546,8 @@ pub(crate) mod vulkan {
 pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     use std::io::Read;
 
+    crate::process::hide_console(cmd);
+
     // Both pipes are read while waiting, so a chatty child cannot fill one and stall.
     fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {

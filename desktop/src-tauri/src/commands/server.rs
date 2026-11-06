@@ -577,7 +577,12 @@ async fn spawn_server_process(cmd: Command) -> io::Result<Child> {
     linux_spawner::spawn(cmd).await
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+async fn spawn_server_process(cmd: Command) -> io::Result<Child> {
+    crate::process::windows::spawn_engine(cmd).await
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 async fn spawn_server_process(mut cmd: Command) -> io::Result<Child> {
     cmd.spawn()
 }

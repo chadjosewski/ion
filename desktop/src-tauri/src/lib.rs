@@ -1,6 +1,7 @@
 mod commands;
 mod engine;
 mod error;
+mod process;
 mod state;
 
 pub use error::{HerdError, HerdResult};
