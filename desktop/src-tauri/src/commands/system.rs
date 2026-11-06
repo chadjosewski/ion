@@ -270,7 +270,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
     };
 
     PlatformDetails {
-        platform_family: cpu_name.clone(),
+        platform_family: short_cpu_name(&cpu_name),
         cpu_name,
         os_name,
         os_version,
@@ -614,7 +614,7 @@ fn platform_details(sys: &System) -> PlatformDetails {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Unknown CPU".into());
     PlatformDetails {
-        platform_family: cpu_name.clone(),
+        platform_family: short_cpu_name(&cpu_name),
         cpu_name,
         os_name: System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
         os_version: System::os_version().unwrap_or_else(|| "Unknown".into()),
@@ -641,6 +641,48 @@ fn classify_pressure(used: u64, total: u64) -> MemoryPressure {
     }
 }
 
+/// Dashboard headline from a CPU brand string: "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+/// becomes "Ryzen AI MAX+ 395". Drops the integrated-graphics suffix, the vendor,
+/// (R)/(TM) marks, "N-Core Processor" and "CPU @ clock", and title-cases shouted words.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn short_cpu_name(brand: &str) -> String {
+    let mut base = brand;
+    for sep in [" w/ ", " with "] {
+        if let Some(i) = base.find(sep) {
+            base = &base[..i];
+        }
+    }
+    let mut cleaned = base.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    if let Some(i) = cleaned.find(" CPU @") {
+        cleaned.truncate(i);
+    }
+    let mut words: Vec<&str> = cleaned
+        .split_whitespace()
+        .filter(|w| !w.ends_with("-Core") && *w != "Processor" && *w != "CPU")
+        .collect();
+    if words.len() > 1 {
+        words.retain(|w| !matches!(*w, "AMD" | "Intel"));
+    }
+    let short = words
+        .iter()
+        .map(|w| {
+            if w.len() > 3 && w.chars().all(|c| c.is_ascii_uppercase()) {
+                let mut t = w[..1].to_string();
+                t.push_str(&w[1..].to_ascii_lowercase());
+                t
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if short.is_empty() {
+        brand.trim().to_string()
+    } else {
+        short
+    }
+}
+
 fn bytes_to_gb(bytes: u64) -> u64 {
     bytes / 1024 / 1024 / 1024
 }
@@ -651,6 +693,32 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn short_cpu_name_trims_brand_strings() {
+        assert_eq!(
+            short_cpu_name("AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"),
+            "Ryzen AI MAX+ 395"
+        );
+        assert_eq!(
+            short_cpu_name("AMD Ryzen 9 7950X 16-Core Processor"),
+            "Ryzen 9 7950X"
+        );
+        assert_eq!(
+            short_cpu_name("AMD Ryzen 7 7840U w/ Radeon 780M Graphics"),
+            "Ryzen 7 7840U"
+        );
+        assert_eq!(
+            short_cpu_name("12th Gen Intel(R) Core(TM) i7-12700H"),
+            "12th Gen Core i7-12700H"
+        );
+        assert_eq!(
+            short_cpu_name("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz"),
+            "Xeon E5-2680 v4 @ 2.40GHz"
+        );
+        assert_eq!(short_cpu_name("Unknown CPU"), "Unknown");
+        assert_eq!(short_cpu_name(""), "");
+    }
 
     #[test]
     fn integrated_gpu_adds_its_carveout() {

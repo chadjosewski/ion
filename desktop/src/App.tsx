@@ -40,21 +40,30 @@ export default function App() {
   const phase = server.phase;
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
     // A poll answered by Herd's own server must not read as an external one.
     if (phase === "stopped") setServerStatus(null);
 
     const tick = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      // A poll that began before the auto-start server was stopped is stale.
+      const epoch = useAppStore.getState().statusEpoch;
+      const current = () => !cancelled && useAppStore.getState().statusEpoch === epoch;
       try {
         const status = await api.checkServerStatus(pollHost, pollPort);
-        if (!cancelled) setServerStatus(status);
+        if (current()) setServerStatus(status);
       } catch {
-        if (!cancelled) {
+        if (current()) {
           setServerStatus({
             running: false,
             endpoint: formatEndpoint(pollHost, pollPort),
             model_id: null,
+            autostart: null,
           });
         }
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -170,6 +179,12 @@ export default function App() {
     unlisteners.push(
       events.onDownloadError((evt) => {
         patchDownload({ status: "error", error: evt.message });
+      })
+    );
+
+    unlisteners.push(
+      events.onDownloadCancelled(() => {
+        patchDownload({ status: "cancelled" });
       })
     );
 

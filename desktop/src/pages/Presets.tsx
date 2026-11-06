@@ -181,7 +181,7 @@ export function Presets() {
 
   const modelName = (path: string) => {
     const found = models.find((m) => m.path === path);
-    return found?.name ?? path.split("/").pop() ?? path;
+    return found?.name ?? path.split(/[\\/]/).pop() ?? path;
   };
 
   return (

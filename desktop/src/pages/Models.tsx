@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type LocalModel } from "../api/tauri";
-import { useAppStore } from "../store/appStore";
+import { useAppStore, type DownloadState } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -39,13 +39,21 @@ export function Models() {
   const [customRepo, setCustomRepo] = useState("");
   const [selectedRepo, setSelectedRepo] = useState<string>("");
   const [selectedQuant, setSelectedQuant] = useState<string>("");
-  const [customQuant, setCustomQuant] = useState("");
+  // Prefilled so a custom GGUF repo fetches one quant unless cleared on purpose
+  const [customQuant, setCustomQuant] = useState("Q4_K_M");
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  // What uses the armed model; when anything does, one more click confirms
+  const [pendingUses, setPendingUses] = useState<string[]>([]);
+  const [usesAcknowledged, setUsesAcknowledged] = useState(false);
   const [incomplete, setIncomplete] = useState<LocalModel[]>([]);
   const [pendingAll, setPendingAll] = useState<PendingAll | null>(null);
   const [sizing, setSizing] = useState(false);
+  const [checkingUsage, setCheckingUsage] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const downloadRequest = useRef(false);
+  const usageRequest = useRef(0);
 
   // The store keeps loadable models only (the Server and Presets pickers read
   // it); incomplete split sets are listed here so they can be deleted.
@@ -96,12 +104,25 @@ export function Models() {
 
   // Refresh models when a download ends; a cut-off split set shows as incomplete
   useEffect(() => {
-    if (!pathsBusy && (download?.status === "finished" || download?.status === "error")) {
+    let current = true;
+    if (!pathsBusy && (download?.status === "finished" || download?.status === "error" || download?.status === "cancelled")) {
       const revision = useAppStore.getState().pathsRevision;
-      api.listAllModels().then((all) => applyModels(all, revision)).catch(() => {});
+      api.listAllModels().then((all) => { if (current) applyModels(all, revision); })
+        .catch((e) => { if (current && revision === useAppStore.getState().pathsRevision) setError(`Could not refresh models. ${String(e)}`); });
     }
+    if (download?.status !== "downloading") setCancelling(false);
+    return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [download?.status, pathsRevision, pathsBusy]);
+
+  useEffect(() => {
+    usageRequest.current += 1;
+    setCheckingUsage(null);
+    setPendingDelete(null);
+    setPendingUses([]);
+    setUsesAcknowledged(false);
+    return () => { usageRequest.current += 1; };
+  }, [pathsRevision, pathsBusy]);
 
   // Another repo or filter needs a new size check before a whole-repo download
   useEffect(() => {
@@ -113,14 +134,33 @@ export function Models() {
     [models, incomplete]
   );
 
-  const handleDeleteClick = (path: string) => {
-    // First click: arm the confirmation for this row
+  const handleDeleteClick = async (path: string) => {
+    const store = useAppStore.getState();
+    if (store.pathsBusy || deleting || checkingUsage) return;
+    // First click: arm the confirmation for this row, naming what uses it
     if (pendingDelete !== path) {
-      setPendingDelete(path);
+      const request = ++usageRequest.current;
+      const revision = store.pathsRevision;
       setError(null);
+      setCheckingUsage(path);
+      try {
+        const uses = await api.modelUsage(path);
+        if (request !== usageRequest.current || revision !== useAppStore.getState().pathsRevision || useAppStore.getState().pathsBusy) return;
+        setPendingUses(uses);
+        setUsesAcknowledged(false);
+        setPendingDelete(path);
+      } catch (e) {
+        if (request === usageRequest.current) setError(`Could not check model usage. ${String(e)}`);
+      } finally {
+        if (request === usageRequest.current) setCheckingUsage(null);
+      }
       return;
     }
-    // Second click: actually delete
+    // A model in use takes one more click
+    if (pendingUses.length > 0 && !usesAcknowledged) {
+      setUsesAcknowledged(true);
+      return;
+    }
     performDelete(path);
   };
 
@@ -134,7 +174,7 @@ export function Models() {
       const next = applyModels(await api.listAllModels(), revision);
       if (!next) return;
       // If the deleted model was selected in Server config, clear it
-      if (serverConfig.model_path === path) {
+      if (useAppStore.getState().serverConfig.model_path === path) {
         setServerConfig({ model_path: next[0]?.path ?? "" });
       }
     } catch (e) {
@@ -147,15 +187,17 @@ export function Models() {
   const selectedEntry = catalog.find((c) => c.repo_id === selectedRepo);
 
   const handleStartDownload = async () => {
-    if (useAppStore.getState().pathsBusy) return;
+    const store = useAppStore.getState();
+    if (store.pathsBusy || store.download?.status === "downloading" || downloadRequest.current) return;
     const repo = customRepo.trim() || selectedRepo;
-    const quant = customRepo.trim()
+    const quant = !isLlama ? null : customRepo.trim()
       ? customQuant.trim() || null
       : selectedQuant || null;
     if (!repo) {
       setError("Pick a catalog entry or enter a custom repo id");
       return;
     }
+    downloadRequest.current = true;
     setError(null);
 
     // With no quant filter a GGUF repo downloads every file: the first click
@@ -173,12 +215,13 @@ export function Models() {
         setError(String(e));
       } finally {
         setSizing(false);
+        downloadRequest.current = false;
       }
       return;
     }
 
     setPendingAll(null);
-    setDownload({
+    const pendingDownload: DownloadState = {
       repo_id: repo,
       current_file: "",
       file_index: 0,
@@ -188,7 +231,8 @@ export function Models() {
       overall_bytes_done: 0,
       overall_bytes_total: 0,
       status: "downloading",
-    });
+    };
+    setDownload(pendingDownload);
     try {
       const outcome = await api.downloadModel(repo, quant, confirmed);
       // The backend asks for the size check itself when the engine was not
@@ -196,10 +240,31 @@ export function Models() {
       if (outcome.status === "confirm_all") {
         setDownload(null);
         setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+      } else if (outcome.status === "cancelled") {
+        useAppStore.getState().patchDownload({ status: "cancelled" });
       }
     } catch (e) {
-      // Error event will also fire, but catch here in case
-      setError(String(e));
+      const current = useAppStore.getState().download;
+      if (current === pendingDownload) {
+        // Admission can fail before the backend emits download://error.
+        // Only finish our optimistic record; a newer request owns its state.
+        useAppStore.getState().patchDownload({ status: "error", error: String(e) });
+      } else if (current?.status !== "error") {
+        setError(String(e));
+      }
+    } finally {
+      downloadRequest.current = false;
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    if (cancelling || useAppStore.getState().download?.status !== "downloading") return;
+    setCancelling(true);
+    try {
+      await api.cancelDownload();
+    } catch (e) {
+      setError(`Could not cancel the download. ${String(e)}`);
+      setCancelling(false);
     }
   };
 
@@ -241,7 +306,6 @@ export function Models() {
           Public models can be downloaded without a token. For gated or private models, save an access token in Settings.
         </div>
       )}
-
       {/* Download panel */}
       {showDownload && (
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
@@ -313,14 +377,19 @@ export function Models() {
                 onChange={(e) => setCustomRepo(e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
               />
-              {isLlama && customRepo && (
-                <input
-                  type="text"
-                  placeholder="Quant filter, e.g. Q4_K_M or UD-Q4_K_XL (blank downloads every file)"
-                  value={customQuant}
-                  onChange={(e) => setCustomQuant(e.target.value)}
-                  className="w-full mt-2 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
-                />
+              {isLlama && (
+                <>
+                  <label className="text-[11px] text-zinc-400 block mt-3 mb-1.5">
+                    Quant filter for the custom repo (blank downloads every file)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
+                    value={customQuant}
+                    onChange={(e) => setCustomQuant(e.target.value)}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                  />
+                </>
               )}
             </div>
 
@@ -364,8 +433,25 @@ export function Models() {
         </div>
       )}
 
+      {/* A download that failed before fetching anything: just the reason */}
+      {download && download.status === "error" && download.total_files === 0 && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-5 flex items-start gap-3">
+          <div className="flex-1">
+            <span className="mono">{download.repo_id}</span>: {download.error}
+          </div>
+          <button
+            onClick={() => setDownload(null)}
+            className="text-rose-300 hover:text-rose-200"
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Active download progress */}
-      {download && download.status !== "finished" && (
+      {download && download.status !== "finished" &&
+        !(download.status === "error" && download.total_files === 0) && (
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
           <div className="flex items-center justify-between mb-3">
             <div>
@@ -380,9 +466,21 @@ export function Models() {
                 )}
               </div>
             </div>
-            <div className="text-xs text-zinc-300 mono">
-              {formatBytes(download.overall_bytes_done)} /{" "}
-              {formatBytes(download.overall_bytes_total)} ({downloadPct}%)
+            <div className="flex items-center gap-3">
+              <div className="text-xs text-zinc-300 mono">
+                {formatBytes(download.overall_bytes_done)} /{" "}
+                {formatBytes(download.overall_bytes_total)} ({downloadPct}%)
+              </div>
+              {/* One click: cancelling keeps what was written, so nothing is lost */}
+              {download.status === "downloading" && (
+                <button
+                  onClick={handleCancelDownload}
+                  disabled={cancelling}
+                  className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50"
+                >
+                  {cancelling ? "Cancelling..." : "Cancel"}
+                </button>
+              )}
             </div>
           </div>
           <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
@@ -395,6 +493,11 @@ export function Models() {
           </div>
           {download.status === "error" && download.error && (
             <div className="text-xs text-rose-400 mt-2">{download.error}</div>
+          )}
+          {download.status === "cancelled" && (
+            <div className="text-xs text-zinc-400 mt-2">
+              Cancelled. Start the download again to pick up where it stopped.
+            </div>
           )}
         </div>
       )}
@@ -463,7 +566,10 @@ export function Models() {
                   <DeleteControls
                     pending={pendingDelete === m.path}
                     deleting={deleting === m.path}
-                    locked={m.downloading === true}
+                    locked={m.downloading === true || pathsBusy || checkingUsage !== null}
+                    checking={checkingUsage === m.path}
+                    uses={pendingDelete === m.path ? pendingUses : []}
+                    acknowledged={usesAcknowledged}
                     onDelete={() => handleDeleteClick(m.path)}
                     onCancel={() => setPendingDelete(null)}
                   />
@@ -500,7 +606,10 @@ export function Models() {
                 <DeleteControls
                   pending={pendingDelete === m.path}
                   deleting={deleting === m.path}
-                  locked={m.downloading === true}
+                  locked={m.downloading === true || pathsBusy || checkingUsage !== null}
+                  checking={checkingUsage === m.path}
+                  uses={pendingDelete === m.path ? pendingUses : []}
+                  acknowledged={usesAcknowledged}
                   onDelete={() => handleDeleteClick(m.path)}
                   onCancel={() => setPendingDelete(null)}
                 />
@@ -514,22 +623,44 @@ export function Models() {
 }
 
 /** The 2-click inline delete: the first click arms it, the second deletes.
+ *  A model something `uses` takes a third click once those are named.
  *  `locked` while a download is writing to the model. */
 function DeleteControls({
   pending,
   deleting,
   locked,
+  checking,
+  uses,
+  acknowledged,
   onDelete,
   onCancel,
 }: {
   pending: boolean;
   deleting: boolean;
   locked: boolean;
+  checking: boolean;
+  uses: string[];
+  acknowledged: boolean;
   onDelete: () => void;
   onCancel: () => void;
 }) {
+  const inUse = pending && uses.length > 0;
+  const label = checking
+    ? "Checking use..."
+    : deleting
+    ? "Deleting..."
+    : !pending
+    ? "Delete"
+    : inUse && !acknowledged
+    ? "Delete anyway"
+    : "Confirm delete";
   return (
     <>
+      {inUse && (
+        <div className="text-[11px] text-orange-400 max-w-xs text-right">
+          In use: {uses.join("; ")}. Deleting breaks {uses.length === 1 ? "it" : "them"}.
+        </div>
+      )}
       {pending && !locked && (
         <button
           onClick={onCancel}
@@ -541,14 +672,14 @@ function DeleteControls({
       <button
         onClick={onDelete}
         disabled={deleting || locked}
-        title={locked ? "A download is writing to this model" : undefined}
+        title={locked ? "Wait for the current model or path operation to finish" : undefined}
         className={`px-3 py-1.5 text-xs rounded border font-semibold disabled:opacity-50 ${
           pending
             ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"
             : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
         }`}
       >
-        {deleting ? "Deleting..." : pending ? "Confirm delete" : "Delete"}
+        {label}
       </button>
     </>
   );

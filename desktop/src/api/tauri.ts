@@ -34,6 +34,14 @@ export interface ServerStatus {
   running: boolean;
   endpoint: string;
   model_id: string | null;
+  /** Herd's auto-start job, when it is the server answering. */
+  autostart: AutostartServer | null;
+}
+
+/** Herd's auto-start job (systemd unit or LaunchAgent), found serving on the port. */
+export interface AutostartServer {
+  label: string;
+  preset_name: string | null;
 }
 
 export type ServerPhase = "stopped" | "starting" | "ready" | "stopping";
@@ -74,10 +82,11 @@ export interface LocalModel {
   downloading?: boolean;
 }
 
-/** What download_model did: finished, or (llama.cpp, no quant filter) waiting for confirmation. */
+/** What download_model did: finished, (llama.cpp, no quant filter) waiting for confirmation, or cancelled. */
 export type DownloadOutcome =
   | { status: "finished"; local_path: string }
-  | { status: "confirm_all"; total_files: number; total_bytes: number };
+  | { status: "confirm_all"; total_files: number; total_bytes: number }
+  | { status: "cancelled" };
 
 export interface CatalogEntry {
   repo_id: string;
@@ -282,12 +291,18 @@ export const api = {
 
   deleteModel: (path: string) => invoke<void>("delete_model", { path }),
 
+  /** What uses a model now (servers, presets, auto-start); empty when nothing does. */
+  modelUsage: (path: string) => invoke<string[]>("model_usage", { path }),
+
   listModelCatalog: () => invoke<CatalogEntry[]>("list_model_catalog"),
 
   checkHfAuth: () => invoke<boolean>("check_hf_auth"),
 
   downloadModel: (repoId: string, quant: string | null, confirmAll = false) =>
     invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll }),
+
+  /** Stop the running download; what it has written stays to resume from. */
+  cancelDownload: () => invoke<void>("cancel_download"),
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
@@ -351,6 +366,8 @@ export const api = {
   installAutostart: (confirmConflict = false) =>
     invoke<AutostartInstall>("install_autostart", { confirmConflict }),
   uninstallAutostart: () => invoke<AutostartStatus>("uninstall_autostart"),
+  /** Stops the auto-start job's server; it starts again at the next login. */
+  stopAutostartServer: () => invoke<void>("stop_autostart_server"),
 };
 
 export const events = {
@@ -388,4 +405,9 @@ export const events = {
     handler: (evt: DownloadErrorEvent) => void
   ): Promise<UnlistenFn> =>
     listen<DownloadErrorEvent>("download://error", (e) => handler(e.payload)),
+
+  onDownloadCancelled: (
+    handler: (evt: { repo_id: string }) => void
+  ): Promise<UnlistenFn> =>
+    listen<{ repo_id: string }>("download://cancelled", (e) => handler(e.payload)),
 };

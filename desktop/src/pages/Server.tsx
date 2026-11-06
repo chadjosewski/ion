@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type PlatformInfo } from "../api/tauri";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
+import { OpenChatButton } from "../components/OpenChatButton";
 import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
@@ -106,6 +107,7 @@ export function Server() {
   const clearLogs = useAppStore((s) => s.clearLogs);
   const busy = useAppStore((s) => s.serverBusy);
   const setServerBusy = useAppStore((s) => s.setServerBusy);
+  const clearServerStatus = useAppStore((s) => s.clearServerStatus);
   const startError = useAppStore((s) => s.startError);
   const setStartError = useAppStore((s) => s.setStartError);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
@@ -141,7 +143,8 @@ export function Server() {
     logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [logs.length]);
 
-  // State comes from Herd's lifecycle events; the port poll only adds "external".
+  // State comes from Herd's lifecycle events; the port poll only adds
+  // "autostart" and "external".
   const display = serverDisplay(server, status);
   const managed = server.phase !== "stopped";
   const locked = managed || busy || pathsBusy;
@@ -178,6 +181,21 @@ export function Server() {
     setServerBusy(true);
     try {
       await api.stopServer();
+    } catch (e) {
+      setStartError(String(e));
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
+  // The auto-start job is not Herd's child: systemd or launchd stops it.
+  const handleStopAutostart = async () => {
+    if (useAppStore.getState().serverBusy) return;
+    setStartError(null);
+    setServerBusy(true);
+    try {
+      await api.stopAutostartServer();
+      clearServerStatus();
     } catch (e) {
       setStartError(String(e));
     } finally {
@@ -235,6 +253,12 @@ export function Server() {
               <span className="text-orange-400">
                 {display === "starting" ? "Starting (loading model)" : "Stopping"}
               </span>
+            </>
+          )}
+          {display === "autostart" && (
+            <>
+              <span className="pulse-dot" />
+              <span className="text-cyan-400">Running (auto-start)</span>
             </>
           )}
           {display === "external" && (
@@ -345,6 +369,14 @@ export function Server() {
                     ? "Retry stop"
                     : "Stopping..."}
               </button>
+            ) : display === "autostart" ? (
+              <button
+                onClick={handleStopAutostart}
+                disabled={busy}
+                className="w-full px-4 py-2.5 text-sm bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 disabled:hover:bg-rose-500/10 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
+              >
+                {busy ? "Stopping..." : "Stop auto-start server"}
+              </button>
             ) : (
               <button
                 onClick={handleStart}
@@ -353,6 +385,20 @@ export function Server() {
               >
                 {busy ? "Starting..." : "Start server"}
               </button>
+            )}
+            {(display === "ready" || display === "autostart" || display === "external") && (
+              <OpenChatButton
+                endpoint={endpoint}
+                className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg border border-zinc-700"
+              />
+            )}
+            {display === "autostart" && (
+              <div className="text-[11px] text-cyan-400/80">
+                Herd's auto-start ({status?.autostart?.label}) is serving
+                {status?.autostart?.preset_name ? ` ${status.autostart.preset_name}` : ""} on{" "}
+                <span className="mono">{endpoint}</span>. Stop it to start another model here;
+                it starts again at your next login.
+              </div>
             )}
             {display === "external" && (
               <div className="text-[11px] text-sky-400/80">

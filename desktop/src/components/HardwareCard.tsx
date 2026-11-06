@@ -11,8 +11,10 @@ interface Props {
 
 export function HardwareCard({ hardware }: Props) {
   // Unset when the platform could not be detected: no engine label then.
-  const engine = useAppStore((s) => s.platform?.engine);
+  const platform = useAppStore((s) => s.platform);
+  const engine = platform?.engine;
   const isLlama = engine === "llamacpp";
+  const backend = platform?.os === "windows" ? "CUDA" : platform?.os === "linux" ? "Vulkan" : "llama.cpp";
 
   if (!hardware) {
     return (
@@ -40,7 +42,7 @@ export function HardwareCard({ hardware }: Props) {
       <div className="flex items-center justify-between mb-3">
         <div className="text-xs uppercase tracking-wider text-zinc-500">Hardware</div>
         {engine && (
-          <div className="text-[10px] text-cyan-400">{isLlama ? "Vulkan" : "Metal ready"}</div>
+          <div className="text-[10px] text-cyan-400">{isLlama ? backend : "Metal"}</div>
         )}
       </div>
       <div className="text-lg font-semibold mb-1 truncate">{hardware.platform_family}</div>

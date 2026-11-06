@@ -23,9 +23,11 @@ pub fn run() {
             commands::server::stop_server,
             commands::models::list_models,
             commands::models::delete_model,
+            commands::models::model_usage,
             commands::models::list_model_catalog,
             commands::models::check_hf_auth,
             commands::models::download_model,
+            commands::models::cancel_download,
             commands::doctor::run_doctor_checks,
             commands::presets::list_presets,
             commands::presets::create_preset,
@@ -45,6 +47,7 @@ pub fn run() {
             commands::settings::get_autostart_status,
             commands::settings::install_autostart,
             commands::settings::uninstall_autostart,
+            commands::settings::stop_autostart_server,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Herd")

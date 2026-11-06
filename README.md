@@ -15,15 +15,19 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 
 Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
 
+The Windows branch includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the remaining Windows milestones.
+
 ## What it does
 
-- **Models** — browse a catalog, download from Hugging Face with per-file resume and quantization filtering, delete without touching other models' files. Configurable models folder (default `~/models`).
+- **Models** — browse a catalog, filter quantizations, cancel downloads and resume retained GGUF partials. Deletion names preset and autostart references, and refuses models currently serving or any deletion during a download. Configurable models folder (default `~/models`).
+- **Dashboard** — server controls and quick actions, with memory readings refreshed while the page is open.
 - **Server** — start, stop and restart the engine as a supervised subprocess with live log streaming, Starting/Ready/Stopping states, a port check and stop-on-quit. Engine-specific launch options.
 - **Presets** — saved model and server configurations, a default preset, one-click launch.
 - **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, organized by the setup journey.
 - **Settings** — edit model, engine, settings and preset locations; save or clear the shared Hugging Face token. See [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for migration and recovery behavior.
 - **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, with drift detection when the bound preset changes.
 - **API** — `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect.
+- **Open chat** — open llama-server's built-in browser chat from the Dashboard or Server page. Herd no longer depends on Traveller AI; MLX users connect an API client.
 
 ## Architecture
 
@@ -53,6 +57,7 @@ mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
 Linux-AMD/        Legacy bash TUI for Fedora / AMD Vulkan
 Windows-Nvidia/   Legacy batch TUI for Windows / NVIDIA CUDA
 docs/             Development history and handoff notes
+patches/          Optional upstream engine patches; see their qualification notes
 CLAUDE.md         Working notes for agentic development on this repo
 ```
 

@@ -1,0 +1,61 @@
+# Linux desktop features carried into Windows
+
+The Windows port incorporates the desktop changes from the original Llama Manager repository's `37bf6c7..a22d2fc` range. The `desktop/` tree at `37bf6c7` is identical to the GitHub baseline at `7aaecf7`; the range contains 12 commits affecting that tree. This is a transfer of those changes onto the Windows branch, with adaptations for its newer settings and process lifecycle code.
+
+The integration preserves editable paths, settings and preset relocation, shared Hugging Face authentication, UNC model locations, and Windows Job Object containment. The original Linux shell scripts are not replaced by this transfer.
+
+## Downloading and deleting models
+
+In Models, **Cancel** stops the current download and keeps downloaded data. Start the same GGUF download again to resume matching partial files. Cancellation also works while waiting for network metadata or a stalled response; Herd finishes pending file writes before releasing the download. Only one model download is admitted at a time. A cancellation does not carry over to a later download.
+
+GGUF partial files and their manifests are retained for resume. MLX downloads keep completed files, but an incomplete MLX file is downloaded again; byte-level resume is not promised for that format. Public repositories can be downloaded without a token. Private and gated repositories use the token saved in Settings, with access still subject to the repository's permissions. See [Settings, paths and Hugging Face access](settings-and-paths.md).
+
+Model deletion uses inline confirmation. If a preset, the default preset or an installed autostart configuration references the model, Herd names those references and requires an additional confirmation. Deletion does not rewrite those configurations, so update or remove the references afterward.
+
+Active use is a stronger restriction: the backend refuses deletion when Herd is starting, serving or stopping that model, when a recognized external inference server is serving it, or while any model download is active. Split GGUF shards are treated as one model. External process detection depends on the operating system exposing its command line; an advisory usage check cannot prevent another process from starting afterward. The backend repeats the active-use check at deletion time.
+
+## Dashboard and chat
+
+The Dashboard's server controls and quick actions now perform their displayed actions. Memory readings refresh every five seconds while the page is open and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
+
+**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. The control appears on the Dashboard and Server page for llama.cpp. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
+
+Traveller AI has been removed from the Herd desktop UI, Doctor and launch commands. Historical Traveller entries in the legacy shell TUIs remain outside this transfer.
+
+On Linux and macOS, Herd can recognize its own autostart server and stop it through the platform service manager. It does not take ownership of an unrelated server. Stopping an autostart service from the Dashboard does not uninstall it; it can run at the next login. Linux also clears a failed systemd unit before reporting the current autostart state. These are platform-specific implementations, not Windows Task Scheduler support.
+
+## Scope and remaining work
+
+| Area | Scope of this transfer |
+| --- | --- |
+| Desktop feature commits | Cancel/resume, model usage confirmation, Dashboard controls and memory refresh, built-in chat, Traveller removal, public downloads, autostart ownership, Linux CPU label and Vite watcher cleanup |
+| Existing Windows work | Editable paths, shared HF token handling and Windows process lifetime protection are retained |
+| Windows GPU probe | Still P1-02 milestone MS3 work; Dashboard refresh alone does not provide a CUDA device probe |
+| Windows login autostart | Still P1-02 milestone MS4 work; Linux systemd and macOS LaunchAgent handling are not Task Scheduler implementation |
+| Legacy shell work | Not imported; the source's new unified-memory context tiers are AMD-specific TUI behavior, not a Windows desktop feature |
+| MCP image support | Optional llama.cpp source patch preserved separately; requires engine and model qualification below |
+
+The obsolete `fedora-port-handoff.md` described an earlier, unmerged branch state. This document replaces it as the account of the later desktop transfer. The 12 desktop commits do not include the separate legacy context-tier change, documentation-only handoff cleanup, or engine image patch.
+
+Validation on the integrated branch: 165 Windows Rust tests passed, the native and frontend production builds passed, and Linux `cargo check --locked --offline` passed. A Windows walkthrough loaded a model from a network share, opened the built-in chat, displayed active-server and preset usage in the deletion confirmation, cancelled that confirmation, and stopped the server from the Dashboard. Linux/macOS runtime checks and the remaining Windows milestone acceptance are still due.
+
+## Optional MCP image patch
+
+The source's image support change is preserved at [`patches/llama.cpp/mcp-images.patch`](../patches/llama.cpp/mcp-images.patch). It changes llama-server's native MCP bridge so image results can reach the built-in WebUI. Copying this patch into Herd does not modify an installed engine or enable vision in a text-only model.
+
+The existing `b8702` engine predates the required native MCP bridge and remains unchanged. The patch passes `git apply --check` against `b12110`'s exact `server-mcp.cpp` preimage. A focused MSVC harness using the extracted function passes all 14 cases after patching, compared with 9 of 14 on the baseline. This qualifies the source change and function behavior only: it is not a full engine build, a Windows CUDA integration test or an end-to-end vision demonstration.
+
+Qualification identifiers:
+
+- `server-mcp.cpp` Git blob before patch: `65e39179dfac36770ed552af90e8b7de99f09739`
+- Git blob after patch: `338b37267863bf6f89ae5d26dae6b897ffdbfb92`
+- Patch SHA-256 with LF line endings: `9b0a452e1ecd159068e70db635c2b7b4eea62b564cd30c6e5ca9da13ee1bd141`
+
+The intended setup is:
+
+1. Build and qualify a compatible llama.cpp engine with the patch applied. Keep the current engine available until the replacement passes its checks.
+2. Obtain a vision-capable model and its matching multimodal projector (`mmproj`), and configure the MCP server that supplies image results.
+3. Point Herd's engine path at the qualified executable. Use **Extra arguments** in Settings or the Server/preset options to supply the projector and MCP options supported by that build. This transfer adds no dedicated projector/MCP controls; changing the engine path alone is insufficient.
+4. Open the engine's built-in chat and verify an actual MCP image result reaches the model and produces a grounded response. A visible image in the browser alone does not prove the model consumed it.
+
+An engine upgrade, vision-model selection, projector configuration and live MCP validation remain separate work. The new **Open chat** button does not by itself satisfy them.

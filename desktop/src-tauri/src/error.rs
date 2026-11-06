@@ -14,6 +14,9 @@ pub enum HerdError {
 
     #[error("tauri error: {0}")]
     Tauri(#[from] tauri::Error),
+
+    #[error("download cancelled")]
+    Cancelled,
 }
 
 pub type HerdResult<T> = Result<T, HerdError>;

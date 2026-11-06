@@ -10,6 +10,7 @@ use tokio::net::TcpSocket;
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch, Mutex};
 
+use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
@@ -70,12 +71,30 @@ pub struct ServerStatus {
     pub running: bool,
     pub endpoint: String,
     pub model_id: Option<String>,
+    /// Herd's auto-start job, when it is the server answering.
+    pub autostart: Option<AutostartServer>,
 }
 
 /// HTTP probe — returns whether the endpoint responds to /v1/models.
 /// Works regardless of whether Herd manages the process.
 #[tauri::command]
-pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerStatus> {
+pub async fn check_server_status(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+) -> HerdResult<ServerStatus> {
+    // Herd's own server is not the auto-start job: skip the lookup.
+    let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
+    probe_server(host, port, !herd_server).await
+}
+
+/// The probe behind `check_server_status`. `find_autostart` looks up whether
+/// Herd's auto-start job is the server answering.
+pub(crate) async fn probe_server(
+    host: String,
+    port: u16,
+    find_autostart: bool,
+) -> HerdResult<ServerStatus> {
     let endpoint = host_port(&host, port);
     let url = format!("{}/v1/models", server_url(&host, port));
 
@@ -91,6 +110,7 @@ pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerSt
                 running: false,
                 endpoint,
                 model_id: None,
+                autostart: None,
             });
         }
     };
@@ -100,9 +120,13 @@ pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerSt
             running: false,
             endpoint,
             model_id: None,
+            autostart: None,
         });
     }
 
+    // Capture the connection peer before json consumes the response. A port
+    // alone cannot distinguish servers bound to different loopback addresses.
+    let peer = autostart_peer(&host, port, response.remote_addr());
     let body: serde_json::Value = response
         .json()
         .await
@@ -116,10 +140,18 @@ pub async fn check_server_status(host: String, port: u16) -> HerdResult<ServerSt
         .and_then(|id| id.as_str())
         .map(|s| s.to_string());
 
+    // The job serves this machine only.
+    let autostart = if let Some(peer) = peer.filter(|_| find_autostart) {
+        autostart_serving(peer).await
+    } else {
+        None
+    };
+
     Ok(ServerStatus {
         running: true,
         endpoint,
         model_id,
+        autostart,
     })
 }
 
@@ -514,6 +546,21 @@ fn bare_host(host: &str) -> &str {
         .unwrap_or(host)
 }
 
+/// The host is this machine: loopback, a wildcard or "localhost".
+fn is_local_host(host: &str) -> bool {
+    let host = probe_host(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Only a known loopback peer on the requested port can be our local job.
+/// A proxy, redirect to another port, or unavailable peer is not ownership.
+fn autostart_peer(host: &str, port: u16, peer: Option<SocketAddr>) -> Option<SocketAddr> {
+    peer.filter(|peer| is_local_host(host) && peer.ip().is_loopback() && peer.port() == port)
+}
+
 /// A server bound to a wildcard address is reachable on loopback.
 fn probe_host(host: &str) -> &str {
     match bare_host(host) {
@@ -713,6 +760,30 @@ mod tests {
         assert_eq!(server_url("::", 8080), "http://[::1]:8080");
         assert_eq!(server_url("[::]", 8080), "http://[::1]:8080");
         assert_eq!(server_url("fe80::1", 8080), "http://[fe80::1]:8080");
+    }
+
+    #[test]
+    fn local_hosts_are_loopback_wildcards_and_localhost() {
+        for host in ["127.0.0.1", "127.0.1.1", "0.0.0.0", "::", "[::1]", "::1", "localhost"] {
+            assert!(is_local_host(host), "{host}");
+        }
+        for host in ["192.168.1.20", "10.0.0.5", "studio.local", "[fe80::1]"] {
+            assert!(!is_local_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn autostart_ownership_requires_the_actual_local_peer_on_the_requested_port() {
+        let v4 = "127.0.0.2:8080".parse().unwrap();
+        let v6 = "[::1]:8080".parse().unwrap();
+        assert_eq!(autostart_peer("localhost", 8080, Some(v4)), Some(v4));
+        assert_eq!(autostart_peer("localhost", 8080, Some(v6)), Some(v6));
+        assert_eq!(autostart_peer("0.0.0.0", 8080, Some(v4)), Some(v4));
+        assert_eq!(autostart_peer("localhost", 8080, None), None);
+        assert_eq!(autostart_peer("localhost", 9090, Some(v4)), None);
+        assert_eq!(autostart_peer("remote.example", 8080, Some(v4)), None);
+        assert_eq!(autostart_peer("localhost", 8080, Some("192.168.0.55:8080".parse().unwrap())), None);
+        assert_eq!(autostart_peer("localhost", 8080, Some("0.0.0.0:8080".parse().unwrap())), None);
     }
 
     #[test]

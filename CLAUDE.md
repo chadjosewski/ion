@@ -1,12 +1,14 @@
-# Llama Manager
+# Herd (formerly Llama Manager)
 
-A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Each platform is optimized for unified memory architectures with 128GB+ capacity, enabling large models (70B–120B parameters) to run fully in GPU memory with 32K+ context windows.
+A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Model size, context capacity and offload settings depend on the machine's RAM and GPU memory; the Linux unified-memory tuning is not a Windows hardware assumption.
 
-**Two interfaces exist in parallel as of 2026-04-11:**
-- **Herd** — the primary Tauri 2 desktop app at `desktop/`. Feature-complete for macOS through Phase 5 (Dashboard, Models, Server, Presets, Doctor, Settings). Linux port via an `InferenceEngine` trait abstraction is Phase 6.
-- **Legacy shell TUIs** in `mac/`, `Linux-AMD/`, `Windows-Nvidia/` — still functional, kept as reference and fallback.
+**Current development surface:**
+- **Herd** — the primary Tauri 2 desktop app at `desktop/`, with Dashboard, Models, Server, Presets, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are carried onto the Windows branch; see [Linux feature parity](docs/linux-feature-parity.md) for scope and remaining work.
+- **Legacy shell TUIs** in `mac/`, `Linux-AMD/`, `Windows-Nvidia/` — historical reference. macOS and Linux retain their own workflows; the Windows batch implementation has known dispatch failures and is not the Windows desktop implementation.
 
 When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
+
+Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-lifecycle.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU probing (P1-02 MS3) and Task Scheduler autostart (MS4) remain separate milestones. Historical shell notes below do not establish their completion.
 
 ## Tech Stack
 
@@ -19,8 +21,8 @@ When extending local-LLM management features, default to **Herd (`desktop/`)** u
 | Frontend language | TypeScript + React 19 | UI components and state |
 | Styling | Tailwind CSS v4 (`@tailwindcss/vite`) | Utility-first styling with sky/cyan/orange palette |
 | State | Zustand v5 | App store (page, serverConfig, models, logs, presets, download) |
-| Subprocess mgmt | `tokio::process::Command` | Spawns and supervises `mlx_lm.server` |
-| HF downloads | `reqwest` streaming + `futures-util` | Direct HTTP against `huggingface.co/api`, per-file resume, progress events |
+| Subprocess mgmt | `tokio::process::Command`, platform process helpers | Supervises MLX or llama.cpp; Windows engines use Job Object containment |
+| HF downloads | `reqwest` streaming + `futures-util` | Shared Settings token, optional auth for public repos, GGUF resume, cancellation and progress events |
 | Hardware detect | `sysinfo` + `sysctl` shell-out | Chip family, memory bandwidth, memory pressure |
 | IPC events | Tauri `emit()` | `server://log`, `server://started`, `server://exited`, `download://*` |
 
@@ -41,7 +43,7 @@ When extending local-LLM management features, default to **Herd (`desktop/`)** u
 | API Interface | OpenAI-compatible /v1/chat/completions | All platforms | Standardized inference endpoint |
 | Configuration | Preset env files | All platforms | Saved model + server configurations |
 | Logging | Plain text timestamped logs | macOS, Linux | Execution history in `logs/` (`Linux-AMD/logs/`; macOS: under the working directory). Windows writes none: `call common.bat :start_log` never reaches the label |
-| Client Integration | Traveller AI | All platforms | Client app for interacting with inference server |
+| Client Integration | Traveller AI | Legacy scripts only | Historical client launch integration; removed from Herd desktop |
 
 ## Project Structure
 
@@ -112,7 +114,9 @@ Llama-Manager/
 └── README.md                     # Project overview (placeholder)
 ```
 
-### Herd runtime file locations (macOS)
+### Herd runtime defaults (macOS)
+
+Paths can be overridden in Settings. Settings and preset relocation use the bootstrap record described in [the path guide](docs/settings-and-paths.md); these are defaults, not hard-coded runtime locations.
 
 | What | Where |
 |------|-------|
@@ -122,27 +126,17 @@ Llama-Manager/
 | LaunchAgent logs | `/tmp/herd-server.log`, `/tmp/herd-server.err` |
 | Models (shared) | `~/models/` |
 | Python venv (shared) | `~/traveller-referee-env/` |
-| HF token (shared) | `~/.cache/huggingface/token` (from `hf auth login`) |
+| HF token (shared) | `~/.cache/huggingface/token` by default; save or clear it in Settings |
 | Vite dev port (Herd) | 1420 |
 | mlx_lm.server default | 8080 |
 
-### Sibling app: Traveller AI desktop wrap
+### Chat client history
 
-The Traveller AI repo at `~/Documents/_Repos/Traveller_AI/` now has its own Tauri wrapper (Phases 1+2 done as of 2026-04-11):
-
-- Bundle id `com.traveller-ai.app`, product name "Traveller AI"
-- Custom overlay title bar matching Herd's style, amber icons
-- Vite dev port **1421** (to avoid colliding with Herd's 1420)
-- `HerdBanner` component polls `check_herd_status` every 3 s; when Herd is unreachable it shows a warning strip with a **Launch Herd** button that invokes `launch_herd` (`open -b com.herd.app` on macOS)
-- `isTauriRuntime()` guard means browser dev mode (`npm run dev` in a tab) hides the banner so it doesn't spam failing invoke() calls
-
-Pending phases for Traveller AI desktop:
-- **Phase 3**: Wire the existing `services/model-router.ts` (which already supports a `local-server` backend with optional auto-fallback) into a settings UI. Hard-error when Local is selected and Herd is down, unless the user has enabled Cloud fallback.
-- **Phase 4**: Image generation — cloud (Replicate/fal.ai/Stability) and local (MLX Flux or ComfyUI subprocess) behind an `ImageProvider` abstraction, with a chat-pane trigger, tool-use integration for the Referee, and a Dexie-backed session gallery.
+Traveller AI was an earlier sibling client with its own Tauri wrapper. Herd desktop no longer launches it, checks for it in Doctor, or requires it. The Dashboard and Server page instead offer **Open chat** for llama-server's built-in browser client. MLX and other clients connect through the OpenAI-compatible API. Legacy shell Traveller launch entries remain historical and were not imported as part of the desktop feature transfer.
 
 ## Architecture Overview
 
-### Multi-Platform Design
+### Legacy shell multi-platform design
 Each platform directory contains a complete, standalone implementation of Llama Manager:
 - **Shared pattern:** Main menu script → Feature subscripts (setup, download, run, etc.) → Common library (sourced)
 - **Platform-specific optimization:** Backend choice (MLX vs llama.cpp), driver setup (Metal, Vulkan, CUDA), build system (pip/cmake vs Visual Studio)
@@ -223,7 +217,7 @@ Each platform directory contains a complete, standalone implementation of Llama 
 ## Development Guidelines
 
 - **Shell TUIs (`mac/`, `Linux-AMD/`, `Windows-Nvidia/`):** see skill `shell_tui_conventions` for full bash/zsh/batch code style, function structure, naming, and ERR_EXIT gotchas. Load that skill any time you edit a `.sh`, `.zsh`, or `.bat` file in this repo.
-- **Herd desktop (`desktop/`):** conventions live in the Herd memory files (`feedback_herd_design.md`, `project_herd_desktop.md`) which auto-load via the memory system. Key rules: sky/cyan/orange palette only, 2-click inline delete confirm (never `window.confirm`), inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based).
+- **Herd desktop (`desktop/`):** follow `AGENTS.md` and the current desktop code. Key rules: sky/cyan/orange palette only, inline delete confirmation (never `window.confirm`), an additional confirmation for named model references, inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based). Active model use and downloads are backend deletion blockers, not dismissible warnings.
 
 ## Shell TUI Menus, Env Vars, Deployment
 
@@ -253,11 +247,11 @@ This is primarily a shell script project, so testing is manual and script-focuse
 - Memory profiling: Doctor should report available unified memory correctly
 - Driver detection: Verify correct backend is used (Metal, Vulkan, CUDA)
 
-## Integration with Traveller AI
+## Chat and API clients
 
-Llama Manager exposes an OpenAI-compatible inference API at `http://localhost:8080/v1/chat/completions` that Traveller AI consumes. The legacy shell TUIs have a menu option that launches Traveller AI's Vite dev server (macOS/Linux auto-run `npm install` if `node_modules` is missing). Herd's Dashboard has a "Open Traveller AI" quick action that opens the sibling Tauri app via Launch Services.
+Herd exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat** opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not a Herd desktop dependency.
 
-Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and polls Herd's `/v1/models` to show a "Launch Herd" banner when the server isn't running. Full details (architecture, phases, provider abstraction plan, image generation design notes) are in the **`TAI_desktop_wrap` skill** inside `Traveller_AI/.claude/skills/` — load that skill when working on anything in the Traveller_AI repo.
+The optional [MCP image patch](patches/llama.cpp/mcp-images.patch) is a separate engine source artifact. It requires a compatible engine, a vision model and matching projector; the chat button does not enable those capabilities. See the qualification boundary in [Linux feature parity](docs/linux-feature-parity.md#optional-mcp-image-patch).
 
 ## Key Files to Understand
 
@@ -273,7 +267,7 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 
 ## Troubleshooting
 
-### General
+### Legacy shell workflows
 - **Commands fail silently:** Check logs with menu option 9, or manually: `tail -f {platform}/logs/*.log` (macOS: `logs/` of the directory you ran from; Windows writes no logs)
 - **Port already in use:** Kill existing server (`pkill -f mlx_lm.server` on macOS, or use `--port 8081`)
 - **Stale cache:** Run menu option 8 (clean/reset) to remove build artifacts (macOS: the venv) or runtime state files; presets are kept. On Windows its `call common.bat :reset_*` / `:delete_*` lines remove nothing
@@ -299,7 +293,8 @@ Traveller AI's own desktop wrapper lives in the sibling `Traveller_AI/` repo and
 
 - **Platform docs:** See `{platform}/README.md` for hardware-specific configuration
 - **Development history:** See `docs/history.md` for known issues and architectural decisions
-- **Traveller AI integration:** Server exposes OpenAI-compatible API — see Traveller AI repo for client usage
+- **Client integration:** Use llama-server's built-in chat or an OpenAI-compatible API client
+- **Desktop transfer:** See `docs/linux-feature-parity.md` for source history, user workflows and unfinished Windows milestones
 - **Model sources:** Models downloaded from Hugging Face Hub (require authentication for private models)
 
 
@@ -314,10 +309,10 @@ Auto-loaded context lives in skills instead of inline in this file. Load the rel
 | shell_tui_conventions | Editing any `.sh`, `.zsh`, or `.bat` file in `mac/`, `Linux-AMD/`, or `Windows-Nvidia/` |
 | shell_tui_ops | Configuring env vars (`MODEL_DIR`, `VENV_DIR`, etc.) or following per-platform deployment steps |
 
-### Traveller AI project (sibling repo at `Traveller_AI/`)
+### Historical external client (Traveller AI repository only)
 | Skill | Invoke When |
 |-------|-------------|
-| TAI_desktop_wrap | Working on Traveller AI's Tauri desktop wrapper, `HerdBanner` component, `model-router.ts`, or the planned Phase 3 (provider abstraction) / Phase 4 (image generation) work |
+| TAI_desktop_wrap | Working in the separate Traveller AI repository; consult that repository's current instructions, not the Herd desktop workflow |
 
 ### Legacy per-language skills (shell TUIs)
 | Skill | Invoke When |
@@ -328,7 +323,7 @@ Auto-loaded context lives in skills instead of inline in this file. Load the rel
 | mlx | MLX inference engine integration on Apple Silicon |
 | llama-cpp | llama.cpp inference for AMD Vulkan and NVIDIA CUDA |
 | python | Python runtime + huggingface_hub model management |
-| node | Node.js runtime for Traveller AI integration |
+| node | Legacy script client tooling; Herd itself uses Node.js for Vite and frontend development |
 | cmake | CMake build configuration for llama.cpp |
 | ollama | Ollama as optional fallback inference engine |
 
@@ -347,5 +342,6 @@ Auto-loaded context lives in skills instead of inline in this file. Load the rel
 | inspecting-search-coverage | Technical and on-page search coverage |
 | adding-structured-signals | Structured data for rich results |
 
-### Memory
-Herd desktop app conventions (sky/cyan/orange palette, 2-click delete, inline `WebkitAppRegion` drag, content-based log classification, Rust orchestration patterns, file locations) live in auto-loaded memory files: `project_herd_desktop.md`, `feedback_herd_design.md`, `reference_herd_paths.md`. These load automatically via the memory system — no invocation needed.
+### Local memory
+
+Some development environments retain historical memory files such as `project_herd_desktop.md`, `feedback_herd_design.md` and `reference_herd_paths.md`. Do not assume they are installed or current. Repository instructions and the linked desktop contracts govern shared development.

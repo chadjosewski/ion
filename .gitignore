@@ -2,6 +2,7 @@
 build/
 */build/
 */llama.cpp/
+!patches/llama.cpp/
 
 # Models (large binary files)
 models/

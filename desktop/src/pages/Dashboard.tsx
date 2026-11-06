@@ -4,26 +4,54 @@ import { serverDisplay, useAppStore } from "../store/appStore";
 import { HardwareCard } from "../components/HardwareCard";
 import { StatusHero } from "../components/StatusHero";
 
+const HARDWARE_POLL_MS = 5000;
+
 export function Dashboard() {
   const status = useAppStore((s) => s.serverStatus);
+  const setPage = useAppStore((s) => s.setPage);
   const server = useAppStore((s) => s.server);
   const display = serverDisplay(server, status);
-  const managedModel = server.config?.model_path.split("/").pop();
+  const managedModel = server.config?.model_path.split(/[\\/]/).pop();
   // The poll's model id is what clients send; until it answers, name the file.
   const activeModel =
     status?.model_id ?? (display === "ready" || display === "stopping" ? managedModel : null);
   // Unset when the platform could not be detected: labels stay neutral then.
-  const engine = useAppStore((s) => s.platform?.engine);
+  const platform = useAppStore((s) => s.platform);
+  const engine = platform?.engine;
   const isLlama = engine === "llamacpp";
+  const backend = platform?.os === "windows" ? "CUDA" : platform?.os === "linux" ? "Vulkan" : null;
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Memory moves as models load and unload: re-read it every few seconds, and
+  // at once when the server starts, stops or another one appears.
   useEffect(() => {
-    api
-      .getHardwareInfo()
-      .then(setHardware)
-      .catch((e) => setError(String(e)));
-  }, []);
+    let cancelled = false;
+    let inFlight = false;
+    const read = () => {
+      if (inFlight) return;
+      inFlight = true;
+      api
+        .getHardwareInfo()
+        .then((info) => {
+          if (cancelled) return;
+          setHardware(info);
+          setError(null);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(String(e));
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    read();
+    const timer = setInterval(read, HARDWARE_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [display]);
 
   return (
     <div className="px-8 py-6">
@@ -56,10 +84,12 @@ export function Dashboard() {
             <>
               <div className="text-lg font-semibold mb-1 truncate">{activeModel}</div>
               <div className="text-xs text-zinc-400">
-                {display === "external"
+                {display === "autostart"
+                  ? "Served by Herd's auto-start"
+                  : display === "external"
                   ? "Served by a server Herd does not manage"
                   : engine
-                  ? `Serving via ${isLlama ? "llama.cpp (Vulkan)" : "MLX"}`
+                  ? `Serving via ${isLlama ? `llama.cpp${backend ? ` (${backend})` : ""}` : "MLX"}`
                   : "Serving requests"}
               </div>
             </>
@@ -76,14 +106,11 @@ export function Dashboard() {
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">Quick actions</div>
           <div className="space-y-2">
-            <button className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
+            <button onClick={() => setPage("models")} className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
               Download a new model
             </button>
-            <button className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
+            <button onClick={() => setPage("server")} className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
               Switch model
-            </button>
-            <button className="w-full text-left px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700/70 rounded-lg border border-zinc-700">
-              Open Traveller AI
             </button>
           </div>
         </div>

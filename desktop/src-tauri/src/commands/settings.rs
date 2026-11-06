@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::SocketAddr;
 use std::path::PathBuf;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
 use tauri::State;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -96,6 +97,14 @@ pub enum AutostartInstall {
         autostart: AutostartStatus,
         conflict: String,
     },
+}
+
+/// Herd's auto-start job, found serving on a port.
+#[derive(Debug, Serialize)]
+pub struct AutostartServer {
+    /// "herd-server.service" (Linux) or "com.herd.app" (macOS).
+    pub label: String,
+    pub preset_name: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -402,6 +411,45 @@ pub async fn uninstall_autostart() -> HerdResult<AutostartStatus> {
     uninstall_autostart_impl().await
 }
 
+/// Stop the auto-start job's server. It stays installed, so it starts again
+/// at the next login.
+#[tauri::command]
+pub async fn stop_autostart_server() -> HerdResult<()> {
+    stop_autostart_impl().await
+}
+
+/// Herd's auto-start job when it is what listens at `peer`. Matched by the
+/// job's main process, so another server on the port (the TUI's unit, another
+/// app) is never taken for it.
+pub(crate) async fn autostart_serving(peer: SocketAddr) -> Option<AutostartServer> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let pid = autostart_main_pid().await?;
+        if !pid_listens_on(pid, peer).await {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        let (path, marker, suffix, label) =
+            (systemd_unit_path().ok()?, "# herd-preset:", "", SYSTEMD_UNIT);
+        #[cfg(target_os = "macos")]
+        let (path, marker, suffix, label) = (
+            launchagent_plist_path().ok()?,
+            "<!-- herd-preset:",
+            "-->",
+            LAUNCHAGENT_LABEL,
+        );
+        Some(AutostartServer {
+            label: label.to_string(),
+            preset_name: read_bound_preset(&path, marker, suffix),
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = peer;
+        None
+    }
+}
+
 // ------------------------------------------------------------------------
 // macOS: LaunchAgent
 // ------------------------------------------------------------------------
@@ -464,17 +512,9 @@ async fn install_autostart_impl(
     _state: &AppState,
     _confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
-    let preset = default_preset_config()?;
+    let preset = blocking(default_preset_config).await?;
 
-    let python = crate::engine::mlx::try_venv_dir()?
-        .ok_or_else(|| HerdError::System("no home dir".into()))?
-        .join("bin/python");
-    if !python.exists() {
-        return Err(HerdError::System(format!(
-            "venv python not found at {}. Run setup first.",
-            python.display()
-        )));
-    }
+    let python = blocking(autostart_python).await?;
 
     let plist_path = launchagent_plist_path()?;
 
@@ -546,6 +586,21 @@ async fn install_autostart_impl(
     })
 }
 
+/// The configured environment may live on a network share.
+#[cfg(target_os = "macos")]
+fn autostart_python() -> HerdResult<PathBuf> {
+    let python = crate::engine::mlx::try_venv_dir()?
+        .ok_or_else(|| HerdError::System("no home dir".into()))?
+        .join("bin/python");
+    if !python.exists() {
+        return Err(HerdError::System(format!(
+            "venv python not found at {}. Run setup first.",
+            python.display()
+        )));
+    }
+    Ok(python)
+}
+
 #[cfg(target_os = "macos")]
 async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
     let plist_path = launchagent_plist_path()?;
@@ -568,10 +623,95 @@ async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
     autostart_status().await
 }
 
-// Minimal libc getuid shim — avoid adding the libc crate for one call.
+/// How long launchctl or lsof may take during the port poll.
+#[cfg(target_os = "macos")]
+const LAUNCHD_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a stop waits for the booted-out server to exit.
+#[cfg(target_os = "macos")]
+const AUTOSTART_EXIT_WAIT: Duration = Duration::from_secs(15);
+
+/// `program args` with its output, or None when it fails to run in time.
+#[cfg(target_os = "macos")]
+async fn query_output(program: &str, args: &[&str]) -> Option<std::process::Output> {
+    let run = Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    tokio::time::timeout(LAUNCHD_QUERY_TIMEOUT, run).await.ok()?.ok()
+}
+
+/// The job's PID, from `launchctl list <label>`; None when it is not running.
+#[cfg(target_os = "macos")]
+async fn autostart_main_pid() -> Option<u32> {
+    let out = query_output("launchctl", &["list", LAUNCHAGENT_LABEL]).await?;
+    if !out.status.success() {
+        return None;
+    }
+    serving::launchctl_pid(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(target_os = "macos")]
+async fn pid_listens_on(pid: u32, peer: SocketAddr) -> bool {
+    let pid = pid.to_string();
+    let family = if peer.is_ipv4() { 4 } else { 6 };
+    let selector = format!("-i{family}TCP:{}", peer.port());
+    query_output("lsof", &["-nP", "-a", "-p", &pid, &selector, "-sTCP:LISTEN", "-Fn"])
+        .await
+        .is_some_and(|o| o.status.success() && serving::lsof_listens_on(&String::from_utf8_lossy(&o.stdout), peer))
+}
+
+/// The job has KeepAlive, so `launchctl stop` would only restart it: boot it
+/// out instead. The plist stays and loads again at the next login.
+#[cfg(target_os = "macos")]
+async fn stop_autostart_impl() -> HerdResult<()> {
+    let pid = autostart_main_pid().await;
+    booted_out().await?;
+    // bootout returns once the job is unloaded, while the server may still
+    // hold the port: until it exits, the poll would show it as external.
+    if let Some(pid) = pid {
+        let deadline = tokio::time::Instant::now() + AUTOSTART_EXIT_WAIT;
+        while unsafe { kill(pid as i32, 0) } == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn booted_out() -> HerdResult<()> {
+    let uid = unsafe { libc_getuid() };
+    let booted_out = Command::new("launchctl")
+        .args(["bootout", &format!("gui/{uid}/{LAUNCHAGENT_LABEL}")])
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if booted_out {
+        return Ok(());
+    }
+    let plist_path = launchagent_plist_path()?;
+    let unloaded = Command::new("launchctl")
+        .args(["unload", plist_path.to_string_lossy().as_ref()])
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if unloaded {
+        Ok(())
+    } else {
+        Err(HerdError::System(format!(
+            "launchctl could not stop {LAUNCHAGENT_LABEL}. Check /tmp/herd-server.err"
+        )))
+    }
+}
+
+// Minimal libc shims — avoid adding the libc crate for two calls.
 #[cfg(target_os = "macos")]
 extern "C" {
     fn getuid() -> u32;
+    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -596,6 +736,17 @@ const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(30);
 /// server that fails at once shows as failed rather than running.
 #[cfg(target_os = "linux")]
 const START_SETTLE: Duration = Duration::from_secs(1);
+
+/// The installed auto-start file's text, or None when none is installed.
+pub(crate) fn autostart_text() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let path = systemd_unit_path().ok()?;
+    #[cfg(target_os = "macos")]
+    let path = launchagent_plist_path().ok()?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let path = PathBuf::new();
+    fs::read_to_string(path).ok()
+}
 
 #[cfg(target_os = "linux")]
 fn systemd_unit_path() -> HerdResult<PathBuf> {
@@ -663,6 +814,55 @@ async fn unit_states() -> std::collections::BTreeMap<String, unit::UnitState> {
     }
 }
 
+/// The unit's main process; None when it is not running.
+#[cfg(target_os = "linux")]
+async fn autostart_main_pid() -> Option<u32> {
+    let out = systemctl_user(&["show", SYSTEMD_UNIT, "--property=MainPID", "--value"])
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&pid| pid != 0)
+}
+
+/// `pid` holds a socket listening at `peer`: the listeners' inodes from
+/// /proc/net/tcp{,6}, matched against the process's fds.
+#[cfg(target_os = "linux")]
+async fn pid_listens_on(pid: u32, peer: SocketAddr) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let inodes: Vec<u64> = ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .filter_map(|table| fs::read_to_string(table).ok())
+            .flat_map(|text| serving::listen_inodes(&text, peer))
+            .collect();
+        if inodes.is_empty() {
+            return false;
+        }
+        let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+            return false;
+        };
+        fds.flatten()
+            .filter_map(|fd| fs::read_link(fd.path()).ok())
+            .filter_map(|link| serving::socket_inode(&link.to_string_lossy()))
+            .any(|inode| inodes.contains(&inode))
+    }).await.unwrap_or(false)
+}
+
+/// The unit stays enabled, so it starts again at the next login.
+#[cfg(target_os = "linux")]
+async fn stop_autostart_impl() -> HerdResult<()> {
+    systemctl_ok(
+        &["stop", SYSTEMD_UNIT],
+        &format!("Check: journalctl --user -u {SYSTEMD_UNIT}"),
+    )
+    .await
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
     let unit_path = systemd_unit_path()?;
@@ -701,7 +901,7 @@ async fn install_autostart_impl(
     use crate::commands::server::{host_port, port_in_use};
     use crate::state::ServerPhase;
 
-    let preset = default_preset_config()?;
+    let preset = blocking(default_preset_config).await?;
     let (host, port) = (preset.host.clone(), preset.port);
     // Building the engine's command can probe llama-server --help, which blocks.
     let unit = tokio::task::spawn_blocking(move || herd_unit_text(&preset))
@@ -725,6 +925,9 @@ async fn install_autostart_impl(
     let unit_path = systemd_unit_path()?;
     fs::write(&unit_path, unit)?;
     systemctl_ok(&["daemon-reload"], "Is a systemd user session running?").await?;
+    // systemd keeps a failed result across daemon-reload; the status read
+    // below would show the old unit's failure as the new one's.
+    let _ = systemctl_user(&["reset-failed", SYSTEMD_UNIT]).await;
 
     let logs = format!("Check: journalctl --user -u {SYSTEMD_UNIT}");
     systemctl_ok(&["enable", SYSTEMD_UNIT], &logs).await?;
@@ -822,6 +1025,8 @@ async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
 
     if unit_path.exists() {
         let _ = systemctl_user(&["disable", "--now", SYSTEMD_UNIT]).await;
+        // A stop that timed out leaves the unit failed, and that outlives the file.
+        let _ = systemctl_user(&["reset-failed", SYSTEMD_UNIT]).await;
         fs::remove_file(&unit_path)?;
         let _ = systemctl_user(&["daemon-reload"]).await;
     }
@@ -1148,6 +1353,110 @@ async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
     autostart_status().await
 }
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+async fn stop_autostart_impl() -> HerdResult<()> {
+    Err(HerdError::System(
+        "Auto-start is not supported on this platform.".into(),
+    ))
+}
+
+/// Finding the auto-start job's listener: /proc/net/tcp and `launchctl list`
+/// parsing. Free of I/O, so it is tested on every platform.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) mod serving {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    /// TCP state LISTEN in /proc/net/tcp.
+    const LISTEN: &str = "0A";
+
+    /// Inodes of the sockets listening at `peer` in a /proc/net/tcp or tcp6
+    /// table: "sl local_address rem_address st … uid timeout inode …".
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn listen_inodes(table: &str, peer: SocketAddr) -> Vec<u64> {
+        table
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let bound = proc_address(fields.get(1)?)?;
+                if *fields.get(3)? != LISTEN || !listener_matches(bound, peer) {
+                    return None;
+                }
+                fields.get(9)?.parse().ok()
+            })
+            .collect()
+    }
+
+    /// /proc prints each address word as a native-endian u32, and the port
+    /// as a hexadecimal number. Reject malformed rows instead of guessing.
+    fn proc_address(value: &str) -> Option<SocketAddr> {
+        let (address, port) = value.rsplit_once(':')?;
+        let port = u16::from_str_radix(port, 16).ok()?;
+        let ip = match address.len() {
+            8 => IpAddr::V4(Ipv4Addr::from(u32::from_str_radix(address, 16).ok()?.to_ne_bytes())),
+            32 if address.is_ascii() => {
+                let mut bytes = [0u8; 16];
+                for (word, chunk) in address.as_bytes().chunks_exact(8).zip(bytes.chunks_exact_mut(4)) {
+                    let word = std::str::from_utf8(word).ok()?;
+                    chunk.copy_from_slice(&u32::from_str_radix(word, 16).ok()?.to_ne_bytes());
+                }
+                IpAddr::V6(Ipv6Addr::from(bytes))
+            }
+            _ => return None,
+        };
+        Some(SocketAddr::new(ip, port))
+    }
+
+    /// An exact bind or a wildcard of the same family accepts this peer.
+    /// Do not assume an IPv6 wildcard accepts IPv4: IPV6_V6ONLY varies.
+    fn listener_matches(bound: SocketAddr, peer: SocketAddr) -> bool {
+        bound.port() == peer.port()
+            && (bound.ip() == peer.ip()
+                || (bound.is_ipv4() == peer.is_ipv4() && bound.ip().is_unspecified()))
+    }
+
+    /// `lsof -nP -a -p PID -i4TCP:PORT/-i6TCP:PORT -sTCP:LISTEN -Fn`.
+    /// The query constrains the family, so its `*:port` is unambiguous.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn lsof_listens_on(output: &str, peer: SocketAddr) -> bool {
+        output.lines().filter_map(|line| line.strip_prefix('n')).any(|name| {
+            let bound = if let Some(port) = name.strip_prefix("*:") {
+                let Ok(port) = port.parse::<u16>() else { return false; };
+                let wildcard = if peer.is_ipv4() {
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                } else {
+                    IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                };
+                SocketAddr::new(wildcard, port)
+            } else {
+                let Ok(bound) = name.parse::<SocketAddr>() else { return false; };
+                bound
+            };
+            listener_matches(bound, peer)
+        })
+    }
+
+    /// The inode in an fd link such as "socket:[12345]".
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn socket_inode(link: &str) -> Option<u64> {
+        link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+    }
+
+    /// The `"PID" = 1234;` line of `launchctl list <label>`; absent while the
+    /// job is loaded but not running.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn launchctl_pid(text: &str) -> Option<u32> {
+        text.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("\"PID\" = ")?
+                .trim_end_matches(';')
+                .trim()
+                .parse()
+                .ok()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1162,6 +1471,7 @@ mod tests {
         assert!(super::merge_settings(Some("broken json"), &settings).is_err());
     }
 
+    use super::serving::{launchctl_pid, listen_inodes, lsof_listens_on, socket_inode};
     use super::unit::{
         exec_program, parse_show, systemd_env_quote, systemd_quote, tui_conflict, unit_text,
         UnitState, WAIT_SCRIPT,
@@ -1541,5 +1851,69 @@ mod tests {
         assert!(looping.contains("is running."), "{looping}");
         let both = tui_conflict(&unit("active", "running", "enabled")).unwrap();
         assert!(both.contains("enabled and running"), "{both}");
+    }
+
+    #[test]
+    fn listen_inodes_match_the_address_and_port_in_the_listen_state_only() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41001 1 0 100 0 0 10 0\n\
+   1: 0100007F:1F90 0100007F:D2A4 01 00000000:00000000 00:00000000 00000000  1000        0 41002 1 0 20 4 30 10 -1\n\
+   2: 0100007F:2694 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41003 1 0 100 0 0 10 0\n\
+   3: 0200007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 41004 1 0 100 0 0 10 0\n";
+        assert_eq!(listen_inodes(table, "127.0.0.1:8080".parse().unwrap()), vec![41001]);
+        assert_eq!(listen_inodes(table, "127.0.0.2:8080".parse().unwrap()), vec![41004]);
+        assert_eq!(listen_inodes(table, "127.0.0.1:9876".parse().unwrap()), vec![41003]);
+        assert!(listen_inodes(table, "127.0.0.1:8081".parse().unwrap()).is_empty());
+        assert!(listen_inodes(table, "[::1]:8080".parse().unwrap()).is_empty());
+        let tcp6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 00000000000000000000000001000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 52001 1 0 100 0 0 10 0\n";
+        assert_eq!(listen_inodes(tcp6, "[::1]:8080".parse().unwrap()), vec![52001]);
+        assert!(listen_inodes(tcp6, "127.0.0.1:8080".parse().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn listen_inodes_only_match_wildcards_of_the_peers_family() {
+        let tables = "sl local_address rem_address st queue timer retrnsmt uid timeout inode\n\
+   0: 00000000:1F90 00000000:0000 0A 0 0 0 1000 0 41001\n\
+   1: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 0 0 0 1000 0 41002\n\
+   2: invalid:1F90 00000000:0000 0A 0 0 0 1000 0 41003\n\
+   3: 00000000:1F90\n";
+        assert_eq!(listen_inodes(tables, "127.0.0.1:8080".parse().unwrap()), vec![41001]);
+        assert_eq!(listen_inodes(tables, "[::1]:8080".parse().unwrap()), vec![41002]);
+        assert!(listen_inodes(tables, "[::1]:8081".parse().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn lsof_listener_fields_match_the_responding_address() {
+        let v4 = "127.0.0.1:8080".parse().unwrap();
+        let v6 = "[::1]:8080".parse().unwrap();
+        assert!(lsof_listens_on("p812\nf7\nn127.0.0.1:8080\n", v4));
+        assert!(!lsof_listens_on("p812\nf7\nn127.0.0.2:8080\n", v4));
+        assert!(lsof_listens_on("p812\nf7\nn[::1]:8080\n", v6));
+        assert!(!lsof_listens_on("p812\nf7\nn[::2]:8080\n", v6));
+        assert!(!lsof_listens_on("p812\nf7\nn[::]:8080\n", v4));
+        assert!(!lsof_listens_on("p812\nf7\nn0.0.0.0:8080\n", v6));
+        // The lsof invocation has already selected the peer's IP family.
+        assert!(lsof_listens_on("p812\nf7\nn*:8080\n", v4));
+        assert!(lsof_listens_on("p812\nf7\nn*:8080\n", v6));
+        for output in ["p812\n", "n*:9090\n", "nlocalhost:8080\n", "n*:invalid\n", "n127.0.0.1:8080->127.0.0.2:60000\n"] {
+            assert!(!lsof_listens_on(output, v4), "{output}");
+        }
+    }
+
+    #[test]
+    fn socket_inode_reads_socket_links_only() {
+        assert_eq!(socket_inode("socket:[41001]"), Some(41001));
+        assert_eq!(socket_inode("pipe:[41001]"), None);
+        assert_eq!(socket_inode("/dev/dri/renderD128"), None);
+    }
+
+    #[test]
+    fn launchctl_pid_is_read_when_the_job_runs() {
+        let running = "{\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n\t\"Label\" = \"com.herd.app\";\n\
+                       \t\"PID\" = 812;\n\t\"LastExitStatus\" = 0;\n};\n";
+        assert_eq!(launchctl_pid(running), Some(812));
+        let loaded = "{\n\t\"Label\" = \"com.herd.app\";\n\t\"LastExitStatus\" = 256;\n};\n";
+        assert_eq!(launchctl_pid(loaded), None);
     }
 }

@@ -1,6 +1,7 @@
 use serde::Serialize;
 #[cfg(not(target_os = "macos"))]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 #[cfg(not(target_os = "macos"))]
 use std::time::Duration;
@@ -50,7 +51,7 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
     // vulkaninfo, the llama-server probes and the model scan block, so they
     // run off the async workers.
     let blocking_settings = app_settings.clone();
-    let (hardware, dependencies, models, integrations) = tokio::task::spawn_blocking(move || {
+    let (hardware, dependencies, models) = tokio::task::spawn_blocking(move || {
         // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
         #[cfg(target_os = "linux")]
         system::refresh_vulkan_probe();
@@ -58,7 +59,6 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
             check_hardware(),
             check_dependencies(&blocking_settings),
             check_models(),
-            check_integrations(),
         )
     })
     .await
@@ -80,10 +80,6 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
         CheckSection {
             title: "Server".to_string(),
             checks: check_server(&app_settings).await,
-        },
-        CheckSection {
-            title: "Integrations".to_string(),
-            checks: integrations,
         },
     ];
 
@@ -129,6 +125,7 @@ fn check(
 }
 
 /// Search PATH for an executable.
+#[cfg(target_os = "linux")]
 fn which(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let paths = std::env::var_os("PATH")?;
@@ -714,7 +711,7 @@ async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
     // The endpoint is host:port as server.rs formats it, IPv6 bracketed.
     let host = app_settings.default_host.clone();
     let port = app_settings.default_port;
-    match server::check_server_status(host.clone(), port).await {
+    match server::probe_server(host.clone(), port, false).await {
         Ok(s) if s.running => {
             checks.push(CheckResult {
                 id: "server_health".into(),
@@ -759,69 +756,6 @@ async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
                 "Install from Settings → Auto-start on login.",
             )),
             _ => checks.push(linux::systemd_autostart_check(&status)),
-        }
-    }
-
-    checks
-}
-
-// ========================================================================
-// Integrations
-// ========================================================================
-
-fn check_integrations() -> Vec<CheckResult> {
-    let mut checks = Vec::new();
-
-    // Node.js — PATH first; GUI apps on macOS get a minimal PATH, so also try Homebrew
-    let mut node = which("node");
-    if node.is_none() && cfg!(target_os = "macos") {
-        node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
-            .iter()
-            .map(PathBuf::from)
-            .find(|p| p.exists());
-    }
-    let node_hint = if cfg!(target_os = "macos") {
-        "Install: brew install node"
-    } else if cfg!(target_os = "linux") {
-        "Install: sudo dnf install nodejs npm"
-    } else {
-        "Install Node.js from https://nodejs.org"
-    };
-    checks.push(check(
-        "node",
-        "Node.js (for Traveller AI)",
-        node.is_some(),
-        CheckStatus::Warn,
-        node.map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Not found".into()),
-        node_hint,
-    ));
-
-    // Traveller AI repo — try a few common spots
-    if let Some(home) = dirs::home_dir() {
-        let candidates = [
-            home.join("Documents/_Repos/Traveller_AI/package.json"),
-            home.join("_Repos/Traveller_AI/package.json"),
-            home.join("Traveller_AI/package.json"),
-        ];
-        let found = candidates.iter().find(|p| p.exists());
-        if let Some(pkg) = found {
-            let dir = pkg.parent().unwrap().to_string_lossy().into_owned();
-            checks.push(CheckResult {
-                id: "traveller_ai".into(),
-                label: "Traveller AI repo".into(),
-                status: CheckStatus::Pass,
-                detail: dir,
-                hint: None,
-            });
-        } else {
-            checks.push(CheckResult {
-                id: "traveller_ai".into(),
-                label: "Traveller AI repo".into(),
-                status: CheckStatus::Warn,
-                detail: "Not found in common locations".into(),
-                hint: Some("Configure the path in Settings (coming in Phase 5).".into()),
-            });
         }
     }
 
@@ -1721,7 +1655,7 @@ mod tests {
 
         fn found(skipped: Vec<String>) -> HerdResult<ServerBinary> {
             Ok(ServerBinary {
-                path: PathBuf::from("/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server"),
+                path: std::path::PathBuf::from("/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server"),
                 source: ServerSource::LlamaManager,
                 skipped,
             })

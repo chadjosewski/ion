@@ -28,16 +28,18 @@ export interface DownloadState {
   bytes_total: number;
   overall_bytes_done: number;
   overall_bytes_total: number;
-  status: "downloading" | "finished" | "error";
+  status: "downloading" | "finished" | "error" | "cancelled";
   error?: string;
 }
 
-/** What the UI shows: Herd's own server phase, or a server Herd does not manage. */
-export type ServerDisplay = ServerPhase | "external";
+/** What the UI shows: Herd's own server phase, its auto-start job's server,
+ *  or a server Herd does not manage. */
+export type ServerDisplay = ServerPhase | "autostart" | "external";
 
 export function serverDisplay(server: ServerState, status: ServerStatus | null): ServerDisplay {
   if (server.phase !== "stopped") return server.phase;
-  return status?.running ? "external" : "stopped";
+  if (!status?.running) return "stopped";
+  return status.autostart ? "autostart" : "external";
 }
 
 /** host:port with IPv6 literals bracketed, as the backend formats endpoints. */
@@ -79,6 +81,9 @@ interface AppState {
   // Port poll (HTTP probe); only spots servers Herd does not manage
   serverStatus: ServerStatus | null;
   setServerStatus: (status: ServerStatus | null) => void;
+  // Bumped by clearServerStatus: a poll begun before it is dropped.
+  statusEpoch: number;
+  clearServerStatus: () => void;
 
   // Managed server lifecycle (get_server_state + server://* events).
   // The apply functions return false for stale updates.
@@ -138,6 +143,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   serverStatus: null,
   setServerStatus: (serverStatus) => set({ serverStatus }),
+  statusEpoch: 0,
+  clearServerStatus: () => set((s) => ({ serverStatus: null, statusEpoch: s.statusEpoch + 1 })),
 
   server: { id: 0, phase: "stopped", config: null, pid: null, stop_error: null },
   applyServerState: (server) => {

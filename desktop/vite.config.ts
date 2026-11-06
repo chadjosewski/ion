@@ -23,7 +23,9 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**"],
+      // .omc/ is Claude session state, rewritten constantly; watching it
+      // reloads the window mid-task.
+      ignored: ["**/src-tauri/**", "**/.omc/**"],
     },
   },
 }));

@@ -6,13 +6,14 @@ use std::fs;
 use std::io;
 use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
+use crate::state::{AppState, ServerPhase, ServerState};
 use crate::{HerdError, HerdResult};
 
 // ========================================================================
@@ -111,6 +112,9 @@ pub enum DownloadOutcome {
     /// llama.cpp with no quant filter, which fetches every file in the repo:
     /// nothing was downloaded. Show the size, then call again with `confirm_all`.
     ConfirmAll { total_files: usize, total_bytes: u64 },
+    /// `cancel_download` stopped it. A `.part` it was writing stays, so
+    /// running it again resumes.
+    Cancelled,
 }
 
 // ========================================================================
@@ -191,31 +195,43 @@ fn part_key(repo_path: &str) -> String {
 /// Discovery shows their models as downloading, and deletes leave them alone.
 static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-static ACTIVE_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
+static DOWNLOADS: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 /// A whole download, including metadata requests, MLX and gaps between files.
 /// Register under the same mutex used to save paths, before resolving the root.
-struct DownloadActivity<'a>(&'a AtomicUsize);
+struct DownloadActivity<'a> {
+    registry: &'a Mutex<Option<Arc<AtomicBool>>>,
+    cancel: Arc<AtomicBool>,
+}
 
 impl<'a> DownloadActivity<'a> {
-    fn begin(counter: &'a AtomicUsize) -> HerdResult<Self> {
+    fn begin(registry: &'a Mutex<Option<Arc<AtomicBool>>>) -> HerdResult<Self> {
         let _storage = crate::paths::storage_mutex()
             .lock()
             .map_err(|_| HerdError::System("path storage lock is poisoned; restart Herd".into()))?;
-        counter.fetch_add(1, Ordering::AcqRel);
-        Ok(Self(counter))
+        let mut active = registry.lock()
+            .map_err(|_| HerdError::System("download state is unavailable; restart Herd".into()))?;
+        if active.is_some() {
+            return Err(HerdError::Server("A model download is already active. Cancel it or wait for it to finish.".into()));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *active = Some(cancel.clone());
+        Ok(Self { registry, cancel })
     }
 }
 
 impl Drop for DownloadActivity<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut active = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        if active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) {
+            *active = None;
+        }
     }
 }
 
 /// Call while holding paths::storage_mutex when deciding whether paths may change.
 pub(crate) fn any_download_active() -> bool {
-    ACTIVE_DOWNLOADS.load(Ordering::Acquire) != 0
+    DOWNLOADS.lock().map(|active| active.is_some()).unwrap_or(true)
 }
 
 fn writing() -> MutexGuard<'static, BTreeSet<PathBuf>> {
@@ -537,19 +553,154 @@ pub(crate) fn model_inventory() -> HerdResult<(PathBuf, Vec<ModelEntry>)> {
 }
 
 #[tauri::command]
-pub async fn delete_model(path: String) -> HerdResult<()> {
-    tokio::task::spawn_blocking(move || delete_model_sync(&path))
+pub async fn delete_model(state: State<'_, AppState>, path: String) -> HerdResult<()> {
+    let admission = state.path_change_lock.clone().lock_owned().await;
+    let herd = state.server.lock().await.snapshot();
+    tokio::task::spawn_blocking(move || {
+        let _admission = admission;
+        delete_model_sync(&path, &herd)
+    })
         .await
         .map_err(|e| HerdError::System(format!("model deletion stopped: {e}")))?
 }
 
-fn delete_model_sync(path: &str) -> HerdResult<()> {
+fn delete_model_sync(path: &str, herd: &ServerState) -> HerdResult<()> {
     let _storage = crate::paths::storage_mutex()
         .lock()
         .map_err(|_| HerdError::System("path storage lock is poisoned; restart Herd".into()))?;
+    if any_download_active() {
+        return Err(HerdError::System("Wait for the active download to finish or cancel before deleting a model.".into()));
+    }
+    refuse_serving_model(path, herd, &running_model_processes(herd.pid))?;
     let dir = models_dir()?;
     let listed = ActiveEngine::discover_all(&dir)?;
     delete_listed_model(&dir, path, &listed)
+}
+
+/// What uses the model at `path` now, for the delete confirm to name: Herd's
+/// server, any other server process started with it, presets, and the
+/// auto-start file. Empty when nothing does.
+#[tauri::command]
+pub async fn model_usage(state: State<'_, AppState>, path: String) -> HerdResult<Vec<String>> {
+    let herd = state.server.lock().await.snapshot();
+    tokio::task::spawn_blocking(move || model_usage_sync(&path, &herd))
+        .await
+        .map_err(|e| HerdError::System(format!("model usage check stopped: {e}")))?
+}
+
+fn model_usage_sync(path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
+    // Advisory only: the preset reader owns its storage lock, and deletion
+    // rechecks active use under its own lock before touching files.
+    let target = Path::new(&path);
+    let mut uses = serving_model_uses(target, herd, &running_model_processes(herd.pid));
+
+    let store = crate::commands::presets::list_presets_sync()?;
+    for preset in &store.presets {
+        if same_model(Path::new(&preset.model_path), target) {
+            let default = store.default_id.as_deref() == Some(preset.id.as_str());
+            uses.push(format!(
+                "preset \"{}\"{} loads it",
+                preset.name,
+                if default { " (the default)" } else { "" }
+            ));
+        }
+    }
+
+    if crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)) {
+        uses.push("auto-start loads it at login".to_string());
+    }
+    Ok(uses)
+}
+
+struct ModelProcess {
+    name: String,
+    pid: u32,
+    model: String,
+}
+
+fn serving_model_uses(target: &Path, herd: &ServerState, processes: &[ModelProcess]) -> Vec<String> {
+    let mut uses = Vec::new();
+    if herd.phase != ServerPhase::Stopped
+        && herd.config.as_ref().is_some_and(|c| same_model(Path::new(&c.model_path), target))
+    {
+        uses.push("Herd's server is running it".to_string());
+    }
+
+    for process in processes {
+        if same_model(Path::new(&process.model), target) {
+            uses.push(format!("{} (pid {}) is serving it", process.name, process.pid));
+        }
+    }
+    uses
+}
+
+fn refuse_serving_model(path: &str, herd: &ServerState, processes: &[ModelProcess]) -> HerdResult<()> {
+    let uses = serving_model_uses(Path::new(path), herd, processes);
+    if !uses.is_empty() {
+        return Err(HerdError::System(format!(
+            "Stop the server before deleting this model: {}", uses.join("; ")
+        )));
+    }
+    Ok(())
+}
+
+fn running_model_processes(herd_pid: Option<u32>) -> Vec<ModelProcess> {
+    let mut found = Vec::new();
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    for (pid, process) in sys.processes() {
+        if Some(pid.as_u32()) == herd_pid {
+            continue;
+        }
+        let cmd: Vec<String> = process
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let name = process.name().to_string_lossy();
+        if is_server_process(&name, &cmd) {
+            if let Some(model) = model_arg(&cmd) {
+                found.push(ModelProcess { name: name.into_owned(), pid: pid.as_u32(), model: model.into() });
+            }
+        }
+    }
+    found
+}
+
+fn is_server_process(name: &str, cmd: &[String]) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "llama-server" | "llama-server.exe" | "mlx_lm.server")
+        || cmd.iter().any(|word| word == "mlx_lm.server")
+}
+
+/// The model a server command line loads: the word after `--model` or `-m`,
+/// or the value of `--model=`.
+fn model_arg(cmd: &[String]) -> Option<&str> {
+    let mut words = cmd.iter();
+    while let Some(word) = words.next() {
+        if word == "--model" {
+            return words.next().map(String::as_str);
+        }
+        if let Some(value) = word.strip_prefix("--model=") {
+            return Some(value);
+        }
+    }
+    // Python's `-m mlx_lm.server` names a module, not a model. Prefer the
+    // explicit long option above, then accept llama.cpp's short option.
+    cmd.windows(2)
+        .find(|pair| pair[0] == "-m" && pair[1] != "mlx_lm.server")
+        .map(|pair| pair[1].as_str())
+}
+
+/// Whether two paths name one model: the same file or folder, or shards of
+/// one split set in the same folder (a delete removes the whole set).
+fn same_model(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (canon(a), canon(b));
+    if a == b {
+        return true;
+    }
+    let shard = |p: &Path| p.file_name()?.to_str().and_then(split_shard).map(|s| s.base.to_string());
+    a.parent() == b.parent() && shard(&a).is_some() && shard(&a) == shard(&b)
 }
 
 /// Delete `path`, which must be exactly one of the `listed` models found under
@@ -881,23 +1032,115 @@ pub async fn download_model(
     quant: Option<String>,
     confirm_all: Option<bool>,
 ) -> HerdResult<DownloadOutcome> {
-    let _download = tokio::task::spawn_blocking(|| DownloadActivity::begin(&ACTIVE_DOWNLOADS))
+    let download = tokio::task::spawn_blocking(|| DownloadActivity::begin(&DOWNLOADS))
         .await
         .map_err(|e| HerdError::System(format!("download registration stopped: {e}")))??;
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let result = do_download(&app, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false)).await;
+    let result = do_download(&app, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), &download.cancel).await;
+    if let Err(HerdError::Cancelled) = result {
+        let _ = app.emit("download://cancelled", serde_json::json!({ "repo_id": repo_id }));
+        return Ok(DownloadOutcome::Cancelled);
+    }
     if let Err(e) = &result {
         let _ = app.emit(
             "download://error",
             DownloadErrorEvent {
                 repo_id: repo_id.clone(),
-                message: e.to_string(),
+                // Shown as is: without the "server request failed" prefix.
+                message: match e {
+                    HerdError::Server(message) => message.clone(),
+                    other => other.to_string(),
+                },
             },
         );
     }
     result
+}
+
+/// Stop the running download, keeping what it has written.
+#[tauri::command]
+pub fn cancel_download() {
+    request_cancel(&DOWNLOADS);
+}
+
+fn request_cancel(registry: &Mutex<Option<Arc<AtomicBool>>>) {
+    if let Some(flag) = registry.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        flag.store(true, Ordering::Release);
+    }
+}
+
+/// `Cancelled` once `cancel_download` has been called.
+fn check_cancel(cancel: &AtomicBool) -> HerdResult<()> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(HerdError::Cancelled);
+    }
+    Ok(())
+}
+
+/// How often a download waiting on the network checks its own cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(500);
+
+/// The next chunk of `stream`, or None at its end or once cancelled; a stalled
+/// stream still sees the cancel within `CANCEL_POLL`.
+async fn next_chunk<S: futures_util::Stream + Unpin>(stream: &mut S, cancel: &AtomicBool) -> Option<S::Item> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Ok(next) = tokio::time::timeout(CANCEL_POLL, stream.next()).await {
+            return next;
+        }
+    }
+}
+
+/// Cancel only network futures. Disk writes still finish/flush before the
+/// activity guard is released, so path changes cannot race pending writes.
+async fn cancellable_network<T>(cancel: &AtomicBool, work: impl std::future::Future<Output = HerdResult<T>>) -> HerdResult<T> {
+    check_cancel(cancel)?;
+    tokio::select! {
+        result = work => result,
+        _ = async {
+            while !cancel.load(Ordering::Acquire) {
+                tokio::time::sleep(CANCEL_POLL).await;
+            }
+        } => Err(HerdError::Cancelled),
+    }
+}
+
+async fn write_download_stream<S, C, E>(
+    stream: &mut S,
+    out: &mut tokio::fs::File,
+    cancel: &AtomicBool,
+    mut advanced: impl FnMut(usize),
+) -> HerdResult<()>
+where
+    S: futures_util::Stream<Item = Result<C, E>> + Unpin,
+    C: AsRef<[u8]>,
+    E: std::fmt::Display,
+{
+    let mut stream_result = Ok(());
+    while let Some(chunk) = next_chunk(stream, cancel).await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                stream_result = Err(HerdError::Server(format!("stream error: {e}")));
+                break;
+            }
+        };
+        if let Err(e) = out.write_all(chunk.as_ref()).await {
+            stream_result = Err(e.into());
+            break;
+        }
+        advanced(chunk.as_ref().len());
+    }
+    // Finish queued filesystem work even on a network/write error before
+    // releasing the download admission and exposing these bytes to a resume.
+    out.flush().await?;
+    out.sync_all().await?;
+    stream_result?;
+    check_cancel(cancel)
 }
 
 /// One file of a download: its path in the repo, where it goes, and its size
@@ -950,7 +1193,9 @@ async fn do_download(
     repo_id: &str,
     quant: Option<&str>,
     confirm_all: bool,
+    cancel: &AtomicBool,
 ) -> HerdResult<DownloadOutcome> {
+    check_cancel(cancel)?;
     let checked = ActiveEngine::KIND == "llamacpp";
     let models = tokio::task::spawn_blocking(models_dir)
         .await
@@ -974,17 +1219,17 @@ async fn do_download(
 
     // 1. The commit to fetch from, and its file tree
     let revision = if checked {
-        main_commit(&client, token, repo_id).await?
+        cancellable_network(cancel, main_commit(&client, token, repo_id)).await?
     } else {
         "main".to_string()
     };
     let tree_url =
         format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true");
-    let tree: Vec<HfTreeEntry> = hf_api_get(&client, token, &tree_url, repo_id, "tree listing")
-        .await?
-        .json()
-        .await
-        .map_err(|e| HerdError::Server(format!("tree parse failed: {e}")))?;
+    let tree: Vec<HfTreeEntry> = cancellable_network(cancel, async {
+        hf_api_get(&client, token, &tree_url, repo_id, "tree listing")
+            .await?.json().await
+            .map_err(|e| HerdError::Server(format!("tree parse failed: {e}")))
+    }).await?;
 
     // 2. Pick the files and where they go
     let selected = select_files(&tree, quant);
@@ -1022,6 +1267,7 @@ async fn do_download(
         // The repo folder may itself link to another drive.
         let lands_on = if target.is_dir() { &target } else { &models };
         ensure_disk_space(lands_on, bytes_still_needed(&files, &steps)).await?;
+        check_cancel(cancel)?;
         if quant.is_none() && !confirm_all {
             return Ok(DownloadOutcome::ConfirmAll {
                 total_files,
@@ -1030,6 +1276,7 @@ async fn do_download(
         }
         checked_download = Some((manifest, steps));
     }
+    check_cancel(cancel)?;
     create_download_target(&target)?;
 
     let _ = app.emit(
@@ -1061,16 +1308,20 @@ async fn do_download(
             base_url: format!("https://huggingface.co/{repo_id}/resolve/{revision}/"),
             target: &target,
             manifest,
+            cancel,
         };
         for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
+            check_cancel(cancel)?;
             download.fetch(file, step, idx + 1, &mut progress).await?;
         }
     } else {
         for (idx, file) in files.iter().enumerate() {
-            fetch_direct(&stream_client, token, repo_id, file, idx + 1, &mut progress).await?;
+            check_cancel(cancel)?;
+            fetch_direct(&stream_client, token, repo_id, file, idx + 1, &mut progress, cancel).await?;
         }
     }
 
+    check_cancel(cancel)?;
     let local_path = target.to_string_lossy().into_owned();
     let _ = app.emit(
         "download://finished",
@@ -1208,6 +1459,7 @@ struct CheckedDownload<'a> {
     base_url: String,
     target: &'a Path,
     manifest: Manifest,
+    cancel: &'a AtomicBool,
 }
 
 impl CheckedDownload<'_> {
@@ -1290,7 +1542,8 @@ impl CheckedDownload<'_> {
         progress: &mut Progress<'_>,
     ) -> HerdResult<()> {
         let url = format!("{}{}", self.base_url, file.repo_path);
-        let (resp, from) = open_from(self.client, &url, self.token, have, file.repo_path).await?;
+        let (resp, from) = cancellable_network(self.cancel,
+            open_from(self.client, &url, self.token, have, file.repo_path)).await?;
         let file_total = file
             .size
             .unwrap_or_else(|| from + resp.content_length().unwrap_or(0));
@@ -1304,24 +1557,18 @@ impl CheckedDownload<'_> {
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now();
 
-        while let Some(chunk_res) = stream.next().await {
-            let chunk = chunk_res
-                .map_err(|e| HerdError::Server(format!("stream error: {e}")))?;
-            out.write_all(&chunk).await?;
-            file_done += chunk.len() as u64;
-            progress.overall_done += chunk.len() as u64;
-
+        let result = write_download_stream(&mut stream, &mut out, self.cancel, |bytes| {
+            file_done += bytes as u64;
+            progress.overall_done += bytes as u64;
             if last_emit.elapsed() > Duration::from_millis(250) {
                 progress.emit(file.repo_path, index, file_done, file_total);
                 last_emit = Instant::now();
             }
-        }
-
-        out.flush().await?;
-        out.sync_all().await?;
+        }).await;
         // Final per-file emit
         progress.emit(file.repo_path, index, file_done, file_total);
-        Ok(())
+        // What was written stays in the .part for the next run to resume.
+        result
     }
 }
 
@@ -1381,6 +1628,7 @@ async fn fetch_direct(
     file: &PlannedFile<'_>,
     index: usize,
     progress: &mut Progress<'_>,
+    cancel: &AtomicBool,
 ) -> HerdResult<()> {
     // Ensure parent dirs exist (repo files can be nested)
     if let Some(parent) = file.local.parent() {
@@ -1394,7 +1642,7 @@ async fn fetch_direct(
     }
 
     let url = format!("https://huggingface.co/{repo_id}/resolve/main/{}", file.repo_path);
-    let resp = request_from(client, &url, token, 0).await?;
+    let resp = cancellable_network(cancel, request_from(client, &url, token, 0)).await?;
     let resp = whole_file(resp, file.repo_path, token.is_some())?;
     let actual_total = resp.content_length().unwrap_or(size_hint);
     let mut stream = resp.bytes_stream();
@@ -1402,23 +1650,17 @@ async fn fetch_direct(
     let mut file_done: u64 = 0;
     let mut last_emit = Instant::now();
 
-    while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res
-            .map_err(|e| HerdError::Server(format!("stream error: {e}")))?;
-        out.write_all(&chunk).await?;
-        file_done += chunk.len() as u64;
-        progress.overall_done += chunk.len() as u64;
-
+    let result = write_download_stream(&mut stream, &mut out, cancel, |bytes| {
+        file_done += bytes as u64;
+        progress.overall_done += bytes as u64;
         if last_emit.elapsed() > Duration::from_millis(250) {
             progress.emit(file.repo_path, index, file_done, actual_total);
             last_emit = Instant::now();
         }
-    }
-
-    out.flush().await?;
+    }).await;
     // Final per-file emit
     progress.emit(file.repo_path, index, file_done, actual_total);
-    Ok(())
+    result
 }
 
 /// GET a repo file, from byte `from` on when that is above zero.
@@ -1623,53 +1865,69 @@ mod tests {
     }
 
     #[test]
-    fn download_activity_spans_all_work_and_releases_on_error() {
-        let count = AtomicUsize::new(0);
-        let first = DownloadActivity::begin(&count).unwrap();
-        assert_eq!(count.load(Ordering::Acquire), 1);
+    fn download_activity_is_singleton_and_releases_on_error() {
+        let registry = Mutex::new(None);
+        let first = DownloadActivity::begin(&registry).unwrap();
+        assert!(registry.lock().unwrap().is_some());
+        assert!(DownloadActivity::begin(&registry).is_err());
+        drop(first);
         let result = (|| -> HerdResult<()> {
-            let _second = DownloadActivity::begin(&count)?;
-            assert_eq!(count.load(Ordering::Acquire), 2);
+            let _download = DownloadActivity::begin(&registry)?;
             Err(HerdError::System("metadata request failed".into()))
         })();
         assert!(result.is_err());
-        assert_eq!(count.load(Ordering::Acquire), 1);
+        assert!(registry.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn idle_and_old_cancellation_cannot_poison_the_next_download() {
+        let registry = Mutex::new(None);
+        request_cancel(&registry);
+        let first = DownloadActivity::begin(&registry).unwrap();
+        assert!(check_cancel(&first.cancel).is_ok());
+        let old_flag = first.cancel.clone();
+        request_cancel(&registry);
+        assert!(matches!(check_cancel(&first.cancel), Err(HerdError::Cancelled)));
+        // Cancellation is a request, not completion: admission stays occupied.
+        assert!(DownloadActivity::begin(&registry).is_err());
         drop(first);
-        assert_eq!(count.load(Ordering::Acquire), 0);
+        let next = DownloadActivity::begin(&registry).unwrap();
+        old_flag.store(true, Ordering::Release);
+        assert!(check_cancel(&next.cancel).is_ok());
     }
 
     #[tokio::test]
     async fn download_activity_releases_on_cancellation() {
-        let count = AtomicUsize::new(0);
+        let registry = Mutex::new(None);
         let work = async {
-            let _download = DownloadActivity::begin(&count).unwrap();
+            let _download = DownloadActivity::begin(&registry).unwrap();
             std::future::pending::<()>().await;
         };
         assert!(tokio::time::timeout(Duration::from_millis(20), work).await.is_err());
-        assert_eq!(count.load(Ordering::Acquire), 0);
+        assert!(registry.lock().unwrap().is_none());
     }
 
     #[test]
     fn download_registration_waits_for_the_path_save_lock() {
-        let count = AtomicUsize::new(0);
+        let registry = Mutex::new(None);
         let lock = crate::paths::storage_mutex().lock().unwrap();
         std::thread::scope(|scope| {
             let (ready_tx, ready_rx) = std::sync::mpsc::channel();
             let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let counter = &count;
+            let shared = &registry;
             scope.spawn(move || {
-                let _download = DownloadActivity::begin(counter).unwrap();
+                let _download = DownloadActivity::begin(shared).unwrap();
                 ready_tx.send(()).unwrap();
                 done_rx.recv().unwrap();
             });
             assert!(ready_rx.recv_timeout(Duration::from_millis(20)).is_err());
-            assert_eq!(count.load(Ordering::Acquire), 0);
+            assert!(registry.lock().unwrap().is_none());
             drop(lock);
             ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert_eq!(count.load(Ordering::Acquire), 1);
+            assert!(registry.lock().unwrap().is_some());
             done_tx.send(()).unwrap();
         });
-        assert_eq!(count.load(Ordering::Acquire), 0);
+        assert!(registry.lock().unwrap().is_none());
     }
 
     fn tree(entries: &[(&str, u64)]) -> Vec<HfTreeEntry> {
@@ -2055,6 +2313,126 @@ mod tests {
         Ok((from, resp.text().await.unwrap()))
     }
 
+    #[test]
+    fn server_command_lines_name_their_model() {
+        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(model_arg(&words("llama-server --model /m/a.gguf --port 8080")), Some("/m/a.gguf"));
+        assert_eq!(model_arg(&words("llama-server -m /m/a.gguf")), Some("/m/a.gguf"));
+        assert_eq!(model_arg(&words("mlx_lm.server --model=/m/dir")), Some("/m/dir"));
+        assert_eq!(model_arg(&words("python -m mlx_lm.server --model /m/dir")), Some("/m/dir"));
+        assert_eq!(model_arg(&words("python -m mlx_lm.server --model=/m/dir")), Some("/m/dir"));
+        assert_eq!(model_arg(&words("python -m mlx_lm.server")), None);
+        assert_eq!(model_arg(&words("llama-server --port 8080")), None);
+        assert_eq!(model_arg(&words("llama-server --model")), None);
+    }
+
+    #[test]
+    fn shards_of_one_split_set_are_one_model() {
+        let root = TempDir::new("same-model");
+        let dir = root.path();
+        let one = dir.join("M-00001-of-00002.gguf");
+        let two = dir.join("M-00002-of-00002.gguf");
+        assert!(same_model(&one, &one));
+        assert!(same_model(&one, &two));
+        assert!(!same_model(&one, &dir.join("N-00001-of-00002.gguf")));
+        assert!(!same_model(&one, &dir.join("other/M-00002-of-00002.gguf")));
+        assert!(!same_model(&dir.join("a.gguf"), &dir.join("b.gguf")));
+    }
+
+    #[test]
+    fn serving_models_are_refused_in_every_managed_phase_and_for_external_servers() {
+        let root = TempDir::new("serving-model");
+        let one = root.path().join("M-00001-of-00002.gguf");
+        let two = root.path().join("M-00002-of-00002.gguf");
+        let path = one.to_string_lossy().into_owned();
+        let config = serde_json::from_value(serde_json::json!({
+            "model_path": path, "host": "127.0.0.1", "port": 8080
+        })).unwrap();
+        let mut herd = ServerState {
+            id: 1, phase: ServerPhase::Starting, config: Some(config), pid: Some(1234), stop_error: None,
+        };
+        for phase in [ServerPhase::Starting, ServerPhase::Ready, ServerPhase::Stopping] {
+            herd.phase = phase;
+            assert!(refuse_serving_model(&two.to_string_lossy(), &herd, &[]).is_err());
+        }
+        herd.phase = ServerPhase::Stopped;
+        assert!(refuse_serving_model(&path, &herd, &[]).is_ok());
+        let external = [ModelProcess { name: "llama-server.exe".into(), pid: 5678, model: path.clone() }];
+        assert!(refuse_serving_model(&path, &herd, &external).is_err());
+        assert!(refuse_serving_model(&root.path().join("other.gguf").to_string_lossy(), &herd, &external).is_ok());
+        assert!(is_server_process("llama-server.exe", &[]));
+        assert!(is_server_process("python", &["-m".into(), "mlx_lm.server".into()]));
+        assert!(!is_server_process("trainer", &["--model".into(), path]));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_even_a_stalled_stream_or_metadata_request() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut items = futures_util::stream::iter([1, 2]);
+        assert_eq!(next_chunk(&mut items, &cancel).await, Some(1));
+        let later = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            later.store(true, Ordering::Release);
+        });
+        let mut stalled = futures_util::stream::pending::<u8>();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), next_chunk(&mut stalled, &cancel)).await.unwrap(), None);
+        assert_eq!(next_chunk(&mut items, &cancel).await, None);
+        assert!(matches!(check_cancel(&cancel), Err(HerdError::Cancelled)));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let later = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            later.store(true, Ordering::Release);
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2),
+            cancellable_network(&cancel, std::future::pending::<HerdResult<()>>())).await.unwrap();
+        assert!(matches!(result, Err(HerdError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn cancelled_stream_keeps_a_manifested_partial_ready_to_resume() {
+        let root = TempDir::new("cancel-partial");
+        let file = PlannedFile { repo_path: "model.gguf", local: root.path().join("model.gguf"), size: Some(6), oid: Some("same-content") };
+        let part = with_suffix(&file.local, ".part");
+        let mut manifest = Manifest::default();
+        manifest.record(root.path(), part_key(file.repo_path), "same-content").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut out = tokio::fs::File::create(&part).await.unwrap();
+        let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec())]);
+        let result = write_download_stream(&mut chunks, &mut out, &cancel,
+            |_| cancel.store(true, Ordering::Release)).await;
+        drop(out);
+        assert!(matches!(result, Err(HerdError::Cancelled)));
+        assert_eq!(fs::read(&part).unwrap(), b"abc");
+        assert!(!file.local.exists());
+        assert_eq!(file_step(&file, &manifest), FileStep::Resume(3));
+
+        let next_cancel = AtomicBool::new(false);
+        let mut out = tokio::fs::OpenOptions::new().append(true).open(&part).await.unwrap();
+        let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"def".to_vec())]);
+        write_download_stream(&mut chunks, &mut out, &next_cancel, |_| {}).await.unwrap();
+        drop(out);
+        assert_eq!(fs::read(&part).unwrap(), b"abcdef");
+        assert_eq!(file_step(&file, &manifest), FileStep::Rename);
+    }
+
+    #[tokio::test]
+    async fn a_network_error_flushes_the_partial_before_releasing_the_writer() {
+        let root = TempDir::new("error-partial");
+        let part = root.path().join("model.gguf.part");
+        let cancel = AtomicBool::new(false);
+        let mut out = tokio::fs::File::create(&part).await.unwrap();
+        let mut chunks = futures_util::stream::iter([
+            Ok(b"retained".to_vec()),
+            Err(io::Error::new(io::ErrorKind::ConnectionReset, "fixture disconnect")),
+        ]);
+        assert!(write_download_stream(&mut chunks, &mut out, &cancel, |_| {}).await.is_err());
+        drop(out);
+        assert_eq!(fs::read(&part).unwrap(), b"retained");
+    }
+
     #[tokio::test]
     async fn resume_trusts_only_a_206_that_starts_where_the_part_ends() {
         // The rest of the file, as asked for.
@@ -2202,6 +2580,10 @@ mod tests {
 
     #[test]
     fn download_outcome_json() {
+        assert_eq!(
+            serde_json::to_value(DownloadOutcome::Cancelled).unwrap(),
+            serde_json::json!({"status": "cancelled"})
+        );
         let json = serde_json::to_value(DownloadOutcome::ConfirmAll {
             total_files: 3,
             total_bytes: 42,

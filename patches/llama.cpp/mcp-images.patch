@@ -1,0 +1,53 @@
+llama-server: pass MCP image results through to the Web UI
+
+llama-server's MCP bridge (--mcp-servers-config) keeps only the text parts
+of a tool result, so a tool that returns an image, such as mcp-for-blender's
+look, reaches the model as an empty string. With this patch each image part
+becomes a data:<mime>;base64,... line, which the Web UI turns into an image
+attachment for a model loaded with --mmproj.
+
+Made against llama.cpp a4699400e (2026-10-26). Apply and rebuild:
+
+  cd Linux-AMD/llama.cpp
+  git apply ../patches/llama-server-mcp-images.patch
+  cmake --build ../build --target llama-server -j
+
+setup's git pull --ff-only keeps it while upstream leaves server-mcp.cpp
+alone. When upstream changes that file the pull fails and setup builds the
+old source: stash or revert the patch, re-run setup, then re-apply.
+
+diff --git a/tools/server/server-mcp.cpp b/tools/server/server-mcp.cpp
+index 65e39179d..338b37267 100644
+--- a/tools/server/server-mcp.cpp
++++ b/tools/server/server-mcp.cpp
+@@ -194,15 +194,25 @@ static std::string rpc_error_message(const json & resp) {
+ 
+ // normalize an MCP tools/call result to the /tools contract (see README-dev.md):
+ // concat text parts of result.content[], and surface an isError result
++// image parts become a data URL on their own line, which the Web UI turns into an attachment
+ static json mcp_result_to_response(const json & result) {
+     std::string text;
++    auto append = [&text](const std::string & line) {
++        if (!text.empty()) {
++            text += "\n";
++        }
++        text += line;
++    };
+     if (result.contains("content") && result.at("content").is_array()) {
+         for (const auto & part : result.at("content")) {
+-            if (part.is_object() && part.value("type", "") == "text") {
+-                if (!text.empty()) {
+-                    text += "\n";
+-                }
+-                text += part.value("text", "");
++            if (!part.is_object()) {
++                continue;
++            }
++            const std::string type = part.value("type", "");
++            if (type == "text") {
++                append(part.value("text", ""));
++            } else if (type == "image" && !part.value("data", "").empty()) {
++                append("data:" + part.value("mimeType", "image/png") + ";base64," + part.value("data", ""));
+             }
+         }
+     }
