@@ -1,5 +1,7 @@
 mod commands;
 mod engine;
+#[cfg(windows)]
+mod engine_key;
 mod error;
 mod hf_auth;
 mod paths;

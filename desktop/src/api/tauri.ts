@@ -1,7 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+export interface GpuInfo {
+  index: number;
+  name: string;
+  uuid: string;
+  pci_bus_id: string;
+  driver_version: string;
+  memory_total_bytes: number | null;
+  memory_used_bytes: number | null;
+  compute_capability: string | null;
+}
+
 export interface HardwareInfo {
+  /** NVIDIA cards on Windows; empty on other platforms or CIM fallback. */
+  gpus: GpuInfo[];
   cpu_name: string;
   platform_family: string;
   os_name: string;

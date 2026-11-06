@@ -50,8 +50,8 @@ impl Default for Settings {
             default_host: "127.0.0.1".into(),
             default_port: 8080,
             llama_server_path: None,
-            ctx_size: Some(32768),
-            n_gpu_layers: Some(999),
+            ctx_size: Some(if cfg!(windows) { 16384 } else { 32768 }),
+            n_gpu_layers: if cfg!(windows) { None } else { Some(999) },
             threads: None,
             extra_args: None,
             recommended_flags: true,
@@ -1459,6 +1459,25 @@ pub(crate) mod serving {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn platform_defaults_preserve_saved_values() {
+        let defaults = super::Settings::default();
+        assert_eq!(defaults.default_host, "127.0.0.1");
+        assert_eq!(defaults.default_port, 8080);
+        if cfg!(windows) {
+            assert_eq!(defaults.ctx_size, Some(16384));
+            assert_eq!(defaults.n_gpu_layers, None);
+        } else {
+            assert_eq!(defaults.ctx_size, Some(32768));
+            assert_eq!(defaults.n_gpu_layers, Some(999));
+        }
+        let saved: super::Settings = serde_json::from_str(
+            r#"{"ctx_size":32768,"n_gpu_layers":999}"#,
+        ).unwrap();
+        assert_eq!(saved.ctx_size, Some(32768));
+        assert_eq!(saved.n_gpu_layers, Some(999));
+    }
+
     #[test]
     fn saving_defaults_preserves_unknown_settings_after_migration() {
         let mut settings = super::Settings::default();

@@ -35,12 +35,18 @@ const SERVER_EXE: &str = if cfg!(windows) {
     "llama-server"
 };
 
+/// Build used for Windows acceptance; Doctor checks the executable's version,
+/// not merely the folder name returned by discovery.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const PINNED_BUILD: u32 = 12110;
+
 // ========================================================================
 // Locating llama-server
 // ========================================================================
 
 /// Llama-Manager build trees below a root: the current layout (setup.sh
 /// builds into Linux-AMD/build), then the legacy one.
+#[cfg(not(windows))]
 const LLAMA_MANAGER_BUILDS: [&str; 2] = ["Linux-AMD/build/bin", "Linux-AMD/llama.cpp/build/bin"];
 
 /// Where a resolved llama-server binary came from.
@@ -48,8 +54,12 @@ const LLAMA_MANAGER_BUILDS: [&str; 2] = ["Linux-AMD/build/bin", "Linux-AMD/llama
 pub enum ServerSource {
     /// The path set in Settings.
     Settings,
+    /// A versioned Windows installation under Herd's local engines folder.
+    #[cfg(windows)]
+    Engines { build: u32 },
     /// A Llama-Manager build: Linux-AMD/build/bin or the legacy
     /// Linux-AMD/llama.cpp/build/bin.
+    #[cfg_attr(windows, allow(dead_code))] // Windows never searches legacy trees.
     LlamaManager,
     /// The first llama-server on PATH.
     Path,
@@ -61,6 +71,8 @@ impl ServerSource {
     pub fn label(self) -> &'static str {
         match self {
             ServerSource::Settings => "set in Settings",
+            #[cfg(windows)]
+            ServerSource::Engines { .. } => "Herd engines folder",
             ServerSource::LlamaManager => "Llama-Manager build",
             ServerSource::Path => "found on PATH",
             ServerSource::HomeBuild => "~/llama.cpp build",
@@ -91,7 +103,9 @@ impl fmt::Display for ServerBinary {
 
 /// Resolve the llama-server binary, in this order:
 /// 1. the Settings path, which must be an executable file (an error if not);
-/// 2. Llama-Manager's own builds, Linux-AMD/build/bin then the legacy
+/// 2. On Windows, Herd's local engines folder, pinned build first, otherwise
+///    the highest numbered build. Other platforms search Llama-Manager's
+///    own builds, Linux-AMD/build/bin then the legacy
 ///    Linux-AMD/llama.cpp/build/bin, under ~/Llama-Manager and then the
 ///    folders above the executable and the working directory;
 /// 3. PATH;
@@ -114,7 +128,11 @@ pub fn find_llama_server(configured: Option<&str>) -> Option<PathBuf> {
 /// What the search looks at, so tests can point it at temp folders.
 struct SearchEnv {
     home: Option<PathBuf>,
+    #[cfg(windows)]
+    local_data: Option<PathBuf>,
+    #[cfg_attr(windows, allow(dead_code))]
     exe: Option<PathBuf>,
+    #[cfg_attr(windows, allow(dead_code))]
     cwd: Option<PathBuf>,
     path_var: Option<OsString>,
 }
@@ -123,6 +141,8 @@ impl SearchEnv {
     fn current() -> Self {
         Self {
             home: dirs::home_dir(),
+            #[cfg(windows)]
+            local_data: crate::paths::local_data_dir().ok(),
             exe: env::current_exe().ok(),
             cwd: env::current_dir().ok(),
             path_var: env::var_os("PATH"),
@@ -131,6 +151,7 @@ impl SearchEnv {
 
     /// ~/Llama-Manager, then every folder above the executable and the
     /// working directory, nearest first.
+    #[cfg(not(windows))]
     fn build_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = Vec::new();
         let mut add = |dir: &Path| {
@@ -173,6 +194,16 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
     }
 
     let mut skipped = Vec::new();
+    #[cfg(windows)]
+    {
+        let local = search.local_data.as_ref().ok_or_else(|| {
+            HerdError::Server("Cannot locate LocalAppData for Herd's engine search; set an explicit engine path in Settings.".into())
+        })?;
+        if let Some((path, build)) = installed_windows_engine(local, &mut skipped) {
+            return Ok(ServerBinary { path, source: ServerSource::Engines { build }, skipped });
+        }
+    }
+    #[cfg(not(windows))]
     for root in search.build_roots() {
         for rel in LLAMA_MANAGER_BUILDS {
             if let Some(path) = trusted_build(&root, rel, &mut skipped) {
@@ -201,9 +232,17 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
         }
     }
 
+    #[cfg(not(windows))]
     let mut msg = String::from(
         "llama-server not found. Build it via Linux-AMD/llama-manager.sh → setup, or set its \
          path in Settings.",
+    );
+    #[cfg(windows)]
+    let mut msg = format!(
+        "llama-server not found. Extract llama-b{PINNED_BUILD}-bin-win-cuda-13.4-x64.zip and \
+         cudart-llama-bin-win-cuda-13.4-x64.zip together into \
+         %LOCALAPPDATA%\\com.herd.app\\engines\\llama.cpp\\b{PINNED_BUILD}-win-cuda-13.4-x64, \
+         or set the executable path in Settings."
     );
     if !skipped.is_empty() {
         msg.push_str(&format!(
@@ -212,6 +251,54 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
         ));
     }
     Err(HerdError::Server(msg))
+}
+
+#[cfg(windows)]
+fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(PathBuf, u32)> {
+    let root = local.join("engines/llama.cpp");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            skipped.push(format!("{}: cannot inspect engines folder: {e}", root.display()));
+            return None;
+        }
+    };
+    let mut builds = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                skipped.push(format!("{}: cannot inspect build entry: {e}", root.display()));
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(build) = windows_build_folder(name) else { continue };
+        let path = entry.path().join(SERVER_EXE);
+        if path.is_file() {
+            builds.push((build, name.to_string(), path));
+        }
+    }
+    let official = format!("b{PINNED_BUILD}-win-cuda-13.4-x64");
+    builds.sort_by(|a, b| {
+        (b.0 == PINNED_BUILD).cmp(&(a.0 == PINNED_BUILD))
+            .then_with(|| b.0.cmp(&a.0))
+            .then_with(|| (b.1 == official).cmp(&(a.1 == official)))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    builds.into_iter().next().map(|(build, _, path)| (path, build))
+}
+
+#[cfg(windows)]
+fn windows_build_folder(name: &str) -> Option<u32> {
+    let tail = name.strip_prefix('b')?;
+    let digits = tail.split_once('-').map_or(tail, |(digits, _)| digits);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// `root/rel/llama-server` when it is an executable file and neither `root`,
@@ -514,7 +601,12 @@ fn launch_args(
     if let Some(ctx) = config.ctx_size.or(settings.ctx_size) {
         args.extend(["--ctx-size".to_string(), ctx.to_string()]);
     }
-    if let Some(ngl) = config.n_gpu_layers.or(settings.n_gpu_layers) {
+    let ngl = config.n_gpu_layers.or(settings.n_gpu_layers);
+    // Older builds (or a disabled/failed help probe) cannot fit layers
+    // automatically. Preserve full offload as the Windows fallback.
+    #[cfg(windows)]
+    let ngl = ngl.or_else(|| (!added.fit).then_some(999));
+    if let Some(ngl) = ngl {
         args.extend(["--n-gpu-layers".to_string(), ngl.to_string()]);
     }
     if let Some(threads) = config.threads.or(settings.threads) {
@@ -533,6 +625,12 @@ fn launch_args(
 /// a fallback to an older llama-server on PATH is not silent.
 fn launch_notes(binary: &ServerBinary) -> Vec<String> {
     let mut notes = vec![format!("llama-server: {binary}")];
+    #[cfg(windows)]
+    if let ServerSource::Engines { build } = binary.source {
+        if build != PINNED_BUILD {
+            notes.push(format!("warning: the pinned b{PINNED_BUILD} engine is unavailable; using the installed b{build} folder. Run Doctor to verify this build."));
+        }
+    }
     if !binary.skipped.is_empty() {
         notes.push(
             "warning: Herd passed over the llama-server builds noted above; to use one \
@@ -621,6 +719,9 @@ struct HelpFlags {
     /// (67b2b7f2), such as Fedora's b5904/b6153, print the I/W/E/D level
     /// letter the log pane reads only with it; later ones print it anyway.
     log_prefix: bool,
+    /// Whether this binary advertises automatic GPU layer fitting.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fit: bool,
 }
 
 /// The flags the Recommended flags toggle adds for `bin`: what its `--help`
@@ -802,6 +903,7 @@ fn help_flags(help: &str) -> HelpFlags {
     HelpFlags {
         recommended: flags.into_iter().map(String::from).collect(),
         log_prefix: hint_of("--log-prefix").is_some(),
+        fit: hint_of("--fit").is_some(),
     }
 }
 
@@ -877,7 +979,11 @@ impl InferenceEngine for LlamaCpp {
         let args = server_args(config, &settings, &binary.path)?;
 
         let mut cmd = Command::new(&binary.path);
-        cmd.args(args);
+        cmd.args(&args);
+        #[cfg(windows)]
+        if !crate::engine_key::has_key_argument(&args) {
+            cmd.arg("--api-key-file").arg(crate::engine_key::ensure_key()?);
+        }
         crate::process::hide_console(cmd.as_std_mut());
         apply_platform_env(cmd.as_std_mut());
         Ok((cmd, launch_notes(&binary)))
@@ -1164,6 +1270,40 @@ mod tests {
         for help in [MASTER_HELP, B10874_HELP, B8702_HELP, B6153_HELP] {
             assert!(help_flags(help).log_prefix);
         }
+    }
+
+    #[test]
+    fn fit_capability_comes_from_an_option_definition() {
+        assert!(help_flags("-fit, --fit [on|off]    fit the model to device memory\n").fit);
+        assert!(!help_flags("--fit-target N         reserve device memory\n").fit);
+        assert!(!help_flags("--other                mentions --fit in its description\n").fit);
+        assert!(!help_flags("").fit);
+    }
+
+    #[test]
+    fn unset_gpu_layers_use_the_windows_fallback_only_without_fit() {
+        let settings = Settings { n_gpu_layers: None, ..Settings::default() };
+        let mut config = server_config(None);
+        config.ctx_size = None;
+        let value = |args: &[String], flag: &str| {
+            args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+        };
+        for fit in [false, true] {
+            let flags = HelpFlags { fit, ..HelpFlags::default() };
+            let args = launch_args(&config, &settings, &flags, Vec::new());
+            assert_eq!(value(&args, "--ctx-size"), Some(if cfg!(windows) { "16384" } else { "32768" }.into()));
+            let expected = (cfg!(windows) && !fit).then(|| "999".into());
+            assert_eq!(value(&args, "--n-gpu-layers"), expected);
+
+            let explicit = ServerConfig { n_gpu_layers: Some(0), ..config.clone() };
+            let args = launch_args(&explicit, &settings, &flags, Vec::new());
+            assert_eq!(value(&args, "--n-gpu-layers"), Some("0".into()));
+        }
+        // Turning recommendations off deliberately avoids probing the binary;
+        // its unknown capabilities must take the same safe fallback path.
+        let off = Settings { recommended_flags: false, ..settings };
+        let args = server_args(&config, &off, Path::new("/herd-test/no-such/llama-server")).unwrap();
+        assert_eq!(value(&args, "--n-gpu-layers"), cfg!(windows).then(|| "999".into()));
     }
 
     #[test]
@@ -1539,12 +1679,96 @@ mod tests {
     fn search_from(home: &Path) -> SearchEnv {
         SearchEnv {
             home: Some(home.to_path_buf()),
+            #[cfg(windows)]
+            local_data: Some(home.join("AppData/Local/com.herd.app")),
             exe: None,
             cwd: None,
             path_var: None,
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_resolver_prefers_the_pin_then_highest_build_and_explicit_settings() {
+        let dir = TempDir::new("windows-engine-order");
+        let home = dir.path().join("home");
+        let mut search = search_from(&home);
+        let engines = search.local_data.as_ref().unwrap().join("engines/llama.cpp");
+        let manual = home.join("llama.cpp/build/bin").join(SERVER_EXE);
+        plant(&manual);
+        assert_eq!(resolve_in(None, &search).unwrap().path, manual);
+
+        let path_bin = dir.path().join("bin");
+        plant(&path_bin.join(SERVER_EXE));
+        search.path_var = Some(env::join_paths([&path_bin]).unwrap());
+        assert_eq!(resolve_in(None, &search).unwrap().source, ServerSource::Path);
+
+        let older = engines.join("b8702-win-cuda").join(SERVER_EXE);
+        plant(&older);
+        let newer = engines.join("b12128-win-cuda").join(SERVER_EXE);
+        plant(&newer);
+        plant(&engines.join("b99999junk").join(SERVER_EXE));
+        plant(&engines.join(".staging-b99999").join(SERVER_EXE));
+        fs::create_dir_all(engines.join("b99999-empty")).unwrap();
+        let found = resolve_in(None, &search).unwrap();
+        assert_eq!(found.path, newer);
+        assert_eq!(found.source, ServerSource::Engines { build: 12128 });
+        assert!(launch_notes(&found).iter().any(|line| line.contains("pinned b12110")));
+
+        let pin = engines.join("b12110-win-cuda-13.4-x64").join(SERVER_EXE);
+        plant(&pin);
+        // A second pin-shaped folder must not displace the official layout.
+        plant(&engines.join("b12110-custom").join(SERVER_EXE));
+        let found = resolve_in(None, &search).unwrap();
+        assert_eq!(found.path, pin);
+        assert_eq!(found.source, ServerSource::Engines { build: PINNED_BUILD });
+        assert!(!launch_notes(&found).iter().any(|line| line.contains("warning:")));
+
+        let custom = dir.path().join("chosen").join(SERVER_EXE);
+        plant(&custom);
+        let found = resolve_in(Some(custom.to_str().unwrap()), &search).unwrap();
+        assert_eq!(found.source, ServerSource::Settings);
+        assert_eq!(found.path, custom);
+        assert!(resolve_in(Some(dir.path().join("missing.exe").to_str().unwrap()), &search).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_resolver_never_searches_legacy_trees_or_ancestors() {
+        let dir = TempDir::new("windows-engine-no-ancestors");
+        let home = dir.path().join("home");
+        let mut search = search_from(&home);
+        let repo = dir.path().join("repo");
+        search.exe = Some(repo.join("desktop/target/herd.exe"));
+        search.cwd = Some(repo.join("desktop"));
+        for root in [&home.join("Llama-Manager"), &repo, dir.path()] {
+            plant(&root.join("Linux-AMD/build/bin").join(SERVER_EXE));
+            plant(&root.join("Linux-AMD/llama.cpp/build/bin").join(SERVER_EXE));
+        }
+        let err = resolve_in(None, &search).unwrap_err().to_string();
+        assert!(err.contains("llama-b12110-bin-win-cuda-13.4-x64.zip"), "{err}");
+        assert!(err.contains("cudart-llama-bin-win-cuda-13.4-x64.zip"), "{err}");
+        assert!(!err.contains("llama-manager.sh"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_build_names_and_missing_local_data_are_explicit() {
+        assert_eq!(windows_build_folder("b12110-win-cuda-13.4-x64"), Some(PINNED_BUILD));
+        assert_eq!(windows_build_folder("b8702"), Some(8702));
+        for bad in ["latest", "b", "b-1", "b12110junk", ".staging-b12110", "b999999999999999"] {
+            assert_eq!(windows_build_folder(bad), None, "{bad}");
+        }
+        let dir = TempDir::new("windows-engine-no-local-data");
+        let mut search = search_from(dir.path());
+        search.local_data = None;
+        assert!(resolve_in(None, &search).unwrap_err().to_string().contains("LocalAppData"));
+        let custom = dir.path().join(SERVER_EXE);
+        plant(&custom);
+        assert_eq!(resolve_in(Some(custom.to_str().unwrap()), &search).unwrap().source, ServerSource::Settings);
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn resolver_order_settings_builds_path_home() {
         let dir = TempDir::new("resolve");
@@ -1593,6 +1817,7 @@ mod tests {
         assert_eq!(resolve_in(Some("  "), &search).unwrap().path, current);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn resolver_searches_above_the_executable_after_home() {
         let dir = TempDir::new("exe-roots");

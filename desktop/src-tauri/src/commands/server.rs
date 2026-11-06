@@ -15,6 +15,11 @@ use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
 
+#[cfg(windows)]
+mod windows_probe;
+
+const MODEL_LIST_LIMIT: usize = 64 * 1024;
+
 /// How long to wait after SIGTERM (and again after a force-kill) for the child to exit.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
@@ -84,8 +89,17 @@ pub async fn check_server_status(
     port: u16,
 ) -> HerdResult<ServerStatus> {
     // Herd's own server is not the auto-start job: skip the lookup.
-    let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
-    probe_server(host, port, !herd_server).await
+    let managed = state.server.lock().await.snapshot();
+    probe_server(host, port, managed.phase == ServerPhase::Stopped, Some(state.server.clone())).await
+}
+
+/// A local credential belongs only to the endpoint Herd is managing. Merely
+/// asking whether another endpoint is running must not disclose that key.
+pub(crate) fn managed_probe_matches(managed: &ServerState, host: &str, port: u16) -> bool {
+    matches!(managed.phase, ServerPhase::Starting | ServerPhase::Ready) && is_local_host(host)
+        && managed.config.as_ref().is_some_and(|config| {
+            config.port == port && probe_host(&config.host).eq_ignore_ascii_case(probe_host(host))
+        })
 }
 
 /// The probe behind `check_server_status`. `find_autostart` looks up whether
@@ -94,16 +108,44 @@ pub(crate) async fn probe_server(
     host: String,
     port: u16,
     find_autostart: bool,
+    managed: Option<Arc<Mutex<ServerSlot>>>,
+) -> HerdResult<ServerStatus> {
+    #[cfg(windows)]
+    if let Some(slot) = managed {
+        if let Some(reply) = windows_probe::probe(&host, port, slot).await {
+            let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
+            let model_id = if (200..300).contains(&reply.status) {
+                model_id_from_bytes(&reply.body)?
+            } else { None };
+            return Ok(ServerStatus {
+                running, endpoint: host_port(&host, port), model_id, autostart: None,
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = managed;
+    // A failed ownership proof never falls back to a reconnect carrying a key.
+    // Public 401/403 responses still identify a running protected endpoint.
+    probe_server_public(host, port, find_autostart).await
+}
+
+async fn probe_server_public(
+    host: String,
+    port: u16,
+    find_autostart: bool,
 ) -> HerdResult<ServerStatus> {
     let endpoint = host_port(&host, port);
     let url = format!("{}/v1/models", server_url(&host, port));
 
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_millis(800))
+        .redirect(reqwest::redirect::Policy::none());
+    if is_local_host(&host) { builder = builder.no_proxy(); }
+    let client = builder
         .build()
         .map_err(|e| HerdError::Server(e.to_string()))?;
 
-    let response = match client.get(&url).send().await {
+    let mut response = match client.get(&url).send().await {
         Ok(r) => r,
         Err(_) => {
             return Ok(ServerStatus {
@@ -115,7 +157,8 @@ pub(crate) async fn probe_server(
         }
     };
 
-    if !response.status().is_success() {
+    let auth_required = matches!(response.status().as_u16(), 401 | 403);
+    if !response.status().is_success() && !auth_required {
         return Ok(ServerStatus {
             running: false,
             endpoint,
@@ -127,18 +170,18 @@ pub(crate) async fn probe_server(
     // Capture the connection peer before json consumes the response. A port
     // alone cannot distinguish servers bound to different loopback addresses.
     let peer = autostart_peer(&host, port, response.remote_addr());
-    let body: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| HerdError::Server(e.to_string()))?;
-
-    let model_id = body
-        .get("data")
-        .and_then(|d| d.as_array())
-        .and_then(|a| a.first())
-        .and_then(|m| m.get("id"))
-        .and_then(|id| id.as_str())
-        .map(|s| s.to_string());
+    let model_id = if auth_required {
+        None
+    } else {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| HerdError::Server(e.to_string()))? {
+            if bytes.len().saturating_add(chunk.len()) > MODEL_LIST_LIMIT {
+                return Err(HerdError::Server("The server model list exceeded the probe size limit".into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        model_id_from_bytes(&bytes)?
+    };
 
     // The job serves this machine only.
     let autostart = if let Some(peer) = peer.filter(|_| find_autostart) {
@@ -153,6 +196,17 @@ pub(crate) async fn probe_server(
         model_id,
         autostart,
     })
+}
+
+fn model_id_from_bytes(bytes: &[u8]) -> HerdResult<Option<String>> {
+    let body: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| HerdError::Server("The server returned an invalid model list".into()))?;
+    Ok(body.get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .and_then(|m| m.get("id"))
+        .and_then(|id| id.as_str())
+        .map(String::from))
 }
 
 /// Lifecycle of the server Herd manages. The UI calls this on mount to
@@ -749,6 +803,121 @@ pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_ne
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A single in-process HTTP exchange, bounded even when a regression
+    /// prevents the client from connecting or finishing its request headers.
+    async fn http_probe_fixture(
+        status: &str,
+        body: &str,
+        headers: &str,
+    ) -> (u16, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        );
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(3), async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let count = stream.read(&mut buffer).await.unwrap();
+                    assert!(count > 0, "client closed before sending headers");
+                    request.extend_from_slice(&buffer[..count]);
+                    assert!(request.len() <= 16 * 1024, "unexpectedly large test request");
+                }
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+                String::from_utf8(request).unwrap()
+            }).await.expect("HTTP fixture timed out")
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn http_probe_recognizes_auth_denials_without_parsing_html() {
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            let (port, request) = http_probe_fixture(
+                status, "<html>Authentication required</html>", "Content-Type: text/html\r\n",
+            ).await;
+            let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+            assert!(status.running);
+            assert!(status.model_id.is_none());
+            assert!(status.autostart.is_none());
+            assert_eq!(status.endpoint, format!("127.0.0.1:{port}"));
+            let request = request.await.unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /v1/models http/1.1\r\n"));
+            assert!(!request.contains("authorization:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn http_probe_distinguishes_unavailable_and_public_models_response() {
+        let (port, request) = http_probe_fixture("503 Service Unavailable", "loading", "").await;
+        let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+        assert!(!status.running);
+        assert!(status.model_id.is_none());
+        request.await.unwrap();
+
+        let (port, request) = http_probe_fixture("200 OK", r#"{"data":[{"id":"fixture-model"}]}"#,
+            "Content-Type: application/json\r\n").await;
+        let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+        assert!(status.running);
+        assert_eq!(status.model_id.as_deref(), Some("fixture-model"));
+        let request = request.await.unwrap().to_ascii_lowercase();
+        assert!(!request.contains("authorization:"));
+    }
+
+    #[tokio::test]
+    async fn http_probe_does_not_follow_redirects_or_forward_credentials() {
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let headers = format!("Location: http://127.0.0.1:{}/v1/models\r\n", target.local_addr().unwrap().port());
+        let (port, request) = http_probe_fixture("302 Found", "", &headers).await;
+        let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+        assert!(!status.running);
+        let request = request.await.unwrap().to_ascii_lowercase();
+        assert!(!request.contains("authorization:"));
+        assert!(tokio::time::timeout(Duration::from_millis(150), target.accept()).await.is_err(),
+            "redirect destination received a connection");
+    }
+
+    #[test]
+    fn http_probe_managed_endpoint_scope_rejects_unowned_addresses() {
+        let mut managed = ServerState {
+            id: 1, phase: ServerPhase::Ready, pid: Some(42), stop_error: None,
+            config: Some(ServerConfig {
+                model_path: "fixture-model.gguf".into(), host: "127.0.0.1".into(), port: 8080,
+                ctx_size: None, n_gpu_layers: None, threads: None, extra_args: None,
+            }),
+        };
+        for phase in [ServerPhase::Starting, ServerPhase::Ready] {
+            managed.phase = phase;
+            assert!(managed_probe_matches(&managed, "127.0.0.1", 8080));
+        }
+        assert!(!managed_probe_matches(&managed, "127.0.0.1", 8081));
+        assert!(!managed_probe_matches(&managed, "127.0.0.2", 8080));
+        assert!(!managed_probe_matches(&managed, "localhost", 8080));
+        assert!(!managed_probe_matches(&managed, "198.51.100.7", 8080));
+        for phase in [ServerPhase::Stopping, ServerPhase::Stopped] {
+            managed.phase = phase;
+            assert!(!managed_probe_matches(&managed, "127.0.0.1", 8080));
+        }
+        managed.phase = ServerPhase::Ready;
+        managed.config.as_mut().unwrap().host = "0.0.0.0".into();
+        assert!(managed_probe_matches(&managed, "127.0.0.1", 8080));
+        managed.config.as_mut().unwrap().host = "::".into();
+        assert!(managed_probe_matches(&managed, "[::1]", 8080));
+        assert!(!managed_probe_matches(&managed, "127.0.0.1", 8080));
+        managed.config.as_mut().unwrap().host = "localhost".into();
+        assert!(managed_probe_matches(&managed, "LOCALHOST", 8080));
+        managed.config.as_mut().unwrap().host = "198.51.100.7".into();
+        assert!(!managed_probe_matches(&managed, "198.51.100.7", 8080));
+        managed.config = None;
+        assert!(!managed_probe_matches(&managed, "127.0.0.1", 8080));
+    }
 
     #[test]
     fn server_url_brackets_ipv6_and_maps_wildcards_to_loopback() {

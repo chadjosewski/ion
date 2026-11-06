@@ -10,12 +10,16 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 | --- | --- | --- |
 | macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Dashboard, Models, Server, Presets, Doctor, Settings; LaunchAgent autostart |
 | Linux (AMD, Vulkan) | llama.cpp via `llama-server` | Ported; tested on a 128 GB unified-memory laptop; systemd user-service autostart |
-| Windows (NVIDIA, CUDA) | llama.cpp | Earlier build runs; latest build being ported |
+| Windows (NVIDIA, CUDA) | llama.cpp | Desktop serving, engine authentication and GPU diagnostics working; autostart and installer acceptance pending |
 | Linux (NVIDIA) | vLLM | Planned: tensor-parallel serving on multi-GPU nodes |
 
 Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
 
 The Windows branch includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the remaining Windows milestones.
+
+See [Windows serving](docs/windows-serving.md) for the pinned CUDA engine,
+engine API key and hardware checks, and [process lifecycle](docs/windows-process-lifecycle.md)
+for shutdown guarantees.
 
 ## What it does
 
@@ -82,7 +86,7 @@ Rust tests: `cd desktop/src-tauri && cargo test`.
 2. Release hardening: error handling, packaging, tests, docs
 3. vLLM engine for Linux + NVIDIA, tensor-parallel across multi-GPU nodes
 4. Headless daemon mode with a web admin UI; the desktop app becomes one client
-5. Auth, multi-user and an audit trail
+5. Application user authentication, multi-user access and an audit trail
 6. Multi-model serving: several models pinned to GPUs on one node, routed by task
 7. **Werd** — a thin client for people, over Herd's API
 

@@ -14,8 +14,14 @@ use self::vulkan::{VulkanDevice, VulkanProbe};
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::{HerdError, HerdResult};
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod nvidia;
+pub use nvidia::GpuInfo;
+
 #[derive(Debug, Serialize)]
 pub struct HardwareInfo {
+    /// NVIDIA cards on Windows; empty on other platforms and on CIM fallback.
+    pub gpus: Vec<GpuInfo>,
     /// Full CPU / SoC brand string.
     pub cpu_name: String,
     /// Short headline: Apple chip family ("M4 Max") or the CPU name on other platforms.
@@ -25,7 +31,7 @@ pub struct HardwareInfo {
     pub os_version: String,
     pub memory_bandwidth: Option<String>,
     pub gpu_name: Option<String>,
-    /// Dedicated VRAM (amdgpu mem_info_vram_total). None on Apple Silicon.
+    /// Dedicated VRAM (all NVIDIA cards on Windows; amdgpu on Linux).
     pub gpu_memory_bytes: Option<u64>,
     /// GPU-addressable system memory (amdgpu mem_info_gtt_total).
     pub gpu_gtt_bytes: Option<u64>,
@@ -61,6 +67,7 @@ pub struct PlatformInfo {
 
 /// OS-specific half of HardwareInfo.
 struct PlatformDetails {
+    gpus: Vec<GpuInfo>,
     cpu_name: String,
     platform_family: String,
     os_name: String,
@@ -109,6 +116,7 @@ pub(crate) fn hardware_info() -> HerdResult<HardwareInfo> {
     let pressure = classify_pressure(used_bytes, total_bytes);
 
     Ok(HardwareInfo {
+        gpus: details.gpus,
         cpu_name: details.cpu_name,
         platform_family: details.platform_family,
         os_name: details.os_name,
@@ -184,6 +192,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
     let macos_version = sw_vers_product_version().unwrap_or_else(|| "Unknown".into());
 
     PlatformDetails {
+        gpus: Vec::new(),
         cpu_name: chip_name.clone(),
         platform_family: chip_family.to_string(),
         os_name: "macOS".into(),
@@ -270,6 +279,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
     };
 
     PlatformDetails {
+        gpus: Vec::new(),
         platform_family: short_cpu_name(&cpu_name),
         cpu_name,
         os_name,
@@ -602,6 +612,7 @@ pub(crate) fn first_line(bytes: &[u8]) -> Option<String> {
 }
 
 // ========================================================================
+// Windows: sysinfo + NVIDIA, with names-only CIM fallback
 // Other platforms: sysinfo only
 // ========================================================================
 
@@ -613,7 +624,9 @@ fn platform_details(sys: &System) -> PlatformDetails {
         .map(|c| c.brand().trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Unknown CPU".into());
-    PlatformDetails {
+    #[allow(unused_mut)]
+    let mut details = PlatformDetails {
+        gpus: Vec::new(),
         platform_family: short_cpu_name(&cpu_name),
         cpu_name,
         os_name: System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
@@ -624,7 +637,16 @@ fn platform_details(sys: &System) -> PlatformDetails {
         gpu_memory_used_bytes: None,
         gpu_gtt_bytes: None,
         gpu_integrated: None,
+    };
+    #[cfg(windows)]
+    {
+        let probe = nvidia::cached(false);
+        details.gpu_name = probe.gpu_name();
+        details.gpu_memory_bytes = probe.memory_total_bytes();
+        details.gpu_integrated = (!probe.gpus.is_empty()).then_some(false);
+        details.gpus = probe.gpus.clone();
     }
+    details
 }
 
 fn classify_pressure(used: u64, total: u64) -> MemoryPressure {

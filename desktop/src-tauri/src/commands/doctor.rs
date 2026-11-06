@@ -11,6 +11,11 @@ use crate::commands::{models, server, settings, system};
 use crate::engine::llamacpp::ServerBinary;
 use crate::{HerdError, HerdResult};
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_hardware;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_engine;
+
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -43,7 +48,7 @@ pub struct DoctorReport {
 }
 
 #[tauri::command]
-pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
+pub async fn run_doctor_checks(state: tauri::State<'_, crate::AppState>) -> HerdResult<DoctorReport> {
     let app_settings = tokio::task::spawn_blocking(settings::get_settings_sync)
         .await
         .map_err(|e| HerdError::System(format!("doctor settings read stopped: {e}")))??;
@@ -55,6 +60,8 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
         // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
         #[cfg(target_os = "linux")]
         system::refresh_vulkan_probe();
+        #[cfg(windows)]
+        system::nvidia::cached(true);
         (
             check_hardware(),
             check_dependencies(&blocking_settings),
@@ -79,7 +86,7 @@ pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
         },
         CheckSection {
             title: "Server".to_string(),
-            checks: check_server(&app_settings).await,
+            checks: check_server(&app_settings, state.server.clone()).await,
         },
     ];
 
@@ -350,6 +357,8 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
         format!("{} · {} {}", info.cpu_name, info.os_name, info.os_version),
         "",
     ));
+    #[cfg(windows)]
+    checks.extend(windows_hardware::checks(&system::nvidia::cached(false)));
 }
 
 // ========================================================================
@@ -459,7 +468,12 @@ fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
     checks
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
+    windows_engine::checks(app_settings)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
     vec![llama_server_check(
         app_settings,
@@ -479,6 +493,7 @@ fn resolve_server(app_settings: &settings::Settings) -> HerdResult<ServerBinary>
 }
 
 #[cfg(not(target_os = "macos"))]
+#[cfg_attr(windows, allow(dead_code))] // Windows uses the CUDA-specific checks.
 fn llama_server_check(
     app_settings: &settings::Settings,
     found: &HerdResult<ServerBinary>,
@@ -542,6 +557,7 @@ fn version_line(text: &str) -> Option<String> {
 /// The binary check: a Settings path Start refuses fails; otherwise the
 /// resolved path, where it came from, and its version.
 #[cfg(not(target_os = "macos"))]
+#[cfg_attr(windows, allow(dead_code))] // Retained for Unix and pure verdict tests.
 fn server_binary_check(
     configured: bool,
     found: &HerdResult<ServerBinary>,
@@ -704,14 +720,14 @@ fn check_models() -> Vec<CheckResult> {
 // Server
 // ========================================================================
 
-async fn check_server(app_settings: &settings::Settings) -> Vec<CheckResult> {
+async fn check_server(app_settings: &settings::Settings, managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // Server endpoint health (via HTTP probe — doesn't require managed child).
     // The endpoint is host:port as server.rs formats it, IPv6 bracketed.
     let host = app_settings.default_host.clone();
     let port = app_settings.default_port;
-    match server::probe_server(host.clone(), port, false).await {
+    match server::probe_server(host.clone(), port, false, Some(managed)).await {
         Ok(s) if s.running => {
             checks.push(CheckResult {
                 id: "server_health".into(),
@@ -1616,6 +1632,7 @@ mod tests {
     #[test]
     fn memory_detail_names_the_carveout() {
         let mut info = system::HardwareInfo {
+            gpus: Vec::new(),
             cpu_name: "AMD RYZEN AI MAX+ 395".into(),
             platform_family: "AMD RYZEN AI MAX+ 395".into(),
             os_name: "Fedora Linux".into(),

@@ -8,7 +8,7 @@ A cross-platform local LLM inference server manager supporting Windows (NVIDIA C
 
 When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
 
-Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-lifecycle.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU probing (P1-02 MS3) and Task Scheduler autostart (MS4) remain separate milestones. Historical shell notes below do not establish their completion.
+Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks now pass the workstation walkthrough; Task Scheduler autostart and installer acceptance remain later milestones. Historical shell notes below do not establish their completion.
 
 ## Tech Stack
 
@@ -23,7 +23,7 @@ Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-li
 | State | Zustand v5 | App store (page, serverConfig, models, logs, presets, download) |
 | Subprocess mgmt | `tokio::process::Command`, platform process helpers | Supervises MLX or llama.cpp; Windows engines use Job Object containment |
 | HF downloads | `reqwest` streaming + `futures-util` | Shared Settings token, optional auth for public repos, GGUF resume, cancellation and progress events |
-| Hardware detect | `sysinfo` + `sysctl` shell-out | Chip family, memory bandwidth, memory pressure |
+| Hardware detect | `sysinfo`, platform probes, Windows NVIDIA CSV/CIM | CPU/system RAM and separate discrete GPU capacity; bounded cached NVIDIA probe, names-only CIM fallback |
 | IPC events | Tauri `emit()` | `server://log`, `server://started`, `server://exited`, `download://*` |
 
 ### Legacy shell TUIs
@@ -230,7 +230,12 @@ Load those skills when the user is actively working on or asking about the legac
 
 ## Testing Strategy
 
-This is primarily a shell script project, so testing is manual and script-focused:
+Herd desktop changes are checked with `cargo test --locked` in `desktop/src-tauri/`
+and `npm run build` in `desktop/`. Hardware, process-lifecycle and model-serving
+acceptance also require native evidence; see [Windows serving](docs/windows-serving.md)
+and [Windows process lifecycle](docs/windows-process-lifecycle.md).
+
+The following manual and script-focused checks apply to the legacy shell TUIs:
 
 **Syntax validation:**
 - Bash scripts: `bash -n script.sh` (syntax check)

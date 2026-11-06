@@ -1,8 +1,9 @@
 # Windows process lifecycle
 
-This is the first implementation milestone of the Windows port. Engine pinning,
-authentication, GPU diagnostics, autostart and installer acceptance follow in
-later milestones. The complete Windows port is not yet accepted.
+This document covers the first implementation milestone of the Windows port.
+Engine pinning, authentication and GPU diagnostics are now implemented; see
+[Windows serving](windows-serving.md). Task Scheduler autostart and installer
+acceptance remain pending. The complete Windows port is not yet accepted.
 
 ## Engine ownership
 
@@ -76,5 +77,14 @@ Two limitations were observed:
   does not establish behavior outside that observation window or at sign-in.
   Automatic recovery remains unverified before autostart acceptance.
 
-Actual Herd hard-kill/VRAM evidence, a windowless release walkthrough and the
-sign-out/sign-in cycle remain separate acceptance checks.
+The real-model hard-kill check passed on November 6, 2026. A saved baseline
+build left its CUDA engine and model allocation alive after Herd was killed;
+the patched build ended its engine in 173 ms, closed its listener and returned
+the model GPU to its pre-load memory baseline. Both runs served the same
+Llama 3.1 8B Q4_K_M model before the kill. A native owner-PID socket collector
+was independently checked with IPv4 and IPv6 fixtures; earlier failed or
+interrupted collection attempts are excluded. Detailed evidence remains private.
+
+This verifies the windowed application's forced-exit behavior. A windowless
+release walkthrough, launcher containment and the sign-out/sign-in cycle remain
+separate acceptance checks.

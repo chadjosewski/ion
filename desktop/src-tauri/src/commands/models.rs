@@ -1707,37 +1707,82 @@ fn content_range_start(value: &str) -> Option<u64> {
 }
 
 /// Refuse a download that would not fit, with DISK_HEADROOM to spare, on the
-/// filesystem holding `dir` (canonicalized, so through a symlinked models
-/// dir). One sysinfo does not list (it leaves out tmpfs, NFS, CIFS and most
-/// of /run), or cannot read in time, is not checked.
+/// filesystem holding `dir`. Windows queries the directory directly, including
+/// verbatim and UNC paths, and respects the current user's disk quota. Unix
+/// retains its existing best-effort check for filesystems listed by sysinfo.
 async fn ensure_disk_space(dir: &Path, needed: u64) -> HerdResult<()> {
     if needed == 0 {
         return Ok(());
     }
-    let dir = fs::canonicalize(dir)?;
-    let probe = tokio::task::spawn_blocking(move || {
+    let dir = dir.to_path_buf();
+    #[cfg(windows)]
+    {
+        let probe = tokio::task::spawn_blocking(move || {
+            let available = windows_available_space(&dir)?;
+            check_room(needed, available, &dir)
+        });
+        return tokio::time::timeout(DISK_PROBE_TIMEOUT, probe)
+            .await
+            .map_err(|_| HerdError::System("The disk-space check timed out. Check the models folder and retry the download.".into()))?
+            .map_err(|e| HerdError::System(format!("disk-space check stopped: {e}")))?;
+    }
+    #[cfg(not(windows))]
+    {
+    let probe = tokio::task::spawn_blocking(move || -> HerdResult<_> {
+        let dir = fs::canonicalize(dir)?;
         let disks = sysinfo::Disks::new_with_refreshed_list();
         let mounts: Vec<(PathBuf, u64)> = disks
             .list()
             .iter()
             .map(|d| (d.mount_point().to_path_buf(), d.available_space()))
             .collect();
-        free_space_for(&dir, &mounts).cloned()
+        Ok(free_space_for(&dir, &mounts).cloned())
     });
     match tokio::time::timeout(DISK_PROBE_TIMEOUT, probe).await {
-        Ok(Ok(Some((mount, available)))) => check_room(needed, available, &mount),
+        Ok(Ok(result)) => match result? {
+            Some((mount, available)) => check_room(needed, available, &mount),
+            None => Ok(()),
+        },
         _ => Ok(()),
     }
+    }
+}
+
+#[cfg(windows)]
+fn windows_available_space(dir: &Path) -> HerdResult<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    // Canonicalization follows folder junctions and preserves the extended
+    // Windows prefix. Both filesystem calls run only in a blocking worker.
+    let canonical = fs::canonicalize(dir)?;
+    let mut wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(HerdError::System("The models folder contains a NUL character.".into()));
+    }
+    if wide.last() != Some(&92) { wide.push(92); }
+    wide.push(0);
+    let mut available = 0u64;
+    // SAFETY: wide is a terminated UTF-16 directory; output is a valid u64.
+    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+        return Err(HerdError::System(format!(
+            "Could not check free space for {}: {}. Retry before downloading.",
+            dir.display(), std::io::Error::last_os_error()
+        )));
+    }
+    Ok(available)
 }
 
 /// The listed mount holding `path`: `longest_mount`, if `path` really is on
 /// that filesystem.
+#[cfg(not(windows))]
 fn free_space_for<'a>(path: &Path, mounts: &'a [(PathBuf, u64)]) -> Option<&'a (PathBuf, u64)> {
     longest_mount(path, mounts).filter(|(mount, _)| same_filesystem(mount, path))
 }
 
 /// The longest mount point `path` starts with. When the filesystem `path` is
 /// on is not listed, that is a mount above it, such as /.
+#[cfg(any(not(windows), test))]
 fn longest_mount<'a>(path: &Path, mounts: &'a [(PathBuf, u64)]) -> Option<&'a (PathBuf, u64)> {
     mounts
         .iter()
@@ -1753,13 +1798,13 @@ fn same_filesystem(a: &Path, b: &Path) -> bool {
 }
 
 /// Windows: sysinfo lists every volume, so the mount found is the one.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn same_filesystem(_a: &Path, _b: &Path) -> bool {
     true
 }
 
 fn check_room(needed: u64, available: u64, mount: &Path) -> HerdResult<()> {
-    if needed.saturating_add(DISK_HEADROOM) <= available {
+    if needed.checked_add(DISK_HEADROOM).is_some_and(|total| total <= available) {
         return Ok(());
     }
     Err(HerdError::Server(format!(
@@ -2576,6 +2621,27 @@ mod tests {
         assert!(err.contains("only 40.2 GB free"), "{err}");
         // The headroom counts too.
         assert!(check_room(10_000_000_000, 10_500_000_000, mount).is_err());
+        assert!(check_room(u64::MAX, u64::MAX, mount).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_verbatim_disk_check_refuses_oversize_before_creating_files() {
+        let root = TempDir::new("verbatim-space");
+        let canonical = fs::canonicalize(root.path()).unwrap();
+        assert!(canonical.as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        assert!(windows_available_space(&canonical).unwrap() > 0);
+        let error = ensure_disk_space(&canonical, u64::MAX).await.unwrap_err().to_string();
+        assert!(error.contains("Not enough disk space"), "{error}");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_disk_check_fails_closed_when_folder_is_unavailable() {
+        let root = TempDir::new("missing-space");
+        assert!(ensure_disk_space(&root.path().join("missing"), 1).await.is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]

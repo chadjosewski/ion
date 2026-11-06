@@ -1,0 +1,594 @@
+//! Authenticated Windows probes use the exact TCP connection whose peer PID
+//! was verified. Reconnecting after checking a listener would disclose the
+//! key if another process acquired that port in between.
+use std::future::Future;
+use std::io;
+use std::mem::{offset_of, size_of};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::Arc;
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::{body::Bytes, client::conn::http1, Request};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpStream;
+use tokio::sync::Mutex;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, WAIT_TIMEOUT};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB, TCP_TABLE_OWNER_PID_CONNECTIONS,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
+
+use crate::state::ServerSlot;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_TABLE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(super) struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    generation: u64,
+    pid: u32,
+}
+
+fn identity(slot: &ServerSlot, host: &str, port: u16) -> Option<Identity> {
+    let current = slot.current.as_ref()?;
+    if *current.exited.borrow()
+        || current.exited.has_changed().is_err()
+        || !super::managed_probe_matches(&slot.snapshot(), host, port)
+    {
+        return None;
+    }
+    Some(Identity {
+        generation: current.id,
+        pid: current.pid?,
+    })
+}
+
+struct ProcessPin(OwnedHandle);
+
+impl ProcessPin {
+    fn open(pid: u32) -> Option<Self> {
+        // Keep the original process object for exit checks; never reopen a PID
+        // after connecting and mistake a replacement process for that object.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: OpenProcess returned a new owned process handle.
+        Some(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    fn running(&self) -> bool {
+        // SAFETY: the owned handle is live and was opened for synchronization.
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
+    }
+}
+
+/// Only built-in loopback addresses are resolved. A modified DNS/hosts entry
+/// for localhost must not send the credential off this machine.
+fn loopback_addresses(host: &str, port: u16) -> Vec<SocketAddr> {
+    let host = super::probe_host(host);
+    if host.eq_ignore_ascii_case("localhost") {
+        return vec![
+            SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port),
+            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+        ];
+    }
+    host.parse::<IpAddr>()
+        .ok()
+        .filter(IpAddr::is_loopback)
+        .map(|ip| vec![SocketAddr::new(ip, port)])
+        .unwrap_or_default()
+}
+
+pub(super) async fn probe(host: &str, port: u16, slot: Arc<Mutex<ServerSlot>>) -> Option<Reply> {
+    probe_with_key_source(host, port, slot, async {
+        tokio::task::spawn_blocking(crate::engine_key::read_existing_key)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+    })
+    .await
+}
+
+async fn probe_with_key_source(
+    host: &str,
+    port: u16,
+    slot: Arc<Mutex<ServerSlot>>,
+    key_source: impl Future<Output = Option<String>>,
+) -> Option<Reply> {
+    tokio::time::timeout(PROBE_TIMEOUT, async {
+        let expected = identity(&*slot.lock().await, host, port)?;
+        let process = ProcessPin::open(expected.pid)?;
+        if !process.running() || identity(&*slot.lock().await, host, port) != Some(expected) {
+            return None;
+        }
+        let mut connected = None;
+        for address in loopback_addresses(host, port) {
+            if let Ok(stream) = TcpStream::connect(address).await {
+                connected = Some(stream);
+                break;
+            }
+        }
+        let stream = connected?;
+        let local = stream.local_addr().ok()?;
+        let peer = stream.peer_addr().ok()?;
+        if !local.ip().is_loopback() || !peer.ip().is_loopback() {
+            return None;
+        }
+        let owner = tokio::task::spawn_blocking(move || connection_owner(local, peer))
+            .await
+            .ok()?
+            .ok()??;
+        if owner != expected.pid {
+            return None;
+        }
+
+        // No credential is read until a connection to the managed process is
+        // proven. This exact stream is retained through the HTTP request.
+        let key = key_source.await?;
+        if !process.running() || identity(&*slot.lock().await, host, port) != Some(expected) {
+            return None;
+        }
+        send_on_stream(stream, host, port, &key).await
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn send_on_stream(stream: TcpStream, host: &str, port: u16, key: &str) -> Option<Reply> {
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.ok()?;
+    let mut authorization = hyper::header::HeaderValue::from_str(&format!("Bearer {key}")).ok()?;
+    authorization.set_sensitive(true);
+    let request = Request::builder()
+        .method("GET")
+        .uri("/v1/models")
+        .header(hyper::header::HOST, super::host_port(host, port))
+        .header(hyper::header::AUTHORIZATION, authorization)
+        .header(hyper::header::CONNECTION, "close")
+        .body(Empty::<Bytes>::new())
+        .ok()?;
+    let exchange = async move {
+        let response = sender.send_request(request).await.ok()?;
+        let status = response.status().as_u16();
+        let body = if response.status().is_success() {
+            Limited::new(response.into_body(), super::MODEL_LIST_LIMIT)
+                .collect()
+                .await
+                .ok()?
+                .to_bytes()
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        Some(Reply { status, body })
+    };
+    // Both futures belong to the outer deadline. Dropping/cancelling a probe
+    // drops its socket too; no detached connection task or pool can reconnect.
+    let (reply, _) = tokio::join!(exchange, connection);
+    reply
+}
+
+/// Query the server side of this established connection, not a reusable
+/// listening port. Native rows use network-order address/port fields.
+fn connection_owner(local: SocketAddr, peer: SocketAddr) -> io::Result<Option<u32>> {
+    match (local, peer) {
+        (SocketAddr::V4(local), SocketAddr::V4(peer)) => {
+            let table = tcp_table(AF_INET as u32)?;
+            Ok(table_rows::<MIB_TCPROW_OWNER_PID>(
+                &table,
+                offset_of!(MIB_TCPTABLE_OWNER_PID, table),
+            )?
+            .into_iter()
+            .find(|row| {
+                row.dwState == MIB_TCP_STATE_ESTAB as u32
+                    && Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()) == *peer.ip()
+                    && Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes()) == *local.ip()
+                    && u16::from_be(row.dwLocalPort as u16) == peer.port()
+                    && u16::from_be(row.dwRemotePort as u16) == local.port()
+            })
+            .map(|row| row.dwOwningPid))
+        }
+        (SocketAddr::V6(local), SocketAddr::V6(peer)) => {
+            let table = tcp_table(AF_INET6 as u32)?;
+            Ok(table_rows::<MIB_TCP6ROW_OWNER_PID>(
+                &table,
+                offset_of!(MIB_TCP6TABLE_OWNER_PID, table),
+            )?
+            .into_iter()
+            .find(|row| {
+                row.dwState == MIB_TCP_STATE_ESTAB as u32
+                    && Ipv6Addr::from(row.ucLocalAddr) == *peer.ip()
+                    && Ipv6Addr::from(row.ucRemoteAddr) == *local.ip()
+                    && u32::from_be(row.dwLocalScopeId) == peer.scope_id()
+                    && u32::from_be(row.dwRemoteScopeId) == local.scope_id()
+                    && u16::from_be(row.dwLocalPort as u16) == peer.port()
+                    && u16::from_be(row.dwRemotePort as u16) == local.port()
+            })
+            .map(|row| row.dwOwningPid))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn tcp_table(family: u32) -> io::Result<Vec<u8>> {
+    let mut required = 0u32;
+    // SAFETY: a null buffer requests the native byte count.
+    let mut result = unsafe {
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut required,
+            0,
+            family,
+            TCP_TABLE_OWNER_PID_CONNECTIONS,
+            0,
+        )
+    };
+    for _ in 0..4 {
+        if result != ERROR_INSUFFICIENT_BUFFER || required as usize > MAX_TABLE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "Cannot obtain bounded TCP ownership table",
+            ));
+        }
+        // Native ABI alignment, including padding before the first row.
+        let words = (required as usize).div_ceil(size_of::<usize>());
+        let mut storage = vec![0usize; words];
+        let capacity = storage.len() * size_of::<usize>();
+        let mut used = capacity as u32;
+        // SAFETY: storage is aligned, initialized and has the supplied capacity.
+        result = unsafe {
+            GetExtendedTcpTable(
+                storage.as_mut_ptr().cast(),
+                &mut used,
+                0,
+                family,
+                TCP_TABLE_OWNER_PID_CONNECTIONS,
+                0,
+            )
+        };
+        if result == 0 {
+            if used as usize > capacity {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid TCP table size",
+                ));
+            }
+            // SAFETY: native output fits the initialized storage checked above.
+            return Ok(unsafe {
+                std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), used as usize)
+            }
+            .to_vec());
+        }
+        required = used;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Other,
+        "TCP ownership table changed repeatedly",
+    ))
+}
+
+// SAFETY: implementors are native ABI records for which every bit pattern is
+// valid. No references, bools or enums may be added to these records.
+unsafe trait TcpRow: Copy {}
+unsafe impl TcpRow for MIB_TCPROW_OWNER_PID {}
+unsafe impl TcpRow for MIB_TCP6ROW_OWNER_PID {}
+
+fn table_rows<T: TcpRow>(bytes: &[u8], offset: usize) -> io::Result<Vec<T>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid TCP ownership table");
+    let count = u32::from_ne_bytes(
+        bytes
+            .get(..4)
+            .ok_or_else(invalid)?
+            .try_into()
+            .map_err(|_| invalid())?,
+    ) as usize;
+    let end = count
+        .checked_mul(size_of::<T>())
+        .and_then(|len| offset.checked_add(len))
+        .ok_or_else(invalid)?;
+    if end > bytes.len() || offset < 4 {
+        return Err(invalid());
+    }
+    Ok((0..count)
+        .map(|index| {
+            // SAFETY: these Copy ABI rows have no invalid bit patterns; the count,
+            // stride and range were checked. read_unaligned handles byte storage.
+            unsafe {
+                bytes
+                    .as_ptr()
+                    .add(offset + index * size_of::<T>())
+                    .cast::<T>()
+                    .read_unaligned()
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::server::ServerConfig;
+    use crate::state::{ServerHandle, ServerPhase};
+    use std::process::{Child, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Instant, SystemTime};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::sync::{oneshot, watch, Notify};
+
+    fn serving(pid: u32, address: SocketAddr) -> (Arc<Mutex<ServerSlot>>, watch::Sender<bool>) {
+        let (kill, _) = oneshot::channel();
+        let (exited, receiver) = watch::channel(false);
+        let slot = ServerSlot {
+            last_id: 1,
+            current: Some(ServerHandle {
+                id: 1,
+                pid: Some(pid),
+                started_at: SystemTime::now(),
+                phase: ServerPhase::Ready,
+                stop_error: None,
+                kill_tx: Some(kill),
+                exited: receiver,
+                config: ServerConfig {
+                    model_path: "fixture.gguf".into(),
+                    host: address.ip().to_string(),
+                    port: address.port(),
+                    ctx_size: None,
+                    n_gpu_layers: None,
+                    threads: None,
+                    extra_args: None,
+                },
+            }),
+        };
+        (Arc::new(Mutex::new(slot)), exited)
+    }
+
+    async fn capture(mut stream: TcpStream, response: Vec<u8>) -> String {
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 8192 {
+            let mut byte = [0u8];
+            match stream.read(&mut byte).await {
+                Ok(1) => bytes.push(byte[0]),
+                _ => break,
+            }
+        }
+        if !bytes.is_empty() {
+            let _ = stream.write_all(&response).await;
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn response(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn verified_ipv4_and_ipv6_connections_receive_the_fixture_key() {
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = TcpListener::bind(bind).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (slot, _alive) = serving(std::process::id(), address);
+            let task = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                capture(stream, response(r#"{"data":[{"id":"fixture-alias"}]}"#)).await
+            });
+            let reply =
+                probe_with_key_source(&address.ip().to_string(), address.port(), slot, async {
+                    Some("fixture-secret".into())
+                })
+                .await
+                .unwrap();
+            assert_eq!(reply.status, 200);
+            assert_eq!(
+                super::super::model_id_from_bytes(&reply.body)
+                    .unwrap()
+                    .as_deref(),
+                Some("fixture-alias")
+            );
+            let request = task.await.unwrap().to_ascii_lowercase();
+            assert!(request.contains("authorization: bearer fixture-secret\r\n"));
+            assert!(request.starts_with("get /v1/models http/1.1\r\n"));
+        }
+    }
+
+    struct Sleeper(Child);
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn other_process() -> Sleeper {
+        let mut cmd = std::process::Command::new(
+            crate::process::system32("WindowsPowerShell/v1.0/powershell.exe").unwrap(),
+        );
+        crate::process::hide_console(&mut cmd);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 15",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        Sleeper(cmd.spawn().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_different_live_pid_cannot_receive_or_trigger_a_key_read() {
+        let sleeper = other_process();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (slot, _alive) = serving(sleeper.0.id(), address);
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            capture(stream, response("{}")).await
+        });
+        let read = Arc::new(AtomicBool::new(false));
+        let attempted = read.clone();
+        assert!(
+            probe_with_key_source("127.0.0.1", address.port(), slot, async move {
+                attempted.store(true, Ordering::SeqCst);
+                Some("fixture-secret".into())
+            })
+            .await
+            .is_none()
+        );
+        assert!(!read.load(Ordering::SeqCst));
+        assert_eq!(task.await.unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn changing_generation_after_owner_proof_sends_no_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (slot, _alive) = serving(std::process::id(), address);
+        let changed = slot.clone();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            capture(stream, response("{}")).await
+        });
+        assert!(
+            probe_with_key_source("127.0.0.1", address.port(), slot, async move {
+                changed.lock().await.current.as_mut().unwrap().id += 1;
+                Some("fixture-secret".into())
+            })
+            .await
+            .is_none()
+        );
+        assert_eq!(task.await.unwrap(), "");
+    }
+
+    fn reusable_listener(address: SocketAddr) -> TcpListener {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(address).unwrap();
+        socket.listen(1).unwrap()
+    }
+
+    #[tokio::test]
+    async fn replacing_a_verified_listener_cannot_receive_a_reconnected_key() {
+        let listener = reusable_listener("127.0.0.1:0".parse().unwrap());
+        let address = listener.local_addr().unwrap();
+        let (slot, _alive) = serving(std::process::id(), address);
+        let verified = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let (ready, proceed) = (verified.clone(), resume.clone());
+        let task = tokio::spawn(async move {
+            probe_with_key_source("127.0.0.1", address.port(), slot, async move {
+                ready.notify_one();
+                proceed.notified().await;
+                Some("fixture-secret".into())
+            })
+            .await
+        });
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), verified.notified())
+            .await
+            .unwrap();
+        drop(stream);
+        drop(listener);
+        let replacement = reusable_listener(address);
+        resume.notify_one();
+        assert!(task.await.unwrap().is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), replacement.accept())
+                .await
+                .is_err(),
+            "The probe must never reconnect to the replacement listener"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_authenticated_model_list_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (slot, _alive) = serving(std::process::id(), address);
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            capture(
+                stream,
+                response(&"x".repeat(super::super::MODEL_LIST_LIMIT + 1)),
+            )
+            .await
+        });
+        assert!(
+            probe_with_key_source("127.0.0.1", address.port(), slot, async {
+                Some("fixture-secret".into())
+            })
+            .await
+            .is_none()
+        );
+        assert!(task.await.unwrap().contains("fixture-secret"));
+    }
+
+    #[tokio::test]
+    async fn the_probe_deadline_cancels_the_connection_without_detaching_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (slot, _alive) = serving(std::process::id(), address);
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            // Deliberately never reply. A cancelled probe must close its end.
+            stream.read_to_end(&mut data).await.unwrap();
+            data
+        });
+        let started = Instant::now();
+        assert!(
+            probe_with_key_source("127.0.0.1", address.port(), slot, async {
+                Some("fixture-secret".into())
+            })
+            .await
+            .is_none()
+        );
+        assert!(started.elapsed() < PROBE_TIMEOUT + Duration::from_secs(1));
+        let bytes = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("fixture-secret"));
+    }
+
+    #[test]
+    fn table_parsing_checks_counts_and_loopback_resolution_never_uses_dns() {
+        assert!(table_rows::<MIB_TCPROW_OWNER_PID>(&[], 4).is_err());
+        assert!(table_rows::<MIB_TCPROW_OWNER_PID>(&u32::MAX.to_ne_bytes(), 4).is_err());
+        assert!(table_rows::<MIB_TCPROW_OWNER_PID>(&0u32.to_ne_bytes(), 4)
+            .unwrap()
+            .is_empty());
+        assert_eq!(loopback_addresses("LOCALHOST", 8080).len(), 2);
+        assert_eq!(
+            loopback_addresses("0.0.0.0", 8080),
+            ["127.0.0.1:8080".parse().unwrap()]
+        );
+        assert!(loopback_addresses("example.com", 8080).is_empty());
+        assert!(loopback_addresses("192.0.2.1", 8080).is_empty());
+    }
+}
