@@ -92,7 +92,12 @@ interface AppState {
 
   // Models list
   models: LocalModel[];
-  setModels: (models: LocalModel[]) => void;
+  setModels: (models: LocalModel[], revision: number) => boolean;
+  // A path change invalidates responses that began against the old locations.
+  pathsRevision: number;
+  pathsBusy: boolean;
+  setPathsBusy: (busy: boolean) => void;
+  invalidatePathData: () => number;
 
   // Catalog + HF auth
   catalog: CatalogEntry[];
@@ -108,7 +113,7 @@ interface AppState {
   // Presets
   presets: Preset[];
   defaultPresetId: string | null;
-  setPresetStore: (presets: Preset[], defaultId: string | null) => void;
+  setPresetStore: (presets: Preset[], defaultId: string | null, revision: number) => boolean;
 
   // Logs (bounded circular buffer)
   logs: LogLine[];
@@ -158,7 +163,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ serverConfig: { ...s.serverConfig, ...patch } })),
 
   models: [],
-  setModels: (models) => set({ models }),
+  setModels: (models, revision) => {
+    if (revision !== get().pathsRevision) return false;
+    set({ models });
+    return true;
+  },
+  pathsRevision: 0,
+  pathsBusy: false,
+  setPathsBusy: (pathsBusy) => set({ pathsBusy }),
+  invalidatePathData: () => {
+    set((s) => ({
+      pathsRevision: s.pathsRevision + 1,
+      models: [],
+      presets: [],
+      defaultPresetId: null,
+      serverConfig: { ...s.serverConfig, model_path: "" },
+    }));
+    return get().pathsRevision;
+  },
 
   catalog: [],
   setCatalog: (catalog) => set({ catalog }),
@@ -172,7 +194,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   presets: [],
   defaultPresetId: null,
-  setPresetStore: (presets, defaultPresetId) => set({ presets, defaultPresetId }),
+  setPresetStore: (presets, defaultPresetId, revision) => {
+    if (revision !== get().pathsRevision) return false;
+    set({ presets, defaultPresetId });
+    return true;
+  },
 
   logs: [],
   appendLog: (line) =>

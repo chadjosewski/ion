@@ -27,12 +27,14 @@ export function Presets() {
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const models = useAppStore((s) => s.models);
   const setModels = useAppStore((s) => s.setModels);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const pathsBusy = useAppStore((s) => s.pathsBusy);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
   const setPage = useAppStore((s) => s.setPage);
   const serverPhase = useAppStore((s) => s.server.phase);
   const serverBusy = useAppStore((s) => s.serverBusy);
   const setServerBusy = useAppStore((s) => s.setServerBusy);
-  const launchBlocked = serverBusy || serverPhase === "starting" || serverPhase === "stopping";
+  const launchBlocked = pathsBusy || serverBusy || serverPhase === "starting" || serverPhase === "stopping";
   const isLlama = useAppStore((s) => s.platform?.engine === "llamacpp");
 
   const [form, setForm] = useState<FormState | null>(null);
@@ -42,22 +44,24 @@ export function Presets() {
   const [hasInvalid, reportValidity] = useInvalidFields();
 
   const refresh = async () => {
+    const revision = useAppStore.getState().pathsRevision;
+    if (useAppStore.getState().pathsBusy) return;
     try {
       const [store, modelList] = await Promise.all([
         api.listPresets(),
         api.listModels(),
       ]);
-      setPresetStore(store.presets, store.default_id);
-      setModels(modelList);
+      if (!setPresetStore(store.presets, store.default_id, revision)) return;
+      setModels(modelList, revision);
     } catch (e) {
-      setError(String(e));
+      if (revision === useAppStore.getState().pathsRevision) setError(String(e));
     }
   };
 
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [pathsRevision, pathsBusy]);
 
   const startCreate = () => {
     setError(null);
@@ -83,6 +87,7 @@ export function Presets() {
   };
 
   const handleSave = async () => {
+    if (useAppStore.getState().pathsBusy) return;
     if (!form) return;
     if (!form.name.trim()) {
       setError("Name is required");
@@ -113,6 +118,7 @@ export function Presets() {
   };
 
   const handleDelete = (id: string) => {
+    if (useAppStore.getState().pathsBusy) return;
     if (pendingDelete !== id) {
       setPendingDelete(id);
       return;
@@ -130,6 +136,7 @@ export function Presets() {
   };
 
   const handleSetDefault = async (id: string) => {
+    if (useAppStore.getState().pathsBusy) return;
     try {
       await api.setDefaultPreset(id);
       await refresh();
@@ -140,8 +147,8 @@ export function Presets() {
 
   const handleLaunch = async (p: Preset) => {
     // Read the store directly: a double-click fires before React re-renders.
-    const { serverBusy: busy, server } = useAppStore.getState();
-    if (busy || server.phase === "starting" || server.phase === "stopping") return;
+    const { serverBusy: busy, server, pathsBusy } = useAppStore.getState();
+    if (busy || pathsBusy || server.phase === "starting" || server.phase === "stopping") return;
     setServerBusy(true);
     setError(null);
     try {
@@ -188,7 +195,7 @@ export function Presets() {
         </div>
         <button
           onClick={startCreate}
-          disabled={form !== null}
+          disabled={pathsBusy || form !== null}
           className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg flex items-center gap-2"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -284,7 +291,7 @@ export function Presets() {
             <div className="flex gap-2 pt-2">
               <button
                 onClick={handleSave}
-                disabled={hasInvalid}
+                disabled={pathsBusy || hasInvalid}
                 className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
                 {form.id ? "Save changes" : "Create preset"}

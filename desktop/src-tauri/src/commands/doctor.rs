@@ -43,7 +43,9 @@ pub struct DoctorReport {
 
 #[tauri::command]
 pub async fn run_doctor_checks() -> HerdResult<DoctorReport> {
-    let app_settings = settings::get_settings().unwrap_or_default();
+    let app_settings = tokio::task::spawn_blocking(settings::get_settings_sync)
+        .await
+        .map_err(|e| HerdError::System(format!("doctor settings read stopped: {e}")))??;
 
     // vulkaninfo, the llama-server probes and the model scan block, so they
     // run off the async workers.
@@ -362,7 +364,10 @@ fn check_dependencies(_app_settings: &settings::Settings) -> Vec<CheckResult> {
     use std::path::Path;
 
     let mut checks = Vec::new();
-    let venv = crate::engine::mlx::venv_dir();
+    let (venv, venv_error) = match crate::engine::mlx::try_venv_dir() {
+        Ok(venv) => (venv, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
 
     // Homebrew
     let brew_exists = Path::new("/opt/homebrew/bin/brew").exists()
@@ -386,12 +391,14 @@ fn check_dependencies(_app_settings: &settings::Settings) -> Vec<CheckResult> {
         "Python virtual environment",
         venv_exists,
         CheckStatus::Fail,
-        if venv_exists {
-            "~/traveller-referee-env".into()
+        if let Some(error) = venv_error {
+            error
+        } else if venv_exists {
+            venv.as_ref().unwrap().display().to_string()
         } else {
             "Not created".into()
         },
-        "Run the macOS setup script: mac/llama-manager.zsh → option 1.",
+        "Check the Python environment path in Settings, or run mac/llama-manager.zsh → option 1.",
     ));
 
     // MLX installed in venv (scan site-packages under any python version dir)
@@ -639,15 +646,15 @@ fn list_server_devices(bin: &Path) -> linux::ServerDevices {
 fn check_models() -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
-    match models::list_models() {
-        Ok(list) => {
+    match models::model_inventory() {
+        Ok((models_dir, list)) => {
             let total_gb: u64 = list.iter().map(|m| m.size_bytes).sum::<u64>() / 1024 / 1024 / 1024;
             if list.is_empty() {
                 checks.push(CheckResult {
                     id: "model_inventory".into(),
                     label: "Model inventory".into(),
                     status: CheckStatus::Warn,
-                    detail: "No models found in ~/models".into(),
+                    detail: format!("No models found in {}", models_dir.display()),
                     hint: Some("Open the Models page and click Download model.".into()),
                 });
             } else {
@@ -676,18 +683,21 @@ fn check_models() -> Vec<CheckResult> {
         }
     }
 
-    let authed = models::check_hf_auth();
+    let (authed, detail) = match crate::hf_auth::status() {
+        Ok(status) if status.configured => (
+            true,
+            format!("Token configured via {}; repository access is checked when downloading", status.source.unwrap_or("token_file")),
+        ),
+        Ok(_) => (false, "No token configured; public models can download anonymously".into()),
+        Err(error) => (false, error.to_string()),
+    };
     checks.push(check(
         "hf_auth",
         "Hugging Face auth",
         authed,
         CheckStatus::Warn,
-        if authed {
-            "Token found".into()
-        } else {
-            "Not logged in".into()
-        },
-        "Open Terminal and run: hf auth login",
+        detail,
+        "Save a Hugging Face token in Settings for private or gated models, and accept any required model license on huggingface.co.",
     ));
 
     checks

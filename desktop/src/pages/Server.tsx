@@ -100,6 +100,8 @@ export function Server() {
   const setConfig = useAppStore((s) => s.setServerConfig);
   const models = useAppStore((s) => s.models);
   const setModels = useAppStore((s) => s.setModels);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const pathsBusy = useAppStore((s) => s.pathsBusy);
   const logs = useAppStore((s) => s.logs);
   const clearLogs = useAppStore((s) => s.clearLogs);
   const busy = useAppStore((s) => s.serverBusy);
@@ -117,18 +119,22 @@ export function Server() {
 
   // Load models on mount
   useEffect(() => {
+    if (pathsBusy) return;
+    let current = true;
+    const revision = useAppStore.getState().pathsRevision;
     api
       .listModels()
       .then((list) => {
-        setModels(list);
+        if (!current || !setModels(list, revision)) return;
         // Auto-select the largest model if none selected
-        if (!config.model_path && list.length > 0) {
+        if (!useAppStore.getState().serverConfig.model_path && list.length > 0) {
           setConfig({ model_path: list[0].path });
         }
       })
-      .catch((e) => setStartError(String(e)));
+      .catch((e) => { if (current && revision === useAppStore.getState().pathsRevision) setStartError(String(e)); });
+    return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [pathsRevision, pathsBusy]);
 
   // Auto-scroll logs
   useEffect(() => {
@@ -138,7 +144,7 @@ export function Server() {
   // State comes from Herd's lifecycle events; the port poll only adds "external".
   const display = serverDisplay(server, status);
   const managed = server.phase !== "stopped";
-  const locked = managed || busy;
+  const locked = managed || busy || pathsBusy;
   const endpoint = server.config
     ? formatEndpoint(server.config.host, server.config.port)
     : status?.endpoint;
@@ -148,8 +154,8 @@ export function Server() {
 
   // Guards read the store directly: a double-click fires before React re-renders.
   const handleStart = async () => {
-    const { serverBusy, server: current } = useAppStore.getState();
-    if (serverBusy || current.phase !== "stopped") return;
+    const { serverBusy, server: current, pathsBusy } = useAppStore.getState();
+    if (serverBusy || pathsBusy || current.phase !== "stopped") return;
     if (!config.model_path) {
       setStartError("Select a model first");
       return;
@@ -180,6 +186,8 @@ export function Server() {
   };
 
   const handleSavePreset = async () => {
+    const revision = useAppStore.getState().pathsRevision;
+    if (useAppStore.getState().pathsBusy) return;
     if (!savePresetName || !savePresetName.trim()) {
       setStartError("Preset name is required");
       return;
@@ -197,7 +205,7 @@ export function Server() {
         config
       );
       const store = await api.listPresets();
-      setPresetStore(store.presets, store.default_id);
+      setPresetStore(store.presets, store.default_id, revision);
       setSavePresetName(null);
       setStartError(null);
     } catch (e) {
@@ -262,7 +270,9 @@ export function Server() {
               <label className="text-[11px] text-zinc-400 block mb-1.5">Model</label>
               {models.length === 0 ? (
                 <div className="text-xs text-zinc-500 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2">
-                  No models found in <span className="mono">~/models</span>
+                  No models found in the configured models folder.{" "}
+                  <button type="button" onClick={() => useAppStore.getState().setPage("settings")}
+                    className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Check Settings</button>
                 </div>
               ) : (
                 <select
@@ -338,7 +348,7 @@ export function Server() {
             ) : (
               <button
                 onClick={handleStart}
-                disabled={busy || display === "external" || !config.model_path || hasInvalid}
+                disabled={busy || pathsBusy || display === "external" || !config.model_path || hasInvalid}
                 className="w-full px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
               >
                 {busy ? "Starting..." : "Start server"}
@@ -354,7 +364,7 @@ export function Server() {
             {savePresetName === null ? (
               <button
                 onClick={() => setSavePresetName("")}
-                disabled={!config.model_path || hasInvalid}
+                disabled={pathsBusy || !config.model_path || hasInvalid}
                 className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700"
               >
                 Save current config as preset
@@ -371,7 +381,7 @@ export function Server() {
                 />
                 <button
                   onClick={handleSavePreset}
-                  disabled={hasInvalid}
+                  disabled={pathsBusy || hasInvalid}
                   className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
                 >
                   Save

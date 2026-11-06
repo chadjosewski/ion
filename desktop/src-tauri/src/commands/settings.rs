@@ -8,6 +8,7 @@ use tauri::State;
 use tokio::process::Command;
 
 use crate::commands::presets;
+use crate::paths::{self, PathSettings};
 use crate::state::AppState;
 use crate::{HerdError, HerdResult};
 
@@ -113,42 +114,59 @@ pub struct EnvironmentInfo {
 // Storage helpers
 // ========================================================================
 
-fn config_dir() -> HerdResult<PathBuf> {
-    let dir = dirs::config_dir()
-        .ok_or_else(|| HerdError::System("no config dir".into()))?
-        .join("com.herd.app");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-fn settings_path() -> HerdResult<PathBuf> {
-    Ok(config_dir()?.join("settings.json"))
-}
-
 fn load_settings_internal() -> HerdResult<Settings> {
-    let path = settings_path()?;
-    if !path.exists() {
-        return Ok(Settings::default());
+    let configured = paths::configured()?;
+    let path = paths::settings_path()?;
+    let mut settings = match fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && configured.is_none() => Settings::default(),
+        Err(e) => return Err(HerdError::System(format!("Cannot read settings at {}: {e}", path.display()))),
+        Ok(contents) if contents.trim().is_empty() && configured.is_none() => Settings::default(),
+        Ok(contents) => serde_json::from_str(&contents)
+            .map_err(|e| HerdError::System(format!("settings parse error: {e}")))?,
+    };
+    if let Some(configured) = configured {
+        settings.llama_server_path = configured.llama_server_path;
     }
-    let contents = fs::read_to_string(&path)?;
-    if contents.trim().is_empty() {
-        return Ok(Settings::default());
-    }
-    serde_json::from_str(&contents)
-        .map_err(|e| HerdError::System(format!("settings parse error: {e}")))
+    Ok(settings)
 }
 
 fn save_settings_internal(s: &Settings) -> HerdResult<()> {
-    let path = settings_path()?;
-    let json = serde_json::to_string_pretty(s)
+    let configured = paths::configured()?;
+    if s.llama_server_path != load_settings_internal()?.llama_server_path {
+        return Err(HerdError::System("The engine path changed. Reload Settings and use Save paths to change it.".into()));
+    }
+    if configured.is_none() {
+        fs::create_dir_all(paths::default_config_dir()?)?;
+    }
+    let path = paths::settings_path()?;
+    let previous = match fs::read_to_string(&path) {
+        Ok(contents) => Some(contents),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && configured.is_none() => None,
+        Err(e) => return Err(e.into()),
+    };
+    paths::atomic_write(&path, &merge_settings(previous.as_deref(), s)?)
+}
+
+fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec<u8>> {
+    let mut document = match previous.filter(|s| !s.trim().is_empty()) {
+        Some(json) => serde_json::from_str::<serde_json::Value>(json)
+            .map_err(|e| HerdError::System(format!("settings parse error: {e}")))?,
+        None => serde_json::json!({}),
+    };
+    let object = document.as_object_mut()
+        .ok_or_else(|| HerdError::System("settings must contain a JSON object".into()))?;
+    let updates = serde_json::to_value(settings)
         .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
-    fs::write(&path, json)?;
-    Ok(())
+    if let Some(updates) = updates.as_object() {
+        object.extend(updates.clone());
+    }
+    serde_json::to_vec_pretty(&document)
+        .map_err(|e| HerdError::System(format!("settings serialization: {e}")))
 }
 
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn default_preset_config() -> HerdResult<presets::Preset> {
-    let store = presets::list_presets()?;
+    let store = presets::list_presets_sync()?;
     let default_id = store
         .default_id
         .ok_or_else(|| HerdError::System("no default preset set".into()))?;
@@ -179,50 +197,113 @@ fn read_bound_preset(path: &PathBuf, marker: &str, suffix: &str) -> Option<Strin
 // Settings commands
 // ========================================================================
 
-#[tauri::command]
-pub fn get_settings() -> HerdResult<Settings> {
+pub fn get_settings_sync() -> HerdResult<Settings> {
+    let _storage = paths::storage_mutex().lock()
+        .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
     load_settings_internal()
 }
 
 #[tauri::command]
-pub fn update_settings(settings: Settings) -> HerdResult<Settings> {
-    save_settings_internal(&settings)?;
-    Ok(settings)
+pub async fn get_settings() -> HerdResult<Settings> {
+    blocking(get_settings_sync).await
 }
 
 #[tauri::command]
-pub fn get_environment_info() -> HerdResult<EnvironmentInfo> {
+pub async fn update_settings(settings: Settings) -> HerdResult<Settings> {
+    blocking(move || {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        save_settings_internal(&settings)?;
+        Ok(settings)
+    }).await
+}
+
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> HerdResult<T> + Send + 'static) -> HerdResult<T> {
+    tokio::task::spawn_blocking(work).await
+        .map_err(|e| HerdError::System(format!("settings operation failed: {e}")))?
+}
+
+/// Does not access the selected model directory, so an offline share remains editable.
+fn get_paths_internal() -> HerdResult<PathSettings> {
+    if let Some(configured) = paths::configured()? {
+        return Ok(configured);
+    }
     let home = dirs::home_dir().ok_or_else(|| HerdError::System("no home dir".into()))?;
-    Ok(EnvironmentInfo {
+    let defaults = paths::default_config_dir()?;
+    // Preserve first-run creation of the fixed bootstrap parent only.
+    fs::create_dir_all(&defaults)?;
+    Ok(PathSettings {
         models_dir: home.join("models").to_string_lossy().into_owned(),
-        venv_path: venv_path_display(),
-        llama_server_path: llama_server_display(),
-        presets_path: config_dir()?.join("presets.json").to_string_lossy().into_owned(),
-        settings_path: settings_path()?.to_string_lossy().into_owned(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        venv_path: None,
+        llama_server_path: load_settings_internal()?.llama_server_path,
+        presets_path: defaults.join("presets.json").to_string_lossy().into_owned(),
+        settings_path: defaults.join("settings.json").to_string_lossy().into_owned(),
     })
 }
 
-#[cfg(target_os = "macos")]
-fn venv_path_display() -> Option<String> {
-    crate::engine::mlx::venv_dir().map(|p| p.to_string_lossy().into_owned())
+#[tauri::command]
+pub async fn get_paths() -> HerdResult<PathSettings> {
+    blocking(|| {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        get_paths_internal()
+    }).await
 }
 
-#[cfg(not(target_os = "macos"))]
-fn venv_path_display() -> Option<String> {
-    None
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PathsUpdate {
+    Saved { paths: PathSettings },
+    ConfirmMigration { paths: PathSettings },
 }
 
-#[cfg(target_os = "macos")]
-fn llama_server_display() -> Option<String> {
-    None
+#[tauri::command]
+pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: State<'_, AppState>) -> HerdResult<PathsUpdate> {
+    let admission = state.path_change_lock.clone().lock_owned().await;
+    if state.server.lock().await.start_blocker().is_some() {
+        return Err(HerdError::System("Stop the server before changing paths.".into()));
+    }
+    blocking(move || {
+        // Keep admission locked even if the invoking window disappears during I/O.
+        let _admission = admission;
+        let _storage = crate::paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        if crate::commands::models::any_download_active() {
+            return Err(HerdError::System("Wait for downloads to finish before changing paths.".into()));
+        }
+        let paths = crate::paths::validate_paths(paths)?;
+        if !confirm_migration && crate::paths::migration_required(&paths)? {
+            return Ok(PathsUpdate::ConfirmMigration { paths });
+        }
+        Ok(PathsUpdate::Saved { paths: crate::paths::save_paths(paths)? })
+    }).await
 }
 
-#[cfg(not(target_os = "macos"))]
-fn llama_server_display() -> Option<String> {
-    let configured = load_settings_internal().ok().and_then(|s| s.llama_server_path);
-    crate::engine::llamacpp::find_llama_server(configured.as_deref())
-        .map(|p| p.to_string_lossy().into_owned())
+#[tauri::command]
+pub async fn get_environment_info() -> HerdResult<EnvironmentInfo> {
+    blocking(|| {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        let paths = get_paths_internal()?;
+        #[cfg(target_os = "macos")]
+        let venv_path = paths.venv_path.clone().or_else(|| dirs::home_dir()
+            .map(|h| h.join("traveller-referee-env").to_string_lossy().into_owned()));
+        #[cfg(not(target_os = "macos"))]
+        let venv_path = None;
+        #[cfg(target_os = "macos")]
+        let llama_server_path = None;
+        #[cfg(not(target_os = "macos"))]
+        let llama_server_path = crate::engine::llamacpp::find_llama_server(paths.llama_server_path.as_deref())
+            .map(|p| p.to_string_lossy().into_owned());
+        Ok(EnvironmentInfo {
+            models_dir: paths.models_dir,
+            venv_path,
+            llama_server_path,
+            presets_path: paths.presets_path,
+            settings_path: paths.settings_path,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        })
+    }).await
 }
 
 /// How Start reads an extra-arguments value (`check_extra_args`).
@@ -277,22 +358,23 @@ fn extra_args_check(_value: &str) -> ExtraArgsCheck {
 }
 
 #[tauri::command]
-pub fn clear_hf_token() -> HerdResult<()> {
-    let home = dirs::home_dir().ok_or_else(|| HerdError::System("no home dir".into()))?;
-    let path = home.join(".cache/huggingface/token");
-    if path.exists() {
-        fs::remove_file(&path)?;
-    }
-    Ok(())
+pub async fn get_hf_auth_status() -> HerdResult<crate::hf_auth::AuthStatus> {
+    blocking(crate::hf_auth::status).await
 }
 
 #[tauri::command]
-pub fn clear_all_presets() -> HerdResult<()> {
-    let path = config_dir()?.join("presets.json");
-    if path.exists() {
-        fs::remove_file(&path)?;
-    }
-    Ok(())
+pub async fn save_hf_token(token: String) -> HerdResult<crate::hf_auth::AuthStatus> {
+    blocking(move || crate::hf_auth::save_token(&token)).await
+}
+
+#[tauri::command]
+pub async fn clear_hf_token() -> HerdResult<crate::hf_auth::AuthStatus> {
+    blocking(crate::hf_auth::clear_token).await
+}
+
+#[tauri::command]
+pub async fn clear_all_presets() -> HerdResult<()> {
+    blocking(presets::clear_store).await
 }
 
 // ========================================================================
@@ -384,7 +466,7 @@ async fn install_autostart_impl(
 ) -> HerdResult<AutostartInstall> {
     let preset = default_preset_config()?;
 
-    let python = crate::engine::mlx::venv_dir()
+    let python = crate::engine::mlx::try_venv_dir()?
         .ok_or_else(|| HerdError::System("no home dir".into()))?
         .join("bin/python");
     if !python.exists() {
@@ -1068,6 +1150,18 @@ async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saving_defaults_preserves_unknown_settings_after_migration() {
+        let mut settings = super::Settings::default();
+        settings.default_port = 9090;
+        let bytes = super::merge_settings(Some(r#"{"default_port":8080,"future_option":{"enabled":true}}"#), &settings).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved["default_port"], 9090);
+        assert_eq!(saved["future_option"]["enabled"], true);
+        assert!(super::merge_settings(Some("[]"), &settings).is_err());
+        assert!(super::merge_settings(Some("broken json"), &settings).is_err());
+    }
+
     use super::unit::{
         exec_program, parse_show, systemd_env_quote, systemd_quote, tui_conflict, unit_text,
         UnitState, WAIT_SCRIPT,

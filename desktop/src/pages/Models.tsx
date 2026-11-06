@@ -25,6 +25,8 @@ export function Models() {
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const pathsBusy = useAppStore((s) => s.pathsBusy);
 
   // Unset when the platform could not be detected: labels stay neutral then.
   const engine = useAppStore((s) => s.platform?.engine);
@@ -47,45 +49,59 @@ export function Models() {
 
   // The store keeps loadable models only (the Server and Presets pickers read
   // it); incomplete split sets are listed here so they can be deleted.
-  const applyModels = (all: LocalModel[]) => {
+  const applyModels = (all: LocalModel[], revision: number) => {
     const ready = all.filter((m) => !m.incomplete);
-    setModels(ready);
+    if (!setModels(ready, revision)) return null;
     setIncomplete(all.filter((m) => m.incomplete));
     return ready;
   };
 
   // Load list + catalog + auth on mount
-  const refresh = async () => {
+  const refresh = async (isCurrent: () => boolean) => {
+    const revision = useAppStore.getState().pathsRevision;
+    if (useAppStore.getState().pathsBusy) return;
     try {
-      const [list, cat, authed] = await Promise.all([
+      const [list, cat, authed] = await Promise.allSettled([
         api.listAllModels(),
         api.listModelCatalog(),
         api.checkHfAuth(),
       ]);
-      applyModels(list);
-      setCatalog(cat);
-      setHfAuthed(authed);
-      if (cat.length > 0 && !selectedRepo) {
-        setSelectedRepo(cat[0].repo_id);
-        setSelectedQuant(cat[0].quants[0] ?? "");
+      if (!isCurrent() || revision !== useAppStore.getState().pathsRevision) return;
+      const errors: string[] = [];
+      if (list.status === "fulfilled") applyModels(list.value, revision);
+      else errors.push(String(list.reason));
+      if (cat.status === "fulfilled") {
+        setCatalog(cat.value);
+        if (cat.value.length > 0 && !selectedRepo) {
+          setSelectedRepo(cat.value[0].repo_id);
+          setSelectedQuant(cat.value[0].quants[0] ?? "");
+        }
+      } else errors.push(String(cat.reason));
+      if (authed.status === "fulfilled") setHfAuthed(authed.value);
+      else errors.push(`Hugging Face token status could not be read. ${String(authed.reason)}`);
+      if (errors.length) {
+        setError(errors.join("; "));
       }
     } catch (e) {
-      setError(String(e));
+      if (isCurrent() && revision === useAppStore.getState().pathsRevision) setError(String(e));
     }
   };
 
   useEffect(() => {
-    refresh();
+    let current = true;
+    refresh(() => current);
+    return () => { current = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [pathsRevision, pathsBusy]);
 
   // Refresh models when a download ends; a cut-off split set shows as incomplete
   useEffect(() => {
-    if (download?.status === "finished" || download?.status === "error") {
-      api.listAllModels().then(applyModels).catch(() => {});
+    if (!pathsBusy && (download?.status === "finished" || download?.status === "error")) {
+      const revision = useAppStore.getState().pathsRevision;
+      api.listAllModels().then((all) => applyModels(all, revision)).catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [download?.status]);
+  }, [download?.status, pathsRevision, pathsBusy]);
 
   // Another repo or filter needs a new size check before a whole-repo download
   useEffect(() => {
@@ -109,11 +125,14 @@ export function Models() {
   };
 
   const performDelete = async (path: string) => {
+    if (useAppStore.getState().pathsBusy) return;
+    const revision = useAppStore.getState().pathsRevision;
     setPendingDelete(null);
     setDeleting(path);
     try {
       await api.deleteModel(path);
-      const next = applyModels(await api.listAllModels());
+      const next = applyModels(await api.listAllModels(), revision);
+      if (!next) return;
       // If the deleted model was selected in Server config, clear it
       if (serverConfig.model_path === path) {
         setServerConfig({ model_path: next[0]?.path ?? "" });
@@ -128,16 +147,13 @@ export function Models() {
   const selectedEntry = catalog.find((c) => c.repo_id === selectedRepo);
 
   const handleStartDownload = async () => {
+    if (useAppStore.getState().pathsBusy) return;
     const repo = customRepo.trim() || selectedRepo;
     const quant = customRepo.trim()
       ? customQuant.trim() || null
       : selectedQuant || null;
     if (!repo) {
       setError("Pick a catalog entry or enter a custom repo id");
-      return;
-    }
-    if (!hfAuthed) {
-      setError("Not logged in to Hugging Face. Run `hf auth login` in Terminal first.");
       return;
     }
     setError(null);
@@ -201,8 +217,9 @@ export function Models() {
           <p className="text-xs text-zinc-500 mt-1">
             {models.length} {models.length === 1 ? "model" : "models"}
             {incomplete.length > 0 && ` + ${incomplete.length} incomplete`} ·{" "}
-            {formatBytes(totalSize)} total · stored in{" "}
-            <span className="mono">~/models</span>
+            {formatBytes(totalSize)} total · in the configured models folder{" "}
+            <button type="button" onClick={() => useAppStore.getState().setPage("settings")}
+              className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Change in Settings</button>
           </p>
         </div>
         <button
@@ -220,9 +237,8 @@ export function Models() {
       )}
 
       {!hfAuthed && (
-        <div className="bg-orange-500/10 border border-orange-500/30 text-orange-400 text-xs rounded-lg p-3 mb-4">
-          Not logged in to Hugging Face. Open Terminal and run:{" "}
-          <span className="mono text-orange-300">hf auth login</span>
+        <div className="bg-zinc-800/40 border border-zinc-700 text-zinc-400 text-xs rounded-lg p-3 mb-4">
+          Public models can be downloaded without a token. For gated or private models, save an access token in Settings.
         </div>
       )}
 
@@ -320,7 +336,7 @@ export function Models() {
             <div className="flex gap-2">
               <button
                 onClick={handleStartDownload}
-                disabled={download?.status === "downloading" || sizing}
+                disabled={download?.status === "downloading" || sizing || pathsBusy}
                 className={`px-4 py-2 text-sm disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg ${
                   pendingAll
                     ? "bg-orange-500 hover:bg-orange-400"

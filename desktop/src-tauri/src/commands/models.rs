@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -190,6 +191,33 @@ fn part_key(repo_path: &str) -> String {
 /// Discovery shows their models as downloading, and deletes leave them alone.
 static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
+static ACTIVE_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// A whole download, including metadata requests, MLX and gaps between files.
+/// Register under the same mutex used to save paths, before resolving the root.
+struct DownloadActivity<'a>(&'a AtomicUsize);
+
+impl<'a> DownloadActivity<'a> {
+    fn begin(counter: &'a AtomicUsize) -> HerdResult<Self> {
+        let _storage = crate::paths::storage_mutex()
+            .lock()
+            .map_err(|_| HerdError::System("path storage lock is poisoned; restart Herd".into()))?;
+        counter.fetch_add(1, Ordering::AcqRel);
+        Ok(Self(counter))
+    }
+}
+
+impl Drop for DownloadActivity<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Call while holding paths::storage_mutex when deciding whether paths may change.
+pub(crate) fn any_download_active() -> bool {
+    ACTIVE_DOWNLOADS.load(Ordering::Acquire) != 0
+}
+
 fn writing() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -227,9 +255,39 @@ pub(crate) fn is_downloading(path: &Path) -> bool {
 }
 
 pub(crate) fn models_dir() -> HerdResult<PathBuf> {
-    let d = dirs::home_dir()
-        .ok_or_else(|| HerdError::System("no home directory".into()))?
-        .join("models");
+    let configured = crate::paths::configured()?.map(|paths| PathBuf::from(paths.models_dir));
+    resolve_models_dir(configured, || {
+        dirs::home_dir()
+            .map(|home| home.join("models"))
+            .ok_or_else(|| HerdError::System("no home directory".into()))
+    })
+}
+
+fn resolve_models_dir(
+    configured: Option<PathBuf>,
+    default: impl FnOnce() -> HerdResult<PathBuf>,
+) -> HerdResult<PathBuf> {
+    if let Some(dir) = configured {
+        if !dir.is_absolute() {
+            return Err(HerdError::System(format!(
+                "configured models folder must be an absolute path: {}", dir.display()
+            )));
+        }
+        let unavailable = |error| HerdError::System(format!(
+            "configured models folder is unavailable: {} ({error}). Check the path and access in Settings; no fallback folder was used.", dir.display()
+        ));
+        let metadata = fs::metadata(&dir).map_err(unavailable)?;
+        if !metadata.is_dir() {
+            return Err(HerdError::System(format!(
+                "configured models path is not a folder: {}", dir.display()
+            )));
+        }
+        // llama.cpp discovery skips unreadable subdirectories. The selected root
+        // itself must fail explicitly instead of becoming a misleading empty list.
+        fs::read_dir(&dir).map_err(unavailable)?;
+        return Ok(dir);
+    }
+    let d = default()?;
     if !d.exists() {
         // ~/models may be a symlink to another drive; dangling means that drive is not mounted.
         if let Ok(link) = fs::read_link(&d) {
@@ -454,19 +512,6 @@ fn file_len(path: &Path) -> Option<u64> {
         .map(|m| m.len())
 }
 
-fn read_hf_token() -> Option<String> {
-    if let Ok(t) = std::env::var("HF_TOKEN") {
-        if !t.trim().is_empty() {
-            return Some(t.trim().to_string());
-        }
-    }
-    let token_path = dirs::home_dir()?.join(".cache/huggingface/token");
-    fs::read_to_string(&token_path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 // ========================================================================
 // Basic model commands
 // ========================================================================
@@ -474,17 +519,37 @@ fn read_hf_token() -> Option<String> {
 /// Every model on disk, largest first, including incomplete ones (see
 /// `ModelEntry::incomplete`).
 #[tauri::command]
-pub fn list_models() -> HerdResult<Vec<ModelEntry>> {
-    let mut out = ActiveEngine::discover_all(&models_dir()?)?;
+pub async fn list_models() -> HerdResult<Vec<ModelEntry>> {
+    tokio::task::spawn_blocking(list_models_sync)
+        .await
+        .map_err(|e| HerdError::System(format!("model scan stopped: {e}")))?
+}
+
+pub(crate) fn list_models_sync() -> HerdResult<Vec<ModelEntry>> {
+    model_inventory().map(|(_, models)| models)
+}
+
+pub(crate) fn model_inventory() -> HerdResult<(PathBuf, Vec<ModelEntry>)> {
+    let dir = models_dir()?;
+    let mut out = ActiveEngine::discover_all(&dir)?;
     out.sort_by_key(|m| Reverse(m.size_bytes));
-    Ok(out)
+    Ok((dir, out))
 }
 
 #[tauri::command]
-pub fn delete_model(path: String) -> HerdResult<()> {
+pub async fn delete_model(path: String) -> HerdResult<()> {
+    tokio::task::spawn_blocking(move || delete_model_sync(&path))
+        .await
+        .map_err(|e| HerdError::System(format!("model deletion stopped: {e}")))?
+}
+
+fn delete_model_sync(path: &str) -> HerdResult<()> {
+    let _storage = crate::paths::storage_mutex()
+        .lock()
+        .map_err(|_| HerdError::System("path storage lock is poisoned; restart Herd".into()))?;
     let dir = models_dir()?;
     let listed = ActiveEngine::discover_all(&dir)?;
-    delete_listed_model(&dir, &path, &listed)
+    delete_listed_model(&dir, path, &listed)
 }
 
 /// Delete `path`, which must be exactly one of the `listed` models found under
@@ -797,8 +862,10 @@ pub fn list_model_catalog() -> Vec<CatalogEntry> {
 }
 
 #[tauri::command]
-pub fn check_hf_auth() -> bool {
-    read_hf_token().is_some()
+pub async fn check_hf_auth() -> HerdResult<bool> {
+    tokio::task::spawn_blocking(|| crate::hf_auth::status().map(|status| status.configured))
+        .await
+        .map_err(|e| HerdError::System(format!("Hugging Face credential check stopped: {e}")))?
 }
 
 // ========================================================================
@@ -814,6 +881,9 @@ pub async fn download_model(
     quant: Option<String>,
     confirm_all: Option<bool>,
 ) -> HerdResult<DownloadOutcome> {
+    let _download = tokio::task::spawn_blocking(|| DownloadActivity::begin(&ACTIVE_DOWNLOADS))
+        .await
+        .map_err(|e| HerdError::System(format!("download registration stopped: {e}")))??;
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
@@ -882,18 +952,19 @@ async fn do_download(
     confirm_all: bool,
 ) -> HerdResult<DownloadOutcome> {
     let checked = ActiveEngine::KIND == "llamacpp";
-    let models = models_dir()?;
+    let models = tokio::task::spawn_blocking(models_dir)
+        .await
+        .map_err(|e| HerdError::System(format!("models folder check stopped: {e}")))??;
     let target = if checked {
         target_dir_for(&models, repo_id)?
     } else {
         models.join(repo_id.replace('/', "__"))
     };
 
-    let token = read_hf_token().ok_or_else(|| {
-        HerdError::Server(
-            "Not logged in to Hugging Face. Run `hf auth login` in Terminal first.".into(),
-        )
-    })?;
+    let token = tokio::task::spawn_blocking(crate::hf_auth::resolve_token)
+        .await
+        .map_err(|e| HerdError::System(format!("Hugging Face credential read stopped: {e}")))??;
+    let token = token.as_deref();
 
     // Build reqwest client with a long timeout for the API calls.
     let client = reqwest::Client::builder()
@@ -903,13 +974,13 @@ async fn do_download(
 
     // 1. The commit to fetch from, and its file tree
     let revision = if checked {
-        main_commit(&client, &token, repo_id).await?
+        main_commit(&client, token, repo_id).await?
     } else {
         "main".to_string()
     };
     let tree_url =
         format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true");
-    let tree: Vec<HfTreeEntry> = hf_api_get(&client, &token, &tree_url, repo_id, "tree listing")
+    let tree: Vec<HfTreeEntry> = hf_api_get(&client, token, &tree_url, repo_id, "tree listing")
         .await?
         .json()
         .await
@@ -959,7 +1030,7 @@ async fn do_download(
         }
         checked_download = Some((manifest, steps));
     }
-    fs::create_dir_all(&target)?;
+    create_download_target(&target)?;
 
     let _ = app.emit(
         "download://started",
@@ -986,7 +1057,7 @@ async fn do_download(
     if let Some((manifest, steps)) = checked_download {
         let mut download = CheckedDownload {
             client: &stream_client,
-            token: &token,
+            token,
             base_url: format!("https://huggingface.co/{repo_id}/resolve/{revision}/"),
             target: &target,
             manifest,
@@ -996,7 +1067,7 @@ async fn do_download(
         }
     } else {
         for (idx, file) in files.iter().enumerate() {
-            fetch_direct(&stream_client, &token, repo_id, file, idx + 1, &mut progress).await?;
+            fetch_direct(&stream_client, token, repo_id, file, idx + 1, &mut progress).await?;
         }
     }
 
@@ -1011,30 +1082,37 @@ async fn do_download(
     Ok(DownloadOutcome::Finished { local_path })
 }
 
+fn create_download_target(target: &Path) -> HerdResult<()> {
+    // The selected root must still exist after metadata requests. Creating
+    // only this direct child never recreates a missing configured models root.
+    match fs::create_dir(target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && target.is_dir() => Ok(()),
+        Err(error) => Err(HerdError::System(format!(
+            "cannot create download folder {}: {error}. Check the selected models folder in Settings.", target.display()
+        ))),
+    }
+}
+
 /// GET a Hugging Face API URL; the statuses a repo answers with become clear
 /// errors. `what` names the call in the others.
 async fn hf_api_get(
     client: &reqwest::Client,
-    token: &str,
+    token: Option<&str>,
     url: &str,
     repo_id: &str,
     what: &str,
 ) -> HerdResult<reqwest::Response> {
-    let resp = client
-        .get(url)
-        .bearer_auth(token)
+    let resp = with_hf_auth(client.get(url), token)
         .send()
         .await
         .map_err(|e| HerdError::Server(format!("{what} failed: {e}")))?;
+    if let Some(message) = hf_access_error(resp.status(), token.is_some(), repo_id) {
+        return Err(HerdError::Server(message));
+    }
     match resp.status() {
-        reqwest::StatusCode::UNAUTHORIZED => Err(HerdError::Server(
-            "Hugging Face token is invalid or expired. Re-run `hf auth login`.".into(),
-        )),
-        reqwest::StatusCode::FORBIDDEN => Err(HerdError::Server(format!(
-            "Access denied to {repo_id}. You may need to accept the model license on huggingface.co."
-        ))),
         reqwest::StatusCode::NOT_FOUND => Err(HerdError::Server(format!(
-            "Repository not found: {repo_id}"
+            "Repository not found or inaccessible: {repo_id}. Check the repository ID and, for private models, the token and repository access in Settings."
         ))),
         status if !status.is_success() => Err(HerdError::Server(format!(
             "{what} failed with status {status}"
@@ -1046,7 +1124,7 @@ async fn hf_api_get(
 /// The commit `main` points at now. A checked download takes the tree and
 /// every file from it, so a resumed `.part` never mixes two uploads of a file
 /// that was replaced under the same name.
-async fn main_commit(client: &reqwest::Client, token: &str, repo_id: &str) -> HerdResult<String> {
+async fn main_commit(client: &reqwest::Client, token: Option<&str>, repo_id: &str) -> HerdResult<String> {
     let url = format!("https://huggingface.co/api/models/{repo_id}/revision/main?expand%5B%5D=sha");
     let info: serde_json::Value = hf_api_get(client, token, &url, repo_id, "revision lookup")
         .await?
@@ -1125,7 +1203,7 @@ fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> u64 {
 /// of what it writes into `target`.
 struct CheckedDownload<'a> {
     client: &'a reqwest::Client,
-    token: &'a str,
+    token: Option<&'a str>,
     /// `https://huggingface.co/<repo>/resolve/<commit>/`
     base_url: String,
     target: &'a Path,
@@ -1254,7 +1332,7 @@ impl CheckedDownload<'_> {
 async fn open_from(
     client: &reqwest::Client,
     url: &str,
-    token: &str,
+    token: Option<&str>,
     have: u64,
     repo_path: &str,
 ) -> HerdResult<(reqwest::Response, u64)> {
@@ -1273,16 +1351,19 @@ async fn open_from(
             }
             reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {}
             // The range was ignored (the whole file follows) or refused.
-            _ => return whole_file(resp, repo_path).map(|resp| (resp, 0)),
+            _ => return whole_file(resp, repo_path, token.is_some()).map(|resp| (resp, 0)),
         }
     }
     let resp = request_from(client, url, token, 0).await?;
-    whole_file(resp, repo_path).map(|resp| (resp, 0))
+    whole_file(resp, repo_path, token.is_some()).map(|resp| (resp, 0))
 }
 
 /// `resp` if it carries a whole file: a 2xx other than 206.
-fn whole_file(resp: reqwest::Response, repo_path: &str) -> HerdResult<reqwest::Response> {
+fn whole_file(resp: reqwest::Response, repo_path: &str, authenticated: bool) -> HerdResult<reqwest::Response> {
     let status = resp.status();
+    if let Some(message) = hf_access_error(status, authenticated, repo_path) {
+        return Err(HerdError::Server(message));
+    }
     if status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
         return Ok(resp);
     }
@@ -1295,7 +1376,7 @@ fn whole_file(resp: reqwest::Response, repo_path: &str) -> HerdResult<reqwest::R
 /// whose size already matches the repo tree is skipped.
 async fn fetch_direct(
     client: &reqwest::Client,
-    token: &str,
+    token: Option<&str>,
     repo_id: &str,
     file: &PlannedFile<'_>,
     index: usize,
@@ -1314,13 +1395,7 @@ async fn fetch_direct(
 
     let url = format!("https://huggingface.co/{repo_id}/resolve/main/{}", file.repo_path);
     let resp = request_from(client, &url, token, 0).await?;
-    if !resp.status().is_success() {
-        return Err(HerdError::Server(format!(
-            "failed to fetch {}: status {}",
-            file.repo_path,
-            resp.status()
-        )));
-    }
+    let resp = whole_file(resp, file.repo_path, token.is_some())?;
     let actual_total = resp.content_length().unwrap_or(size_hint);
     let mut stream = resp.bytes_stream();
     let mut out = tokio::fs::File::create(&file.local).await?;
@@ -1350,16 +1425,38 @@ async fn fetch_direct(
 async fn request_from(
     client: &reqwest::Client,
     url: &str,
-    token: &str,
+    token: Option<&str>,
     from: u64,
 ) -> HerdResult<reqwest::Response> {
-    let mut req = client.get(url).bearer_auth(token);
+    let mut req = with_hf_auth(client.get(url), token);
     if from > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
     }
     req.send()
         .await
         .map_err(|e| HerdError::Server(format!("file fetch failed: {e}")))
+}
+
+fn with_hf_auth(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
+    match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+}
+
+fn hf_access_error(status: reqwest::StatusCode, authenticated: bool, resource: &str) -> Option<String> {
+    match status {
+        reqwest::StatusCode::UNAUTHORIZED if authenticated => Some(format!(
+            "Hugging Face did not authorize access to {resource}. Check or replace the token in Settings and confirm that its account can access this repository."
+        )),
+        reqwest::StatusCode::UNAUTHORIZED => Some(format!(
+            "{resource} requires Hugging Face access. Save a token in Settings and confirm repository access or accept its model license on huggingface.co. Public models can download without a token."
+        )),
+        reqwest::StatusCode::FORBIDDEN => Some(format!(
+            "Access denied to {resource}. Check the token in Settings, its read permissions, and any model license or access request on huggingface.co."
+        )),
+        _ => None,
+    }
 }
 
 /// First byte of a partial response: "bytes 1000-1999/2000" → 1000.
@@ -1485,6 +1582,95 @@ pub(crate) mod test_dirs {
 mod tests {
     use super::test_dirs::{write_file, TempDir};
     use super::*;
+
+    #[test]
+    fn configured_models_root_never_creates_or_falls_back() {
+        let dir = TempDir::new("configured-root");
+        let chosen = dir.path().join("chosen");
+        let fallback = || panic!("configured root must not consult the default");
+        let error = resolve_models_dir(Some(chosen.clone()), fallback).unwrap_err().to_string();
+        assert!(error.contains("configured models folder is unavailable"));
+        assert!(!chosen.exists());
+        fs::write(&chosen, b"not a directory").unwrap();
+        assert!(resolve_models_dir(Some(chosen.clone()), fallback).unwrap_err().to_string().contains("not a folder"));
+        fs::remove_file(&chosen).unwrap();
+        fs::create_dir(&chosen).unwrap();
+        assert_eq!(resolve_models_dir(Some(chosen.clone()), fallback).unwrap(), chosen);
+        assert!(resolve_models_dir(Some(PathBuf::from("relative/models")), fallback).is_err());
+    }
+
+    #[test]
+    fn unset_models_root_preserves_default_creation() {
+        let dir = TempDir::new("default-root");
+        let default = dir.path().join("models");
+        assert_eq!(resolve_models_dir(None, || Ok(default.clone())).unwrap(), default);
+        assert!(default.is_dir());
+    }
+
+    #[test]
+    fn download_target_does_not_recreate_a_missing_models_root() {
+        let dir = TempDir::new("download-target-root");
+        let root = dir.path().join("models");
+        let target = root.join("owner__repo");
+        assert!(create_download_target(&target).is_err());
+        assert!(!root.exists());
+        fs::create_dir(&root).unwrap();
+        create_download_target(&target).unwrap();
+        create_download_target(&target).unwrap();
+        fs::remove_dir(&target).unwrap();
+        fs::write(&target, b"not a directory").unwrap();
+        assert!(create_download_target(&target).is_err());
+    }
+
+    #[test]
+    fn download_activity_spans_all_work_and_releases_on_error() {
+        let count = AtomicUsize::new(0);
+        let first = DownloadActivity::begin(&count).unwrap();
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        let result = (|| -> HerdResult<()> {
+            let _second = DownloadActivity::begin(&count)?;
+            assert_eq!(count.load(Ordering::Acquire), 2);
+            Err(HerdError::System("metadata request failed".into()))
+        })();
+        assert!(result.is_err());
+        assert_eq!(count.load(Ordering::Acquire), 1);
+        drop(first);
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn download_activity_releases_on_cancellation() {
+        let count = AtomicUsize::new(0);
+        let work = async {
+            let _download = DownloadActivity::begin(&count).unwrap();
+            std::future::pending::<()>().await;
+        };
+        assert!(tokio::time::timeout(Duration::from_millis(20), work).await.is_err());
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn download_registration_waits_for_the_path_save_lock() {
+        let count = AtomicUsize::new(0);
+        let lock = crate::paths::storage_mutex().lock().unwrap();
+        std::thread::scope(|scope| {
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let counter = &count;
+            scope.spawn(move || {
+                let _download = DownloadActivity::begin(counter).unwrap();
+                ready_tx.send(()).unwrap();
+                done_rx.recv().unwrap();
+            });
+            assert!(ready_rx.recv_timeout(Duration::from_millis(20)).is_err());
+            assert_eq!(count.load(Ordering::Acquire), 0);
+            drop(lock);
+            ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(count.load(Ordering::Acquire), 1);
+            done_tx.send(()).unwrap();
+        });
+        assert_eq!(count.load(Ordering::Acquire), 0);
+    }
 
     fn tree(entries: &[(&str, u64)]) -> Vec<HfTreeEntry> {
         entries
@@ -1802,10 +1988,70 @@ mod tests {
         )
     }
 
+    async fn capture_request(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                assert!(bytes.len() < 8192);
+                bytes.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(reply(status, "", "{}").as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+            String::from_utf8(bytes).unwrap()
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn hf_requests_allow_anonymous_and_use_only_the_provided_token() {
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        for token in [None, Some("hf_SavedFixture")] {
+            for api in [true, false] {
+                let (url, captured) = capture_request("200 OK").await;
+                if api {
+                    hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup").await.unwrap();
+                } else {
+                    request_from(&client, &url, token, 0).await.unwrap();
+                }
+                let request = captured.await.unwrap();
+                let header = request.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("authorization").then_some(value.trim())
+                });
+                assert_eq!(header, token.map(|_| "Bearer hf_SavedFixture"));
+            }
+        }
+        let request = with_hf_auth(client.get("http://127.0.0.1/fixture"), Some("hf_SavedFixture")).build().unwrap();
+        assert!(request.headers()[reqwest::header::AUTHORIZATION].is_sensitive());
+    }
+
+    #[tokio::test]
+    async fn hf_access_failures_point_to_settings_and_repository_access() {
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            for token in [None, Some("hf_SavedFixture")] {
+                let (url, captured) = capture_request(status).await;
+                let message = hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup").await.unwrap_err().to_string();
+                captured.await.unwrap();
+                assert!(message.contains("Settings"));
+                assert!(!message.contains("hf auth login"));
+                assert!(!message.contains("hf_SavedFixture"));
+                let (url, captured) = capture_request(status).await;
+                let message = open_from(&client, &url, token, 0, "model.gguf").await.unwrap_err().to_string();
+                captured.await.unwrap();
+                assert!(message.contains("Settings"));
+            }
+        }
+    }
+
     /// Where `open_from` says the body starts, and the body.
     async fn open(url: &str, have: u64) -> HerdResult<(u64, String)> {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let (resp, from) = open_from(&client, url, "token", have, "x.gguf").await?;
+        let (resp, from) = open_from(&client, url, Some("token"), have, "x.gguf").await?;
         Ok((from, resp.text().await.unwrap()))
     }
 

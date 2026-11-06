@@ -150,6 +150,8 @@ impl ServerSlot {
 
 pub struct AppState {
     pub server: Arc<Mutex<ServerSlot>>,
+    /// Serialize path commits with server admission, without blocking Stop/state reads.
+    pub path_change_lock: Arc<Mutex<()>>,
     /// One stop at a time, so concurrent callers do not double-signal the child.
     pub stop_lock: Mutex<()>,
 }
@@ -158,6 +160,7 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             server: Arc::new(Mutex::new(ServerSlot::default())),
+            path_change_lock: Arc::new(Mutex::new(())),
             stop_lock: Mutex::new(()),
         }
     }

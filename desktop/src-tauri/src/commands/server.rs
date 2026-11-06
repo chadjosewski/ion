@@ -141,6 +141,7 @@ pub async fn start_server(
     state: State<'_, AppState>,
     config: ServerConfig,
 ) -> HerdResult<()> {
+    let admission = state.path_change_lock.clone().lock_owned().await;
     let blocked = state.server.lock().await.start_blocker();
     if let Some(reason) = blocked {
         return Err(HerdError::Server(reason.into()));
@@ -149,7 +150,14 @@ pub async fn start_server(
     // Before the slot is locked: resolving llama-server and reading its
     // --help (once per binary, never with the Recommended flags toggle off)
     // can take seconds, and state reads and stops would wait on the lock.
-    let (mut cmd, notes) = ActiveEngine::build_launch(&config)?;
+    let launch_config = config.clone();
+    let (_paths_stable, launch) = tokio::task::spawn_blocking(move || {
+        let launch = ActiveEngine::build_launch(&launch_config);
+        (admission, launch)
+    })
+    .await
+    .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
+    let (mut cmd, notes) = launch?;
 
     // Held until the handle is in place, so the exit watcher always finds it.
     let mut slot = state.server.lock().await;

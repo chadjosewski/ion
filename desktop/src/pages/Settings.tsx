@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   type EnvironmentInfo,
   type AutostartStatus,
+  type PathSettings,
+  type HfAuthStatus,
   type Settings as AppSettings,
   type UnitState,
 } from "../api/tauri";
@@ -23,6 +25,21 @@ export function Settings() {
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingDefaults, setSavingDefaults] = useState(false);
+  const [paths, setPaths] = useState<PathSettings | null>(null);
+  const [savedPaths, setSavedPaths] = useState<PathSettings | null>(null);
+  const [confirmPaths, setConfirmPaths] = useState<PathSettings | null>(null);
+  const [pathError, setPathError] = useState<string | null>(null);
+  const [pathNote, setPathNote] = useState<string | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [pathsCommitted, setPathsCommitted] = useState(false);
+  const pathOperation = useRef(false);
+  const [hfStatus, setHfStatus] = useState<HfAuthStatus | null>(null);
+  const [tokenInput, setTokenInput] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authNote, setAuthNote] = useState<string | null>(null);
+  const authOperation = useRef(false);
   // An invalid number field or extra-arguments value blocks saving the server defaults.
   const [hasInvalid, reportValidity] = useInvalidFields();
 
@@ -30,39 +47,159 @@ export function Settings() {
   const presets = useAppStore((s) => s.presets);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
+  const serverPhase = useAppStore((s) => s.server.phase);
+  const serverBusy = useAppStore((s) => s.serverBusy);
+  const download = useAppStore((s) => s.download);
+  const pathsBusy = useAppStore((s) => s.pathsBusy);
   // Unset when the platform could not be detected: labels stay neutral then.
   const engine = useAppStore((s) => s.platform?.engine);
   const isLlama = engine === "llamacpp";
+  const isMlx = engine === "mlx";
 
   const defaultPreset = presets.find((p) => p.id === defaultPresetId);
 
-  const loadAll = async () => {
-    try {
-      const [s, e, a] = await Promise.all([
-        api.getSettings(),
-        api.getEnvironmentInfo(),
-        api.getAutostartStatus(),
-      ]);
-      setSettings(s);
-      setEnv(e);
-      setAgent(a);
-    } catch (e) {
-      setError(String(e));
-    }
-  };
+  useEffect(() => {
+    let current = true;
+    api.getHfAuthStatus().then((status) => {
+      if (current) { setHfStatus(status); setHfAuthed(status.configured); }
+    }).catch((e) => { if (current) setAuthError(String(e)); });
+    return () => { current = false; };
+  }, [setHfAuthed]);
 
   useEffect(() => {
-    loadAll();
-  }, []);
+    if (pathsBusy) return;
+    let current = true;
+    const revision = useAppStore.getState().pathsRevision;
+    const valid = () => current && revision === useAppStore.getState().pathsRevision;
+    api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
+      .catch((e) => { if (valid()) setError(String(e)); });
+    api.getEnvironmentInfo().then((e) => { if (valid()) setEnv(e); })
+      .catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
+    api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
+      .catch((e) => { if (current) setError(String(e)); });
+    api.getPaths().then((p) => {
+      if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
+    }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
+    return () => { current = false; };
+  }, [pathsBusy]);
 
   const handleSaveServerDefaults = async () => {
-    if (!settings) return;
+    if (!settings || savingDefaults || useAppStore.getState().pathsBusy) return;
+    setSavingDefaults(true);
     try {
-      await api.updateSettings(settings);
+      const saved = await api.updateSettings(settings);
+      // Preserve edits made while the request was in flight; only synchronize
+      // the path field, whose editor lives in the separate Paths form.
+      setSettings((draft) => draft && { ...draft, llama_server_path: saved.llama_server_path });
       setError(null);
     } catch (e) {
       setError(String(e));
+    } finally {
+      setSavingDefaults(false);
     }
+  };
+
+  const pathProblem = (name: keyof PathSettings, value: string | null): string | null => {
+    if (/[\r\n\0]/.test(value ?? "")) return "Use a single-line path.";
+    if (name !== "llama_server_path" && name !== "venv_path" && !(value ?? "").trim()) return "Enter a full path.";
+    return null;
+  };
+  const pathNames: (keyof PathSettings)[] = ["models_dir", "presets_path", "settings_path"];
+  if (isLlama) pathNames.push("llama_server_path");
+  if (isMlx) pathNames.push("venv_path");
+  const pathsInvalid = paths !== null && pathNames.some((name) => pathProblem(name, paths[name]));
+  const pathsChanged = paths !== null && JSON.stringify(paths) !== JSON.stringify(savedPaths);
+  const pathBlockReason = serverPhase !== "stopped" || serverBusy
+    ? "Stop the managed server before saving paths."
+    : download?.status === "downloading"
+      ? "Wait for the active download to finish before saving paths."
+      : null;
+
+  const changePath = (name: keyof PathSettings, value: string) => {
+    setPaths((draft) => draft && { ...draft, [name]: (name === "llama_server_path" || name === "venv_path") && value.trim() === "" ? null : value });
+    setConfirmPaths(null);
+    setPathError(null);
+    setPathNote(null);
+  };
+
+  const refreshPathData = async (revision: number, selectedModel: string, committed = true) => {
+    const [environment, persisted, models, presetStore] = await Promise.allSettled([
+      api.getEnvironmentInfo(), api.getSettings(), api.listModels(), api.listPresets(),
+    ]);
+    if (revision !== useAppStore.getState().pathsRevision) return;
+    const problems: string[] = [];
+    if (environment.status === "fulfilled") setEnv(environment.value);
+    else problems.push(`environment: ${String(environment.reason)}`);
+    if (persisted.status === "fulfilled") {
+      setSettings((draft) => draft
+        ? { ...draft, llama_server_path: persisted.value.llama_server_path }
+        : persisted.value);
+    } else problems.push(`settings: ${String(persisted.reason)}`);
+    const store = useAppStore.getState();
+    if (models.status === "fulfilled") {
+      store.setModels(models.value, revision);
+      if (!store.serverConfig.model_path && models.value.some((m) => m.path === selectedModel)) {
+        store.setServerConfig({ model_path: selectedModel });
+      }
+    } else problems.push(`models: ${String(models.reason)}`);
+    if (presetStore.status === "fulfilled") {
+      store.setPresetStore(presetStore.value.presets, presetStore.value.default_id, revision);
+    } else problems.push(`presets: ${String(presetStore.reason)}`);
+    setRefreshFailed(problems.length > 0);
+    setPathError(problems.length ? `${committed ? "Paths saved, but refreshing failed." : "Refreshing paths failed."} ${problems.join("; ")}` : null);
+    setPathNote(problems.length ? null : `${committed ? "Paths saved. " : ""}Model and preset lists refreshed.`);
+  };
+
+  const handleSavePaths = async () => {
+    const store = useAppStore.getState();
+    if (!paths || pathsInvalid || savingDefaults || pathOperation.current || store.pathsBusy) return;
+    if (store.server.phase !== "stopped" || store.serverBusy || store.download?.status === "downloading") {
+      setPathError("Stop the managed server and wait for downloads before saving paths.");
+      return;
+    }
+    pathOperation.current = true;
+    store.setPathsBusy(true);
+    setPathError(null);
+    setPathNote(null);
+    try {
+      const result = await api.updatePaths(confirmPaths ?? paths, confirmPaths !== null);
+      if (result.status === "confirm_migration") {
+        setPaths(result.paths);
+        setConfirmPaths(result.paths);
+        return;
+      }
+      const selectedModel = useAppStore.getState().serverConfig.model_path;
+      const revision = store.invalidatePathData();
+      setPaths(result.paths);
+      setSavedPaths(result.paths);
+      setPathsCommitted(true);
+      setConfirmPaths(null);
+      setEnv(null);
+      setSettings((draft) => draft && { ...draft, llama_server_path: result.paths.llama_server_path });
+      await refreshPathData(revision, selectedModel);
+    } catch (e) {
+      setPathError(String(e));
+      setConfirmPaths(null);
+    } finally {
+      pathOperation.current = false;
+      useAppStore.getState().setPathsBusy(false);
+    }
+  };
+
+  const retryPathRefresh = async () => {
+    const store = useAppStore.getState();
+    if (pathOperation.current || store.pathsBusy) return;
+    pathOperation.current = true;
+    store.setPathsBusy(true);
+    try {
+      if (!paths) {
+        const loaded = await api.getPaths();
+        setPaths(loaded);
+        setSavedPaths(loaded);
+      }
+      await refreshPathData(store.pathsRevision, store.serverConfig.model_path, pathsCommitted);
+    } catch (e) { setPathError(String(e)); }
+    finally { pathOperation.current = false; store.setPathsBusy(false); }
   };
 
   // A conflicting Linux-AMD llama-server.service needs a confirming second click.
@@ -110,21 +247,69 @@ export function Settings() {
     }
   };
 
-  const handleClearHfToken = async () => {
+  const handleSaveHfToken = async () => {
+    if ((!hfStatus && !authError) || !tokenInput.trim() || authOperation.current) return;
+    authOperation.current = true;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthNote(null);
     try {
-      await api.clearHfToken();
-      setHfAuthed(false);
-      setError(null);
+      const status = await api.saveHfToken(tokenInput.trim());
+      setHfStatus(status);
+      setHfAuthed(status.configured);
+      setTokenInput("");
+      setPendingClearToken(false);
+      setAuthNote("Token saved.");
     } catch (e) {
-      setError(String(e));
+      setAuthError(String(e));
+    } finally {
+      authOperation.current = false;
+      setAuthBusy(false);
     }
   };
 
+  const handleClearHfToken = async () => {
+    if (authOperation.current) return;
+    authOperation.current = true;
+    setAuthBusy(true);
+    setAuthError(null);
+    setAuthNote(null);
+    try {
+      const status = await api.clearHfToken();
+      setHfStatus(status);
+      setHfAuthed(status.configured);
+      setTokenInput("");
+      setAuthNote(status.environment_override
+        ? "Saved token cleared. The environment token is still active."
+        : "Saved token cleared.");
+    } catch (e) {
+      setAuthError(String(e));
+    } finally {
+      authOperation.current = false;
+      setAuthBusy(false);
+    }
+  };
+
+  const retryAuthStatus = async () => {
+    if (authOperation.current) return;
+    authOperation.current = true;
+    setAuthBusy(true);
+    try {
+      const status = await api.getHfAuthStatus();
+      setHfStatus(status);
+      setHfAuthed(status.configured);
+      setAuthError(null);
+    } catch (e) { setAuthError(String(e)); }
+    finally { authOperation.current = false; setAuthBusy(false); }
+  };
+
   const handleClearPresets = async () => {
+    const revision = useAppStore.getState().pathsRevision;
+    if (useAppStore.getState().pathsBusy) return;
     try {
       await api.clearAllPresets();
       const store = await api.listPresets();
-      setPresetStore(store.presets, store.default_id);
+      setPresetStore(store.presets, store.default_id, revision);
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -206,23 +391,6 @@ export function Settings() {
                   <div className="text-[11px] uppercase tracking-wider text-zinc-500">
                     llama.cpp
                   </div>
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1.5">
-                      llama-server binary
-                    </label>
-                    <input
-                      type="text"
-                      value={settings.llama_server_path ?? ""}
-                      placeholder={
-                        env?.llama_server_path ??
-                        "Auto-detect (Linux-AMD/build/bin, then PATH, then ~/llama.cpp/build/bin)"
-                      }
-                      onChange={(e) =>
-                        setSettings({ ...settings, llama_server_path: e.target.value || null })
-                      }
-                      className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
-                    />
-                  </div>
                   <div className="grid grid-cols-3 gap-3">
                     <div>
                       <label className="text-[11px] text-zinc-400 block mb-1.5">Context size</label>
@@ -303,10 +471,10 @@ export function Settings() {
               )}
               <button
                 onClick={handleSaveServerDefaults}
-                disabled={hasInvalid}
+                disabled={hasInvalid || savingDefaults || pathsBusy}
                 className="px-4 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
-                Save defaults
+                {savingDefaults ? "Saving…" : "Save defaults"}
               </button>
             </div>
           ) : (
@@ -351,7 +519,7 @@ export function Settings() {
                 {agent.installed ? (
                   <button
                     onClick={handleRemoveAgent}
-                    disabled={busy}
+                    disabled={busy || pathsBusy}
                     className="px-3 py-1.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded border border-rose-500/30 disabled:opacity-50"
                   >
                     {busy ? "Removing…" : "Remove"}
@@ -359,7 +527,7 @@ export function Settings() {
                 ) : (
                   <button
                     onClick={handleInstallAgent}
-                    disabled={busy || !defaultPreset || agent.kind === "unsupported"}
+                    disabled={busy || pathsBusy || !defaultPreset || agent.kind === "unsupported"}
                     className={`px-3 py-1.5 text-xs disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${
                       pendingInstall
                         ? "bg-orange-500 hover:bg-orange-400"
@@ -424,33 +592,74 @@ export function Settings() {
         {/* Paths */}
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">Paths</div>
-          {env ? (
-            <div className="space-y-2.5 text-xs">
-              <PathRow label="Models" value={env.models_dir} />
-              {env.venv_path && <PathRow label="Python venv" value={env.venv_path} />}
-              {isLlama && (
-                <PathRow label="llama-server" value={env.llama_server_path ?? "Not found"} />
-              )}
-              <PathRow label="Presets" value={env.presets_path} />
-              <PathRow label="Settings" value={env.settings_path} />
+          {paths ? (
+            <div className="space-y-3">
+              <PathField name="models_dir" label="Models folder" value={paths.models_dir}
+                onChange={changePath} disabled={pathsBusy} error={pathProblem("models_dir", paths.models_dir)}
+                hint="Model discovery and new downloads use this folder. Existing model files and preset model paths are not moved." />
+              {isMlx && <PathField name="venv_path" label="Python venv folder" value={paths.venv_path ?? ""}
+                onChange={changePath} disabled={pathsBusy} error={pathProblem("venv_path", paths.venv_path)}
+                hint={`Leave blank for the default environment. Resolved folder: ${env?.venv_path ?? "unavailable"}. A custom folder must contain bin/python and MLX; changes take effect on the next start.`} />}
+              {isLlama && <PathField name="llama_server_path" label="llama-server binary" value={paths.llama_server_path ?? ""}
+                onChange={changePath} disabled={pathsBusy} error={pathProblem("llama_server_path", paths.llama_server_path)}
+                hint={`Leave blank for auto-detection. Resolved binary: ${env?.llama_server_path ?? "not found"}. Changes take effect on the next start.`} />}
+              <PathField name="presets_path" label="Presets file" value={paths.presets_path}
+                onChange={changePath} disabled={pathsBusy} error={pathProblem("presets_path", paths.presets_path)}
+                hint="Full path to the presets JSON file. A changed destination must not already exist." />
+              <PathField name="settings_path" label="Settings file" value={paths.settings_path}
+                onChange={changePath} disabled={pathsBusy} error={pathProblem("settings_path", paths.settings_path)}
+                hint="Full path to the settings JSON file. A changed destination must not already exist." />
+              {confirmPaths && <div className="text-xs text-orange-300 bg-orange-500/5 border border-orange-500/30 rounded-lg p-3" role="status">
+                Copy the current settings or presets to the changed destinations above and use those copies?
+                The originals remain in place. Existing model files and Python environments are not moved.
+              </div>}
+              {pathBlockReason && <div className="text-[11px] text-orange-400">{pathBlockReason}</div>}
+              {agent?.installed && <div className="text-[11px] text-orange-400">
+                Installed autostart can contain saved paths. Remove and reinstall it after changing paths; saving here does not update it.
+              </div>}
+              <div className="flex items-center gap-3">
+                <button onClick={handleSavePaths}
+                  disabled={!pathsChanged || pathsInvalid || pathsBusy || savingDefaults || busy || pathBlockReason !== null || !engine}
+                  className={`px-4 py-2 text-xs font-semibold text-zinc-950 rounded-lg disabled:bg-zinc-800 disabled:text-zinc-500 ${confirmPaths ? "bg-orange-500 hover:bg-orange-400" : "bg-sky-500 hover:bg-sky-400"}`}>
+                  {pathsBusy ? "Saving…" : confirmPaths ? "Confirm copy and save paths" : "Save paths"}
+                </button>
+                {confirmPaths && <button disabled={pathsBusy} onClick={() => setConfirmPaths(null)}
+                  className="text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50">Cancel confirmation</button>}
+              </div>
             </div>
-          ) : (
-            <div className="text-xs text-zinc-500">Loading…</div>
-          )}
-          <div className="text-[10px] text-zinc-600 mt-3">
-            Paths are read-only in v0.1. Moving the models directory is planned for a future release.
-          </div>
+          ) : <div className="text-xs text-zinc-500">{pathError ? "Paths could not be loaded." : "Loading…"}</div>}
+          {pathError && <div className="text-xs text-rose-400 mt-3" role="alert">{pathError}</div>}
+          {pathNote && <div className="text-xs text-cyan-300 mt-3" role="status">{pathNote}</div>}
+          {(refreshFailed || (!paths && pathError)) && <button disabled={pathsBusy} onClick={retryPathRefresh}
+            className="text-xs text-sky-400 hover:text-sky-300 mt-2 disabled:opacity-50">Retry refresh</button>}
         </div>
 
         {/* Hugging Face */}
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">Hugging Face</div>
-          <div className="flex items-center justify-between">
-            <div className="text-xs text-zinc-400">
-              Token stored at <span className="mono">~/.cache/huggingface/token</span>
-            </div>
+          <div className="text-xs text-zinc-400 mb-3">
+            Public models can be downloaded without a token. Save an access token here for gated or private models.
+          </div>
+          {hfStatus ? <div className="text-[11px] text-zinc-400 mb-3 space-y-1">
+            <div>{hfStatus.configured ? "Token configured" : "No token configured"}{hfStatus.source && ` · ${hfStatus.source}`}</div>
+            <div className="break-all">Token file: <span className="mono">{hfStatus.token_path}</span></div>
+          </div> : <div className="text-xs text-zinc-500 mb-3">{authError ? "Token status unavailable." : "Loading token status…"}</div>}
+          {hfStatus?.environment_override && <div className="text-[11px] text-orange-400 mb-3">
+            An environment token overrides the saved token. Saving or clearing this file does not replace the environment token for this process.
+          </div>}
+          <label htmlFor="hf-access-token" className="text-[11px] text-zinc-400 block mb-1.5">Access token</label>
+          <input id="hf-access-token" type="password" autoComplete="off" spellCheck={false}
+            value={tokenInput} disabled={authBusy} placeholder="Paste a Hugging Face access token"
+            onChange={(event) => { setTokenInput(event.target.value); setPendingClearToken(false); setAuthNote(null); }}
+            className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50" />
+          <div className="flex items-center gap-3 mt-3">
+            <button onClick={handleSaveHfToken} disabled={authBusy || (!hfStatus && !authError) || !tokenInput.trim()}
+              className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded disabled:bg-zinc-800 disabled:text-zinc-500">
+              {authBusy ? "Working…" : "Save token"}
+            </button>
             <button
               onClick={clearTokenClick}
+              disabled={authBusy || (!hfStatus && !authError)}
               className={`px-3 py-1.5 text-xs rounded border font-semibold ${
                 pendingClearToken
                   ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500"
@@ -460,9 +669,11 @@ export function Settings() {
               {pendingClearToken ? "Confirm clear" : "Clear token"}
             </button>
           </div>
-          <div className="text-[10px] text-zinc-600 mt-2">
-            After clearing, re-authenticate in Terminal: <span className="mono">hf auth login</span>
-          </div>
+          {pendingClearToken && <div className="text-[11px] text-orange-400 mt-2">Clear the saved token file? An environment token, if set, will remain active.</div>}
+          {authError && <div className="text-xs text-rose-400 mt-2" role="alert">{authError}</div>}
+          {authNote && <div className="text-xs text-cyan-300 mt-2" role="status">{authNote}</div>}
+          {!hfStatus && authError && <button onClick={retryAuthStatus} disabled={authBusy}
+            className="text-xs text-sky-400 mt-2 disabled:opacity-50">Retry token status</button>}
         </div>
 
         {/* Reset */}
@@ -595,11 +806,25 @@ function UnitBadge({ unit }: { unit: UnitState | null }) {
   );
 }
 
-function PathRow({ label, value }: { label: string; value: string }) {
+function PathField({ name, label, value, onChange, disabled, error, hint }: {
+  name: keyof PathSettings;
+  label: string;
+  value: string;
+  onChange: (name: keyof PathSettings, value: string) => void;
+  disabled: boolean;
+  error: string | null;
+  hint: string;
+}) {
   return (
-    <div className="flex items-start gap-3">
-      <div className="w-24 flex-shrink-0 text-zinc-500">{label}</div>
-      <div className="flex-1 min-w-0 text-zinc-300 mono truncate">{value}</div>
+    <div>
+      <label htmlFor={`path-${name}`} className="text-[11px] text-zinc-400 block mb-1.5">{label}</label>
+      <input id={`path-${name}`} type="text" value={value} spellCheck={false}
+        onChange={(event) => onChange(name, event.target.value)} disabled={disabled}
+        aria-invalid={error !== null} aria-describedby={`path-${name}-hint`}
+        className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${error ? "border-rose-500/50" : "border-zinc-800"}`} />
+      <div id={`path-${name}-hint`} className={`text-[10px] mt-1 break-words ${error ? "text-rose-400" : "text-zinc-500"}`}>
+        {error ?? hint}
+      </div>
     </div>
   );
 }

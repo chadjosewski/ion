@@ -1,6 +1,8 @@
 mod commands;
 mod engine;
 mod error;
+mod hf_auth;
+mod paths;
 mod process;
 mod state;
 
@@ -32,6 +34,10 @@ pub fn run() {
             commands::presets::set_default_preset,
             commands::settings::get_settings,
             commands::settings::update_settings,
+            commands::settings::get_paths,
+            commands::settings::update_paths,
+            commands::settings::get_hf_auth_status,
+            commands::settings::save_hf_token,
             commands::settings::get_environment_info,
             commands::settings::check_extra_args,
             commands::settings::clear_hf_token,

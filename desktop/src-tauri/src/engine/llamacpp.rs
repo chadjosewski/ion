@@ -871,7 +871,7 @@ impl InferenceEngine for LlamaCpp {
     }
 
     fn build_launch(config: &ServerConfig) -> HerdResult<(Command, Vec<String>)> {
-        let settings = settings::get_settings().unwrap_or_default();
+        let settings = settings::get_settings_sync()?;
         let binary = resolve_llama_server(settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
         let args = server_args(config, &settings, &binary.path)?;

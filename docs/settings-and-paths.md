@@ -1,0 +1,72 @@
+# Settings, paths and Hugging Face access
+
+Settings has separate actions for **Save defaults**, **Save paths**, and **Save token**. Saving server defaults does not apply edits in the Paths form. Path changes apply to subsequent discovery, downloads and server starts.
+
+## Choose locations
+
+| Field | What to enter | Default or blank behavior |
+| --- | --- | --- |
+| Models folder | An existing, readable folder. Downloads also need write access. Windows UNC folders are supported when accessible to the account running Herd. | Your home directory's `models` folder. |
+| Python venv folder — macOS | An existing Python environment containing `bin/python`; install MLX in that environment before using it. | Leave blank to use `~/traveller-referee-env`. |
+| llama-server binary — Linux and Windows | The full path to the platform's existing `llama-server` executable. | Leave blank to use Herd's automatic discovery. The resolved binary appears below the field. |
+| Presets file | The full filename for the preset JSON store. | `presets.json` in Herd's original config folder. |
+| Settings file | The full filename for server defaults. | `settings.json` in Herd's original config folder. |
+
+Enter complete absolute paths, including the filename for Settings and Presets. The path fields do not expand `~` or environment variables. Create custom parent folders before saving; Herd does not create them for a path change. Settings and Presets must be distinct files, including when aliases or hard links refer to the same file.
+
+The original config folder depends on the platform:
+
+| Platform | Original config folder |
+| --- | --- |
+| Windows | `%APPDATA%\com.herd.app` |
+| macOS | `~/Library/Application Support/com.herd.app` |
+| Linux | `$XDG_CONFIG_HOME/com.herd.app`, or `~/.config/com.herd.app` when unset |
+
+These are reference abbreviations; the Settings page shows the resolved paths. Herd creates its original config folder on first use. A small `paths.json` locator remains there so Herd can find relocated settings and presets. It is not one of the editable destinations.
+
+## Save paths and copy settings or presets
+
+1. Stop Herd's managed server and wait for downloads to finish.
+2. Edit the Paths fields and choose **Save paths**.
+3. If the Settings or Presets filename changes, review the proposed destinations and choose **Confirm copy and save paths**. Use **Cancel confirmation** to keep editing.
+
+Herd validates the current JSON files, copies them to the changed destinations and then switches to those locations. It preserves the original files and their contents. A changed destination must not already exist; Herd will not overwrite an unrelated file, a previous backup, or a retained original. An unchanged destination is not rewritten by Save paths. On first use, absent original settings or presets receive defaults.
+
+Copies preserve the existing JSON content, including fields this version does not recognize. Later **Save defaults** operations update known settings fields while preserving unknown keys. Ordinary settings saves cannot change the engine path; use **Save paths** for that field.
+
+Changing the Models folder does not move model files, update model paths inside presets, or move a Python environment. If you move models yourself, update the affected presets and select the intended model before starting the server. Existing settings and preset originals remain as snapshots; subsequent changes go to the selected copies.
+
+If autostart is installed, remove and reinstall it after changing paths. Its saved launch configuration is not rewritten by Save paths. Autostart availability still depends on the platform.
+
+## Offline folders and recovery
+
+An unavailable configured folder produces an error rather than falling back to another models folder or Python environment. An offline Models folder remains visible in Settings, so you can reconnect it or choose an accessible replacement.
+
+Settings and Presets must be readable and valid before Herd can copy them. If a configured file is missing, corrupt or on a disconnected drive, reconnect the drive or restore that file before trying another migration. Herd does not replace an unavailable custom store with empty defaults. If the fixed `paths.json` locator is corrupt, close Herd and restore it from a known-good backup before reopening the app.
+
+If the page says **Paths saved, but refreshing failed**, the path save has already succeeded. Fix the reported access problem and use **Retry refresh** to reload the environment, models and presets. A failed refresh is not an instruction to repeat the copy. If the save itself fails, review the error before retrying; the original files are retained.
+
+## Hugging Face tokens
+
+Public models can download without a token. For gated or private models, use **Settings → Hugging Face**, paste an access token and choose **Save token**. The account and token still need access to the requested repository, including any required model-access approval. **Token configured** means Herd found a token in an accepted format; it is not an online validation of the token or its permissions. A download can still report expired credentials or denied access.
+
+Settings, Doctor and downloads use the same credential lookup. The active source is shown in Settings, in this order:
+
+1. `HF_TOKEN` from Herd's process environment.
+2. The legacy `HUGGING_FACE_HUB_TOKEN` environment variable.
+3. The shared token file shown in Settings.
+
+**Save token** writes the shared file. **Clear token**, followed by **Confirm clear**, removes that file; it can also affect other applications using the same file. Neither operation changes an inherited environment token. If an environment override is active, update or remove it in the environment used to launch Herd, then restart Herd to change the active credential. Changing a variable in another terminal does not change an already-running app.
+
+The shared token file is selected in this order:
+
+| Environment setting | Token file |
+| --- | --- |
+| `HF_TOKEN_PATH` | That file |
+| `HF_HOME` | `token` inside that folder |
+| `XDG_CACHE_HOME` | `huggingface/token` inside that folder |
+| None of these | `~/.cache/huggingface/token` |
+
+Use an absolute path when configuring a custom token location. The token is stored locally in a separate file, not in Herd's `settings.json`; changing Settings or Presets paths does not move or clear it. The saved value is not returned to the Settings page. The file contains the token as text: on Unix, new files use owner read/write permissions; on Windows, access follows the destination folder's inherited permissions. Choose a private folder.
+
+If token status cannot be loaded, you can still try **Save token** to replace the saved value or **Clear token** to remove it. If file permissions prevent either action, repair access to the reported location and use **Retry token status**. A malformed environment token must be corrected in the launch environment before restarting Herd; replacing the saved file cannot override it. Removing a saved file does not revoke the token at Hugging Face or clear an environment override.

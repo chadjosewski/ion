@@ -202,6 +202,26 @@ export interface EnvironmentInfo {
   app_version: string;
 }
 
+export interface PathSettings {
+  models_dir: string;
+  venv_path: string | null;
+  llama_server_path: string | null;
+  presets_path: string;
+  settings_path: string;
+}
+
+export type PathsUpdate = {
+  status: "saved" | "confirm_migration";
+  paths: PathSettings;
+};
+
+export interface HfAuthStatus {
+  configured: boolean;
+  source: string | null;
+  token_path: string;
+  environment_override: boolean;
+}
+
 /** A systemd unit as `systemctl --user show` reports it. */
 export interface UnitState {
   load_state: string;
@@ -318,9 +338,14 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
+  getPaths: () => invoke<PathSettings>("get_paths"),
+  updatePaths: (paths: PathSettings, confirmMigration = false) =>
+    invoke<PathsUpdate>("update_paths", { paths, confirmMigration }),
+  getHfAuthStatus: () => invoke<HfAuthStatus>("get_hf_auth_status"),
+  saveHfToken: (token: string) => invoke<HfAuthStatus>("save_hf_token", { token }),
   /** How Start reads these llama-server extra arguments: refused, or split otherwise than before. */
   checkExtraArgs: (value: string) => invoke<ExtraArgsCheck>("check_extra_args", { value }),
-  clearHfToken: () => invoke<void>("clear_hf_token"),
+  clearHfToken: () => invoke<HfAuthStatus>("clear_hf_token"),
   clearAllPresets: () => invoke<void>("clear_all_presets"),
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
   installAutostart: (confirmConflict = false) =>

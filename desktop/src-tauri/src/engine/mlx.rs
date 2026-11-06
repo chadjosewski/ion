@@ -9,9 +9,31 @@ use crate::{HerdError, HerdResult};
 
 pub struct Mlx;
 
-/// Shared Python venv created by mac/setup.zsh.
-pub fn venv_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join("traveller-referee-env"))
+/// A configured environment fails closed; without one, preserve mac/setup.zsh's path.
+pub fn try_venv_dir() -> HerdResult<Option<PathBuf>> {
+    let configured = crate::paths::configured()?.and_then(|paths| paths.venv_path);
+    resolve_venv_dir(configured.map(PathBuf::from), dirs::home_dir())
+}
+
+fn resolve_venv_dir(
+    configured: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> HerdResult<Option<PathBuf>> {
+    if let Some(dir) = configured {
+        if !dir.is_absolute() || !dir.is_dir() || !dir.join("bin/python").is_file() {
+            return Err(HerdError::System(format!(
+                "configured Python environment is unavailable or has no bin/python: {}. Check its path in Settings; no default environment was used.", dir.display()
+            )));
+        }
+        fs::read_dir(&dir).map_err(|e| {
+            HerdError::System(format!(
+                "configured Python environment cannot be read: {} ({e})",
+                dir.display()
+            ))
+        })?;
+        return Ok(Some(dir));
+    }
+    Ok(home.map(|h| h.join("traveller-referee-env")))
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -31,11 +53,39 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::models::test_dirs::TempDir;
+
+    #[test]
+    fn configured_environment_requires_python_and_never_falls_back() {
+        let fixture = TempDir::new("mlx-venv");
+        let custom = fixture.path().join("selected");
+        let home = Some(fixture.path().to_path_buf());
+        assert!(resolve_venv_dir(Some(custom.clone()), home.clone()).is_err());
+        assert!(!custom.exists());
+        fs::create_dir_all(custom.join("bin")).unwrap();
+        assert!(resolve_venv_dir(Some(custom.clone()), home.clone()).is_err());
+        fs::write(custom.join("bin/python"), "fixture only").unwrap();
+        assert_eq!(
+            resolve_venv_dir(Some(custom.clone()), home.clone()).unwrap(),
+            Some(custom)
+        );
+        assert_eq!(
+            resolve_venv_dir(None, home).unwrap(),
+            Some(fixture.path().join("traveller-referee-env"))
+        );
+        assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
+        assert!(resolve_venv_dir(None, None).unwrap().is_none());
+    }
+}
+
 impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
     fn build_command(config: &ServerConfig) -> HerdResult<Command> {
-        let venv_python = venv_dir()
+        let venv_python = try_venv_dir()?
             .ok_or_else(|| HerdError::System("no home directory".into()))?
             .join("bin/python");
 
@@ -87,7 +137,8 @@ impl InferenceEngine for Mlx {
                 repo_id: "mlx-community/NVIDIA-Nemotron-3-Super-120B-A12B-5bit".into(),
                 display_name: "Nemotron Super 120B".into(),
                 size_estimate: "~60 GB".into(),
-                description: "Primary target for 128 GB machines. Best quality, largest context.".into(),
+                description: "Primary target for 128 GB machines. Best quality, largest context."
+                    .into(),
                 quants: Vec::new(),
             },
             CatalogEntry {
