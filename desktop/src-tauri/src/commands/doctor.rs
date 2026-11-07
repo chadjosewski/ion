@@ -727,7 +727,7 @@ async fn check_server(app_settings: &settings::Settings, managed: std::sync::Arc
     // The endpoint is host:port as server.rs formats it, IPv6 bracketed.
     let host = app_settings.default_host.clone();
     let port = app_settings.default_port;
-    match server::probe_server(host.clone(), port, false, Some(managed)).await {
+    match server::probe_server(host.clone(), port, false, Some(managed.clone())).await {
         Ok(s) if s.running => {
             checks.push(CheckResult {
                 id: "server_health".into(),
@@ -755,10 +755,21 @@ async fn check_server(app_settings: &settings::Settings, managed: std::sync::Arc
         }
     }
 
-    // Auto-start (LaunchAgent on macOS, systemd user unit on Linux)
-    if let Ok(status) = settings::autostart_status().await {
+    // Auto-start is reported by the platform's installed job mechanism.
+    match settings::autostart_status().await {
+      Ok(status) => {
+        #[cfg(windows)]
+        let status = {
+            let mut status = status;
+            if managed.lock().await.snapshot().phase != crate::state::ServerPhase::Stopped {
+                // The desktop's responding child does not prove task readiness.
+                status.loaded = false;
+            }
+            status
+        };
         match status.kind.as_str() {
             "unsupported" => {}
+            "scheduledtask" => checks.push(scheduled_task_check(&status)),
             "launchagent" => checks.push(check(
                 "autostart",
                 "LaunchAgent (auto-start)",
@@ -773,9 +784,47 @@ async fn check_server(app_settings: &settings::Settings, managed: std::sync::Arc
             )),
             _ => checks.push(linux::systemd_autostart_check(&status)),
         }
+      }
+      #[cfg(windows)]
+      Err(error) => checks.push(CheckResult {
+          id: "autostart".into(),
+          label: "Task Scheduler (auto-start)".into(),
+          status: CheckStatus::Warn,
+          detail: format!("Unable to verify the task: {error}"),
+          hint: Some("Open Settings → Auto-start on login and inspect the task before changing it.".into()),
+      }),
+      #[cfg(not(windows))]
+      Err(_) => {}
     }
 
     checks
+}
+
+fn scheduled_task_check(status: &settings::AutostartStatus) -> CheckResult {
+    let detail = if status.installed {
+        let state = if status.task_running == Some(true) {
+            "Task running"
+        } else {
+            "Installed, task not running"
+        };
+        match status.bound_preset_name.as_deref() {
+            Some(name) => format!("{state} · preset: {name}"),
+            None => format!("{state} · bound preset unavailable"),
+        }
+    } else {
+        "Not installed — server won't auto-start at sign-in".into()
+    };
+    CheckResult {
+        id: "autostart".into(),
+        label: "Task Scheduler (auto-start)".into(),
+        status: if status.installed { CheckStatus::Pass } else { CheckStatus::Warn },
+        detail,
+        hint: if status.installed {
+            Some("Manage the per-user task in Settings → Auto-start on login. Task installation does not prove the server is ready.".into())
+        } else {
+            Some("Choose a default preset, then install from Settings → Auto-start on login.".into())
+        },
+    }
 }
 
 // ========================================================================
@@ -1501,11 +1550,29 @@ mod tests {
             path: "/home/u/.config/systemd/user/herd-server.service".into(),
             label: "herd-server.service".into(),
             loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
+            task_running: None,
             bound_preset_name: Some("Big".into()),
             unit,
             conflict: conflict.map(String::from),
             file_wait_secs: Some(300),
         }
+    }
+
+    #[test]
+    fn scheduled_task_check_distinguishes_installation_from_running() {
+        let mut status = systemd_status(None, None);
+        status.kind = "scheduledtask".into();
+        let installed = scheduled_task_check(&status);
+        assert_eq!(installed.status, CheckStatus::Pass);
+        assert_eq!(installed.detail, "Installed, task not running · preset: Big");
+        assert!(installed.hint.unwrap().contains("does not prove"));
+
+        status.task_running = Some(true);
+        assert_eq!(scheduled_task_check(&status).detail, "Task running · preset: Big");
+        status.installed = false;
+        status.task_running = Some(false);
+        assert_eq!(scheduled_task_check(&status).status, CheckStatus::Warn);
+        assert!(scheduled_task_check(&status).detail.starts_with("Not installed"));
     }
 
     /// A unit whose server ran in its latest start.

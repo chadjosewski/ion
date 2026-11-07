@@ -85,6 +85,9 @@ export interface ServerConfig extends LlamaOptions {
   port: number;
 }
 
+export type StartStatus = { status: "started" | "confirm_nonloopback" };
+export type PresetWriteResult = Preset | { status: "confirm_nonloopback" };
+
 export interface LocalModel {
   name: string;
   path: string;
@@ -178,6 +181,8 @@ export interface Preset extends LlamaOptions {
   host: string;
   port: number;
   created_at: number;
+  nonloopback_confirmed_at?: string | null;
+  nonloopback_confirmed_host?: string | null;
 }
 
 export interface PresetStore {
@@ -262,11 +267,13 @@ export interface UnitState {
 }
 
 export interface AutostartStatus {
-  kind: "launchagent" | "systemd" | "unsupported";
+  kind: "launchagent" | "systemd" | "scheduledtask" | "unsupported";
   installed: boolean;
   path: string;
   label: string;
   loaded: boolean;
+  /** Windows: Task Scheduler reports the task running, including while it waits for files. */
+  task_running?: boolean;
   bound_preset_name: string | null;
   /** systemd: the installed unit's state; null when systemctl --user cannot tell. */
   unit: UnitState | null;
@@ -291,7 +298,8 @@ export const api = {
 
   getServerState: () => invoke<ServerState>("get_server_state"),
 
-  startServer: (config: ServerConfig) => invoke<void>("start_server", { config }),
+  startServer: (config: ServerConfig, confirmed = false) =>
+    invoke<StartStatus>("start_server", { config, confirmed }),
 
   stopServer: () => invoke<void>("stop_server"),
 
@@ -326,9 +334,10 @@ export const api = {
     modelPath: string,
     host: string,
     port: number,
-    opts: LlamaOptions = {}
+    opts: LlamaOptions = {},
+    confirmed = false
   ) =>
-    invoke<Preset>("create_preset", {
+    invoke<PresetWriteResult>("create_preset", {
       name,
       modelPath,
       host,
@@ -337,6 +346,7 @@ export const api = {
       nGpuLayers: opts.n_gpu_layers ?? null,
       threads: opts.threads ?? null,
       extraArgs: opts.extra_args ?? null,
+      confirmed,
     }),
 
   updatePreset: (
@@ -345,9 +355,10 @@ export const api = {
     modelPath: string,
     host: string,
     port: number,
-    opts: LlamaOptions = {}
+    opts: LlamaOptions = {},
+    confirmed = false
   ) =>
-    invoke<Preset>("update_preset", {
+    invoke<PresetWriteResult>("update_preset", {
       id,
       name,
       modelPath,
@@ -357,6 +368,7 @@ export const api = {
       nGpuLayers: opts.n_gpu_layers ?? null,
       threads: opts.threads ?? null,
       extraArgs: opts.extra_args ?? null,
+      confirmed,
     }),
 
   deletePreset: (id: string) => invoke<void>("delete_preset", { id }),

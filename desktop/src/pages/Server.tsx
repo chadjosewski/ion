@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type PlatformInfo } from "../api/tauri";
+import { api, type PlatformInfo, type ServerConfig } from "../api/tauri";
+import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirmation";
+import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { OpenChatButton } from "../components/OpenChatButton";
@@ -116,8 +118,23 @@ export function Server() {
 
   const logsEndRef = useRef<HTMLDivElement>(null);
   const [savePresetName, setSavePresetName] = useState<string | null>(null);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const presetSaveOperation = useRef(false);
+  const [confirmation, setConfirmation] = useState<{
+    action: "start" | "save";
+    config: ServerConfig;
+    name: string | null;
+    revision: number;
+  } | null>(null);
   // The config holds the last valid numbers; an invalid field blocks start and save.
   const [hasInvalid, reportValidity] = useInvalidFields();
+
+  useEffect(() => { setConfirmation(null); }, [config, savePresetName, pathsRevision, pathsBusy]);
+  const currentConfirmation = confirmation && !hasInvalid && !pathsBusy
+    && confirmation.revision === pathsRevision
+    && JSON.stringify(confirmation.config) === JSON.stringify(config)
+    && (confirmation.action === "start" || confirmation.name === savePresetName)
+    ? confirmation : null;
 
   // Load models on mount
   useEffect(() => {
@@ -147,7 +164,7 @@ export function Server() {
   // "autostart" and "external".
   const display = serverDisplay(server, status);
   const managed = server.phase !== "stopped";
-  const locked = managed || busy || pathsBusy;
+  const locked = managed || busy || pathsBusy || savingPreset;
   const endpoint = server.config
     ? formatEndpoint(server.config.host, server.config.port)
     : status?.endpoint;
@@ -156,9 +173,10 @@ export function Server() {
     !busy && (server.phase === "starting" || server.phase === "ready" || server.stop_error !== null);
 
   // Guards read the store directly: a double-click fires before React re-renders.
-  const handleStart = async () => {
+  const handleStart = async (confirmed = false) => {
     const { serverBusy, server: current, pathsBusy } = useAppStore.getState();
     if (serverBusy || pathsBusy || current.phase !== "stopped") return;
+    if (confirmed && currentConfirmation?.action !== "start") return;
     if (!config.model_path) {
       setStartError("Select a model first");
       return;
@@ -166,8 +184,13 @@ export function Server() {
     setStartError(null);
     setServerBusy(true);
     try {
-      clearLogs();
-      await api.startServer(config);
+      if (confirmed || isLoopbackHost(config.host)) clearLogs();
+      const outcome = await api.startServer(config, confirmed);
+      if (isBindConfirmation(outcome)) {
+        setConfirmation({ action: "start", config: { ...config }, name: null, revision: pathsRevision });
+        return;
+      }
+      setConfirmation(null);
     } catch (e) {
       setStartError(String(e));
     } finally {
@@ -188,7 +211,7 @@ export function Server() {
     }
   };
 
-  // The auto-start job is not Herd's child: systemd or launchd stops it.
+  // The platform's service manager stops the auto-start job.
   const handleStopAutostart = async () => {
     if (useAppStore.getState().serverBusy) return;
     setStartError(null);
@@ -203,9 +226,10 @@ export function Server() {
     }
   };
 
-  const handleSavePreset = async () => {
+  const handleSavePreset = async (confirmed = false) => {
     const revision = useAppStore.getState().pathsRevision;
-    if (useAppStore.getState().pathsBusy) return;
+    if (useAppStore.getState().pathsBusy || presetSaveOperation.current) return;
+    if (confirmed && currentConfirmation?.action !== "save") return;
     if (!savePresetName || !savePresetName.trim()) {
       setStartError("Preset name is required");
       return;
@@ -214,20 +238,31 @@ export function Server() {
       setStartError("Pick a model first");
       return;
     }
+    presetSaveOperation.current = true;
+    setSavingPreset(true);
     try {
-      await api.createPreset(
+      const outcome = await api.createPreset(
         savePresetName.trim(),
         config.model_path,
         config.host,
         config.port,
-        config
+        config,
+        confirmed
       );
+      if (isBindConfirmation(outcome)) {
+        setConfirmation({ action: "save", config: { ...config }, name: savePresetName, revision });
+        return;
+      }
+      setConfirmation(null);
       const store = await api.listPresets();
       setPresetStore(store.presets, store.default_id, revision);
       setSavePresetName(null);
       setStartError(null);
     } catch (e) {
       setStartError(String(e));
+    } finally {
+      presetSaveOperation.current = false;
+      setSavingPreset(false);
     }
   };
 
@@ -282,6 +317,13 @@ export function Server() {
         <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
           {startError ?? server.stop_error}
         </div>
+      )}
+
+      {currentConfirmation && (
+        <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
+          action={currentConfirmation.action} busy={busy || savingPreset}
+          onConfirm={() => currentConfirmation.action === "start" ? handleStart(true) : handleSavePreset(true)}
+          onCancel={() => setConfirmation(null)} />
       )}
 
       <div className="grid grid-cols-5 gap-4" style={{ height: "620px" }}>
@@ -345,6 +387,8 @@ export function Server() {
               </div>
             </div>
 
+            <NonLoopbackWarning host={config.host} isMlx={platform?.engine === "mlx"} />
+
             {isLlama && (
               <LlamaOptionsFields
                 options={config}
@@ -379,8 +423,8 @@ export function Server() {
               </button>
             ) : (
               <button
-                onClick={handleStart}
-                disabled={busy || pathsBusy || display === "external" || !config.model_path || hasInvalid}
+                onClick={() => handleStart()}
+                disabled={busy || savingPreset || pathsBusy || currentConfirmation !== null || display === "external" || !config.model_path || hasInvalid}
                 className="w-full px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
               >
                 {busy ? "Starting..." : "Start server"}
@@ -410,7 +454,7 @@ export function Server() {
             {savePresetName === null ? (
               <button
                 onClick={() => setSavePresetName("")}
-                disabled={pathsBusy || !config.model_path || hasInvalid}
+                disabled={pathsBusy || savingPreset || !config.model_path || hasInvalid}
                 className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700"
               >
                 Save current config as preset
@@ -422,18 +466,20 @@ export function Server() {
                   placeholder="Preset name"
                   value={savePresetName}
                   onChange={(e) => setSavePresetName(e.target.value)}
+                  disabled={savingPreset}
                   autoFocus
                   className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-3 py-2 text-xs"
                 />
                 <button
-                  onClick={handleSavePreset}
-                  disabled={pathsBusy || hasInvalid}
+                  onClick={() => handleSavePreset()}
+                  disabled={pathsBusy || savingPreset || currentConfirmation !== null || hasInvalid}
                   className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
                 >
                   Save
                 </button>
                 <button
                   onClick={() => setSavePresetName(null)}
+                  disabled={savingPreset}
                   className="px-3 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700"
                 >
                   Cancel

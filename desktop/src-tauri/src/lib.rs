@@ -4,15 +4,24 @@ mod engine;
 mod engine_key;
 mod error;
 mod hf_auth;
+#[cfg(any(windows, test))]
+mod launcher;
+mod net;
 mod paths;
 mod process;
 mod state;
+#[cfg(any(windows, test))]
+mod task;
 
 pub use error::{HerdError, HerdResult};
 pub use state::{AppState, ServerHandle};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if let Some(code) = launcher::dispatch() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(AppState::new())

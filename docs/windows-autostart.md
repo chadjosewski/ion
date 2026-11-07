@@ -1,0 +1,123 @@
+# Windows autostart and installation
+
+Windows now has a preset launcher, a current-user Task Scheduler integration,
+and an NSIS installer configuration. These describe implemented behavior.
+The installed launcher has passed authenticated serving and forced-exit cleanup
+with both qualification models. Unelevated silent install, uninstall and reinstall
+preserved the existing configuration and engine files. Interactive task controls,
+real sign-out/sign-in, loaded-window close, release-console observation and the
+optional uninstall data-deletion case remain pending, as does macOS regression.
+A successful build or task registration does not complete those checks.
+
+## Install and enable autostart
+
+The Windows bundle uses NSIS with `installMode: currentUser`. Install Herd for
+the account that will serve models, then open the installed copy. Its task
+records the absolute path of the executable that creates it, so installing a
+task from a development build binds it to that development executable.
+
+1. Configure accessible model and engine locations in **Settings → Paths**.
+   Run Doctor and verify the intended preset works from the Server page.
+2. Save the preset and mark it as the default in **Presets**. A non-loopback
+   host needs explicit confirmation for its current value and engine
+   authentication before it can be used by autostart.
+3. In **Settings → Auto-start on login**, choose **Install**. Herd registers
+   `Herd Server (<username>)` for that user's sign-in, using the interactive
+   user token and least privilege. It does not store an account password.
+4. Read the result message. Herd requests an immediate task start when its
+   managed server is stopped and the preset endpoint is free. If another
+   server occupies the endpoint, installation succeeds without starting a
+   second server; the sign-in trigger remains installed.
+5. Use **Refresh task status** to inspect the scheduler state. Check the
+   launcher log and actual API behavior separately before relying on serving.
+
+The task binds a preset ID and executable path. On each launch, Herd reads
+that preset's current saved configuration through the current path locator.
+Selecting a different default does not retarget an installed task. Remove and
+reinstall it to change the binding or executable location; do this around path
+relocation as described in [Settings and paths](settings-and-paths.md).
+
+## What the launcher does
+
+The task invokes `herd.exe --serve-preset <id>`. Windows dispatches this mode
+before Tauri creates a webview or window. It reads existing configuration
+without replacing unavailable custom stores with defaults. This launch mode
+serves one saved preset; the planned general headless daemon and web admin UI
+remain separate roadmap work.
+
+The launcher waits up to 300 seconds for the engine and model files to become
+available. Preset-store loading has its own bounded read. Network paths must
+be accessible to the signed-in account; Herd does not establish NAS credentials
+or mount a share. Missing files produce a logged failure. Task XML requests up
+to three restarts at one-minute intervals, but actual automatic recovery at
+sign-in remains unverified. There is no execution time limit for a serving
+task, and duplicate task starts use `IgnoreNew`.
+
+Engine preparation uses the existing Windows API-key behavior and Job Object
+containment. An occupied endpoint refuses launch. A non-loopback preset whose
+current host lacks confirmation or effective authentication is refused. See
+[Windows serving](windows-serving.md) and [process lifecycle](windows-process-lifecycle.md)
+for the underlying contracts and evidence boundaries.
+
+## Status, stop and removal
+
+The **task running** badge reports Task Scheduler's state. The task can be
+running while waiting for files or loading a model. **Task status unknown**
+means the state could not be refreshed. Internally, `task_running` is separate
+from `loaded`: Windows keeps `loaded` false because scheduler state cannot
+prove that an HTTP listener belongs to this launcher or is ready. An endpoint
+response alone is not proof of task ownership.
+
+**Stop task** ends the owned scheduled task while retaining its registration
+for the next sign-in. It is available even when endpoint readiness is unknown,
+so a launcher waiting for files can be stopped. **Remove** stops an active task,
+unregisters it, and removes Herd's task binding and saved XML. These operations
+verify the recorded executable, arguments and current-user identity before
+changing an existing task. A mismatch produces an error for inspection in
+Task Scheduler; Herd does not take over an unrelated task with the same name.
+
+Stopping the scheduled task ends its launcher. The launcher's engine belongs
+to Herd's Windows Job Object; release acceptance must still establish the
+engine, listener and GPU-memory outcomes for the packaged build. The desktop
+window is a separate process and is not the lifetime owner of a task-launched
+engine.
+
+## Logs and data locations
+
+The bundle identifier is `io.github.cjosewski.herd`. Existing runtime paths
+deliberately retain `com.herd.app`; changing the bundle identifier does not
+relocate user data.
+
+| Data | Location or behavior |
+| --- | --- |
+| Settings/preset locator | `%APPDATA%\com.herd.app\paths.json` |
+| Default settings and presets | `%APPDATA%\com.herd.app\settings.json` and `presets.json`, or the selected relocated files |
+| Task ownership record | `%LOCALAPPDATA%\com.herd.app\autostart.json` |
+| Saved task definition | `%LOCALAPPDATA%\com.herd.app\autostart-task.xml` |
+| Launcher and engine output | `%LOCALAPPDATA%\com.herd.app\logs\autostart.log` |
+| Previous launcher log | `autostart.1.log` in the same logs folder |
+| Engine API key | `%LOCALAPPDATA%\com.herd.app\engine.key` by default |
+| Models and explicit engine binary | Existing configured locations; they are not bundled or relocated by the installer |
+
+The log appends launcher messages and engine output. At the next launcher
+start, a current log larger than 10 MiB replaces the single previous log.
+This is rotation at startup, not a size limit on a running engine's output.
+Logs can contain local paths or model output; inspect them locally and redact
+private details before sharing. The Hugging Face token remains separate from
+the engine API key and follows the [token settings guide](settings-and-paths.md#hugging-face-tokens).
+
+## Upgrade and uninstall
+
+Before uninstalling Herd or changing its executable location, choose
+**Settings → Auto-start on login → Remove** and verify that the task is no
+longer installed. The current NSIS uninstaller has no Herd task-removal hook;
+uninstalling first can leave a task pointing at a missing executable. If that
+has already happened, inspect the named task in Windows Task Scheduler and
+remove it only after checking that it belongs to the removed Herd installation.
+
+Task removal deletes its binding and saved XML, not settings, presets, models,
+engine files, keys or logs. Installer packaging does not migrate those existing
+runtime paths or include model files. Preserve them when upgrading and reopen
+the installed app to check the selected paths before reinstalling autostart.
+Install/uninstall preservation and the real sign-in walkthrough still require
+native acceptance evidence; this guide does not claim those checks have passed.

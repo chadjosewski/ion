@@ -96,3 +96,11 @@ for that timing requirement. WSL2 endpoint access remains pending the environmen
 networking work. Launcher, release-console, installer and final cross-platform
 merge acceptance remain outstanding. Herd was left open with the server stopped;
 Doctor then passed 10 checks with only the expected stopped-endpoint warning.
+
+The subsequent Core wrap-up passed 227 Windows tests and 209 Linux tests
+against 130 on the frozen Linux baseline. The installed NSIS launcher served
+both models with authentication and released its engine and GPU allocation
+after forced launcher exit; full sample windows were 9.650 and 26.770 seconds.
+Silent unelevated install/uninstall/reinstall preserved configuration and engine
+data. This does not replace native UI Stop/close, task sign-in or macOS checks;
+see [Windows autostart and installation](windows-autostart.md) for current status.

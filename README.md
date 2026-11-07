@@ -10,7 +10,7 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 | --- | --- | --- |
 | macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Dashboard, Models, Server, Presets, Doctor, Settings; LaunchAgent autostart |
 | Linux (AMD, Vulkan) | llama.cpp via `llama-server` | Ported; tested on a 128 GB unified-memory laptop; systemd user-service autostart |
-| Windows (NVIDIA, CUDA) | llama.cpp | Desktop serving, engine authentication and GPU diagnostics working; autostart and installer acceptance pending |
+| Windows (NVIDIA, CUDA) | llama.cpp | Desktop serving, authentication and GPU diagnostics working; Task Scheduler launcher and per-user NSIS packaging implemented, acceptance pending |
 | Linux (NVIDIA) | vLLM | Planned: tensor-parallel serving on multi-GPU nodes |
 
 Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
@@ -18,8 +18,9 @@ Herd is personal-use quality today. Release hardening (packaging, installers, te
 The Windows branch includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the remaining Windows milestones.
 
 See [Windows serving](docs/windows-serving.md) for the pinned CUDA engine,
-engine API key and hardware checks, and [process lifecycle](docs/windows-process-lifecycle.md)
-for shutdown guarantees.
+engine API key and hardware checks, [process lifecycle](docs/windows-process-lifecycle.md)
+for shutdown behavior, and [Windows autostart and installation](docs/windows-autostart.md)
+for the new launcher, task controls and remaining acceptance checks.
 
 ## What it does
 
@@ -29,7 +30,7 @@ for shutdown guarantees.
 - **Presets** — saved model and server configurations, a default preset, one-click launch.
 - **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, organized by the setup journey.
 - **Settings** — edit model, engine, settings and preset locations; save or clear the shared Hugging Face token. See [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for migration and recovery behavior.
-- **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, with drift detection when the bound preset changes.
+- **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, and a per-user Windows scheduled task. Windows runs a saved preset without a Herd window; Settings can install, inspect, stop and remove its task. Task status does not establish that the model endpoint is ready.
 - **API** — `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect.
 - **Open chat** — open llama-server's built-in browser chat from the Dashboard or Server page. Herd no longer depends on Traveller AI; MLX users connect an API client.
 
@@ -79,6 +80,13 @@ npm run tauri build    # platform bundle
 ```
 
 Rust tests: `cd desktop/src-tauri && cargo test`.
+
+Windows builds use the NSIS `currentUser` installer configuration. Run the
+installed Herd executable before enabling autostart so its task points at the
+installed location. **Remove the task in Settings before uninstalling Herd**;
+the current installer does not remove scheduled tasks. Existing settings,
+presets, model locations and logs retain their separate paths. See the
+[Windows guide](docs/windows-autostart.md) before installing or upgrading.
 
 ## Roadmap
 

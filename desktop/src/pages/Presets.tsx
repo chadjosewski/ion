@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type LlamaOptions, type Preset } from "../api/tauri";
+import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirmation";
+import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { PresetExtraArgsNotice } from "../components/ExtraArgsField";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
@@ -36,12 +38,28 @@ export function Presets() {
   const setServerBusy = useAppStore((s) => s.setServerBusy);
   const launchBlocked = pathsBusy || serverBusy || serverPhase === "starting" || serverPhase === "stopping";
   const isLlama = useAppStore((s) => s.platform?.engine === "llamacpp");
+  const isMlx = useAppStore((s) => s.platform?.engine === "mlx");
 
   const [form, setForm] = useState<FormState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const saveOperation = useRef(false);
+  const [confirmation, setConfirmation] = useState<
+    | { action: "save"; form: FormState; revision: number }
+    | { action: "start"; preset: Preset; revision: number }
+    | null
+  >(null);
   // An invalid number field in the form blocks saving it.
   const [hasInvalid, reportValidity] = useInvalidFields();
+
+  useEffect(() => { setConfirmation(null); }, [form, pathsRevision, pathsBusy]);
+  const currentConfirmation = confirmation && !pathsBusy
+    && confirmation.revision === pathsRevision
+    && (confirmation.action === "save"
+      ? !hasInvalid && JSON.stringify(confirmation.form) === JSON.stringify(form)
+      : JSON.stringify(confirmation.preset) === JSON.stringify(presets.find((p) => p.id === confirmation.preset.id)))
+    ? confirmation : null;
 
   const refresh = async () => {
     const revision = useAppStore.getState().pathsRevision;
@@ -86,8 +104,9 @@ export function Presets() {
     });
   };
 
-  const handleSave = async () => {
-    if (useAppStore.getState().pathsBusy) return;
+  const handleSave = async (confirmed = false) => {
+    if (useAppStore.getState().pathsBusy || saveOperation.current) return;
+    if (confirmed && currentConfirmation?.action !== "save") return;
     if (!form) return;
     if (!form.name.trim()) {
       setError("Name is required");
@@ -97,23 +116,33 @@ export function Presets() {
       setError("Pick a model");
       return;
     }
+    saveOperation.current = true;
+    setSaving(true);
+    setError(null);
     try {
-      if (form.id) {
-        await api.updatePreset(
+      const outcome = form.id
+        ? await api.updatePreset(
           form.id,
           form.name.trim(),
           form.model_path,
           form.host,
           form.port,
-          form
-        );
-      } else {
-        await api.createPreset(form.name.trim(), form.model_path, form.host, form.port, form);
+          form,
+          confirmed
+        )
+        : await api.createPreset(form.name.trim(), form.model_path, form.host, form.port, form, confirmed);
+      if (isBindConfirmation(outcome)) {
+        setConfirmation({ action: "save", form: { ...form }, revision: pathsRevision });
+        return;
       }
+      setConfirmation(null);
       setForm(null);
       await refresh();
     } catch (e) {
       setError(String(e));
+    } finally {
+      saveOperation.current = false;
+      setSaving(false);
     }
   };
 
@@ -145,21 +174,14 @@ export function Presets() {
     }
   };
 
-  const handleLaunch = async (p: Preset) => {
+  const handleLaunch = async (p: Preset, confirmed = false) => {
     // Read the store directly: a double-click fires before React re-renders.
     const { serverBusy: busy, server, pathsBusy } = useAppStore.getState();
     if (busy || pathsBusy || server.phase === "starting" || server.phase === "stopping") return;
+    if (confirmed && (currentConfirmation?.action !== "start" || currentConfirmation.preset.id !== p.id)) return;
     setServerBusy(true);
     setError(null);
     try {
-      // Stop the server Herd runs, if any (no-op otherwise). If that fails the
-      // old process may still be alive, so do not launch another one.
-      try {
-        await api.stopServer();
-      } catch (e) {
-        setError(`Could not stop the running server: ${String(e)}`);
-        return;
-      }
       const launchConfig = {
         model_path: p.model_path,
         host: p.host,
@@ -169,8 +191,34 @@ export function Presets() {
         threads: p.threads ?? null,
         extra_args: p.extra_args ?? null,
       };
+      // Ask before stopping an existing model. The backend's unconfirmed
+      // remote-bind path has no process or server-state side effects.
+      if (!confirmed && !isLoopbackHost(p.host)) {
+        const preview = await api.startServer(launchConfig);
+        if (isBindConfirmation(preview)) {
+          setConfirmation({ action: "start", preset: { ...p }, revision: pathsRevision });
+          return;
+        }
+        // A started response is handled as success; never issue a second Start.
+        setServerConfig(launchConfig);
+        setPage("server");
+        return;
+      }
+      // Stop the server Herd runs, if any (no-op otherwise). If that fails the
+      // old process may still be alive, so do not launch another one.
+      try {
+        await api.stopServer();
+      } catch (e) {
+        setError(`Could not stop the running server: ${String(e)}`);
+        return;
+      }
       setServerConfig(launchConfig);
-      await api.startServer(launchConfig);
+      const outcome = await api.startServer(launchConfig, confirmed);
+      if (isBindConfirmation(outcome)) {
+        setConfirmation({ action: "start", preset: { ...p }, revision: pathsRevision });
+        return;
+      }
+      setConfirmation(null);
       setPage("server");
     } catch (e) {
       setError(String(e));
@@ -211,10 +259,21 @@ export function Presets() {
         </div>
       )}
 
+      {currentConfirmation && (
+        <BindConfirmation
+          host={currentConfirmation.action === "save" ? currentConfirmation.form.host : currentConfirmation.preset.host}
+          port={currentConfirmation.action === "save" ? currentConfirmation.form.port : currentConfirmation.preset.port}
+          action={currentConfirmation.action} busy={saving || serverBusy}
+          onConfirm={() => currentConfirmation.action === "save"
+            ? handleSave(true) : handleLaunch(currentConfirmation.preset, true)}
+          onCancel={() => setConfirmation(null)} />
+      )}
+
       {/* Create/Edit form; the key gives each preset fresh fields */}
       {form && (
-        <div
+        <fieldset
           key={form.id ?? "new"}
+          disabled={saving || pathsBusy}
           className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5"
         >
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">
@@ -279,6 +338,8 @@ export function Presets() {
               </div>
             </div>
 
+            <NonLoopbackWarning host={form.host} isMlx={isMlx} />
+
             {isLlama && (
               <LlamaOptionsFields
                 options={form}
@@ -290,8 +351,8 @@ export function Presets() {
 
             <div className="flex gap-2 pt-2">
               <button
-                onClick={handleSave}
-                disabled={pathsBusy || hasInvalid}
+                onClick={() => handleSave()}
+                disabled={pathsBusy || saving || currentConfirmation !== null || hasInvalid}
                 className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
                 {form.id ? "Save changes" : "Create preset"}
@@ -304,7 +365,7 @@ export function Presets() {
               </button>
             </div>
           </div>
-        </div>
+        </fieldset>
       )}
 
       {/* List */}
@@ -343,7 +404,7 @@ export function Presets() {
                   <div className="flex gap-2 flex-shrink-0">
                     <button
                       onClick={() => handleLaunch(p)}
-                      disabled={launchBlocked}
+                      disabled={launchBlocked || saving || currentConfirmation !== null}
                       className="px-3 py-1.5 text-xs bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 disabled:hover:bg-cyan-500/10 text-cyan-400 rounded border border-cyan-500/30 font-semibold"
                     >
                       Launch

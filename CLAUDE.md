@@ -8,7 +8,7 @@ A cross-platform local LLM inference server manager supporting Windows (NVIDIA C
 
 When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
 
-Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks now pass the workstation walkthrough; Task Scheduler autostart and installer acceptance remain later milestones. Historical shell notes below do not establish their completion.
+Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS configuration are implemented; their release, real sign-in and installer acceptance checks are not yet complete. Historical shell notes below do not establish their completion.
 
 ## Tech Stack
 
@@ -48,7 +48,7 @@ Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-li
 ## Project Structure
 
 ```
-Llama-Manager/
+aia-herd/
 ├── mac/                          # Apple Silicon / MLX
 │   ├── llama-manager.zsh         # Main TUI menu
 │   ├── common.zsh                # Shared functions library
@@ -104,14 +104,17 @@ Llama-Manager/
 │   │   └── pages/                # Dashboard, Models, Server, Presets, Doctor, Settings
 │   └── src-tauri/                # Rust backend
 │       ├── Cargo.toml            # tauri, tokio, reqwest, sysinfo, dirs, futures-util
-│       ├── tauri.conf.json       # com.herd.app bundle id, overlay title bar
+│       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
+│       ├── tauri.windows.conf.json # NSIS currentUser installer
 │       ├── capabilities/default.json
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
 │       └── src/
 │           ├── main.rs, lib.rs, error.rs, state.rs
+│           ├── launcher.rs       # Windows --serve-preset dispatch before Tauri
+│           ├── task.rs           # Per-user Windows Task Scheduler ownership and controls
 │           └── commands/         # system, server, models, doctor, presets, settings
 │
-└── README.md                     # Project overview (placeholder)
+└── README.md                     # Project overview and current platform status
 ```
 
 ### Herd runtime defaults (macOS)
@@ -133,6 +136,28 @@ Paths can be overridden in Settings. Settings and preset relocation use the boot
 ### Chat client history
 
 Traveller AI was an earlier sibling client with its own Tauri wrapper. Herd desktop no longer launches it, checks for it in Doctor, or requires it. The Dashboard and Server page instead offer **Open chat** for llama-server's built-in browser client. MLX and other clients connect through the OpenAI-compatible API. Legacy shell Traveller launch entries remain historical and were not imported as part of the desktop feature transfer.
+
+### Windows launcher and packaging
+
+`herd.exe --serve-preset <id>` dispatches before Tauri creates a window. It reads
+the current settings and preset stores through the existing path locator and
+uses the same authenticated engine preparation and Job Object containment as
+desktop serving. It is the sign-in launcher, not the future general headless
+daemon or web admin interface.
+
+Settings installs a current-user `Herd Server (<username>)` task bound to the
+current executable and default preset ID. `task_running` reports scheduler
+state only; absent status means unknown. Windows `loaded` stays false because
+task state does not prove ownership or readiness of an HTTP listener. Stop task
+retains the sign-in trigger; Remove stops and unregisters the owned task.
+
+The Windows bundle is NSIS in `currentUser` mode. The bundle identifier is
+`io.github.cjosewski.herd`; existing runtime data deliberately stays under
+`com.herd.app`. No migration is implied by the identifier change. Remove the
+scheduled task before uninstalling or moving the executable: the current
+uninstaller has no task-removal hook. Logs and preservation behavior are
+documented in [the Windows guide](docs/windows-autostart.md). Real sign-in,
+release/installer acceptance and the final macOS regression remain outstanding.
 
 ## Architecture Overview
 

@@ -22,6 +22,102 @@ pub struct Preset {
     pub threads: Option<u32>,
     #[serde(default)]
     pub extra_args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonloopback_confirmed_at: Option<String>,
+    /// Prevent a hand-edited host from inheriting confirmation for another bind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonloopback_confirmed_host: Option<String>,
+}
+
+impl Preset {
+    pub(crate) fn server_config(&self) -> crate::commands::server::ServerConfig {
+        crate::commands::server::ServerConfig {
+            model_path: self.model_path.clone(),
+            host: self.host.clone(),
+            port: self.port,
+            ctx_size: self.ctx_size,
+            n_gpu_layers: self.n_gpu_layers,
+            threads: self.threads,
+            extra_args: self.extra_args.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PresetConfirmation {
+    ConfirmNonloopback,
+}
+
+/// Keep the original successful Preset response compatible with older callers.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum PresetWriteResult {
+    Saved(Preset),
+    Confirmation(PresetConfirmation),
+}
+
+fn confirm_result() -> PresetWriteResult {
+    PresetWriteResult::Confirmation(PresetConfirmation::ConfirmNonloopback)
+}
+
+fn record_confirmation(preset: &mut Preset, confirmed: bool) {
+    if !crate::net::is_loopback(&preset.host) && confirmed {
+        preset.nonloopback_confirmed_at = Some(chrono::Utc::now().to_rfc3339());
+        preset.nonloopback_confirmed_host = Some(preset.host.clone());
+    } else {
+        preset.nonloopback_confirmed_at = None;
+        preset.nonloopback_confirmed_host = None;
+    }
+}
+
+fn create_preset_at(
+    location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
+    mut preset: Preset,
+    confirmed: bool,
+) -> HerdResult<PresetWriteResult> {
+    if crate::net::validate_launch(&preset.server_config(), confirmed)?
+        == crate::net::GuardDecision::ConfirmNonloopback
+    {
+        return Ok(confirm_result());
+    }
+    record_confirmation(&mut preset, confirmed);
+    mutate_store(location, |store| {
+        store.presets.push(preset.clone());
+        // First preset created becomes default automatically.
+        if store.default_id.is_none() {
+            store.default_id = Some(preset.id.clone());
+        }
+        Ok(PresetWriteResult::Saved(preset))
+    })
+}
+
+fn update_preset_at(
+    location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
+    id: String,
+    name: String,
+    config: crate::commands::server::ServerConfig,
+    confirmed: bool,
+) -> HerdResult<PresetWriteResult> {
+    if crate::net::validate_launch(&config, confirmed)?
+        == crate::net::GuardDecision::ConfirmNonloopback
+    {
+        return Ok(confirm_result());
+    }
+    mutate_store(location, |store| {
+        let p = store.presets.iter_mut().find(|p| p.id == id)
+            .ok_or_else(|| HerdError::System(format!("preset not found: {id}")))?;
+        p.name = name;
+        p.model_path = config.model_path;
+        p.host = config.host;
+        p.port = config.port;
+        p.ctx_size = config.ctx_size;
+        p.n_gpu_layers = config.n_gpu_layers;
+        p.threads = config.threads;
+        p.extra_args = non_empty(config.extra_args);
+        record_confirmation(p, confirmed);
+        Ok(PresetWriteResult::Saved(p.clone()))
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -133,6 +229,15 @@ pub(crate) fn list_presets_sync() -> HerdResult<PresetStore> {
     load_store_at(&path, allow_missing)
 }
 
+/// Unattended startup must never create a configuration directory or file.
+pub(crate) fn list_presets_readonly() -> HerdResult<PresetStore> {
+    if let Some(paths) = crate::paths::configured()? {
+        load_store_at(Path::new(&paths.presets_path), false)
+    } else {
+        load_store_at(&crate::paths::default_config_dir()?.join("presets.json"), true)
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_preset(
@@ -144,28 +249,15 @@ pub async fn create_preset(
     n_gpu_layers: Option<i32>,
     threads: Option<u32>,
     extra_args: Option<String>,
-) -> HerdResult<Preset> {
+    confirmed: Option<bool>,
+) -> HerdResult<PresetWriteResult> {
     tokio::task::spawn_blocking(move || {
-        mutate_store(store_location, |store| {
-            let preset = Preset {
-                id: new_id(),
-                name,
-                model_path,
-                host,
-                port,
-                created_at: now_secs(),
-                ctx_size,
-                n_gpu_layers,
-                threads,
-                extra_args: non_empty(extra_args),
-            };
-            store.presets.push(preset.clone());
-            // First preset created becomes default automatically
-            if store.default_id.is_none() {
-                store.default_id = Some(preset.id.clone());
-            }
-            Ok(preset)
-        })
+        let preset = Preset {
+            id: new_id(), name, model_path, host, port, created_at: now_secs(),
+            ctx_size, n_gpu_layers, threads, extra_args: non_empty(extra_args),
+            nonloopback_confirmed_at: None, nonloopback_confirmed_host: None,
+        };
+        create_preset_at(store_location, preset, confirmed.unwrap_or(false))
     })
     .await
     .map_err(|e| HerdError::System(format!("preset creation stopped: {e}")))?
@@ -183,25 +275,13 @@ pub async fn update_preset(
     n_gpu_layers: Option<i32>,
     threads: Option<u32>,
     extra_args: Option<String>,
-) -> HerdResult<Preset> {
+    confirmed: Option<bool>,
+) -> HerdResult<PresetWriteResult> {
     tokio::task::spawn_blocking(move || {
-        mutate_store(store_location, |store| {
-            let p = store
-                .presets
-                .iter_mut()
-                .find(|p| p.id == id)
-                .ok_or_else(|| HerdError::System(format!("preset not found: {id}")))?;
-            p.name = name;
-            p.model_path = model_path;
-            p.host = host;
-            p.port = port;
-            p.ctx_size = ctx_size;
-            p.n_gpu_layers = n_gpu_layers;
-            p.threads = threads;
-            p.extra_args = non_empty(extra_args);
-            let updated = p.clone();
-            Ok(updated)
-        })
+        let config = crate::commands::server::ServerConfig {
+            model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args,
+        };
+        update_preset_at(store_location, id, name, config, confirmed.unwrap_or(false))
     })
     .await
     .map_err(|e| HerdError::System(format!("preset update stopped: {e}")))?
@@ -243,6 +323,54 @@ pub async fn set_default_preset(id: Option<String>) -> HerdResult<()> {
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::TempDir;
+
+    fn fixture(host: &str) -> Preset {
+        serde_json::from_value(serde_json::json!({
+            "id":"fixture", "name":"fixture", "model_path":"missing.gguf",
+            "host":host, "port":8080, "created_at":0
+        })).unwrap()
+    }
+
+    #[test]
+    fn first_remote_create_and_update_do_not_touch_the_store() {
+        let dir = TempDir::new("preset-bind-refusal");
+        let path = dir.path().join("presets.json");
+        let location = || Ok((path.clone(), true));
+        let result = create_preset_at(location, fixture("0.0.0.0"), false);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
+        #[cfg(target_os = "macos")]
+        assert!(result.is_err());
+        assert!(!path.exists());
+
+        create_preset_at(location, fixture("127.0.0.1"), false).unwrap();
+        let before = fs::read(&path).unwrap();
+        let result = update_preset_at(location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), false);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
+        #[cfg(target_os = "macos")]
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(load_store_at(&path, false).unwrap().presets[0].host, "127.0.0.1");
+    }
+
+    #[test]
+    fn persisted_host_changes_cannot_reuse_an_old_confirmation() {
+        let mut preset = fixture("0.0.0.0");
+        record_confirmation(&mut preset, true);
+        assert!(crate::net::preset_confirmation_matches(&preset));
+        assert!(chrono::DateTime::parse_from_rfc3339(preset.nonloopback_confirmed_at.as_deref().unwrap()).is_ok());
+        preset.host = "192.0.2.15".into();
+        assert!(!crate::net::preset_confirmation_matches(&preset));
+        record_confirmation(&mut preset, false);
+        assert!(preset.nonloopback_confirmed_at.is_none());
+        assert!(preset.nonloopback_confirmed_host.is_none());
+        record_confirmation(&mut preset, true);
+        preset.host = "127.0.0.1".into();
+        record_confirmation(&mut preset, false);
+        assert!(preset.nonloopback_confirmed_at.is_none());
+        assert!(preset.nonloopback_confirmed_host.is_none());
+    }
 
     #[test]
     fn configured_presets_missing_or_invalid_never_become_an_empty_store() {
@@ -288,6 +416,8 @@ mod tests {
                                 n_gpu_layers: None,
                                 threads: None,
                                 extra_args: None,
+                                nonloopback_confirmed_at: None,
+                                nonloopback_confirmed_host: None,
                             });
                             Ok(())
                         },

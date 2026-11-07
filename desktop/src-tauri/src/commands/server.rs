@@ -32,6 +32,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// A listener answers a loopback connect at once; this only bounds odd hosts
 /// (slow name lookups, unroutable addresses).
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
@@ -52,6 +54,13 @@ pub struct ServerConfig {
     pub threads: Option<u32>,
     #[serde(default)]
     pub extra_args: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StartStatus {
+    Started,
+    ConfirmNonloopback,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -226,7 +235,20 @@ pub async fn start_server(
     app: AppHandle,
     state: State<'_, AppState>,
     config: ServerConfig,
-) -> HerdResult<()> {
+    confirmed: Option<bool>,
+) -> HerdResult<StartStatus> {
+    // A first remote-bound request must not stop/replace a running engine,
+    // probe a port, create a credential, or change the managed server state.
+    let guard_config = config.clone();
+    let decision = tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || {
+        crate::net::validate_launch(&guard_config, confirmed.unwrap_or(false))
+    }))
+    .await
+    .map_err(|_| HerdError::Server("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into()))?
+    .map_err(|e| HerdError::Server(format!("bind admission stopped: {e}")))??;
+    if decision == crate::net::GuardDecision::ConfirmNonloopback {
+        return Ok(StartStatus::ConfirmNonloopback);
+    }
     let admission = state.path_change_lock.clone().lock_owned().await;
     let blocked = state.server.lock().await.start_blocker();
     if let Some(reason) = blocked {
@@ -237,11 +259,15 @@ pub async fn start_server(
     // --help (once per binary, never with the Recommended flags toggle off)
     // can take seconds, and state reads and stops would wait on the lock.
     let launch_config = config.clone();
-    let (_paths_stable, launch) = tokio::task::spawn_blocking(move || {
-        let launch = ActiveEngine::build_launch(&launch_config);
+    let (_paths_stable, launch) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
+        let launch = ActiveEngine::build_launch(&launch_config).and_then(|launch| {
+            crate::net::validate_prepared_command(&launch_config, &launch.0)?;
+            Ok(launch)
+        });
         (admission, launch)
-    })
+    }))
     .await
+    .map_err(|_| HerdError::Server("Engine preparation timed out. Check the engine, model and credential paths before retrying.".into()))?
     .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
     let (mut cmd, notes) = launch?;
 
@@ -300,7 +326,7 @@ pub async fn start_server(
     drop(slot);
 
     spawn_readiness_probe(app, state.server.clone(), id, config);
-    Ok(())
+    Ok(StartStatus::Started)
 }
 
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
@@ -566,6 +592,11 @@ fn port_in_use_message(host: &str, port: u16) -> String {
             "Herd's auto-start LaunchAgent (com.herd.app), a server started from the mac \
              TUI or another app",
             "",
+        )
+    } else if cfg!(windows) {
+        (
+            "Herd's Task Scheduler auto-start task or another app",
+            " (for Herd autostart, use Settings to stop or remove the task)",
         )
     } else {
         ("another app", "")

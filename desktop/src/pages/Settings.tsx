@@ -9,6 +9,7 @@ import {
   type UnitState,
 } from "../api/tauri";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
+import { NonLoopbackWarning } from "../components/BindConfirmation";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -25,6 +26,7 @@ export function Settings() {
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const agentOperation = useRef(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
   const [paths, setPaths] = useState<PathSettings | null>(null);
   const [savedPaths, setSavedPaths] = useState<PathSettings | null>(null);
@@ -208,10 +210,12 @@ export function Settings() {
   const [installNote, setInstallNote] = useState<string | null>(null);
 
   const handleInstallAgent = async () => {
+    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
     if (agent?.conflict && !pendingInstall) {
       setPendingInstall(true);
       return;
     }
+    agentOperation.current = true;
     setBusy(true);
     setError(null);
     setInstallNote(null);
@@ -228,11 +232,14 @@ export function Settings() {
     } catch (e) {
       setError(String(e));
     } finally {
+      agentOperation.current = false;
       setBusy(false);
     }
   };
 
   const handleRemoveAgent = async () => {
+    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
+    agentOperation.current = true;
     setBusy(true);
     setError(null);
     setInstallNote(null);
@@ -243,6 +250,26 @@ export function Settings() {
     } catch (e) {
       setError(String(e));
     } finally {
+      agentOperation.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleTaskStatus = async (stop = false) => {
+    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
+    agentOperation.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      if (stop) {
+        await api.stopAutostartServer();
+        setInstallNote("The scheduled task was stopped. It remains installed for your next sign-in.");
+      }
+      setAgent(await api.getAutostartStatus());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      agentOperation.current = false;
       setBusy(false);
     }
   };
@@ -386,6 +413,7 @@ export function Settings() {
                   />
                 </div>
               </div>
+              <NonLoopbackWarning host={settings.default_host} isMlx={isMlx} />
               {isLlama && (
                 <div className="pt-3 border-t border-zinc-800/60 space-y-3">
                   <div className="text-[11px] uppercase tracking-wider text-zinc-500">
@@ -505,6 +533,13 @@ export function Settings() {
                     {agent.installed && agent.kind === "systemd" && (
                       <UnitBadge unit={agent.unit} />
                     )}
+                    {agent.installed && agent.kind === "scheduledtask" && (
+                      <span className={`ml-2 text-[10px] uppercase tracking-wider rounded px-1.5 py-0.5 border ${
+                        agent.task_running ? "text-cyan-400 bg-cyan-500/10 border-cyan-500/30" : "text-zinc-400 bg-zinc-800 border-zinc-700"
+                      }`}>
+                        {agent.task_running == null ? "task status unknown" : agent.task_running ? "task running" : "task not running"}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-zinc-500 mt-0.5">
                     {agent.installed
@@ -513,6 +548,8 @@ export function Settings() {
                       ? "Installs a systemd user unit that starts your default preset on login"
                       : agent.kind === "launchagent"
                       ? "Installs a macOS LaunchAgent that starts your default preset on login"
+                      : agent.kind === "scheduledtask"
+                      ? "Installs a Windows scheduled task that starts your default preset at sign-in"
                       : "Auto-start is not supported on this platform"}
                   </div>
                 </div>
@@ -538,6 +575,26 @@ export function Settings() {
                   </button>
                 )}
               </div>
+              {agent.kind === "scheduledtask" && (
+                <div className="space-y-2 mb-3">
+                  <p className="text-[11px] text-zinc-500">
+                    Windows Task Scheduler runs the saved preset without a Herd window.
+                    Removing the task stops it and disables future sign-in starts.
+                  </p>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => handleTaskStatus()} disabled={busy || pathsBusy}
+                      className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
+                      Refresh task status
+                    </button>
+                    {agent.installed && (
+                      <button type="button" onClick={() => handleTaskStatus(true)} disabled={busy || pathsBusy}
+                        className="px-3 py-1.5 text-xs text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 rounded disabled:opacity-50">
+                        Stop task
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               {agent.installed && agent.unit && waitsForFiles(agent.unit) && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mb-2">
                   {agent.unit.sub_state === "start-pre"

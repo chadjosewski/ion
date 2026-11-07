@@ -1,0 +1,641 @@
+//! Per-user Windows Task Scheduler contract. XML and argument construction are
+//! pure; Windows operations use hidden, bounded System32 tools only.
+use crate::{HerdError, HerdResult};
+
+fn invalid(message: &str) -> HerdError {
+    HerdError::System(format!("Windows auto-start: {message}"))
+}
+
+pub(crate) fn task_name(username: &str) -> HerdResult<String> {
+    if username.trim().is_empty()
+        || username.len() > 128
+        || username
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?'))
+    {
+        return Err(invalid("invalid current-user name"));
+    }
+    Ok(format!("Herd Server ({username})"))
+}
+
+fn xml_escape(text: &str) -> HerdResult<String> {
+    if text.chars().any(|c| c.is_control()) {
+        return Err(invalid("task fields cannot contain control characters"));
+    }
+    Ok(text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;"))
+}
+
+/// Windows CommandLineToArgvW quoting; only the preset ID is an argument.
+fn quote_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        quoted.extend(std::iter::repeat('\\').take(if ch == '"' {
+            backslashes * 2 + 1
+        } else {
+            backslashes
+        }));
+        quoted.push(ch);
+        backslashes = 0;
+    }
+    quoted.extend(std::iter::repeat('\\').take(backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
+pub(crate) fn launcher_arguments(preset_id: &str) -> HerdResult<String> {
+    if !crate::launcher::valid_preset_id(preset_id) {
+        return Err(invalid("invalid preset identifier"));
+    }
+    Ok(format!("--serve-preset {}", quote_argument(preset_id)))
+}
+
+pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> HerdResult<String> {
+    if !sid.starts_with("S-1-")
+        || sid
+            .split('-')
+            .skip(1)
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(invalid("invalid current-user SID"));
+    }
+    // This builder is also exercised on Unix; Windows drive/UNC paths are
+    // checked by the caller from current_exe, not using the host's Path rules.
+    let executable = xml_escape(executable)?;
+    let arguments = xml_escape(&launcher_arguments(preset_id)?)?;
+    let sid = xml_escape(sid)?;
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Herd per-user model server</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{executable}</Command><Arguments>{arguments}</Arguments></Exec></Actions>
+</Task>
+"#
+    ))
+}
+
+fn utf16_file(text: &str) -> Vec<u8> {
+    std::iter::once(0xfeffu16)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(windows)]
+pub(crate) mod windows {
+    use super::*;
+    use crate::commands::presets::{self, Preset};
+    use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::state::{AppState, ServerPhase};
+    use serde::{Deserialize, Serialize};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static IDENTITY: OnceLock<Result<Identity, String>> = OnceLock::new();
+    const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
+
+    #[derive(Clone, Deserialize)]
+    struct Identity {
+        username: String,
+        sid: String,
+    }
+
+    #[derive(Clone, Serialize, Deserialize)]
+    pub(crate) struct Binding {
+        pub task_name: String,
+        pub preset_id: String,
+        pub preset_name: String,
+        pub exe_path: String,
+        pub installed_at: String,
+    }
+
+    #[derive(Default, Deserialize)]
+    struct TaskInfo {
+        exists: bool,
+        #[serde(default)]
+        state: u32,
+        #[serde(default)]
+        command: String,
+        #[serde(default)]
+        arguments: String,
+        #[serde(default)]
+        user_id: String,
+        #[serde(default)]
+        action_count: u32,
+        #[serde(default)]
+        xml: String,
+    }
+
+    async fn blocking<T: Send + 'static>(
+        work: impl FnOnce() -> HerdResult<T> + Send + 'static,
+    ) -> HerdResult<T> {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|_| invalid("helper worker stopped"))?
+    }
+
+    fn run(tool: &str, args: &[&str]) -> HerdResult<Output> {
+        run_timed(tool, args, TOOL_TIMEOUT)
+    }
+
+    fn run_timed(tool: &str, args: &[&str], timeout: Duration) -> HerdResult<Output> {
+        let executable = crate::process::system32(tool)?;
+        let mut command = Command::new(executable);
+        command.args(args);
+        crate::commands::system::run_with_timeout(&mut command, timeout)?
+            .ok_or_else(|| invalid("System32 helper timed out; check Task Scheduler service"))
+    }
+
+    fn powershell(script: &str) -> HerdResult<Vec<u8>> {
+        powershell_timed(script, TOOL_TIMEOUT)
+    }
+
+    fn powershell_timed(script: &str, timeout: Duration) -> HerdResult<Vec<u8>> {
+        let output = run_timed(
+            "WindowsPowerShell/v1.0/powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ],
+            timeout,
+        )?;
+        if !output.status.success() || output.stdout.len() > 1024 * 1024 {
+            return Err(invalid(
+                "cannot query the current-user Task Scheduler state",
+            ));
+        }
+        Ok(output.stdout)
+    }
+
+    fn identity() -> HerdResult<Identity> {
+        IDENTITY.get_or_init(|| {
+            let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $i=[Security.Principal.WindowsIdentity]::GetCurrent(); @{username=$env:USERNAME;sid=$i.User.Value}|ConvertTo-Json -Compress";
+            let identity: Identity = serde_json::from_slice(&powershell(script).map_err(|e| e.to_string())?)
+                .map_err(|_| "invalid current-user identity response".to_owned())?;
+            task_name(&identity.username).map_err(|e| e.to_string())?;
+            if !identity.sid.starts_with("S-1-") { return Err("invalid current-user SID".into()); }
+            Ok(identity)
+        }).clone().map_err(|message| invalid(&message))
+    }
+
+    fn query(name: &str) -> HerdResult<TaskInfo> {
+        query_timed(name, TOOL_TIMEOUT)
+    }
+
+    fn query_timed(name: &str, timeout: Duration) -> HerdResult<TaskInfo> {
+        // Name is data quoted for a PowerShell single-quoted literal, never
+        // appended as executable script syntax.
+        let name = name.replace('\'', "''");
+        let script = format!(
+            r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+$service=New-Object -ComObject Schedule.Service; $service.Connect();
+try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
+  $failure=$_.Exception; while ($null -ne $failure.InnerException) {{ $failure=$failure.InnerException }}
+  if ($failure.HResult -eq -2147024894 -or $failure.HResult -eq -2147024893) {{ @{{exists=$false}}|ConvertTo-Json -Compress; exit 0 }}
+  throw
+}}
+$definition=$task.Definition; $actions=$definition.Actions;
+$command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
+@{{exists=$true;state=[int]$task.State;command=$command;arguments=$arguments;user_id=$definition.Principal.UserId;action_count=[int]$actions.Count;xml=$task.Xml}}|ConvertTo-Json -Compress
+"#
+        );
+        serde_json::from_slice(&powershell_timed(&script, timeout)?)
+            .map_err(|_| invalid("invalid Task Scheduler response"))
+    }
+
+    fn data_dir() -> HerdResult<PathBuf> {
+        crate::paths::local_data_dir()
+    }
+
+    fn read_binding() -> HerdResult<Option<Binding>> {
+        let path = data_dir()?.join("autostart.json");
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
+                invalid("autostart.json is invalid; inspect it before changing the task")
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn owned(info: &TaskInfo, binding: &Binding, identity: &Identity) -> bool {
+        info.exists
+            && info.action_count == 1
+            && info
+                .command
+                .replace('/', "\\")
+                .eq_ignore_ascii_case(&binding.exe_path.replace('/', "\\"))
+            && launcher_arguments(&binding.preset_id)
+                .is_ok_and(|arguments| arguments == info.arguments)
+            && info.user_id.eq_ignore_ascii_case(&identity.sid)
+            && task_name(&identity.username).is_ok_and(|name| name == binding.task_name)
+    }
+
+    fn task_ok(args: &[&str]) -> HerdResult<()> {
+        let output = run("schtasks.exe", args)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        // Do not return arbitrary tool output, which can include account paths.
+        Err(invalid(&format!("schtasks failed with exit code {:?}; check Task Scheduler permissions and the task configuration", output.status.code())))
+    }
+
+    fn snapshot() -> HerdResult<(Identity, String, TaskInfo, Option<Binding>)> {
+        let identity = identity()?;
+        let name = task_name(&identity.username)?;
+        let info = query(&name)?;
+        let binding = read_binding()?;
+        Ok((identity, name, info, binding))
+    }
+
+    pub(crate) async fn status() -> HerdResult<AutostartStatus> {
+        let (identity, name, info, binding) = blocking(snapshot).await?;
+        if info.exists
+            && !binding
+                .as_ref()
+                .is_some_and(|binding| owned(&info, binding, &identity))
+        {
+            return Err(invalid("the registered task does not match its Herd binding; inspect it in Task Scheduler before changing it"));
+        }
+        Ok(AutostartStatus {
+            kind: "scheduledtask".into(),
+            installed: info.exists,
+            path: name.clone(),
+            label: name,
+            // Task state proves the launcher's scheduler state, not ownership
+            // of an arbitrary HTTP listener. Keep endpoint attribution separate.
+            loaded: false,
+            task_running: Some(info.state == 4),
+            bound_preset_name: binding
+                .filter(|binding| {
+                    binding.task_name == task_name(&identity.username).unwrap_or_default()
+                })
+                .map(|b| b.preset_name),
+            unit: None,
+            conflict: None,
+            file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+        })
+    }
+
+    fn default_preset() -> HerdResult<Preset> {
+        let store = presets::list_presets_readonly()?;
+        let id = store
+            .default_id
+            .ok_or_else(|| invalid("choose a default preset first"))?;
+        store
+            .presets
+            .into_iter()
+            .find(|preset| preset.id == id)
+            .ok_or_else(|| invalid("default preset was not found"))
+    }
+
+    fn install_binding(preset: &Preset) -> HerdResult<String> {
+        let (identity, name, before, previous_binding) = snapshot()?;
+        if before.exists {
+            if !previous_binding
+                .as_ref()
+                .is_some_and(|binding| owned(&before, binding, &identity))
+            {
+                return Err(invalid("a task with Herd's name exists without a matching ownership record; inspect it in Task Scheduler first"));
+            }
+            if matches!(before.state, 2 | 4) {
+                return Err(invalid(
+                    "stop the existing auto-start server before changing its binding",
+                ));
+            }
+        }
+        let executable = std::env::current_exe()?;
+        if !executable.is_absolute() || !executable.is_file() {
+            return Err(invalid("current executable is not an absolute file"));
+        }
+        let xml = xml(&executable.to_string_lossy(), &preset.id, &identity.sid)?;
+        let binding = Binding {
+            task_name: name.clone(),
+            preset_id: preset.id.clone(),
+            preset_name: preset.name.clone(),
+            exe_path: executable.to_string_lossy().into_owned(),
+            installed_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let bytes = serde_json::to_vec_pretty(&binding)
+            .map_err(|_| invalid("cannot serialize task binding"))?;
+        let directory = data_dir()?;
+        fs::create_dir_all(&directory)?;
+        let saved_xml = directory.join("autostart-task.xml");
+        let previous_xml = match fs::read(&saved_xml) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let staging = directory.join(format!(".autostart-task-{}.xml", std::process::id()));
+        crate::paths::atomic_write(&staging, &utf16_file(&xml))?;
+        let create = task_ok(&[
+            "/create",
+            "/xml",
+            &staging.to_string_lossy(),
+            "/tn",
+            &name,
+            "/f",
+        ]);
+        if let Err(error) = create {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+        let persist = crate::paths::atomic_write(&saved_xml, &utf16_file(&xml))
+            .and_then(|_| crate::paths::atomic_write(&directory.join("autostart.json"), &bytes));
+        if let Err(error) = persist {
+            // Roll back the exact task changed above. Existing binding JSON is
+            // atomically replaced last, so a failed replacement keeps the old one.
+            let rollback = if before.exists {
+                crate::paths::atomic_write(&staging, &utf16_file(&before.xml)).and_then(|_| {
+                    task_ok(&[
+                        "/create",
+                        "/xml",
+                        &staging.to_string_lossy(),
+                        "/tn",
+                        &name,
+                        "/f",
+                    ])
+                })
+            } else {
+                task_ok(&["/delete", "/tn", &name, "/f"])
+            };
+            let restore_xml = match previous_xml {
+                Some(bytes) => crate::paths::atomic_write(&saved_xml, &bytes),
+                None => match fs::remove_file(&saved_xml) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error.into()),
+                },
+            };
+            let _ = fs::remove_file(&staging);
+            if rollback.is_err() || restore_xml.is_err() {
+                return Err(invalid("binding write and task rollback failed; inspect the named Herd task before retrying"));
+            }
+            return Err(error);
+        }
+        let _ = fs::remove_file(&staging);
+        Ok(name)
+    }
+
+    pub(crate) async fn install(state: &AppState) -> HerdResult<AutostartInstall> {
+        let _mutation = MUTATION.lock().await;
+        let preset = tokio::time::timeout(
+            Duration::from_secs(10),
+            blocking(|| {
+                let preset = default_preset()?;
+                crate::net::validate_preset_for_autostart(
+                    &preset,
+                    &crate::launcher::config_for(&preset),
+                )?;
+                Ok(preset)
+            }),
+        )
+        .await
+        .map_err(|_| invalid("bind check timed out; no task was changed"))??;
+        let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
+        let taken =
+            !herd_server && crate::commands::server::port_in_use(&preset.host, preset.port).await;
+        let preset_name = preset.name.clone();
+        let name = blocking(move || install_binding(&preset)).await?;
+        let mut note = if herd_server || taken {
+            format!("Installed without starting now: {}. It starts at your next sign-in. Stop the existing server first to run the task sooner.", if herd_server { "Herd's server is running" } else { "the preset endpoint is already in use" })
+        } else {
+            let run_name = name.clone();
+            match blocking(move || task_ok(&["/run", "/tn", &run_name])).await {
+                Ok(()) => "Installed and start requested. The launcher waits up to 300 seconds for model and engine files; inspect logs/autostart.log if it does not become ready.".into(),
+                Err(error) => format!("Installed, but the immediate start request failed: {error}. The sign-in trigger remains installed; inspect Task Scheduler before retrying."),
+            }
+        };
+        let autostart = match status().await {
+            Ok(status) => status,
+            Err(_) => {
+                note.push_str(" Task status could not be refreshed; the task and its binding were saved. Refresh status to check its current state.");
+                AutostartStatus {
+                    kind: "scheduledtask".into(),
+                    installed: true,
+                    path: name.clone(),
+                    label: name,
+                    loaded: false,
+                    task_running: None,
+                    bound_preset_name: Some(preset_name),
+                    unit: None,
+                    conflict: None,
+                    file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+                }
+            }
+        };
+        Ok(AutostartInstall::Installed {
+            autostart,
+            note: Some(note),
+        })
+    }
+
+    fn end_and_wait(name: &str, binding: &Binding, identity: &Identity) -> HerdResult<()> {
+        task_ok(&["/end", "/tn", name])?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(invalid("the task has not stopped within five seconds; its binding was retained. Refresh status before retrying"));
+            }
+            let info = query_timed(name, remaining)?;
+            if !info.exists {
+                return Ok(());
+            }
+            if !owned(&info, binding, identity) {
+                return Err(invalid("the task ownership changed while stopping; inspect Task Scheduler before retrying"));
+            }
+            if !matches!(info.state, 2 | 4) {
+                return Ok(());
+            }
+            std::thread::sleep(
+                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    }
+
+    fn stop_owned() -> HerdResult<()> {
+        let (identity, name, info, binding) = snapshot()?;
+        if !info.exists || !matches!(info.state, 2 | 4) {
+            return Ok(());
+        }
+        if !binding
+            .as_ref()
+            .is_some_and(|binding| owned(&info, binding, &identity))
+        {
+            return Err(invalid(
+                "refusing to end a task without a matching Herd ownership record",
+            ));
+        }
+        end_and_wait(
+            &name,
+            binding.as_ref().expect("ownership was checked"),
+            &identity,
+        )
+    }
+
+    pub(crate) async fn stop() -> HerdResult<()> {
+        let _mutation = MUTATION.lock().await;
+        blocking(stop_owned).await
+    }
+
+    pub(crate) async fn uninstall() -> HerdResult<AutostartStatus> {
+        let _mutation = MUTATION.lock().await;
+        blocking(|| {
+            let (identity, name, info, binding) = snapshot()?;
+            if info.exists {
+                if !binding
+                    .as_ref()
+                    .is_some_and(|binding| owned(&info, binding, &identity))
+                {
+                    return Err(invalid(
+                        "refusing to remove a task without a matching Herd ownership record",
+                    ));
+                }
+                if matches!(info.state, 2 | 4) {
+                    end_and_wait(
+                        &name,
+                        binding.as_ref().expect("ownership was checked"),
+                        &identity,
+                    )?;
+                }
+                task_ok(&["/delete", "/tn", &name, "/f"])?;
+                if query(&name)?.exists {
+                    return Err(invalid("task still exists after removal"));
+                }
+            }
+            let directory = data_dir()?;
+            for filename in ["autostart.json", "autostart-task.xml"] {
+                match fs::remove_file(directory.join(filename)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        status().await
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn ownership_requires_exact_command_arguments_and_current_user() {
+            let identity = Identity {
+                username: "Fixture".into(),
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            };
+            let binding = Binding {
+                task_name: task_name(&identity.username).unwrap(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Apps\Herd\herd.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let mut info = TaskInfo {
+                exists: true,
+                state: 4,
+                command: binding.exe_path.clone(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: identity.sid.clone(),
+                action_count: 1,
+                xml: String::new(),
+            };
+            assert!(owned(&info, &binding, &identity));
+            info.arguments.push_str(" --unexpected");
+            assert!(!owned(&info, &binding, &identity));
+            info.arguments = launcher_arguments("p1").unwrap();
+            info.command = r"C:\Other\herd.exe".into();
+            assert!(!owned(&info, &binding, &identity));
+            info.command = binding.exe_path.clone();
+            info.user_id = "S-1-5-18".into();
+            assert!(!owned(&info, &binding, &identity));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn task_xml_has_all_logon_lifetime_settings_and_no_model_arguments() {
+        let text = xml(
+            r"C:\Program Files\Herd & Tools\herd.exe",
+            "p1",
+            "S-1-5-21-1-2-3-1001",
+        )
+        .unwrap();
+        for item in [
+            "<LogonTrigger>",
+            "<LogonType>InteractiveToken</LogonType>",
+            "<RunLevel>LeastPrivilege</RunLevel>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<Interval>PT1M</Interval>",
+            "<Count>3</Count>",
+        ] {
+            assert!(text.contains(item), "{item}");
+        }
+        assert!(text.contains("Herd &amp; Tools"));
+        assert!(text.contains("--serve-preset &quot;p1&quot;"));
+        assert!(!text.contains("--model"));
+        assert!(!text.contains("--api-key"));
+        assert_eq!(text.matches("S-1-5-21-1-2-3-1001").count(), 2);
+        let bytes = utf16_file(&text);
+        assert_eq!(&bytes[..2], &[0xff, 0xfe]);
+        let decoded = String::from_utf16(
+            &bytes[2..]
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(decoded, text);
+    }
+    #[test]
+    fn task_fields_are_data_and_windows_quotes_cover_trailing_slashes() {
+        assert_eq!(
+            task_name("Fixture User").unwrap(),
+            "Herd Server (Fixture User)"
+        );
+        assert!(task_name("wrong\\user").is_err());
+        assert!(task_name("").is_err());
+        assert_eq!(quote_argument("p\"x\\"), "\"p\\\"x\\\\\"");
+        let text = xml("C:\\a<b>\"'&\\herd.exe", "p<&\"x", "S-1-5-21-1").unwrap();
+        assert!(text.contains("&lt;b&gt;&quot;&apos;&amp;"));
+        assert!(text.contains("p&lt;&amp;\\&quot;x"));
+        assert!(xml("C:\\herd.exe\n", "p1", "S-1-5-21-1").is_err());
+        assert!(xml("C:\\herd.exe", "p1", "bad-sid").is_err());
+    }
+}

@@ -59,15 +59,18 @@ impl Default for Settings {
     }
 }
 
-/// Login auto-start state. macOS uses a LaunchAgent, Linux a systemd user unit.
+/// Login auto-start state: LaunchAgent, systemd user unit or Windows scheduled task.
 #[derive(Debug, Serialize)]
 pub struct AutostartStatus {
-    pub kind: String, // "launchagent" | "systemd" | "unsupported"
+    pub kind: String, // "launchagent" | "systemd" | "scheduledtask" | "unsupported"
     pub installed: bool,
     pub path: String,
     pub label: String,
     /// launchctl list succeeds (macOS) / the unit's ActiveState is active (Linux).
     pub loaded: bool,
+    /// Windows launcher state, distinct from an engine endpoint becoming ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_running: Option<bool>,
     pub bound_preset_name: Option<String>,
     /// systemd: the installed unit as `systemctl --user show` reports it; None
     /// when the user manager cannot be reached.
@@ -85,7 +88,7 @@ pub struct AutostartStatus {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AutostartInstall {
     /// Installed. `note` says when the server starts if it did not start now.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     Installed {
         autostart: AutostartStatus,
         note: Option<String>,
@@ -394,8 +397,20 @@ pub async fn clear_all_presets() -> HerdResult<()> {
 // commands on the main thread.
 
 #[tauri::command]
-pub async fn get_autostart_status() -> HerdResult<AutostartStatus> {
-    autostart_status().await
+pub async fn get_autostart_status(state: State<'_, AppState>) -> HerdResult<AutostartStatus> {
+    #[cfg(windows)]
+    {
+        let mut status = autostart_status().await?;
+        if state.server.lock().await.snapshot().phase != crate::state::ServerPhase::Stopped {
+            status.loaded = false;
+        }
+        Ok(status)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        autostart_status().await
+    }
 }
 
 #[tauri::command]
@@ -403,6 +418,15 @@ pub async fn install_autostart(
     state: State<'_, AppState>,
     confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
+    // Every platform applies the persisted bind confirmation before writing or
+    // registering an auto-start job. The Windows launcher repeats it at sign-in.
+    tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
+        let store = presets::list_presets_readonly()?;
+        let id = store.default_id.ok_or_else(|| HerdError::System("no default preset set".into()))?;
+        let preset = store.presets.into_iter().find(|preset| preset.id == id)
+            .ok_or_else(|| HerdError::System("default preset not found".into()))?;
+        crate::net::validate_preset_for_autostart(&preset, &preset.server_config())
+    })).await.map_err(|_| HerdError::System("auto-start bind check timed out; no job was changed".into()))??;
     install_autostart_impl(&state, confirm_conflict).await
 }
 
@@ -500,6 +524,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
         path: plist_path.to_string_lossy().into_owned(),
         label: LAUNCHAGENT_LABEL.to_string(),
         loaded,
+        task_running: None,
         bound_preset_name,
         unit: None,
         conflict: None,
@@ -512,7 +537,11 @@ async fn install_autostart_impl(
     _state: &AppState,
     _confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
-    let preset = blocking(default_preset_config).await?;
+    let preset = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
+        let preset = default_preset_config()?;
+        crate::net::validate_preset_for_autostart(&preset, &preset.server_config())?;
+        Ok(preset)
+    })).await.map_err(|_| HerdError::System("auto-start bind check timed out; no job was changed".into()))??;
 
     let python = blocking(autostart_python).await?;
 
@@ -886,6 +915,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
         path: unit_path.to_string_lossy().into_owned(),
         label: SYSTEMD_UNIT.to_string(),
         loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
+        task_running: None,
         bound_preset_name,
         unit,
         conflict,
@@ -904,8 +934,8 @@ async fn install_autostart_impl(
     let preset = blocking(default_preset_config).await?;
     let (host, port) = (preset.host.clone(), preset.port);
     // Building the engine's command can probe llama-server --help, which blocks.
-    let unit = tokio::task::spawn_blocking(move || herd_unit_text(&preset))
-        .await
+    let unit = tokio::time::timeout(Duration::from_secs(15), tokio::task::spawn_blocking(move || herd_unit_text(&preset)))
+        .await.map_err(|_| HerdError::System("auto-start command preparation timed out; no unit was changed".into()))?
         .map_err(|e| HerdError::System(format!("building the unit stopped: {e}")))??;
 
     let before = autostart_status().await?;
@@ -972,7 +1002,9 @@ fn herd_unit_text(preset: &presets::Preset) -> HerdResult<String> {
         threads: preset.threads,
         extra_args: preset.extra_args.clone(),
     };
+    crate::net::validate_preset_for_autostart(preset, &config)?;
     let cmd = ActiveEngine::build_command(&config)?;
+    crate::net::validate_prepared_command(&config, &cmd)?;
     let std_cmd = cmd.as_std();
 
     // systemd needs an absolute program path. A relative Settings path is
@@ -1320,10 +1352,31 @@ pub(crate) mod unit {
 }
 
 // ------------------------------------------------------------------------
-// Other platforms: not supported
+// Windows: per-user Task Scheduler launcher
 // ------------------------------------------------------------------------
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
+    crate::task::windows::status().await
+}
+
+#[cfg(windows)]
+async fn install_autostart_impl(state: &AppState, _confirm_conflict: bool) -> HerdResult<AutostartInstall> {
+    crate::task::windows::install(state).await
+}
+
+#[cfg(windows)]
+async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
+    crate::task::windows::uninstall().await
+}
+
+#[cfg(windows)]
+async fn stop_autostart_impl() -> HerdResult<()> {
+    crate::task::windows::stop().await
+}
+
+// Other platforms: not supported.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
     Ok(AutostartStatus {
         kind: "unsupported".into(),
@@ -1331,6 +1384,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
         path: String::new(),
         label: String::new(),
         loaded: false,
+        task_running: None,
         bound_preset_name: None,
         unit: None,
         conflict: None,
@@ -1338,7 +1392,7 @@ pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 async fn install_autostart_impl(
     _state: &AppState,
     _confirm_conflict: bool,
@@ -1348,12 +1402,12 @@ async fn install_autostart_impl(
     ))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
     autostart_status().await
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 async fn stop_autostart_impl() -> HerdResult<()> {
     Err(HerdError::System(
         "Auto-start is not supported on this platform.".into(),

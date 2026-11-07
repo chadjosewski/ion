@@ -1,7 +1,8 @@
 # Herd desktop development
 
 The primary application is `desktop/`. Read `CLAUDE.md` for the existing project
-context and `docs/windows-process-lifecycle.md` for the Windows process contract.
+context, `docs/conventions.md` for desktop rules, and
+`docs/windows-process-lifecycle.md` for the Windows process contract.
 The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
 `Windows-Nvidia/`; do not load them for desktop work.
 

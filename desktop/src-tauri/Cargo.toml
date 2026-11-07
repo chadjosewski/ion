@@ -1,7 +1,7 @@
 [package]
 name = "herd"
 version = "0.1.0"
-description = "Local LLM manager for Apple Silicon (MLX) and Linux AMD (llama.cpp Vulkan)"
+description = "Local LLM manager for Windows NVIDIA (CUDA), Apple Silicon (MLX), and Linux AMD (Vulkan)"
 authors = ["Chad Josewski"]
 edition = "2021"
 rust-version = "1.77"
@@ -24,6 +24,7 @@ sysinfo = "0.32"
 thiserror = "2"
 dirs = "5"
 futures-util = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [target.'cfg(windows)'.dependencies]
 http-body-util = "0.1"

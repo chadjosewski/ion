@@ -1,0 +1,467 @@
+//! Bind admission shared by the desktop and unattended launcher.
+//!
+//! A confirmation authorizes a specific non-loopback host. It is not an
+//! authentication substitute, and it never authorizes a later edited host.
+
+use std::net::{IpAddr, Ipv6Addr};
+
+use crate::commands::presets::Preset;
+use crate::commands::server::ServerConfig;
+use crate::{HerdError, HerdResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardDecision {
+    Allowed,
+    ConfirmNonloopback,
+}
+
+/// Classify addresses without DNS, whitespace normalization or URL parsing.
+pub(crate) fn is_loopback(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn admission(host: &str, confirmed: bool, mlx: bool) -> HerdResult<GuardDecision> {
+    if is_loopback(host) {
+        return Ok(GuardDecision::Allowed);
+    }
+    if mlx {
+        return Err(HerdError::Server(
+            "MLX serving is limited to loopback because its server has no engine API-key option."
+                .into(),
+        ));
+    }
+    Ok(if confirmed {
+        GuardDecision::Allowed
+    } else {
+        GuardDecision::ConfirmNonloopback
+    })
+}
+
+/// This must precede state changes, port probes and command preparation.
+/// An unconfirmed request reads no settings and creates no key or files.
+pub(crate) fn validate_launch(config: &ServerConfig, confirmed: bool) -> HerdResult<GuardDecision> {
+    let decision = admission(&config.host, confirmed, cfg!(target_os = "macos"))?;
+    if decision == GuardDecision::ConfirmNonloopback || is_loopback(&config.host) {
+        return Ok(decision);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let settings = crate::commands::settings::get_settings_sync()?;
+        let mut args = crate::engine::llamacpp::parse_extra_args(
+            settings.extra_args.as_deref().unwrap_or(""),
+            "Settings",
+        )?;
+        args.extend(crate::engine::llamacpp::parse_extra_args(
+            config.extra_args.as_deref().unwrap_or(""),
+            "the Server page or preset",
+        )?);
+        // Windows injects a protected canonical file if the explicit arguments
+        // are absent or ambiguous. The prepared command is checked again before
+        // spawn, after that injection and after any intervening Settings edit.
+        #[cfg(windows)]
+        if !has_key_argument(&args) {
+            return Ok(GuardDecision::Allowed);
+        }
+        require_key(&args)?;
+    }
+    Ok(GuardDecision::Allowed)
+}
+
+/// The final command, rather than a previous Settings snapshot, must carry
+/// authentication. Call immediately before spawning any remote-bound engine.
+pub(crate) fn validate_prepared_command(
+    config: &ServerConfig,
+    command: &tokio::process::Command,
+) -> HerdResult<()> {
+    if is_loopback(&config.host) {
+        return Ok(());
+    }
+    admission(&config.host, true, cfg!(target_os = "macos"))?;
+    let args = command
+        .as_std()
+        .get_args()
+        .map(|arg| {
+            arg.to_str().map(str::to_owned).ok_or_else(|| {
+                HerdError::Server(
+                    "Cannot verify authentication for non-UTF-8 engine arguments.".into(),
+                )
+            })
+        })
+        .collect::<HerdResult<Vec<_>>>()?;
+    require_key(&args)
+}
+
+/// Autostart cannot ask a user at sign-in. Re-read the preset and require its
+/// persisted confirmation to match the host being launched on every run.
+pub(crate) fn validate_preset_for_autostart(
+    preset: &Preset,
+    config: &ServerConfig,
+) -> HerdResult<()> {
+    if preset.host != config.host {
+        return Err(HerdError::Server(
+            "The launch host differs from its bound preset.".into(),
+        ));
+    }
+    if !is_loopback(&config.host) && !preset_confirmation_matches(preset) {
+        return Err(HerdError::Server(
+            "Non-loopback preset has no confirmation for this host. Open the preset in Herd and confirm the bind before enabling autostart.".into(),
+        ));
+    }
+    match validate_launch(config, true)? {
+        GuardDecision::Allowed => Ok(()),
+        GuardDecision::ConfirmNonloopback => Err(HerdError::Server(
+            "Non-loopback confirmation is required.".into(),
+        )),
+    }
+}
+
+pub(crate) fn preset_confirmation_matches(preset: &Preset) -> bool {
+    preset.nonloopback_confirmed_host.as_deref() == Some(preset.host.as_str())
+        && preset
+            .nonloopback_confirmed_at
+            .as_deref()
+            .is_some_and(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).is_ok())
+}
+
+fn require_key(args: &[String]) -> HerdResult<()> {
+    use std::io::Read;
+    const MAX_KEY_FILE: u64 = 1024 * 1024;
+    let missing = || {
+        HerdError::Server(
+        "Non-loopback serving requires a verifiable engine API key. Configure --api-key-file with a nonempty key file, or use a loopback host.".into(),
+    )
+    };
+    let keys = key_arguments(args).ok_or_else(missing)?;
+    // Restrict remote admission to one authentication option. A CSV literal
+    // still supports multiple keys; mixed/repeated file or literal options
+    // otherwise need engine-version-specific precedence guarantees.
+    if keys.len() != 1 {
+        return Err(missing());
+    }
+    for (option, value) in keys {
+        if option == "--api-key" {
+            return Ok(());
+        }
+        // Do not include the key or the command line in an error message.
+        let file = std::fs::File::open(value).map_err(|_| missing())?;
+        if !file.metadata().map_err(|_| missing())?.is_file() {
+            return Err(missing());
+        }
+        let mut content = Vec::new();
+        file.take(MAX_KEY_FILE + 1)
+            .read_to_end(&mut content)
+            .map_err(|_| missing())?;
+        if content.len() as u64 > MAX_KEY_FILE || content.contains(&0) {
+            return Err(missing());
+        }
+        if std::str::from_utf8(&content)
+            .map_err(|_| missing())?
+            .lines()
+            .any(|line| !line.trim().is_empty())
+        {
+            return Ok(());
+        }
+    }
+    Err(missing())
+}
+
+/// Conservative supported option grammar: a value named --api-key is not a flag.
+#[cfg(any(windows, test))]
+pub(crate) fn has_key_argument(args: &[String]) -> bool {
+    key_arguments(args).is_some_and(|keys| !keys.is_empty())
+}
+
+/// Recognize an explicit override only when option boundaries are unambiguous.
+/// Scanning every word is unsafe: `--alias "--api-key"` contains a value, not
+/// an authentication option. Unknown arities deliberately retain the canonical
+/// key injection. This is a bounded supported grammar, not a llama.cpp parser.
+fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
+    let mut index = 0;
+    let mut found = Vec::new();
+    while let Some(word) = args.get(index) {
+        let (option, inline) = word
+            .split_once('=')
+            .map_or((word.as_str(), None), |(name, value)| (name, Some(value)));
+        let key_option = matches!(option, "--api-key" | "--api-key-file");
+        let arity = if key_option {
+            Some(1)
+        } else {
+            match option {
+                // Herd's generated options, current recommendations, and common
+                // single-value server options. Arity changes must be reviewed.
+                "-m"
+                | "--model"
+                | "--host"
+                | "--port"
+                | "-c"
+                | "--ctx-size"
+                | "-ngl"
+                | "--gpu-layers"
+                | "--n-gpu-layers"
+                | "-t"
+                | "--threads"
+                | "--threads-batch"
+                | "--load-mode"
+                | "-fa"
+                | "--flash-attn"
+                | "-fit"
+                | "--fit"
+                | "--fit-target"
+                | "--fit-ctx"
+                | "-a"
+                | "--alias"
+                | "--chat-template"
+                | "--chat-template-file"
+                | "--chat-template-kwargs"
+                | "-ctk"
+                | "--cache-type-k"
+                | "-ctv"
+                | "--cache-type-v"
+                | "-np"
+                | "--parallel"
+                | "-b"
+                | "--batch-size"
+                | "-ub"
+                | "--ubatch-size"
+                | "--device"
+                | "--main-gpu"
+                | "--split-mode"
+                | "--tensor-split"
+                | "--mmproj"
+                | "--mcp-servers-config" => Some(1),
+                "--log-prefix" | "--mlock" | "--mmap" | "--no-mmap" | "--jinja" | "--no-jinja"
+                | "-cb" | "--cont-batching" | "-nocb" | "--no-cont-batching"
+                | "--context-shift" | "--no-context-shift" | "--metrics" | "--slots"
+                | "--no-slots" | "--webui" | "--no-webui" => Some(0),
+                _ => None,
+            }
+        };
+        match arity {
+            Some(0) if inline.is_none() => index += 1,
+            Some(1) => {
+                let value = if let Some(value) = inline {
+                    index += 1;
+                    value
+                } else {
+                    let Some(value) = args.get(index + 1) else {
+                        return None;
+                    };
+                    index += 2;
+                    value.as_str()
+                };
+                if key_option {
+                    if value.trim().is_empty() || value.starts_with('-') || value.contains('\0') {
+                        return None;
+                    }
+                    // llama.cpp parses literal keys as CSV and ignores empty
+                    // fields. Commas/quotes/whitespace alone cannot prove a key.
+                    if option == "--api-key"
+                        && !value
+                            .chars()
+                            .any(|c| c != ',' && c != '"' && !c.is_whitespace())
+                    {
+                        return None;
+                    }
+                    found.push((option, value));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::models::test_dirs::TempDir;
+
+    fn config(host: &str) -> ServerConfig {
+        ServerConfig {
+            model_path: "missing-test-model.gguf".into(),
+            host: host.into(),
+            port: 8080,
+            ctx_size: None,
+            n_gpu_layers: None,
+            threads: None,
+            extra_args: None,
+        }
+    }
+
+    fn words(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).into()).collect()
+    }
+
+    #[test]
+    fn loopback_is_numeric_or_exact_localhost_without_dns_or_trimming() {
+        for host in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "127.255.255.255",
+            "::1",
+            "[::1]",
+            "0:0:0:0:0:0:0:1",
+            "[0:0:0:0:0:0:0:1]",
+            "localhost",
+            "LOCALHOST",
+        ] {
+            assert!(is_loopback(host), "{host}");
+        }
+        for host in [
+            "",
+            " ",
+            " localhost",
+            "localhost ",
+            "localhost.",
+            "127.1",
+            "127.00.0.1",
+            "127.0.0.256",
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "192.0.2.15",
+            "[127.0.0.1]",
+            "localhost:8080",
+            "127.0.0.1:8080",
+            "::ffff:127.0.0.1",
+            "local.example",
+        ] {
+            assert!(!is_loopback(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn admission_refuses_remote_mlx_and_requires_explicit_llama_confirmation() {
+        assert_eq!(
+            admission("127.1.2.3", false, true).unwrap(),
+            GuardDecision::Allowed
+        );
+        assert_eq!(
+            admission("0.0.0.0", false, false).unwrap(),
+            GuardDecision::ConfirmNonloopback
+        );
+        assert_eq!(
+            admission("0.0.0.0", true, false).unwrap(),
+            GuardDecision::Allowed
+        );
+        assert!(admission("0.0.0.0", false, true).is_err());
+        assert!(admission("0.0.0.0", true, true).is_err());
+    }
+
+    #[test]
+    fn first_remote_launch_is_rejected_before_reading_settings_or_model_files() {
+        let result = validate_launch(&config("0.0.0.0"), false);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(result.unwrap(), GuardDecision::ConfirmNonloopback);
+        #[cfg(target_os = "macos")]
+        assert!(result.is_err());
+        assert_eq!(
+            validate_launch(&config("127.0.0.1"), false).unwrap(),
+            GuardDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn key_boundary_validation_does_not_accept_option_like_values_or_unknown_arity() {
+        for args in [
+            words(&["--alias", "--api-key"]),
+            words(&["--api-key", ""]),
+            words(&["--api-key= ,\"\" "]),
+            words(&["--unknown", "--api-key", "synthetic-only"]),
+            words(&["--api-key-file"]),
+            words(&["--api-key", "synthetic-only", "--api-key="]),
+        ] {
+            assert!(!has_key_argument(&args));
+            assert!(require_key(&args).is_err());
+        }
+        assert!(has_key_argument(&words(&[
+            "--alias",
+            "--api-key",
+            "--api-key=synthetic-only"
+        ])));
+        assert!(require_key(&words(&["--api-key=synthetic-only"])).is_ok());
+    }
+
+    #[test]
+    fn remote_key_file_must_be_readable_nonempty_and_bounded() {
+        let dir = TempDir::new("bind-key");
+        let path = dir.path().join("key.txt");
+        let args = words(&["--api-key-file", path.to_str().unwrap()]);
+        assert!(require_key(&args).is_err());
+        std::fs::write(&path, "\n \n").unwrap();
+        assert!(require_key(&args).is_err());
+        std::fs::write(&path, "synthetic-only\n").unwrap();
+        assert!(require_key(&args).is_ok());
+        std::fs::write(&path, "synthetic\0value").unwrap();
+        assert!(require_key(&args).is_err());
+        std::fs::write(&path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        assert!(require_key(&args).is_err());
+    }
+
+    #[test]
+    fn remote_auth_rejects_multiple_key_options_before_accepting_any_key() {
+        let dir = TempDir::new("bind-multiple-keys");
+        let empty = dir.path().join("empty.key");
+        let valid = dir.path().join("valid.key");
+        std::fs::write(&empty, "").unwrap();
+        std::fs::write(&valid, "synthetic-only\n").unwrap();
+        for args in [
+            words(&[
+                "--api-key",
+                "synthetic-only",
+                "--api-key-file",
+                empty.to_str().unwrap(),
+            ]),
+            words(&[
+                "--api-key-file",
+                valid.to_str().unwrap(),
+                "--api-key-file",
+                empty.to_str().unwrap(),
+            ]),
+            words(&["--api-key=synthetic-one", "--api-key=synthetic-two"]),
+        ] {
+            assert!(require_key(&args).is_err());
+        }
+        assert!(require_key(&words(&["--api-key=synthetic-one,synthetic-two"])).is_ok());
+    }
+
+    #[test]
+    fn prepared_command_checks_actual_auth_and_never_spawns() {
+        let mut command = tokio::process::Command::new("does-not-exist-test-engine");
+        command.args(["--host", "0.0.0.0", "--port", "8080"]);
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command).is_err());
+        command.args(["--api-key", "synthetic-only"]);
+        #[cfg(not(target_os = "macos"))]
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command).is_ok());
+        #[cfg(target_os = "macos")]
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command).is_err());
+        assert!(validate_prepared_command(&config("127.0.0.1"), &command).is_ok());
+    }
+
+    #[test]
+    fn persisted_confirmation_is_bound_to_host_and_valid_timestamp() {
+        let mut preset: Preset = serde_json::from_value(serde_json::json!({
+            "id":"fixture", "name":"fixture", "model_path":"missing.gguf",
+            "host":"0.0.0.0", "port":8080, "created_at":0
+        }))
+        .unwrap();
+        assert!(!preset_confirmation_matches(&preset));
+        assert!(validate_preset_for_autostart(&preset, &preset.server_config()).is_err());
+        preset.nonloopback_confirmed_at = Some("2026-11-06T12:00:00Z".into());
+        assert!(!preset_confirmation_matches(&preset));
+        preset.nonloopback_confirmed_host = Some(preset.host.clone());
+        assert!(preset_confirmation_matches(&preset));
+        preset.host = "192.0.2.15".into();
+        assert!(!preset_confirmation_matches(&preset));
+        assert!(validate_preset_for_autostart(&preset, &preset.server_config()).is_err());
+        preset.nonloopback_confirmed_host = Some(preset.host.clone());
+        preset.nonloopback_confirmed_at = Some("not-a-timestamp".into());
+        assert!(!preset_confirmation_matches(&preset));
+    }
+}

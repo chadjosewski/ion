@@ -1,0 +1,110 @@
+# Herd desktop conventions
+
+The primary application is `desktop/`. The legacy shell TUIs are reference
+surfaces with their own behavior and defects; their skills do not apply to
+desktop implementation. User instructions and the accepted milestone plan
+control scope. Present implementation plans for approval before new milestones;
+once the user approves proceeding, finish the authorized work and verification.
+Pushes remain the owner's step. Preserve unrelated local changes.
+
+## Application contracts
+
+- Use zinc for neutral surfaces, sky for navigation/actions, cyan for healthy or
+  running states, orange for warnings/transitions, and rose for destructive/error
+  states. Confirmations use two explicit inline actions, backed by Rust
+  `confirm_*` responses; do not use `window.confirm`.
+- Keep the Tauri IPC seam in `src/api/tauri.ts`, one Zustand store and page
+  selection through state. Payload fields use snake_case; invoke arguments use
+  camelCase. Native Windows decorations remain native; custom drag regions apply
+  only on macOS.
+- Thin Rust commands return `HerdResult`. Move blocking work off async executors.
+  Keep decision logic pure and test it across operating systems. Bound every
+  external diagnostic tool by a timeout. Prefer small OS shims for isolated
+  native calls. Errors should identify a useful next action.
+- Classify logs by content, not stdout/stderr origin. Herd's own engine-lifecycle
+  lines start `[herd]`. Only the exit watcher clears the managed server slot;
+  lifecycle events carry the server generation. A separate launcher reads
+  settings and presets without rewriting them.
+- Resolve and validate the effective bind before starting. Loopback includes
+  127/8, `::1`, `[::1]` and case-insensitive `localhost`. Remote binding requires
+  explicit confirmation and effective engine authentication; MLX remains on
+  loopback. A saved approval is tied to the host that was confirmed.
+
+## Windows
+
+Use [Windows process lifecycle](windows-process-lifecycle.md),
+[Windows serving](windows-serving.md) and
+[settings and paths](settings-and-paths.md) as the implementation contracts.
+
+Engines run through the process-wide kill-on-close Job Object. Diagnostics and
+installers do not join it. Hide diagnostic consoles, resolve inbox tools through
+`process::system32`, and keep failed child cleanup under retained ownership.
+The windowless preset launcher uses the same engine builder and containment.
+
+The qualified llama.cpp build is b12110 with the official CUDA 13.4 engine and
+runtime pair. Its preferred folder is
+`%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
+Verify archive digests against the upstream release before installing. The
+installer bundles neither the inference engine nor NVIDIA runtime DLLs.
+
+Engine keys and runtime data live under `%LOCALAPPDATA%\com.herd.app`.
+The existing Roaming `paths.json` bootstrap and user-selected settings/preset
+locations remain authoritative. Never remove that bootstrap as a migration
+shortcut. Models can remain on UNC storage; mapped drive letters may be absent
+at sign-in. Engine keys never travel through IPC, URLs or literal process
+arguments. Managed credential probes verify the same connected engine socket.
+
+The application identifier is `io.github.cjosewski.herd` and publisher is
+`Chad Josewski`. Windows packages use NSIS `currentUser` scope. Keeping package
+identity separate from `com.herd.app` protects engine/config data when optional
+WebView application-data deletion is selected during uninstall.
+
+The per-user logon task uses an interactive token and least privilege, no
+execution limit or battery stop, `IgnoreNew`, and three restart attempts one
+minute apart. Its action contains only the installed Herd executable and preset
+ID. Save task XML and binding metadata separately from user settings/presets.
+The feasibility spike showed that ending a task can leave descendants alive;
+the Job Object is essential. Restart-on-failure was not observed within the
+spike's 95-second window and does not establish recovery behavior.
+
+Both default fit and a free-memory-weighted split served Qwen3-30B-A3B Q4_K_M
+across two GPUs with every layer offloaded and an explicit 16,384-token context.
+Default fit passed the required display-memory margin on the observed workload.
+Weights are machine/workload-specific; do not copy recorded workstation values
+as universal defaults. Desktop-aware automatic margins remain later work.
+
+From `desktop/`, run `npm run build` and `npm run tauri build`. From
+`desktop/src-tauri/`, run `cargo test --locked`. Keep lockfiles and the declared
+Rust version; toolchain changes need separate release-hardening verification.
+Console behavior must be observed on a release build. Raw process, account,
+model and GPU evidence belongs outside this public repository.
+
+## Cross-platform and historical record
+
+Before merging, compare baseline and branch tests on Windows, Linux and macOS,
+review Windows spawn sites, and record any pre-existing failures independently.
+A simulated macOS cfg build is not macOS runtime evidence. The accepted planning
+exception permits a macOS-pending merge only after two days without an available
+Mac/CI run; record its actual eligibility and keep the missing run visible.
+
+The superseded Fedora handoff at baseline `7aaecf7` recorded the October 25,
+2026 checks: 112 Windows and 130 Linux tests, repeated parallel test runs,
+simulated macOS cfg compilation, frontend build and shell syntax checks,
+fake-engine/stubbed-tool behavior tests, systemd 259 checks, upstream flag review
+and independent reviews. At that checkpoint, real Fedora/Vulkan use, a real
+model run, the Linux window and real Mac behavior had not been verified.
+Later evidence must identify which gaps it actually closes.
+
+Still-relevant historical facts: Linux probes llama.cpp help for changing flags,
+uses Vulkan/RADV and keeps GPU carve-out distinct from system RAM; its Strix Halo
+kernel guidance concerns `ttm.pages_limit`. `AMD_VULKAN_ICD=RADV` matters only with
+AMDVLK installed and does not select GPU versus CPU. Linux's trusted local-build
+search is platform-specific; Windows uses its own pinned resolver.
+
+The original symlink-only model-directory decision was superseded by the user's
+editable-path request. The old Windows batch `call common.bat :label` dispatch
+defect remains legacy scope; no standalone April rewrite existed. Historical
+shell issues included long log/LaunchAgent output, first-run Ctrl+C/trap handling,
+and an unterminated final preset line. These are not claims about desktop tests.
+The former handoff file was removed during earlier desktop documentation work;
+its useful conventions and verification record are retained here.
