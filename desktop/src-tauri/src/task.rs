@@ -209,12 +209,26 @@ pub(crate) mod windows {
         query_timed(name, TOOL_TIMEOUT)
     }
 
+    // Task Scheduler can return an account name even when registration XML
+    // contains a SID. Resolve through Windows, never compare account-name text
+    // or substitute the current user when the principal cannot be resolved.
+    const PRINCIPAL_SID_SCRIPT: &str = r#"
+function Resolve-HerdPrincipalSid([string]$userId) {
+  if ([string]::IsNullOrWhiteSpace($userId)) { throw 'Task principal is empty' }
+  if ($userId.StartsWith('S-1-', [StringComparison]::OrdinalIgnoreCase)) {
+    return [Security.Principal.SecurityIdentifier]::new($userId).Value
+  }
+  return [Security.Principal.NTAccount]::new($userId).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+"#;
+
     fn query_timed(name: &str, timeout: Duration) -> HerdResult<TaskInfo> {
         // Name is data quoted for a PowerShell single-quoted literal, never
         // appended as executable script syntax.
         let name = name.replace('\'', "''");
         let script = format!(
             r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+{PRINCIPAL_SID_SCRIPT}
 $service=New-Object -ComObject Schedule.Service; $service.Connect();
 try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
   $failure=$_.Exception; while ($null -ne $failure.InnerException) {{ $failure=$failure.InnerException }}
@@ -223,7 +237,8 @@ try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
 }}
 $definition=$task.Definition; $actions=$definition.Actions;
 $command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
-@{{exists=$true;state=[int]$task.State;command=$command;arguments=$arguments;user_id=$definition.Principal.UserId;action_count=[int]$actions.Count;xml=$task.Xml}}|ConvertTo-Json -Compress
+$principalSid=Resolve-HerdPrincipalSid $definition.Principal.UserId;
+@{{exists=$true;state=[int]$task.State;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;xml=$task.Xml}}|ConvertTo-Json -Compress
 "#
         );
         serde_json::from_slice(&powershell_timed(&script, timeout)?)
@@ -243,6 +258,11 @@ $command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type 
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Advisory model-use lookup; never performs a Task Scheduler mutation.
+    pub(crate) fn bound_preset_id() -> HerdResult<Option<String>> {
+        Ok(read_binding()?.map(|binding| binding.preset_id))
     }
 
     fn owned(info: &TaskInfo, binding: &Binding, identity: &Identity) -> bool {
@@ -548,6 +568,70 @@ $command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn native_account_principals_resolve_to_sid_without_accepting_another_user() {
+            // Exercise the exact production resolver against Windows identity
+            // translation, without reading or mutating any scheduled task.
+            let script = format!(
+                r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+{PRINCIPAL_SID_SCRIPT}
+$current=[Security.Principal.WindowsIdentity]::GetCurrent();
+$account=$current.User.Translate([Security.Principal.NTAccount]).Value;
+$other='S-1-5-18'; if ($current.User.Value -eq $other) {{ $other='S-1-5-19' }}
+$otherAccount=[Security.Principal.SecurityIdentifier]::new($other).Translate([Security.Principal.NTAccount]).Value;
+$unknownRejected=$false; try {{ $null=Resolve-HerdPrincipalSid ('Herd-NoSuchPrincipal-' + [Guid]::NewGuid().ToString('N')) }} catch {{ $unknownRejected=$true }}
+$emptyRejected=$false; try {{ $null=Resolve-HerdPrincipalSid '' }} catch {{ $emptyRejected=$true }}
+$badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} catch {{ $badSidRejected=$true }}
+@{{current_sid=$current.User.Value;account_sid=(Resolve-HerdPrincipalSid $account);bare_sid=(Resolve-HerdPrincipalSid ($account.Split('\')[-1]));sid=(Resolve-HerdPrincipalSid $current.User.Value);other_sid=(Resolve-HerdPrincipalSid $otherAccount);unknown_rejected=$unknownRejected;empty_rejected=$emptyRejected;bad_sid_rejected=$badSidRejected}}|ConvertTo-Json -Compress
+"#
+            );
+            #[derive(Deserialize)]
+            struct Resolved {
+                current_sid: String,
+                account_sid: String,
+                bare_sid: String,
+                sid: String,
+                other_sid: String,
+                unknown_rejected: bool,
+                empty_rejected: bool,
+                bad_sid_rejected: bool,
+            }
+            let resolved: Resolved = serde_json::from_slice(
+                &powershell(&script).expect("native principal fixture failed"),
+            )
+            .expect("invalid native principal fixture response");
+            assert!(resolved.account_sid == resolved.current_sid);
+            assert!(resolved.bare_sid == resolved.current_sid);
+            assert!(resolved.sid == resolved.current_sid);
+            assert!(
+                resolved.unknown_rejected && resolved.empty_rejected && resolved.bad_sid_rejected
+            );
+            let identity = Identity {
+                username: "Fixture".into(),
+                sid: resolved.current_sid,
+            };
+            let binding = Binding {
+                task_name: task_name(&identity.username).unwrap(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Apps\Herd\herd.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let mut info = TaskInfo {
+                exists: true,
+                state: 4,
+                command: binding.exe_path.clone(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: resolved.account_sid,
+                action_count: 1,
+                xml: String::new(),
+            };
+            assert!(owned(&info, &binding, &identity));
+            info.user_id = resolved.other_sid;
+            assert!(!owned(&info, &binding, &identity));
+        }
+
         #[test]
         fn ownership_requires_exact_command_arguments_and_current_user() {
             let identity = Identity {

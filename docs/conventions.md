@@ -81,6 +81,14 @@ model and GPU evidence belongs outside this public repository.
 
 ## Cross-platform and historical record
 
+The November 6 owner direction requires macOS/Linux feature updates before their
+next validation pass. Complete and review the parity matrix in
+[platform parity](platform-parity.md) first, then build and test that same revision
+on each target. Earlier regression results do not prove the new parity work.
+Platform differences must reflect actual backend capabilities, not silently
+ignored UI controls. Native package/run evidence remains necessary after source
+review; a pending-Mac exception never substitutes for unfinished parity source.
+
 Before merging, compare baseline and branch tests on Windows, Linux and macOS,
 review Windows spawn sites, and record any pre-existing failures independently.
 A simulated macOS cfg build is not macOS runtime evidence. The accepted planning

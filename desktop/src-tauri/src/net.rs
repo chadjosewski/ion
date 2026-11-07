@@ -61,10 +61,10 @@ pub(crate) fn validate_launch(config: &ServerConfig, confirmed: bool) -> HerdRes
             config.extra_args.as_deref().unwrap_or(""),
             "the Server page or preset",
         )?);
-        // Windows injects a protected canonical file if the explicit arguments
+        // llama.cpp injects a protected canonical file if the explicit arguments
         // are absent or ambiguous. The prepared command is checked again before
         // spawn, after that injection and after any intervening Settings edit.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if !has_key_argument(&args) {
             return Ok(GuardDecision::Allowed);
         }
@@ -172,7 +172,6 @@ fn require_key(args: &[String]) -> HerdResult<()> {
 }
 
 /// Conservative supported option grammar: a value named --api-key is not a flag.
-#[cfg(any(windows, test))]
 pub(crate) fn has_key_argument(args: &[String]) -> bool {
     key_arguments(args).is_some_and(|keys| !keys.is_empty())
 }

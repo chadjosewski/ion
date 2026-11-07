@@ -1,4 +1,4 @@
-//! Windows logon launcher. Dispatch happens before Tauri or a webview exists.
+//! Saved-preset launcher. Dispatch happens before Tauri or a webview exists.
 //! Configuration is read-only; only the autostart log and engine key may be created.
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -72,7 +72,6 @@ fn exit_code(code: Option<i32>) -> i32 {
     code.unwrap_or(1)
 }
 
-#[cfg(windows)]
 pub(crate) fn dispatch() -> Option<i32> {
     let mode = parse_args(std::env::args_os().skip(1));
     if mode == Mode::Desktop {
@@ -103,7 +102,7 @@ pub(crate) fn dispatch() -> Option<i32> {
             return Some(1);
         }
     };
-    let code = runtime.block_on(serve(id, &mut log));
+    let code = runtime.block_on(run_launcher(id, &mut log));
     let _ = log.flush();
     // A disconnected NAS can leave a blocking filesystem call outstanding.
     // Do not wait without a deadline while shutting down the launcher runtime.
@@ -111,7 +110,6 @@ pub(crate) fn dispatch() -> Option<i32> {
     Some(code)
 }
 
-#[cfg(windows)]
 pub(crate) fn config_for(
     preset: &crate::commands::presets::Preset,
 ) -> crate::commands::server::ServerConfig {
@@ -126,9 +124,92 @@ pub(crate) fn config_for(
     }
 }
 
-#[cfg(windows)]
-async fn serve(id: String, log: &mut File) -> i32 {
-    use crate::commands::{presets, settings};
+type Stop = tokio::sync::watch::Receiver<bool>;
+
+async fn cancelled(stop: &mut Stop) {
+    loop {
+        let stopped = *stop.borrow_and_update();
+        if stopped || stop.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn cancellable<T>(stop: &mut Stop, work: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = cancelled(stop) => None,
+        result = work => Some(result),
+    }
+}
+
+fn retry_allowed(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
+    !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5)
+}
+
+async fn run_launcher(id: String, log: &mut File) -> i32 {
+    let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
+    #[cfg(unix)]
+    let signals = {
+        use tokio::signal::unix::{signal, SignalKind};
+        // Register once, before any file access, spawn, or retry delay. Tokio
+        // keeps the installed handler even after a Signal is dropped.
+        let (mut terminate, mut interrupt) = match (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) {
+            (Ok(terminate), Ok(interrupt)) => (terminate, interrupt),
+            _ => {
+                let _ = writeln!(log, "[herd] Cannot install launcher stop handlers.");
+                return 1;
+            }
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+            let _ = stop_tx.send(true);
+        })
+    };
+    #[cfg(not(unix))]
+    let _keep_stop_channel = stop_tx;
+
+    // Windows Task Scheduler and systemd own their bounded retry policy.
+    // launchd has no retry-count setting: one invocation gets four attempts,
+    // and the plist deliberately has no KeepAlive respawn rule.
+    let limit = if cfg!(target_os = "macos") { 4 } else { 1 };
+    let mut completed = 0;
+    let code = loop {
+        if *stop.borrow() {
+            break 0;
+        }
+        let code = serve(id.clone(), log, &mut stop).await;
+        completed += 1;
+        if !retry_allowed(completed, limit, code, *stop.borrow()) {
+            break code;
+        }
+        let _ = writeln!(
+            log,
+            "[herd] Attempt {completed}/{limit} ended; retrying in 60 seconds."
+        );
+        if cancellable(
+            &mut stop,
+            tokio::time::sleep(std::time::Duration::from_secs(60)),
+        )
+        .await
+        .is_none()
+        {
+            break 0;
+        }
+    };
+    #[cfg(unix)]
+    signals.abort();
+    code
+}
+
+async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
+    use crate::commands::presets;
     use crate::engine::{ActiveEngine, InferenceEngine};
     use std::process::Stdio;
     use std::time::Duration;
@@ -138,16 +219,20 @@ async fn serve(id: String, log: &mut File) -> i32 {
         "[herd] Launcher started at {}.",
         chrono::Utc::now().to_rfc3339()
     );
-    let preset = match tokio::time::timeout(
-        Duration::from_secs(FILE_WAIT_SECS),
-        tokio::task::spawn_blocking(move || {
-            presets::list_presets_readonly()
-                .map(|store| store.presets.into_iter().find(|preset| preset.id == id))
-        }),
-    )
+    let preset = match cancellable(stop, async {
+        tokio::time::timeout(
+            Duration::from_secs(FILE_WAIT_SECS),
+            tokio::task::spawn_blocking(move || {
+                presets::list_presets_readonly()
+                    .map(|store| store.presets.into_iter().find(|preset| preset.id == id))
+            }),
+        )
+        .await
+    })
     .await
     {
-        Ok(Ok(Ok(Some(preset)))) => preset,
+        Some(Ok(Ok(Ok(Some(preset))))) => preset,
+        None => return 0,
         _ => {
             let _ = writeln!(
                 log,
@@ -158,14 +243,20 @@ async fn serve(id: String, log: &mut File) -> i32 {
     };
     let config = config_for(&preset);
     let guard_config = config.clone();
-    let admitted = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::task::spawn_blocking(move || {
-            crate::net::validate_preset_for_autostart(&preset, &guard_config)
-        }),
-    )
+    let admitted = cancellable(stop, async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || {
+                crate::net::validate_preset_for_autostart(&preset, &guard_config)
+            }),
+        )
+        .await
+    })
     .await;
-    if !matches!(admitted, Ok(Ok(Ok(())))) {
+    if admitted.is_none() {
+        return 0;
+    }
+    if !matches!(admitted, Some(Ok(Ok(Ok(()))))) {
         let _ = writeln!(log, "[herd] Refused unconfirmed or unauthenticated non-loopback preset; confirm its current host in Herd.");
         return 4;
     }
@@ -176,20 +267,30 @@ async fn serve(id: String, log: &mut File) -> i32 {
     );
     loop {
         let model = config.model_path.clone();
-        let available = tokio::task::spawn_blocking(move || {
-            let settings = settings::get_settings_sync().ok()?;
-            let binary =
-                crate::engine::llamacpp::find_llama_server(settings.llama_server_path.as_deref())?;
-            (binary.is_file() && Path::new(&model).is_file()).then_some(())
-        });
-        match tokio::time::timeout_at(deadline, available).await {
-            Ok(Ok(Some(()))) => break,
+        let available = cancellable(stop, async {
+            tokio::time::timeout_at(
+                deadline,
+                tokio::task::spawn_blocking(move || files_available(&model)),
+            )
+            .await
+        })
+        .await;
+        match available {
+            Some(Ok(Ok(Some(())))) => break,
+            None => return 0,
             _ if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep_until(std::cmp::min(
-                    deadline,
-                    tokio::time::Instant::now() + Duration::from_millis(500),
-                ))
-                .await;
+                if cancellable(
+                    stop,
+                    tokio::time::sleep_until(std::cmp::min(
+                        deadline,
+                        tokio::time::Instant::now() + Duration::from_millis(500),
+                    )),
+                )
+                .await
+                .is_none()
+                {
+                    return 0;
+                }
             }
             _ => {
                 let _ = writeln!(log, "[herd] Engine or model still missing after {FILE_WAIT_SECS} seconds; check paths and network access.");
@@ -197,7 +298,15 @@ async fn serve(id: String, log: &mut File) -> i32 {
             }
         }
     }
-    if crate::commands::server::port_in_use(&config.host, config.port).await {
+    let occupied = cancellable(
+        stop,
+        crate::commands::server::port_in_use(&config.host, config.port),
+    )
+    .await;
+    if occupied.is_none() {
+        return 0;
+    }
+    if occupied == Some(true) {
         let _ = writeln!(
             log,
             "[herd] Refused Start: preset endpoint is already in use."
@@ -205,18 +314,22 @@ async fn serve(id: String, log: &mut File) -> i32 {
         return 1;
     }
     let build_config = config.clone();
-    let built = tokio::time::timeout(
-        Duration::from_secs(30),
-        tokio::task::spawn_blocking(move || {
-            let built = ActiveEngine::build_launch(&build_config).map_err(|_| 1)?;
-            crate::net::validate_prepared_command(&build_config, &built.0).map_err(|_| 4)?;
-            Ok::<_, i32>(built)
-        }),
-    )
+    let built = cancellable(stop, async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::task::spawn_blocking(move || {
+                let built = ActiveEngine::build_launch(&build_config).map_err(|_| 1)?;
+                crate::net::validate_prepared_command(&build_config, &built.0).map_err(|_| 4)?;
+                Ok::<_, i32>(built)
+            }),
+        )
+        .await
+    })
     .await;
     let (mut command, notes) = match built {
-        Ok(Ok(Ok(built))) => built,
-        Ok(Ok(Err(4))) => {
+        Some(Ok(Ok(Ok(built)))) => built,
+        None => return 0,
+        Some(Ok(Ok(Err(4)))) => {
             let _ = writeln!(log, "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
             return 4;
         }
@@ -237,7 +350,12 @@ async fn serve(id: String, log: &mut File) -> i32 {
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .kill_on_drop(true);
-    let mut child = match crate::process::windows::spawn_engine(command).await {
+    // Do not cancel an in-flight native spawn: receive the retained child and
+    // explicitly kill/reap it if Stop arrived during containment setup.
+    if *stop.borrow() {
+        return 0;
+    }
+    let mut child = match crate::process::spawn_engine(command).await {
         Ok(child) => child,
         Err(_) => {
             let _ = writeln!(
@@ -248,16 +366,61 @@ async fn serve(id: String, log: &mut File) -> i32 {
         }
     };
     let _ = writeln!(log, "[herd] Engine started; launcher owns its lifetime.");
-    let code = match child.wait().await {
-        Ok(status) => exit_code(status.code()),
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            1
-        }
-    };
-    let _ = writeln!(log, "[herd] Engine ended with exit code {code}.");
+    let code = wait_for_engine(&mut child, stop, log).await;
+    let _ = writeln!(
+        log,
+        "[herd] Engine supervision ended with launcher exit code {code}."
+    );
     code
+}
+
+fn files_available(model: &str) -> Option<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // MLX stores a model as a directory. Its configured environment can be
+        // on a volume that appears after login, just like a GGUF mount.
+        let environment = crate::engine::mlx::try_venv_dir().ok()??;
+        (environment.join("bin/python").is_file() && Path::new(model).is_dir()).then_some(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let settings = crate::commands::settings::get_settings_sync().ok()?;
+        let binary =
+            crate::engine::llamacpp::find_llama_server(settings.llama_server_path.as_deref())?;
+        (binary.is_file() && Path::new(model).is_file()).then_some(())
+    }
+}
+
+async fn wait_for_engine(
+    child: &mut tokio::process::Child,
+    stop: &mut Stop,
+    log: &mut File,
+) -> i32 {
+    let waited = cancellable(stop, child.wait()).await;
+    if let Some(Ok(status)) = waited {
+        return exit_code(status.code());
+    }
+    let stopped = waited.is_none();
+    // Child::kill includes wait/reaping. The retained child, not a port or an
+    // executable-name lookup, is the sole target. Bound failure remains visible.
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::process::kill_engine(child),
+    )
+    .await
+    {
+        Ok(Ok(())) if stopped => 0,
+        Ok(Ok(())) => 1,
+        _ => {
+            let _ = writeln!(
+                log,
+                "[herd] Engine cleanup could not be confirmed within five seconds."
+            );
+            // Never spawn a replacement while an earlier child's cleanup is
+            // uncertain. Its retained handle lasts until the launcher exits.
+            5
+        }
+    }
 }
 
 #[cfg(test)]
@@ -312,5 +475,44 @@ mod tests {
         assert_eq!(exit_code(Some(0)), 0);
         assert_eq!(exit_code(None), 1);
         assert_eq!(FILE_WAIT_SECS, 300);
+    }
+
+    #[test]
+    fn retries_are_bounded_and_never_repeat_success_invalid_binding_or_stop() {
+        for code in [1, 3, 9, -1] {
+            assert!(retry_allowed(1, 4, code, false));
+            assert!(retry_allowed(3, 4, code, false));
+            assert!(!retry_allowed(4, 4, code, false));
+            assert!(!retry_allowed(1, 4, code, true));
+            assert!(!retry_allowed(1, 1, code, false));
+        }
+        for code in [0, 2, 4, 5] {
+            assert!(!retry_allowed(1, 4, code, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn latched_stop_prevents_polling_new_work_and_interrupts_waits() {
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let stop_later = tx.clone();
+        tokio::spawn(async move {
+            let _ = stop_later.send(true);
+        });
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            cancellable(&mut rx, std::future::pending::<()>())
+        )
+        .await
+        .unwrap()
+        .is_none());
+        let mut polled = false;
+        assert!(cancellable(&mut rx, async {
+            polled = true;
+        })
+        .await
+        .is_none());
+        assert!(!polled);
+        assert!(*rx.borrow());
+        drop(tx);
     }
 }

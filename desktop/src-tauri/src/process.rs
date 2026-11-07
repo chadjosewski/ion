@@ -1,6 +1,121 @@
 //! Platform process helpers. Only inference engines join the lifetime job;
 //! diagnostic tools and installers must remain outside it.
 
+const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
+
+/// Model deletion also protects MLX launched by Herd's same-process bootstrap.
+/// Match the real argument shape, never a substring in arbitrary Python code.
+pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
+    let offset = usize::from(cmd.first().is_some_and(|arg| arg != "-u"));
+    cmd.get(offset..offset + 4).is_some_and(|args| {
+        args[0] == "-u"
+            && args[1] == "-c"
+            && args[2] == MLX_BOOTSTRAP
+            && args[3].parse::<u32>().is_ok_and(|pid| pid > 1)
+    })
+}
+
+/// The shared desktop/launcher engine boundary. Diagnostic tools never use it.
+pub(crate) async fn spawn_engine(
+    mut cmd: tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        windows::spawn_engine(cmd).await
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_spawner::spawn(cmd).await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The MLX bootstrap verifies this group before starting its watcher.
+        // It remains the engine PID, with the caller's original stdio intact.
+        cmd.process_group(0);
+        cmd.spawn()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        cmd.spawn()
+    }
+}
+
+/// Signal only a child still owned by this handle. The mutable borrow excludes
+/// another waiter: if it exits between try_wait and kill, its unreaped PID cannot
+/// be reused. macOS engines additionally own a dedicated process group.
+#[cfg(unix)]
+pub(crate) fn signal_engine(child: &mut tokio::process::Child, signal: i32) -> std::io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    let pid = child
+        .id()
+        .ok_or_else(|| std::io::Error::other("engine process identity is unavailable"))?
+        as libc::pid_t;
+    #[cfg(target_os = "macos")]
+    let target = {
+        if unsafe { libc::getpgid(pid) } != pid {
+            return Err(std::io::Error::other(
+                "engine is not the retained process-group leader",
+            ));
+        }
+        -pid
+    };
+    #[cfg(not(target_os = "macos"))]
+    let target = pid;
+    if unsafe { libc::kill(target, signal) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Callers impose their shutdown deadline while retaining the Child on timeout.
+/// Kill the Mac engine's group before killing its watcher/leader, then reap it.
+pub(crate) async fn kill_engine(child: &mut tokio::process::Child) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    signal_engine(child, libc::SIGKILL)?;
+    child.kill().await
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod macos {
+    /// Executed by the configured Python interpreter before importing MLX.
+    /// No new guardian PID, public CLI mode, or stdin lifetime is introduced.
+    pub(crate) fn python_bootstrap_args() -> Vec<std::ffi::OsString> {
+        [
+            "-u".into(),
+            "-c".into(),
+            super::MLX_BOOTSTRAP.into(),
+            std::process::id().to_string().into(),
+        ]
+        .into()
+    }
+
+    #[test]
+    fn bootstrap_preserves_the_parent_identity_without_shell_expansion() {
+        let args = python_bootstrap_args();
+        assert_eq!(args.len(), 4);
+        assert_eq!(args[0], "-u");
+        assert_eq!(args[1], "-c");
+        assert_eq!(args[3].to_string_lossy(), std::process::id().to_string());
+        assert!(args[2].to_string_lossy().contains("runpy.run_module"));
+        let mut command = vec!["python3".into()];
+        command.extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
+        assert!(super::is_mlx_bootstrap(&command));
+        let mut misplaced = vec!["python3".into(), "unrelated.py".into()];
+        misplaced.extend(command[1..].iter().cloned());
+        assert!(!super::is_mlx_bootstrap(&misplaced));
+        command[3] = "print('mlx_lm.server')".into();
+        assert!(!super::is_mlx_bootstrap(&command));
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn hide_console(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
@@ -614,6 +729,84 @@ pub(crate) mod windows {
             assert!(super::super::system32("schtasks.exe")
                 .unwrap()
                 .is_absolute());
+        }
+    }
+}
+
+/// Linux: the server gets PR_SET_PDEATHSIG, so it also dies when Herd dies
+/// without running its exit handler (crash, panic=abort, kill -9). prctl(2)
+/// sends that signal when the *thread* that forked the child exits, so every
+/// server is forked on one thread that lives as long as Herd, never on a tokio
+/// worker or blocking-pool thread, which can exit while the server runs.
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_spawner {
+    use std::ffi::{c_int, c_ulong};
+    use std::io;
+    use std::sync::{mpsc, OnceLock};
+    use tokio::process::{Child, Command};
+    use tokio::runtime::Handle;
+    use tokio::sync::oneshot;
+
+    // Minimal libc shim — avoid adding the libc crate for two calls.
+    extern "C" {
+        fn prctl(option: c_int, ...) -> c_int;
+        fn getppid() -> c_int;
+    }
+    const PR_SET_PDEATHSIG: c_int = 1;
+    const ESRCH: i32 = 3;
+
+    type Job = (Command, Handle, oneshot::Sender<io::Result<Child>>);
+
+    static SPAWNER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+    pub async fn spawn(mut cmd: Command) -> io::Result<Child> {
+        set_death_signal(cmd.as_std_mut());
+        let gone = || io::Error::other("server spawner thread is gone");
+        let (reply_tx, reply_rx) = oneshot::channel();
+        spawner()?
+            .send((cmd, Handle::current(), reply_tx))
+            .map_err(|_| gone())?;
+        reply_rx.await.map_err(|_| gone())?
+    }
+
+    fn spawner() -> io::Result<&'static mpsc::Sender<Job>> {
+        if let Some(tx) = SPAWNER.get() {
+            return Ok(tx);
+        }
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("herd-spawner".into())
+            .spawn(move || {
+                for (mut cmd, runtime, reply) in rx {
+                    // tokio registers the child's pipes and reaper with the
+                    // runtime current on the spawning thread: the caller's.
+                    let _runtime = runtime.enter();
+                    let _ = reply.send(cmd.spawn());
+                }
+            })?;
+        Ok(SPAWNER.get_or_init(|| tx))
+    }
+
+    /// Have the kernel SIGKILL the child once the thread that forks it exits.
+    /// SIGKILL because nobody is left to escalate if a SIGTERM were ignored.
+    pub(crate) fn set_death_signal(cmd: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id() as c_int;
+        // Runs in the forked child before exec: async-signal-safe calls only.
+        let hook = move || -> io::Result<()> {
+            unsafe {
+                if prctl(PR_SET_PDEATHSIG, 9 as c_ulong) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Herd died before prctl took effect: no signal will come.
+                if getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(ESRCH));
+                }
+            }
+            Ok(())
+        };
+        unsafe {
+            cmd.pre_exec(hook);
         }
     }
 }

@@ -162,7 +162,10 @@ impl SearchEnv {
         if let Some(home) = &self.home {
             add(&home.join("Llama-Manager"));
         }
-        let starts = [self.exe.as_deref().and_then(Path::parent), self.cwd.as_deref()];
+        let starts = [
+            self.exe.as_deref().and_then(Path::parent),
+            self.cwd.as_deref(),
+        ];
         for start in starts.into_iter().flatten() {
             for dir in start.ancestors() {
                 add(dir);
@@ -200,7 +203,11 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
             HerdError::Server("Cannot locate LocalAppData for Herd's engine search; set an explicit engine path in Settings.".into())
         })?;
         if let Some((path, build)) = installed_windows_engine(local, &mut skipped) {
-            return Ok(ServerBinary { path, source: ServerSource::Engines { build }, skipped });
+            return Ok(ServerBinary {
+                path,
+                source: ServerSource::Engines { build },
+                skipped,
+            });
         }
     }
     #[cfg(not(windows))]
@@ -260,7 +267,10 @@ fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
-            skipped.push(format!("{}: cannot inspect engines folder: {e}", root.display()));
+            skipped.push(format!(
+                "{}: cannot inspect engines folder: {e}",
+                root.display()
+            ));
             return None;
         }
     };
@@ -269,13 +279,18 @@ fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                skipped.push(format!("{}: cannot inspect build entry: {e}", root.display()));
+                skipped.push(format!(
+                    "{}: cannot inspect build entry: {e}",
+                    root.display()
+                ));
                 continue;
             }
         };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(build) = windows_build_folder(name) else { continue };
+        let Some(build) = windows_build_folder(name) else {
+            continue;
+        };
         let path = entry.path().join(SERVER_EXE);
         if path.is_file() {
             builds.push((build, name.to_string(), path));
@@ -283,12 +298,16 @@ fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(
     }
     let official = format!("b{PINNED_BUILD}-win-cuda-13.4-x64");
     builds.sort_by(|a, b| {
-        (b.0 == PINNED_BUILD).cmp(&(a.0 == PINNED_BUILD))
+        (b.0 == PINNED_BUILD)
+            .cmp(&(a.0 == PINNED_BUILD))
             .then_with(|| b.0.cmp(&a.0))
             .then_with(|| (b.1 == official).cmp(&(a.1 == official)))
             .then_with(|| a.1.cmp(&b.1))
     });
-    builds.into_iter().next().map(|(build, _, path)| (path, build))
+    builds
+        .into_iter()
+        .next()
+        .map(|(build, _, path)| (path, build))
 }
 
 #[cfg(windows)]
@@ -394,173 +413,10 @@ fn find_on_path(path_var: &OsStr) -> Option<PathBuf> {
 // ========================================================================
 
 /// Flags Herd sets itself from the server config.
-const MANAGED_FLAGS: [&str; 4] = ["--host", "--port", "-m", "--model"];
+pub(crate) use super::arguments::{extra_args_words, parse_extra_args, resplit};
+#[cfg(test)]
+use super::arguments::{split_posix, split_windows};
 
-/// The words of an extra-arguments string (see `extra_args_words`), or an
-/// error naming `source`, the place the string was set.
-pub(crate) fn parse_extra_args(value: &str, source: &str) -> HerdResult<Vec<String>> {
-    extra_args_words(value)
-        .map_err(|why| HerdError::Server(format!("Extra arguments in {source} {why}")))
-}
-
-/// Split an extra-arguments string into words (`split_words`). Refused,
-/// with the reason phrased to follow "Extra arguments in …": unbalanced
-/// quotes; JSON outside single quotes, whose double quotes the split would
-/// remove (bare `{"a":1}` worked before quotes were honoured); and the flags
-/// Herd manages, also as `--flag=value`.
-pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
-    let words = split_words(value).ok_or_else(|| {
-        if cfg!(unix) {
-            "have an unclosed quote or a trailing backslash.".to_string()
-        } else {
-            "have an unclosed quote.".to_string()
-        }
-    })?;
-    if let Some(json) = bare_json(value) {
-        return Err(format!(
-            "have JSON outside single quotes ({json}), so its double quotes would be removed. \
-             Wrap it in single quotes, e.g. '{{\"enable_thinking\":false}}'."
-        ));
-    }
-    if let Some(flag) = words.iter().find_map(|w| managed_flag(w)) {
-        return Err(format!(
-            "set {flag}, which Herd manages. Choose the model, host and port in the server \
-             config instead."
-        ));
-    }
-    Ok(words)
-}
-
-/// When `value` splits into other words than at whitespace alone, as Herd
-/// split extra arguments before quotes counted: the words Start passes now,
-/// then the old ones. A value saved back then may mean something else now.
-pub(crate) fn resplit(value: &str) -> Option<(Vec<String>, Vec<String>)> {
-    let now = split_words(value)?;
-    let before: Vec<String> = value.split_whitespace().map(String::from).collect();
-    (now != before).then_some((now, before))
-}
-
-/// The words Start passes for an extra-arguments string: POSIX quoting on
-/// unix (`split_posix`), Windows-style quotes only elsewhere
-/// (`split_windows`). None for an unclosed quote or, on unix, a trailing
-/// backslash.
-fn split_words(value: &str) -> Option<Vec<String>> {
-    if cfg!(unix) {
-        split_posix(value)
-    } else {
-        split_windows(value)
-    }
-}
-
-/// Words as a POSIX shell splits them, without expanding anything:
-/// whitespace separates words; single quotes keep what they hold as typed;
-/// double quotes too, except that a backslash there escapes $ ` " \ and a
-/// line break; outside quotes a backslash escapes any character. `#` is an
-/// ordinary character, never a comment (shells and shlex drop the rest of
-/// the line after one). None for an unclosed quote or a trailing backslash.
-fn split_posix(value: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next()? {
-                '\n' => {}
-                escaped => word.get_or_insert_with(String::new).push(escaped),
-            },
-            '\'' => {
-                let word = word.get_or_insert_with(String::new);
-                loop {
-                    match chars.next()? {
-                        '\'' => break,
-                        c => word.push(c),
-                    }
-                }
-            }
-            '"' => {
-                let word = word.get_or_insert_with(String::new);
-                loop {
-                    match chars.next()? {
-                        '"' => break,
-                        '\\' => match chars.next()? {
-                            c @ ('$' | '`' | '"' | '\\') => word.push(c),
-                            '\n' => {}
-                            c => {
-                                word.push('\\');
-                                word.push(c);
-                            }
-                        },
-                        c => word.push(c),
-                    }
-                }
-            }
-            c if c.is_whitespace() => words.extend(word.take()),
-            c => word.get_or_insert_with(String::new).push(c),
-        }
-    }
-    words.extend(word);
-    Some(words)
-}
-
-/// Words split at whitespace, with single or double quotes grouping them
-/// and removed; every other character is kept as typed, the backslash
-/// included, so C:\models\x.gguf survives (POSIX rules would turn it into
-/// C:modelsx.gguf). None for an unclosed quote.
-fn split_windows(value: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quote: Option<char> = None;
-    for c in value.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => word.get_or_insert_with(String::new).push(c),
-            None if c == '"' || c == '\'' => {
-                quote = Some(c);
-                word.get_or_insert_with(String::new);
-            }
-            None if c.is_whitespace() => words.extend(word.take()),
-            None => word.get_or_insert_with(String::new).push(c),
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    words.extend(word);
-    Some(words)
-}
-
-/// The start of JSON that `split_words` would mangle: a `{` or `[` outside
-/// quotes followed by a `"` that opens a quoted part, as in bare
-/// `{"enable_thinking":false}`, which would reach llama-server as
-/// `{enable_thinking:false}`.
-fn bare_json(value: &str) -> Option<&str> {
-    let mut chars = value.char_indices().peekable();
-    let (mut single, mut double) = (false, false);
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            '\\' if cfg!(unix) && !single => {
-                chars.next();
-            }
-            '{' | '[' if !single && !double && chars.peek().is_some_and(|&(_, n)| n == '"') => {
-                let rest = &value[i..];
-                return Some(&rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())]);
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn managed_flag(word: &str) -> Option<&'static str> {
-    MANAGED_FLAGS.into_iter().find(|flag| {
-        word.strip_prefix(flag)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-    })
-}
-
-/// The Settings extra arguments, then the per-launch (preset) ones.
 fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<String>> {
     let mut args = parse_extra_args(settings.extra_args.as_deref().unwrap_or(""), "Settings")?;
     args.extend(parse_extra_args(
@@ -575,7 +431,12 @@ fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<Stri
 /// launch of a binary runs its `--help`.
 fn server_args(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<String>> {
     let extra = extra_args(settings, config)?;
-    Ok(launch_args(config, settings, &added_flags(settings, bin), extra))
+    Ok(launch_args(
+        config,
+        settings,
+        &added_flags(settings, bin),
+        extra,
+    ))
 }
 
 /// Arguments after the program. llama.cpp lets a later flag override an
@@ -663,9 +524,7 @@ fn check_split_complete(model: &Path) -> HerdResult<()> {
             (other.base == shard.base && other.total == shard.total).then_some(other.index)
         })
         .collect();
-    let missing: Vec<u32> = (1..=shard.total)
-        .filter(|i| !present.contains(i))
-        .collect();
+    let missing: Vec<u32> = (1..=shard.total).filter(|i| !present.contains(i)).collect();
     if missing.is_empty() {
         return Ok(());
     }
@@ -699,7 +558,11 @@ fn describe_missing(missing: &[u32], total: u32) -> String {
     } else {
         runs.join(", ")
     };
-    let noun = if missing.len() == 1 { "shard" } else { "shards" };
+    let noun = if missing.len() == 1 {
+        "shard"
+    } else {
+        "shards"
+    };
     format!("missing {noun} {shown} of {total}")
 }
 
@@ -791,7 +654,8 @@ fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
     let mut busy_retries = 5;
     let mut child = loop {
         let spawned = cmd.spawn();
-        let busy = matches!(&spawned, Err(e) if cfg!(unix) && e.raw_os_error() == Some(TEXT_FILE_BUSY));
+        let busy =
+            matches!(&spawned, Err(e) if cfg!(unix) && e.raw_os_error() == Some(TEXT_FILE_BUSY));
         if busy && busy_retries > 0 {
             busy_retries -= 1;
             std::thread::sleep(Duration::from_millis(50));
@@ -808,8 +672,18 @@ fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
             bytes
         })
     };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
 
     let deadline = Instant::now() + timeout;
     loop {
@@ -955,7 +829,13 @@ fn collect_gguf(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn catalog_entry(repo_id: &str, name: &str, size: &str, desc: &str, quants: &[&str]) -> CatalogEntry {
+fn catalog_entry(
+    repo_id: &str,
+    name: &str,
+    size: &str,
+    desc: &str,
+    quants: &[&str],
+) -> CatalogEntry {
     CatalogEntry {
         repo_id: repo_id.into(),
         display_name: name.into(),
@@ -980,9 +860,10 @@ impl InferenceEngine for LlamaCpp {
 
         let mut cmd = Command::new(&binary.path);
         cmd.args(&args);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if !crate::engine_key::has_key_argument(&args) {
-            cmd.arg("--api-key-file").arg(crate::engine_key::ensure_key()?);
+            cmd.arg("--api-key-file")
+                .arg(crate::engine_key::ensure_key()?);
         }
         crate::process::hide_console(cmd.as_std_mut());
         apply_platform_env(cmd.as_std_mut());
@@ -1031,7 +912,11 @@ impl InferenceEngine for LlamaCpp {
             if let Some(shard) = split_shard(model) {
                 let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
                 let key = (folder, shard.base.to_string(), shard.total);
-                let files = splits.entry(key).or_default().entry(shard.index).or_default();
+                let files = splits
+                    .entry(key)
+                    .or_default()
+                    .entry(shard.index)
+                    .or_default();
                 if partial {
                     files.part = Some((path, size));
                 } else {
@@ -1066,7 +951,11 @@ impl InferenceEngine for LlamaCpp {
                 continue;
             }
             let downloading = is_downloading(&path);
-            let state = if downloading { "still downloading" } else { "download cut off" };
+            let state = if downloading {
+                "still downloading"
+            } else {
+                "download cut off"
+            };
             out.push(ModelEntry {
                 model: LocalModel {
                     name: model
@@ -1100,7 +989,8 @@ impl InferenceEngine for LlamaCpp {
                 .values()
                 .filter_map(|s| s.part.as_ref())
                 .any(|(part, _)| is_downloading(part));
-            let Some((first, _)) = shards.into_values().next().and_then(|s| s.done.or(s.part)) else {
+            let Some((first, _)) = shards.into_values().next().and_then(|s| s.done.or(s.part))
+            else {
                 continue;
             };
             out.push(ModelEntry {
@@ -1282,28 +1172,49 @@ mod tests {
 
     #[test]
     fn unset_gpu_layers_use_the_windows_fallback_only_without_fit() {
-        let settings = Settings { n_gpu_layers: None, ..Settings::default() };
+        let settings = Settings {
+            n_gpu_layers: None,
+            ..Settings::default()
+        };
         let mut config = server_config(None);
         config.ctx_size = None;
         let value = |args: &[String], flag: &str| {
-            args.windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+            args.windows(2)
+                .find(|pair| pair[0] == flag)
+                .map(|pair| pair[1].clone())
         };
         for fit in [false, true] {
-            let flags = HelpFlags { fit, ..HelpFlags::default() };
+            let flags = HelpFlags {
+                fit,
+                ..HelpFlags::default()
+            };
             let args = launch_args(&config, &settings, &flags, Vec::new());
-            assert_eq!(value(&args, "--ctx-size"), Some(if cfg!(windows) { "16384" } else { "32768" }.into()));
+            assert_eq!(
+                value(&args, "--ctx-size"),
+                Some(if cfg!(windows) { "16384" } else { "32768" }.into())
+            );
             let expected = (cfg!(windows) && !fit).then(|| "999".into());
             assert_eq!(value(&args, "--n-gpu-layers"), expected);
 
-            let explicit = ServerConfig { n_gpu_layers: Some(0), ..config.clone() };
+            let explicit = ServerConfig {
+                n_gpu_layers: Some(0),
+                ..config.clone()
+            };
             let args = launch_args(&explicit, &settings, &flags, Vec::new());
             assert_eq!(value(&args, "--n-gpu-layers"), Some("0".into()));
         }
         // Turning recommendations off deliberately avoids probing the binary;
         // its unknown capabilities must take the same safe fallback path.
-        let off = Settings { recommended_flags: false, ..settings };
-        let args = server_args(&config, &off, Path::new("/herd-test/no-such/llama-server")).unwrap();
-        assert_eq!(value(&args, "--n-gpu-layers"), cfg!(windows).then(|| "999".into()));
+        let off = Settings {
+            recommended_flags: false,
+            ..settings
+        };
+        let args =
+            server_args(&config, &off, Path::new("/herd-test/no-such/llama-server")).unwrap();
+        assert_eq!(
+            value(&args, "--n-gpu-layers"),
+            cfg!(windows).then(|| "999".into())
+        );
     }
 
     #[test]
@@ -1332,7 +1243,10 @@ mod tests {
             help_options(MASTER_HELP),
             vec![
                 (vec!["-fa", "--flash-attn"], Some("[on|off|auto]")),
-                (vec!["--mmproj-auto", "--no-mmproj", "--no-mmproj-auto"], None),
+                (
+                    vec!["--mmproj-auto", "--no-mmproj", "--no-mmproj-auto"],
+                    None
+                ),
                 (vec!["-lm", "--load-mode"], Some("MODE")),
                 (vec!["--log-prefix", "--no-log-prefix"], None),
             ]
@@ -1364,7 +1278,18 @@ mod tests {
         // Flags that merely start like a managed one are fine.
         assert_eq!(
             parse("--model-draft d.gguf -md d.gguf -mg 0 --models-dir x --hostname y"),
-            ["--model-draft", "d.gguf", "-md", "d.gguf", "-mg", "0", "--models-dir", "x", "--hostname", "y"]
+            [
+                "--model-draft",
+                "d.gguf",
+                "-md",
+                "d.gguf",
+                "-mg",
+                "0",
+                "--models-dir",
+                "x",
+                "--hostname",
+                "y"
+            ]
         );
         if cfg!(unix) {
             assert_eq!(parse(r"--mmproj /m/a\ b.gguf"), ["--mmproj", "/m/a b.gguf"]);
@@ -1373,7 +1298,12 @@ mod tests {
             // Windows paths keep their backslashes.
             assert_eq!(
                 parse(r#"--mmproj C:\models\x.gguf --lora "C:\My Models\l.gguf""#),
-                ["--mmproj", r"C:\models\x.gguf", "--lora", r"C:\My Models\l.gguf"]
+                [
+                    "--mmproj",
+                    r"C:\models\x.gguf",
+                    "--lora",
+                    r"C:\My Models\l.gguf"
+                ]
             );
         }
     }
@@ -1407,14 +1337,20 @@ mod tests {
         // Bare compact JSON worked while extra arguments were split at
         // whitespace only; splitting now would strip its double quotes.
         for (args, shown) in [
-            (r#"--chat-template-kwargs {"enable_thinking":false}"#, r#"{"enable_thinking":false}"#),
+            (
+                r#"--chat-template-kwargs {"enable_thinking":false}"#,
+                r#"{"enable_thinking":false}"#,
+            ),
             (r#"--json-schema {"type": "object"}"#, r#"{"type":"#),
             (r#"-b 512 --override-x ["a","b"]"#, r#"["a","b"]"#),
         ] {
             let e = parse_extra_args(args, "the Server page or preset")
                 .unwrap_err()
                 .to_string();
-            assert!(e.contains(&format!("JSON outside single quotes ({shown})")), "{args}: {e}");
+            assert!(
+                e.contains(&format!("JSON outside single quotes ({shown})")),
+                "{args}: {e}"
+            );
             assert!(e.contains("Wrap it in single quotes"), "{args}: {e}");
         }
         let ok = |s: &str| parse_extra_args(s, "Settings").unwrap();
@@ -1443,7 +1379,11 @@ mod tests {
                 ["--alias", "#1", "-b", "512", "#", "not", "a", "comment"],
                 "{name}"
             );
-            assert_eq!(split("--alias team#2").unwrap(), ["--alias", "team#2"], "{name}");
+            assert_eq!(
+                split("--alias team#2").unwrap(),
+                ["--alias", "team#2"],
+                "{name}"
+            );
             assert_eq!(split(r##"'#x' "#y""##).unwrap(), ["#x", "#y"], "{name}");
         }
         assert_eq!(
@@ -1455,21 +1395,42 @@ mod tests {
     #[test]
     fn windows_style_words_keep_backslashes() {
         assert_eq!(
-            split_windows(r#"--mmproj C:\models\x.gguf --lora "C:\My Models\l.gguf" --alias 'a\b'"#)
-                .unwrap(),
-            ["--mmproj", r"C:\models\x.gguf", "--lora", r"C:\My Models\l.gguf", "--alias", r"a\b"]
+            split_windows(
+                r#"--mmproj C:\models\x.gguf --lora "C:\My Models\l.gguf" --alias 'a\b'"#
+            )
+            .unwrap(),
+            [
+                "--mmproj",
+                r"C:\models\x.gguf",
+                "--lora",
+                r"C:\My Models\l.gguf",
+                "--alias",
+                r"a\b"
+            ]
         );
-        assert_eq!(split_windows(r"\\nas\share\m.gguf").unwrap(), [r"\\nas\share\m.gguf"]);
+        assert_eq!(
+            split_windows(r"\\nas\share\m.gguf").unwrap(),
+            [r"\\nas\share\m.gguf"]
+        );
         assert_eq!(split_windows(r"C:\models\").unwrap(), [r"C:\models\"]);
         assert_eq!(split_windows(r#"--alias "Llama"#), None);
         // POSIX rules would eat them.
-        assert_eq!(split_posix(r"C:\models\x.gguf").unwrap(), ["C:modelsx.gguf"]);
+        assert_eq!(
+            split_posix(r"C:\models\x.gguf").unwrap(),
+            ["C:modelsx.gguf"]
+        );
     }
 
     #[test]
     fn posix_words_follow_the_shell_rules() {
-        assert_eq!(split_posix(r"--mmproj /m/a\ b.gguf").unwrap(), ["--mmproj", "/m/a b.gguf"]);
-        assert_eq!(split_posix(r#""a \"b\" \$c \\ \x""#).unwrap(), [r#"a "b" $c \ \x"#]);
+        assert_eq!(
+            split_posix(r"--mmproj /m/a\ b.gguf").unwrap(),
+            ["--mmproj", "/m/a b.gguf"]
+        );
+        assert_eq!(
+            split_posix(r#""a \"b\" \$c \\ \x""#).unwrap(),
+            [r#"a "b" $c \ \x"#]
+        );
         assert_eq!(split_posix(r#"'a \"b\" \x'"#).unwrap(), [r#"a \"b\" \x"#]);
         assert_eq!(split_posix(r#"a''b """#).unwrap(), ["ab", ""]);
         assert_eq!(split_posix(r"-b 512 \"), None);
@@ -1498,7 +1459,10 @@ mod tests {
         if cfg!(unix) {
             assert_eq!(
                 resplit(lora),
-                Some((words(&["--lora", "C:ml.gguf"]), words(&["--lora", r"C:\m\l.gguf"])))
+                Some((
+                    words(&["--lora", "C:ml.gguf"]),
+                    words(&["--lora", r"C:\m\l.gguf"])
+                ))
             );
         } else {
             assert_eq!(resplit(lora), None);
@@ -1532,12 +1496,29 @@ mod tests {
         assert_eq!(
             launch_args(&config, &settings, &flags, extra),
             [
-                "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
-                "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
+                "--model",
+                "/m/x.gguf",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8080",
+                "--ctx-size",
+                "8192",
+                "--n-gpu-layers",
+                "999",
+                "--threads",
+                "8",
                 "--log-prefix",
-                "--load-mode", "none", "--flash-attn", "on",
-                "--parallel", "2", "--alias", "From Settings",
-                "--parallel", "4",
+                "--load-mode",
+                "none",
+                "--flash-attn",
+                "on",
+                "--parallel",
+                "2",
+                "--alias",
+                "From Settings",
+                "--parallel",
+                "4",
             ]
         );
         // A build whose --help lists none of them gets no added flags.
@@ -1553,14 +1534,31 @@ mod tests {
         assert_eq!(
             server_args(&config, &off, nowhere).unwrap(),
             [
-                "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
-                "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
-                "--parallel", "2", "--alias", "From Settings",
-                "--parallel", "4",
+                "--model",
+                "/m/x.gguf",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8080",
+                "--ctx-size",
+                "8192",
+                "--n-gpu-layers",
+                "999",
+                "--threads",
+                "8",
+                "--parallel",
+                "2",
+                "--alias",
+                "From Settings",
+                "--parallel",
+                "4",
             ]
         );
         let cache = FLAG_CACHE.get_or_init(Default::default);
-        assert!(!cache.lock().unwrap_or_else(|e| e.into_inner()).contains_key(nowhere));
+        assert!(!cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(nowhere));
         // A bad preset string is named as such.
         let err = extra_args(&settings, &server_config(Some("--port 1")))
             .unwrap_err()
@@ -1573,7 +1571,9 @@ mod tests {
         let picked = ServerBinary {
             path: PathBuf::from("/usr/bin/llama-server"),
             source: ServerSource::Path,
-            skipped: vec!["/h/Llama-Manager/Linux-AMD/build/bin/llama-server: /h is world-writable".into()],
+            skipped: vec![
+                "/h/Llama-Manager/Linux-AMD/build/bin/llama-server: /h is world-writable".into(),
+            ],
         };
         let notes = launch_notes(&picked);
         assert_eq!(notes.len(), 2);
@@ -1605,7 +1605,10 @@ mod tests {
     fn missing_shards_are_described_compactly() {
         assert_eq!(describe_missing(&[2], 3), "missing shard 2 of 3");
         assert_eq!(describe_missing(&[2, 3], 3), "missing shards 2-3 of 3");
-        assert_eq!(describe_missing(&[1, 3, 4, 5, 9], 9), "missing shards 1, 3-5, 9 of 9");
+        assert_eq!(
+            describe_missing(&[1, 3, 4, 5, 9], 9),
+            "missing shards 1, 3-5, 9 of 9"
+        );
         assert_eq!(
             describe_missing(&[1, 3, 5, 7, 9, 11, 13], 13),
             "missing shards 1, 3, 5, 7, 9, … of 13"
@@ -1634,10 +1637,19 @@ mod tests {
         write_file(&models.join("o__r/single-Q8_0.gguf.part"), 5);
         write_file(&models.join("o__r/mmproj-model-f16.gguf"), 5);
         write_file(&models.join("o__r/mmproj-model-f32.gguf.part"), 5);
-        write_file(&models.join("o__r/Q4_K_M/big-Q4_K_M-00001-of-00002.gguf"), 3);
-        write_file(&models.join("o__r/Q4_K_M/big-Q4_K_M-00002-of-00002.gguf"), 4);
+        write_file(
+            &models.join("o__r/Q4_K_M/big-Q4_K_M-00001-of-00002.gguf"),
+            3,
+        );
+        write_file(
+            &models.join("o__r/Q4_K_M/big-Q4_K_M-00002-of-00002.gguf"),
+            4,
+        );
         write_file(&models.join("o__r/Q8_0/big-Q8_0-00001-OF-00003.GGUF"), 1);
-        write_file(&models.join("o__r/Q8_0/big-Q8_0-00003-of-00003.gguf.part"), 1);
+        write_file(
+            &models.join("o__r/Q8_0/big-Q8_0-00003-of-00003.gguf.part"),
+            1,
+        );
 
         let mut all = LlamaCpp::discover_all(models).unwrap();
         all.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1653,7 +1665,11 @@ mod tests {
             [
                 ("big-Q4_K_M", 7, None),
                 ("big-Q8_0", 2, Some("missing shards 2-3 of 3")),
-                ("mmproj-model-f32", 5, Some("vision projector, download cut off")),
+                (
+                    "mmproj-model-f32",
+                    5,
+                    Some("vision projector, download cut off")
+                ),
                 ("single-Q4_K_M", 5, None),
                 ("single-Q8_0", 5, Some("download cut off")),
             ]
@@ -1693,7 +1709,11 @@ mod tests {
         let dir = TempDir::new("windows-engine-order");
         let home = dir.path().join("home");
         let mut search = search_from(&home);
-        let engines = search.local_data.as_ref().unwrap().join("engines/llama.cpp");
+        let engines = search
+            .local_data
+            .as_ref()
+            .unwrap()
+            .join("engines/llama.cpp");
         let manual = home.join("llama.cpp/build/bin").join(SERVER_EXE);
         plant(&manual);
         assert_eq!(resolve_in(None, &search).unwrap().path, manual);
@@ -1701,7 +1721,10 @@ mod tests {
         let path_bin = dir.path().join("bin");
         plant(&path_bin.join(SERVER_EXE));
         search.path_var = Some(env::join_paths([&path_bin]).unwrap());
-        assert_eq!(resolve_in(None, &search).unwrap().source, ServerSource::Path);
+        assert_eq!(
+            resolve_in(None, &search).unwrap().source,
+            ServerSource::Path
+        );
 
         let older = engines.join("b8702-win-cuda").join(SERVER_EXE);
         plant(&older);
@@ -1713,7 +1736,9 @@ mod tests {
         let found = resolve_in(None, &search).unwrap();
         assert_eq!(found.path, newer);
         assert_eq!(found.source, ServerSource::Engines { build: 12128 });
-        assert!(launch_notes(&found).iter().any(|line| line.contains("pinned b12110")));
+        assert!(launch_notes(&found)
+            .iter()
+            .any(|line| line.contains("pinned b12110")));
 
         let pin = engines.join("b12110-win-cuda-13.4-x64").join(SERVER_EXE);
         plant(&pin);
@@ -1721,15 +1746,26 @@ mod tests {
         plant(&engines.join("b12110-custom").join(SERVER_EXE));
         let found = resolve_in(None, &search).unwrap();
         assert_eq!(found.path, pin);
-        assert_eq!(found.source, ServerSource::Engines { build: PINNED_BUILD });
-        assert!(!launch_notes(&found).iter().any(|line| line.contains("warning:")));
+        assert_eq!(
+            found.source,
+            ServerSource::Engines {
+                build: PINNED_BUILD
+            }
+        );
+        assert!(!launch_notes(&found)
+            .iter()
+            .any(|line| line.contains("warning:")));
 
         let custom = dir.path().join("chosen").join(SERVER_EXE);
         plant(&custom);
         let found = resolve_in(Some(custom.to_str().unwrap()), &search).unwrap();
         assert_eq!(found.source, ServerSource::Settings);
         assert_eq!(found.path, custom);
-        assert!(resolve_in(Some(dir.path().join("missing.exe").to_str().unwrap()), &search).is_err());
+        assert!(resolve_in(
+            Some(dir.path().join("missing.exe").to_str().unwrap()),
+            &search
+        )
+        .is_err());
     }
 
     #[cfg(windows)]
@@ -1746,26 +1782,50 @@ mod tests {
             plant(&root.join("Linux-AMD/llama.cpp/build/bin").join(SERVER_EXE));
         }
         let err = resolve_in(None, &search).unwrap_err().to_string();
-        assert!(err.contains("llama-b12110-bin-win-cuda-13.4-x64.zip"), "{err}");
-        assert!(err.contains("cudart-llama-bin-win-cuda-13.4-x64.zip"), "{err}");
+        assert!(
+            err.contains("llama-b12110-bin-win-cuda-13.4-x64.zip"),
+            "{err}"
+        );
+        assert!(
+            err.contains("cudart-llama-bin-win-cuda-13.4-x64.zip"),
+            "{err}"
+        );
         assert!(!err.contains("llama-manager.sh"), "{err}");
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_build_names_and_missing_local_data_are_explicit() {
-        assert_eq!(windows_build_folder("b12110-win-cuda-13.4-x64"), Some(PINNED_BUILD));
+        assert_eq!(
+            windows_build_folder("b12110-win-cuda-13.4-x64"),
+            Some(PINNED_BUILD)
+        );
         assert_eq!(windows_build_folder("b8702"), Some(8702));
-        for bad in ["latest", "b", "b-1", "b12110junk", ".staging-b12110", "b999999999999999"] {
+        for bad in [
+            "latest",
+            "b",
+            "b-1",
+            "b12110junk",
+            ".staging-b12110",
+            "b999999999999999",
+        ] {
             assert_eq!(windows_build_folder(bad), None, "{bad}");
         }
         let dir = TempDir::new("windows-engine-no-local-data");
         let mut search = search_from(dir.path());
         search.local_data = None;
-        assert!(resolve_in(None, &search).unwrap_err().to_string().contains("LocalAppData"));
+        assert!(resolve_in(None, &search)
+            .unwrap_err()
+            .to_string()
+            .contains("LocalAppData"));
         let custom = dir.path().join(SERVER_EXE);
         plant(&custom);
-        assert_eq!(resolve_in(Some(custom.to_str().unwrap()), &search).unwrap().source, ServerSource::Settings);
+        assert_eq!(
+            resolve_in(Some(custom.to_str().unwrap()), &search)
+                .unwrap()
+                .source,
+            ServerSource::Settings
+        );
     }
 
     #[cfg(not(windows))]
@@ -1782,7 +1842,10 @@ mod tests {
         assert!(err.contains("llama-server not found"), "{err}");
 
         plant(&home.join("llama.cpp/build/bin").join(SERVER_EXE));
-        assert_eq!(resolve_in(None, &search).unwrap().source, ServerSource::HomeBuild);
+        assert_eq!(
+            resolve_in(None, &search).unwrap().source,
+            ServerSource::HomeBuild
+        );
 
         // Fedora's /usr/bin/llama-server beats ~/llama.cpp ...
         plant(&usr_bin.join(SERVER_EXE));
@@ -1794,7 +1857,10 @@ mod tests {
         let legacy = lm.join("llama.cpp/build/bin").join(SERVER_EXE);
         plant(&legacy);
         let found = resolve_in(None, &search).unwrap();
-        assert_eq!((found.source, &found.path), (ServerSource::LlamaManager, &legacy));
+        assert_eq!(
+            (found.source, &found.path),
+            (ServerSource::LlamaManager, &legacy)
+        );
         let current = lm.join("build/bin").join(SERVER_EXE);
         plant(&current);
         let found = resolve_in(None, &search).unwrap();
@@ -1828,7 +1894,10 @@ mod tests {
         plant(&built);
         assert_eq!(resolve_in(None, &search).unwrap().path, built);
 
-        let in_home = dir.path().join("home/Llama-Manager/Linux-AMD/build/bin").join(SERVER_EXE);
+        let in_home = dir
+            .path()
+            .join("home/Llama-Manager/Linux-AMD/build/bin")
+            .join(SERVER_EXE);
         plant(&in_home);
         assert_eq!(resolve_in(None, &search).unwrap().path, in_home);
     }
@@ -1889,13 +1958,19 @@ mod tests {
             let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
 
             assert_eq!(probed_flags(&bin), help_flags(MASTER_HELP));
-            assert_eq!(probed_flags(&bin).recommended, ["--load-mode", "none", "--flash-attn", "on"]);
+            assert_eq!(
+                probed_flags(&bin).recommended,
+                ["--load-mode", "none", "--flash-attn", "on"]
+            );
             assert_eq!(run_count(), 1);
 
             // A rebuilt binary (another size) is probed again.
             fs::write(&help, B6153_HELP).unwrap();
             fake_server(&bin, &format!("{script}\n# rebuilt"));
-            assert_eq!(probed_flags(&bin).recommended, ["--no-mmap", "--flash-attn"]);
+            assert_eq!(
+                probed_flags(&bin).recommended,
+                ["--no-mmap", "--flash-attn"]
+            );
             assert_eq!(run_count(), 2);
 
             // A --help that fails and prints nothing gives no flags at all.
@@ -1911,11 +1986,24 @@ mod tests {
             let help = dir.path().join("help.txt");
             fs::write(&help, MASTER_HELP).unwrap();
             let bin = dir.path().join("bin").join(SERVER_EXE);
-            fake_server(&bin, &format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display()));
+            fake_server(
+                &bin,
+                &format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display()),
+            );
             let config = server_config(Some("--parallel 4"));
             let herd = [
-                "--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080",
-                "--ctx-size", "8192", "--n-gpu-layers", "999", "--threads", "8",
+                "--model",
+                "/m/x.gguf",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8080",
+                "--ctx-size",
+                "8192",
+                "--n-gpu-layers",
+                "999",
+                "--threads",
+                "8",
             ];
 
             // Off: not even --log-prefix, and --help never runs.
@@ -1932,7 +2020,10 @@ mod tests {
             let mut want: Vec<&str> = herd.to_vec();
             want.extend(["--log-prefix", "--load-mode", "none", "--flash-attn", "on"]);
             want.extend(["--parallel", "4"]);
-            assert_eq!(server_args(&config, &Settings::default(), &bin).unwrap(), want);
+            assert_eq!(
+                server_args(&config, &Settings::default(), &bin).unwrap(),
+                want
+            );
             assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
         }
 
@@ -1952,9 +2043,18 @@ mod tests {
             assert_eq!(owner_mode_problem(1000, 0o40755, 1000), None);
             assert_eq!(owner_mode_problem(0, 0o40755, 1000), None);
             assert_eq!(owner_mode_problem(1000, 0o40775, 1000), None);
-            assert_eq!(owner_mode_problem(1001, 0o40755, 1000), Some("is owned by another user"));
-            assert_eq!(owner_mode_problem(1000, 0o41777, 1000), Some("is world-writable"));
-            assert_eq!(owner_mode_problem(0, 0o40777, 1000), Some("is world-writable"));
+            assert_eq!(
+                owner_mode_problem(1001, 0o40755, 1000),
+                Some("is owned by another user")
+            );
+            assert_eq!(
+                owner_mode_problem(1000, 0o41777, 1000),
+                Some("is world-writable")
+            );
+            assert_eq!(
+                owner_mode_problem(0, 0o40777, 1000),
+                Some("is world-writable")
+            );
         }
 
         #[test]
@@ -1971,7 +2071,10 @@ mod tests {
             search.cwd = Some(tmp.clone());
 
             let err = resolve_in(None, &search).unwrap_err().to_string();
-            assert!(err.contains(&format!("{} is world-writable", tmp.display())), "{err}");
+            assert!(
+                err.contains(&format!("{} is world-writable", tmp.display())),
+                "{err}"
+            );
 
             plant(&home.join("llama.cpp/build/bin").join(SERVER_EXE));
             let found = resolve_in(None, &search).unwrap();
@@ -1988,7 +2091,9 @@ mod tests {
             let bin_dir = home.join("Llama-Manager/Linux-AMD/build/bin");
             plant(&bin_dir.join(SERVER_EXE));
             chmod(&bin_dir, 0o777);
-            let err = resolve_in(None, &search_from(&home)).unwrap_err().to_string();
+            let err = resolve_in(None, &search_from(&home))
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("is world-writable"), "{err}");
             chmod(&bin_dir, 0o755);
             assert!(resolve_in(None, &search_from(&home)).is_ok());
@@ -1998,14 +2103,18 @@ mod tests {
         fn non_executable_binaries_are_refused_or_skipped() {
             let dir = TempDir::new("noexec");
             let home = dir.path().join("home");
-            let bin = home.join("Llama-Manager/Linux-AMD/build/bin").join(SERVER_EXE);
+            let bin = home
+                .join("Llama-Manager/Linux-AMD/build/bin")
+                .join(SERVER_EXE);
             plant(&bin);
             chmod(&bin, 0o644);
             let err = resolve_in(Some(bin.to_str().unwrap()), &search_from(&home))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("is not executable"), "{err}");
-            let err = resolve_in(None, &search_from(&home)).unwrap_err().to_string();
+            let err = resolve_in(None, &search_from(&home))
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("it is not executable"), "{err}");
         }
     }

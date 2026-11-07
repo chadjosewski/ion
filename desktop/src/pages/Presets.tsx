@@ -5,6 +5,7 @@ import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { PresetExtraArgsNotice } from "../components/ExtraArgsField";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
+import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { useAppStore } from "../store/appStore";
 
 interface FormState extends LlamaOptions {
@@ -348,6 +349,8 @@ export function Presets() {
                 note="Blank fields use the defaults from Settings."
               />
             )}
+            {isMlx && <MlxOptionsFields options={form} onChange={(patch) => setForm({ ...form, ...patch })}
+              onValidity={reportValidity} />}
 
             <div className="flex gap-2 pt-2">
               <button
@@ -399,7 +402,7 @@ export function Presets() {
                     <div className="text-[10px] text-zinc-600 mono truncate mt-0.5">
                       {p.model_path}
                     </div>
-                    {isLlama && p.extra_args && <PresetExtraArgsNotice value={p.extra_args} />}
+                    {p.extra_args && <PresetExtraArgsNotice value={p.extra_args} />}
                   </div>
                   <div className="flex gap-2 flex-shrink-0">
                     <button

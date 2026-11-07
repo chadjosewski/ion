@@ -15,6 +15,10 @@ use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_probe;
+#[cfg(any(windows, target_os = "linux"))]
+mod pinned_http;
 #[cfg(windows)]
 mod windows_probe;
 
@@ -99,13 +103,20 @@ pub async fn check_server_status(
 ) -> HerdResult<ServerStatus> {
     // Herd's own server is not the auto-start job: skip the lookup.
     let managed = state.server.lock().await.snapshot();
-    probe_server(host, port, managed.phase == ServerPhase::Stopped, Some(state.server.clone())).await
+    probe_server(
+        host,
+        port,
+        managed.phase == ServerPhase::Stopped,
+        Some(state.server.clone()),
+    )
+    .await
 }
 
 /// A local credential belongs only to the endpoint Herd is managing. Merely
 /// asking whether another endpoint is running must not disclose that key.
 pub(crate) fn managed_probe_matches(managed: &ServerState, host: &str, port: u16) -> bool {
-    matches!(managed.phase, ServerPhase::Starting | ServerPhase::Ready) && is_local_host(host)
+    matches!(managed.phase, ServerPhase::Starting | ServerPhase::Ready)
+        && is_local_host(host)
         && managed.config.as_ref().is_some_and(|config| {
             config.port == port && probe_host(&config.host).eq_ignore_ascii_case(probe_host(host))
         })
@@ -125,13 +136,35 @@ pub(crate) async fn probe_server(
             let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
             let model_id = if (200..300).contains(&reply.status) {
                 model_id_from_bytes(&reply.body)?
-            } else { None };
+            } else {
+                None
+            };
             return Ok(ServerStatus {
-                running, endpoint: host_port(&host, port), model_id, autostart: None,
+                running,
+                endpoint: host_port(&host, port),
+                model_id,
+                autostart: None,
             });
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    if let Some(slot) = managed {
+        if let Some(reply) = linux_probe::probe(&host, port, slot).await {
+            let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
+            let model_id = if (200..300).contains(&reply.status) {
+                model_id_from_bytes(&reply.body)?
+            } else {
+                None
+            };
+            return Ok(ServerStatus {
+                running,
+                endpoint: host_port(&host, port),
+                model_id,
+                autostart: None,
+            });
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = managed;
     // A failed ownership proof never falls back to a reconnect carrying a key.
     // Public 401/403 responses still identify a running protected endpoint.
@@ -149,7 +182,9 @@ async fn probe_server_public(
     let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_millis(800))
         .redirect(reqwest::redirect::Policy::none());
-    if is_local_host(&host) { builder = builder.no_proxy(); }
+    if is_local_host(&host) {
+        builder = builder.no_proxy();
+    }
     let client = builder
         .build()
         .map_err(|e| HerdError::Server(e.to_string()))?;
@@ -183,9 +218,15 @@ async fn probe_server_public(
         None
     } else {
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| HerdError::Server(e.to_string()))? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| HerdError::Server(e.to_string()))?
+        {
             if bytes.len().saturating_add(chunk.len()) > MODEL_LIST_LIMIT {
-                return Err(HerdError::Server("The server model list exceeded the probe size limit".into()));
+                return Err(HerdError::Server(
+                    "The server model list exceeded the probe size limit".into(),
+                ));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -210,7 +251,8 @@ async fn probe_server_public(
 fn model_id_from_bytes(bytes: &[u8]) -> HerdResult<Option<String>> {
     let body: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|_| HerdError::Server("The server returned an invalid model list".into()))?;
-    Ok(body.get("data")
+    Ok(body
+        .get("data")
         .and_then(|d| d.as_array())
         .and_then(|a| a.first())
         .and_then(|m| m.get("id"))
@@ -308,13 +350,24 @@ pub async fn start_server(
 
     let id = slot.next_id();
     let pid = child.id();
+    #[cfg(target_os = "linux")]
+    let process_pin = pid.and_then(linux_probe::ProcessPin::open).map(Arc::new);
     let (kill_tx, kill_rx) = oneshot::channel::<()>();
     let (exited_tx, exited) = watch::channel(false);
-    spawn_exit_watcher(app.clone(), state.server.clone(), id, child, kill_rx, exited_tx);
+    spawn_exit_watcher(
+        app.clone(),
+        state.server.clone(),
+        id,
+        child,
+        kill_rx,
+        exited_tx,
+    );
 
     slot.current = Some(ServerHandle {
         id,
         pid,
+        #[cfg(target_os = "linux")]
+        process_pin,
         config: config.clone(),
         started_at: std::time::SystemTime::now(),
         phase: ServerPhase::Starting,
@@ -366,13 +419,17 @@ async fn stop_managed(app: &AppHandle, state: &AppState) -> HerdResult<()> {
     };
     let mut exited = ticket.exited;
 
-    if send_sigterm(ticket.pid) && wait_exited(&mut exited, STOP_GRACE).await {
-        return Ok(());
-    }
     if let Some(tx) = ticket.kill_tx {
         let _ = tx.send(());
     }
-    if wait_exited(&mut exited, STOP_GRACE).await {
+    // The watcher owns the actual child. It performs Unix graceful shutdown
+    // before escalation, rather than sending a signal using a cached slot PID.
+    let stop_budget = if cfg!(unix) {
+        STOP_GRACE * 2
+    } else {
+        STOP_GRACE
+    };
+    if wait_exited(&mut exited, stop_budget).await {
         return Ok(());
     }
 
@@ -380,7 +437,10 @@ async fn stop_managed(app: &AppHandle, state: &AppState) -> HerdResult<()> {
         "the server process{} did not exit within {} s of being force-killed. It may be \
          stuck in the GPU driver; Herd keeps it marked as stopping and will not start \
          another server until it exits.",
-        ticket.pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
+        ticket
+            .pid
+            .map(|p| format!(" (pid {p})"))
+            .unwrap_or_default(),
         STOP_GRACE.as_secs()
     );
     let mut slot = state.server.lock().await;
@@ -414,8 +474,7 @@ fn spawn_exit_watcher(
         let (status, force_killed) = tokio::select! {
             s = child.wait() => (s.ok(), false),
             _ = kill_rx => {
-                let _ = child.kill().await;
-                (child.wait().await.ok(), true)
+                stop_owned_child(&mut child).await
             }
         };
         let code = status.and_then(|s| s.code());
@@ -437,6 +496,18 @@ fn spawn_exit_watcher(
             },
         );
     });
+}
+
+async fn stop_owned_child(child: &mut Child) -> (Option<ExitStatus>, bool) {
+    #[cfg(unix)]
+    {
+        let _ = crate::process::signal_engine(child, libc::SIGTERM);
+        if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
+            return (status.ok(), false);
+        }
+    }
+    let _ = crate::process::kill_engine(child).await;
+    (child.wait().await.ok(), true)
 }
 
 /// Readiness probe: poll the engine's health endpoint until it answers 2xx,
@@ -712,114 +783,8 @@ fn signal_name(signal: i32) -> Option<&'static str> {
     })
 }
 
-#[cfg(target_os = "linux")]
 async fn spawn_server_process(cmd: Command) -> io::Result<Child> {
-    linux_spawner::spawn(cmd).await
-}
-
-#[cfg(windows)]
-async fn spawn_server_process(cmd: Command) -> io::Result<Child> {
-    crate::process::windows::spawn_engine(cmd).await
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-async fn spawn_server_process(mut cmd: Command) -> io::Result<Child> {
-    cmd.spawn()
-}
-
-/// Linux: the server gets PR_SET_PDEATHSIG, so it also dies when Herd dies
-/// without running its exit handler (crash, panic=abort, kill -9). prctl(2)
-/// sends that signal when the *thread* that forked the child exits, so every
-/// server is forked on one thread that lives as long as Herd, never on a tokio
-/// worker or blocking-pool thread, which can exit while the server runs.
-#[cfg(target_os = "linux")]
-mod linux_spawner {
-    use std::ffi::{c_int, c_ulong};
-    use std::io;
-    use std::sync::{mpsc, OnceLock};
-    use tokio::process::{Child, Command};
-    use tokio::runtime::Handle;
-    use tokio::sync::oneshot;
-
-    // Minimal libc shim — avoid adding the libc crate for two calls.
-    extern "C" {
-        fn prctl(option: c_int, ...) -> c_int;
-        fn getppid() -> c_int;
-    }
-    const PR_SET_PDEATHSIG: c_int = 1;
-    const ESRCH: i32 = 3;
-
-    type Job = (Command, Handle, oneshot::Sender<io::Result<Child>>);
-
-    static SPAWNER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-
-    pub async fn spawn(mut cmd: Command) -> io::Result<Child> {
-        set_death_signal(cmd.as_std_mut());
-        let gone = || io::Error::other("server spawner thread is gone");
-        let (reply_tx, reply_rx) = oneshot::channel();
-        spawner()?
-            .send((cmd, Handle::current(), reply_tx))
-            .map_err(|_| gone())?;
-        reply_rx.await.map_err(|_| gone())?
-    }
-
-    fn spawner() -> io::Result<&'static mpsc::Sender<Job>> {
-        if let Some(tx) = SPAWNER.get() {
-            return Ok(tx);
-        }
-        let (tx, rx) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("herd-spawner".into())
-            .spawn(move || {
-                for (mut cmd, runtime, reply) in rx {
-                    // tokio registers the child's pipes and reaper with the
-                    // runtime current on the spawning thread: the caller's.
-                    let _runtime = runtime.enter();
-                    let _ = reply.send(cmd.spawn());
-                }
-            })?;
-        Ok(SPAWNER.get_or_init(|| tx))
-    }
-
-    /// Have the kernel SIGKILL the child once the thread that forks it exits.
-    /// SIGKILL because nobody is left to escalate if a SIGTERM were ignored.
-    pub(super) fn set_death_signal(cmd: &mut std::process::Command) {
-        use std::os::unix::process::CommandExt;
-        let parent = std::process::id() as c_int;
-        // Runs in the forked child before exec: async-signal-safe calls only.
-        let hook = move || -> io::Result<()> {
-            unsafe {
-                if prctl(PR_SET_PDEATHSIG, super::SIGKILL as c_ulong) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                // Herd died before prctl took effect: no signal will come.
-                if getppid() != parent {
-                    return Err(io::Error::from_raw_os_error(ESRCH));
-                }
-            }
-            Ok(())
-        };
-        unsafe {
-            cmd.pre_exec(hook);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn send_sigterm(pid: Option<u32>) -> bool {
-    // Minimal libc shim — avoid adding the libc crate for one call.
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    match pid {
-        Some(p) => unsafe { kill(p as i32, SIGTERM) == 0 },
-        None => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn send_sigterm(_pid: Option<u32>) -> bool {
-    false
+    crate::process::spawn_engine(cmd).await
 }
 
 /// Test-only. A forked child holds a copy of every socket the test process
@@ -834,6 +799,30 @@ pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_ne
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::process::linux_spawner;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_signals_and_reaps_only_its_retained_child() {
+        let _forks = FORKS.read().await;
+        let mut command = Command::new("/bin/sleep");
+        command.arg("15");
+        let mut managed = crate::process::spawn_engine(command).await.unwrap();
+        let mut unrelated = Command::new("/bin/sleep")
+            .arg("15")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (status, forced) = tokio::time::timeout(STOP_GRACE * 2, stop_owned_child(&mut managed))
+            .await
+            .unwrap();
+        assert!(status.is_some());
+        assert!(!forced);
+        assert!(managed.try_wait().unwrap().is_some());
+        assert!(unrelated.try_wait().unwrap().is_none());
+        unrelated.kill().await.unwrap();
+    }
 
     /// A single in-process HTTP exchange, bounded even when a regression
     /// prevents the client from connecting or finishing its request headers.
@@ -858,12 +847,17 @@ mod tests {
                     let count = stream.read(&mut buffer).await.unwrap();
                     assert!(count > 0, "client closed before sending headers");
                     request.extend_from_slice(&buffer[..count]);
-                    assert!(request.len() <= 16 * 1024, "unexpectedly large test request");
+                    assert!(
+                        request.len() <= 16 * 1024,
+                        "unexpectedly large test request"
+                    );
                 }
                 stream.write_all(response.as_bytes()).await.unwrap();
                 stream.shutdown().await.unwrap();
                 String::from_utf8(request).unwrap()
-            }).await.expect("HTTP fixture timed out")
+            })
+            .await
+            .expect("HTTP fixture timed out")
         });
         (port, task)
     }
@@ -872,9 +866,14 @@ mod tests {
     async fn http_probe_recognizes_auth_denials_without_parsing_html() {
         for status in ["401 Unauthorized", "403 Forbidden"] {
             let (port, request) = http_probe_fixture(
-                status, "<html>Authentication required</html>", "Content-Type: text/html\r\n",
-            ).await;
-            let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+                status,
+                "<html>Authentication required</html>",
+                "Content-Type: text/html\r\n",
+            )
+            .await;
+            let status = probe_server_public("127.0.0.1".into(), port, false)
+                .await
+                .unwrap();
             assert!(status.running);
             assert!(status.model_id.is_none());
             assert!(status.autostart.is_none());
@@ -888,14 +887,22 @@ mod tests {
     #[tokio::test]
     async fn http_probe_distinguishes_unavailable_and_public_models_response() {
         let (port, request) = http_probe_fixture("503 Service Unavailable", "loading", "").await;
-        let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+        let status = probe_server_public("127.0.0.1".into(), port, false)
+            .await
+            .unwrap();
         assert!(!status.running);
         assert!(status.model_id.is_none());
         request.await.unwrap();
 
-        let (port, request) = http_probe_fixture("200 OK", r#"{"data":[{"id":"fixture-model"}]}"#,
-            "Content-Type: application/json\r\n").await;
-        let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+        let (port, request) = http_probe_fixture(
+            "200 OK",
+            r#"{"data":[{"id":"fixture-model"}]}"#,
+            "Content-Type: application/json\r\n",
+        )
+        .await;
+        let status = probe_server_public("127.0.0.1".into(), port, false)
+            .await
+            .unwrap();
         assert!(status.running);
         assert_eq!(status.model_id.as_deref(), Some("fixture-model"));
         let request = request.await.unwrap().to_ascii_lowercase();
@@ -905,23 +912,40 @@ mod tests {
     #[tokio::test]
     async fn http_probe_does_not_follow_redirects_or_forward_credentials() {
         let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let headers = format!("Location: http://127.0.0.1:{}/v1/models\r\n", target.local_addr().unwrap().port());
+        let headers = format!(
+            "Location: http://127.0.0.1:{}/v1/models\r\n",
+            target.local_addr().unwrap().port()
+        );
         let (port, request) = http_probe_fixture("302 Found", "", &headers).await;
-        let status = probe_server_public("127.0.0.1".into(), port, false).await.unwrap();
+        let status = probe_server_public("127.0.0.1".into(), port, false)
+            .await
+            .unwrap();
         assert!(!status.running);
         let request = request.await.unwrap().to_ascii_lowercase();
         assert!(!request.contains("authorization:"));
-        assert!(tokio::time::timeout(Duration::from_millis(150), target.accept()).await.is_err(),
-            "redirect destination received a connection");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), target.accept())
+                .await
+                .is_err(),
+            "redirect destination received a connection"
+        );
     }
 
     #[test]
     fn http_probe_managed_endpoint_scope_rejects_unowned_addresses() {
         let mut managed = ServerState {
-            id: 1, phase: ServerPhase::Ready, pid: Some(42), stop_error: None,
+            id: 1,
+            phase: ServerPhase::Ready,
+            pid: Some(42),
+            stop_error: None,
             config: Some(ServerConfig {
-                model_path: "fixture-model.gguf".into(), host: "127.0.0.1".into(), port: 8080,
-                ctx_size: None, n_gpu_layers: None, threads: None, extra_args: None,
+                model_path: "fixture-model.gguf".into(),
+                host: "127.0.0.1".into(),
+                port: 8080,
+                ctx_size: None,
+                n_gpu_layers: None,
+                threads: None,
+                extra_args: None,
             }),
         };
         for phase in [ServerPhase::Starting, ServerPhase::Ready] {
@@ -964,7 +988,15 @@ mod tests {
 
     #[test]
     fn local_hosts_are_loopback_wildcards_and_localhost() {
-        for host in ["127.0.0.1", "127.0.1.1", "0.0.0.0", "::", "[::1]", "::1", "localhost"] {
+        for host in [
+            "127.0.0.1",
+            "127.0.1.1",
+            "0.0.0.0",
+            "::",
+            "[::1]",
+            "::1",
+            "localhost",
+        ] {
             assert!(is_local_host(host), "{host}");
         }
         for host in ["192.168.1.20", "10.0.0.5", "studio.local", "[fe80::1]"] {
@@ -982,8 +1014,18 @@ mod tests {
         assert_eq!(autostart_peer("localhost", 8080, None), None);
         assert_eq!(autostart_peer("localhost", 9090, Some(v4)), None);
         assert_eq!(autostart_peer("remote.example", 8080, Some(v4)), None);
-        assert_eq!(autostart_peer("localhost", 8080, Some("192.168.0.55:8080".parse().unwrap())), None);
-        assert_eq!(autostart_peer("localhost", 8080, Some("0.0.0.0:8080".parse().unwrap())), None);
+        assert_eq!(
+            autostart_peer(
+                "localhost",
+                8080,
+                Some("192.168.0.55:8080".parse().unwrap())
+            ),
+            None
+        );
+        assert_eq!(
+            autostart_peer("localhost", 8080, Some("0.0.0.0:8080".parse().unwrap())),
+            None
+        );
     }
 
     #[test]
@@ -1025,8 +1067,14 @@ mod tests {
 
     #[test]
     fn describe_exit_reports_codes_and_signals() {
-        assert_eq!(describe_exit(Some(0), None, false, false), "exited with code 0");
-        assert_eq!(describe_exit(Some(1), None, true, false), "exited with code 1");
+        assert_eq!(
+            describe_exit(Some(0), None, false, false),
+            "exited with code 0"
+        );
+        assert_eq!(
+            describe_exit(Some(1), None, true, false),
+            "exited with code 1"
+        );
         assert_eq!(describe_exit(None, None, false, false), "exited");
         assert_eq!(
             describe_exit(None, Some(9), false, false),
@@ -1048,7 +1096,10 @@ mod tests {
             describe_exit(None, Some(SIGBUS), false, false),
             format!("killed by signal {SIGBUS} (SIGBUS)")
         );
-        assert_eq!(describe_exit(None, Some(64), false, false), "killed by signal 64");
+        assert_eq!(
+            describe_exit(None, Some(64), false, false),
+            "killed by signal 64"
+        );
     }
 
     #[test]

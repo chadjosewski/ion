@@ -22,12 +22,15 @@ pub enum ServerPhase {
 pub struct ServerHandle {
     pub id: u64,
     pub pid: Option<u32>,
+    /// Captured before the exit watcher can reap/release the numeric PID.
+    #[cfg(target_os = "linux")]
+    pub(crate) process_pin: Option<Arc<crate::commands::server::linux_probe::ProcessPin>>,
     pub config: ServerConfig,
     pub started_at: std::time::SystemTime,
     pub phase: ServerPhase,
     /// Why the last stop gave up while the process may still be alive.
     pub stop_error: Option<String>,
-    /// Fire (or drop) to make the watcher force-kill the child.
+    /// Fire (or drop) to ask the retained-child watcher to stop and reap it.
     pub kill_tx: Option<oneshot::Sender<()>>,
     /// Turns true once the watcher has reaped the child.
     pub exited: watch::Receiver<bool>,
@@ -185,6 +188,8 @@ mod tests {
         slot.current = Some(ServerHandle {
             id,
             pid: Some(4242),
+            #[cfg(target_os = "linux")]
+            process_pin: None,
             config,
             started_at: std::time::SystemTime::now(),
             phase: ServerPhase::Starting,
@@ -223,8 +228,14 @@ mod tests {
         assert_eq!((ticket.id, ticket.pid), (1, Some(4242)));
         assert!(ticket.kill_tx.is_some());
         assert_eq!(slot.snapshot().phase, ServerPhase::Stopping);
-        assert_eq!(slot.start_blocker(), Some("the previous server is still stopping"));
-        assert!(!slot.mark_ready(1), "a late probe must not revive a stopping server");
+        assert_eq!(
+            slot.start_blocker(),
+            Some("the previous server is still stopping")
+        );
+        assert!(
+            !slot.mark_ready(1),
+            "a late probe must not revive a stopping server"
+        );
 
         // A second stop finds the force-kill already handed out.
         assert!(slot.begin_stop().unwrap().kill_tx.is_none());

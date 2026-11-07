@@ -110,7 +110,7 @@ aia-herd/
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
 │       └── src/
 │           ├── main.rs, lib.rs, error.rs, state.rs
-│           ├── launcher.rs       # Windows --serve-preset dispatch before Tauri
+│           ├── launcher.rs       # Shared --serve-preset dispatch before Tauri
 │           ├── task.rs           # Per-user Windows Task Scheduler ownership and controls
 │           └── commands/         # system, server, models, doctor, presets, settings
 │
@@ -126,7 +126,7 @@ Paths can be overridden in Settings. Settings and preset relocation use the boot
 | Settings | `~/Library/Application Support/com.herd.app/settings.json` |
 | Presets | `~/Library/Application Support/com.herd.app/presets.json` |
 | LaunchAgent plist | `~/Library/LaunchAgents/com.herd.app.plist` (label `com.herd.app`) |
-| LaunchAgent logs | `/tmp/herd-server.log`, `/tmp/herd-server.err` |
+| LaunchAgent logs | `~/Library/Application Support/com.herd.app/logs/autostart.log` (one rotated predecessor) |
 | Models (shared) | `~/models/` |
 | Python venv (shared) | `~/traveller-referee-env/` |
 | HF token (shared) | `~/.cache/huggingface/token` by default; save or clear it in Settings |
@@ -137,7 +137,12 @@ Paths can be overridden in Settings. Settings and preset relocation use the boot
 
 Traveller AI was an earlier sibling client with its own Tauri wrapper. Herd desktop no longer launches it, checks for it in Doctor, or requires it. The Dashboard and Server page instead offer **Open chat** for llama-server's built-in browser client. MLX and other clients connect through the OpenAI-compatible API. Legacy shell Traveller launch entries remain historical and were not imported as part of the desktop feature transfer.
 
-### Windows launcher and packaging
+### Preset launcher and Windows packaging
+
+The preset launcher is shared by Windows, Linux and macOS. Native user services
+invoke Herd with a saved preset ID and reread the current configuration at each
+start. See [platform parity](docs/platform-parity.md) for the source gate, native
+service behavior and platform validation still required.
 
 `herd.exe --serve-preset <id>` dispatches before Tauri creates a window. It reads
 the current settings and preset stores through the existing path locator and

@@ -1,10 +1,9 @@
 mod commands;
 mod engine;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod engine_key;
 mod error;
 mod hf_auth;
-#[cfg(any(windows, test))]
 mod launcher;
 mod net;
 mod paths;
@@ -12,13 +11,14 @@ mod process;
 mod state;
 #[cfg(any(windows, test))]
 mod task;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod unix_autostart;
 
 pub use error::{HerdError, HerdResult};
 pub use state::{AppState, ServerHandle};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(windows)]
     if let Some(code) = launcher::dispatch() {
         std::process::exit(code);
     }

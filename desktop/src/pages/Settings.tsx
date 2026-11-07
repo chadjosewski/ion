@@ -10,6 +10,7 @@ import {
 } from "../api/tauri";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
 import { NonLoopbackWarning } from "../components/BindConfirmation";
+import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -27,6 +28,9 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const agentOperation = useRef(false);
+  const [presetsLoaded, setPresetsLoaded] = useState(false);
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [presetReload, setPresetReload] = useState(0);
   const [savingDefaults, setSavingDefaults] = useState(false);
   const [paths, setPaths] = useState<PathSettings | null>(null);
   const [savedPaths, setSavedPaths] = useState<PathSettings | null>(null);
@@ -53,12 +57,27 @@ export function Settings() {
   const serverBusy = useAppStore((s) => s.serverBusy);
   const download = useAppStore((s) => s.download);
   const pathsBusy = useAppStore((s) => s.pathsBusy);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
   // Unset when the platform could not be detected: labels stay neutral then.
   const engine = useAppStore((s) => s.platform?.engine);
   const isLlama = engine === "llamacpp";
   const isMlx = engine === "mlx";
 
   const defaultPreset = presets.find((p) => p.id === defaultPresetId);
+
+  useEffect(() => {
+    setPresetsLoaded(false);
+    setPresetError(null);
+    if (pathsBusy) return;
+    let current = true;
+    const valid = () => current && pathsRevision === useAppStore.getState().pathsRevision;
+    api.listPresets().then((store) => {
+      if (valid() && setPresetStore(store.presets, store.default_id, pathsRevision)) {
+        setPresetsLoaded(true);
+      }
+    }).catch((e) => { if (valid()) setPresetError(String(e)); });
+    return () => { current = false; };
+  }, [pathsBusy, pathsRevision, presetReload, setPresetStore]);
 
   useEffect(() => {
     let current = true;
@@ -210,7 +229,7 @@ export function Settings() {
   const [installNote, setInstallNote] = useState<string | null>(null);
 
   const handleInstallAgent = async () => {
-    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
+    if (agentOperation.current || useAppStore.getState().pathsBusy || !presetsLoaded || !defaultPreset) return;
     if (agent?.conflict && !pendingInstall) {
       setPendingInstall(true);
       return;
@@ -497,6 +516,8 @@ export function Settings() {
                   </div>
                 </div>
               )}
+              {isMlx && <MlxOptionsFields options={settings} onChange={(patch) => setSettings({ ...settings, ...patch })}
+                onValidity={reportValidity} defaults />}
               <button
                 onClick={handleSaveServerDefaults}
                 disabled={hasInvalid || savingDefaults || pathsBusy}
@@ -525,19 +546,14 @@ export function Settings() {
                     ) : (
                       <span className="text-zinc-500">Not installed</span>
                     )}
-                    {agent.installed && agent.kind === "launchagent" && agent.loaded && (
-                      <span className="ml-2 text-[10px] uppercase tracking-wider text-cyan-400 bg-cyan-500/10 border border-cyan-500/30 rounded px-1.5 py-0.5">
-                        loaded
-                      </span>
-                    )}
                     {agent.installed && agent.kind === "systemd" && (
                       <UnitBadge unit={agent.unit} />
                     )}
-                    {agent.installed && agent.kind === "scheduledtask" && (
+                    {agent.installed && (agent.kind === "scheduledtask" || agent.kind === "launchagent") && (
                       <span className={`ml-2 text-[10px] uppercase tracking-wider rounded px-1.5 py-0.5 border ${
                         agent.task_running ? "text-cyan-400 bg-cyan-500/10 border-cyan-500/30" : "text-zinc-400 bg-zinc-800 border-zinc-700"
                       }`}>
-                        {agent.task_running == null ? "task status unknown" : agent.task_running ? "task running" : "task not running"}
+                        {agent.task_running == null ? "status unknown" : agent.task_running ? "running" : "not running"}
                       </span>
                     )}
                   </div>
@@ -564,7 +580,7 @@ export function Settings() {
                 ) : (
                   <button
                     onClick={handleInstallAgent}
-                    disabled={busy || pathsBusy || !defaultPreset || agent.kind === "unsupported"}
+                    disabled={busy || pathsBusy || !presetsLoaded || !defaultPreset || agent.kind === "unsupported"}
                     className={`px-3 py-1.5 text-xs disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${
                       pendingInstall
                         ? "bg-orange-500 hover:bg-orange-400"
@@ -575,21 +591,22 @@ export function Settings() {
                   </button>
                 )}
               </div>
-              {agent.kind === "scheduledtask" && (
+              {agent.kind !== "unsupported" && (
                 <div className="space-y-2 mb-3">
                   <p className="text-[11px] text-zinc-500">
-                    Windows Task Scheduler runs the saved preset without a Herd window.
-                    Removing the task stops it and disables future sign-in starts.
+                    {agent.kind === "scheduledtask" ? "Task Scheduler" : agent.kind === "systemd" ? "systemd" : "launchd"} runs
+                    the saved preset without a Herd window. Service state does not establish model readiness.
+                    Remove stops the owned service and disables future sign-in starts.
                   </p>
                   <div className="flex gap-2">
                     <button type="button" onClick={() => handleTaskStatus()} disabled={busy || pathsBusy}
                       className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
-                      Refresh task status
+                      Refresh status
                     </button>
                     {agent.installed && (
                       <button type="button" onClick={() => handleTaskStatus(true)} disabled={busy || pathsBusy}
                         className="px-3 py-1.5 text-xs text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 rounded disabled:opacity-50">
-                        Stop task
+                        {agent.kind === "scheduledtask" ? "Stop task" : "Stop service"}
                       </button>
                     )}
                   </div>
@@ -625,13 +642,21 @@ export function Settings() {
                   {installNote}
                 </div>
               )}
-              {!defaultPreset && !agent.installed && (
+              {presetError ? (
+                <div role="alert" className="text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2">
+                  Could not load saved presets: {presetError}
+                  <button type="button" onClick={() => setPresetReload((attempt) => attempt + 1)} disabled={pathsBusy}
+                    className="ml-2 underline disabled:opacity-50">Retry presets</button>
+                </div>
+              ) : !presetsLoaded ? (
+                <div role="status" className="text-[11px] text-zinc-500">Loading saved presets…</div>
+              ) : !defaultPreset && !agent.installed && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2">
                   Set a default preset first — auto-start needs to know which model to load at
                   login.
                 </div>
               )}
-              {agent.installed && defaultPreset && agent.bound_preset_name !== defaultPreset.name && (
+              {presetsLoaded && agent.installed && defaultPreset && agent.bound_preset_name !== defaultPreset.name && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-2">
                   Auto-start is bound to "{agent.bound_preset_name}" but the default preset
                   is now "{defaultPreset.name}". Remove and re-install to refresh.

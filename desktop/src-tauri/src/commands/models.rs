@@ -606,10 +606,23 @@ fn model_usage_sync(path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
         }
     }
 
-    if crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)) {
+    let bound = crate::commands::settings::autostart_bound_preset_id()?;
+    if autostart_references_model(bound.as_deref(), &store, target)
+        || (bound.is_none() && crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)))
+    {
         uses.push("auto-start loads it at login".to_string());
     }
     Ok(uses)
+}
+
+fn autostart_references_model(
+    bound_id: Option<&str>,
+    store: &crate::commands::presets::PresetStore,
+    target: &Path,
+) -> bool {
+    bound_id.is_some_and(|id| store.presets.iter().any(|preset| {
+        preset.id == id && same_model(Path::new(&preset.model_path), target)
+    }))
 }
 
 struct ModelProcess {
@@ -670,6 +683,7 @@ fn running_model_processes(herd_pid: Option<u32>) -> Vec<ModelProcess> {
 fn is_server_process(name: &str, cmd: &[String]) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "llama-server" | "llama-server.exe" | "mlx_lm.server")
         || cmd.iter().any(|word| word == "mlx_lm.server")
+        || crate::process::is_mlx_bootstrap(cmd)
 }
 
 /// The model a server command line loads: the word after `--model` or `-m`,
@@ -1113,6 +1127,7 @@ async fn write_download_stream<S, C, E>(
     stream: &mut S,
     out: &mut tokio::fs::File,
     cancel: &AtomicBool,
+    mut remaining: Option<u64>,
     mut advanced: impl FnMut(usize),
 ) -> HerdResult<()>
 where
@@ -1129,6 +1144,15 @@ where
                 break;
             }
         };
+        if let Some(budget) = remaining {
+            let Some(left) = budget.checked_sub(chunk.as_ref().len() as u64) else {
+                stream_result = Err(HerdError::Server(
+                    "The response exceeds its admitted download size. Retry the download to refresh repository metadata.".into()
+                ));
+                break;
+            };
+            remaining = Some(left);
+        }
         if let Err(e) = out.write_all(chunk.as_ref()).await {
             stream_result = Err(e.into());
             break;
@@ -1186,8 +1210,9 @@ impl Progress<'_> {
 /// room on disk, every file from the commit `main` points at, written to
 /// `<name>.part` and renamed once its size matches the tree, and a manifest
 /// of what was written. Running one again resumes a `.part` that still
-/// holds the repo's content. MLX downloads work as they always have
-/// (`fetch_direct`).
+/// holds the repo's content. MLX downloads write to their final names
+/// (`fetch_direct`). Both engines require known write sizes and verified
+/// destination capacity before creating a download folder or file.
 async fn do_download(
     app: &AppHandle,
     repo_id: &str,
@@ -1255,26 +1280,33 @@ async fn do_download(
         });
     }
 
-    let total_files = files.len();
-    let overall_total: u64 = files.iter().filter_map(|f| f.size).sum();
-
-    // 3. Room on disk, and a confirmation before fetching a whole GGUF repo
-    let mut checked_download = None;
-    if checked {
+    // 3. Plan every engine's writes before creating any download targets.
+    let manifest = if checked {
         // Unreadable, it is replaced; without its records no .part resumes.
-        let manifest = Manifest::load(&target).ok().flatten().unwrap_or_default();
-        let steps: Vec<FileStep> = files.iter().map(|f| file_step(f, &manifest)).collect();
-        // The repo folder may itself link to another drive.
-        let lands_on = if target.is_dir() { &target } else { &models };
-        ensure_disk_space(lands_on, bytes_still_needed(&files, &steps)).await?;
-        check_cancel(cancel)?;
-        if quant.is_none() && !confirm_all {
-            return Ok(DownloadOutcome::ConfirmAll {
-                total_files,
-                total_bytes: overall_total,
-            });
-        }
-        checked_download = Some((manifest, steps));
+        Some(Manifest::load(&target).ok().flatten().unwrap_or_default())
+    } else {
+        None
+    };
+    let steps: Vec<FileStep> = files.iter().map(|file| match &manifest {
+        Some(manifest) => file_step(file, manifest),
+        None => direct_file_step(file),
+    }).collect();
+    let needed = bytes_still_needed(&files, &steps)?;
+    let total_files = files.len();
+    let overall_total = files.iter().try_fold(0u64, |total, file| {
+        total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
+            HerdError::Server("The repository's total download size is too large to verify.".into())
+        })
+    })?;
+    // The repo folder may itself link to another drive.
+    let lands_on = if target.is_dir() { &target } else { &models };
+    ensure_disk_space(lands_on, needed).await?;
+    check_cancel(cancel)?;
+    if checked && quant.is_none() && !confirm_all {
+        return Ok(DownloadOutcome::ConfirmAll {
+            total_files,
+            total_bytes: overall_total,
+        });
     }
     check_cancel(cancel)?;
     create_download_target(&target)?;
@@ -1301,7 +1333,7 @@ async fn do_download(
         overall_total,
         overall_done: 0,
     };
-    if let Some((manifest, steps)) = checked_download {
+    if let Some(manifest) = manifest {
         let mut download = CheckedDownload {
             client: &stream_client,
             token,
@@ -1315,9 +1347,9 @@ async fn do_download(
             download.fetch(file, step, idx + 1, &mut progress).await?;
         }
     } else {
-        for (idx, file) in files.iter().enumerate() {
+        for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
             check_cancel(cancel)?;
-            fetch_direct(&stream_client, token, repo_id, file, idx + 1, &mut progress, cancel).await?;
+            fetch_direct(&stream_client, token, repo_id, file, step, idx + 1, &mut progress, cancel).await?;
         }
     }
 
@@ -1436,18 +1468,39 @@ fn file_step(file: &PlannedFile, manifest: &Manifest) -> FileStep {
     }
 }
 
-/// Bytes a checked download still has to write: files in place count
-/// nothing and a `.part` that resumes only what it is missing.
-fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> u64 {
-    files
-        .iter()
-        .zip(steps)
-        .map(|(file, step)| match step {
+/// MLX does not resume partial files. Use this same decision for admission
+/// and fetching, so only files already complete can avoid a payload budget.
+fn direct_file_step(file: &PlannedFile) -> FileStep {
+    match file.size {
+        Some(size) if file_len(&file.local) == Some(size) => FileStep::Done,
+        _ => FileStep::Fetch,
+    }
+}
+
+/// Payload bytes still to write for either engine. Unknown sizes cannot
+/// masquerade as no work; refuse them before any target or file is created.
+fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> HerdResult<u64> {
+    if files.len() != steps.len() {
+        return Err(HerdError::System("The download plan is incomplete. Retry the download.".into()));
+    }
+    files.iter().zip(steps).try_fold(0u64, |total, (file, step)| {
+        let needed = match step {
             FileStep::Done | FileStep::Rename => 0,
-            FileStep::Resume(have) => file.size.unwrap_or(0).saturating_sub(*have),
-            FileStep::Fetch => file.size.unwrap_or(0),
-        })
-        .sum()
+            FileStep::Resume(_) | FileStep::Fetch => {
+                let size = file.size.ok_or_else(|| HerdError::Server(format!(
+                    "Hugging Face did not report the size of {}. Cannot verify disk space; retry after the repository provides file sizes.",
+                    file.repo_path
+                )))?;
+                let have = match step { FileStep::Resume(have) => *have, _ => 0 };
+                size.checked_sub(have).ok_or_else(|| HerdError::System(
+                    "The partial download exceeds its planned size. Retry the download.".into()
+                ))?
+            }
+        };
+        total.checked_add(needed).ok_or_else(|| HerdError::Server(
+            "The repository's remaining download size is too large to verify.".into()
+        ))
+    })
 }
 
 /// A llama.cpp download: where it fetches from (one commit) and the manifest
@@ -1557,7 +1610,7 @@ impl CheckedDownload<'_> {
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now();
 
-        let result = write_download_stream(&mut stream, &mut out, self.cancel, |bytes| {
+        let result = write_download_stream(&mut stream, &mut out, self.cancel, None, |bytes| {
             file_done += bytes as u64;
             progress.overall_done += bytes as u64;
             if last_emit.elapsed() > Duration::from_millis(250) {
@@ -1626,16 +1679,20 @@ async fn fetch_direct(
     token: Option<&str>,
     repo_id: &str,
     file: &PlannedFile<'_>,
+    step: FileStep,
     index: usize,
     progress: &mut Progress<'_>,
     cancel: &AtomicBool,
 ) -> HerdResult<()> {
-    // Ensure parent dirs exist (repo files can be nested)
-    if let Some(parent) = file.local.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let size_hint = file.size.unwrap_or(0);
-    if size_hint > 0 && file_len(&file.local) == Some(size_hint) {
+    if step == FileStep::Done {
+        // A file removed or changed after admission has no reserved payload
+        // budget. Replan instead of silently starting an unbudgeted write.
+        if direct_file_step(file) != FileStep::Done {
+            return Err(HerdError::Server(format!(
+                "{} changed after the disk-space check. Retry the download.", file.repo_path
+            )));
+        }
         progress.overall_done += size_hint;
         progress.emit(file.repo_path, index, size_hint, size_hint);
         return Ok(());
@@ -1644,13 +1701,14 @@ async fn fetch_direct(
     let url = format!("https://huggingface.co/{repo_id}/resolve/main/{}", file.repo_path);
     let resp = cancellable_network(cancel, request_from(client, &url, token, 0)).await?;
     let resp = whole_file(resp, file.repo_path, token.is_some())?;
-    let actual_total = resp.content_length().unwrap_or(size_hint);
+    // main may have changed since the tree listing. Reject a different known
+    // size before truncating a local file; chunked bodies get the same budget.
+    let (mut out, actual_total) = create_direct_file(file, resp.content_length()).await?;
     let mut stream = resp.bytes_stream();
-    let mut out = tokio::fs::File::create(&file.local).await?;
     let mut file_done: u64 = 0;
     let mut last_emit = Instant::now();
 
-    let result = write_download_stream(&mut stream, &mut out, cancel, |bytes| {
+    let result = write_download_stream(&mut stream, &mut out, cancel, Some(actual_total), |bytes| {
         file_done += bytes as u64;
         progress.overall_done += bytes as u64;
         if last_emit.elapsed() > Duration::from_millis(250) {
@@ -1660,7 +1718,30 @@ async fn fetch_direct(
     }).await;
     // Final per-file emit
     progress.emit(file.repo_path, index, file_done, actual_total);
-    result
+    result?;
+    if file_done != actual_total {
+        return Err(HerdError::Server(format!(
+            "{} came out at {file_done} bytes but the admitted size was {actual_total}. Retry the download.",
+            file.repo_path
+        )));
+    }
+    Ok(())
+}
+
+async fn create_direct_file(file: &PlannedFile<'_>, content_length: Option<u64>) -> HerdResult<(tokio::fs::File, u64)> {
+    let expected = file.size.ok_or_else(|| HerdError::Server(format!(
+        "The size of {} is unknown. Cannot create a file without a disk-space budget.", file.repo_path
+    )))?;
+    if content_length.is_some_and(|size| size != expected) {
+        return Err(HerdError::Server(format!(
+            "The response size of {} differs from its admitted size. Retry the download to refresh repository metadata.",
+            file.repo_path
+        )));
+    }
+    if let Some(parent) = file.local.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    Ok((tokio::fs::File::create(&file.local).await?, expected))
 }
 
 /// GET a repo file, from byte `from` on when that is above zero.
@@ -1707,45 +1788,37 @@ fn content_range_start(value: &str) -> Option<u64> {
 }
 
 /// Refuse a download that would not fit, with DISK_HEADROOM to spare, on the
-/// filesystem holding `dir`. Windows queries the directory directly, including
-/// verbatim and UNC paths, and respects the current user's disk quota. Unix
-/// retains its existing best-effort check for filesystems listed by sysinfo.
+/// filesystem holding `dir`. Query the destination itself, including mounted
+/// network folders; an unknown capacity or timed-out probe cannot admit a write.
 async fn ensure_disk_space(dir: &Path, needed: u64) -> HerdResult<()> {
-    if needed == 0 {
-        return Ok(());
-    }
-    let dir = dir.to_path_buf();
-    #[cfg(windows)]
-    {
-        let probe = tokio::task::spawn_blocking(move || {
-            let available = windows_available_space(&dir)?;
-            check_room(needed, available, &dir)
-        });
-        return tokio::time::timeout(DISK_PROBE_TIMEOUT, probe)
-            .await
-            .map_err(|_| HerdError::System("The disk-space check timed out. Check the models folder and retry the download.".into()))?
-            .map_err(|e| HerdError::System(format!("disk-space check stopped: {e}")))?;
-    }
-    #[cfg(not(windows))]
-    {
-    let probe = tokio::task::spawn_blocking(move || -> HerdResult<_> {
-        let dir = fs::canonicalize(dir)?;
-        let disks = sysinfo::Disks::new_with_refreshed_list();
-        let mounts: Vec<(PathBuf, u64)> = disks
-            .list()
-            .iter()
-            .map(|d| (d.mount_point().to_path_buf(), d.available_space()))
-            .collect();
-        Ok(free_space_for(&dir, &mounts).cloned())
+    // Even zero payload bytes can create folders or update a manifest.
+    // Always verify the destination and leave the shared metadata headroom.
+    checked_disk_space(dir.to_path_buf(), needed, DISK_PROBE_TIMEOUT, available_space).await
+}
+
+async fn checked_disk_space(
+    dir: PathBuf,
+    needed: u64,
+    timeout: Duration,
+    probe: impl FnOnce(&Path) -> HerdResult<u64> + Send + 'static,
+) -> HerdResult<()> {
+    let probe = tokio::task::spawn_blocking(move || {
+        let available = probe(&dir)?;
+        check_room(needed, available, &dir)
     });
-    match tokio::time::timeout(DISK_PROBE_TIMEOUT, probe).await {
-        Ok(Ok(result)) => match result? {
-            Some((mount, available)) => check_room(needed, available, &mount),
-            None => Ok(()),
-        },
-        _ => Ok(()),
-    }
-    }
+    tokio::time::timeout(timeout, probe)
+        .await
+        .map_err(|_| HerdError::System("The disk-space check timed out. Check the models folder and retry the download.".into()))?
+        .map_err(|e| HerdError::System(format!("disk-space check stopped: {e}")))?
+}
+
+fn available_space(dir: &Path) -> HerdResult<u64> {
+    #[cfg(windows)]
+    { windows_available_space(dir) }
+    #[cfg(unix)]
+    { unix_available_space(dir) }
+    #[cfg(not(any(windows, unix)))]
+    { Err(HerdError::System(format!("Cannot verify free space for {} on this platform.", dir.display()))) }
 }
 
 #[cfg(windows)]
@@ -1773,34 +1846,36 @@ fn windows_available_space(dir: &Path) -> HerdResult<u64> {
     Ok(available)
 }
 
-/// The listed mount holding `path`: `longest_mount`, if `path` really is on
-/// that filesystem.
-#[cfg(not(windows))]
-fn free_space_for<'a>(path: &Path, mounts: &'a [(PathBuf, u64)]) -> Option<&'a (PathBuf, u64)> {
-    longest_mount(path, mounts).filter(|(mount, _)| same_filesystem(mount, path))
-}
-
-/// The longest mount point `path` starts with. When the filesystem `path` is
-/// on is not listed, that is a mount above it, such as /.
-#[cfg(any(not(windows), test))]
-fn longest_mount<'a>(path: &Path, mounts: &'a [(PathBuf, u64)]) -> Option<&'a (PathBuf, u64)> {
-    mounts
-        .iter()
-        .filter(|(mount, _)| path.starts_with(mount))
-        .max_by_key(|(mount, _)| mount.components().count())
-}
-
-/// Whether `a` and `b` are on one filesystem: the same device id.
 #[cfg(unix)]
-fn same_filesystem(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if a.dev() == b.dev())
+fn unix_available_space(dir: &Path) -> HerdResult<u64> {
+    use std::os::fd::AsRawFd;
+
+    // Keep the actual directory open through the query. This handles tmpfs,
+    // NFS/CIFS and paths reached through links without a guessed parent mount.
+    let directory = fs::File::open(dir)?;
+    if !directory.metadata()?.is_dir() {
+        return Err(HerdError::System("The models folder is not a directory.".into()));
+    }
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: directory owns a live descriptor; stats points to a zeroed,
+    // correctly sized statvfs that is read only after the successful call.
+    if unsafe { libc::fstatvfs(directory.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Err(HerdError::System(format!(
+            "Could not check free space for {}: {}. Retry before downloading.",
+            dir.display(), std::io::Error::last_os_error()
+        )));
+    }
+    let stats = unsafe { stats.assume_init() };
+    available_block_bytes(stats.f_bavail as u64, stats.f_frsize as u64)
 }
 
-/// Windows: sysinfo lists every volume, so the mount found is the one.
-#[cfg(not(any(unix, windows)))]
-fn same_filesystem(_a: &Path, _b: &Path) -> bool {
-    true
+#[cfg(any(unix, test))]
+fn available_block_bytes(blocks: u64, fragment_size: u64) -> HerdResult<u64> {
+    // f_bavail excludes blocks reserved from ordinary users. Do not substitute
+    // f_bfree, a filesystem total or saturating arithmetic for unavailable data.
+    blocks.checked_mul(fragment_size).filter(|_| fragment_size != 0).ok_or_else(|| {
+        HerdError::System("The filesystem reported an invalid available-space value. Retry before downloading.".into())
+    })
 }
 
 fn check_room(needed: u64, available: u64, mount: &Path) -> HerdResult<()> {
@@ -2385,6 +2460,27 @@ mod tests {
     }
 
     #[test]
+    fn autostart_model_reference_follows_bound_id_and_current_preset() {
+        use crate::commands::presets::PresetStore;
+        let root = TempDir::new("bound-model-reference");
+        let original = root.path().join("M-00001-of-00002.gguf");
+        let shard = root.path().join("M-00002-of-00002.gguf");
+        let replacement = root.path().join("replacement.gguf");
+        let mut store: PresetStore = serde_json::from_value(serde_json::json!({
+            "default_id": "different-default", "presets": [{
+                "id": "bound", "name": "Bound", "model_path": original,
+                "host": "127.0.0.1", "port": 8080, "created_at": 0
+            }]
+        })).unwrap();
+        assert!(autostart_references_model(Some("bound"), &store, &shard));
+        assert!(!autostart_references_model(Some("different-default"), &store, &shard));
+        assert!(!autostart_references_model(None, &store, &shard));
+        store.presets[0].model_path = replacement.to_string_lossy().into_owned();
+        assert!(!autostart_references_model(Some("bound"), &store, &shard));
+        assert!(autostart_references_model(Some("bound"), &store, &replacement));
+    }
+
+    #[test]
     fn serving_models_are_refused_in_every_managed_phase_and_for_external_servers() {
         let root = TempDir::new("serving-model");
         let one = root.path().join("M-00001-of-00002.gguf");
@@ -2407,7 +2503,18 @@ mod tests {
         assert!(refuse_serving_model(&root.path().join("other.gguf").to_string_lossy(), &herd, &external).is_ok());
         assert!(is_server_process("llama-server.exe", &[]));
         assert!(is_server_process("python", &["-m".into(), "mlx_lm.server".into()]));
-        assert!(!is_server_process("trainer", &["--model".into(), path]));
+        assert!(!is_server_process("trainer", &["--model".into(), path.clone()]));
+        let mut bootstrap = vec!["/venv/bin/python".to_string()];
+        bootstrap.extend(crate::process::macos::python_bootstrap_args().into_iter()
+            .map(|word| word.to_string_lossy().into_owned()));
+        bootstrap.extend(["--model".into(), path.clone()]);
+        assert!(is_server_process("python", &bootstrap));
+        let external = [ModelProcess {
+            name: "python".into(), pid: 6789, model: model_arg(&bootstrap).unwrap().into(),
+        }];
+        assert!(refuse_serving_model(&path, &herd, &external).is_err());
+        bootstrap[3] = "print('mlx_lm.server')".into();
+        assert!(!is_server_process("python", &bootstrap));
     }
 
     #[tokio::test]
@@ -2446,7 +2553,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut out = tokio::fs::File::create(&part).await.unwrap();
         let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec())]);
-        let result = write_download_stream(&mut chunks, &mut out, &cancel,
+        let result = write_download_stream(&mut chunks, &mut out, &cancel, None,
             |_| cancel.store(true, Ordering::Release)).await;
         drop(out);
         assert!(matches!(result, Err(HerdError::Cancelled)));
@@ -2457,7 +2564,7 @@ mod tests {
         let next_cancel = AtomicBool::new(false);
         let mut out = tokio::fs::OpenOptions::new().append(true).open(&part).await.unwrap();
         let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"def".to_vec())]);
-        write_download_stream(&mut chunks, &mut out, &next_cancel, |_| {}).await.unwrap();
+        write_download_stream(&mut chunks, &mut out, &next_cancel, None, |_| {}).await.unwrap();
         drop(out);
         assert_eq!(fs::read(&part).unwrap(), b"abcdef");
         assert_eq!(file_step(&file, &manifest), FileStep::Rename);
@@ -2473,7 +2580,7 @@ mod tests {
             Ok(b"retained".to_vec()),
             Err(io::Error::new(io::ErrorKind::ConnectionReset, "fixture disconnect")),
         ]);
-        assert!(write_download_stream(&mut chunks, &mut out, &cancel, |_| {}).await.is_err());
+        assert!(write_download_stream(&mut chunks, &mut out, &cancel, None, |_| {}).await.is_err());
         drop(out);
         assert_eq!(fs::read(&part).unwrap(), b"retained");
     }
@@ -2566,7 +2673,9 @@ mod tests {
             [Done, Done, Fetch, Resume(3), Rename, Fetch, Fetch, Fetch, Fetch, Fetch]
         );
         // replaced, resume (7 left), stale, spliced, unrecorded, missing.
-        assert_eq!(bytes_still_needed(&files, &steps), 10 + 7 + 10 + 10 + 10 + 10);
+        assert_eq!(bytes_still_needed(&files[..9], &steps[..9]).unwrap(), 10 + 7 + 10 + 10 + 10 + 10);
+        let unknown = bytes_still_needed(&files, &steps).unwrap_err().to_string();
+        assert!(unknown.contains("did not report the size of unknown"), "{unknown}");
 
         // A tree entry without an oid: the size decides, and nothing resumes.
         let blind = |name: &'static str| PlannedFile {
@@ -2578,36 +2687,152 @@ mod tests {
     }
 
     #[test]
-    fn free_space_comes_from_the_longest_matching_mount() {
-        let mounts = vec![
-            (PathBuf::from("/"), 100),
-            (PathBuf::from("/home"), 50),
-            (PathBuf::from("/home/u/data"), 10),
-            (PathBuf::from("/home/u/datastore"), 1),
+    fn mlx_admission_budgets_rewrites_and_rejects_unknown_sizes() {
+        let dir = TempDir::new("mlx-admission");
+        let plan = |name: &'static str, size: Option<u64>| PlannedFile {
+            repo_path: name,
+            local: dir.path().join(name),
+            size,
+            oid: None,
+        };
+        write_file(&dir.path().join("complete.safetensors"), 10);
+        write_file(&dir.path().join("partial.safetensors"), 3);
+        write_file(&dir.path().join("empty.json"), 0);
+        let files = [
+            plan("complete.safetensors", Some(10)),
+            plan("partial.safetensors", Some(10)),
+            plan("missing.safetensors", Some(12)),
+            plan("empty.json", Some(0)),
+            plan("unknown.safetensors", None),
         ];
-        let pick = |p: &str| longest_mount(Path::new(p), &mounts).map(|(_, free)| *free);
-        assert_eq!(pick("/home/u/models"), Some(50));
-        assert_eq!(pick("/home/u/data/models"), Some(10));
-        assert_eq!(pick("/home/u/datastorage/models"), Some(50));
-        assert_eq!(pick("/srv/models"), Some(100));
-        assert_eq!(longest_mount(Path::new("/x"), &[]), None);
+        let steps: Vec<_> = files.iter().map(direct_file_step).collect();
+        assert_eq!(steps, [FileStep::Done, FileStep::Fetch, FileStep::Fetch, FileStep::Done, FileStep::Fetch]);
+        // Direct MLX downloads overwrite a partial file; all ten bytes count.
+        assert_eq!(bytes_still_needed(&files[..4], &steps[..4]).unwrap(), 22);
+        let unknown = bytes_still_needed(&files, &steps).unwrap_err().to_string();
+        assert!(unknown.contains("unknown.safetensors"), "{unknown}");
+        assert!(!dir.path().join("missing.safetensors").exists());
+        assert!(!dir.path().join("unknown.safetensors").exists());
     }
 
-    /// sysinfo leaves out tmpfs, NFS, CIFS and most of /run, so the longest
-    /// listed prefix of a models dir there is a filesystem above it, like /.
-    #[cfg(unix)]
-    #[test]
-    fn a_filesystem_sysinfo_does_not_list_is_not_checked() {
-        // /dev is devtmpfs on Linux and devfs on macOS, never the root's.
-        let root_only = vec![(PathBuf::from("/"), 100)];
-        assert_eq!(longest_mount(Path::new("/dev"), &root_only), Some(&root_only[0]));
-        assert_eq!(free_space_for(Path::new("/dev"), &root_only), None);
+    #[tokio::test]
+    async fn mlx_rejects_changed_response_size_before_truncating_existing_files() {
+        let dir = TempDir::new("mlx-response-size");
+        let file = PlannedFile {
+            repo_path: "weights.safetensors",
+            local: dir.path().join("weights.safetensors"),
+            size: Some(6),
+            oid: None,
+        };
+        fs::write(&file.local, b"previous").unwrap();
+        for length in [Some(5), Some(7)] {
+            assert!(create_direct_file(&file, length).await.is_err());
+            assert_eq!(fs::read(&file.local).unwrap(), b"previous");
+        }
+        let unknown = PlannedFile { size: None, ..file };
+        assert!(create_direct_file(&unknown, None).await.is_err());
+        assert_eq!(fs::read(&unknown.local).unwrap(), b"previous");
+    }
 
-        let dir = TempDir::new("samefs");
+    #[tokio::test]
+    async fn mlx_unknown_length_stream_cannot_exceed_its_admitted_payload() {
+        let dir = TempDir::new("mlx-stream-budget");
+        let file = PlannedFile {
+            repo_path: "weights.safetensors",
+            local: dir.path().join("weights.safetensors"),
+            size: Some(5),
+            oid: None,
+        };
+        let (mut out, budget) = create_direct_file(&file, None).await.unwrap();
+        let mut chunks = futures_util::stream::iter([
+            Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec()),
+        ]);
+        let mut advanced = 0;
+        let result = write_download_stream(&mut chunks, &mut out, &AtomicBool::new(false),
+            Some(budget), |bytes| advanced += bytes).await;
+        assert!(result.unwrap_err().to_string().contains("exceeds its admitted"));
+        assert_eq!(advanced, 3);
+        assert_eq!(fs::read(&file.local).unwrap(), b"abc");
+
+        let (mut out, budget) = create_direct_file(&file, Some(5)).await.unwrap();
+        let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"abcde".to_vec())]);
+        write_download_stream(&mut chunks, &mut out, &AtomicBool::new(false),
+            Some(budget), |_| {}).await.unwrap();
+        assert_eq!(fs::read(&file.local).unwrap(), b"abcde");
+    }
+
+    #[test]
+    fn write_budget_distinguishes_zero_payload_from_unknown_and_overflow() {
+        let file = |name: &'static str, size| PlannedFile {
+            repo_path: name,
+            local: PathBuf::from(name),
+            size,
+            oid: None,
+        };
+        let zero = [file("empty", Some(0))];
+        assert_eq!(bytes_still_needed(&zero, &[FileStep::Fetch]).unwrap(), 0);
+        let unknown = [file("unknown", None)];
+        assert!(bytes_still_needed(&unknown, &[FileStep::Fetch]).is_err());
+        assert!(bytes_still_needed(&unknown, &[FileStep::Resume(1)]).is_err());
+        assert_eq!(bytes_still_needed(&unknown, &[FileStep::Done]).unwrap(), 0);
+        assert_eq!(bytes_still_needed(&unknown, &[FileStep::Rename]).unwrap(), 0);
+        let overflow = [file("huge", Some(u64::MAX)), file("extra", Some(1))];
+        assert!(bytes_still_needed(&overflow, &[FileStep::Fetch, FileStep::Fetch]).is_err());
+        assert!(bytes_still_needed(&zero, &[FileStep::Resume(1)]).is_err());
+        assert!(bytes_still_needed(&zero, &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn zero_payload_still_requires_an_available_destination_and_metadata_headroom() {
+        let dir = TempDir::new("zero-payload-admission");
+        assert!(ensure_disk_space(&dir.path().join("missing"), 0).await.is_err());
+        let error = checked_disk_space(dir.path().to_owned(), 0, Duration::from_secs(1), |_| {
+            Ok(DISK_HEADROOM - 1)
+        }).await.unwrap_err().to_string();
+        assert!(error.contains("Not enough disk space"), "{error}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn available_space_rejects_unknown_units_and_overflow() {
+        assert_eq!(available_block_bytes(7, 4096).unwrap(), 28672);
+        assert_eq!(available_block_bytes(0, 4096).unwrap(), 0);
+        assert!(available_block_bytes(100, 0).is_err());
+        assert!(available_block_bytes(u64::MAX, 4096).is_err());
+    }
+
+    #[tokio::test]
+    async fn disk_admission_never_converts_probe_failure_or_timeout_into_room() {
+        let dir = TempDir::new("disk-admission");
+        let failed = checked_disk_space(dir.path().to_owned(), 1, Duration::from_secs(1), |_| {
+            Err(HerdError::System("fixture unavailable filesystem".into()))
+        }).await.unwrap_err().to_string();
+        assert!(failed.contains("unavailable filesystem"), "{failed}");
+        let timed_out = checked_disk_space(dir.path().to_owned(), 1, Duration::from_millis(1), |_| {
+            std::thread::sleep(Duration::from_millis(60));
+            Ok(u64::MAX)
+        }).await.unwrap_err().to_string();
+        assert!(timed_out.contains("timed out"), "{timed_out}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_destination_space_is_checked_before_creating_download_files() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new("unix-disk-admission");
         let models = dir.path().join("models");
-        fs::create_dir_all(&models).unwrap();
-        let mounts = vec![(dir.path().to_path_buf(), 7)];
-        assert_eq!(free_space_for(&models, &mounts).map(|(_, free)| *free), Some(7));
+        let alias = dir.path().join("mounted-models");
+        fs::create_dir(&models).unwrap();
+        symlink(&models, &alias).unwrap();
+        assert!(unix_available_space(&alias).is_ok());
+        let error = ensure_disk_space(&alias, u64::MAX).await.unwrap_err().to_string();
+        assert!(error.contains("Not enough disk space"), "{error}");
+        assert!(ensure_disk_space(&dir.path().join("missing"), 1).await.is_err());
+        let file = dir.path().join("not-a-directory");
+        fs::write(&file, b"fixture").unwrap();
+        assert!(unix_available_space(&file).is_err());
+        assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
     }
 
     #[test]

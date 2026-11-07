@@ -12,9 +12,9 @@ use crate::engine::llamacpp::ServerBinary;
 use crate::{HerdError, HerdResult};
 
 #[cfg_attr(not(windows), allow(dead_code))]
-mod windows_hardware;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod windows_engine;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod windows_hardware;
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -48,7 +48,9 @@ pub struct DoctorReport {
 }
 
 #[tauri::command]
-pub async fn run_doctor_checks(state: tauri::State<'_, crate::AppState>) -> HerdResult<DoctorReport> {
+pub async fn run_doctor_checks(
+    state: tauri::State<'_, crate::AppState>,
+) -> HerdResult<DoctorReport> {
     let app_settings = tokio::task::spawn_blocking(settings::get_settings_sync)
         .await
         .map_err(|e| HerdError::System(format!("doctor settings read stopped: {e}")))??;
@@ -376,14 +378,18 @@ fn check_dependencies(_app_settings: &settings::Settings) -> Vec<CheckResult> {
     };
 
     // Homebrew
-    let brew_exists = Path::new("/opt/homebrew/bin/brew").exists()
-        || Path::new("/usr/local/bin/brew").exists();
+    let brew_exists =
+        Path::new("/opt/homebrew/bin/brew").exists() || Path::new("/usr/local/bin/brew").exists();
     checks.push(check(
         "brew",
         "Homebrew",
         brew_exists,
         CheckStatus::Fail,
-        if brew_exists { "Installed".into() } else { "Not found".into() },
+        if brew_exists {
+            "Installed".into()
+        } else {
+            "Not found".into()
+        },
         "Install from https://brew.sh",
     ));
 
@@ -465,6 +471,7 @@ fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
     checks.push(linux::radv_check(&probe, &listed));
 
     checks.push(llama_server_check(app_settings, &server));
+    checks.push(windows_engine::credential_check(app_settings));
     checks
 }
 
@@ -699,9 +706,15 @@ fn check_models() -> Vec<CheckResult> {
     let (authed, detail) = match crate::hf_auth::status() {
         Ok(status) if status.configured => (
             true,
-            format!("Token configured via {}; repository access is checked when downloading", status.source.unwrap_or("token_file")),
+            format!(
+                "Token configured via {}; repository access is checked when downloading",
+                status.source.unwrap_or("token_file")
+            ),
         ),
-        Ok(_) => (false, "No token configured; public models can download anonymously".into()),
+        Ok(_) => (
+            false,
+            "No token configured; public models can download anonymously".into(),
+        ),
         Err(error) => (false, error.to_string()),
     };
     checks.push(check(
@@ -720,7 +733,10 @@ fn check_models() -> Vec<CheckResult> {
 // Server
 // ========================================================================
 
-async fn check_server(app_settings: &settings::Settings, managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>) -> Vec<CheckResult> {
+async fn check_server(
+    app_settings: &settings::Settings,
+    managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>,
+) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // Server endpoint health (via HTTP probe — doesn't require managed child).
@@ -757,47 +773,60 @@ async fn check_server(app_settings: &settings::Settings, managed: std::sync::Arc
 
     // Auto-start is reported by the platform's installed job mechanism.
     match settings::autostart_status().await {
-      Ok(status) => {
-        #[cfg(windows)]
-        let status = {
-            let mut status = status;
-            if managed.lock().await.snapshot().phase != crate::state::ServerPhase::Stopped {
-                // The desktop's responding child does not prove task readiness.
-                status.loaded = false;
+        Ok(status) => {
+            #[cfg(windows)]
+            let status = {
+                let mut status = status;
+                if managed.lock().await.snapshot().phase != crate::state::ServerPhase::Stopped {
+                    // The desktop's responding child does not prove task readiness.
+                    status.loaded = false;
+                }
+                status
+            };
+            match status.kind.as_str() {
+                "unsupported" => {}
+                "scheduledtask" => checks.push(scheduled_task_check(&status)),
+                "launchagent" => checks.push(launchagent_check(&status)),
+                _ => checks.push(linux::systemd_autostart_check(&status)),
             }
-            status
-        };
-        match status.kind.as_str() {
-            "unsupported" => {}
-            "scheduledtask" => checks.push(scheduled_task_check(&status)),
-            "launchagent" => checks.push(check(
-                "autostart",
-                "LaunchAgent (auto-start)",
-                status.installed,
-                CheckStatus::Warn,
-                if status.installed {
-                    "Installed".into()
-                } else {
-                    "Not installed — server won't auto-start at login".into()
-                },
-                "Install from Settings → Auto-start on login.",
-            )),
-            _ => checks.push(linux::systemd_autostart_check(&status)),
         }
-      }
-      #[cfg(windows)]
-      Err(error) => checks.push(CheckResult {
-          id: "autostart".into(),
-          label: "Task Scheduler (auto-start)".into(),
-          status: CheckStatus::Warn,
-          detail: format!("Unable to verify the task: {error}"),
-          hint: Some("Open Settings → Auto-start on login and inspect the task before changing it.".into()),
-      }),
-      #[cfg(not(windows))]
-      Err(_) => {}
+        Err(error) => checks.push(CheckResult {
+            id: "autostart".into(),
+            label: if cfg!(windows) {
+                "Task Scheduler (auto-start)"
+            } else {
+                "Login service (auto-start)"
+            }
+            .into(),
+            status: CheckStatus::Warn,
+            detail: format!("Unable to verify auto-start: {error}"),
+            hint: Some(
+                "Open Settings → Auto-start on login and inspect the service before changing it."
+                    .into(),
+            ),
+        }),
     }
 
     checks
+}
+
+fn launchagent_check(status: &settings::AutostartStatus) -> CheckResult {
+    let detail = if !status.installed {
+        "Not installed — server won't auto-start at login"
+    } else {
+        match status.task_running {
+            Some(true) => "LaunchAgent running; model readiness unverified",
+            Some(false) => "Installed, LaunchAgent not running",
+            None => "Installed, LaunchAgent state unknown",
+        }
+    };
+    CheckResult {
+        id: "autostart".into(), label: "LaunchAgent (auto-start)".into(),
+        status: if status.installed && status.task_running.is_some() && status.conflict.is_none() { CheckStatus::Pass } else { CheckStatus::Warn },
+        detail: detail.into(),
+        hint: Some(status.conflict.clone().unwrap_or_else(||
+            "Manage the user LaunchAgent in Settings → Auto-start on login. Service state does not prove endpoint ownership or model readiness.".into())),
+    }
 }
 
 fn scheduled_task_check(status: &settings::AutostartStatus) -> CheckResult {
@@ -817,12 +846,18 @@ fn scheduled_task_check(status: &settings::AutostartStatus) -> CheckResult {
     CheckResult {
         id: "autostart".into(),
         label: "Task Scheduler (auto-start)".into(),
-        status: if status.installed { CheckStatus::Pass } else { CheckStatus::Warn },
+        status: if status.installed {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Warn
+        },
         detail,
         hint: if status.installed {
             Some("Manage the per-user task in Settings → Auto-start on login. Task installation does not prove the server is ready.".into())
         } else {
-            Some("Choose a default preset, then install from Settings → Auto-start on login.".into())
+            Some(
+                "Choose a default preset, then install from Settings → Auto-start on login.".into(),
+            )
         },
     }
 }
@@ -1221,6 +1256,9 @@ mod linux {
                 None => conflict.clone(),
             });
         }
+        if hint.is_none() {
+            hint = Some("Service-manager state does not prove endpoint ownership or model readiness. Check the launcher log and serving status separately.".into());
+        }
         CheckResult {
             id: "autostart".into(),
             label: "systemd user unit (auto-start)".into(),
@@ -1239,6 +1277,21 @@ mod tests {
     use crate::commands::system::vulkan::{VulkanDevice, VulkanProbe};
 
     const GIB_KIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn launchagent_state_does_not_claim_model_readiness() {
+        let mut status = systemd_status(None, None);
+        status.kind = "launchagent".into();
+        status.task_running = Some(true);
+        let check = launchagent_check(&status);
+        assert_eq!(check.status, CheckStatus::Pass);
+        assert!(check.detail.contains("readiness unverified"));
+        status.task_running = None;
+        assert_eq!(launchagent_check(&status).status, CheckStatus::Warn);
+        status.task_running = Some(false);
+        status.conflict = Some("The installed definition has changed.".into());
+        assert_eq!(launchagent_check(&status).status, CheckStatus::Warn);
+    }
 
     #[test]
     fn meminfo_fields_are_read_in_kib() {
@@ -1564,15 +1617,23 @@ mod tests {
         status.kind = "scheduledtask".into();
         let installed = scheduled_task_check(&status);
         assert_eq!(installed.status, CheckStatus::Pass);
-        assert_eq!(installed.detail, "Installed, task not running · preset: Big");
+        assert_eq!(
+            installed.detail,
+            "Installed, task not running · preset: Big"
+        );
         assert!(installed.hint.unwrap().contains("does not prove"));
 
         status.task_running = Some(true);
-        assert_eq!(scheduled_task_check(&status).detail, "Task running · preset: Big");
+        assert_eq!(
+            scheduled_task_check(&status).detail,
+            "Task running · preset: Big"
+        );
         status.installed = false;
         status.task_running = Some(false);
         assert_eq!(scheduled_task_check(&status).status, CheckStatus::Warn);
-        assert!(scheduled_task_check(&status).detail.starts_with("Not installed"));
+        assert!(scheduled_task_check(&status)
+            .detail
+            .starts_with("Not installed"));
     }
 
     /// A unit whose server ran in its latest start.
@@ -1631,7 +1692,10 @@ mod tests {
             "Waiting for llama-server and the model to appear".to_string(),
         );
         assert_eq!(state(waiting("activating", "start-pre", "success")), waits);
-        assert_eq!(state(waiting("activating", "auto-restart", "exit-code")), waits);
+        assert_eq!(
+            state(waiting("activating", "auto-restart", "exit-code")),
+            waits
+        );
         assert_eq!(
             state(waiting("failed", "failed", "exit-code")),
             (
@@ -1647,15 +1711,16 @@ mod tests {
         assert!(state(waiting("failed", "failed", "timeout"))
             .1
             .starts_with("Failed (timeout): llama-server or the model did not appear"));
-        let stopped = systemd_autostart_check(&systemd_status(
-            waiting("failed", "failed", "signal"),
-            None,
-        ));
+        let stopped =
+            systemd_autostart_check(&systemd_status(waiting("failed", "failed", "signal"), None));
         assert_eq!(
             (stopped.status, stopped.detail.as_str()),
             (CheckStatus::Warn, "Failed (signal)")
         );
-        assert!(stopped.hint.unwrap().starts_with("See journalctl --user -u herd-server.service"));
+        assert!(stopped
+            .hint
+            .unwrap()
+            .starts_with("See journalctl --user -u herd-server.service"));
         let hint = systemd_autostart_check(&systemd_status(
             waiting("activating", "start-pre", "success"),
             None,
@@ -1739,7 +1804,9 @@ mod tests {
 
         fn found(skipped: Vec<String>) -> HerdResult<ServerBinary> {
             Ok(ServerBinary {
-                path: std::path::PathBuf::from("/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server"),
+                path: std::path::PathBuf::from(
+                    "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server",
+                ),
                 source: ServerSource::LlamaManager,
                 skipped,
             })

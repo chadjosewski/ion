@@ -52,17 +52,17 @@ export function HardwareCard({ hardware }: Props) {
           ? `${hardware.memory_bandwidth} unified bandwidth`
           : hardware.gpu_name ?? "No GPU detected"}
       </div>
-      {isLlama && (hardware.gpu_memory_bytes !== null || hardware.gpu_gtt_bytes !== null) && (
+      {isLlama && (gpus.length === 0 || hardware.gpu_gtt_bytes !== null) && (hardware.gpu_memory_bytes !== null || hardware.gpu_gtt_bytes !== null) && (
         <div className="text-[10px] text-zinc-500 mono -mt-3 mb-4 truncate">
           {[
-            gb(hardware.gpu_memory_bytes) && `VRAM ${gb(hardware.gpu_memory_bytes)}`,
+            gpus.length === 0 && gb(hardware.gpu_memory_bytes) && `VRAM ${gb(hardware.gpu_memory_bytes)}`,
             gb(hardware.gpu_gtt_bytes) && `GTT ${gb(hardware.gpu_gtt_bytes)}`,
           ]
             .filter(Boolean)
             .join(" · ")}
         </div>
       )}
-      {platform?.os === "windows" && gpus.length > 0 && (
+      {gpus.length > 0 && (
         <div className="space-y-1 mb-4 text-[11px] text-zinc-400">
           {gpus.map((gpu) => (
             <div key={gpu.index}>
@@ -70,13 +70,15 @@ export function HardwareCard({ hardware }: Props) {
               <div className="mono text-zinc-500">
                 VRAM {gb(gpu.memory_total_bytes) ?? "unknown"}
                 {gpu.memory_used_bytes !== null && ` · ${gb(gpu.memory_used_bytes)} used`}
-                {gpu.compute_capability && ` · compute ${gpu.compute_capability}`}
+                {platform?.os === "windows" && gpu.compute_capability && ` · compute ${gpu.compute_capability}`}
               </div>
             </div>
           ))}
         </div>
       )}
-      <div className="text-xs text-zinc-500 mb-1.5">{platform?.os === "windows" ? "System memory used" : "Memory used"}</div>
+      <div className="text-xs text-zinc-500 mb-1.5">
+        {platform?.os === "macos" ? "Unified memory used" : hardware.gpu_carveout_gb === null ? "System memory used" : "Memory used"}
+      </div>
       <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden mb-1">
         <div className="h-full bg-sky-500 transition-all" style={{ width: `${usedPct}%` }} />
       </div>

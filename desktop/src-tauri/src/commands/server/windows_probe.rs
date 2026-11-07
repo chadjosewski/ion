@@ -9,9 +9,6 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::Arc;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::{body::Bytes, client::conn::http1, Request};
-use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, WAIT_TIMEOUT};
@@ -29,11 +26,8 @@ use crate::state::ServerSlot;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_TABLE_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug)]
-pub(super) struct Reply {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
+use super::pinned_http::send_on_stream;
+pub(super) use super::pinned_http::Reply;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity {
@@ -153,39 +147,6 @@ async fn probe_with_key_source(
     .await
     .ok()
     .flatten()
-}
-
-async fn send_on_stream(stream: TcpStream, host: &str, port: u16, key: &str) -> Option<Reply> {
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.ok()?;
-    let mut authorization = hyper::header::HeaderValue::from_str(&format!("Bearer {key}")).ok()?;
-    authorization.set_sensitive(true);
-    let request = Request::builder()
-        .method("GET")
-        .uri("/v1/models")
-        .header(hyper::header::HOST, super::host_port(host, port))
-        .header(hyper::header::AUTHORIZATION, authorization)
-        .header(hyper::header::CONNECTION, "close")
-        .body(Empty::<Bytes>::new())
-        .ok()?;
-    let exchange = async move {
-        let response = sender.send_request(request).await.ok()?;
-        let status = response.status().as_u16();
-        let body = if response.status().is_success() {
-            Limited::new(response.into_body(), super::MODEL_LIST_LIMIT)
-                .collect()
-                .await
-                .ok()?
-                .to_bytes()
-                .to_vec()
-        } else {
-            Vec::new()
-        };
-        Some(Reply { status, body })
-    };
-    // Both futures belong to the outer deadline. Dropping/cancelling a probe
-    // drops its socket too; no detached connection task or pool can reconnect.
-    let (reply, _) = tokio::join!(exchange, connection);
-    reply
 }
 
 /// Query the server side of this established connection, not a reusable

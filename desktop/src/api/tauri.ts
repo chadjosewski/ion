@@ -13,7 +13,7 @@ export interface GpuInfo {
 }
 
 export interface HardwareInfo {
-  /** NVIDIA cards on Windows; empty on other platforms or CIM fallback. */
+  /** NVIDIA cards on Windows or DRM cards on Linux; empty for Apple unified memory and names-only fallbacks. */
   gpus: GpuInfo[];
   cpu_name: string;
   platform_family: string;
@@ -70,9 +70,10 @@ export interface ServerState {
   stop_error: string | null;
 }
 
-/** llama.cpp launch options shared by ServerConfig and Preset. */
+/** Engine launch options shared by ServerConfig and Preset. */
 export interface LlamaOptions {
-  // llama.cpp options; null/absent falls back to Settings. Ignored by MLX.
+  // Numeric tuning fields are llama.cpp-only; extra_args also supports MLX.
+  // Null/absent fields use Settings defaults.
   ctx_size?: number | null;
   n_gpu_layers?: number | null;
   threads?: number | null;
@@ -272,8 +273,8 @@ export interface AutostartStatus {
   path: string;
   label: string;
   loaded: boolean;
-  /** Windows: Task Scheduler reports the task running, including while it waits for files. */
-  task_running?: boolean;
+  /** Native service manager reports running, including while waiting/loading; not endpoint readiness. */
+  task_running?: boolean | null;
   bound_preset_name: string | null;
   /** systemd: the installed unit's state; null when systemctl --user cannot tell. */
   unit: UnitState | null;

@@ -39,9 +39,12 @@ pub fn default_config_dir() -> HerdResult<PathBuf> {
 
 /// Machine-local engine assets and credentials. This is deliberately separate
 /// from the fixed legacy bootstrap and the user's chosen settings/preset paths.
-#[cfg(windows)]
 pub(crate) fn local_data_dir() -> HerdResult<PathBuf> {
-    dirs::config_local_dir()
+    #[cfg(windows)]
+    let base = dirs::config_local_dir();
+    #[cfg(not(windows))]
+    let base = dirs::data_local_dir();
+    base
         .map(|p| p.join("com.herd.app"))
         .ok_or_else(|| HerdError::System("no local application data directory available".into()))
 }

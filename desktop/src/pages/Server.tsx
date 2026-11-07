@@ -4,6 +4,7 @@ import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirma
 import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
+import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { OpenChatButton } from "../components/OpenChatButton";
 import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
 
@@ -398,6 +399,8 @@ export function Server() {
                 note="Blank fields use the defaults from Settings. Saved with presets."
               />
             )}
+            {platform?.engine === "mlx" && <MlxOptionsFields options={config} onChange={(patch) => setConfig({ ...config, ...patch })}
+              onValidity={reportValidity} disabled={locked} />}
           </div>
 
           <div className="pt-4 border-t border-zinc-800 space-y-2">

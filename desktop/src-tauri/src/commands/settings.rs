@@ -1,25 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::time::Duration;
 use tauri::State;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use tokio::process::Command;
 
 use crate::commands::presets;
 use crate::paths::{self, PathSettings};
 use crate::state::AppState;
 use crate::{HerdError, HerdResult};
-
-#[cfg(target_os = "macos")]
-const LAUNCHAGENT_LABEL: &str = "com.herd.app";
-#[cfg(target_os = "macos")]
-const LAUNCHAGENT_FILE: &str = "com.herd.app.plist";
-
-#[cfg(target_os = "linux")]
-const SYSTEMD_UNIT: &str = "herd-server.service";
 
 // ========================================================================
 // Types
@@ -66,9 +53,9 @@ pub struct AutostartStatus {
     pub installed: bool,
     pub path: String,
     pub label: String,
-    /// launchctl list succeeds (macOS) / the unit's ActiveState is active (Linux).
+    /// Verified endpoint readiness, separate from the native service state.
     pub loaded: bool,
-    /// Windows launcher state, distinct from an engine endpoint becoming ready.
+    /// Native launcher state, distinct from an engine endpoint becoming ready.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_running: Option<bool>,
     pub bound_preset_name: Option<String>,
@@ -174,35 +161,6 @@ fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec
     }
     serde_json::to_vec_pretty(&document)
         .map_err(|e| HerdError::System(format!("settings serialization: {e}")))
-}
-
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
-fn default_preset_config() -> HerdResult<presets::Preset> {
-    let store = presets::list_presets_sync()?;
-    let default_id = store
-        .default_id
-        .ok_or_else(|| HerdError::System("no default preset set".into()))?;
-    store
-        .presets
-        .into_iter()
-        .find(|p| p.id == default_id)
-        .ok_or_else(|| HerdError::System("default preset not found".into()))
-}
-
-/// Read back the preset name embedded as a `<marker> name` comment line.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
-fn read_bound_preset(path: &PathBuf, marker: &str, suffix: &str) -> Option<String> {
-    fs::read_to_string(path).ok().and_then(|s| {
-        s.lines().find(|l| l.contains(marker)).map(|l| {
-            let rest = l.trim().trim_start_matches(marker);
-            let rest = if suffix.is_empty() {
-                rest
-            } else {
-                rest.trim_end_matches(suffix)
-            };
-            rest.trim().to_string()
-        })
-    })
 }
 
 // ========================================================================
@@ -363,10 +321,13 @@ fn extra_args_check(value: &str) -> ExtraArgsCheck {
     }
 }
 
-/// MLX takes no extra arguments.
+/// MLX accepts exact supported options; abbreviations cannot override the bind.
 #[cfg(target_os = "macos")]
-fn extra_args_check(_value: &str) -> ExtraArgsCheck {
-    ExtraArgsCheck::default()
+fn extra_args_check(value: &str) -> ExtraArgsCheck {
+    ExtraArgsCheck {
+        problem: crate::engine::mlx_options::words(value).err(),
+        resplit: None,
+    }
 }
 
 #[tauri::command]
@@ -419,7 +380,7 @@ pub async fn install_autostart(
     confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
     // Every platform applies the persisted bind confirmation before writing or
-    // registering an auto-start job. The Windows launcher repeats it at sign-in.
+    // registering an auto-start job. Every launcher repeats it at sign-in.
     tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
         let store = presets::list_presets_readonly()?;
         let id = store.default_id.ok_or_else(|| HerdError::System("no default preset set".into()))?;
@@ -442,628 +403,50 @@ pub async fn stop_autostart_server() -> HerdResult<()> {
     stop_autostart_impl().await
 }
 
-/// Herd's auto-start job when it is what listens at `peer`. Matched by the
-/// job's main process, so another server on the port (the TUI's unit, another
-/// app) is never taken for it.
-pub(crate) async fn autostart_serving(peer: SocketAddr) -> Option<AutostartServer> {
+/// Service-manager state alone never proves ownership of a responding endpoint.
+/// The preset launcher is the native main PID, while its engine owns the socket.
+/// Authenticated managed desktop probes have their own socket ownership proof.
+pub(crate) async fn autostart_serving(_peer: SocketAddr) -> Option<AutostartServer> {
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
+    crate::unix_autostart::status().await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn install_autostart_impl(state: &AppState, confirm_conflict: bool) -> HerdResult<AutostartInstall> {
+    crate::unix_autostart::install(state, confirm_conflict).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
+    crate::unix_autostart::uninstall().await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn stop_autostart_impl() -> HerdResult<()> {
+    crate::unix_autostart::stop().await
+}
+
+/// Read-only advisory reference lookup; no service-manager calls or side effects.
+pub(crate) fn autostart_bound_preset_id() -> HerdResult<Option<String>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let pid = autostart_main_pid().await?;
-        if !pid_listens_on(pid, peer).await {
-            return None;
-        }
-        #[cfg(target_os = "linux")]
-        let (path, marker, suffix, label) =
-            (systemd_unit_path().ok()?, "# herd-preset:", "", SYSTEMD_UNIT);
-        #[cfg(target_os = "macos")]
-        let (path, marker, suffix, label) = (
-            launchagent_plist_path().ok()?,
-            "<!-- herd-preset:",
-            "-->",
-            LAUNCHAGENT_LABEL,
-        );
-        Some(AutostartServer {
-            label: label.to_string(),
-            preset_name: read_bound_preset(&path, marker, suffix),
-        })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = peer;
-        None
-    }
+    { return crate::unix_autostart::bound_preset_id(); }
+    #[cfg(windows)]
+    { return crate::task::windows::bound_preset_id(); }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    Ok(None)
 }
 
-// ------------------------------------------------------------------------
-// macOS: LaunchAgent
-// ------------------------------------------------------------------------
-
-#[cfg(target_os = "macos")]
-fn launchagent_plist_path() -> HerdResult<PathBuf> {
-    let dir = dirs::home_dir()
-        .ok_or_else(|| HerdError::System("no home dir".into()))?
-        .join("Library/LaunchAgents");
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join(LAUNCHAGENT_FILE))
-}
-
-#[cfg(target_os = "macos")]
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
-    let plist_path = launchagent_plist_path()?;
-    let installed = plist_path.exists();
-
-    // Check launchctl list for the label
-    let loaded = if installed {
-        Command::new("launchctl")
-            .args(["list", LAUNCHAGENT_LABEL])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    } else {
-        false
-    };
-
-    // Read the bound preset name out of the plist (we embed it as a comment)
-    let bound_preset_name = if installed {
-        read_bound_preset(&plist_path, "<!-- herd-preset:", "-->")
-    } else {
-        None
-    };
-
-    Ok(AutostartStatus {
-        kind: "launchagent".into(),
-        installed,
-        path: plist_path.to_string_lossy().into_owned(),
-        label: LAUNCHAGENT_LABEL.to_string(),
-        loaded,
-        task_running: None,
-        bound_preset_name,
-        unit: None,
-        conflict: None,
-        file_wait_secs: None,
-    })
-}
-
-#[cfg(target_os = "macos")]
-async fn install_autostart_impl(
-    _state: &AppState,
-    _confirm_conflict: bool,
-) -> HerdResult<AutostartInstall> {
-    let preset = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
-        let preset = default_preset_config()?;
-        crate::net::validate_preset_for_autostart(&preset, &preset.server_config())?;
-        Ok(preset)
-    })).await.map_err(|_| HerdError::System("auto-start bind check timed out; no job was changed".into()))??;
-
-    let python = blocking(autostart_python).await?;
-
-    let plist_path = launchagent_plist_path()?;
-
-    // Build plist with embedded comment so we can read back which preset is bound
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- herd-preset: {preset_name} -->
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{python}</string>
-        <string>-m</string>
-        <string>mlx_lm.server</string>
-        <string>--model</string>
-        <string>{model}</string>
-        <string>--host</string>
-        <string>{host}</string>
-        <string>--port</string>
-        <string>{port}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>/tmp/herd-server.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/herd-server.err</string>
-</dict>
-</plist>
-"#,
-        preset_name = xml_escape(&preset.name),
-        label = LAUNCHAGENT_LABEL,
-        python = xml_escape(&python.to_string_lossy()),
-        model = xml_escape(&preset.model_path),
-        host = xml_escape(&preset.host),
-        port = preset.port,
-    );
-
-    fs::write(&plist_path, plist)?;
-
-    // Try to load it with launchctl. Use `bootstrap gui/<uid>` on newer macOS,
-    // fall back to plain `load` on older versions.
-    let uid = unsafe { libc_getuid() };
-    let domain = format!("gui/{uid}");
-
-    let bootstrap_ok = Command::new("launchctl")
-        .args(["bootstrap", &domain, plist_path.to_string_lossy().as_ref()])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    if !bootstrap_ok {
-        // Ignore failure silently here; some macOS versions return non-zero if already loaded
-        let _ = Command::new("launchctl")
-            .args(["load", plist_path.to_string_lossy().as_ref()])
-            .status()
-            .await;
-    }
-
-    Ok(AutostartInstall::Installed {
-        autostart: autostart_status().await?,
-        note: None,
-    })
-}
-
-/// The configured environment may live on a network share.
-#[cfg(target_os = "macos")]
-fn autostart_python() -> HerdResult<PathBuf> {
-    let python = crate::engine::mlx::try_venv_dir()?
-        .ok_or_else(|| HerdError::System("no home dir".into()))?
-        .join("bin/python");
-    if !python.exists() {
-        return Err(HerdError::System(format!(
-            "venv python not found at {}. Run setup first.",
-            python.display()
-        )));
-    }
-    Ok(python)
-}
-
-#[cfg(target_os = "macos")]
-async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
-    let plist_path = launchagent_plist_path()?;
-
-    if plist_path.exists() {
-        let uid = unsafe { libc_getuid() };
-        let domain = format!("gui/{uid}");
-        // bootout (modern) then fallback to unload
-        let _ = Command::new("launchctl")
-            .args(["bootout", &format!("{domain}/{LAUNCHAGENT_LABEL}")])
-            .status()
-            .await;
-        let _ = Command::new("launchctl")
-            .args(["unload", plist_path.to_string_lossy().as_ref()])
-            .status()
-            .await;
-        fs::remove_file(&plist_path)?;
-    }
-
-    autostart_status().await
-}
-
-/// How long launchctl or lsof may take during the port poll.
-#[cfg(target_os = "macos")]
-const LAUNCHD_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long a stop waits for the booted-out server to exit.
-#[cfg(target_os = "macos")]
-const AUTOSTART_EXIT_WAIT: Duration = Duration::from_secs(15);
-
-/// `program args` with its output, or None when it fails to run in time.
-#[cfg(target_os = "macos")]
-async fn query_output(program: &str, args: &[&str]) -> Option<std::process::Output> {
-    let run = Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    tokio::time::timeout(LAUNCHD_QUERY_TIMEOUT, run).await.ok()?.ok()
-}
-
-/// The job's PID, from `launchctl list <label>`; None when it is not running.
-#[cfg(target_os = "macos")]
-async fn autostart_main_pid() -> Option<u32> {
-    let out = query_output("launchctl", &["list", LAUNCHAGENT_LABEL]).await?;
-    if !out.status.success() {
-        return None;
-    }
-    serving::launchctl_pid(&String::from_utf8_lossy(&out.stdout))
-}
-
-#[cfg(target_os = "macos")]
-async fn pid_listens_on(pid: u32, peer: SocketAddr) -> bool {
-    let pid = pid.to_string();
-    let family = if peer.is_ipv4() { 4 } else { 6 };
-    let selector = format!("-i{family}TCP:{}", peer.port());
-    query_output("lsof", &["-nP", "-a", "-p", &pid, &selector, "-sTCP:LISTEN", "-Fn"])
-        .await
-        .is_some_and(|o| o.status.success() && serving::lsof_listens_on(&String::from_utf8_lossy(&o.stdout), peer))
-}
-
-/// The job has KeepAlive, so `launchctl stop` would only restart it: boot it
-/// out instead. The plist stays and loads again at the next login.
-#[cfg(target_os = "macos")]
-async fn stop_autostart_impl() -> HerdResult<()> {
-    let pid = autostart_main_pid().await;
-    booted_out().await?;
-    // bootout returns once the job is unloaded, while the server may still
-    // hold the port: until it exits, the poll would show it as external.
-    if let Some(pid) = pid {
-        let deadline = tokio::time::Instant::now() + AUTOSTART_EXIT_WAIT;
-        while unsafe { kill(pid as i32, 0) } == 0 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-async fn booted_out() -> HerdResult<()> {
-    let uid = unsafe { libc_getuid() };
-    let booted_out = Command::new("launchctl")
-        .args(["bootout", &format!("gui/{uid}/{LAUNCHAGENT_LABEL}")])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if booted_out {
-        return Ok(());
-    }
-    let plist_path = launchagent_plist_path()?;
-    let unloaded = Command::new("launchctl")
-        .args(["unload", plist_path.to_string_lossy().as_ref()])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if unloaded {
-        Ok(())
-    } else {
-        Err(HerdError::System(format!(
-            "launchctl could not stop {LAUNCHAGENT_LABEL}. Check /tmp/herd-server.err"
-        )))
-    }
-}
-
-// Minimal libc shims — avoid adding the libc crate for two calls.
-#[cfg(target_os = "macos")]
-extern "C" {
-    fn getuid() -> u32;
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn libc_getuid() -> u32 {
-    getuid()
-}
-
-// ------------------------------------------------------------------------
-// Linux: systemd user unit
-// ------------------------------------------------------------------------
-
-/// The Linux-AMD TUI's unit (common.sh install_systemd_service). It runs its
-/// own llama-server, on port 8080 by default like Herd's.
-#[cfg(target_os = "linux")]
-const TUI_UNIT: &str = "llama-server.service";
-
-/// How long one `systemctl --user` call may take.
-#[cfg(target_os = "linux")]
-const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long a freshly started unit runs before its state is read, so a
-/// server that fails at once shows as failed rather than running.
-#[cfg(target_os = "linux")]
-const START_SETTLE: Duration = Duration::from_secs(1);
-
-/// The installed auto-start file's text, or None when none is installed.
+/// Legacy definitions contain a model path. New definitions contain only the
+/// bound preset ID, which callers resolve through autostart_bound_preset_id.
 pub(crate) fn autostart_text() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    let path = systemd_unit_path().ok()?;
-    #[cfg(target_os = "macos")]
-    let path = launchagent_plist_path().ok()?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    { return crate::unix_autostart::legacy_text(); }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let path = PathBuf::new();
-    fs::read_to_string(path).ok()
-}
-
-#[cfg(target_os = "linux")]
-fn systemd_unit_path() -> HerdResult<PathBuf> {
-    let dir = dirs::config_dir()
-        .ok_or_else(|| HerdError::System("no config dir".into()))?
-        .join("systemd/user");
-    fs::create_dir_all(&dir)?;
-    Ok(dir.join(SYSTEMD_UNIT))
-}
-
-/// `systemctl --user <args>` with its output captured, or why it did not run.
-#[cfg(target_os = "linux")]
-async fn systemctl_user(args: &[&str]) -> Result<std::process::Output, String> {
-    let run = Command::new("systemctl")
-        .arg("--user")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(SYSTEMCTL_TIMEOUT, run).await {
-        Ok(Ok(out)) => Ok(out),
-        Ok(Err(e)) => Err(format!("systemctl --user {}: {e}", args.join(" "))),
-        Err(_) => Err(format!(
-            "systemctl --user {} did not finish within {} s",
-            args.join(" "),
-            SYSTEMCTL_TIMEOUT.as_secs()
-        )),
-    }
-}
-
-/// `systemctl --user <args>`, which must succeed. The error carries
-/// systemctl's own message, then `hint`.
-#[cfg(target_os = "linux")]
-async fn systemctl_ok(args: &[&str], hint: &str) -> HerdResult<()> {
-    let out = systemctl_user(args)
-        .await
-        .map_err(|e| HerdError::System(format!("{e}. {hint}")))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let why = match stderr.trim() {
-        "" => String::new(),
-        msg => format!(": {msg}"),
-    };
-    Err(HerdError::System(format!(
-        "systemctl --user {} failed{why}. {hint}",
-        args.join(" ")
-    )))
-}
-
-/// Herd's unit and the TUI's, as `systemctl --user show` reports them. Empty
-/// when the user manager cannot be reached.
-#[cfg(target_os = "linux")]
-async fn unit_states() -> std::collections::BTreeMap<String, unit::UnitState> {
-    let show = [
-        "show",
-        SYSTEMD_UNIT,
-        TUI_UNIT,
-        "--property=Id,LoadState,ActiveState,SubState,Result,UnitFileState,ExecMainPID",
-    ];
-    match systemctl_user(&show).await {
-        Ok(out) if out.status.success() => unit::parse_show(&String::from_utf8_lossy(&out.stdout)),
-        _ => Default::default(),
-    }
-}
-
-/// The unit's main process; None when it is not running.
-#[cfg(target_os = "linux")]
-async fn autostart_main_pid() -> Option<u32> {
-    let out = systemctl_user(&["show", SYSTEMD_UNIT, "--property=MainPID", "--value"])
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .ok()
-        .filter(|&pid| pid != 0)
-}
-
-/// `pid` holds a socket listening at `peer`: the listeners' inodes from
-/// /proc/net/tcp{,6}, matched against the process's fds.
-#[cfg(target_os = "linux")]
-async fn pid_listens_on(pid: u32, peer: SocketAddr) -> bool {
-    tokio::task::spawn_blocking(move || {
-        let inodes: Vec<u64> = ["/proc/net/tcp", "/proc/net/tcp6"]
-            .iter()
-            .filter_map(|table| fs::read_to_string(table).ok())
-            .flat_map(|text| serving::listen_inodes(&text, peer))
-            .collect();
-        if inodes.is_empty() {
-            return false;
-        }
-        let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
-            return false;
-        };
-        fds.flatten()
-            .filter_map(|fd| fs::read_link(fd.path()).ok())
-            .filter_map(|link| serving::socket_inode(&link.to_string_lossy()))
-            .any(|inode| inodes.contains(&inode))
-    }).await.unwrap_or(false)
-}
-
-/// The unit stays enabled, so it starts again at the next login.
-#[cfg(target_os = "linux")]
-async fn stop_autostart_impl() -> HerdResult<()> {
-    systemctl_ok(
-        &["stop", SYSTEMD_UNIT],
-        &format!("Check: journalctl --user -u {SYSTEMD_UNIT}"),
-    )
-    .await
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
-    let unit_path = systemd_unit_path()?;
-    let installed = unit_path.exists();
-
-    let mut states = unit_states().await;
-    let unit = states.remove(SYSTEMD_UNIT).filter(|_| installed);
-    let conflict = states
-        .remove(TUI_UNIT)
-        .and_then(|tui| unit::tui_conflict(&tui));
-
-    let bound_preset_name = if installed {
-        read_bound_preset(&unit_path, "# herd-preset:", "")
-    } else {
-        None
-    };
-
-    Ok(AutostartStatus {
-        kind: "systemd".into(),
-        installed,
-        path: unit_path.to_string_lossy().into_owned(),
-        label: SYSTEMD_UNIT.to_string(),
-        loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
-        task_running: None,
-        bound_preset_name,
-        unit,
-        conflict,
-        file_wait_secs: Some(unit::FILE_WAIT_SECS),
-    })
-}
-
-#[cfg(target_os = "linux")]
-async fn install_autostart_impl(
-    state: &AppState,
-    confirm_conflict: bool,
-) -> HerdResult<AutostartInstall> {
-    use crate::commands::server::{host_port, port_in_use};
-    use crate::state::ServerPhase;
-
-    let preset = blocking(default_preset_config).await?;
-    let (host, port) = (preset.host.clone(), preset.port);
-    // Building the engine's command can probe llama-server --help, which blocks.
-    let unit = tokio::time::timeout(Duration::from_secs(15), tokio::task::spawn_blocking(move || herd_unit_text(&preset)))
-        .await.map_err(|_| HerdError::System("auto-start command preparation timed out; no unit was changed".into()))?
-        .map_err(|e| HerdError::System(format!("building the unit stopped: {e}")))??;
-
-    let before = autostart_status().await?;
-    if let Some(conflict) = before.conflict.clone().filter(|_| !confirm_conflict) {
-        return Ok(AutostartInstall::ConfirmConflict {
-            autostart: before,
-            conflict,
-        });
-    }
-
-    // Started now, the unit could only fail to bind a port that is taken and
-    // restart until its start limit, so it is enabled for the next login. The
-    // port check is Start's: connect, then bind.
-    let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
-    let taken = !herd_server && port_in_use(&host, port).await;
-
-    let unit_path = systemd_unit_path()?;
-    fs::write(&unit_path, unit)?;
-    systemctl_ok(&["daemon-reload"], "Is a systemd user session running?").await?;
-    // systemd keeps a failed result across daemon-reload; the status read
-    // below would show the old unit's failure as the new one's.
-    let _ = systemctl_user(&["reset-failed", SYSTEMD_UNIT]).await;
-
-    let logs = format!("Check: journalctl --user -u {SYSTEMD_UNIT}");
-    systemctl_ok(&["enable", SYSTEMD_UNIT], &logs).await?;
-    let note = if herd_server || taken {
-        let why = if herd_server {
-            "Herd's own server is running".to_string()
-        } else {
-            format!("{} is already in use", host_port(&host, port))
-        };
-        Some(format!(
-            "Enabled without starting it now: {why}. It starts at your next login. To start \
-             it sooner, stop that server, then run: systemctl --user start {SYSTEMD_UNIT}"
-        ))
-    } else {
-        // --no-block: the start job lasts while ExecStartPre waits for files
-        // that are missing (up to unit::FILE_WAIT_SECS); the state read after
-        // START_SETTLE shows that wait.
-        systemctl_ok(&["start", "--no-block", SYSTEMD_UNIT], &logs).await?;
-        tokio::time::sleep(START_SETTLE).await;
-        None
-    };
-
-    Ok(AutostartInstall::Installed {
-        autostart: autostart_status().await?,
-        note,
-    })
-}
-
-/// The unit for `preset`, from the engine's own command so it runs what the
-/// Server page launches. Blocking: building the command can probe the binary.
-#[cfg(target_os = "linux")]
-fn herd_unit_text(preset: &presets::Preset) -> HerdResult<String> {
-    use crate::commands::server::ServerConfig;
-    use crate::engine::{ActiveEngine, InferenceEngine};
-
-    let config = ServerConfig {
-        model_path: preset.model_path.clone(),
-        host: preset.host.clone(),
-        port: preset.port,
-        ctx_size: preset.ctx_size,
-        n_gpu_layers: preset.n_gpu_layers,
-        threads: preset.threads,
-        extra_args: preset.extra_args.clone(),
-    };
-    crate::net::validate_preset_for_autostart(preset, &config)?;
-    let cmd = ActiveEngine::build_command(&config)?;
-    crate::net::validate_prepared_command(&config, &cmd)?;
-    let std_cmd = cmd.as_std();
-
-    // systemd needs an absolute program path. A relative Settings path is
-    // relative to Herd's working directory, as when Start launches it.
-    let program = std::path::Path::new(std_cmd.get_program());
-    let program = if program.is_absolute() {
-        program.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(program)
-    };
-    let args = std_cmd
-        .get_args()
-        .map(|a| utf8(a, "llama-server argument"))
-        .collect::<HerdResult<Vec<_>>>()?;
-    let envs = std_cmd
-        .get_envs()
-        .filter_map(|(key, value)| Some((key, value?)))
-        .map(|(key, value)| {
-            Ok((
-                utf8(key, "environment variable")?,
-                utf8(value, "environment variable")?,
-            ))
-        })
-        .collect::<HerdResult<Vec<_>>>()?;
-    unit::unit_text(
-        &preset.name,
-        &utf8(program.as_os_str(), "llama-server path")?,
-        &args,
-        &envs,
-        &preset.model_path,
-    )
-}
-
-/// `s` as UTF-8. A unit file is text, and a lossy conversion would point the
-/// unit at another file.
-#[cfg(target_os = "linux")]
-fn utf8(s: &std::ffi::OsStr, what: &str) -> HerdResult<String> {
-    s.to_str().map(String::from).ok_or_else(|| {
-        HerdError::System(format!(
-            "Auto-start cannot write this {what} into a systemd unit, because it is not valid \
-             UTF-8: {}",
-            s.to_string_lossy()
-        ))
-    })
-}
-
-#[cfg(target_os = "linux")]
-async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
-    let unit_path = systemd_unit_path()?;
-
-    if unit_path.exists() {
-        let _ = systemctl_user(&["disable", "--now", SYSTEMD_UNIT]).await;
-        // A stop that timed out leaves the unit failed, and that outlives the file.
-        let _ = systemctl_user(&["reset-failed", SYSTEMD_UNIT]).await;
-        fs::remove_file(&unit_path)?;
-        let _ = systemctl_user(&["daemon-reload"]).await;
-    }
-
-    autostart_status().await
+    None
 }
 
 /// Herd's systemd user unit: its text, the quoting each kind of value needs,

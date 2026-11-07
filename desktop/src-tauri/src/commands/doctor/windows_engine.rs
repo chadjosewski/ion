@@ -168,7 +168,7 @@ fn key_check(state: KeyState, overrides: Result<Vec<String>, String>) -> CheckRe
                 Some("Use --api-key-file with an absolute, owner-only file path. Doctor validates Herd's default key only; custom key-file overrides need separate validation. Literal --api-key values are visible to process inspection tools.".into())),
             Ok(_) => match state {
                 KeyState::Present(path) => (CheckStatus::Pass,
-                    format!("Owner-only key: {path}. Default Windows launches pass it by file."), None),
+                    format!("Owner-only key: {path}. Default llama.cpp launches pass it by file."), None),
                 KeyState::Missing => (CheckStatus::Warn, "No Herd engine key has been created".into(),
                     Some("Start a model to create the owner-only key. Explicit authentication arguments override automatic key injection.".into())),
                 KeyState::Invalid(_) => unreachable!(),
@@ -180,7 +180,7 @@ fn key_check(state: KeyState, overrides: Result<Vec<String>, String>) -> CheckRe
 
 #[cfg(windows)]
 pub(super) fn checks(settings: &crate::commands::settings::Settings) -> Vec<CheckResult> {
-    use crate::engine::llamacpp::{parse_extra_args, ServerSource, PINNED_BUILD};
+    use crate::engine::llamacpp::{ServerSource, PINNED_BUILD};
 
     let found = super::resolve_server(settings);
     let (binary, cuda) = match found {
@@ -212,6 +212,12 @@ pub(super) fn checks(settings: &crate::commands::settings::Settings) -> Vec<Chec
             cuda_check(Probe::Failed("Cannot check CUDA devices without a resolved engine".into())),
         ),
     };
+    vec![binary, cuda, credential_check(settings)]
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn credential_check(settings: &crate::commands::settings::Settings) -> CheckResult {
+    use crate::engine::llamacpp::parse_extra_args;
     let key = match crate::engine_key::inspect_key() {
         Ok(Some(path)) => KeyState::Present(path.to_string_lossy().into_owned()),
         Ok(None) => KeyState::Missing,
@@ -239,7 +245,7 @@ pub(super) fn checks(settings: &crate::commands::settings::Settings) -> Vec<Chec
         }
         Ok(sources)
     })();
-    vec![binary, cuda, key_check(key, overrides)]
+    key_check(key, overrides)
 }
 
 #[cfg(test)]

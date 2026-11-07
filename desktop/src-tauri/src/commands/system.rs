@@ -1,16 +1,13 @@
 use serde::Serialize;
-#[cfg(not(target_os = "macos"))]
 use std::io;
-#[cfg(not(target_os = "macos"))]
 use std::process::{Command, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
-#[cfg(not(target_os = "macos"))]
 use std::time::{Duration, Instant};
 use sysinfo::System;
 
 #[cfg(target_os = "linux")]
-use self::vulkan::{VulkanDevice, VulkanProbe};
+use self::vulkan::VulkanProbe;
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::{HerdError, HerdResult};
 
@@ -20,7 +17,8 @@ pub use nvidia::GpuInfo;
 
 #[derive(Debug, Serialize)]
 pub struct HardwareInfo {
-    /// NVIDIA cards on Windows; empty on other platforms and on CIM fallback.
+    /// Individually detected NVIDIA cards on Windows or DRM cards on Linux.
+    /// Empty on macOS (unified Apple memory) and names-only probe fallbacks.
     pub gpus: Vec<GpuInfo>,
     /// Full CPU / SoC brand string.
     pub cpu_name: String,
@@ -31,7 +29,7 @@ pub struct HardwareInfo {
     pub os_version: String,
     pub memory_bandwidth: Option<String>,
     pub gpu_name: Option<String>,
-    /// Dedicated VRAM (all NVIDIA cards on Windows; amdgpu on Linux).
+    /// Dedicated VRAM (all NVIDIA cards on Windows; primary DRM GPU on Linux).
     pub gpu_memory_bytes: Option<u64>,
     /// GPU-addressable system memory (amdgpu mem_info_gtt_total).
     pub gpu_gtt_bytes: Option<u64>,
@@ -208,10 +206,9 @@ fn platform_details(_sys: &System) -> PlatformDetails {
 
 #[cfg(target_os = "macos")]
 fn sysctl_string(key: &str) -> Option<String> {
-    let output = std::process::Command::new("sysctl")
-        .args(["-n", key])
-        .output()
-        .ok()?;
+    let mut command = Command::new("/usr/sbin/sysctl");
+    command.args(["-n", key]);
+    let output = run_with_timeout(&mut command, Duration::from_secs(5)).ok()??;
     if !output.status.success() {
         return None;
     }
@@ -220,10 +217,12 @@ fn sysctl_string(key: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn sw_vers_product_version() -> Option<String> {
-    let output = std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()?;
+    let mut command = Command::new("/usr/bin/sw_vers");
+    command.arg("-productVersion");
+    let output = run_with_timeout(&mut command, Duration::from_secs(5)).ok()??;
+    if !output.status.success() {
+        return None;
+    }
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
@@ -269,7 +268,17 @@ fn platform_details(_sys: &System) -> PlatformDetails {
         .unwrap_or_else(|| "Unknown CPU".into());
 
     let (os_name, os_version) = read_os_release();
-    let gpu = read_drm_gpu();
+    let detected = read_drm_gpus();
+    let gpu = primary_drm_gpu(&detected).cloned().unwrap_or_default();
+    let gpus = detected.iter().map(DrmGpu::inventory_entry).collect();
+    let gpu_name = gpu_summary(&detected).or_else(|| {
+        match vulkan_probe().as_ref() {
+            VulkanProbe::Devices(devices) => devices.iter()
+                .find(|device| !device.is_software() && !device.name.is_empty())
+                .map(|device| device.name.clone()),
+            _ => None,
+        }
+    });
 
     // Strix Halo (Ryzen AI Max) is the unified-memory part Herd targets on Linux.
     let memory_bandwidth = if cpu_name.to_ascii_uppercase().contains("RYZEN AI MAX") {
@@ -279,13 +288,13 @@ fn platform_details(_sys: &System) -> PlatformDetails {
     };
 
     PlatformDetails {
-        gpus: Vec::new(),
+        gpus,
         platform_family: short_cpu_name(&cpu_name),
         cpu_name,
         os_name,
         os_version,
         memory_bandwidth,
-        gpu_name: gpu.name,
+        gpu_name,
         gpu_memory_bytes: gpu.vram_bytes,
         gpu_memory_used_bytes: gpu.vram_used_bytes,
         gpu_gtt_bytes: gpu.gtt_bytes,
@@ -312,9 +321,11 @@ fn read_os_release() -> (String, String) {
     )
 }
 
-#[cfg(target_os = "linux")]
-#[derive(Default)]
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Default)]
 struct DrmGpu {
+    index: u32,
+    pci_bus_id: String,
     name: Option<String>,
     vram_bytes: Option<u64>,
     vram_used_bytes: Option<u64>,
@@ -322,75 +333,106 @@ struct DrmGpu {
     integrated: Option<bool>,
 }
 
-/// Pick the DRM card with the most VRAM (amdgpu exposes mem_info_* in sysfs),
-/// then find it in vulkaninfo's device list by its PCI ids: that gives its
-/// type and, on APUs (no product_name), its name.
+#[cfg(any(target_os = "linux", test))]
+impl DrmGpu {
+    fn inventory_entry(&self) -> GpuInfo {
+        GpuInfo {
+            index: self.index,
+            name: self.name.clone().unwrap_or_else(|| "Unknown GPU".into()),
+            // DRM does not supply these NVIDIA-specific values. Empty means
+            // unavailable; never manufacture a UUID, CUDA capability or version.
+            uuid: String::new(),
+            pci_bus_id: self.pci_bus_id.clone(),
+            driver_version: String::new(),
+            memory_total_bytes: self.vram_bytes,
+            memory_used_bytes: self.vram_used_bytes,
+            compute_capability: None,
+        }
+    }
+}
+
+/// Keep the existing primary-GPU memory contract for the totals. Prefer a
+/// positively identified APU carve-out over discrete VRAM; other cards are
+/// listed separately and never added to system RAM.
+#[cfg(any(target_os = "linux", test))]
+fn primary_drm_gpu(gpus: &[DrmGpu]) -> Option<&DrmGpu> {
+    gpus.iter().max_by_key(|gpu| {
+        (gpu.integrated == Some(true) && gpu.vram_bytes.unwrap_or(0) > 0,
+         gpu.vram_bytes.unwrap_or(0))
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn gpu_summary(gpus: &[DrmGpu]) -> Option<String> {
+    let names: Vec<&str> = gpus.iter().filter_map(|gpu| gpu.name.as_deref()).collect();
+    let first = *names.first()?;
+    Some(if names.len() > 1 && names.iter().all(|name| *name == first) {
+        format!("{} × {first}", names.len())
+    } else {
+        names.join(" + ")
+    })
+}
+
+/// Read every DRM card once. Connector and render-node entries are not GPUs.
+/// Canonical device paths identify duplicates; Vulkan adds names/type only
+/// when the device's PCI ids match rather than assigning another GPU's name.
 #[cfg(target_os = "linux")]
-fn read_drm_gpu() -> DrmGpu {
+fn read_drm_gpus() -> Vec<DrmGpu> {
+    let probe = vulkan_probe();
+    let devices = match probe.as_ref() {
+        VulkanProbe::Devices(devices) => devices.as_slice(),
+        _ => &[],
+    };
+    read_drm_gpus_at(std::path::Path::new("/sys/class/drm"), devices)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) -> Vec<DrmGpu> {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::PathBuf;
 
     let read = |p: PathBuf| fs::read_to_string(p).ok();
     let read_u64 = |p: PathBuf| read(p).and_then(|s| s.trim().parse::<u64>().ok());
-
-    let mut best = DrmGpu::default();
-    let mut best_device: Option<PathBuf> = None;
-    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // card0, card1 … — skip connector entries like card0-DP-1
-            let is_card = name
-                .strip_prefix("card")
-                .map(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                .unwrap_or(false);
-            if !is_card {
-                continue;
-            }
-            let device = entry.path().join("device");
-            let vram = read_u64(device.join("mem_info_vram_total"));
-            if best_device.is_none() || vram.unwrap_or(0) > best.vram_bytes.unwrap_or(0) {
-                best.vram_bytes = vram;
-                best.vram_used_bytes = read_u64(device.join("mem_info_vram_used"));
-                best.gtt_bytes = read_u64(device.join("mem_info_gtt_total"));
-                best_device = Some(device);
-            }
-        }
-    }
-
-    let sysfs = |file: &str| best_device.as_ref().and_then(|d| read(d.join(file)));
-    let vendor = sysfs("vendor").and_then(|s| vulkan::parse_hex(s.trim()));
-    let device_id = sysfs("device").and_then(|s| vulkan::parse_hex(s.trim()));
-    let product = sysfs("product_name")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    // vulkaninfo only when it can tell something: whether VRAM is a carve-out,
-    // or the name of a GPU sysfs does not name.
-    let probe = (best.vram_bytes.unwrap_or(0) > 0 || product.is_none()).then(vulkan_probe);
-    let devices: &[VulkanDevice] = match probe.as_deref() {
-        Some(VulkanProbe::Devices(d)) => d,
-        _ => &[],
-    };
-    let matched = match (vendor, device_id) {
-        (Some(v), Some(d)) => vulkan::find_device(devices, v, d),
-        _ => None,
-    };
-    best.integrated = matched.and_then(VulkanDevice::integrated);
-    best.name = product
-        .or_else(|| matched.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
-        .or_else(|| {
-            devices
-                .iter()
-                .find(|d| !d.is_software() && !d.name.is_empty())
-                .map(|d| d.name.clone())
-        })
-        .or_else(|| match vendor {
-            Some(0x1002) => Some("AMD GPU".to_string()),
-            Some(0x10de) => Some("NVIDIA GPU".to_string()),
-            Some(0x8086) => Some("Intel GPU".to_string()),
+    let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(root).ok().into_iter().flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let index = name.to_str()?.strip_prefix("card")?;
+            if index.is_empty() || !index.bytes().all(|c| c.is_ascii_digit()) { return None; }
+            Some((index.parse().ok()?, entry.path().join("device")))
+        }).collect();
+    cards.sort_by_key(|(index, _)| *index);
+    let mut seen = BTreeSet::new();
+    cards.into_iter().filter_map(|(index, device)| {
+        let device = fs::canonicalize(device).ok()?;
+        if !device.is_dir() || !seen.insert(device.clone()) { return None; }
+        let vendor = read(device.join("vendor")).and_then(|s| vulkan::parse_hex(s.trim()));
+        let device_id = read(device.join("device")).and_then(|s| vulkan::parse_hex(s.trim()));
+        let matched = match (vendor, device_id) {
+            (Some(v), Some(d)) => vulkan::find_device(devices, v, d),
             _ => None,
-        });
-    best
+        };
+        let name = read(device.join("product_name"))
+            .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+            .or_else(|| matched.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| match vendor {
+                Some(0x1002) => "AMD GPU".into(),
+                Some(0x10de) => "NVIDIA GPU".into(),
+                Some(0x8086) => "Intel GPU".into(),
+                _ => "Unknown GPU".into(),
+            });
+        Some(DrmGpu {
+            index,
+            pci_bus_id: device.file_name().and_then(|n| n.to_str())
+                .filter(|n| n.contains(':')).unwrap_or_default().to_owned(),
+            name: Some(name),
+            vram_bytes: read_u64(device.join("mem_info_vram_total")),
+            vram_used_bytes: read_u64(device.join("mem_info_vram_used")),
+            gtt_bytes: read_u64(device.join("mem_info_gtt_total")),
+            integrated: matched.and_then(vulkan::VulkanDevice::integrated),
+        })
+    }).collect()
 }
 
 /// How long vulkaninfo may run before it is killed.
@@ -542,31 +584,32 @@ pub(crate) mod vulkan {
     ) -> Option<&VulkanDevice> {
         devices
             .iter()
-            .find(|d| d.vendor_id == Some(vendor) && d.device_id == Some(device))
+            .find(|d| !d.is_software() && d.vendor_id == Some(vendor) && d.device_id == Some(device))
     }
 }
 
 // ========================================================================
-// Helper commands (llama.cpp platforms)
+// Bounded diagnostic helper commands
 // ========================================================================
 
 /// Run a helper command with stdin closed and its output captured. It is
 /// killed once `timeout` passes, which gives Ok(None). Blocking.
-#[cfg(not(target_os = "macos"))]
 pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
     use std::io::Read;
 
     crate::process::hide_console(cmd);
 
     // Both pipes are read while waiting, so a chatty child cannot fill one and stall.
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            bytes
-        })
+            let _ = send.send(bytes);
+        });
+        receive
     }
 
     let mut child = cmd
@@ -594,15 +637,23 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Resu
             }
         }
     };
+    // A descendant can inherit a pipe after the helper itself exits. Joining
+    // the reader would lose the deadline; receive only within the same budget.
+    let Some(stdout) = stdout.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok() else {
+        return Ok(None);
+    };
+    let Some(stderr) = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok() else {
+        return Ok(None);
+    };
     Ok(Some(Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout,
+        stderr,
     }))
 }
 
 /// The first non-empty line of a command's output.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn first_line(bytes: &[u8]) -> Option<String> {
     String::from_utf8_lossy(bytes)
         .lines()
@@ -810,6 +861,60 @@ mod tests {
         assert_eq!(memory_figures(total, used, None, None, None), system_only);
     }
 
+    #[test]
+    fn drm_inventory_lists_each_card_without_connector_or_foreign_name_matches() {
+        use crate::commands::models::test_dirs::TempDir;
+        use std::fs;
+        let root = TempDir::new("drm-inventory");
+        for (card, vendor, device, vram) in [
+            ("card2", "0x1002", "0x1586", 4 * GIB),
+            ("card10", "0x10de", "0x1234", 24 * GIB),
+            ("card2-DP-1", "0x1002", "0x1586", 80 * GIB),
+            ("renderD128", "0x1002", "0x1586", 80 * GIB),
+        ] {
+            let device_path = root.path().join(card).join("device");
+            fs::create_dir_all(&device_path).unwrap();
+            fs::write(device_path.join("vendor"), vendor).unwrap();
+            fs::write(device_path.join("device"), device).unwrap();
+            fs::write(device_path.join("mem_info_vram_total"), vram.to_string()).unwrap();
+            fs::write(device_path.join("mem_info_vram_used"), GIB.to_string()).unwrap();
+        }
+        let gpus = read_drm_gpus_at(root.path(), &parse_summary(STRIX_HALO_SUMMARY));
+        assert_eq!(gpus.iter().map(|gpu| gpu.index).collect::<Vec<_>>(), [2, 10]);
+        assert!(gpus[0].name.as_deref().unwrap().contains("8060S"));
+        assert_eq!(gpus[1].name.as_deref(), Some("NVIDIA GPU"));
+        assert_eq!(gpus[1].integrated, None);
+        assert_eq!(gpus[1].inventory_entry().compute_capability, None);
+        assert!(gpus[1].inventory_entry().uuid.is_empty());
+        // Listing a larger card must not add its discrete/unknown VRAM to RAM.
+        let primary = primary_drm_gpu(&gpus).unwrap();
+        assert_eq!(primary.index, 2);
+        let figures = memory_figures(28 * GIB, 3 * GIB, primary.integrated,
+            primary.vram_bytes, primary.vram_used_bytes);
+        assert_eq!((figures.total_gb, figures.used_gb), (32, 4));
+        assert!(gpu_summary(&gpus).unwrap().contains("NVIDIA GPU"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drm_device_aliases_do_not_duplicate_a_physical_gpu() {
+        use crate::commands::models::test_dirs::TempDir;
+        use std::{fs, os::unix::fs::symlink};
+        let root = TempDir::new("drm-alias");
+        let device = root.path().join("physical-gpu");
+        fs::create_dir(&device).unwrap();
+        fs::write(device.join("vendor"), "0x1002").unwrap();
+        fs::write(device.join("device"), "0x1586").unwrap();
+        for card in ["card4", "card1"] {
+            let card_path = root.path().join(card);
+            fs::create_dir(&card_path).unwrap();
+            symlink(&device, card_path.join("device")).unwrap();
+        }
+        let gpus = read_drm_gpus_at(root.path(), &parse_summary(STRIX_HALO_SUMMARY));
+        assert_eq!(gpus.len(), 1);
+        assert_eq!(gpus[0].index, 1);
+    }
+
     const STRIX_HALO_SUMMARY: &str = "==========
 VULKANINFO
 ==========
@@ -898,11 +1003,11 @@ GPU1:
         assert_eq!(discrete.integrated(), Some(false));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn helper_commands_are_captured_and_timed_out() {
         let _forking = crate::commands::server::FORKS.blocking_read();
-        let mut cmd = Command::new("sh");
+        let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "echo out; echo err >&2"]);
         let out = run_with_timeout(&mut cmd, Duration::from_secs(10))
             .unwrap()
@@ -912,7 +1017,7 @@ GPU1:
         assert_eq!(first_line(&out.stderr).as_deref(), Some("err"));
 
         let started = Instant::now();
-        let mut cmd = Command::new("sh");
+        let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "exec sleep 30"]);
         assert!(run_with_timeout(&mut cmd, Duration::from_millis(300))
             .unwrap()
@@ -922,5 +1027,18 @@ GPU1:
         let mut cmd = Command::new("herd-test-no-such-binary");
         let err = run_with_timeout(&mut cmd, Duration::from_secs(1)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_pipe_collection_obeys_the_original_deadline() {
+        let _forking = crate::commands::server::FORKS.blocking_read();
+        let mut cmd = Command::new("/bin/sh");
+        // The helper exits, but its short-lived child retains stdout/stderr.
+        // Waiting unconditionally for EOF would defeat the helper deadline.
+        cmd.args(["-c", "sleep 0.5 & printf out"]);
+        let started = Instant::now();
+        assert!(run_with_timeout(&mut cmd, Duration::from_millis(50)).unwrap().is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

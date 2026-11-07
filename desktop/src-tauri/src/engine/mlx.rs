@@ -97,10 +97,16 @@ impl InferenceEngine for Mlx {
         }
 
         let mut cmd = Command::new(&venv_python);
-        cmd.args(["-m", "mlx_lm.server"])
+        let settings = crate::commands::settings::get_settings_sync()?;
+        let extra = super::mlx_options::merge(
+            settings.extra_args.as_deref(),
+            config.extra_args.as_deref(),
+        )?;
+        cmd.args(crate::process::macos::python_bootstrap_args())
             .args(["--model", &config.model_path])
             .args(["--host", &config.host])
-            .args(["--port", &config.port.to_string()]);
+            .args(["--port", &config.port.to_string()])
+            .args(extra);
         Ok(cmd)
     }
 
