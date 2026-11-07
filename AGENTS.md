@@ -3,6 +3,9 @@
 The primary application is `desktop/`. Read `CLAUDE.md` for the existing project
 context, `docs/conventions.md` for desktop rules, and
 `docs/windows-process-lifecycle.md` for the Windows process contract.
+`docs/sdd/README.md` indexes the owning technical contracts for SDD-01–04.
+Private program companions own estimates, course/calendar context and historical
+checkpoints; do not copy them or raw acceptance artifacts into this public repo.
 The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
 `Windows-Nvidia/`; do not load them for desktop work.
 
