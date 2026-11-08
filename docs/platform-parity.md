@@ -87,11 +87,36 @@ and incorrectly reported no default. The third snapshot loads that data on
 mount, reports loading/errors separately and rejects stale results after path
 changes. It does not change the saved default.
 
-The final installed release's fresh Settings and service-lifecycle checks remain
-pending, as do real macOS execution and Fedora GUI/Vulkan behavior. The earlier
+At this November 6 checkpoint, the final installed release's fresh Settings and
+service-lifecycle checks remained pending, as did real macOS execution and Fedora GUI/Vulkan behavior. The earlier
 native Windows task mismatch and unsuccessful window-close recording remain failed evidence;
 they are not replaced by the automated passes. Release/package and native
 acceptance results must identify their corresponding source/build separately.
+
+## Core closeout — November 7, 2026
+
+Windows Core acceptance is complete on the product source committed as
+`aefdeaccb2d0b40e0d21d5eb6968c770d65305a0`, with the same 74-file manifest above.
+The installed release passed fresh Settings, owned task Install/Stop/Remove,
+actual sign-in serving, loaded window close, weighted model Stop and interactive
+uninstall/data-deletion/reinstall preservation. The owner accepted direct
+no-window observation plus the technical sign-in record in place of a recording;
+no visual recording is claimed for that sign-in.
+
+Native Apple Silicon regression now passes on both the baseline `7aaecf7`
+(71 tests) and completed parity revision `aefdeacc` (172 tests), with zero failed,
+ignored or filtered tests. Both frontend and locked Rust builds pass; source and
+lockfiles remain unchanged. Cargo explicitly targeted `aarch64-apple-darwin` and
+ran directly. An inherited SDK mismatch initially blocked both revisions; the
+successful run selected the existing Xcode-matched SDK only for its process.
+No global toolchain setting or product source changed.
+
+The branch meets the Core merge comparison alongside the Windows and WSL
+results above. This is not native MLX inference, launchd login/lifetime or
+Fedora GUI/Vulkan/systemd qualification; those checks remain below. Detailed
+workstation evidence stays in the private planning workspace. Temporary Windows
+test state was restored and temporary Mac SSH authorization removed. Repository
+publication remains the owner's step.
 
 ## Native startup and migration
 
@@ -129,7 +154,7 @@ that prevent verification leave the probe anonymous.
 
 ## Native qualification still required
 
-Run each target's package from the completed source revision. Confirm editable
+On macOS and native Fedora, run the package from the completed source revision. Confirm editable
 paths and HF access, download/cancel/resume and capacity refusal, safe model
 deletion, saved options, model serving, stop, window close and forced parent
 exit. Then verify native service install, login, retry, stop and removal, including

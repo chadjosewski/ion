@@ -10,10 +10,14 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 | --- | --- | --- |
 | macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Dashboard, Models, Server, Presets, Doctor, Settings; LaunchAgent autostart |
 | Linux (AMD, Vulkan) | llama.cpp via `llama-server` | Ported; tested on a 128 GB unified-memory laptop; systemd user-service autostart |
-| Windows (NVIDIA, CUDA) | llama.cpp | Desktop serving, authentication and GPU diagnostics working; Task Scheduler launcher and per-user NSIS packaging implemented, acceptance pending |
+| Windows (NVIDIA, CUDA) | llama.cpp | Windows Core accepted for the revision recorded in SDD-01; serving, lifecycle, Task Scheduler launcher and per-user NSIS packaging verified within that scope |
 | Linux (NVIDIA) | vLLM | Planned: tensor-parallel serving on multi-GPU nodes |
 
 Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
+
+The [technical design index](docs/sdd/README.md) owns the Windows Core, release
+hardening, headless/auth and vLLM/multi-model contracts. Full/Extended work and
+broader native-platform qualification remain separate from Windows Core acceptance.
 
 Usability improvements and outstanding native validation are tracked in [UI/UX follow-ups](docs/ui-ux-follow-ups.md).
 
@@ -26,7 +30,7 @@ The Windows branch includes the later Linux desktop improvements. See [Linux fea
 See [Windows serving](docs/windows-serving.md) for the pinned CUDA engine,
 engine API key and hardware checks, [process lifecycle](docs/windows-process-lifecycle.md)
 for shutdown behavior, and [Windows autostart and installation](docs/windows-autostart.md)
-for the new launcher, task controls and remaining acceptance checks.
+for the launcher, task controls and qualification boundaries.
 
 ## What it does
 

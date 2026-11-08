@@ -1,2 +1,4 @@
 # Unified diffs contain single-space context lines; preserve their exact bytes.
 patches/**/*.patch text eol=lf -whitespace
+# Technical-contract hashes identify portable LF content.
+docs/sdd/*.md text eol=lf
