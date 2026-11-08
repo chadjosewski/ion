@@ -45,9 +45,9 @@ body,
   }
 }
 
-/* Draggable titlebar spacer for titleBarStyle: Overlay.
-   Applied via inline style from TSX because Tailwind v4 can reorder custom
-   layers such that -webkit-app-region is stripped or shadowed. */
+/* macOS overlay titlebar spacers use data-tauri-drag-region and the
+   core:window:allow-start-dragging capability. Their app-region styles stay
+   inline in TSX; CSS alone does not enable Tauri window dragging. */
 
 ::-webkit-scrollbar {
   width: 8px;

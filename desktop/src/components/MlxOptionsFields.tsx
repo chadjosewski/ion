@@ -22,7 +22,6 @@ export function MlxOptionsFields({ options, onChange, onValidity, disabled, defa
         {defaults ? "Applied before each preset’s options. " : "Added after Settings; later options take precedence. "}
         Use MLX options supported by your installed version. Context, GPU-layer and thread controls for llama.cpp do not apply to MLX.
       </p>
-      <p className="text-[10px] text-orange-400">MLX has no server API-key authentication, so Herd restricts it to this computer.</p>
     </div>
   );
 }

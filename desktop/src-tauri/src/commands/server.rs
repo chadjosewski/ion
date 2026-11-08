@@ -164,17 +164,98 @@ pub(crate) async fn probe_server(
             });
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    return probe_mlx_server(host, port, find_autostart, managed).await;
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = managed;
     // A failed ownership proof never falls back to a reconnect carrying a key.
     // Public 401/403 responses still identify a running protected endpoint.
+    #[cfg(not(target_os = "macos"))]
     probe_server_public(host, port, find_autostart).await
 }
 
+#[cfg(target_os = "macos")]
+async fn probe_mlx_server(
+    host: String,
+    port: u16,
+    find_autostart: bool,
+    managed: Option<Arc<Mutex<ServerSlot>>>,
+) -> HerdResult<ServerStatus> {
+    let before = if let Some(slot) = &managed {
+        let snapshot = slot.lock().await.snapshot();
+        managed_probe_matches(&snapshot, &host, port).then_some(snapshot)
+    } else {
+        None
+    };
+    let configured = before
+        .as_ref()
+        .and_then(|state| state.config.as_ref())
+        .map(|config| config.model_path.clone());
+    // MLX advertises the resolved path, while the original --model argument
+    // selects its default model and preserves CLI adapter settings.
+    let resolved = if let Some(path) = configured.clone() {
+        tokio::time::timeout(
+            Duration::from_millis(800),
+            tokio::task::spawn_blocking(move || {
+                std::fs::canonicalize(path)
+                    .ok()
+                    .and_then(|path| path.to_str().map(String::from))
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+    } else {
+        None
+    };
+    let mut status = probe_server_public_with_model(
+        host.clone(),
+        port,
+        find_autostart,
+        configured.as_deref(),
+        resolved.as_deref(),
+    )
+    .await?;
+    // Neither a late HTTP response nor a slow path resolution can attach a
+    // previous generation's model to a replacement or stopped server.
+    if let (Some(before), Some(slot)) = (before.as_ref(), managed.as_ref()) {
+        let after = slot.lock().await.snapshot();
+        if !same_mlx_model_generation(before, &after, &host, port) {
+            status.model_id = None;
+        }
+    }
+    Ok(status)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn same_mlx_model_generation(
+    before: &ServerState,
+    after: &ServerState,
+    host: &str,
+    port: u16,
+) -> bool {
+    before.id == after.id
+        && managed_probe_matches(after, host, port)
+        && before.config.as_ref().map(|config| &config.model_path)
+            == after.config.as_ref().map(|config| &config.model_path)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 async fn probe_server_public(
     host: String,
     port: u16,
     find_autostart: bool,
+) -> HerdResult<ServerStatus> {
+    probe_server_public_with_model(host, port, find_autostart, None, None).await
+}
+
+async fn probe_server_public_with_model(
+    host: String,
+    port: u16,
+    find_autostart: bool,
+    configured_mlx_model: Option<&str>,
+    resolved_mlx_model: Option<&str>,
 ) -> HerdResult<ServerStatus> {
     let endpoint = host_port(&host, port);
     let url = format!("{}/v1/models", server_url(&host, port));
@@ -230,7 +311,11 @@ async fn probe_server_public(
             }
             bytes.extend_from_slice(&chunk);
         }
-        model_id_from_bytes(&bytes)?
+        if cfg!(target_os = "macos") {
+            mlx_model_id_from_bytes(&bytes, configured_mlx_model, resolved_mlx_model)?
+        } else {
+            model_id_from_bytes(&bytes)?
+        }
     };
 
     // The job serves this machine only.
@@ -258,6 +343,30 @@ fn model_id_from_bytes(bytes: &[u8]) -> HerdResult<Option<String>> {
         .and_then(|m| m.get("id"))
         .and_then(|id| id.as_str())
         .map(String::from))
+}
+
+/// MLX lists cached models before its configured default. List order does not
+/// identify a serving model, so unowned endpoints have no confirmed model ID.
+fn mlx_model_id_from_bytes(
+    bytes: &[u8],
+    configured: Option<&str>,
+    resolved: Option<&str>,
+) -> HerdResult<Option<String>> {
+    let body: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| HerdError::Server("The server returned an invalid model list".into()))?;
+    let Some(configured) = configured.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let matches = body
+        .get("data")
+        .and_then(|data| data.as_array())
+        .is_some_and(|models| {
+            models
+                .iter()
+                .filter_map(|model| model.get("id").and_then(|id| id.as_str()))
+                .any(|id| id == configured || resolved == Some(id))
+        });
+    Ok(matches.then(|| configured.to_string()))
 }
 
 /// Lifecycle of the server Herd manages. The UI calls this on mount to
@@ -904,7 +1013,13 @@ mod tests {
             .await
             .unwrap();
         assert!(status.running);
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(status.model_id.as_deref(), Some("fixture-model"));
+        #[cfg(target_os = "macos")]
+        assert!(
+            status.model_id.is_none(),
+            "an unowned MLX catalog does not establish the configured model"
+        );
         let request = request.await.unwrap().to_ascii_lowercase();
         assert!(!request.contains("authorization:"));
     }
@@ -929,6 +1044,116 @@ mod tests {
                 .is_err(),
             "redirect destination received a connection"
         );
+    }
+
+    #[test]
+    fn mlx_model_selection_matches_the_configured_model_not_the_first_cached_entry() {
+        let list = br#"{"data":[{"id":"cached/unrelated-model"},{"id":"/models/selected"}]}"#;
+        assert_eq!(
+            mlx_model_id_from_bytes(list, Some("/models/selected"), None)
+                .unwrap()
+                .as_deref(),
+            Some("/models/selected")
+        );
+        assert_eq!(
+            model_id_from_bytes(list).unwrap().as_deref(),
+            Some("cached/unrelated-model"),
+            "llama.cpp parsing is unchanged"
+        );
+        assert!(mlx_model_id_from_bytes(list, Some("/models/missing"), None)
+            .unwrap()
+            .is_none());
+        assert!(mlx_model_id_from_bytes(list, None, None).unwrap().is_none());
+        assert!(
+            mlx_model_id_from_bytes(br#"{"data":[{"id":"cached/only-model"}]}"#, None, None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mlx_resolved_match_preserves_the_original_cli_path_for_default_adapter_settings() {
+        let list =
+            br#"{"data":[{"id":"cached/unrelated-model"},{"id":"/volumes/models/selected"}]}"#;
+        assert_eq!(
+            mlx_model_id_from_bytes(
+                list,
+                Some("/models/selected-link"),
+                Some("/volumes/models/selected")
+            )
+            .unwrap()
+            .as_deref(),
+            Some("/models/selected-link")
+        );
+        assert!(mlx_model_id_from_bytes(
+            list,
+            Some("/models/selected-link"),
+            Some("/volumes/models/other")
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn mlx_model_identity_is_discarded_after_a_generation_model_endpoint_or_phase_change() {
+        let before = ServerState {
+            id: 7,
+            phase: ServerPhase::Ready,
+            pid: Some(42),
+            stop_error: None,
+            config: Some(ServerConfig {
+                model_path: "/models/selected".into(),
+                host: "127.0.0.1".into(),
+                port: 8080,
+                ctx_size: None,
+                n_gpu_layers: None,
+                threads: None,
+                extra_args: None,
+            }),
+        };
+        assert!(same_mlx_model_generation(
+            &before,
+            &before,
+            "127.0.0.1",
+            8080
+        ));
+        for change in ["generation", "model", "endpoint", "stopped", "stopping"] {
+            let mut after = before.clone();
+            match change {
+                "generation" => after.id += 1,
+                "model" => after.config.as_mut().unwrap().model_path = "/models/other".into(),
+                "endpoint" => after.config.as_mut().unwrap().port = 9000,
+                "stopped" => after.phase = ServerPhase::Stopped,
+                _ => after.phase = ServerPhase::Stopping,
+            }
+            assert!(
+                !same_mlx_model_generation(&before, &after, "127.0.0.1", 8080),
+                "{change}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mlx_http_probe_selects_the_confirmed_configured_model_from_a_multi_model_list() {
+        let (port, request) = http_probe_fixture(
+            "200 OK",
+            r#"{"data":[{"id":"cached/unrelated-model"},{"id":"/models/selected"}]}"#,
+            "Content-Type: application/json\r\n",
+        )
+        .await;
+        let status = probe_server_public_with_model(
+            "127.0.0.1".into(),
+            port,
+            false,
+            Some("/models/selected"),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(status.running);
+        assert_eq!(status.model_id.as_deref(), Some("/models/selected"));
+        request.await.unwrap();
     }
 
     #[test]

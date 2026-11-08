@@ -15,6 +15,12 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 
 Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
 
+Usability improvements and outstanding native validation are tracked in [UI/UX follow-ups](docs/ui-ux-follow-ups.md).
+
+The [Mac capstone handoff](docs/mac-capstone-handoff.md) records the November 7–8
+desktop additions, source manifest, verification evidence and remaining acceptance
+work for the AI Accelerator project.
+
 The Windows branch includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the remaining Windows milestones.
 
 See [Windows serving](docs/windows-serving.md) for the pinned CUDA engine,
@@ -24,15 +30,16 @@ for the new launcher, task controls and remaining acceptance checks.
 
 ## What it does
 
-- **Models** — browse a catalog, filter quantizations, cancel downloads and resume retained GGUF partials. Deletion names preset and autostart references, and refuses models currently serving or any deletion during a download. Configurable models folder (default `~/models`).
+- **Models** — browse a catalog, filter quantizations, cancel downloads and resume retained GGUF partials. Preparing, progress and final results stay visible beside the download action. Deletion names preset and autostart references, and refuses models currently serving or any deletion during a download. Configurable models folder (default `~/models`).
 - **Dashboard** — server controls and quick actions, with memory readings refreshed while the page is open.
+- **Context guidance** — model metadata, server context settings and a conservative pre-load memory-fit estimate are shown separately. Estimates are advisory, can be unavailable, and do not change server configuration.
 - **Server** — start, stop and restart the engine as a supervised subprocess with live log streaming, Starting/Ready/Stopping states, a port check and stop-on-quit. Engine-specific launch options.
 - **Presets** — saved model and server configurations, a default preset, one-click launch.
 - **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, organized by the setup journey.
 - **Settings** — edit model, engine, settings and preset locations; save or clear the shared Hugging Face token. See [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for migration and recovery behavior.
 - **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, and a per-user Windows scheduled task. Windows runs a saved preset without a Herd window; Settings can install, inspect, stop and remove its task. Task status does not establish that the model endpoint is ready.
 - **API** — `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect.
-- **Open chat** — open llama-server's built-in browser chat from the Dashboard or Server page. Herd no longer depends on Traveller AI; MLX users connect an API client.
+- **Chat access** — **Open chat** opens llama-server's built-in browser chat. On Mac, **Connect a chat client** shows the actual MLX API endpoint and a confirmed model ID for the model used to start the server, with copyable fields and connection guidance. Both actions are available from Dashboard and Server; Herd does not require Traveller AI.
 
 ## Architecture
 

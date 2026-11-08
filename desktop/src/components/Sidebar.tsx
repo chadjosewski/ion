@@ -78,7 +78,9 @@ export function Sidebar() {
 
   return (
     <aside className="w-[220px] bg-zinc-950 border-r border-zinc-800 flex flex-col flex-shrink-0">
-      {overlayTitleBar && <div style={dragStyle} className="h-9 w-full" />}
+      {overlayTitleBar && (
+        <div data-tauri-drag-region style={dragStyle} className="h-9 w-full shrink-0" />
+      )}
 
       <div style={noDragStyle} className="px-5 py-4 border-b border-zinc-800/50">
         <div className="flex items-center gap-2.5">

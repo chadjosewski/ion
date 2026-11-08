@@ -37,6 +37,9 @@ pub struct ModelEntry {
     pub incomplete: Option<String>,
     /// A download is writing part of it now, so it cannot be deleted yet.
     pub downloading: bool,
+    /// Context tokens declared by the local model metadata, when available.
+    pub context_length: Option<u64>,
+    pub kv_cache_bytes_per_token: Option<u64>,
 }
 
 impl ModelEntry {
@@ -45,6 +48,8 @@ impl ModelEntry {
             model,
             incomplete: None,
             downloading: false,
+            context_length: None,
+            kv_cache_bytes_per_token: None,
         }
     }
 }
@@ -64,6 +69,8 @@ pub struct CatalogEntry {
     pub display_name: String,
     pub size_estimate: String,
     pub description: String,
+    /// Context tokens declared by the published default configuration, not a RAM-fit estimate.
+    pub context_length: Option<u64>,
     /// GGUF quant tags offered for this repo (first is the default). Empty for MLX.
     pub quants: Vec<String>,
 }
@@ -81,6 +88,7 @@ struct HfTreeEntry {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct DownloadProgress {
+    pub request_id: Option<String>,
     pub repo_id: String,
     pub current_file: String,
     pub file_index: usize,
@@ -93,12 +101,15 @@ pub struct DownloadProgress {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct DownloadFinished {
+    pub request_id: Option<String>,
     pub repo_id: String,
     pub local_path: String,
+    pub already_present: bool,
 }
 
 #[derive(Debug, Serialize, Clone)]
 pub struct DownloadErrorEvent {
+    pub request_id: Option<String>,
     pub repo_id: String,
     pub message: String,
 }
@@ -108,7 +119,7 @@ pub struct DownloadErrorEvent {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DownloadOutcome {
     /// Every selected file is in place under `local_path`.
-    Finished { local_path: String },
+    Finished { local_path: String, already_present: bool },
     /// llama.cpp with no quant filter, which fetches every file in the repo:
     /// nothing was downloaded. Show the size, then call again with `confirm_all`.
     ConfirmAll { total_files: usize, total_bytes: u64 },
@@ -195,17 +206,22 @@ fn part_key(repo_path: &str) -> String {
 /// Discovery shows their models as downloading, and deletes leave them alone.
 static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-static DOWNLOADS: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+struct ActiveDownload {
+    request_id: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+static DOWNLOADS: Mutex<Option<ActiveDownload>> = Mutex::new(None);
 
 /// A whole download, including metadata requests, MLX and gaps between files.
 /// Register under the same mutex used to save paths, before resolving the root.
 struct DownloadActivity<'a> {
-    registry: &'a Mutex<Option<Arc<AtomicBool>>>,
+    registry: &'a Mutex<Option<ActiveDownload>>,
     cancel: Arc<AtomicBool>,
 }
 
 impl<'a> DownloadActivity<'a> {
-    fn begin(registry: &'a Mutex<Option<Arc<AtomicBool>>>) -> HerdResult<Self> {
+    fn begin(registry: &'a Mutex<Option<ActiveDownload>>, request_id: Option<&str>) -> HerdResult<Self> {
         let _storage = crate::paths::storage_mutex()
             .lock()
             .map_err(|_| HerdError::System("path storage lock is poisoned; restart Herd".into()))?;
@@ -215,7 +231,7 @@ impl<'a> DownloadActivity<'a> {
             return Err(HerdError::Server("A model download is already active. Cancel it or wait for it to finish.".into()));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *active = Some(cancel.clone());
+        *active = Some(ActiveDownload { request_id: request_id.map(str::to_owned), cancel: cancel.clone() });
         Ok(Self { registry, cancel })
     }
 }
@@ -223,7 +239,7 @@ impl<'a> DownloadActivity<'a> {
 impl Drop for DownloadActivity<'_> {
     fn drop(&mut self) {
         let mut active = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-        if active.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) {
+        if active.as_ref().is_some_and(|download| Arc::ptr_eq(&download.cancel, &self.cancel)) {
             *active = None;
         }
     }
@@ -542,7 +558,16 @@ pub async fn list_models() -> HerdResult<Vec<ModelEntry>> {
 }
 
 pub(crate) fn list_models_sync() -> HerdResult<Vec<ModelEntry>> {
-    model_inventory().map(|(_, models)| models)
+    model_inventory().map(|(_, mut models)| {
+        for model in &mut models {
+            if model.incomplete.is_none() && !model.downloading {
+                model.context_length = crate::model_context::read_context_length(Path::new(&model.path));
+                model.kv_cache_bytes_per_token = crate::commands::model_memory::mlx_kv_bytes_per_token(Path::new(&model.path))
+                    .or_else(|| crate::model_context::read_gguf_kv_bytes_per_token(Path::new(&model.path)));
+            }
+        }
+        models
+    })
 }
 
 pub(crate) fn model_inventory() -> HerdResult<(PathBuf, Vec<ModelEntry>)> {
@@ -1045,22 +1070,25 @@ pub async fn download_model(
     repo_id: String,
     quant: Option<String>,
     confirm_all: Option<bool>,
+    request_id: Option<String>,
 ) -> HerdResult<DownloadOutcome> {
-    let download = tokio::task::spawn_blocking(|| DownloadActivity::begin(&DOWNLOADS))
+    let registration_id = request_id.clone();
+    let download = tokio::task::spawn_blocking(move || DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref()))
         .await
         .map_err(|e| HerdError::System(format!("download registration stopped: {e}")))??;
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let result = do_download(&app, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), &download.cancel).await;
+    let result = do_download(&app, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
     if let Err(HerdError::Cancelled) = result {
-        let _ = app.emit("download://cancelled", serde_json::json!({ "repo_id": repo_id }));
+        let _ = app.emit("download://cancelled", serde_json::json!({ "repo_id": repo_id, "request_id": request_id }));
         return Ok(DownloadOutcome::Cancelled);
     }
     if let Err(e) = &result {
         let _ = app.emit(
             "download://error",
             DownloadErrorEvent {
+                request_id: request_id.clone(),
                 repo_id: repo_id.clone(),
                 // Shown as is: without the "server request failed" prefix.
                 message: match e {
@@ -1075,14 +1103,20 @@ pub async fn download_model(
 
 /// Stop the running download, keeping what it has written.
 #[tauri::command]
-pub fn cancel_download() {
-    request_cancel(&DOWNLOADS);
+pub fn cancel_download(request_id: Option<String>) -> bool {
+    request_cancel(&DOWNLOADS, request_id.as_deref())
 }
 
-fn request_cancel(registry: &Mutex<Option<Arc<AtomicBool>>>) {
-    if let Some(flag) = registry.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        flag.store(true, Ordering::Release);
+fn request_cancel(registry: &Mutex<Option<ActiveDownload>>, request_id: Option<&str>) -> bool {
+    if let Some(download) = registry.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        // Legacy callers may omit the ID. A tracked UI cancellation only
+        // applies to its own request, even if it arrives after another starts.
+        if request_id.is_none() || request_id == download.request_id.as_deref() {
+            download.cancel.store(true, Ordering::Release);
+            return true;
+        }
     }
+    false
 }
 
 /// `Cancelled` once `cancel_download` has been called.
@@ -1179,6 +1213,7 @@ struct PlannedFile<'a> {
 /// Download progress across all files, reported as `download://progress`.
 struct Progress<'a> {
     app: &'a AppHandle,
+    request_id: Option<&'a str>,
     repo_id: &'a str,
     total_files: usize,
     overall_total: u64,
@@ -1190,6 +1225,7 @@ impl Progress<'_> {
         let _ = self.app.emit(
             "download://progress",
             DownloadProgress {
+                request_id: self.request_id.map(str::to_owned),
                 repo_id: self.repo_id.to_string(),
                 current_file: file.to_string(),
                 file_index: index,
@@ -1218,6 +1254,7 @@ async fn do_download(
     repo_id: &str,
     quant: Option<&str>,
     confirm_all: bool,
+    request_id: Option<&str>,
     cancel: &AtomicBool,
 ) -> HerdResult<DownloadOutcome> {
     check_cancel(cancel)?;
@@ -1292,6 +1329,7 @@ async fn do_download(
         None => direct_file_step(file),
     }).collect();
     let needed = bytes_still_needed(&files, &steps)?;
+    let already_present = all_files_present(&steps)?;
     let total_files = files.len();
     let overall_total = files.iter().try_fold(0u64, |total, file| {
         total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
@@ -1314,6 +1352,7 @@ async fn do_download(
     let _ = app.emit(
         "download://started",
         serde_json::json!({
+            "request_id": request_id,
             "repo_id": repo_id,
             "total_files": total_files,
             "overall_bytes_total": overall_total,
@@ -1328,6 +1367,7 @@ async fn do_download(
 
     let mut progress = Progress {
         app,
+        request_id,
         repo_id,
         total_files,
         overall_total,
@@ -1358,11 +1398,13 @@ async fn do_download(
     let _ = app.emit(
         "download://finished",
         DownloadFinished {
+            request_id: request_id.map(str::to_owned),
             repo_id: repo_id.to_string(),
             local_path: local_path.clone(),
+            already_present,
         },
     );
-    Ok(DownloadOutcome::Finished { local_path })
+    Ok(DownloadOutcome::Finished { local_path, already_present })
 }
 
 fn create_download_target(target: &Path) -> HerdResult<()> {
@@ -1439,6 +1481,15 @@ enum FileStep {
     Resume(u64),
     /// Fetch it from the start.
     Fetch,
+}
+
+/// No files need fetching or publishing. This is a repository size/manifest
+/// comparison, not a content hash or model-load integrity check.
+fn all_files_present(steps: &[FileStep]) -> HerdResult<bool> {
+    if steps.is_empty() {
+        return Err(HerdError::Server("The repository lists no downloadable files. Check the repository ID and try another model.".into()));
+    }
+    Ok(steps.iter().all(|step| *step == FileStep::Done))
 }
 
 /// The step for `file`. A `.part` counts only when the manifest says it holds
@@ -1987,12 +2038,12 @@ mod tests {
     #[test]
     fn download_activity_is_singleton_and_releases_on_error() {
         let registry = Mutex::new(None);
-        let first = DownloadActivity::begin(&registry).unwrap();
+        let first = DownloadActivity::begin(&registry, None).unwrap();
         assert!(registry.lock().unwrap().is_some());
-        assert!(DownloadActivity::begin(&registry).is_err());
+        assert!(DownloadActivity::begin(&registry, None).is_err());
         drop(first);
         let result = (|| -> HerdResult<()> {
-            let _download = DownloadActivity::begin(&registry)?;
+            let _download = DownloadActivity::begin(&registry, None)?;
             Err(HerdError::System("metadata request failed".into()))
         })();
         assert!(result.is_err());
@@ -2002,25 +2053,42 @@ mod tests {
     #[test]
     fn idle_and_old_cancellation_cannot_poison_the_next_download() {
         let registry = Mutex::new(None);
-        request_cancel(&registry);
-        let first = DownloadActivity::begin(&registry).unwrap();
+        request_cancel(&registry, None);
+        let first = DownloadActivity::begin(&registry, None).unwrap();
         assert!(check_cancel(&first.cancel).is_ok());
         let old_flag = first.cancel.clone();
-        request_cancel(&registry);
+        request_cancel(&registry, None);
         assert!(matches!(check_cancel(&first.cancel), Err(HerdError::Cancelled)));
         // Cancellation is a request, not completion: admission stays occupied.
-        assert!(DownloadActivity::begin(&registry).is_err());
+        assert!(DownloadActivity::begin(&registry, None).is_err());
         drop(first);
-        let next = DownloadActivity::begin(&registry).unwrap();
+        let next = DownloadActivity::begin(&registry, None).unwrap();
         old_flag.store(true, Ordering::Release);
         assert!(check_cancel(&next.cancel).is_ok());
+    }
+
+    #[test]
+    fn download_cancellation_only_targets_its_request() {
+        let registry = Mutex::new(None);
+        let first = DownloadActivity::begin(&registry, Some("first")).unwrap();
+        request_cancel(&registry, Some("other"));
+        assert!(check_cancel(&first.cancel).is_ok());
+        request_cancel(&registry, Some("first"));
+        assert!(matches!(check_cancel(&first.cancel), Err(HerdError::Cancelled)));
+        drop(first);
+        let next = DownloadActivity::begin(&registry, Some("next")).unwrap();
+        request_cancel(&registry, Some("first"));
+        assert!(check_cancel(&next.cancel).is_ok());
+        // Existing callers without an ID retain the original cancel behavior.
+        request_cancel(&registry, None);
+        assert!(matches!(check_cancel(&next.cancel), Err(HerdError::Cancelled)));
     }
 
     #[tokio::test]
     async fn download_activity_releases_on_cancellation() {
         let registry = Mutex::new(None);
         let work = async {
-            let _download = DownloadActivity::begin(&registry).unwrap();
+            let _download = DownloadActivity::begin(&registry, None).unwrap();
             std::future::pending::<()>().await;
         };
         assert!(tokio::time::timeout(Duration::from_millis(20), work).await.is_err());
@@ -2036,7 +2104,7 @@ mod tests {
             let (done_tx, done_rx) = std::sync::mpsc::channel();
             let shared = &registry;
             scope.spawn(move || {
-                let _download = DownloadActivity::begin(shared).unwrap();
+                let _download = DownloadActivity::begin(shared, None).unwrap();
                 ready_tx.send(()).unwrap();
                 done_rx.recv().unwrap();
             });
@@ -2715,6 +2783,30 @@ mod tests {
         assert!(!dir.path().join("unknown.safetensors").exists());
     }
 
+    #[test]
+    fn download_noop_requires_a_nonempty_plan_of_complete_files() {
+        let dir = TempDir::new("download-noop");
+        let file = PlannedFile {
+            repo_path: "weights.safetensors",
+            local: dir.path().join("weights.safetensors"),
+            size: Some(10),
+            oid: None,
+        };
+        write_file(&file.local, 10);
+        let complete = [direct_file_step(&file)];
+        assert!(all_files_present(&complete).unwrap());
+        assert_eq!(bytes_still_needed(std::slice::from_ref(&file), &complete).unwrap(), 0);
+
+        // An incomplete MLX file must restart, even when it already exists.
+        write_file(&file.local, 3);
+        let incomplete = [direct_file_step(&file)];
+        assert!(!all_files_present(&incomplete).unwrap());
+        assert_eq!(bytes_still_needed(std::slice::from_ref(&file), &incomplete).unwrap(), 10);
+        assert!(!all_files_present(&[FileStep::Rename]).unwrap());
+        assert!(!all_files_present(&[FileStep::Resume(3)]).unwrap());
+        assert!(all_files_present(&[]).is_err());
+    }
+
     #[tokio::test]
     async fn mlx_rejects_changed_response_size_before_truncating_existing_files() {
         let dir = TempDir::new("mlx-response-size");
@@ -2871,6 +2963,15 @@ mod tests {
 
     #[test]
     fn download_outcome_json() {
+        for already_present in [false, true] {
+            assert_eq!(
+                serde_json::to_value(DownloadOutcome::Finished {
+                    local_path: "/models/owner__repo".into(),
+                    already_present,
+                }).unwrap(),
+                serde_json::json!({"status": "finished", "local_path": "/models/owner__repo", "already_present": already_present})
+            );
+        }
         assert_eq!(
             serde_json::to_value(DownloadOutcome::Cancelled).unwrap(),
             serde_json::json!({"status": "cancelled"})
@@ -2892,10 +2993,12 @@ mod tests {
             },
             incomplete: Some("missing shard 2 of 2".into()),
             downloading: true,
+            context_length: None,
+            kv_cache_bytes_per_token: None,
         };
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
-            serde_json::json!({"name": "m", "path": "/m.gguf", "size_bytes": 1, "incomplete": "missing shard 2 of 2", "downloading": true})
+            serde_json::json!({"name": "m", "path": "/m.gguf", "size_bytes": 1, "incomplete": "missing shard 2 of 2", "downloading": true, "context_length": null, "kv_cache_bytes_per_token": null})
         );
     }
 

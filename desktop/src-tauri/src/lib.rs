@@ -6,6 +6,7 @@ mod error;
 mod hf_auth;
 mod launcher;
 mod net;
+mod model_context;
 mod paths;
 mod process;
 mod state;

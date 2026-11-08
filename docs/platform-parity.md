@@ -1,5 +1,13 @@
 # Desktop platform parity
 
+**November 8 documentation update:** Native macOS spot-checks were recorded on
+November 7, followed by a fresh Mac frontend build, five regression scripts and
+187 Rust tests on November 8. See the [Mac capstone handoff](mac-capstone-handoff.md)
+for their exact scope and source identity. These later results supersede the
+blanket Mac-unavailable status below only for the checks they cover. They do not
+complete native service, forced-exit, packaging or cross-platform qualification.
+The November 6 snapshot and its pending checks below remain a historical record.
+
 The owner requires macOS and Linux to receive the completed Windows desktop
 features before the next platform test passes. This applies to the shared
 `desktop/` application, including its native adapters. The legacy shell TUIs

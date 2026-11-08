@@ -1,5 +1,6 @@
 pub mod doctor;
 pub mod models;
+pub(crate) mod model_memory;
 pub mod presets;
 pub mod server;
 pub mod settings;

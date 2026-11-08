@@ -18,7 +18,6 @@ export default function App() {
   const server = useAppStore((s) => s.server);
   const applyServerState = useAppStore((s) => s.applyServerState);
   const applyServerExit = useAppStore((s) => s.applyServerExit);
-  const setDownload = useAppStore((s) => s.setDownload);
   const patchDownload = useAppStore((s) => s.patchDownload);
   const platform = useAppStore((s) => s.platform);
   const setPlatform = useAppStore((s) => s.setPlatform);
@@ -142,23 +141,20 @@ export default function App() {
 
     unlisteners.push(
       events.onDownloadStarted((evt) => {
-        setDownload({
+        patchDownload(evt.request_id, {
           repo_id: evt.repo_id,
-          current_file: "",
-          file_index: 0,
           total_files: evt.total_files,
-          bytes_done: 0,
-          bytes_total: 0,
-          overall_bytes_done: 0,
           overall_bytes_total: evt.overall_bytes_total,
           status: "downloading",
+          stage: "transferring",
         });
       })
     );
 
     unlisteners.push(
       events.onDownloadProgress((evt) => {
-        patchDownload({
+        patchDownload(evt.request_id, {
+          stage: "transferring",
           current_file: evt.current_file,
           file_index: evt.file_index,
           total_files: evt.total_files,
@@ -171,20 +167,20 @@ export default function App() {
     );
 
     unlisteners.push(
-      events.onDownloadFinished(() => {
-        patchDownload({ status: "finished" });
+      events.onDownloadFinished((evt) => {
+        patchDownload(evt.request_id, { status: "finished", already_present: evt.already_present });
       })
     );
 
     unlisteners.push(
       events.onDownloadError((evt) => {
-        patchDownload({ status: "error", error: evt.message });
+        patchDownload(evt.request_id, { status: "error", error: evt.message });
       })
     );
 
     unlisteners.push(
-      events.onDownloadCancelled(() => {
-        patchDownload({ status: "cancelled" });
+      events.onDownloadCancelled((evt) => {
+        patchDownload(evt.request_id, { status: "cancelled" });
       })
     );
 
@@ -193,7 +189,7 @@ export default function App() {
         p.then((unlisten) => unlisten()).catch(() => {});
       });
     };
-  }, [setDownload, patchDownload]);
+  }, [patchDownload]);
 
   // Nothing OS- or engine-specific renders until the platform is known.
   if (!platform && !platformError) {
@@ -211,22 +207,26 @@ export default function App() {
   return (
     <div className="flex h-screen bg-zinc-900 text-zinc-100 overflow-hidden">
       <Sidebar />
-      <main className="flex-1 overflow-y-auto">
-        {overlayTitleBar && <div style={dragStyle} className="h-9 w-full" />}
-        {platformError && (
-          <div className="px-8 pt-6">
-            <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-              Herd could not detect the platform, so engine-specific labels and options are
-              hidden. Restart Herd to try again. ({platformError})
-            </div>
-          </div>
+      <main className="flex flex-1 min-w-0 flex-col">
+        {overlayTitleBar && (
+          <div data-tauri-drag-region style={dragStyle} className="h-9 w-full shrink-0" />
         )}
-        {page === "dashboard" && <Dashboard />}
-        {page === "models" && <Models />}
-        {page === "server" && <Server />}
-        {page === "presets" && <Presets />}
-        {page === "doctor" && <Doctor />}
-        {page === "settings" && <Settings />}
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          {platformError && (
+            <div className="px-8 pt-6">
+              <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
+                Herd could not detect the platform, so engine-specific labels and options are
+                hidden. Restart Herd to try again. ({platformError})
+              </div>
+            </div>
+          )}
+          {page === "dashboard" && <Dashboard />}
+          {page === "models" && <Models />}
+          {page === "server" && <Server />}
+          {page === "presets" && <Presets />}
+          {page === "doctor" && <Doctor />}
+          {page === "settings" && <Settings />}
+        </div>
       </main>
     </div>
   );

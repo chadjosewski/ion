@@ -834,6 +834,7 @@ fn catalog_entry(
     name: &str,
     size: &str,
     desc: &str,
+    context_length: u64,
     quants: &[&str],
 ) -> CatalogEntry {
     CatalogEntry {
@@ -841,6 +842,7 @@ fn catalog_entry(
         display_name: name.into(),
         size_estimate: size.into(),
         description: desc.into(),
+        context_length: Some(context_length),
         quants: quants.iter().map(|q| q.to_string()).collect(),
     }
 }
@@ -972,6 +974,8 @@ impl InferenceEngine for LlamaCpp {
                     state.to_string()
                 }),
                 downloading,
+                context_length: None,
+                kv_cache_bytes_per_token: None,
             });
         }
 
@@ -1001,18 +1005,24 @@ impl InferenceEngine for LlamaCpp {
                 },
                 incomplete: (!missing.is_empty()).then(|| describe_missing(&missing, total)),
                 downloading,
+                context_length: None,
+                kv_cache_bytes_per_token: None,
             });
         }
         Ok(out)
     }
 
     fn catalog() -> Vec<CatalogEntry> {
+        // Published config.json max_position_embeddings, checked 2026-11-08.
+        // Qwen values are default configs, excluding optional YaRN extensions.
         vec![
             catalog_entry(
                 "ggml-org/gpt-oss-120b-GGUF",
                 "gpt-oss 120B",
                 "~63 GB",
                 "Primary target for 128 GB unified memory. Strong reasoning, MoE speed.",
+                // https://huggingface.co/openai/gpt-oss-120b/blob/main/config.json
+                131_072,
                 &["mxfp4"],
             ),
             catalog_entry(
@@ -1020,6 +1030,8 @@ impl InferenceEngine for LlamaCpp {
                 "Llama 3.3 70B Instruct",
                 "~43 GB (Q4_K_M)",
                 "Broad instruction following, excellent general model.",
+                // https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit/blob/main/config.json
+                131_072,
                 &["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
             ),
             catalog_entry(
@@ -1027,6 +1039,8 @@ impl InferenceEngine for LlamaCpp {
                 "Qwen3 30B A3B",
                 "~19 GB (Q4_K_M)",
                 "Fast MoE reasoning model. Good for quick iterations.",
+                // https://huggingface.co/Qwen/Qwen3-30B-A3B/blob/main/config.json
+                40_960,
                 &["Q4_K_M", "Q6_K", "Q8_0"],
             ),
             catalog_entry(
@@ -1034,6 +1048,8 @@ impl InferenceEngine for LlamaCpp {
                 "gpt-oss 20B",
                 "~12 GB",
                 "Small sibling of gpt-oss 120B. Low latency.",
+                // https://huggingface.co/openai/gpt-oss-20b/blob/main/config.json
+                131_072,
                 &["mxfp4"],
             ),
             catalog_entry(
@@ -1041,6 +1057,8 @@ impl InferenceEngine for LlamaCpp {
                 "Qwen 2.5 Coder 14B",
                 "~9 GB (Q4_K_M)",
                 "Code-specialized 14B model from Qwen (Nov 2024).",
+                // https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct/blob/main/config.json
+                32_768,
                 &["Q4_K_M", "Q6_K", "Q8_0"],
             ),
             catalog_entry(
@@ -1048,6 +1066,8 @@ impl InferenceEngine for LlamaCpp {
                 "Llama 3.1 8B Instruct",
                 "~5 GB (Q4_K_M)",
                 "Fast 8B model, widely compatible. Smallest memory footprint.",
+                // https://huggingface.co/mlx-community/Meta-Llama-3.1-8B-Instruct-4bit/blob/main/config.json
+                131_072,
                 &["Q4_K_M", "Q8_0"],
             ),
         ]

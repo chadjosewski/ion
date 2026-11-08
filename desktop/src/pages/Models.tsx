@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MemoryContextEstimate, useContextCapacity } from "../components/ContextCapacity";
 import { api, type LocalModel } from "../api/tauri";
 import { useAppStore, type DownloadState } from "../store/appStore";
+
+let nextDownloadRequest = 0;
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -17,6 +20,7 @@ interface PendingAll {
 }
 
 export function Models() {
+  const capacity = useContextCapacity();
   const models = useAppStore((s) => s.models);
   const setModels = useAppStore((s) => s.setModels);
   const catalog = useAppStore((s) => s.catalog);
@@ -49,10 +53,11 @@ export function Models() {
   const [usesAcknowledged, setUsesAcknowledged] = useState(false);
   const [incomplete, setIncomplete] = useState<LocalModel[]>([]);
   const [pendingAll, setPendingAll] = useState<PendingAll | null>(null);
-  const [sizing, setSizing] = useState(false);
   const [checkingUsage, setCheckingUsage] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const downloadRequest = useRef(false);
+  const downloadRequest = useRef<string | null>(null);
+  const confirmationRevision = useRef(0);
+  const downloadFeedbackRef = useRef<HTMLDivElement>(null);
   const usageRequest = useRef(0);
 
   // The store keeps loadable models only (the Server and Presets pickers read
@@ -124,10 +129,15 @@ export function Models() {
     return () => { usageRequest.current += 1; };
   }, [pathsRevision, pathsBusy]);
 
-  // Another repo or filter needs a new size check before a whole-repo download
+  // A changed selection or destination needs a fresh whole-repo size check.
   useEffect(() => {
+    confirmationRevision.current += 1;
     setPendingAll(null);
-  }, [customRepo, customQuant, selectedRepo, selectedQuant]);
+  }, [customRepo, customQuant, selectedRepo, selectedQuant, pathsRevision, pathsBusy]);
+
+  useEffect(() => {
+    if (download) downloadFeedbackRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [download?.request_id, download?.status]);
 
   const totalSize = useMemo(
     () => [...models, ...incomplete].reduce((a, m) => a + m.size_bytes, 0),
@@ -197,31 +207,16 @@ export function Models() {
       setError("Pick a catalog entry or enter a custom repo id");
       return;
     }
-    downloadRequest.current = true;
+    const requestId = `${Date.now()}-${++nextDownloadRequest}`;
+    const revision = store.pathsRevision;
+    const confirmation = confirmationRevision.current;
+    downloadRequest.current = requestId;
     setError(null);
-
-    // With no quant filter a GGUF repo downloads every file: the first click
-    // fetches the total size, the confirming second click starts the download.
+    setCancelling(false);
     const confirmed = quant === null && pendingAll?.repo === repo;
-    if (isLlama && quant === null && !confirmed) {
-      setDownload(null);
-      setSizing(true);
-      try {
-        const outcome = await api.downloadModel(repo, null);
-        if (outcome.status === "confirm_all") {
-          setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
-        }
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSizing(false);
-        downloadRequest.current = false;
-      }
-      return;
-    }
-
     setPendingAll(null);
     const pendingDownload: DownloadState = {
+      request_id: requestId,
       repo_id: repo,
       current_file: "",
       file_index: 0,
@@ -231,40 +226,57 @@ export function Models() {
       overall_bytes_done: 0,
       overall_bytes_total: 0,
       status: "downloading",
+      stage: "preparing",
     };
     setDownload(pendingDownload);
     try {
-      const outcome = await api.downloadModel(repo, quant, confirmed);
-      // The backend asks for the size check itself when the engine was not
-      // known here (platform detection failed): confirm, then click again.
+      const outcome = await api.downloadModel(repo, quant, confirmed, requestId);
+      const current = useAppStore.getState();
+      if (current.download?.request_id !== requestId) return;
       if (outcome.status === "confirm_all") {
+        // No transfer has happened. Only the unchanged selection/destination
+        // may reuse this size check for its explicit confirming click.
         setDownload(null);
-        setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+        if (revision === current.pathsRevision && !current.pathsBusy && confirmation === confirmationRevision.current) {
+          setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+        }
       } else if (outcome.status === "cancelled") {
-        useAppStore.getState().patchDownload({ status: "cancelled" });
+        current.patchDownload(requestId, { status: "cancelled" });
+      } else {
+        // IPC is authoritative even when a terminal event was missed.
+        current.patchDownload(requestId, { status: "finished", already_present: outcome.already_present });
       }
     } catch (e) {
-      const current = useAppStore.getState().download;
-      if (current === pendingDownload) {
-        // Admission can fail before the backend emits download://error.
-        // Only finish our optimistic record; a newer request owns its state.
-        useAppStore.getState().patchDownload({ status: "error", error: String(e) });
-      } else if (current?.status !== "error") {
-        setError(String(e));
+      const current = useAppStore.getState();
+      if (current.download?.request_id === requestId && current.download.status !== "error") {
+        current.patchDownload(requestId, { status: "error", error: String(e) });
       }
     } finally {
-      downloadRequest.current = false;
+      if (downloadRequest.current === requestId) downloadRequest.current = null;
     }
   };
 
   const handleCancelDownload = async () => {
-    if (cancelling || useAppStore.getState().download?.status !== "downloading") return;
+    const current = useAppStore.getState().download;
+    if (cancelling || current?.status !== "downloading") return;
+    const requestId = current.request_id;
     setCancelling(true);
+    useAppStore.getState().patchDownload(requestId, { error: undefined });
     try {
-      await api.cancelDownload();
+      // Admission registers in a blocking worker. A click during preparation
+      // may arrive first, so retry only this request until it is acknowledged.
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const active = useAppStore.getState().download;
+        if (active?.request_id !== requestId || active.status !== "downloading") return;
+        if (await api.cancelDownload(requestId)) return;
+        if (attempt < 19) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      throw new Error("The download is still preparing. Try Cancel download again.");
     } catch (e) {
-      setError(`Could not cancel the download. ${String(e)}`);
-      setCancelling(false);
+      if (useAppStore.getState().download?.request_id === requestId) {
+        useAppStore.getState().patchDownload(requestId, { error: `Could not cancel the download. ${String(e)}` });
+        setCancelling(false);
+      }
     }
   };
 
@@ -273,6 +285,68 @@ export function Models() {
       ? Math.round((download.overall_bytes_done / download.overall_bytes_total) * 100)
       : 0
     : 0;
+
+  const downloadFeedback = download && (
+    <div ref={downloadFeedbackRef} role={download.status === "error" ? "alert" : "status"}
+      aria-live="polite" className="bg-zinc-900/60 border border-zinc-700 rounded-lg p-4 mt-3">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-xs mono break-all text-zinc-400">{download.repo_id}</div>
+          <div className={`text-sm font-medium mt-1 ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}>
+            {download.status === "finished"
+              ? download.already_present
+                ? "Already downloaded — checked against repository file sizes."
+                : "Download complete."
+              : download.status === "error"
+              ? "Download failed."
+              : download.status === "cancelled"
+              ? "Download cancelled."
+              : download.stage === "preparing"
+              ? "Preparing download — checking repository files and available space…"
+              : "Downloading model files…"}
+          </div>
+        </div>
+        {download.status === "downloading" ? (
+          <button onClick={handleCancelDownload} disabled={cancelling}
+            className="shrink-0 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
+            {cancelling ? "Cancelling..." : "Cancel download"}
+          </button>
+        ) : (
+          <button onClick={() => setDownload(null)} aria-label="Dismiss download result"
+            className="shrink-0 text-xs text-zinc-400 hover:text-zinc-200">Dismiss</button>
+        )}
+      </div>
+      {download.status === "downloading" && download.stage === "transferring" && (
+        <>
+          <div className="text-[11px] text-zinc-400 mt-3">
+            File {download.file_index} of {download.total_files}
+            {download.current_file && <span className="mono break-all"> · {download.current_file}</span>}
+            <span className="block mt-1 mono">{formatBytes(download.overall_bytes_done)} / {formatBytes(download.overall_bytes_total)} ({downloadPct}%)</span>
+          </div>
+          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden mt-2">
+            <div className="h-full bg-sky-500 transition-all" style={{ width: `${downloadPct}%` }} />
+          </div>
+        </>
+      )}
+      {download.error && <div className="text-xs text-rose-400 mt-2">{download.error}</div>}
+      {download.status === "finished" && (
+        <div className="text-xs text-zinc-400 mt-2">
+          {download.already_present && "No files needed downloading. "}
+          Select the installed model below, then start its server from the Server page.
+        </div>
+      )}
+      {download.status === "error" && (
+        <div className="text-xs text-zinc-400 mt-2">Resolve the issue above, then use Start download to retry.</div>
+      )}
+      {download.status === "cancelled" && (
+        <div className="text-xs text-zinc-400 mt-2">
+          {isLlama
+            ? "Completed files are kept. Start download again to resume retained partial files."
+            : "Completed files are kept. Start download again; incomplete MLX files restart from the beginning."}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="px-8 py-6">
@@ -340,6 +414,9 @@ export function Models() {
                       </div>
                     </div>
                     <div className="text-[11px] text-zinc-500">{entry.description}</div>
+                    <div className="text-[11px] text-zinc-400 mt-1">
+                      Model context: {entry.context_length ? `${entry.context_length.toLocaleString()} tokens` : "Unknown"}
+                    </div>
                   </button>
                 ))}
               </div>
@@ -405,7 +482,7 @@ export function Models() {
             <div className="flex gap-2">
               <button
                 onClick={handleStartDownload}
-                disabled={download?.status === "downloading" || sizing || pathsBusy}
+                disabled={download?.status === "downloading" || pathsBusy}
                 className={`px-4 py-2 text-sm disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg ${
                   pendingAll
                     ? "bg-orange-500 hover:bg-orange-400"
@@ -413,9 +490,7 @@ export function Models() {
                 }`}
               >
                 {download?.status === "downloading"
-                  ? "Downloading..."
-                  : sizing
-                  ? "Checking size..."
+                  ? download.stage === "preparing" ? "Preparing..." : "Downloading..."
                   : pendingAll
                   ? `Confirm: download all ${formatBytes(pendingAll.bytes)}`
                   : "Start download"}
@@ -429,78 +504,16 @@ export function Models() {
                 </button>
               )}
             </div>
+            {downloadFeedback}
           </div>
         </div>
       )}
 
-      {/* A download that failed before fetching anything: just the reason */}
-      {download && download.status === "error" && download.total_files === 0 && (
-        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-5 flex items-start gap-3">
-          <div className="flex-1">
-            <span className="mono">{download.repo_id}</span>: {download.error}
-          </div>
-          <button
-            onClick={() => setDownload(null)}
-            className="text-rose-300 hover:text-rose-200"
-            aria-label="Dismiss"
-          >
-            ✕
-          </button>
-        </div>
-      )}
+      {!showDownload && <div className="mb-5">{downloadFeedback}</div>}
 
-      {/* Active download progress */}
-      {download && download.status !== "finished" &&
-        !(download.status === "error" && download.total_files === 0) && (
-        <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <div className="text-sm font-semibold">{download.repo_id}</div>
-              <div className="text-[11px] text-zinc-500 mt-0.5">
-                File {download.file_index} of {download.total_files}
-                {download.current_file && (
-                  <>
-                    {" · "}
-                    <span className="mono">{download.current_file}</span>
-                  </>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="text-xs text-zinc-300 mono">
-                {formatBytes(download.overall_bytes_done)} /{" "}
-                {formatBytes(download.overall_bytes_total)} ({downloadPct}%)
-              </div>
-              {/* One click: cancelling keeps what was written, so nothing is lost */}
-              {download.status === "downloading" && (
-                <button
-                  onClick={handleCancelDownload}
-                  disabled={cancelling}
-                  className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50"
-                >
-                  {cancelling ? "Cancelling..." : "Cancel"}
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden">
-            <div
-              className={`h-full transition-all ${
-                download.status === "error" ? "bg-rose-500" : "bg-sky-500"
-              }`}
-              style={{ width: `${downloadPct}%` }}
-            />
-          </div>
-          {download.status === "error" && download.error && (
-            <div className="text-xs text-rose-400 mt-2">{download.error}</div>
-          )}
-          {download.status === "cancelled" && (
-            <div className="text-xs text-zinc-400 mt-2">
-              Cancelled. Start the download again to pick up where it stopped.
-            </div>
-          )}
-        </div>
-      )}
+      <p className="text-xs text-zinc-500 mb-3">
+        Model context comes from model configuration; optional context extensions are not included. Usable context depends on server settings and available memory.
+      </p>
 
       {/* Model list */}
       {models.length === 0 && incomplete.length === 0 ? (
@@ -551,8 +564,9 @@ export function Models() {
                   </div>
                   <div className="text-[11px] text-zinc-500 mono truncate">{m.path}</div>
                   <div className="text-[11px] text-zinc-400 mt-1">
-                    {formatBytes(m.size_bytes)}
+                    {formatBytes(m.size_bytes)} · Model context: {m.context_length ? `${m.context_length.toLocaleString()} tokens` : "Unknown"}
                   </div>
+                  <MemoryContextEstimate model={m} {...capacity} />
                 </div>
                 <div className="flex gap-2 flex-shrink-0 items-center">
                   {!isActive && (

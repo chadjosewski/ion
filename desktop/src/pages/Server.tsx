@@ -5,7 +5,9 @@ import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
+import { ServerContextSummary } from "../components/ContextCapacity";
 import { OpenChatButton } from "../components/OpenChatButton";
+import { MlxAccessNotice, MlxChatConnection } from "../components/MlxChatConnection";
 import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
 
 function formatBytes(bytes: number): string {
@@ -327,6 +329,8 @@ export function Server() {
           onCancel={() => setConfirmation(null)} />
       )}
 
+      <MlxChatConnection className="mb-4" />
+
       <div className="grid grid-cols-5 gap-4" style={{ height: "620px" }}>
         {/* Config pane */}
         <div className="col-span-2 bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 flex flex-col">
@@ -362,6 +366,8 @@ export function Server() {
               )}
             </div>
 
+            {selectedModel && <ServerContextSummary model={selectedModel} config={config} />}
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
@@ -389,6 +395,7 @@ export function Server() {
             </div>
 
             <NonLoopbackWarning host={config.host} isMlx={platform?.engine === "mlx"} />
+            {platform?.engine === "mlx" && <MlxAccessNotice />}
 
             {isLlama && (
               <LlamaOptionsFields

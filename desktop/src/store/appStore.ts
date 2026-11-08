@@ -20,6 +20,7 @@ export interface LogLine {
 }
 
 export interface DownloadState {
+  request_id: string;
   repo_id: string;
   current_file: string;
   file_index: number;
@@ -29,6 +30,8 @@ export interface DownloadState {
   overall_bytes_done: number;
   overall_bytes_total: number;
   status: "downloading" | "finished" | "error" | "cancelled";
+  stage: "preparing" | "transferring";
+  already_present?: boolean;
   error?: string;
 }
 
@@ -113,7 +116,7 @@ interface AppState {
   // Download state (one active download at a time)
   download: DownloadState | null;
   setDownload: (d: DownloadState | null) => void;
-  patchDownload: (patch: Partial<DownloadState>) => void;
+  patchDownload: (requestId: string | null, patch: Partial<Omit<DownloadState, "request_id">>) => void;
 
   // Presets
   presets: Preset[];
@@ -196,8 +199,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   download: null,
   setDownload: (download) => set({ download }),
-  patchDownload: (patch) =>
-    set((s) => (s.download ? { download: { ...s.download, ...patch } } : s)),
+  patchDownload: (requestId, patch) =>
+    set((s) => {
+      if (!requestId || s.download?.request_id !== requestId) return s;
+      // Delayed progress must not reopen a completed request. A matching
+      // terminal IPC response may fill in the result after its event.
+      if (s.download.status !== "downloading" && patch.status !== s.download.status) return s;
+      return { download: {
+        ...s.download,
+        ...patch,
+        ...(patch.status === "finished" || patch.status === "cancelled" ? { error: undefined } : {}),
+      } };
+    }),
 
   presets: [],
   defaultPresetId: null,

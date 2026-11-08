@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, type ServerState, type ServerStatus } from "../api/tauri";
 import { formatEndpoint, useAppStore, type ServerDisplay } from "../store/appStore";
 import { OpenChatButton } from "./OpenChatButton";
+import { MlxChatConnection } from "./MlxChatConnection";
 
 interface Props {
   display: ServerDisplay;
@@ -9,7 +10,11 @@ interface Props {
   status: ServerStatus | null;
 }
 
-export function StatusHero({ display, server, status }: Props) {
+export function StatusHero(props: Props) {
+  return <><StatusHeroContent {...props} /><MlxChatConnection className="-mt-2 mb-6" /></>;
+}
+
+function StatusHeroContent({ display, server, status }: Props) {
   const setPage = useAppStore((s) => s.setPage);
   const busy = useAppStore((s) => s.serverBusy);
   const setServerBusy = useAppStore((s) => s.setServerBusy);

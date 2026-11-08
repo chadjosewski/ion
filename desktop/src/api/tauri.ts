@@ -93,6 +93,10 @@ export interface LocalModel {
   name: string;
   path: string;
   size_bytes: number;
+  /** Context tokens declared by model metadata; independent of runtime settings. */
+  context_length?: number | null;
+  /** Conservative f16 KV-cache bytes per token when known. */
+  kv_cache_bytes_per_token?: number | null;
   /** Why it cannot be loaded yet (e.g. "missing shard 2 of 3"); unset when it can. */
   incomplete?: string | null;
   /** A download is writing part of it now, so it cannot be deleted yet. */
@@ -101,7 +105,7 @@ export interface LocalModel {
 
 /** What download_model did: finished, (llama.cpp, no quant filter) waiting for confirmation, or cancelled. */
 export type DownloadOutcome =
-  | { status: "finished"; local_path: string }
+  | { status: "finished"; local_path: string; already_present: boolean }
   | { status: "confirm_all"; total_files: number; total_bytes: number }
   | { status: "cancelled" };
 
@@ -111,6 +115,7 @@ export interface CatalogEntry {
   size_estimate: string;
   description: string;
   quants: string[];
+  context_length?: number | null;
 }
 
 export interface ExitEvent {
@@ -127,6 +132,7 @@ export interface LogEvent {
 }
 
 export interface DownloadProgress {
+  request_id: string | null;
   repo_id: string;
   current_file: string;
   file_index: number;
@@ -138,17 +144,21 @@ export interface DownloadProgress {
 }
 
 export interface DownloadStarted {
+  request_id: string | null;
   repo_id: string;
   total_files: number;
   overall_bytes_total: number;
 }
 
 export interface DownloadFinished {
+  request_id: string | null;
   repo_id: string;
   local_path: string;
+  already_present: boolean;
 }
 
 export interface DownloadErrorEvent {
+  request_id: string | null;
   repo_id: string;
   message: string;
 }
@@ -320,11 +330,11 @@ export const api = {
 
   checkHfAuth: () => invoke<boolean>("check_hf_auth"),
 
-  downloadModel: (repoId: string, quant: string | null, confirmAll = false) =>
-    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll }),
+  downloadModel: (repoId: string, quant: string | null, confirmAll = false, requestId?: string) =>
+    invoke<DownloadOutcome>("download_model", { repoId, quant, confirmAll, requestId }),
 
   /** Stop the running download; what it has written stays to resume from. */
-  cancelDownload: () => invoke<void>("cancel_download"),
+  cancelDownload: (requestId?: string) => invoke<boolean>("cancel_download", { requestId }),
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
@@ -433,7 +443,7 @@ export const events = {
     listen<DownloadErrorEvent>("download://error", (e) => handler(e.payload)),
 
   onDownloadCancelled: (
-    handler: (evt: { repo_id: string }) => void
+    handler: (evt: { request_id: string | null; repo_id: string }) => void
   ): Promise<UnlistenFn> =>
-    listen<{ repo_id: string }>("download://cancelled", (e) => handler(e.payload)),
+    listen<{ request_id: string | null; repo_id: string }>("download://cancelled", (e) => handler(e.payload)),
 };

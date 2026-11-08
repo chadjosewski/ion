@@ -11,6 +11,7 @@ import {
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
 import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
+import { MlxAccessNotice } from "../components/MlxChatConnection";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -433,6 +434,7 @@ export function Settings() {
                 </div>
               </div>
               <NonLoopbackWarning host={settings.default_host} isMlx={isMlx} />
+              {isMlx && <MlxAccessNotice />}
               {isLlama && (
                 <div className="pt-3 border-t border-zinc-800/60 space-y-3">
                   <div className="text-[11px] uppercase tracking-wider text-zinc-500">

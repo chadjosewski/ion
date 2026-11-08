@@ -138,13 +138,17 @@ impl InferenceEngine for Mlx {
     }
 
     fn catalog() -> Vec<CatalogEntry> {
+        // max_position_embeddings from each repo's config.json, checked 2026-11-08:
+        // https://huggingface.co/<repo_id>/blob/main/config.json
+        // These are shipped defaults; optional long-context extensions are not implied.
         vec![
             CatalogEntry {
                 repo_id: "mlx-community/NVIDIA-Nemotron-3-Super-120B-A12B-5bit".into(),
                 display_name: "Nemotron Super 120B".into(),
                 size_estimate: "~60 GB".into(),
-                description: "Primary target for 128 GB machines. Best quality, largest context."
+                description: "Primary target for 128 GB machines. High quality, long context."
                     .into(),
+                context_length: Some(262_144),
                 quants: Vec::new(),
             },
             CatalogEntry {
@@ -152,6 +156,7 @@ impl InferenceEngine for Mlx {
                 display_name: "Nemotron Nano 30B".into(),
                 size_estimate: "~18 GB".into(),
                 description: "Fast reasoning model. Good for quick iterations.".into(),
+                context_length: Some(262_144),
                 quants: Vec::new(),
             },
             CatalogEntry {
@@ -159,6 +164,7 @@ impl InferenceEngine for Mlx {
                 display_name: "Llama 3.3 70B Instruct".into(),
                 size_estimate: "~40 GB".into(),
                 description: "Broad instruction following, excellent general model.".into(),
+                context_length: Some(131_072),
                 quants: Vec::new(),
             },
             CatalogEntry {
@@ -166,6 +172,7 @@ impl InferenceEngine for Mlx {
                 display_name: "Qwen 2.5 14B Instruct".into(),
                 size_estimate: "~8 GB".into(),
                 description: "Fast, high-quality mid-size model.".into(),
+                context_length: Some(32_768),
                 quants: Vec::new(),
             },
             CatalogEntry {
@@ -173,6 +180,7 @@ impl InferenceEngine for Mlx {
                 display_name: "Qwen 2.5 Coder 14B".into(),
                 size_estimate: "~8 GB".into(),
                 description: "Code-specialized 14B model from Qwen (Nov 2024).".into(),
+                context_length: Some(32_768),
                 quants: Vec::new(),
             },
             CatalogEntry {
@@ -180,6 +188,7 @@ impl InferenceEngine for Mlx {
                 display_name: "Mistral 7B Instruct".into(),
                 size_estimate: "~4 GB".into(),
                 description: "Lowest latency, smallest memory footprint.".into(),
+                context_length: Some(32_768),
                 quants: Vec::new(),
             },
             CatalogEntry {
@@ -187,6 +196,7 @@ impl InferenceEngine for Mlx {
                 display_name: "Llama 3.1 8B Instruct".into(),
                 size_estimate: "~5 GB".into(),
                 description: "Fast 8B model, widely compatible.".into(),
+                context_length: Some(131_072),
                 quants: Vec::new(),
             },
         ]
