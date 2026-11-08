@@ -25,6 +25,10 @@ The [Mac capstone handoff](docs/mac-capstone-handoff.md) records the November 7â
 desktop additions, source manifest, verification evidence and remaining acceptance
 work for the AI Accelerator project.
 
+The [Windows/Linux build checkpoint](docs/platform-parity.md#windowslinux-build-checkpoint--november-8-2026)
+tracks the same shared increment on CUDA and Vulkan targets, with native-runtime
+qualification kept explicit.
+
 The Windows branch includes the later Linux desktop improvements. See [Linux feature parity](docs/linux-feature-parity.md) for their source history, user workflows and the remaining Windows milestones.
 
 See [Windows serving](docs/windows-serving.md) for the pinned CUDA engine,

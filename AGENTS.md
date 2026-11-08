@@ -16,10 +16,11 @@ The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
   Diagnostic tools and installers must not join the engine's lifetime job.
 - Hide Windows diagnostic consoles through `process::hide_console`; resolve
   inbox tools through `process::system32` when adding their call sites.
-- Cross-platform parity is explicitly authorized: update the macOS/Linux desktop
-  adapters to the completed Windows feature baseline before their next test pass.
-  Share user workflows and safety contracts; retain MLX/Vulkan/CUDA capabilities
-  and native service mechanisms. See `docs/platform-parity.md` for the source gate.
+- Cross-platform parity is explicitly authorized: carry shared desktop updates
+  into each supported platform's next build/test pass, including the November 8
+  Mac usability/context increment on Windows and Linux. Share user workflows and
+  safety contracts; retain MLX/Vulkan/CUDA capabilities and native service
+  mechanisms. See `docs/platform-parity.md` for source coverage and build evidence.
 - Keep decision logic independently testable. Exercise Windows process lifetime
   with actual child processes and bounded waits, including failure paths.
 - Store raw workstation evidence outside this public repository. Do not commit

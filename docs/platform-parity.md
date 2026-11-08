@@ -8,10 +8,77 @@ blanket Mac-unavailable status below only for the checks they cover. They do not
 complete native service, forced-exit, packaging or cross-platform qualification.
 The November 6 snapshot and its pending checks below remain a historical record.
 
-The owner requires macOS and Linux to receive the completed Windows desktop
-features before the next platform test passes. This applies to the shared
-`desktop/` application, including its native adapters. The legacy shell TUIs
-are separate products and are not substituted for desktop updates.
+The owner requires shared desktop updates to reach the other supported platform
+builds. The November 6 direction carried Windows features to macOS/Linux; the
+November 8 direction also carries the Mac usability/context increment into
+Windows/Linux builds. This applies to the shared `desktop/` application,
+including its native adapters. The legacy shell TUIs remain separate.
+
+## November 8 shared workflow coverage
+
+The Mac increment `b0d7efd7fd8d04006c8f3959a01b4dcdcbcc8ac3` already includes the
+applicable Windows/Linux implementation in shared frontend and Rust code. The
+documentation merge `075c10a7da1a5d53bfb0ee0d0ae5bf6b018fe9eb` retains that product
+source unchanged. Both platforms must build and validate those inputs rather
+than qualify the earlier Windows Core revision as evidence for the new work.
+
+| Workflow | Windows and Linux coverage |
+| --- | --- |
+| Download feedback | Shared request IDs, persistent preparing/progress/final states, failure/retry guidance and cancellation isolation apply through Models, IPC, event handling and the Rust downloader. |
+| Context metadata | Shared GGUF parsing supplies model context and supported cache metadata; Models and Server show model context, configured server context and advisory memory fit separately. |
+| Memory guidance | Supported single-discrete-GPU configurations use GPU memory separately from system RAM. Unknown, integrated-GPU and multi-GPU placement remains explicitly unavailable; capacities are not summed to invent an estimate. Active-server states suppress the pre-load estimate. |
+| Chat access | Windows/Linux preserve llama.cpp's **Open chat** action. The MLX connection panel and same-Mac/no-inbound-key guidance apply only to MLX. |
+| Window interaction | Windows/Linux retain native decorations and dragging. The overlay spacers and custom drag regions apply only to macOS. |
+| Native engines and services | CUDA/Task Scheduler and Vulkan/systemd retain their existing authentication, ownership and process-lifetime contracts. |
+
+The source review found no additional platform-copy or adapter change required
+for this increment. Build results and remaining native checks are recorded
+separately; source coverage does not establish installed-app acceptance.
+
+## Windows/Linux build checkpoint — November 8, 2026
+
+Both targets use revision `075c10a7da1a5d53bfb0ee0d0ae5bf6b018fe9eb`, whose
+product inputs match the Mac increment and its committed 78-file manifest
+(`cef751dbf0bbed87682aac9c33cc2c9fc1b9afede92c521da01363416f37a8ee`).
+No source, dependency lockfile or declared toolchain change was needed to apply
+the shared features to these builds. Later documentation edits do not change
+the tested product inputs.
+
+| Check | Native Windows x64 | WSL2 Ubuntu Linux x86_64 |
+| --- | --- | --- |
+| Frontend production build | Passed | Passed after fresh `npm ci` |
+| Five regression scripts | All passed | All passed |
+| Locked Rust test suite | 260 passed, 0 failed, 0 ignored | 258 passed, 0 failed, 0 ignored |
+| Main-binary and doc-test targets | Passed; 0 tests each | Passed; 0 tests each |
+| Application build | Release build passed | Locked debug and release builds passed |
+| Packages | Per-user x64 NSIS installer built | x86_64 RPM, amd64 DEB and AppImage built |
+
+The five scripts cover bind guard, Settings/presets, download feedback, chat
+connection and context capacity. Windows used existing Node 24.14.0 and
+Rust/Cargo 1.99.1. Linux used an isolated source snapshot, checksum-verified
+portable Node 26.0.0/npm 11.12.1 and Rust/Cargo 1.99.1 on Ubuntu 26.04 LTS,
+glibc 2.43. These versions identify the verification environments, not a change
+to the declared product toolchain. Recorded unused/dead-code and Node DEP0205
+warnings did not fail the checks.
+
+| Package | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Windows x64 NSIS | 2,135,544 | `3d63252b46bb5dbf378bb522a5f85f78a5611c84b6e2b6dafc78a95b31ea51c9` |
+| Linux x86_64 RPM | 2,989,026 | `ffa04aa25220aa41c461350982caa3b010e2dbf831379a4593bc90a32fcaeef5` |
+| Linux amd64 DEB | 2,987,602 | `81ed8dc568b1e50792d91bbb5ab5d3940b5b4378d46532e9c1a22f7a55f01d1d` |
+| Linux amd64 AppImage | 85,457,400 | `24dd838c74462851046a077720aadb2cef9011098bbc58d009f042063b605a71` |
+
+All 78 product inputs matched before and after the checks on both targets.
+Raw command logs, source snapshots and immutable package copies remain outside
+this public repository.
+
+The packages were not installed and no inference engine or user service was
+started in this build checkpoint. Installed-app download/context workflows,
+real model serving and native Fedora GUI/Vulkan/systemd qualification remain
+pending. WSL build/test results do not certify those native behaviors, and the
+Linux host's library versions do not establish compatibility with every older
+distribution. Windows Core's earlier acceptance remains scoped to its recorded
+revision and evidence.
 
 ## Update sequence
 
