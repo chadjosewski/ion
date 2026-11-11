@@ -159,6 +159,29 @@ fn launchd_matches(text: &str, service_path: &str, binding: &Binding) -> bool {
             ])
 }
 
+/// Root-owned directories whose drop-ins systemd applies to user services,
+/// such as Fedora's `service.d/10-timeout-abort.conf`, which the systemd
+/// package applies to every user service and which stays listed even when
+/// masked. The user cannot write here, so these cannot change what the owned
+/// unit runs. A drop-in anywhere else (~/.config, /run/user, a transient
+/// one) is a change Herd did not make.
+const VENDOR_DROP_IN_DIRS: [&str; 3] = [
+    "/etc/systemd/user/",
+    "/usr/local/lib/systemd/user/",
+    "/usr/lib/systemd/user/",
+];
+
+/// Whether `systemctl show`'s space-separated DropInPaths names only vendor
+/// drop-ins; an empty value passes. A path with whitespace splits into a
+/// token outside these directories and fails closed.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vendor_drop_ins_only(value: &str) -> bool {
+    value.split_whitespace().all(|path| {
+        VENDOR_DROP_IN_DIRS.iter().any(|dir| path.starts_with(dir))
+            && !path.split('/').any(|part| part == "..")
+    })
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod runtime {
     use super::*;
@@ -409,7 +432,7 @@ mod runtime {
                         .find_map(|line| line.strip_prefix(key))
                 };
                 value("FragmentPath=") == path.to_str()
-                    && value("DropInPaths=") == Some("")
+                    && value("DropInPaths=").is_some_and(vendor_drop_ins_only)
                     && value("NeedDaemonReload=") == Some("no")
             }
             Platform::Macos => path
@@ -787,6 +810,26 @@ mod tests {
         for platform in [Platform::Linux, Platform::Macos] {
             assert!(definition(platform, "relative/herd", "p1").is_err());
             assert!(definition(platform, "/opt/herd", "bad\nvalue").is_err());
+        }
+    }
+    #[test]
+    fn only_vendor_drop_ins_leave_the_unit_owned() {
+        assert!(vendor_drop_ins_only(""));
+        assert!(vendor_drop_ins_only(
+            "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
+        ));
+        assert!(vendor_drop_ins_only(
+            "/etc/systemd/user/service.d/10-timeout-abort.conf /usr/local/lib/systemd/user/service.d/x.conf"
+        ));
+        for refused in [
+            "/home/u/.config/systemd/user/herd-server.service.d/override.conf",
+            "/run/user/1000/systemd/transient/herd-server.service.d/50-x.conf",
+            "/usr/lib/systemd/user/service.d/a.conf /home/u/.config/systemd/user/herd-server.service.d/b.conf",
+            "/etc/systemd/user/../../../home/u/x.conf",
+            "/home/u/.config/systemd/user/herd-server.service.d/a /etc/systemd/user/b.conf",
+            "/usr/lib/systemd/user-x/service.d/a.conf",
+        ] {
+            assert!(!vendor_drop_ins_only(refused), "{refused}");
         }
     }
     #[test]
