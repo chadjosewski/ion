@@ -485,6 +485,56 @@ mod runtime {
         make_status(binding.as_ref(), Some(&native))
     }
 
+    /// The owned, running unit is serving `peer` only when a process of the
+    /// current user inside the unit's cgroup holds the listening socket. The
+    /// main PID is the launcher; its engine child owns the socket.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn serving(
+        peer: std::net::SocketAddr,
+    ) -> Option<crate::commands::settings::AutostartServer> {
+        let (binding, native) = snapshot().await.ok()?;
+        let binding = binding?;
+        if !native.running {
+            return None;
+        }
+        let owned = blocking(move || Ok(unit_listens_on(peer))).await.ok()?;
+        owned.then(|| crate::commands::settings::AutostartServer {
+            label: platform().label().into(),
+            preset_name: Some(binding.preset_name),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unit_listens_on(peer: std::net::SocketAddr) -> bool {
+        use crate::commands::settings::serving::{cgroup_in_unit, listen_inodes, socket_inode};
+        let table = if peer.is_ipv4() { "/proc/net/tcp" } else { "/proc/net/tcp6" };
+        let Ok(text) = fs::read_to_string(table) else { return false };
+        let inodes = listen_inodes(&text, peer);
+        if inodes.is_empty() {
+            return false;
+        }
+        let Ok(processes) = fs::read_dir("/proc") else { return false };
+        processes.flatten().any(|entry| {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+                return false;
+            };
+            // Only this user's processes; another user's fds are unreadable anyway.
+            if entry.metadata().map(|meta| meta.uid()).ok() != Some(uid()) {
+                return false;
+            }
+            let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else { return false };
+            let holds = fds.flatten().any(|fd| {
+                fs::read_link(fd.path())
+                    .ok()
+                    .and_then(|link| link.to_str().and_then(socket_inode))
+                    .is_some_and(|inode| inodes.contains(&inode))
+            });
+            holds
+                && fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                    .is_ok_and(|text| cgroup_in_unit(&text, platform().label()))
+        })
+    }
+
     /// Atomically publish a new complete file without replacing an existing
     /// path. Hard-link publication and temporary cleanup stay in one directory.
     fn write_new(path: &Path, bytes: &[u8]) -> HerdResult<()> {
@@ -768,6 +818,8 @@ mod runtime {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, uninstall};
+#[cfg(target_os = "linux")]
+pub(crate) use runtime::serving;
 
 #[cfg(test)]
 mod tests {

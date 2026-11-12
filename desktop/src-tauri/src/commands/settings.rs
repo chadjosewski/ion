@@ -404,10 +404,19 @@ pub async fn stop_autostart_server() -> HerdResult<()> {
 }
 
 /// Service-manager state alone never proves ownership of a responding endpoint.
-/// The preset launcher is the native main PID, while its engine owns the socket.
-/// Authenticated managed desktop probes have their own socket ownership proof.
-pub(crate) async fn autostart_serving(_peer: SocketAddr) -> Option<AutostartServer> {
-    None
+/// The preset launcher is the native main PID, while its engine owns the socket,
+/// so Linux matches the listening socket's owner to the owned unit's cgroup.
+/// macOS has no equivalent proof yet and reports no auto-start server.
+pub(crate) async fn autostart_serving(peer: SocketAddr) -> Option<AutostartServer> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::unix_autostart::serving(peer).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = peer;
+        None
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -879,6 +888,16 @@ pub(crate) mod serving {
         link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
     }
 
+    /// Whether a /proc/PID/cgroup text places the process in `unit`. Only the
+    /// cgroup v2 ("0::") line counts, and its last path component must be the
+    /// unit itself, so a scope or service merely named alike does not match.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn cgroup_in_unit(text: &str, unit: &str) -> bool {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("0::"))
+            .any(|path| path.trim_end().rsplit('/').next() == Some(unit))
+    }
+
     /// The `"PID" = 1234;` line of `launchctl list <label>`; absent while the
     /// job is loaded but not running.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -927,7 +946,7 @@ mod tests {
         assert!(super::merge_settings(Some("broken json"), &settings).is_err());
     }
 
-    use super::serving::{launchctl_pid, listen_inodes, lsof_listens_on, socket_inode};
+    use super::serving::{cgroup_in_unit, launchctl_pid, listen_inodes, lsof_listens_on, socket_inode};
     use super::unit::{
         exec_program, parse_show, systemd_env_quote, systemd_quote, tui_conflict, unit_text,
         UnitState, WAIT_SCRIPT,
@@ -1307,6 +1326,17 @@ mod tests {
         assert!(looping.contains("is running."), "{looping}");
         let both = tui_conflict(&unit("active", "running", "enabled")).unwrap();
         assert!(both.contains("enabled and running"), "{both}");
+    }
+
+    #[test]
+    fn only_the_cgroup_v2_unit_itself_owns_a_process() {
+        let unit = "herd-server.service";
+        let service = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/herd-server.service\n";
+        assert!(cgroup_in_unit(service, unit));
+        assert!(!cgroup_in_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/not-herd-server.service\n", unit));
+        assert!(!cgroup_in_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-konsole.scope\n", unit));
+        assert!(!cgroup_in_unit("1:name=systemd:/user.slice/herd-server.service\n0::/\n", unit));
+        assert!(!cgroup_in_unit("", unit));
     }
 
     #[test]
