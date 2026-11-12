@@ -60,6 +60,7 @@ pub fn run() {
             commands::settings::install_autostart,
             commands::settings::uninstall_autostart,
             commands::settings::stop_autostart_server,
+            commands::settings::read_autostart_log,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Herd")

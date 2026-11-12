@@ -403,6 +403,45 @@ pub async fn stop_autostart_server() -> HerdResult<()> {
     stop_autostart_impl().await
 }
 
+/// Bytes read from the end of the auto-start log; it rotates at 10 MiB.
+const AUTOSTART_LOG_TAIL: u64 = 128 * 1024;
+const AUTOSTART_LOG_LINES: usize = 500;
+
+/// The last lines of the preset launcher's log (its engine's output too).
+/// Read-only; a missing log is no lines, and a non-regular file is refused.
+#[tauri::command]
+pub async fn read_autostart_log() -> HerdResult<Vec<String>> {
+    let path = crate::paths::local_data_dir()?.join("logs").join("autostart.log");
+    tokio::task::spawn_blocking(move || read_log_tail(&path, AUTOSTART_LOG_TAIL, AUTOSTART_LOG_LINES))
+        .await
+        .map_err(|_| HerdError::System("reading the auto-start log stopped".into()))?
+}
+
+fn read_log_tail(path: &std::path::Path, bytes: u64, lines: usize) -> HerdResult<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    if !meta.file_type().is_file() {
+        return Err(HerdError::System("the auto-start log is not a regular file".into()));
+    }
+    let mut file = fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(bytes);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.take(bytes).read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut all: Vec<&str> = text.lines().collect();
+    // A tail that starts mid-file starts mid-line.
+    if start > 0 && !all.is_empty() {
+        all.remove(0);
+    }
+    let skip = all.len().saturating_sub(lines);
+    Ok(all[skip..].iter().map(|line| line.to_string()).collect())
+}
+
 /// Service-manager state alone never proves ownership of a responding endpoint.
 /// The preset launcher is the native main PID, while its engine owns the socket,
 /// so Linux matches the listening socket's owner to the owned unit's cgroup.
@@ -1326,6 +1365,23 @@ mod tests {
         assert!(looping.contains("is running."), "{looping}");
         let both = tui_conflict(&unit("active", "running", "enabled")).unwrap();
         assert!(both.contains("enabled and running"), "{both}");
+    }
+
+    #[test]
+    fn the_log_tail_drops_a_partial_first_line_and_keeps_the_last_lines() {
+        let dir = crate::commands::models::test_dirs::TempDir::new("autostart-log-tail");
+        let path = dir.path().join("autostart.log");
+        assert!(super::read_log_tail(&path, 64, 10).unwrap().is_empty());
+        std::fs::write(&path, "first line\nsecond\nthird\nfourth\n").unwrap();
+        assert_eq!(super::read_log_tail(&path, 1024, 2).unwrap(), vec!["third", "fourth"]);
+        // 15 bytes from the end start inside "second".
+        assert_eq!(super::read_log_tail(&path, 15, 10).unwrap(), vec!["third", "fourth"]);
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("alias.log");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(super::read_log_tail(&link, 1024, 10).is_err());
+        }
     }
 
     #[test]

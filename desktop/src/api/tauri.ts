@@ -404,6 +404,8 @@ export const api = {
   uninstallAutostart: () => invoke<AutostartStatus>("uninstall_autostart"),
   /** Stops the auto-start job's server; it starts again at the next login. */
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),
+  /** The last lines of the auto-start launcher's log, engine output included. */
+  readAutostartLog: () => invoke<string[]>("read_autostart_log"),
 };
 
 export const events = {

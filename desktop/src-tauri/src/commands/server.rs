@@ -270,6 +270,31 @@ async fn probe_server_public_with_model(
         .build()
         .map_err(|e| HerdError::Server(e.to_string()))?;
 
+    // Herd's auto-start engine always requires the key, so an unauthenticated
+    // model list only adds an "Invalid API Key" warning to its log at every
+    // poll. Its public /health answers first; once socket ownership proves the
+    // job, the model list is not requested.
+    #[cfg(target_os = "linux")]
+    if find_autostart {
+        let health = format!("{}/health", server_url(&host, port));
+        if let Ok(response) = client.get(&health).send().await {
+            let code = response.status().as_u16();
+            if code == 200 || code == 503 {
+                if let Some(peer) = autostart_peer(&host, port, response.remote_addr()) {
+                    if let Some(autostart) = autostart_serving(peer).await {
+                        // 503 while the model loads: not serving yet.
+                        return Ok(ServerStatus {
+                            running: code == 200,
+                            endpoint,
+                            model_id: None,
+                            autostart: (code == 200).then_some(autostart),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     let mut response = match client.get(&url).send().await {
         Ok(r) => r,
         Err(_) => {

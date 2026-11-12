@@ -119,7 +119,9 @@ export function Server() {
   const platform = useAppStore((s) => s.platform);
   const isLlama = platform?.engine === "llamacpp";
 
-  const logsEndRef = useRef<HTMLDivElement>(null);
+  const logsBoxRef = useRef<HTMLDivElement>(null);
+  // Follow new output only while the reader is at the bottom of the logs.
+  const followLogs = useRef(true);
   const [savePresetName, setSavePresetName] = useState<string | null>(null);
   const [savingPreset, setSavingPreset] = useState(false);
   const presetSaveOperation = useRef(false);
@@ -158,14 +160,46 @@ export function Server() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathsRevision, pathsBusy]);
 
-  // Auto-scroll logs
-  useEffect(() => {
-    logsEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [logs.length]);
-
   // State comes from Herd's lifecycle events; the port poll only adds
   // "autostart" and "external".
   const display = serverDisplay(server, status);
+
+  // The auto-start server's output goes to the launcher's log file, not to
+  // Herd's log events: read its tail while that server is shown.
+  const [autostartLog, setAutostartLog] = useState<string[]>([]);
+  const [autostartLogError, setAutostartLogError] = useState<string | null>(null);
+  useEffect(() => {
+    if (display !== "autostart") {
+      setAutostartLog([]);
+      setAutostartLogError(null);
+      return;
+    }
+    let cancelled = false;
+    const read = () =>
+      api
+        .readAutostartLog()
+        .then((lines) => {
+          if (!cancelled) {
+            setAutostartLog(lines);
+            setAutostartLogError(null);
+          }
+        })
+        .catch((e) => { if (!cancelled) setAutostartLogError(String(e)); });
+    read();
+    const id = setInterval(read, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [display]);
+  const autostartLast = autostartLog[autostartLog.length - 1];
+
+  // Auto-scroll logs
+  useEffect(() => {
+    // Scroll the log box only: scrollIntoView would also scroll the page.
+    const box = logsBoxRef.current;
+    if (box && followLogs.current) box.scrollTop = box.scrollHeight;
+  }, [logs.length, autostartLog.length, autostartLast]);
   const managed = server.phase !== "stopped";
   const locked = managed || busy || pathsBusy || savingPreset;
   const endpoint = server.config
@@ -329,6 +363,40 @@ export function Server() {
           onCancel={() => setConfirmation(null)} />
       )}
 
+      {display === "autostart" && (
+        <div className="bg-gradient-to-br from-cyan-900/20 to-zinc-900 border border-cyan-800/40 rounded-xl p-4 mb-4 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 mb-1">
+              <span className="pulse-dot" />
+              <span className="text-xs uppercase tracking-wider text-cyan-400 font-semibold">
+                Auto-start is serving
+              </span>
+            </div>
+            <div className="text-sm font-semibold truncate">
+              {status?.autostart?.preset_name ?? "Herd's auto-start preset"}
+            </div>
+            <div className="text-[11px] text-zinc-400 mt-0.5">
+              Started at login by <span className="mono">{status?.autostart?.label}</span> on{" "}
+              <span className="mono">{endpoint}</span>. Stop it to start another model here; it
+              starts again at your next login.
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <OpenChatButton
+              endpoint={endpoint}
+              className="px-4 py-2 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg"
+            />
+            <button
+              onClick={handleStopAutostart}
+              disabled={busy}
+              className="px-4 py-2 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold"
+            >
+              {busy ? "Stopping..." : "Stop"}
+            </button>
+          </div>
+        </div>
+      )}
+
       <MlxChatConnection className="mb-4" />
 
       <div className="grid grid-cols-5 gap-4" style={{ height: "620px" }}>
@@ -446,14 +514,6 @@ export function Server() {
                 className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg border border-zinc-700"
               />
             )}
-            {display === "autostart" && (
-              <div className="text-[11px] text-cyan-400/80">
-                Herd's auto-start ({status?.autostart?.label}) is serving
-                {status?.autostart?.preset_name ? ` ${status.autostart.preset_name}` : ""} on{" "}
-                <span className="mono">{endpoint}</span>. Stop it to start another model here;
-                it starts again at your next login.
-              </div>
-            )}
             {display === "external" && (
               <div className="text-[11px] text-sky-400/80">
                 A server Herd does not manage is answering on{" "}
@@ -502,16 +562,43 @@ export function Server() {
         {/* Logs pane */}
         <div className="col-span-3 bg-zinc-950 border border-zinc-800 rounded-xl flex flex-col overflow-hidden">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800">
-            <div className="text-xs uppercase tracking-wider text-zinc-500">Live logs</div>
-            <button
-              onClick={clearLogs}
-              className="text-[10px] text-zinc-500 hover:text-zinc-300"
-            >
-              Clear
-            </button>
+            <div className="text-xs uppercase tracking-wider text-zinc-500">
+              {display === "autostart" ? "Auto-start logs" : "Live logs"}
+            </div>
+            {display !== "autostart" && (
+              <button
+                onClick={clearLogs}
+                className="text-[10px] text-zinc-500 hover:text-zinc-300"
+              >
+                Clear
+              </button>
+            )}
           </div>
-          <div className="flex-1 overflow-y-auto py-2">
-            {logs.length === 0 ? (
+          <div
+            ref={logsBoxRef}
+            onScroll={(e) => {
+              const box = e.currentTarget;
+              followLogs.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+            }}
+            className="flex-1 overflow-y-auto py-2"
+          >
+            {display === "autostart" ? (
+              autostartLog.length === 0 ? (
+                <div className="text-center text-xs text-zinc-600 py-8">
+                  {autostartLogError ?? "The auto-start log is empty."}
+                </div>
+              ) : (
+                autostartLog.map((message, i) => {
+                  const style = LEVEL_STYLES[classifyLine(message, platform?.engine)];
+                  return (
+                    <div key={i} className="mono text-[11px] px-3 py-0.5 leading-relaxed">
+                      <span className={`mr-2 ${style.color}`}>{style.label}</span>
+                      <span className="text-zinc-300">{message}</span>
+                    </div>
+                  );
+                })
+              )
+            ) : logs.length === 0 ? (
               <div className="text-center text-xs text-zinc-600 py-8">
                 {managed ? "Waiting for output..." : "Start the server to see logs"}
               </div>
@@ -531,7 +618,6 @@ export function Server() {
                 );
               })
             )}
-            <div ref={logsEndRef} />
           </div>
         </div>
       </div>
