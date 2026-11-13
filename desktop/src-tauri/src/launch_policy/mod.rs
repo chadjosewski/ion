@@ -33,6 +33,13 @@ pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn the_recheck_window_defaults_to_two_minutes_and_stays_bounded() {
+        let window = |s| Extensions::none().with_recheck_window(Duration::from_secs(s)).recheck_window();
+        assert_eq!(Extensions::none().recheck_window(), Duration::from_secs(120));
+        assert_eq!((window(1), window(300), window(3600)), (Duration::from_secs(10), Duration::from_secs(300), Duration::from_secs(600)));
+    }
     struct Named(&'static str, u32);
     impl Provider for Named { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { self.1 } }
     impl Admission for Named { fn decide(&self, _: &LaunchView) -> Decision { Decision::admit() } }

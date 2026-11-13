@@ -43,6 +43,15 @@ fn xml(value: &str) -> HerdResult<String> {
         .replace('\'', "&apos;"))
 }
 
+/// The definition written before exits 6 and 7 were never restarted. A saved
+/// binding that holds it still belongs to Herd.
+fn previous_definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<Option<String>> {
+    Ok(match platform {
+        Platform::Linux => Some(definition(platform, executable, preset)?.replace("2 4 5 6 7\n", "2 4 5\n")),
+        Platform::Macos => None,
+    })
+}
+
 fn definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<String> {
     if !executable.starts_with('/') || !crate::launcher::valid_preset_id(preset) {
         return Err(problem(
@@ -59,7 +68,7 @@ fn definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<
                  StartLimitIntervalSec=3600\nStartLimitBurst=4\n\n\
                  [Service]\nType=simple\n\
                  ExecStart={executable} --serve-preset {preset}\n\
-                 Restart=on-failure\nRestartSec=60\nRestartPreventExitStatus=2 4 5\n\
+                 Restart=on-failure\nRestartSec=60\nRestartPreventExitStatus=2 4 5 6 7\n\
                  KillMode=control-group\nTimeoutStopSec=5\nSendSIGKILL=yes\n\
                  UMask=0077\n\n[Install]\nWantedBy=default.target\n"
             ))
@@ -106,7 +115,9 @@ impl Binding {
             || self.uid != uid
             || self.preset_name.len() > 4096
             || self.preset_name.chars().any(char::is_control)
-            || self.definition != definition(platform, &self.executable, &self.preset_id)?
+            || (self.definition != definition(platform, &self.executable, &self.preset_id)?
+                && previous_definition(platform, &self.executable, &self.preset_id)?.as_deref()
+                    != Some(self.definition.as_str()))
         {
             return Err(problem(
                 "the saved service binding is invalid or belongs to another user",
@@ -863,6 +874,16 @@ mod tests {
             assert!(definition(platform, "relative/herd", "p1").is_err());
             assert!(definition(platform, "/opt/herd", "bad\nvalue").is_err());
         }
+    }
+    #[test]
+    fn the_unit_never_restarts_refusals_or_policy_stops_and_older_units_stay_owned() {
+        assert!(definition(Platform::Linux, "/opt/Herd/herd", "preset-1").unwrap().contains("RestartPreventExitStatus=2 4 5 6 7\n"));
+        let mut saved = binding(Platform::Linux);
+        saved.definition = previous_definition(Platform::Linux, "/opt/Herd/herd", "preset-1").unwrap().unwrap();
+        assert!(saved.definition.contains("RestartPreventExitStatus=2 4 5\n") && saved.validate(Platform::Linux, 501).is_ok());
+        saved.definition = saved.definition.replace("2 4 5\n", "2 4\n");
+        assert!(saved.validate(Platform::Linux, 501).is_err());
+        assert!(previous_definition(Platform::Macos, "/opt/Herd/herd", "preset-1").unwrap().is_none());
     }
     #[test]
     fn only_vendor_drop_ins_leave_the_unit_owned() {

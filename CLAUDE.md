@@ -148,8 +148,9 @@ service behavior and platform validation still required.
 `herd.exe --serve-preset <id>` dispatches before Tauri creates a window. It reads
 the current settings and preset stores through the existing path locator and
 uses the same authenticated engine preparation and Job Object containment as
-desktop serving. It is the sign-in launcher, not the future general headless
-daemon or web admin interface.
+desktop serving. Its exit codes, including 6 (refused before start) and 7
+(stopped by policy), are listed in SDD-01 FR-16. It is the sign-in launcher, not
+the future general headless daemon or web admin interface.
 
 Settings installs a current-user `Herd Server (<username>)` task bound to the
 current executable and default preset ID. `task_running` reports scheduler

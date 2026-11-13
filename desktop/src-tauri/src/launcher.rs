@@ -11,6 +11,11 @@ pub(crate) const FILE_WAIT_SECS: u64 = 300;
 const LOG_LIMIT: u64 = 10 * 1024 * 1024;
 /// The launch was refused before start.
 const EXIT_REFUSED: i32 = 6;
+/// The launch was stopped by policy.
+#[allow(dead_code)]
+const EXIT_POLICY_STOP: i32 = 7;
+/// How often a transient refusal is checked again.
+const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -72,8 +77,14 @@ fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
-fn exit_code(code: Option<i32>) -> i32 {
-    code.unwrap_or(1)
+/// Any engine exit other than success is reported as 1; the codes 2 to 7
+/// belong to the launcher itself.
+fn engine_exit_code(code: Option<i32>) -> i32 {
+    if code == Some(0) {
+        0
+    } else {
+        1
+    }
 }
 
 pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
@@ -148,7 +159,44 @@ async fn cancellable<T>(stop: &mut Stop, work: impl std::future::Future<Output =
 }
 
 fn retry_allowed(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
-    !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5)
+    !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5 | 6 | 7)
+}
+
+/// Admits the launch, checking a transient refusal again every `interval`
+/// until `window` has passed. None means Stop arrived.
+async fn admit_with_recheck<F, Fut>(
+    stop: &mut Stop,
+    log: &mut File,
+    window: std::time::Duration,
+    interval: std::time::Duration,
+    mut attempt: F,
+) -> Option<crate::launch_policy::pipeline::Verdict>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = crate::launch_policy::pipeline::Verdict>,
+{
+    use crate::launch_policy::pipeline::Verdict;
+    let deadline = tokio::time::Instant::now() + window;
+    let mut announced = false;
+    loop {
+        match cancellable(stop, attempt()).await? {
+            Verdict::Refused(decision)
+                if decision.transient && tokio::time::Instant::now() + interval <= deadline =>
+            {
+                if !announced {
+                    announced = true;
+                    let _ = writeln!(
+                        log,
+                        "[herd] Not started yet: {} Checking again for up to {} seconds.",
+                        decision.headline,
+                        window.as_secs()
+                    );
+                }
+                cancellable(stop, tokio::time::sleep(interval)).await?;
+            }
+            other => return Some(other),
+        }
+    }
 }
 
 async fn run_launcher(id: String, log: &mut File, ext: &Extensions) -> i32 {
@@ -366,7 +414,11 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         }
     };
     let request = Request { config, purpose: Purpose::Start, replacing: None };
-    let mut admitted = match cancellable(stop, pipeline::admit(ext, Arc::clone(&resolved), request)).await {
+    let mut admitted = match admit_with_recheck(stop, log, ext.recheck_window(), RECHECK_INTERVAL, || {
+        pipeline::admit(ext, Arc::clone(&resolved), request.clone())
+    })
+    .await
+    {
         Some(Verdict::Admitted(admitted)) => admitted,
         None => return 0,
         Some(Verdict::Refused(decision)) => {
@@ -449,7 +501,20 @@ async fn wait_for_engine(
 ) -> i32 {
     let waited = cancellable(stop, child.wait()).await;
     if let Some(Ok(status)) = waited {
-        return exit_code(status.code());
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        #[cfg(not(unix))]
+        let signal: Option<i32> = None;
+        match (status.code(), signal) {
+            (Some(code), _) => {
+                let _ = writeln!(log, "[herd] Engine exited with code {code}.");
+            }
+            (None, Some(signal)) => {
+                let _ = writeln!(log, "[herd] Engine ended by signal {signal}.");
+            }
+            (None, None) => {}
+        }
+        return engine_exit_code(status.code());
     }
     let stopped = waited.is_none();
     // Child::kill includes wait/reaping. The retained child, not a port or an
@@ -522,9 +587,9 @@ mod tests {
         let dir = TempDir::new("launcher-invalid-log");
         fs::create_dir(dir.path().join("autostart.log")).unwrap();
         assert!(open_log(dir.path(), LOG_LIMIT).is_err());
-        assert_eq!(exit_code(Some(23)), 23);
-        assert_eq!(exit_code(Some(0)), 0);
-        assert_eq!(exit_code(None), 1);
+        assert_eq!(engine_exit_code(Some(23)), 1);
+        assert_eq!(engine_exit_code(Some(0)), 0);
+        assert_eq!(engine_exit_code(None), 1);
         assert_eq!(FILE_WAIT_SECS, 300);
     }
 
@@ -540,6 +605,48 @@ mod tests {
         for code in [0, 2, 4, 5] {
             assert!(!retry_allowed(1, 4, code, false));
         }
+    }
+
+    #[test]
+    fn engine_exits_map_to_one_and_policy_codes_are_never_retried() {
+        for code in [Some(1), Some(2), Some(4), Some(5), Some(6), Some(7), Some(23), Some(-1073741819), None] { assert_eq!(engine_exit_code(code), 1, "{code:?}"); }
+        assert_eq!(engine_exit_code(Some(0)), 0);
+        for code in [1, 3, 9, -1] { assert!(retry_allowed(1, 4, code, false)); }
+        for code in [0, 2, 4, 5, 6, 7] { assert!(!retry_allowed(1, 4, code, false), "{code}"); }
+    }
+
+    #[tokio::test]
+    async fn transient_refusals_are_rechecked_until_the_window_closes() {
+        use crate::launch_policy::pipeline::Verdict;
+        use crate::launch_policy::Decision;
+        use std::time::Duration;
+        let dir = TempDir::new("recheck");
+        let mut log = File::create(dir.path().join("log")).unwrap();
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let mut attempts = 0;
+        let verdict = admit_with_recheck(&mut stop, &mut log, Duration::from_millis(300), Duration::from_millis(50),
+            || { attempts += 1; async { Verdict::Refused(Decision::refuse("Not now.").transient()) } }).await;
+        assert!(matches!(verdict, Some(Verdict::Refused(d)) if d.transient) && (2..=7).contains(&attempts), "{attempts}");   // 7 on an idle machine; at least one re-check
+        assert_eq!(fs::read_to_string(dir.path().join("log")).unwrap().matches("[herd] Not started yet: Not now.").count(), 1);
+        let mut hard = 0;
+        let verdict = admit_with_recheck(&mut stop, &mut log, Duration::from_secs(5), Duration::from_millis(50),
+            || { hard += 1; async { Verdict::Refused(Decision::refuse("No.")) } }).await;
+        assert!(matches!(verdict, Some(Verdict::Refused(_))) && hard == 1);
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_recheck_window_exits_at_once() {
+        use crate::launch_policy::pipeline::Verdict;
+        use crate::launch_policy::Decision;
+        use std::time::Duration;
+        let dir = TempDir::new("recheck-stop");
+        let mut log = File::create(dir.path().join("log")).unwrap();
+        let (tx, mut stop) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(100)).await; let _ = tx.send(true); });
+        let started = std::time::Instant::now();
+        let verdict = admit_with_recheck(&mut stop, &mut log, Duration::from_secs(120), Duration::from_secs(10),
+            || async { Verdict::Refused(Decision::refuse("Not now.").transient()) }).await;
+        assert!(verdict.is_none() && started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]

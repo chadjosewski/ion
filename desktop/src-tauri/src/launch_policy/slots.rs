@@ -392,12 +392,26 @@ pub struct Extensions {
     /// returns the refusal, if any. None means
     /// `machine_policy::machine_decision`, which reads the policy file.
     pub(crate) machine_policy: Option<fn(&BTreeSet<String>) -> Option<Decision>>,
+    /// How long the launcher checks a transient refusal again; None is the
+    /// default of 120 seconds.
+    pub(crate) recheck_window: Option<Duration>,
 }
 
 impl Extensions {
     /// No providers.
     pub fn none() -> Self {
         Extensions::default()
+    }
+
+    /// How long the launcher checks a transient refusal again before it gives
+    /// up. The value is kept between 10 and 600 seconds.
+    pub fn with_recheck_window(mut self, window: Duration) -> Self {
+        self.recheck_window = Some(window.clamp(Duration::from_secs(10), Duration::from_secs(600)));
+        self
+    }
+
+    pub(crate) fn recheck_window(&self) -> Duration {
+        self.recheck_window.unwrap_or(Duration::from_secs(120))
     }
 
     pub fn with_advisor(mut self, p: Arc<dyn LaunchAdvisor>) -> Self {

@@ -209,9 +209,12 @@ Service-running status is separate from model/API readiness.
 The launcher waits up to 300 seconds for its configured model and engine, and
 writes `logs/autostart.log` beneath the platform's local `com.herd.app` data
 directory. macOS permits four total attempts, 60 seconds apart, with launchd
-KeepAlive disabled. Stop, invalid configuration, refused binding and uncertain
-engine cleanup prevent retries. Linux uses systemd's bounded restart policy;
-Windows keeps its Task Scheduler policy.
+KeepAlive disabled. Stop, invalid configuration, refused binding, uncertain
+engine cleanup, a refusal before start (exit 6) and a stop by policy (exit 7)
+prevent retries; any other engine exit is reported as exit 1 and retried within
+the bounded policy. A Linux unit installed before this change keeps its older
+restart rule until it is removed and installed again. Linux uses systemd's
+bounded restart policy; Windows keeps its Task Scheduler policy.
 
 Linux llama.cpp receives a generated owner-only engine key unless an explicit
 user authentication option is present. Existing invalid or unsafe key files are
