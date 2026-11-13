@@ -4,13 +4,14 @@
 //! MLX (`mlx_lm.server`) on macOS, llama.cpp (`llama-server`) everywhere else.
 
 use std::path::Path;
-use tokio::process::Command;
 
 use crate::commands::models::{CatalogEntry, LocalModel, ModelEntry};
 use crate::commands::server::ServerConfig;
 use crate::HerdResult;
+use launch::{ResolveOptions, Resolved};
 
 pub(crate) mod arguments;
+pub(crate) mod launch;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod mlx_options;
 
@@ -19,18 +20,15 @@ pub mod llamacpp;
 #[cfg(target_os = "macos")]
 pub mod mlx;
 
-pub trait InferenceEngine {
+pub(crate) trait InferenceEngine {
     /// Stable identifier exposed to the frontend ("mlx" | "llamacpp").
     const KIND: &'static str;
 
-    /// Build the server command (program, args, env). Stdio is set by the caller.
-    fn build_command(config: &ServerConfig) -> HerdResult<Command>;
-
-    /// `build_command`, plus lines for the server log on how the command came
-    /// about (e.g. which binary was picked and what was passed over).
-    fn build_launch(config: &ServerConfig) -> HerdResult<(Command, Vec<String>)> {
-        Ok((Self::build_command(config)?, Vec::new()))
-    }
+    /// The server launch: the program, its arguments grouped by source, the
+    /// environment, and lines for the server log on how it came about (e.g.
+    /// which binary was picked and what was passed over). `launch::assemble`
+    /// turns it into the command; stdio is set by the caller.
+    fn resolve_launch(config: &ServerConfig, options: ResolveOptions) -> HerdResult<Resolved>;
 
     /// Find runnable models under the models directory.
     fn discover_models(dir: &Path) -> HerdResult<Vec<LocalModel>>;

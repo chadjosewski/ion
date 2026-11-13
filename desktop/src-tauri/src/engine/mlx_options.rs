@@ -66,15 +66,27 @@ pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-pub(crate) fn merge(settings: Option<&str>, preset: Option<&str>) -> HerdResult<Vec<String>> {
-    let mut combined = words(settings.unwrap_or_default())
+/// The Extra arguments in Settings and those of the Server page or preset,
+/// each checked on its own, so an error names where it was set.
+pub(crate) fn split(
+    settings: Option<&str>,
+    preset: Option<&str>,
+) -> HerdResult<(Vec<String>, Vec<String>)> {
+    let settings = words(settings.unwrap_or_default())
         .map_err(|why| HerdError::Server(format!("Extra arguments in Settings {why}")))?;
-    combined.extend(words(preset.unwrap_or_default()).map_err(|why| {
+    let preset = words(preset.unwrap_or_default()).map_err(|why| {
         HerdError::Server(format!(
             "Extra arguments in the Server page or preset {why}"
         ))
-    })?);
-    Ok(combined)
+    })?;
+    Ok((settings, preset))
+}
+
+/// Both lists of `split`, Settings first.
+#[cfg(test)]
+pub(crate) fn merge(settings: Option<&str>, preset: Option<&str>) -> HerdResult<Vec<String>> {
+    let (settings, preset) = split(settings, preset)?;
+    Ok([settings, preset].concat())
 }
 
 #[cfg(test)]

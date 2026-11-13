@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::process::Command;
 
+use super::launch::{
+    flatten, inherited_env, llama_config_candidates, router_child_notes, ArgGroup, EnvChange,
+    KeyPlan, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
+};
 use super::InferenceEngine;
 use crate::commands::models::{
     is_downloading, is_projector, model_file_name, split_shard, with_suffix, CatalogEntry,
@@ -17,16 +20,35 @@ use crate::commands::models::{
 };
 use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, Settings};
+use crate::launch_policy::Provenance;
 use crate::{HerdError, HerdResult};
 
 pub struct LlamaCpp;
 
-/// RADV is specific to the Linux-AMD backend, never the Windows CUDA engine.
-pub(crate) fn apply_platform_env(cmd: &mut std::process::Command) {
+/// The environment of every llama-server Herd runs, the `--help` probe and
+/// Doctor's `--version` included: RADV, which is specific to the Linux-AMD
+/// backend, never the Windows CUDA engine; and none of the variables that
+/// would make it a router child.
+fn platform_env() -> Vec<EnvChange> {
+    let mut env = Vec::new();
     #[cfg(target_os = "linux")]
-    cmd.env("AMD_VULKAN_ICD", "RADV");
-    #[cfg(not(target_os = "linux"))]
-    let _ = cmd;
+    env.push(EnvChange::Set("AMD_VULKAN_ICD".into(), "RADV".into()));
+    env.extend(ROUTER_CHILD_VARS.map(|name| EnvChange::Remove(name.into())));
+    env
+}
+
+/// `platform_env` on a run of llama-server that is not a launch.
+pub(crate) fn apply_platform_env(cmd: &mut std::process::Command) {
+    for change in platform_env() {
+        match change {
+            EnvChange::Set(name, value) => {
+                cmd.env(name, value);
+            }
+            EnvChange::Remove(name) => {
+                cmd.env_remove(name);
+            }
+        }
+    }
 }
 
 const SERVER_EXE: &str = if cfg!(windows) {
@@ -417,68 +439,134 @@ pub(crate) use super::arguments::{extra_args_words, parse_extra_args, resplit};
 #[cfg(test)]
 use super::arguments::{split_posix, split_windows};
 
-fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<String>> {
-    let mut args = parse_extra_args(settings.extra_args.as_deref().unwrap_or(""), "Settings")?;
-    args.extend(parse_extra_args(
-        config.extra_args.as_deref().unwrap_or(""),
-        "the Server page or preset",
-    )?);
-    Ok(args)
-}
-
-/// What Start passes to `bin`: `launch_args` with the flags the Recommended
-/// flags toggle adds (`added_flags`). Blocking: with the toggle on, the first
-/// launch of a binary runs its `--help`.
-fn server_args(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<String>> {
-    let extra = extra_args(settings, config)?;
-    Ok(launch_args(
-        config,
-        settings,
-        &added_flags(settings, bin),
-        extra,
+/// The Extra arguments in Settings and those of this launch (the Server page
+/// or preset), each parsed on its own, so an error names where it was set.
+fn extra_lists(settings: &Settings, config: &ServerConfig) -> HerdResult<(Vec<String>, Vec<String>)> {
+    Ok((
+        parse_extra_args(settings.extra_args.as_deref().unwrap_or(""), "Settings")?,
+        parse_extra_args(
+            config.extra_args.as_deref().unwrap_or(""),
+            "the Server page or preset",
+        )?,
     ))
 }
 
-/// Arguments after the program. llama.cpp lets a later flag override an
-/// earlier one, so they go from general to specific: Herd's own (model,
-/// host, port, then context, GPU layers and threads), the flags the
-/// Recommended flags toggle adds (`added`: --log-prefix, then the
-/// recommended ones), then `extra` (Settings first, then the preset).
+/// Both lists of `extra_lists`, Settings first.
+#[cfg(test)]
+fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<String>> {
+    let (settings_extra, launch_extra) = extra_lists(settings, config)?;
+    Ok([settings_extra, launch_extra].concat())
+}
+
+/// What a launch passes to `bin`, grouped by source: `launch_groups` with
+/// the flags the Recommended flags toggle adds (`added_flags`). Blocking:
+/// with the toggle on, the first launch of a binary runs its `--help`.
+fn server_groups(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<ArgGroup>> {
+    let (settings_extra, launch_extra) = extra_lists(settings, config)?;
+    Ok(launch_groups(
+        config,
+        settings,
+        &added_flags(settings, bin),
+        settings_extra,
+        launch_extra,
+    ))
+}
+
+/// The words of `server_groups`.
+#[cfg(test)]
+fn server_args(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<String>> {
+    server_groups(config, settings, bin).map(|groups| flatten(&groups))
+}
+
+/// The words of `launch_groups`, with `extra` in place of both Extra-argument lists.
+#[cfg(test)]
 fn launch_args(
     config: &ServerConfig,
     settings: &Settings,
     added: &HelpFlags,
     extra: Vec<String>,
 ) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "--model".into(),
-        config.model_path.clone(),
-        "--host".into(),
-        config.host.clone(),
-        "--port".into(),
-        config.port.to_string(),
-    ];
-    // Per-launch values win; Settings supply the defaults.
-    if let Some(ctx) = config.ctx_size.or(settings.ctx_size) {
-        args.extend(["--ctx-size".to_string(), ctx.to_string()]);
+    flatten(&launch_groups(config, settings, added, extra, Vec::new()))
+}
+
+/// Arguments after the program, grouped by source. llama.cpp lets a later
+/// flag override an earlier one, so they go from general to specific: Herd's
+/// own (model, host, port), then context, GPU layers and threads (each from
+/// this launch, else from Settings), the flags the Recommended flags toggle
+/// adds (`added`: --log-prefix, then the recommended ones), then the Extra
+/// arguments in Settings and those of this launch.
+fn launch_groups(
+    config: &ServerConfig,
+    settings: &Settings,
+    added: &HelpFlags,
+    settings_extra: Vec<String>,
+    launch_extra: Vec<String>,
+) -> Vec<ArgGroup> {
+    let group = |provenance, words: Vec<String>| ArgGroup {
+        provenance,
+        words,
+        shown: None,
+        note: None,
+    };
+    let option = |flag: &str, (provenance, value): (Provenance, String)| {
+        group(provenance, vec![flag.to_string(), value])
+    };
+    let mut groups = vec![group(
+        Provenance::Herd,
+        vec![
+            "--model".into(),
+            config.model_path.clone(),
+            "--host".into(),
+            config.host.clone(),
+            "--port".into(),
+            config.port.to_string(),
+        ],
+    )];
+    if let Some(ctx) = sourced(config.ctx_size, settings.ctx_size) {
+        groups.push(option("--ctx-size", ctx));
     }
-    let ngl = config.n_gpu_layers.or(settings.n_gpu_layers);
-    // Older builds (or a disabled/failed help probe) cannot fit layers
-    // automatically. Preserve full offload as the Windows fallback.
-    #[cfg(windows)]
-    let ngl = ngl.or_else(|| (!added.fit).then_some(999));
-    if let Some(ngl) = ngl {
-        args.extend(["--n-gpu-layers".to_string(), ngl.to_string()]);
+    match sourced(config.n_gpu_layers, settings.n_gpu_layers) {
+        Some(ngl) => groups.push(option("--n-gpu-layers", ngl)),
+        // Older builds (or a disabled/failed help probe) cannot fit layers
+        // automatically. Preserve full offload as the Windows fallback.
+        #[cfg(windows)]
+        None if !added.fit => groups.push(ArgGroup {
+            note: Some(
+                "Windows default: this llama-server lists no --fit, or Recommended flags is off"
+                    .into(),
+            ),
+            ..option("--n-gpu-layers", (Provenance::Herd, "999".into()))
+        }),
+        None => {}
     }
-    if let Some(threads) = config.threads.or(settings.threads) {
-        args.extend(["--threads".to_string(), threads.to_string()]);
+    if let Some(threads) = sourced(config.threads, settings.threads) {
+        groups.push(option("--threads", threads));
     }
+    let mut recommended = Vec::new();
     if added.log_prefix {
-        args.push("--log-prefix".into());
+        recommended.push("--log-prefix".to_string());
     }
-    args.extend_from_slice(&added.recommended);
-    args.extend(extra);
-    args
+    recommended.extend_from_slice(&added.recommended);
+    for (provenance, words) in [
+        (Provenance::Recommended, recommended),
+        (Provenance::ExtraArgsSettings, settings_extra),
+        (Provenance::ExtraArgsLaunch, launch_extra),
+    ] {
+        if !words.is_empty() {
+            groups.push(group(provenance, words));
+        }
+    }
+    groups
+}
+
+/// The value this launch sets, else the default Settings supply, with where
+/// it came from.
+fn sourced<T: ToString>(launch: Option<T>, settings: Option<T>) -> Option<(Provenance, String)> {
+    match (launch, settings) {
+        (Some(value), _) => Some((Provenance::Launch, value.to_string())),
+        (None, Some(value)) => Some((Provenance::Settings, value.to_string())),
+        (None, None) => None,
+    }
 }
 
 /// Server-log lines about the binary Start runs: its path, where it came
@@ -850,26 +938,61 @@ fn catalog_entry(
 impl InferenceEngine for LlamaCpp {
     const KIND: &'static str = "llamacpp";
 
-    fn build_command(config: &ServerConfig) -> HerdResult<Command> {
-        Self::build_launch(config).map(|(cmd, _)| cmd)
-    }
-
-    fn build_launch(config: &ServerConfig) -> HerdResult<(Command, Vec<String>)> {
+    fn resolve_launch(config: &ServerConfig, options: ResolveOptions) -> HerdResult<Resolved> {
         let settings = settings::get_settings_sync()?;
         let binary = resolve_llama_server(settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
-        let args = server_args(config, &settings, &binary.path)?;
-
-        let mut cmd = Command::new(&binary.path);
-        cmd.args(&args);
+        let groups = server_groups(config, &settings, &binary.path)?;
+        let extra_at = groups
+            .iter()
+            .position(|group| {
+                matches!(
+                    group.provenance,
+                    Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+                )
+            })
+            .unwrap_or(groups.len());
+        // Herd's engine key goes last unless the arguments carry their own.
+        // Only a start creates a missing key.
         #[cfg(any(windows, target_os = "linux"))]
-        if !crate::engine_key::has_key_argument(&args) {
-            cmd.arg("--api-key-file")
-                .arg(crate::engine_key::ensure_key()?);
-        }
-        crate::process::hide_console(cmd.as_std_mut());
-        apply_platform_env(cmd.as_std_mut());
-        Ok((cmd, launch_notes(&binary)))
+        let key = if crate::engine_key::has_key_argument(&flatten(&groups)) {
+            KeyPlan::None
+        } else {
+            KeyPlan::Inject(match options.mode {
+                ResolveMode::Start => crate::engine_key::ensure_key()?,
+                ResolveMode::Check => match crate::engine_key::inspect_key()? {
+                    Some(path) => path,
+                    None => crate::paths::local_data_dir()?.join("engine.key"),
+                },
+            })
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let key = {
+            let _ = options;
+            KeyPlan::None
+        };
+        let mut notes = launch_notes(&binary);
+        notes.extend(router_child_notes(|name| env::var_os(name)));
+        let config_files = llama_config_candidates(cfg!(windows), |name| env::var_os(name))
+            .into_iter()
+            .map(|path| {
+                let present = path.is_file();
+                (path, present)
+            })
+            .collect();
+        Ok(Resolved {
+            engine: Self::KIND,
+            program: binary.path,
+            program_source: Some(binary.source.label().into()),
+            groups,
+            extra_at,
+            env: platform_env(),
+            inherited: inherited_env(Self::KIND, env::vars_os()),
+            config_files,
+            notes,
+            key,
+            hide_console: true,
+        })
     }
 
     fn discover_models(dir: &Path) -> HerdResult<Vec<LocalModel>> {
@@ -1584,6 +1707,38 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("the Server page or preset"), "{err}");
+    }
+
+    #[test]
+    fn launch_groups_name_each_source_in_launch_order() {
+        type P = Provenance;
+        let fitting = HelpFlags { fit: true, ..help_flags(MASTER_HELP) };
+        // (config sets ctx, Settings sets ngl, added flags, Settings extras, launch extras) -> sources; server_config sets threads 8
+        let rows = [
+            (true, true, fitting.clone(), true, true, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
+            (false, true, fitting.clone(), true, true, vec![P::Herd, P::Settings, P::Settings, P::Launch, P::Recommended, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
+            (true, false, fitting.clone(), true, true, vec![P::Herd, P::Launch, P::Launch, P::Recommended, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
+            (true, true, HelpFlags::default(), true, true, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
+            (true, true, fitting.clone(), false, false, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended]),
+            (true, true, fitting, false, true, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended, P::ExtraArgsLaunch]),
+        ];
+        for (ctx, ngl, added, se, le, expected) in rows {
+            let settings = Settings { ctx_size: Some(32768), n_gpu_layers: ngl.then_some(999), threads: None, ..Settings::default() };
+            let mut config = server_config(Some("--parallel 4"));
+            if !ctx { config.ctx_size = None; }
+            let se = if se { vec!["--alias".to_string(), "S".into()] } else { Vec::new() };
+            let le = if le { vec!["--parallel".to_string(), "4".into()] } else { Vec::new() };
+            let groups = launch_groups(&config, &settings, &added, se.clone(), le.clone());
+            assert_eq!(groups.iter().map(|g| g.provenance).collect::<Vec<_>>(), expected, "ctx {ctx}, ngl {ngl}");
+            assert_eq!(flatten(&groups), launch_args(&config, &settings, &added, [se, le].concat()));
+        }
+    }
+
+    #[test]
+    fn llama_server_children_never_inherit_router_child_variables() {
+        let mut cmd = std::process::Command::new("unused-test-command");
+        apply_platform_env(&mut cmd);
+        for name in crate::engine::launch::ROUTER_CHILD_VARS { assert!(cmd.get_envs().any(|(k, v)| k == name && v.is_none()), "{name}"); }
     }
 
     #[test]

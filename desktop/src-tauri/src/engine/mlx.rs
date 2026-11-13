@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
+use super::launch::{inherited_env, ArgGroup, KeyPlan, ResolveOptions, Resolved};
 use super::InferenceEngine;
 use crate::commands::models::{CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
+use crate::launch_policy::Provenance;
 use crate::{HerdError, HerdResult};
 
 pub struct Mlx;
@@ -84,7 +85,7 @@ mod tests {
 impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
-    fn build_command(config: &ServerConfig) -> HerdResult<Command> {
+    fn resolve_launch(config: &ServerConfig, _options: ResolveOptions) -> HerdResult<Resolved> {
         let venv_python = try_venv_dir()?
             .ok_or_else(|| HerdError::System("no home directory".into()))?
             .join("bin/python");
@@ -96,18 +97,60 @@ impl InferenceEngine for Mlx {
             )));
         }
 
-        let mut cmd = Command::new(&venv_python);
         let settings = crate::commands::settings::get_settings_sync()?;
-        let extra = super::mlx_options::merge(
+        let (settings_extra, launch_extra) = super::mlx_options::split(
             settings.extra_args.as_deref(),
             config.extra_args.as_deref(),
         )?;
-        cmd.args(crate::process::macos::python_bootstrap_args())
-            .args(["--model", &config.model_path])
-            .args(["--host", &config.host])
-            .args(["--port", &config.port.to_string()])
-            .args(extra);
-        Ok(cmd)
+        let group = |provenance, words: Vec<String>, shown: Option<Vec<String>>| ArgGroup {
+            provenance,
+            words,
+            shown,
+            note: None,
+        };
+        let bootstrap: Vec<String> = crate::process::macos::python_bootstrap_args()
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        // The record shows placeholders, so its fingerprint never sees the
+        // launcher's pid.
+        let shown = Vec::from(["-u", "-c", "[bootstrap]", "[pid]"].map(String::from));
+        let mut groups = vec![
+            group(Provenance::Herd, bootstrap, Some(shown)),
+            group(
+                Provenance::Herd,
+                vec![
+                    "--model".into(),
+                    config.model_path.clone(),
+                    "--host".into(),
+                    config.host.clone(),
+                    "--port".into(),
+                    config.port.to_string(),
+                ],
+                None,
+            ),
+        ];
+        for (provenance, words) in [
+            (Provenance::ExtraArgsSettings, settings_extra),
+            (Provenance::ExtraArgsLaunch, launch_extra),
+        ] {
+            if !words.is_empty() {
+                groups.push(group(provenance, words, None));
+            }
+        }
+        Ok(Resolved {
+            engine: Self::KIND,
+            program: venv_python,
+            program_source: None,
+            groups,
+            extra_at: 2,
+            env: Vec::new(),
+            inherited: inherited_env(Self::KIND, std::env::vars_os()),
+            config_files: Vec::new(),
+            notes: Vec::new(),
+            key: KeyPlan::None,
+            hide_console: false,
+        })
     }
 
     /// MLX models are directories containing a config.json.

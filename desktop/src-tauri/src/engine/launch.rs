@@ -1,0 +1,342 @@
+//! Resolved launches. An engine resolves a launch into its program, its
+//! arguments grouped by where each came from, and its environment;
+//! `assemble` turns that into the command Herd runs and the effective-launch
+//! record, which holds no secret value.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crate::launch_policy::{ConfigFile, EnvAction, LaunchRecord, Provenance, RecordedArgs, RecordedEnv};
+
+/// What a llama-server router sets for its children: the port's presence
+/// makes llama-server run as a router child, and the role picks the child's
+/// job (llama.cpp tools/server/server-common.h). Herd removes both.
+pub(crate) const ROUTER_CHILD_VARS: [&str; 2] = ["LLAMA_SERVER_ROUTER_PORT", "LLAMA_SERVER_CHILD_ROLE"];
+
+/// How the record shows a secret value.
+const REDACTED: &str = "[redacted]";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolveMode {
+    /// A start: a missing engine key is created.
+    Start,
+    /// A check without side effects: nothing is created.
+    #[allow(dead_code)] // the side-effect-free launch check in a later task resolves with it
+    Check,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResolveOptions {
+    pub(crate) mode: ResolveMode,
+}
+
+/// Arguments from one source, in launch order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ArgGroup {
+    pub(crate) provenance: Provenance,
+    pub(crate) words: Vec<String>,
+    /// What the record shows instead of `words`, e.g. placeholders for
+    /// values that change on every launch.
+    pub(crate) shown: Option<Vec<String>>,
+    pub(crate) note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum EnvChange {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only Linux sets a variable (RADV)
+    Set(String, String),
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX changes no variable
+    Remove(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum KeyPlan {
+    /// The arguments carry their own key, or the engine takes none.
+    None,
+    /// `--api-key-file` with Herd's engine key goes after every other argument.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // only llama-server takes it
+    Inject(PathBuf),
+}
+
+/// A launch before it becomes a command: the program, its arguments grouped
+/// by source, and the environment.
+#[derive(Clone)]
+pub(crate) struct Resolved {
+    pub(crate) engine: &'static str,
+    pub(crate) program: PathBuf,
+    /// Where the program came from, e.g. "set in Settings".
+    pub(crate) program_source: Option<String>,
+    pub(crate) groups: Vec<ArgGroup>,
+    /// Where the first Extra-arguments group is, or would be.
+    #[allow(dead_code)] // proposals from a later task are inserted here
+    pub(crate) extra_at: usize,
+    /// What Herd sets and removes in the engine's environment.
+    pub(crate) env: Vec<EnvChange>,
+    /// The parent's variables the engine reads (`inherited_env`).
+    pub(crate) inherited: Vec<(String, String)>,
+    /// The config.ini files the engine reads, each with whether it is there.
+    pub(crate) config_files: Vec<(PathBuf, bool)>,
+    /// Server-log lines on how the launch came about.
+    pub(crate) notes: Vec<String>,
+    pub(crate) key: KeyPlan,
+    pub(crate) hide_console: bool,
+}
+
+/// The command to spawn (the caller sets its stdio), its effective-launch
+/// record and the notes for the server log.
+#[derive(Debug)]
+pub(crate) struct PreparedLaunch {
+    pub(crate) command: tokio::process::Command,
+    pub(crate) record: LaunchRecord,
+    pub(crate) notes: Vec<String>,
+}
+
+/// Every word of `groups`, in launch order.
+pub(crate) fn flatten(groups: &[ArgGroup]) -> Vec<String> {
+    groups.iter().flat_map(|group| group.words.iter().cloned()).collect()
+}
+
+/// The command `resolved` describes, and its record: each group's `shown`
+/// words (else its words) with secret values redacted, the engine key as a
+/// Herd group, the variables Herd sets or removes, then the inherited ones,
+/// and the config.ini files.
+pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
+    let mut command = tokio::process::Command::new(&resolved.program);
+    command.args(flatten(&resolved.groups));
+    // A secret option that ends one group takes its value from the next.
+    let mut pending = false;
+    let mut args: Vec<RecordedArgs> = resolved
+        .groups
+        .iter()
+        .map(|group| RecordedArgs {
+            provenance: group.provenance,
+            words: redact(group.shown.as_deref().unwrap_or(&group.words), &mut pending),
+            note: group.note.clone(),
+        })
+        .collect();
+    if let KeyPlan::Inject(path) = &resolved.key {
+        command.arg("--api-key-file").arg(path);
+        args.push(RecordedArgs {
+            provenance: Provenance::Herd,
+            words: redact(&["--api-key-file".to_string(), path.display().to_string()], &mut pending),
+            note: Some("engine key".into()),
+        });
+    }
+    let mut env = Vec::new();
+    for change in &resolved.env {
+        match change {
+            EnvChange::Set(name, value) => {
+                command.env(name, value);
+                env.push(RecordedEnv::new(name, EnvAction::Set, Some(shown_value(name, value))));
+            }
+            EnvChange::Remove(name) => {
+                command.env_remove(name);
+                env.push(RecordedEnv::new(name, EnvAction::Removed, None));
+            }
+        }
+    }
+    env.extend(resolved.inherited.iter().map(|(name, value)| {
+        RecordedEnv::new(name, EnvAction::Inherited, Some(shown_value(name, value)))
+    }));
+    if resolved.hide_console {
+        crate::process::hide_console(command.as_std_mut());
+    }
+    let record = LaunchRecord {
+        engine: resolved.engine.into(),
+        program: resolved.program.display().to_string(),
+        program_source: resolved.program_source.clone(),
+        args,
+        env,
+        config_files: resolved
+            .config_files
+            .iter()
+            .map(|(path, present)| ConfigFile::new(path.display().to_string(), *present))
+            .collect(),
+    };
+    PreparedLaunch { command, record, notes: resolved.notes.clone() }
+}
+
+/// `words` with each secret value redacted: the word after `--api-key`,
+/// `--hf-token` or `-hft`, and the value of their `<option>=<value>` form,
+/// which keeps the option as written. `pending` is set while such an option
+/// still waits for its value.
+fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
+    words
+        .iter()
+        .map(|word| {
+            if *pending {
+                *pending = false;
+                return REDACTED.to_string();
+            }
+            match word.split_once('=') {
+                Some((option, _)) if secret_option(option) => format!("{option}={REDACTED}"),
+                _ => {
+                    *pending = secret_option(word);
+                    word.clone()
+                }
+            }
+        })
+        .collect()
+}
+
+/// llama.cpp reads `_` as `-` in a word that starts with `--`, so
+/// `--api_key` counts as `--api-key`.
+fn secret_option(option: &str) -> bool {
+    let option = if option.starts_with("--") {
+        option.replace('_', "-")
+    } else {
+        option.to_string()
+    };
+    matches!(option.as_str(), "--api-key" | "--hf-token" | "-hft")
+}
+
+/// A variable's value, redacted when its name says it holds a secret.
+fn shown_value(name: &str, value: &str) -> String {
+    let name = name.to_uppercase();
+    if ["KEY", "TOKEN", "SECRET", "PASSWORD"].into_iter().any(|word| name.contains(word)) {
+        REDACTED.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+/// The parent's variables `engine` reads, sorted by name: for llama.cpp
+/// `LLAMA_ARG_*`, `GGML_*`, `HF_*`, `LLAMA_API_KEY`, `CUDA_VISIBLE_DEVICES`
+/// and `HIP_VISIBLE_DEVICES`; for MLX `HF_*` and `MLX_*`. Never the
+/// router-child variables, which Herd removes.
+pub(crate) fn inherited_env(
+    engine: &str,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(String, String)> {
+    let reads = |name: &str| match engine {
+        "llamacpp" => {
+            ["LLAMA_ARG_", "GGML_", "HF_"].into_iter().any(|prefix| name.starts_with(prefix))
+                || matches!(name, "LLAMA_API_KEY" | "CUDA_VISIBLE_DEVICES" | "HIP_VISIBLE_DEVICES")
+        }
+        "mlx" => name.starts_with("HF_") || name.starts_with("MLX_"),
+        _ => false,
+    };
+    let mut kept: Vec<(String, String)> = vars
+        .into_iter()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+        .filter(|(name, _)| reads(name) && !ROUTER_CHILD_VARS.contains(&name.as_str()))
+        .collect();
+    kept.sort_by(|a, b| a.0.cmp(&b.0));
+    kept
+}
+
+/// The config.ini files llama.cpp applies before its environment and
+/// command line, in its order: on Windows `%PROGRAMDATA%` then `%APPDATA%`,
+/// elsewhere `/etc` then `$XDG_CONFIG_HOME` (or `$HOME/.config`), each with
+/// `llama.cpp/config.ini`. As in llama.cpp, an empty variable counts as unset.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // MLX reads no config.ini
+pub(crate) fn llama_config_candidates(windows: bool, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let dir = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let config = |dir: PathBuf| dir.join("llama.cpp").join("config.ini");
+    if windows {
+        ["PROGRAMDATA", "APPDATA"].into_iter().filter_map(dir).map(config).collect()
+    } else {
+        let user = dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|home| home.join(".config")));
+        std::iter::once(PathBuf::from("/etc/llama.cpp/config.ini")).chain(user.map(config)).collect()
+    }
+}
+
+/// A server-log note for each router-child variable that is set; Herd
+/// removes them from every llama-server it starts.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server reads them
+pub(crate) fn router_child_notes(var: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
+    ROUTER_CHILD_VARS
+        .into_iter()
+        .filter(|&name| var(name).is_some())
+        .map(|name| {
+            format!("Removed {name} from the engine environment; it would make llama-server run as a router child.")
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn test_resolved() -> Resolved {
+    let group = |provenance, words: &[&str]| ArgGroup { provenance, words: words.iter().map(|w| w.to_string()).collect(), shown: None, note: None };
+    Resolved { engine: "llamacpp", program: PathBuf::from("/opt/engine/llama-server"), program_source: Some("set in Settings".into()),
+        groups: vec![group(Provenance::Herd, &["--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080"]),
+            group(Provenance::Settings, &["--ctx-size", "32768"]), group(Provenance::ExtraArgsLaunch, &["--alias", "x", "--api-key", "sk-test-value"])],
+        extra_at: 2, env: vec![EnvChange::Set("AMD_VULKAN_ICD".into(), "RADV".into()), EnvChange::Remove("LLAMA_SERVER_ROUTER_PORT".into())],
+        inherited: vec![("HF_TOKEN".into(), "hf_test".into()), ("LLAMA_ARG_CTX_SIZE".into(), "4096".into())],
+        config_files: vec![(PathBuf::from("/etc/llama.cpp/config.ini"), false)], notes: vec!["llama-server: /opt/engine/llama-server (set in Settings)".into()],
+        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch_policy::fingerprint;
+    pub(super) fn args(c: &tokio::process::Command) -> Vec<String> { c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect() }
+    #[test]
+    fn assembly_keeps_launch_order_and_records_sources_without_secrets() {
+        let launch = assemble(&test_resolved());
+        assert_eq!(args(&launch.command), ["--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080", "--ctx-size", "32768",
+            "--alias", "x", "--api-key", "sk-test-value", "--api-key-file", "/data/engine.key"]);
+        assert!(launch.command.as_std().get_envs().any(|(k, v)| k == "LLAMA_SERVER_ROUTER_PORT" && v.is_none()));
+        assert_eq!(launch.record.args.iter().map(|g| g.provenance).collect::<Vec<_>>(),
+            [Provenance::Herd, Provenance::Settings, Provenance::ExtraArgsLaunch, Provenance::Herd]);
+        assert_eq!(launch.record.args[2].words, ["--alias", "x", "--api-key", "[redacted]"]);
+        let json = serde_json::to_string(&launch.record).unwrap();
+        assert!(!json.contains("sk-test-value") && !json.contains("hf_test"), "{json}");
+        assert!(json.contains(r#"{"name":"LLAMA_ARG_CTX_SIZE","action":"inherited","value":"4096"}"#), "{json}");
+        assert!(launch.record.log_lines().iter().all(|l| !l.contains("sk-test-value")));
+        let mut r = test_resolved();   // llama.cpp reads `--api_key` as `--api-key`
+        r.groups[2].words.extend(["--api_key".to_string(), "sk-underscore".into(), "--hf_token=hf_underscore".into()]);
+        let launch = assemble(&r);
+        let json = serde_json::to_string(&launch.record).unwrap();
+        assert!(!json.contains("sk-underscore") && !json.contains("hf_underscore") && json.contains("--hf_token=[redacted]"), "{json}");
+        assert!(launch.record.log_lines().iter().all(|l| !l.contains("sk-underscore") && !l.contains("hf_underscore")));
+    }
+    #[test]
+    fn fingerprints_follow_the_record_and_ignore_shown_placeholders() {
+        let base = assemble(&test_resolved()).record;
+        assert_eq!(fingerprint(&base).len(), 16);
+        let mut changed = test_resolved();
+        changed.groups[1].words[1] = "16384".into();
+        assert_ne!(fingerprint(&base), fingerprint(&assemble(&changed).record));
+        let mut one = test_resolved();
+        one.groups[0] = ArgGroup { provenance: Provenance::Herd, words: vec!["-u".into(), "4242".into()], shown: Some(vec!["-u".into(), "[pid]".into()]), note: None };
+        let mut other = one.clone();
+        other.groups[0].words[1] = "4343".into();
+        assert_eq!(fingerprint(&assemble(&one).record), fingerprint(&assemble(&other).record));
+    }
+    #[test]
+    fn config_files_inherited_variables_and_router_notes() {
+        let vars = |n: &str| match n { "PROGRAMDATA" => Some(OsString::from(r"C:\ProgramData")), "HOME" => Some(OsString::from("/home/u")), _ => None };
+        assert_eq!(llama_config_candidates(true, vars), [PathBuf::from(r"C:\ProgramData").join("llama.cpp").join("config.ini")]);
+        assert_eq!(llama_config_candidates(false, vars), [PathBuf::from("/etc/llama.cpp/config.ini"), PathBuf::from("/home/u/.config/llama.cpp/config.ini")]);
+        let env = [("LLAMA_ARG_N_GPU_LAYERS", "10"), ("PATH", "/bin"), ("GGML_X", "1"), ("HF_HOME", "/h"), ("MLX_Y", "2"),
+            ("CUDA_VISIBLE_DEVICES", "0"), ("LLAMA_SERVER_ROUTER_PORT", "1")].map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let names = |engine| inherited_env(engine, env.clone()).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(names("llamacpp"), ["CUDA_VISIBLE_DEVICES", "GGML_X", "HF_HOME", "LLAMA_ARG_N_GPU_LAYERS"]);
+        assert_eq!(names("mlx"), ["HF_HOME", "MLX_Y"]);
+        assert_eq!(router_child_notes(|n| (n == "LLAMA_SERVER_CHILD_ROLE").then(|| OsString::from("measure"))),
+            ["Removed LLAMA_SERVER_CHILD_ROLE from the engine environment; it would make llama-server run as a router child."]);
+    }
+    #[test]
+    fn log_lines_keep_one_entry_per_line_and_redaction_crosses_groups() {
+        let mut r = test_resolved();
+        r.groups[1].words.push("--api-key".into());   // its value starts the next group
+        r.groups[2].words = ["sk-next-group", "--alias", "two words", "--chat-template", "a\nb"].map(String::from).into();
+        r.inherited.push(("LLAMA_ARG_CHAT_TEMPLATE".into(), "{{ a }}\n{{ b }}".into()));
+        let record = assemble(&r).record;
+        assert_eq!(record.log_lines(), [
+            "Launch: /opt/engine/llama-server (set in Settings)",
+            "Arguments from Herd: --model /m/x.gguf --host 127.0.0.1 --port 8080",
+            "Arguments from Settings: --ctx-size 32768 --api-key",
+            r#"Arguments from Extra arguments: [redacted] --alias "two words" --chat-template "a\nb""#,
+            "Arguments from Herd: --api-key-file /data/engine.key (engine key)",
+            "Environment: set AMD_VULKAN_ICD=RADV",
+            "Environment: removed LLAMA_SERVER_ROUTER_PORT",
+            "Environment: inherited HF_TOKEN=[redacted]",
+            "Environment: inherited LLAMA_ARG_CTX_SIZE=4096",
+            r#"Environment: inherited LLAMA_ARG_CHAT_TEMPLATE="{{ a }}\n{{ b }}""#,
+            "config.ini: /etc/llama.cpp/config.ini (not present)",
+        ]);
+        assert!(!serde_json::to_string(&record).unwrap().contains("sk-next-group"));
+        assert_eq!(record.argv()[..3], ["/opt/engine/llama-server", "--model", "/m/x.gguf"]);
+    }
+}

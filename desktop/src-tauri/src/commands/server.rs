@@ -11,6 +11,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::settings::{autostart_serving, AutostartServer};
+use crate::engine::launch::{assemble, PreparedLaunch, ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
@@ -436,8 +437,9 @@ pub async fn start_server(
     // can take seconds, and state reads and stops would wait on the lock.
     let launch_config = config.clone();
     let (_paths_stable, launch) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
-        let launch = ActiveEngine::build_launch(&launch_config).and_then(|launch| {
-            crate::net::validate_prepared_command(&launch_config, &launch.0)?;
+        let launch = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start }).and_then(|resolved| {
+            let launch = assemble(&resolved);
+            crate::net::validate_prepared_command(&launch_config, &launch.command)?;
             Ok(launch)
         });
         (admission, launch)
@@ -445,7 +447,7 @@ pub async fn start_server(
     .await
     .map_err(|_| HerdError::Server("Engine preparation timed out. Check the engine, model and credential paths before retrying.".into()))?
     .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
-    let (mut cmd, notes) = launch?;
+    let PreparedLaunch { command: mut cmd, notes, .. } = launch?;
 
     // Held until the handle is in place, so the exit watcher always finds it.
     let mut slot = state.server.lock().await;

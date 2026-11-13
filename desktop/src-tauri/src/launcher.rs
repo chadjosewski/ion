@@ -210,6 +210,7 @@ async fn run_launcher(id: String, log: &mut File) -> i32 {
 
 async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
     use crate::commands::presets;
+    use crate::engine::launch::{assemble, ResolveMode, ResolveOptions};
     use crate::engine::{ActiveEngine, InferenceEngine};
     use std::process::Stdio;
     use std::time::Duration;
@@ -318,16 +319,17 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
         tokio::time::timeout(
             Duration::from_secs(30),
             tokio::task::spawn_blocking(move || {
-                let built = ActiveEngine::build_launch(&build_config).map_err(|_| 1)?;
-                crate::net::validate_prepared_command(&build_config, &built.0).map_err(|_| 4)?;
-                Ok::<_, i32>(built)
+                let resolved = ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start }).map_err(|_| 1)?;
+                let launch = assemble(&resolved);
+                crate::net::validate_prepared_command(&build_config, &launch.command).map_err(|_| 4)?;
+                Ok::<_, i32>(launch)
             }),
         )
         .await
     })
     .await;
-    let (mut command, notes) = match built {
-        Some(Ok(Ok(Ok(built)))) => built,
+    let launch = match built {
+        Some(Ok(Ok(Ok(launch)))) => launch,
         None => return 0,
         Some(Ok(Ok(Err(4)))) => {
             let _ = writeln!(log, "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
@@ -338,9 +340,13 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
             return 1;
         }
     };
-    for note in notes {
+    for note in &launch.notes {
         let _ = writeln!(log, "[herd] {note}");
     }
+    for line in launch.record.log_lines() {
+        let _ = writeln!(log, "[herd] {line}");
+    }
+    let mut command = launch.command;
     let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
         (Ok(stdout), Ok(stderr)) => (stdout, stderr),
         _ => return 1,
