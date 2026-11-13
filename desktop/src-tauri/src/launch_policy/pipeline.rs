@@ -307,7 +307,6 @@ impl Admitted {
     }
 
     /// The decision that admitted the launch.
-    #[allow(dead_code)] // the runtime watches in a later task read it
     pub(crate) fn decision(&self) -> &Decision {
         &self.decision
     }

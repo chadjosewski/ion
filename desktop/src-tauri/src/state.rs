@@ -3,7 +3,17 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::server::ServerConfig;
-use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer};
+use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer, StopReason};
+
+/// How a stop ends the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopMode {
+    /// Ask it to exit first, then force it after the grace period (Unix);
+    /// Windows always forces it.
+    Graceful,
+    /// Force it at once.
+    Immediate,
+}
 
 /// Lifecycle of the server Herd manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -34,8 +44,11 @@ pub struct ServerHandle {
     pub phase: ServerPhase,
     /// Why the last stop gave up while the process may still be alive.
     pub stop_error: Option<String>,
-    /// Fire (or drop) to ask the retained-child watcher to stop and reap it.
-    pub kill_tx: Option<oneshot::Sender<()>>,
+    /// Fire to ask the retained-child watcher to stop and reap the child in
+    /// that mode; dropping it asks for a graceful stop.
+    pub kill_tx: Option<oneshot::Sender<StopMode>>,
+    /// Why a launch policy stopped this server, once one has.
+    pub(crate) stop_reason: Option<StopReason>,
     /// Turns true once the watcher has reaped the child.
     pub exited: watch::Receiver<bool>,
 }
@@ -45,8 +58,10 @@ pub struct StopTicket {
     pub id: u64,
     pub pid: Option<u32>,
     /// None when an earlier stop already asked for the force-kill.
-    pub kill_tx: Option<oneshot::Sender<()>>,
+    pub kill_tx: Option<oneshot::Sender<StopMode>>,
     pub exited: watch::Receiver<bool>,
+    /// How this stop ends the server.
+    pub mode: StopMode,
 }
 
 /// Managed-server state for `get_server_state` and the lifecycle events.
@@ -63,6 +78,10 @@ pub struct ServerState {
     /// is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) launch: Option<LaunchRecord>,
+    /// Why a launch policy stopped this server, also once it has exited;
+    /// left out when none did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stop_reason: Option<StopReason>,
 }
 
 /// The managed-server slot. Only the exit watcher empties it, so a handle is
@@ -72,6 +91,9 @@ pub struct ServerSlot {
     /// Id of the newest server started (0 before the first start).
     pub last_id: u64,
     pub current: Option<ServerHandle>,
+    /// The id and policy stop reason of the last server to exit, when a
+    /// launch policy stopped it, kept until the next server starts.
+    pub(crate) last_stop: Option<(u64, StopReason)>,
 }
 
 impl ServerSlot {
@@ -84,6 +106,7 @@ impl ServerSlot {
                 pid: h.pid,
                 stop_error: h.stop_error.clone(),
                 launch: h.launch.as_deref().cloned(),
+                stop_reason: h.stop_reason.clone(),
             },
             None => ServerState {
                 id: self.last_id,
@@ -92,7 +115,16 @@ impl ServerSlot {
                 pid: None,
                 stop_error: None,
                 launch: None,
+                stop_reason: self.last_stop_reason(self.last_id),
             },
+        }
+    }
+
+    /// Why a launch policy stopped server `id`, once it has exited.
+    pub(crate) fn last_stop_reason(&self, id: u64) -> Option<StopReason> {
+        match &self.last_stop {
+            Some((stopped, reason)) if *stopped == id => Some(reason.clone()),
+            _ => None,
         }
     }
 
@@ -110,9 +142,11 @@ impl ServerSlot {
         }
     }
 
-    /// Id for a server that has just been spawned.
+    /// Id for a server that has just been spawned. The last server's policy
+    /// stop reason is dropped.
     pub fn next_id(&mut self) -> u64 {
         self.last_id += 1;
+        self.last_stop = None;
         self.last_id
     }
 
@@ -132,7 +166,8 @@ impl ServerSlot {
         }
     }
 
-    /// Move the current server to Stopping. None when nothing is running.
+    /// Move the current server to Stopping, for a graceful stop. None when
+    /// nothing is running.
     pub fn begin_stop(&mut self) -> Option<StopTicket> {
         let h = self.current.as_mut()?;
         h.phase = ServerPhase::Stopping;
@@ -142,6 +177,28 @@ impl ServerSlot {
             pid: h.pid,
             kill_tx: h.kill_tx.take(),
             exited: h.exited.clone(),
+            mode: StopMode::Graceful,
+        })
+    }
+
+    /// Move server `id` to Stopping because a launch policy asked, and record
+    /// `reason`; the stop is immediate when the reason says so. None when
+    /// `id` is not the current server or it is already stopping.
+    pub(crate) fn begin_policy_stop(&mut self, id: u64, reason: StopReason) -> Option<StopTicket> {
+        let h = self.current.as_mut()?;
+        if h.id != id || !matches!(h.phase, ServerPhase::Starting | ServerPhase::Ready) {
+            return None;
+        }
+        h.phase = ServerPhase::Stopping;
+        h.stop_error = None;
+        let mode = if reason.immediate { StopMode::Immediate } else { StopMode::Graceful };
+        h.stop_reason = Some(reason);
+        Some(StopTicket {
+            id: h.id,
+            pid: h.pid,
+            kill_tx: h.kill_tx.take(),
+            exited: h.exited.clone(),
+            mode,
         })
     }
 
@@ -157,13 +214,16 @@ impl ServerSlot {
         }
     }
 
-    /// Empty the slot once server `id` has been reaped. Returns the phase it
-    /// was in (Stopping means the exit was requested).
+    /// Empty the slot once server `id` has been reaped, keeping its policy
+    /// stop reason as the last stop. Returns the phase it was in (Stopping
+    /// means the exit was requested).
     pub fn finish(&mut self, id: u64) -> Option<ServerPhase> {
         if self.current.as_ref().map(|h| h.id) != Some(id) {
             return None;
         }
-        self.current.take().map(|h| h.phase)
+        let h = self.current.take()?;
+        self.last_stop = h.stop_reason.map(|reason| (h.id, reason));
+        Some(h.phase)
     }
 }
 
@@ -193,14 +253,14 @@ mod tests {
     use super::*;
 
     /// A slot holding one freshly started server, plus the watcher's ends.
-    fn started_slot() -> (ServerSlot, oneshot::Receiver<()>, watch::Sender<bool>) {
+    fn started_slot() -> (ServerSlot, oneshot::Receiver<StopMode>, watch::Sender<bool>) {
         let config: ServerConfig = serde_json::from_value(serde_json::json!({
             "model_path": "/models/a.gguf",
             "host": "127.0.0.1",
             "port": 8080
         }))
         .unwrap();
-        let (kill_tx, kill_rx) = oneshot::channel();
+        let (kill_tx, kill_rx) = oneshot::channel::<StopMode>();
         let (exited_tx, exited) = watch::channel(false);
         let mut slot = ServerSlot::default();
         let id = slot.next_id();
@@ -215,6 +275,7 @@ mod tests {
             phase: ServerPhase::Starting,
             stop_error: None,
             kill_tx: Some(kill_tx),
+            stop_reason: None,
             exited,
         });
         (slot, kill_rx, exited_tx)
@@ -311,6 +372,22 @@ mod tests {
         assert!(json.as_object_mut().unwrap().remove("launch").is_some());
         assert_eq!(json, serde_json::json!({"id":1,"phase":"starting","config":{"model_path":"/models/a.gguf","host":"127.0.0.1","port":8080,
             "ctx_size":null,"n_gpu_layers":null,"threads":null,"extra_args":null},"pid":4242,"stop_error":null}));
+    }
+
+    #[test]
+    fn a_policy_stop_records_its_reason_for_that_server_only() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        let reason = StopReason::new("Stopped by policy: example.").immediate();
+        assert!(slot.begin_policy_stop(2, reason.clone()).is_none(), "another generation");
+        assert_eq!(slot.begin_policy_stop(1, reason.clone()).unwrap().mode, StopMode::Immediate);
+        assert_eq!(slot.snapshot().stop_reason.as_ref(), Some(&reason));
+        assert!(slot.begin_policy_stop(1, reason.clone()).is_none(), "already stopping");
+        assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
+        assert_eq!(slot.snapshot().stop_reason, Some(reason), "kept for a reload");
+        slot.next_id();
+        assert_eq!(slot.snapshot().stop_reason, None);
+        assert_eq!(serde_json::to_value(ServerSlot::default().snapshot()).unwrap(),
+            serde_json::json!({"id":0,"phase":"stopped","config":null,"pid":null,"stop_error":null}));
     }
 
     #[test]

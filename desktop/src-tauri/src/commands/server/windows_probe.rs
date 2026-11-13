@@ -302,6 +302,7 @@ mod tests {
         let (exited, receiver) = watch::channel(false);
         let slot = ServerSlot {
             last_id: 1,
+            last_stop: None,
             current: Some(ServerHandle {
                 id: 1,
                 pid: Some(pid),
@@ -309,6 +310,7 @@ mod tests {
                 phase: ServerPhase::Ready,
                 stop_error: None,
                 kill_tx: Some(kill),
+                stop_reason: None,
                 exited: receiver,
                 launch: None,
                 config: ServerConfig {

@@ -281,9 +281,9 @@ pub(crate) fn strictest(decisions: impl IntoIterator<Item = Decision>) -> Decisi
     best.unwrap_or_default()
 }
 
-// Herd's own decisions about launch policy extensions. Their findings name
-// the field `engine`, and a decision about one provider has its id as
-// `source`.
+// Herd's own decisions and stops about launch policy extensions. Their
+// findings name the field `engine`, and a decision or stop about one
+// provider has its id as `source`.
 
 const ENGINE_FIELD: &str = "engine";
 
@@ -365,6 +365,21 @@ fn shown_option(option: &str) -> String {
 pub(crate) fn watched_without_watch() -> Decision {
     let headline = "A launch policy extension asked for a watched start, but no watch is registered, so Herd did not start the launch.";
     Decision::refuse(headline)
+}
+
+/// Herd's stop because of the watch `id`, which it names as `source`.
+fn stop_about(headline: &str, id: &str) -> StopReason {
+    StopReason { source: Some(id.to_string()), ..StopReason::new(headline) }
+}
+
+/// The watch `id` panicked, or ended before its server did.
+pub(crate) fn watch_stopped(id: &str) -> StopReason {
+    stop_about("A launch policy extension stopped watching this server, so Herd stopped it.", id)
+}
+
+/// The watch `id` asked for a stop with a reason that fails validation.
+pub(crate) fn stop_unreadable(id: &str) -> StopReason {
+    stop_about("A launch policy extension stopped this server with a reason Herd cannot read.", id)
 }
 
 /// A provider that failed registration (`Extensions::problems`).

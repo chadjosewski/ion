@@ -8,6 +8,7 @@ pub(crate) mod machine_policy;
 pub(crate) mod pipeline;
 pub(crate) mod record;
 pub(crate) mod slots;
+pub(crate) mod watch;
 
 pub use crate::commands::server::ServerConfig;
 pub use crate::engine::option_grammar::{OptionGrammar, OptionSpec};

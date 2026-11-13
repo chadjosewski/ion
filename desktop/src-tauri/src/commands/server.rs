@@ -14,8 +14,9 @@ use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::launch_policy::pipeline::{self, Admitted, Request, Verdict};
-use crate::launch_policy::{Decision, Purpose, ReplacedServer};
-use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
+use crate::launch_policy::watch::{start_watches, WatchSet};
+use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
+use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode};
 use crate::{HerdError, HerdResult};
 
 #[cfg(target_os = "linux")]
@@ -92,6 +93,9 @@ pub struct ExitEvent {
     /// How it ended, e.g. "exited with code 1" or
     /// "killed by signal 9 (SIGKILL), possibly the kernel OOM killer".
     pub message: String,
+    /// Why a launch policy stopped it; left out when none did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
 }
 
 #[derive(Debug, Serialize)]
@@ -483,6 +487,7 @@ pub async fn start_server(
     }
     admitted.set_stdio(None, Stdio::piped(), Stdio::piped());
     let launch = admitted.launch();
+    let decision = admitted.decision().clone();
     let mut child = spawn_server_process(admitted)
         .await
         .map_err(|e| HerdError::Server(format!("spawn failed: {e}")))?;
@@ -503,7 +508,9 @@ pub async fn start_server(
     let pid = child.id();
     #[cfg(target_os = "linux")]
     let process_pin = pid.and_then(linux_probe::ProcessPin::open).map(Arc::new);
-    let (kill_tx, kill_rx) = oneshot::channel::<()>();
+    // Each watch runs from here until the exit watcher signals the end.
+    let watches = start_watches(&state.extensions, id, pid, launch.clone(), decision);
+    let (kill_tx, kill_rx) = oneshot::channel::<StopMode>();
     let (exited_tx, exited) = watch::channel(false);
     spawn_exit_watcher(
         app.clone(),
@@ -512,6 +519,7 @@ pub async fn start_server(
         child,
         kill_rx,
         exited_tx,
+        watches.as_ref().map(WatchSet::end_signal),
     );
 
     slot.current = Some(ServerHandle {
@@ -525,13 +533,30 @@ pub async fn start_server(
         phase: ServerPhase::Starting,
         stop_error: None,
         kill_tx: Some(kill_tx),
+        stop_reason: None,
         exited,
     });
     let _ = app.emit("server://started", slot.snapshot());
     drop(slot);
 
+    if let Some(watches) = watches {
+        spawn_watch_stop(app.clone(), id, watches);
+    }
     spawn_readiness_probe(app, state.server.clone(), id, config);
     Ok(StartStatus::Started)
+}
+
+/// Stops server `id` for the first stop its watches ask for, or that Herd
+/// makes because one of them failed. Waiting holds no lock.
+fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
+    tokio::spawn(async move {
+        let Some(reason) = watches.next_stop().await else {
+            return;
+        };
+        let state = app.state::<AppState>();
+        // A stop that gives up records why in the server state.
+        let _ = stop_with(&app, &state, StopRequest::Policy { id, reason }).await;
+    });
 }
 
 /// What starting `config` would decide, without starting anything: the same
@@ -589,7 +614,7 @@ pub async fn check_launch(
 /// is running under our control. `server://exited` is emitted by the watcher.
 #[tauri::command]
 pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
-    stop_managed(&app, &state).await
+    stop_with(&app, &state, StopRequest::User).await
 }
 
 /// Stop the managed server while Herd exits (RunEvent::Exit). tao ends the
@@ -597,7 +622,7 @@ pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResu
 /// server would keep the port and the model's memory.
 pub async fn stop_on_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
-    match tokio::time::timeout(EXIT_STOP_BUDGET, stop_managed(app, &state)).await {
+    match tokio::time::timeout(EXIT_STOP_BUDGET, stop_with(app, &state, StopRequest::User)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => eprintln!("herd: {e}"),
         Err(_) => eprintln!(
@@ -607,14 +632,31 @@ pub async fn stop_on_exit(app: &AppHandle) {
     }
 }
 
-/// SIGTERM, wait, then force-kill and wait again. The slot stays Stopping
-/// until the watcher has reaped the child; if even the force-kill does not end
-/// it in time, the error is recorded in the slot and returned.
-async fn stop_managed(app: &AppHandle, state: &AppState) -> HerdResult<()> {
+/// Which server a stop is for, and why.
+pub(crate) enum StopRequest {
+    /// The user's Stop, or Herd's exit: the current server.
+    User,
+    /// A launch policy's stop of server `id`, for `reason`.
+    Policy { id: u64, reason: StopReason },
+}
+
+/// SIGTERM, wait, then force-kill and wait again; an immediate policy stop
+/// force-kills at once. A policy stop applies only while its server is
+/// current and not already stopping, and records its reason. The slot stays
+/// Stopping until the watcher has reaped the child; if even the force-kill
+/// does not end it in time, the error is recorded in the slot and returned.
+///
+/// Locks: `stop_lock`, then the slot. The slot lock is never held while
+/// this waits for the child, so the exit watcher can always take it to reap.
+async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> HerdResult<()> {
     let _one_stop = state.stop_lock.lock().await;
     let ticket = {
         let mut slot = state.server.lock().await;
-        let Some(ticket) = slot.begin_stop() else {
+        let ticket = match request {
+            StopRequest::User => slot.begin_stop(),
+            StopRequest::Policy { id, reason } => slot.begin_policy_stop(id, reason),
+        };
+        let Some(ticket) = ticket else {
             return Ok(());
         };
         let _ = app.emit("server://stopping", slot.snapshot());
@@ -623,11 +665,11 @@ async fn stop_managed(app: &AppHandle, state: &AppState) -> HerdResult<()> {
     let mut exited = ticket.exited;
 
     if let Some(tx) = ticket.kill_tx {
-        let _ = tx.send(());
+        let _ = tx.send(ticket.mode);
     }
     // The watcher owns the actual child. It performs Unix graceful shutdown
     // before escalation, rather than sending a signal using a cached slot PID.
-    let stop_budget = if cfg!(unix) {
+    let stop_budget = if cfg!(unix) && ticket.mode == StopMode::Graceful {
         STOP_GRACE * 2
     } else {
         STOP_GRACE
@@ -664,20 +706,28 @@ async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> boo
 }
 
 /// Exit watcher: owns the child and reaps it whether it dies on its own or is
-/// force-killed, then empties the slot and reports how it ended.
+/// stopped, then empties the slot, signals `end` to the server's watches and
+/// reports how it ended. The slot lock is taken only once the child is
+/// reaped.
 fn spawn_exit_watcher(
     app: AppHandle,
     slot: Arc<Mutex<ServerSlot>>,
     id: u64,
     mut child: Child,
-    kill_rx: oneshot::Receiver<()>,
+    kill_rx: oneshot::Receiver<StopMode>,
     exited_tx: watch::Sender<bool>,
+    end: Option<Arc<EndSignal>>,
 ) {
     tokio::spawn(async move {
         let (status, force_killed) = tokio::select! {
             s = child.wait() => (s.ok(), false),
-            _ = kill_rx => {
-                stop_owned_child(&mut child).await
+            mode = kill_rx => {
+                // A dropped sender asks for a graceful stop.
+                let mode = mode.unwrap_or(StopMode::Graceful);
+                let (status, forced) = stop_owned_child(&mut child, mode).await;
+                // describe_exit says SIGTERM came first, which only a
+                // graceful stop sends.
+                (status, forced && mode == StopMode::Graceful)
             }
         };
         let code = status.and_then(|s| s.code());
@@ -688,6 +738,9 @@ fn spawn_exit_watcher(
         // server's `started` from overtaking this `exited`.
         let mut slot = slot.lock().await;
         let stop_requested = slot.finish(id) == Some(ServerPhase::Stopping);
+        if let Some(end) = &end {
+            end.signal();
+        }
         let _ = exited_tx.send(true);
         let _ = app.emit(
             "server://exited",
@@ -696,19 +749,26 @@ fn spawn_exit_watcher(
                 code,
                 signal,
                 message: describe_exit(code, signal, stop_requested, force_killed),
+                stop_reason: slot.last_stop_reason(id),
             },
         );
     });
 }
 
-async fn stop_owned_child(child: &mut Child) -> (Option<ExitStatus>, bool) {
+/// Stops the owned child and reaps it. A graceful stop on Unix sends SIGTERM
+/// and waits up to STOP_GRACE before the force-kill; an immediate stop, and
+/// every stop on Windows, force-kills at once. Returns the exit status and
+/// whether the child was force-killed.
+async fn stop_owned_child(child: &mut Child, mode: StopMode) -> (Option<ExitStatus>, bool) {
     #[cfg(unix)]
-    {
+    if mode == StopMode::Graceful {
         let _ = crate::process::signal_engine(child, libc::SIGTERM);
         if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
             return (status.ok(), false);
         }
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     let _ = crate::process::kill_engine(child).await;
     (child.wait().await.ok(), true)
 }
@@ -1019,14 +1079,32 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let (status, forced) = tokio::time::timeout(STOP_GRACE * 2, stop_owned_child(&mut managed))
-            .await
-            .unwrap();
+        let stop = stop_owned_child(&mut managed, StopMode::Graceful);
+        let (status, forced) = tokio::time::timeout(STOP_GRACE * 2, stop).await.unwrap();
         assert!(status.is_some());
         assert!(!forced);
         assert!(managed.try_wait().unwrap().is_some());
         assert!(unrelated.try_wait().unwrap().is_none());
         unrelated.kill().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_immediate_stop_skips_the_grace_period() {
+        let _forks = FORKS.read().await;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "trap '' TERM; sleep 30"]);
+        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd)).await.unwrap();
+        let started = std::time::Instant::now();
+        let (status, forced) = stop_owned_child(&mut child, StopMode::Immediate).await;
+        assert!(status.is_some() && forced && started.elapsed() < STOP_GRACE);
+    }
+
+    #[test]
+    fn exit_events_gain_stop_reason_only_when_set() {
+        let event = |stop_reason| ExitEvent { id: 1, code: Some(0), signal: None, message: "exited with code 0".into(), stop_reason };
+        assert_eq!(serde_json::to_string(&event(None)).unwrap(), r#"{"id":1,"code":0,"signal":null,"message":"exited with code 0"}"#);
+        assert_eq!(serde_json::to_value(event(Some(StopReason::new("x")))).unwrap()["stop_reason"]["headline"], "x");
     }
 
     #[test]
@@ -1206,6 +1284,7 @@ mod tests {
             pid: Some(42),
             stop_error: None,
             launch: None,
+            stop_reason: None,
             config: Some(ServerConfig {
                 model_path: "/models/selected".into(),
                 host: "127.0.0.1".into(),
@@ -1269,6 +1348,7 @@ mod tests {
             pid: Some(42),
             stop_error: None,
             launch: None,
+            stop_reason: None,
             config: Some(ServerConfig {
                 model_path: "fixture-model.gguf".into(),
                 host: "127.0.0.1".into(),
