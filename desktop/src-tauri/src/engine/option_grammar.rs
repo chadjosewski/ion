@@ -123,10 +123,11 @@ pub(crate) fn definition(line: &str) -> Option<(Vec<&str>, &str)> {
     (!names.is_empty()).then_some((names, rest))
 }
 
-/// A flag at the start of `s`: dashes, then letters, digits and dashes.
+/// A flag at the start of `s`: dashes, then a letter or digit, then letters,
+/// digits, dashes and dots (`--fim-qwen-1.5b-default`).
 fn flag_name(s: &str) -> Option<&str> {
     let end = s
-        .find(|c: char| !(c == '-' || c.is_ascii_alphanumeric()))
+        .find(|c: char| !(c == '-' || c == '.' || c.is_ascii_alphanumeric()))
         .unwrap_or(s.len());
     let name = &s[..end];
     let body = name.trim_start_matches('-');
@@ -178,6 +179,9 @@ mod tests {
         assert!(g.lookup("--kv_unified").is_some_and(|s| s.names.iter().any(|n| n == "--kv-unified")));
         assert_eq!(g.lookup("--parallel").and_then(|s| s.env.as_deref()), Some("LLAMA_ARG_N_PARALLEL"));
         assert_eq!(g.lookup("-c").and_then(|s| s.env.as_deref()), Some("LLAMA_ARG_CTX_SIZE"));
+        // A dot inside a name is part of it.
+        assert_eq!(g.lookup("--fim-qwen-1.5b-default").map(|s| s.arity), Some(0));
+        assert!(g.lookup("--fim-qwen-1").is_none());
     }
     #[test]
     fn old_builds_and_other_text() {
