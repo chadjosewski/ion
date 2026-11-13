@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::server::ServerConfig;
+use crate::launch_policy::Extensions;
 
 /// Lifecycle of the server Herd manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -157,14 +158,18 @@ pub struct AppState {
     pub path_change_lock: Arc<Mutex<()>>,
     /// One stop at a time, so concurrent callers do not double-signal the child.
     pub stop_lock: Mutex<()>,
+    /// The launch policy providers Herd runs with.
+    #[allow(dead_code)] // the start paths in a later task read it
+    pub(crate) extensions: Extensions,
 }
 
 impl AppState {
-    pub fn new() -> Self {
+    pub fn new(extensions: Extensions) -> Self {
         Self {
             server: Arc::new(Mutex::new(ServerSlot::default())),
             path_change_lock: Arc::new(Mutex::new(())),
             stop_lock: Mutex::new(()),
+            extensions,
         }
     }
 }

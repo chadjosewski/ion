@@ -1,0 +1,500 @@
+//! The slots a launch policy extension's providers fill, what Herd shows
+//! them, and `Extensions`, the providers a composition root passes to
+//! `herd_lib::run_with`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use super::decision::valid_extension_id;
+use super::{
+    Decision, LaunchRecord, OptionGrammar, Provenance, ServerConfig, StopReason, PROVIDER_TIMEOUT,
+    SURFACE_VERSION,
+};
+
+/// What every provider declares about itself.
+pub trait Provider: Send + Sync + 'static {
+    /// The id of the extension the provider belongs to: 1 to 64 lowercase
+    /// letters, digits, dots, underscores or hyphens, starting with a letter
+    /// or digit. `herd` is reserved for Herd itself.
+    fn extension_id(&self) -> &str;
+    /// The launch policy surface version the provider was built for, from 1
+    /// to [`SURFACE_VERSION`].
+    fn surface_version(&self) -> u32;
+}
+
+/// Proposes values for options a launch leaves unset.
+pub trait LaunchAdvisor: Provider {
+    fn propose(&self, launch: &LaunchView) -> Vec<Proposal>;
+}
+
+/// Returns a decision for a fully resolved launch.
+pub trait Admission: Provider {
+    fn decide(&self, launch: &LaunchView) -> Decision;
+}
+
+/// Runs for one server from its spawn until it ends, and may ask Herd to
+/// stop it.
+pub trait RuntimeWatch: Provider {
+    /// Returns [`WatchEnd::ServerEnded`] once [`WatchContext::wait_end`] or
+    /// [`WatchContext::has_ended`] reports the end, or [`WatchEnd::Stop`] to
+    /// stop the server.
+    fn watch(&self, ctx: WatchContext) -> WatchEnd;
+}
+
+/// Describes extra controls, whose values live under the extension's id in
+/// the `extensions` maps of presets, Settings and the server config.
+pub trait ControlCatalog: Provider {
+    fn controls(&self, scope: ControlScope) -> Vec<ControlDescriptor>;
+}
+
+/// Adds `ext.*` commands.
+pub trait ExtensionCommands: Provider {
+    /// The commands the provider runs.
+    fn commands(&self) -> Vec<ExtCommandSpec>;
+    /// Runs the command `name` with `args`.
+    fn invoke(&self, name: &str, args: serde_json::Value) -> Result<serde_json::Value, String>;
+}
+
+/// The launch a provider is asked about.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LaunchView {
+    /// The engine: "llamacpp" or "mlx".
+    pub engine: String,
+    /// Why Herd asks.
+    pub purpose: Purpose,
+    /// The configuration being launched.
+    pub config: ServerConfig,
+    /// What Herd starts for it, each argument with its source.
+    pub record: LaunchRecord,
+    /// The llama-server's option grammar, when Herd read one.
+    pub grammar: Option<Arc<OptionGrammar>>,
+    /// The running server this launch replaces, if any.
+    pub replacing: Option<ReplacedServer>,
+    /// When Herd stops waiting for this call.
+    pub deadline: Instant,
+}
+
+impl LaunchView {
+    /// A view with no grammar and nothing replaced, whose deadline is 30
+    /// seconds from now.
+    pub fn new(
+        engine: impl Into<String>,
+        purpose: Purpose,
+        config: ServerConfig,
+        record: LaunchRecord,
+    ) -> Self {
+        LaunchView {
+            engine: engine.into(),
+            purpose,
+            config,
+            record,
+            grammar: None,
+            replacing: None,
+            deadline: Instant::now() + PROVIDER_TIMEOUT,
+        }
+    }
+}
+
+#[cfg(test)]
+impl LaunchView {
+    pub(crate) fn for_test() -> LaunchView {
+        let config = serde_json::from_value(serde_json::json!({
+            "model_path": "/m/x.gguf",
+            "host": "127.0.0.1",
+            "port": 8080
+        }))
+        .unwrap();
+        LaunchView::new("llamacpp", Purpose::Start, config, LaunchRecord::default())
+    }
+}
+
+/// Why Herd asks about a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Purpose {
+    /// A check while the launch is edited; nothing starts.
+    Check,
+    /// A start.
+    Start,
+    /// A save of a preset or of the auto-start setup.
+    Save,
+}
+
+/// The running server a launch replaces.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReplacedServer {
+    /// Herd's id for the server.
+    pub server_id: u64,
+    /// Its process id, when known.
+    pub pid: Option<u32>,
+    /// What Herd started for it, when known.
+    pub record: Option<LaunchRecord>,
+}
+
+impl ReplacedServer {
+    pub fn new(server_id: u64, pid: Option<u32>, record: Option<LaunchRecord>) -> Self {
+        ReplacedServer { server_id, pid, record }
+    }
+}
+
+/// A value an advisor proposes for an option the launch leaves unset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Proposal {
+    /// The option, as the engine names it ("--parallel").
+    pub option: String,
+    /// The words that follow the option, as many as it takes.
+    pub values: Vec<String>,
+    /// Why the advisor proposes it.
+    pub reason: String,
+}
+
+impl Proposal {
+    pub fn new(option: impl Into<String>, values: Vec<String>, reason: impl Into<String>) -> Self {
+        Proposal { option: option.into(), values, reason: reason.into() }
+    }
+}
+
+/// What a watch is given: the server it watches and how it was admitted.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct WatchContext {
+    /// Herd's id for the server; every start gets a new one.
+    pub server_id: u64,
+    /// The engine's process id, when known.
+    pub pid: Option<u32>,
+    /// The launch as admission saw it.
+    pub launch: Arc<LaunchView>,
+    /// The decision that admitted it.
+    pub admitted: Decision,
+    end: Arc<EndSignal>,
+}
+
+impl WatchContext {
+    /// A context as Herd builds one for each watch, so that a provider crate
+    /// can drive its watches in tests.
+    pub fn new(
+        server_id: u64,
+        pid: Option<u32>,
+        launch: Arc<LaunchView>,
+        admitted: Decision,
+        end: Arc<EndSignal>,
+    ) -> Self {
+        WatchContext { server_id, pid, launch, admitted, end }
+    }
+
+    /// Waits up to `timeout` for the server to end: true once it has ended,
+    /// false when the time runs out first.
+    pub fn wait_end(&self, timeout: Duration) -> bool {
+        let ended = self.end.ended.lock().unwrap_or_else(|e| e.into_inner());
+        let (ended, _) = self
+            .end
+            .changed
+            .wait_timeout_while(ended, timeout, |ended| !*ended)
+            .unwrap_or_else(|e| e.into_inner());
+        *ended
+    }
+
+    /// Whether the server has ended.
+    pub fn has_ended(&self) -> bool {
+        *self.end.ended.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// How a watch ends.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum WatchEnd {
+    /// The server has ended.
+    ServerEnded,
+    /// Stop the server, for this reason.
+    Stop(StopReason),
+}
+
+/// Set once, when a watched server has ended; every watch of that server
+/// waits on it through its [`WatchContext`].
+#[derive(Debug, Default)]
+pub struct EndSignal {
+    ended: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl EndSignal {
+    pub fn new() -> Self {
+        EndSignal::default()
+    }
+
+    /// Records that the server has ended and wakes every watch waiting for
+    /// it.
+    pub fn signal(&self) {
+        *self.ended.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Where controls are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ControlScope {
+    /// With a launch: the Server page and presets.
+    Launch,
+    /// In Settings.
+    Settings,
+}
+
+/// One extra control.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ControlDescriptor {
+    /// The value's key under the extension's id.
+    pub key: String,
+    pub label: String,
+    /// Help text; empty for none.
+    pub help: String,
+    pub kind: ControlKind,
+    /// The default value, if any.
+    pub default: Option<serde_json::Value>,
+    /// When a change takes effect.
+    pub restart: RestartLabel,
+    /// Where the value comes from, when the extension knows.
+    pub provenance: Option<Provenance>,
+}
+
+impl ControlDescriptor {
+    /// A control with no help, no default and no provenance, whose changes
+    /// need a restart.
+    pub fn new(key: impl Into<String>, label: impl Into<String>, kind: ControlKind) -> Self {
+        ControlDescriptor {
+            key: key.into(),
+            label: label.into(),
+            help: String::new(),
+            kind,
+            default: None,
+            restart: RestartLabel::NeedsRestart,
+            provenance: None,
+        }
+    }
+}
+
+/// What a control holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ControlKind {
+    /// A whole number from `min` to `max`.
+    Integer { min: i64, max: i64 },
+    /// A number from `min` to `max`.
+    Number { min: f64, max: f64 },
+    /// On or off.
+    Toggle,
+    /// One of `options`.
+    Choice { options: Vec<ChoiceOption> },
+    /// Text of at most `max_len` characters.
+    Text { max_len: u32 },
+}
+
+/// One option of a [`ControlKind::Choice`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct ChoiceOption {
+    /// The value stored when the option is chosen.
+    pub value: String,
+    pub label: String,
+}
+
+impl ChoiceOption {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        ChoiceOption { value: value.into(), label: label.into() }
+    }
+}
+
+/// When a control's change takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RestartLabel {
+    /// When the server next starts.
+    NeedsRestart,
+    /// With the server's next request.
+    NextRequest,
+}
+
+/// A command an extension adds.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct ExtCommandSpec {
+    /// The command's full name, starting `ext.`.
+    pub name: String,
+    /// The least role that may run it.
+    pub min_role: MinRole,
+    /// Whether it changes anything.
+    pub mutates: bool,
+}
+
+impl ExtCommandSpec {
+    pub fn new(name: impl Into<String>, min_role: MinRole, mutates: bool) -> Self {
+        ExtCommandSpec { name: name.into(), min_role, mutates }
+    }
+}
+
+/// The role a command needs, least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MinRole {
+    User,
+    Operator,
+    Admin,
+}
+
+/// Values of extension controls, keyed by extension id.
+pub type ExtensionValues = BTreeMap<String, serde_json::Value>;
+
+/// A provider that passed registration, with the id it gave then.
+pub(crate) struct Registered<P: ?Sized> {
+    pub(crate) provider: Arc<P>,
+    pub(crate) id: String,
+    /// The done flag of a call that ran out of time, while that call may
+    /// still be running.
+    pub(crate) stuck: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+}
+
+// By hand: a derive would require `P: Clone`, which no trait object is.
+impl<P: ?Sized> Clone for Registered<P> {
+    fn clone(&self) -> Self {
+        Registered {
+            provider: Arc::clone(&self.provider),
+            id: self.id.clone(),
+            stuck: Arc::clone(&self.stuck),
+        }
+    }
+}
+
+/// The launch policy providers Herd runs with, by slot. Each `with_*` call
+/// checks the provider's id and surface version first: a provider that
+/// fails is not registered, and the problem is recorded.
+#[derive(Clone, Default)]
+pub struct Extensions {
+    pub(crate) advisors: Vec<Registered<dyn LaunchAdvisor>>,
+    pub(crate) admission: Vec<Registered<dyn Admission>>,
+    pub(crate) watches: Vec<Registered<dyn RuntimeWatch>>,
+    pub(crate) catalogs: Vec<Registered<dyn ControlCatalog>>,
+    pub(crate) commands: Vec<Registered<dyn ExtensionCommands>>,
+    /// One sentence for each provider that was not registered.
+    pub(crate) problems: Vec<String>,
+}
+
+impl Extensions {
+    /// No providers.
+    pub fn none() -> Self {
+        Extensions::default()
+    }
+
+    pub fn with_advisor(mut self, p: Arc<dyn LaunchAdvisor>) -> Self {
+        if let Some(registered) = self.register(p) {
+            self.advisors.push(registered);
+        }
+        self
+    }
+
+    pub fn with_admission(mut self, p: Arc<dyn Admission>) -> Self {
+        if let Some(registered) = self.register(p) {
+            self.admission.push(registered);
+        }
+        self
+    }
+
+    pub fn with_watch(mut self, p: Arc<dyn RuntimeWatch>) -> Self {
+        if let Some(registered) = self.register(p) {
+            self.watches.push(registered);
+        }
+        self
+    }
+
+    pub fn with_catalog(mut self, p: Arc<dyn ControlCatalog>) -> Self {
+        if let Some(registered) = self.register(p) {
+            self.catalogs.push(registered);
+        }
+        self
+    }
+
+    pub fn with_commands(mut self, p: Arc<dyn ExtensionCommands>) -> Self {
+        if let Some(registered) = self.register(p) {
+            self.commands.push(registered);
+        }
+        self
+    }
+
+    /// The ids of the registered providers.
+    pub fn extension_ids(&self) -> BTreeSet<String> {
+        let advisors = self.advisors.iter().map(|r| &r.id);
+        let admission = self.admission.iter().map(|r| &r.id);
+        let watches = self.watches.iter().map(|r| &r.id);
+        let catalogs = self.catalogs.iter().map(|r| &r.id);
+        let commands = self.commands.iter().map(|r| &r.id);
+        advisors.chain(admission).chain(watches).chain(catalogs).chain(commands).cloned().collect()
+    }
+
+    /// Whether nothing was registered: no provider, and no provider that
+    /// failed its checks.
+    pub fn is_empty(&self) -> bool {
+        self.advisors.is_empty()
+            && self.admission.is_empty()
+            && self.watches.is_empty()
+            && self.catalogs.is_empty()
+            && self.commands.is_empty()
+            && self.problems.is_empty()
+    }
+
+    /// Whether launches need the llama-server's option grammar: advisors and
+    /// admission providers see it.
+    #[allow(dead_code)] // the start paths in a later task read it
+    pub(crate) fn wants_grammar(&self) -> bool {
+        !self.advisors.is_empty() || !self.admission.is_empty()
+    }
+
+    /// `provider`, registered, or None after recording why it cannot be.
+    fn register<P: Provider + ?Sized>(&mut self, provider: Arc<P>) -> Option<Registered<P>> {
+        let id = provider.extension_id().to_string();
+        match registration_error(&id, provider.surface_version()) {
+            None => Some(Registered { provider, id, stuck: Arc::default() }),
+            Some(why) => {
+                // {id:?} quotes the id and escapes any control character in
+                // it, so the problem stays on one line.
+                self.problems.push(format!(
+                    "Launch policy extension {id:?} is registered incorrectly: {why}."
+                ));
+                None
+            }
+        }
+    }
+}
+
+/// Why a provider with this id and surface version cannot be registered, if
+/// it cannot.
+fn registration_error(id: &str, surface_version: u32) -> Option<String> {
+    if !valid_extension_id(id) {
+        Some(
+            "the id must be 1 to 64 lowercase letters, digits, dots, underscores or hyphens, \
+             starting with a letter or digit"
+                .into(),
+        )
+    } else if id == "herd" {
+        Some("the id herd is reserved for Herd itself".into())
+    } else if surface_version == 0 {
+        Some("its surface version is 0, and versions start at 1".into())
+    } else if surface_version > SURFACE_VERSION {
+        Some(format!(
+            "it was built for surface version {surface_version}, and this Herd supports up to \
+             version {SURFACE_VERSION}"
+        ))
+    } else {
+        None
+    }
+}

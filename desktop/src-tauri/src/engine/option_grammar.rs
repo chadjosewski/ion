@@ -97,7 +97,6 @@ impl OptionGrammar {
     }
 
     /// Every option, in `--help` order.
-    #[allow(dead_code)] // providers read it through the launch policy surface in a later task
     pub fn specs(&self) -> &[OptionSpec] {
         &self.specs
     }

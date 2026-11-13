@@ -46,6 +46,7 @@ const SIGTERM: i32 = 15;
 const SIGBUS: i32 = if cfg!(target_os = "linux") { 7 } else { 10 };
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+#[non_exhaustive]
 pub struct ServerConfig {
     pub model_path: String,
     pub host: String,

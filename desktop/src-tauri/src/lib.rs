@@ -17,16 +17,24 @@ mod task;
 mod unix_autostart;
 
 pub use error::{HerdError, HerdResult};
+pub use launch_policy::Extensions;
 pub use state::{AppState, ServerHandle};
 
+/// Runs Herd without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_with(Extensions::none())
+}
+
+/// Runs Herd with the launch policy providers in `extensions`: the
+/// composition root's entry point.
+pub fn run_with(extensions: Extensions) {
     if let Some(code) = launcher::dispatch() {
         std::process::exit(code);
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .manage(AppState::new())
+        .manage(AppState::new(extensions))
         .invoke_handler(tauri::generate_handler![
             commands::system::get_platform_info,
             commands::system::get_hardware_info,

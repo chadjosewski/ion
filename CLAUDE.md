@@ -110,6 +110,7 @@ aia-herd/
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
 │       └── src/
 │           ├── main.rs, lib.rs, error.rs, state.rs
+│           ├── launch_policy/    # Launch policy extension surface: slots, decisions, admission
 │           ├── launcher.rs       # Shared --serve-preset dispatch before Tauri
 │           ├── task.rs           # Per-user Windows Task Scheduler ownership and controls
 │           └── commands/         # system, server, models, doctor, presets, settings
