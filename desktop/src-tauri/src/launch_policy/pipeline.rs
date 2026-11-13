@@ -34,7 +34,8 @@ use super::{Admission, LaunchAdvisor, Provider, RuntimeWatch, WatchContext, Watc
 #[cfg(test)]
 use std::time::Duration;
 
-/// The most proposals one advisor's answer may hold.
+/// The most proposals one advisor's answer, and all the advisors' answers
+/// once equal proposals count once, may hold.
 const MAX_PROPOSALS: usize = 32;
 /// The longest option a proposal may name, in characters.
 const MAX_OPTION: usize = 64;
@@ -49,7 +50,8 @@ const MAX_REASON: usize = 300;
 pub(crate) enum Call<T> {
     /// The provider answered in time.
     Done(T),
-    /// The deadline passed first; the call may still be running.
+    /// The deadline passed before the provider answered, or before Herd
+    /// called it; a call that started may still be running.
     TimedOut,
     /// The provider panicked.
     Panicked,
@@ -60,8 +62,9 @@ pub(crate) enum Call<T> {
 
 /// Calls every provider at once, each on a blocking thread, and waits for
 /// their answers until `deadline`. A provider whose call timed out is
-/// `Busy` until that call returns. The results keep the providers' order,
-/// each with the provider's id.
+/// `Busy` until that call returns. A deadline that has already passed calls
+/// no provider: each is `TimedOut`, and none becomes `Busy`. The results
+/// keep the providers' order, each with the provider's id.
 pub(crate) async fn call_each<P, T, F>(
     providers: &[Registered<P>],
     deadline: Instant,
@@ -85,6 +88,12 @@ where
     T: Send + 'static,
     F: Fn(&P) -> T + Send + 'static,
 {
+    // An earlier step of the same admission may have used up the deadline;
+    // a call that started now would only time out and leave the provider
+    // busy.
+    if deadline <= Instant::now() {
+        return Call::TimedOut;
+    }
     let Some(done) = start(registered) else {
         return Call::Busy;
     };
@@ -164,7 +173,8 @@ pub(crate) async fn decide(
 /// options match once `_` counts as `-` in a `--` word count once when their
 /// values are equal and refuse when they differ. An advisor that timed out,
 /// panicked, is still busy, or answered with a malformed proposal or more
-/// than 32 refuses; the strictest such refusal is the `Err`.
+/// than 32 refuses; the strictest such refusal is the `Err`. More than 32
+/// proposals in all refuse too.
 pub(crate) async fn propose(
     ext: &Extensions,
     view: Arc<LaunchView>,
@@ -201,6 +211,9 @@ pub(crate) async fn propose(
             Some(earlier) => return Err(proposals_conflict(&earlier.option)),
         }
     }
+    if let Some(extra) = applied.get(MAX_PROPOSALS) {
+        return Err(too_many(&extra.extension_id, &extra.option));
+    }
     Ok(applied)
 }
 
@@ -208,26 +221,38 @@ pub(crate) async fn propose(
 /// or a malformed one, naming the first proposal past the limit or the first
 /// malformed one.
 fn rejected_answer(id: &str, proposals: &[Proposal]) -> Option<Decision> {
-    let (proposal, why) = match proposals.get(MAX_PROPOSALS) {
-        Some(extra) => (extra, "more than 32 proposals"),
-        None => proposals.iter().find_map(|p| malformed(p).map(|why| (p, why)))?,
-    };
+    if let Some(extra) = proposals.get(MAX_PROPOSALS) {
+        return Some(too_many(id, &extra.option));
+    }
+    let (proposal, why) = proposals.iter().find_map(|p| malformed(p).map(|why| (p, why)))?;
     let error =
         ProposalError { extension_id: id.to_string(), option: proposal.option.clone(), why };
     Some(proposal_rejected(&error))
 }
 
-/// Why `proposal` is malformed, if it is.
+/// Herd's refusal of proposals past the 32nd, naming the first of them.
+fn too_many(id: &str, option: &str) -> Decision {
+    let why = "more than 32 proposals";
+    let error = ProposalError { extension_id: id.to_string(), option: option.to_string(), why };
+    proposal_rejected(&error)
+}
+
+/// Why `proposal` is malformed, if it is. The option and the reason reach
+/// Herd's log and refusals, so neither may hold a control character; a
+/// value may hold any character but NUL, since a chat template may span
+/// lines.
 fn malformed(proposal: &Proposal) -> Option<&'static str> {
     let chars = |text: &str| text.chars().count();
-    if proposal.option.is_empty() || chars(&proposal.option) > MAX_OPTION {
-        Some("the option is empty or longer than 64 characters")
+    let control = |text: &str| text.chars().any(char::is_control);
+    let option = &proposal.option;
+    if option.is_empty() || chars(option) > MAX_OPTION || control(option) {
+        Some("the option is empty, longer than 64 characters or holds a control character")
     } else if proposal.values.len() > MAX_VALUES {
         Some("more than 8 values")
     } else if proposal.values.iter().any(|value| chars(value) > MAX_VALUE || value.contains('\0')) {
         Some("a value is longer than 4,096 characters or holds NUL")
-    } else if chars(&proposal.reason) > MAX_REASON {
-        Some("the reason is longer than 300 characters")
+    } else if chars(&proposal.reason) > MAX_REASON || control(&proposal.reason) {
+        Some("the reason is longer than 300 characters or holds a control character")
     } else {
         None
     }
@@ -413,6 +438,12 @@ pub(crate) mod tests {
     impl LaunchAdvisor for Advises { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { vec![Proposal::new(self.1, vec![self.2.into()], "example")] } }
     pub(crate) fn ext(p: impl Admission) -> Extensions { Extensions::none().with_admission(Arc::new(p)) }
     fn soon() -> Instant { Instant::now() + Duration::from_millis(200) }
+    struct Answers(&'static str, Vec<Proposal>);
+    impl Provider for Answers { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 1 } }
+    impl LaunchAdvisor for Answers { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { self.1.clone() } }
+    struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+    impl Provider for Counted { fn extension_id(&self) -> &str { "example.counted" } fn surface_version(&self) -> u32 { 1 } }
+    impl Admission for Counted { fn decide(&self, _: &LaunchView) -> Decision { self.0.fetch_add(1, Ordering::SeqCst); std::thread::sleep(Duration::from_millis(300)); Decision::admit() } }
 
     #[tokio::test]
     async fn failing_admission_providers_refuse_and_name_themselves() {
@@ -462,5 +493,39 @@ pub(crate) mod tests {
         }
         let Verdict::Admitted(admitted) = admit_by(&Extensions::none(), resolved, request(), by()).await else { panic!("expected a token") };
         assert!(admitted.decision() == &Decision::admit() && admitted.launch().record.argv().iter().any(|w| w == "--model"));
+    }
+    #[tokio::test]
+    async fn control_characters_and_long_options_refuse_with_a_readable_decision() {
+        let view = Arc::new(LaunchView::for_test());
+        let one = |proposal: Proposal| Extensions::none().with_advisor(Arc::new(Answers("example.a", vec![proposal])));
+        // a line break in a reason would split Herd's log line and could forge one
+        let reason = propose(&one(Proposal::new("--parallel", vec!["2".into()], "two\n[herd] Started")), view.clone(), soon()).await.unwrap_err();
+        assert!(reason.findings[0].text.contains("the reason") && reason.validate().is_ok(), "{reason:?}");
+        let long = propose(&one(Proposal::new(format!("--{}", "x".repeat(500)), Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
+        let shown = long.findings[0].value.clone().unwrap_or_default();
+        assert!(long.validate().is_ok() && shown.starts_with("\"--x") && shown.ends_with('…') && shown.chars().count() == 65, "{long:?}");
+        let control = propose(&one(Proposal::new("--para\nllel", Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
+        assert!(control.validate().is_ok() && control.findings[0].value.as_deref() == Some("\"--para\\nllel\""), "{control:?}");
+        // a value may span lines, as a chat template does
+        assert!(propose(&one(Proposal::new("--chat-template", vec!["{{ a }}\n{{ b }}".into()], "example")), view, soon()).await.is_ok());
+    }
+    #[tokio::test]
+    async fn more_than_32_proposals_in_all_refuse() {
+        let view = Arc::new(LaunchView::for_test());
+        let options = |range: std::ops::Range<usize>| range.map(|i| Proposal::new(format!("--example-{i}"), vec!["1".into()], "example")).collect::<Vec<_>>();
+        let both = |a, b| Extensions::none().with_advisor(Arc::new(Answers("example.a", a))).with_advisor(Arc::new(Answers("example.b", b)));
+        assert_eq!(propose(&both(options(0..32), options(0..32)), view.clone(), soon()).await.unwrap().len(), 32, "equal proposals count once");
+        let refusal = propose(&both(options(0..32), options(16..48)), view, soon()).await.unwrap_err();
+        assert_eq!((refusal.findings[0].text.as_str(), refusal.findings[0].value.as_deref()), ("more than 32 proposals (example.b).", Some("--example-32")));
+    }
+    #[tokio::test]
+    async fn a_passed_deadline_calls_no_provider_and_leaves_it_free() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (ext, view) = (ext(Counted(calls.clone())), Arc::new(LaunchView::for_test()));
+        let late = call_each(&ext.admission, Instant::now(), { let view = view.clone(); move |p| p.decide(&view) }).await;
+        assert!(matches!(late[..], [(_, Call::TimedOut)]));
+        let fresh = call_each(&ext.admission, Instant::now() + Duration::from_secs(5), move |p| p.decide(&view)).await;
+        assert!(matches!(fresh[..], [(_, Call::Done(_))]), "a passed deadline must not leave the provider busy");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "a passed deadline calls no provider");
     }
 }

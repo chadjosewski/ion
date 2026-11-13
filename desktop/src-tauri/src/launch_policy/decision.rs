@@ -290,6 +290,9 @@ const ENGINE_FIELD: &str = "engine";
 const PROPOSAL_HEADLINE: &str =
     "A launch policy extension proposed a setting Herd cannot apply, so Herd did not start the launch.";
 
+/// The most characters of a proposed option that a refusal shows.
+const SHOWN_OPTION: usize = 64;
+
 /// `decision`, as one about the provider `id`.
 fn about(mut decision: Decision, id: &str) -> Decision {
     decision.source = Some(id.to_string());
@@ -325,19 +328,37 @@ pub(crate) fn provider_busy(id: &str) -> Decision {
     about(Decision::refuse(headline).transient(), id)
 }
 
-/// A proposal Herd cannot apply. The finding's value is the option, with a
-/// secret option's `=` value redacted.
+/// A proposal Herd cannot apply. The finding's value is the option, as
+/// `shown_option` shows it.
 pub(crate) fn proposal_rejected(error: &ProposalError) -> Decision {
     let text = format!("{} ({}).", error.why, error.extension_id);
-    let finding = Finding::new(ENGINE_FIELD, text).with_value(redacted_word(&error.option));
+    let finding = Finding::new(ENGINE_FIELD, text).with_value(shown_option(&error.option));
     about(Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding), &error.extension_id)
 }
 
 /// Proposals that give `option` different values.
 pub(crate) fn proposals_conflict(option: &str) -> Decision {
     let text = "proposed by two extensions with different values.";
-    let finding = Finding::new(ENGINE_FIELD, text).with_value(redacted_word(option));
+    let finding = Finding::new(ENGINE_FIELD, text).with_value(shown_option(option));
     Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding)
+}
+
+/// A proposed option as a refusal shows it: as given, with a secret
+/// option's `=` value redacted. One that is empty, longer than 64
+/// characters or holds a control character is quoted and escaped, as
+/// `{:?}` writes it, and cut after 64 characters, so the finding stays
+/// short and on one line.
+fn shown_option(option: &str) -> String {
+    let shown = redacted_word(option);
+    let length = shown.chars().count();
+    if (1..=SHOWN_OPTION).contains(&length) && !shown.chars().any(char::is_control) {
+        return shown;
+    }
+    let escaped = format!("{shown:?}");
+    match escaped.char_indices().nth(SHOWN_OPTION) {
+        Some((cut, _)) => format!("{}…", &escaped[..cut]),
+        None => escaped,
+    }
 }
 
 /// An `admit_watched` decision in a build that registers no watch.
