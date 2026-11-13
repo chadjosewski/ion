@@ -6,13 +6,14 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::launch::{
     flatten, inherited_env, llama_config_candidates, router_child_notes, ArgGroup, EnvChange,
     KeyPlan, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
 };
+use super::option_grammar::{definition, OptionGrammar};
 use super::InferenceEngine;
 use crate::commands::models::{
     is_downloading, is_projector, model_file_name, split_shard, with_suffix, CatalogEntry,
@@ -459,24 +460,28 @@ fn extra_args(settings: &Settings, config: &ServerConfig) -> HerdResult<Vec<Stri
     Ok([settings_extra, launch_extra].concat())
 }
 
-/// What a launch passes to `bin`, grouped by source: `launch_groups` with
-/// the flags the Recommended flags toggle adds (`added_flags`). Blocking:
-/// with the toggle on, the first launch of a binary runs its `--help`.
-fn server_groups(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<ArgGroup>> {
+/// What a launch passes to `bin`, grouped by source, and `bin`'s option
+/// grammar when the launch reads one: `launch_groups` with the flags the
+/// Recommended flags toggle adds (`probe_for`). Blocking: the first probe of
+/// a binary runs its `--help`.
+fn server_groups(
+    config: &ServerConfig,
+    settings: &Settings,
+    bin: &Path,
+    want_grammar: bool,
+) -> HerdResult<(Vec<ArgGroup>, Option<Arc<OptionGrammar>>)> {
     let (settings_extra, launch_extra) = extra_lists(settings, config)?;
-    Ok(launch_groups(
-        config,
-        settings,
-        &added_flags(settings, bin),
-        settings_extra,
-        launch_extra,
+    let probe = probe_for(settings, config, bin, want_grammar);
+    Ok((
+        launch_groups(config, settings, &probe.flags, settings_extra, launch_extra),
+        probe.grammar,
     ))
 }
 
 /// The words of `server_groups`.
 #[cfg(test)]
 fn server_args(config: &ServerConfig, settings: &Settings, bin: &Path) -> HerdResult<Vec<String>> {
-    server_groups(config, settings, bin).map(|groups| flatten(&groups))
+    server_groups(config, settings, bin, false).map(|(groups, _)| flatten(&groups))
 }
 
 /// The words of `launch_groups`, with `extra` in place of both Extra-argument lists.
@@ -662,7 +667,7 @@ fn describe_missing(missing: &[u32], total: u32) -> String {
 /// How long `llama-server --help` may take; it loads the GPU backends first.
 const HELP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// What Herd reads from a llama-server's `--help`.
+/// The flags Herd reads from a llama-server's `--help`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct HelpFlags {
     /// The recommended flags, in the form this build accepts them.
@@ -676,41 +681,59 @@ struct HelpFlags {
     fit: bool,
 }
 
-/// The flags the Recommended flags toggle adds for `bin`: what its `--help`
-/// offers (`probed_flags`). With the toggle off it adds none, --log-prefix
-/// included, and `--help` is not run at all.
-fn added_flags(settings: &Settings, bin: &Path) -> HelpFlags {
-    if settings.recommended_flags {
-        probed_flags(bin)
-    } else {
-        HelpFlags::default()
+/// What a llama-server's `--help` gives Herd: the flags the Recommended
+/// flags toggle adds and the binary's option grammar.
+#[derive(Clone, Default)]
+struct Probe {
+    flags: HelpFlags,
+    grammar: Option<Arc<OptionGrammar>>,
+}
+
+/// What a launch of `bin` reads from its `--help` (`probed`). It runs only
+/// when the Recommended flags toggle is on, the server listens beyond
+/// loopback (its key check needs the binary's option list) or the caller
+/// wants the grammar; otherwise nothing runs and the launch gets neither.
+/// The flags are kept only with the toggle on: off, Herd adds none of them,
+/// --log-prefix included.
+fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_grammar: bool) -> Probe {
+    if !(settings.recommended_flags || !crate::net::is_loopback(&config.host) || want_grammar) {
+        return Probe::default();
+    }
+    let Probe { flags, grammar } = probed(bin);
+    Probe {
+        flags: if settings.recommended_flags { flags } else { HelpFlags::default() },
+        grammar,
     }
 }
 
 /// `--help` results per binary, with the mtime and size they were read at.
-type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, HelpFlags)>;
+type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, Probe)>;
 
 static FLAG_CACHE: OnceLock<Mutex<FlagCache>> = OnceLock::new();
 
-/// The flags `bin`'s `--help` offers, read once per binary and again only
-/// when its mtime or size changes. A probe that fails or times out gives
-/// none, so the server's own defaults apply.
-fn probed_flags(bin: &Path) -> HelpFlags {
+/// What `bin`'s `--help` offers, read once per binary and again only when
+/// its mtime or size changes. A probe that fails or times out gives no flags
+/// and no grammar, so the server's own defaults apply and the key check
+/// keeps Herd's built-in option table.
+fn probed(bin: &Path) -> Probe {
     let meta = fs::metadata(bin).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
     let size = meta.as_ref().map_or(0, |m| m.len());
     let cache = FLAG_CACHE.get_or_init(Default::default);
     let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((cached_mtime, cached_size, flags)) = lock().get(bin) {
+    if let Some((cached_mtime, cached_size, probe)) = lock().get(bin) {
         if *cached_mtime == mtime && *cached_size == size {
-            return flags.clone();
+            return probe.clone();
         }
     }
-    let flags = blocking(|| help_text(bin, HELP_TIMEOUT))
-        .map(|help| help_flags(&help))
+    let probe = blocking(|| help_text(bin, HELP_TIMEOUT))
+        .map(|help| Probe {
+            flags: help_flags(&help),
+            grammar: OptionGrammar::from_help(&help).map(Arc::new),
+        })
         .unwrap_or_default();
-    lock().insert(bin.to_path_buf(), (mtime, size, flags.clone()));
-    flags
+    lock().insert(bin.to_path_buf(), (mtime, size, probe.clone()));
+    probe
 }
 
 /// Run blocking work from sync code that may be on a tokio worker (Start
@@ -791,49 +814,24 @@ fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
     Some(text)
 }
 
-/// Option definitions in llama.cpp `--help` text, as their names and the
-/// value hint after them. A definition starts in the first columns, names
-/// joined by ", " ("-fa,   --flash-attn [on|off|auto]   set Flash ..."). The
-/// hint is the word one space after the last name: llama.cpp pads the
+/// Option definitions in llama.cpp `--help` text (as
+/// `option_grammar::definition` reads them), as their names and the value
+/// hint after them: the word one space after the last name
+/// ("-fa,   --flash-attn [on|off|auto]   set Flash ..."). llama.cpp pads the
 /// description to column 40 or wraps it onto indented lines, which are
 /// skipped here.
 fn help_options(help: &str) -> Vec<(Vec<&str>, Option<&str>)> {
-    let mut out = Vec::new();
-    for line in help.lines() {
-        let mut rest = line.trim_start_matches(' ');
-        if line.len() - rest.len() > 4 {
-            continue;
-        }
-        let mut names = Vec::new();
-        while let Some(name) = flag_name(rest) {
-            names.push(name);
-            rest = &rest[name.len()..];
-            match rest.strip_prefix(',') {
-                Some(more) => rest = more.trim_start_matches(' '),
-                None => break,
-            }
-        }
-        if names.is_empty() {
-            continue;
-        }
-        let hint = rest
-            .strip_prefix(' ')
-            .filter(|r| !r.starts_with(' '))
-            .and_then(|r| r.split(' ').next())
-            .filter(|h| !h.is_empty());
-        out.push((names, hint));
-    }
-    out
-}
-
-/// A flag at the start of `s`: dashes, then letters, digits and dashes.
-fn flag_name(s: &str) -> Option<&str> {
-    let end = s
-        .find(|c: char| !(c == '-' || c.is_ascii_alphanumeric()))
-        .unwrap_or(s.len());
-    let name = &s[..end];
-    let body = name.trim_start_matches('-');
-    (name.starts_with('-') && body.starts_with(|c: char| c.is_ascii_alphanumeric())).then_some(name)
+    help.lines()
+        .filter_map(definition)
+        .map(|(names, rest)| {
+            let hint = rest
+                .strip_prefix(' ')
+                .filter(|r| !r.starts_with(' '))
+                .and_then(|r| r.split(' ').next())
+                .filter(|h| !h.is_empty());
+            (names, hint)
+        })
+        .collect()
 }
 
 /// The flags Herd adds, in the form this llama-server's `--help` shows it
@@ -943,7 +941,8 @@ impl InferenceEngine for LlamaCpp {
         let settings = settings::get_settings_sync()?;
         let binary = resolve_llama_server(settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
-        let groups = server_groups(config, &settings, &binary.path)?;
+        let (groups, grammar) =
+            server_groups(config, &settings, &binary.path, options.want_grammar)?;
         let extra_at = groups
             .iter()
             .position(|group| {
@@ -953,10 +952,11 @@ impl InferenceEngine for LlamaCpp {
                 )
             })
             .unwrap_or(groups.len());
-        // Herd's engine key goes last unless the arguments carry their own.
-        // Only a start creates a missing key.
+        // Herd's engine key goes last unless the arguments carry their own,
+        // read with the binary's option grammar when there is one. Only a
+        // start creates a missing key.
         #[cfg(any(windows, target_os = "linux"))]
-        let key = if crate::engine_key::has_key_argument(&flatten(&groups)) {
+        let key = if crate::net::has_key_argument_with(&flatten(&groups), grammar.as_deref()) {
             KeyPlan::None
         } else {
             KeyPlan::Inject(match options.mode {
@@ -968,10 +968,7 @@ impl InferenceEngine for LlamaCpp {
             })
         };
         #[cfg(not(any(windows, target_os = "linux")))]
-        let key = {
-            let _ = options;
-            KeyPlan::None
-        };
+        let key = KeyPlan::None;
         let mut notes = launch_notes(&binary);
         notes.extend(router_child_notes(|name| env::var_os(name)));
         let config_files = llama_config_candidates(cfg!(windows), |name| env::var_os(name))
@@ -993,6 +990,7 @@ impl InferenceEngine for LlamaCpp {
             notes,
             key,
             hide_console: true,
+            grammar,
         })
     }
 
@@ -2133,9 +2131,9 @@ mod tests {
             fake_server(&bin, &script);
             let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
 
-            assert_eq!(probed_flags(&bin), help_flags(MASTER_HELP));
+            assert_eq!(probed(&bin).flags, help_flags(MASTER_HELP));
             assert_eq!(
-                probed_flags(&bin).recommended,
+                probed(&bin).flags.recommended,
                 ["--load-mode", "none", "--flash-attn", "on"]
             );
             assert_eq!(run_count(), 1);
@@ -2144,14 +2142,31 @@ mod tests {
             fs::write(&help, B6153_HELP).unwrap();
             fake_server(&bin, &format!("{script}\n# rebuilt"));
             assert_eq!(
-                probed_flags(&bin).recommended,
+                probed(&bin).flags.recommended,
                 ["--no-mmap", "--flash-attn"]
             );
             assert_eq!(run_count(), 2);
 
             // A --help that fails and prints nothing gives no flags at all.
             fake_server(&bin, "exit 1");
-            assert_eq!(probed_flags(&bin), HelpFlags::default());
+            assert_eq!(probed(&bin).flags, HelpFlags::default());
+        }
+
+        #[test]
+        fn remote_launches_probe_the_grammar_even_with_recommended_flags_off() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("grammar-probe");
+            let bin = dir.path().join("llama-server");
+            fake_server(&bin, &format!("cat '{}'", concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/fixtures/llama-server-help-master.txt")));
+            let off = Settings { recommended_flags: false, ..Settings::default() };
+            let mut remote = server_config(None);
+            remote.host = "0.0.0.0".into();
+            let probe = probe_for(&off, &remote, &bin, false);
+            assert!(probe.grammar.is_some() && probe.flags == HelpFlags::default());
+            let other = dir.path().join("other-server");
+            fake_server(&other, "exit 1");
+            assert!(probe_for(&off, &server_config(None), &other, false).grammar.is_none());
+            assert!(!FLAG_CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).contains_key(&other), "loopback and off: no probe");
         }
 
         #[test]

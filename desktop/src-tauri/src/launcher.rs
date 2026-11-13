@@ -319,9 +319,9 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
         tokio::time::timeout(
             Duration::from_secs(30),
             tokio::task::spawn_blocking(move || {
-                let resolved = ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start }).map_err(|_| 1)?;
+                let resolved = ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start, want_grammar: false }).map_err(|_| 1)?;
                 let launch = assemble(&resolved);
-                crate::net::validate_prepared_command(&build_config, &launch.command).map_err(|_| 4)?;
+                crate::net::validate_prepared_command(&build_config, &launch.command, launch.grammar.as_deref()).map_err(|_| 4)?;
                 Ok::<_, i32>(launch)
             }),
         )

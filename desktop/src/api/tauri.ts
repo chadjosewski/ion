@@ -210,7 +210,7 @@ export interface Settings {
   threads: number | null;
   extra_args: string | null;
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
-   *  --help lists; off adds none of them and runs no --help. */
+   *  --help lists; off adds none of them; --help still runs when Herd needs the option list. */
   recommended_flags: boolean;
 }
 

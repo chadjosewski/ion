@@ -27,7 +27,8 @@ pub struct Settings {
     pub extra_args: Option<String>,
     /// Add flash attention, mmap off (--load-mode none or --no-mmap) and
     /// --log-prefix, each in the form the llama-server binary's --help shows
-    /// it accepts. Off adds none of them and runs no --help. Ignored by MLX.
+    /// it accepts. Off adds none of them; --help still runs when Herd needs the
+    /// binary's option list, as for a server bound beyond loopback. Ignored by MLX.
     pub recommended_flags: bool,
 }
 

@@ -5,7 +5,9 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use super::option_grammar::OptionGrammar;
 use crate::launch_policy::{ConfigFile, EnvAction, LaunchRecord, Provenance, RecordedArgs, RecordedEnv};
 
 /// What a llama-server router sets for its children: the port's presence
@@ -27,7 +29,12 @@ pub(crate) enum ResolveMode {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ResolveOptions {
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server's resolve reads it
     pub(crate) mode: ResolveMode,
+    /// Read the binary's option grammar also when the launch would run no
+    /// `--help` (Recommended flags off, a loopback host).
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX has no --help grammar
+    pub(crate) want_grammar: bool,
 }
 
 /// Arguments from one source, in launch order.
@@ -80,6 +87,9 @@ pub(crate) struct Resolved {
     pub(crate) notes: Vec<String>,
     pub(crate) key: KeyPlan,
     pub(crate) hide_console: bool,
+    /// The program's option grammar, when Herd read its `--help` and found
+    /// one (llama-server only).
+    pub(crate) grammar: Option<Arc<OptionGrammar>>,
 }
 
 /// The command to spawn (the caller sets its stdio), its effective-launch
@@ -89,6 +99,9 @@ pub(crate) struct PreparedLaunch {
     pub(crate) command: tokio::process::Command,
     pub(crate) record: LaunchRecord,
     pub(crate) notes: Vec<String>,
+    /// The program's option grammar from `Resolved`, for checking the
+    /// command's arguments (`net::validate_prepared_command`).
+    pub(crate) grammar: Option<Arc<OptionGrammar>>,
 }
 
 /// Every word of `groups`, in launch order.
@@ -153,7 +166,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
             .map(|(path, present)| ConfigFile::new(path.display().to_string(), *present))
             .collect(),
     };
-    PreparedLaunch { command, record, notes: resolved.notes.clone() }
+    PreparedLaunch { command, record, notes: resolved.notes.clone(), grammar: resolved.grammar.clone() }
 }
 
 /// `words` with each secret value redacted: the word after `--api-key`,
@@ -266,7 +279,7 @@ pub(crate) fn test_resolved() -> Resolved {
         extra_at: 2, env: vec![EnvChange::Set("AMD_VULKAN_ICD".into(), "RADV".into()), EnvChange::Remove("LLAMA_SERVER_ROUTER_PORT".into())],
         inherited: vec![("HF_TOKEN".into(), "hf_test".into()), ("LLAMA_ARG_CTX_SIZE".into(), "4096".into())],
         config_files: vec![(PathBuf::from("/etc/llama.cpp/config.ini"), false)], notes: vec!["llama-server: /opt/engine/llama-server (set in Settings)".into()],
-        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true }
+        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true, grammar: None }
 }
 #[cfg(test)]
 mod tests {

@@ -150,6 +150,7 @@ impl InferenceEngine for Mlx {
             notes: Vec::new(),
             key: KeyPlan::None,
             hide_console: false,
+            grammar: None,
         })
     }
 

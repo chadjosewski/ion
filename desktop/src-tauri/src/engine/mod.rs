@@ -14,6 +14,7 @@ pub(crate) mod arguments;
 pub(crate) mod launch;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod mlx_options;
+pub mod option_grammar;
 
 #[cfg(not(target_os = "macos"))]
 pub mod llamacpp;

@@ -491,8 +491,9 @@ export function Settings() {
                         <span className="mono">--no-mmap</span> on older builds) and the log prefix
                         (<span className="mono">--log-prefix</span>), each in the form this
                         llama-server's <span className="mono">--help</span> lists. Off, Herd adds
-                        none of them and does not run <span className="mono">--help</span>. Extra
-                        arguments come after them and win.
+                        none of them; it still reads <span className="mono">--help</span> when it
+                        needs this llama-server's option list, for example to check a server that
+                        listens beyond this computer. Extra arguments come after them and win.
                       </div>
                     </div>
                     <button

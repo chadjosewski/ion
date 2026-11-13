@@ -7,6 +7,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use crate::commands::presets::Preset;
 use crate::commands::server::ServerConfig;
+use crate::engine::option_grammar::OptionGrammar;
 use crate::{HerdError, HerdResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,21 +64,26 @@ pub(crate) fn validate_launch(config: &ServerConfig, confirmed: bool) -> HerdRes
         )?);
         // llama.cpp injects a protected canonical file if the explicit arguments
         // are absent or ambiguous. The prepared command is checked again before
-        // spawn, after that injection and after any intervening Settings edit.
+        // spawn, after that injection and after any intervening Settings edit,
+        // with the binary's option grammar when Herd read one. This check runs
+        // before any --help, so Herd's built-in option table applies.
         #[cfg(any(windows, target_os = "linux"))]
         if !has_key_argument(&args) {
             return Ok(GuardDecision::Allowed);
         }
-        require_key(&args)?;
+        require_key(&args, None)?;
     }
     Ok(GuardDecision::Allowed)
 }
 
 /// The final command, rather than a previous Settings snapshot, must carry
-/// authentication. Call immediately before spawning any remote-bound engine.
+/// authentication. Call immediately before spawning any remote-bound engine,
+/// with the option grammar of the binary it runs (`PreparedLaunch::grammar`);
+/// without one, Herd's built-in option table applies.
 pub(crate) fn validate_prepared_command(
     config: &ServerConfig,
     command: &tokio::process::Command,
+    grammar: Option<&OptionGrammar>,
 ) -> HerdResult<()> {
     if is_loopback(&config.host) {
         return Ok(());
@@ -94,7 +100,7 @@ pub(crate) fn validate_prepared_command(
             })
         })
         .collect::<HerdResult<Vec<_>>>()?;
-    require_key(&args)
+    require_key(&args, grammar)
 }
 
 /// Autostart cannot ask a user at sign-in. Re-read the preset and require its
@@ -129,7 +135,7 @@ pub(crate) fn preset_confirmation_matches(preset: &Preset) -> bool {
             .is_some_and(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).is_ok())
 }
 
-fn require_key(args: &[String]) -> HerdResult<()> {
+fn require_key(args: &[String], grammar: Option<&OptionGrammar>) -> HerdResult<()> {
     use std::io::Read;
     const MAX_KEY_FILE: u64 = 1024 * 1024;
     let missing = || {
@@ -137,7 +143,16 @@ fn require_key(args: &[String]) -> HerdResult<()> {
         "Non-loopback serving requires a verifiable engine API key. Configure --api-key-file with a nonempty key file, or use a loopback host.".into(),
     )
     };
-    let keys = key_arguments(args).ok_or_else(missing)?;
+    // Name the option the binary refuses, never a value: a value may be a key.
+    let keys = scan_keys(args, grammar).map_err(|error| match error {
+        KeyScanError::Unknown { option, inline_value: false } => HerdError::Server(format!(
+            "Cannot verify the engine key: this llama-server does not accept {option}. Correct or remove it in Extra arguments."
+        )),
+        KeyScanError::Unknown { option, inline_value: true } => HerdError::Server(format!(
+            "Cannot verify the engine key: this llama-server does not accept {option}=... Write the option and its value as two words."
+        )),
+        KeyScanError::Incomplete => missing(),
+    })?;
     // Restrict remote admission to one authentication option. A CSV literal
     // still supports multiple keys; mixed/repeated file or literal options
     // otherwise need engine-version-specific precedence guarantees.
@@ -171,15 +186,93 @@ fn require_key(args: &[String]) -> HerdResult<()> {
     Err(missing())
 }
 
-/// Conservative supported option grammar: a value named --api-key is not a flag.
-pub(crate) fn has_key_argument(args: &[String]) -> bool {
-    key_arguments(args).is_some_and(|keys| !keys.is_empty())
+/// Whether `args` carry their own key option (`scan_keys`): a value named
+/// --api-key is not a flag.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server takes a key option
+pub(crate) fn has_key_argument_with(args: &[String], grammar: Option<&OptionGrammar>) -> bool {
+    scan_keys(args, grammar).is_ok_and(|keys| !keys.is_empty())
 }
 
-/// Recognize an explicit override only when option boundaries are unambiguous.
-/// Scanning every word is unsafe: `--alias "--api-key"` contains a value, not
-/// an authentication option. Unknown arities deliberately retain the canonical
-/// key injection. This is a bounded supported grammar, not a llama.cpp parser.
+/// `has_key_argument_with` on Herd's built-in option table, for a check made
+/// before the binary's `--help` is read.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server takes a key option
+pub(crate) fn has_key_argument(args: &[String]) -> bool {
+    has_key_argument_with(args, None)
+}
+
+/// Why `scan_keys` cannot list the key options in the arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyScanError {
+    /// A word the binary's grammar does not know stands where an option
+    /// belongs. `option` is the word up to any `=`, or "a value with no
+    /// option before it" for a word that does not start with `-`;
+    /// `inline_value` is set for an option written `option=value`.
+    Unknown { option: String, inline_value: bool },
+    /// An option Herd's built-in table does not know, a missing value, or a
+    /// key value that proves no key.
+    Incomplete,
+}
+
+/// The key options in `args`, `--api-key` or `--api-key-file` each with its
+/// value, found by walking the words by arity: the binary's own when
+/// `grammar` is given (llama.cpp's token rules: `_` counts as `-` in a word
+/// that starts with `--`, and there is no `--option=value`), else Herd's
+/// built-in table. Scanning every word is unsafe: `--alias "--api-key"`
+/// contains a value, not an authentication option.
+pub(crate) fn scan_keys<'a>(
+    args: &'a [String],
+    grammar: Option<&OptionGrammar>,
+) -> Result<Vec<(&'a str, &'a str)>, KeyScanError> {
+    let Some(grammar) = grammar else {
+        return key_arguments(args).ok_or(KeyScanError::Incomplete);
+    };
+    let mut index = 0;
+    let mut found = Vec::new();
+    while let Some(word) = args.get(index) {
+        let Some(spec) = grammar.lookup(word) else {
+            let dashed = word.starts_with('-');
+            return Err(KeyScanError::Unknown {
+                option: if dashed {
+                    word.split_once('=').map_or(word.as_str(), |(option, _)| option).to_string()
+                } else {
+                    "a value with no option before it".into()
+                },
+                inline_value: dashed && word.contains('='),
+            });
+        };
+        let values = args
+            .get(index + 1..index + 1 + usize::from(spec.arity))
+            .ok_or(KeyScanError::Incomplete)?;
+        index += 1 + values.len();
+        // The grammar reads `--api_key` as `--api-key`, so compare its names.
+        let key = ["--api-key", "--api-key-file"]
+            .into_iter()
+            .find(|key| spec.names.iter().any(|name| name == key));
+        if let Some(option) = key {
+            match values {
+                [value] if proves_key(option, value) => found.push((option, value.as_str())),
+                _ => return Err(KeyScanError::Incomplete),
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `value`, given to the key option `option`, can hold a key: it is
+/// not blank, does not start with `-` and holds no NUL. llama.cpp parses a
+/// literal --api-key as CSV and ignores empty fields, so commas, quotes and
+/// whitespace alone cannot prove one.
+fn proves_key(option: &str, value: &str) -> bool {
+    if value.trim().is_empty() || value.starts_with('-') || value.contains('\0') {
+        return false;
+    }
+    option != "--api-key" || value.chars().any(|c| c != ',' && c != '"' && !c.is_whitespace())
+}
+
+/// `scan_keys` on Herd's built-in table. Recognize an explicit override only
+/// when option boundaries are unambiguous. Unknown arities deliberately
+/// retain the canonical key injection. This is a bounded supported grammar,
+/// not a llama.cpp parser.
 fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
     let mut index = 0;
     let mut found = Vec::new();
@@ -255,16 +348,7 @@ fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
                     value.as_str()
                 };
                 if key_option {
-                    if value.trim().is_empty() || value.starts_with('-') || value.contains('\0') {
-                        return None;
-                    }
-                    // llama.cpp parses literal keys as CSV and ignores empty
-                    // fields. Commas/quotes/whitespace alone cannot prove a key.
-                    if option == "--api-key"
-                        && !value
-                            .chars()
-                            .any(|c| c != ',' && c != '"' && !c.is_whitespace())
-                    {
+                    if !proves_key(option, value) {
                         return None;
                     }
                     found.push((option, value));
@@ -377,14 +461,14 @@ mod tests {
             words(&["--api-key", "synthetic-only", "--api-key="]),
         ] {
             assert!(!has_key_argument(&args));
-            assert!(require_key(&args).is_err());
+            assert!(require_key(&args, None).is_err());
         }
         assert!(has_key_argument(&words(&[
             "--alias",
             "--api-key",
             "--api-key=synthetic-only"
         ])));
-        assert!(require_key(&words(&["--api-key=synthetic-only"])).is_ok());
+        assert!(require_key(&words(&["--api-key=synthetic-only"]), None).is_ok());
     }
 
     #[test]
@@ -392,15 +476,15 @@ mod tests {
         let dir = TempDir::new("bind-key");
         let path = dir.path().join("key.txt");
         let args = words(&["--api-key-file", path.to_str().unwrap()]);
-        assert!(require_key(&args).is_err());
+        assert!(require_key(&args, None).is_err());
         std::fs::write(&path, "\n \n").unwrap();
-        assert!(require_key(&args).is_err());
+        assert!(require_key(&args, None).is_err());
         std::fs::write(&path, "synthetic-only\n").unwrap();
-        assert!(require_key(&args).is_ok());
+        assert!(require_key(&args, None).is_ok());
         std::fs::write(&path, "synthetic\0value").unwrap();
-        assert!(require_key(&args).is_err());
+        assert!(require_key(&args, None).is_err());
         std::fs::write(&path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
-        assert!(require_key(&args).is_err());
+        assert!(require_key(&args, None).is_err());
     }
 
     #[test]
@@ -425,22 +509,38 @@ mod tests {
             ]),
             words(&["--api-key=synthetic-one", "--api-key=synthetic-two"]),
         ] {
-            assert!(require_key(&args).is_err());
+            assert!(require_key(&args, None).is_err());
         }
-        assert!(require_key(&words(&["--api-key=synthetic-one,synthetic-two"])).is_ok());
+        assert!(require_key(&words(&["--api-key=synthetic-one,synthetic-two"]), None).is_ok());
     }
 
     #[test]
     fn prepared_command_checks_actual_auth_and_never_spawns() {
         let mut command = tokio::process::Command::new("does-not-exist-test-engine");
         command.args(["--host", "0.0.0.0", "--port", "8080"]);
-        assert!(validate_prepared_command(&config("0.0.0.0"), &command).is_err());
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_err());
         command.args(["--api-key", "synthetic-only"]);
         #[cfg(not(target_os = "macos"))]
-        assert!(validate_prepared_command(&config("0.0.0.0"), &command).is_ok());
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_ok());
         #[cfg(target_os = "macos")]
-        assert!(validate_prepared_command(&config("0.0.0.0"), &command).is_err());
-        assert!(validate_prepared_command(&config("127.0.0.1"), &command).is_ok());
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_err());
+        assert!(validate_prepared_command(&config("127.0.0.1"), &command, None).is_ok());
+    }
+
+    #[test]
+    fn remote_key_checks_use_the_binary_grammar() {
+        let grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).unwrap();
+        let dir = crate::commands::models::test_dirs::TempDir::new("grammar-key");
+        let key = dir.path().join("engine.key");
+        std::fs::write(&key, "test-key\n").unwrap();
+        let key = key.to_string_lossy().into_owned();
+        let args = words(&["--model", "m.gguf", "--host", "0.0.0.0", "--port", "8080", "--temp", "0.7", "--cache-ram", "4096", "--api-key-file", &key]);
+        assert!(require_key(&args, None).is_err(), "the built-in table still refuses unlisted options");
+        assert!(require_key(&args, Some(&grammar)).is_ok());
+        assert!(has_key_argument_with(&words(&["--api_key", "k"]), Some(&grammar)) && !has_key_argument_with(&words(&["--api-key=k"]), Some(&grammar)));
+        let err = require_key(&words(&["--tempp", "0.7", "--api-key-file", &key]), Some(&grammar)).unwrap_err().to_string();
+        assert!(err.contains("--tempp") && !err.contains("0.7"), "{err}");
+        assert!(!require_key(&words(&["--api-key=secret-value"]), Some(&grammar)).unwrap_err().to_string().contains("secret-value"));
     }
 
     #[test]

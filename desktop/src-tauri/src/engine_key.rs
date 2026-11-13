@@ -8,7 +8,3 @@ mod windows;
 pub(crate) use unix::{ensure_key, inspect_key, read_existing_key};
 #[cfg(windows)]
 pub(crate) use windows::{ensure_key, inspect_key, read_existing_key};
-
-pub(crate) fn has_key_argument(args: &[String]) -> bool {
-    crate::net::has_key_argument(args)
-}

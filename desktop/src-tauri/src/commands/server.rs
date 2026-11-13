@@ -433,13 +433,14 @@ pub async fn start_server(
     }
     ensure_port_free(&config.host, config.port).await?;
     // Before the slot is locked: resolving llama-server and reading its
-    // --help (once per binary, never with the Recommended flags toggle off)
-    // can take seconds, and state reads and stops would wait on the lock.
+    // --help (once per binary; with the Recommended flags toggle off, only for
+    // a server bound beyond loopback) can take seconds, and state reads and
+    // stops would wait on the lock.
     let launch_config = config.clone();
     let (_paths_stable, launch) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
-        let launch = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start }).and_then(|resolved| {
+        let launch = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start, want_grammar: false }).and_then(|resolved| {
             let launch = assemble(&resolved);
-            crate::net::validate_prepared_command(&launch_config, &launch.command)?;
+            crate::net::validate_prepared_command(&launch_config, &launch.command, launch.grammar.as_deref())?;
             Ok(launch)
         });
         (admission, launch)
