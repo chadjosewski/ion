@@ -127,7 +127,6 @@ fn shown_word(word: &str) -> String {
 
 /// A short, stable digest of `value`'s JSON: FNV-1a 64-bit, as 16 lowercase
 /// hex digits.
-#[allow(dead_code)] // the policy-stop latch in a later task compares launches by it
 pub(crate) fn fingerprint(value: &impl Serialize) -> String {
     // Herd's records serialize without fail: every map key is a string.
     let bytes = serde_json::to_vec(value).unwrap_or_default();

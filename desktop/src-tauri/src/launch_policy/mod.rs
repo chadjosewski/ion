@@ -8,6 +8,7 @@ pub(crate) mod machine_policy;
 pub(crate) mod pipeline;
 pub(crate) mod record;
 pub(crate) mod slots;
+pub(crate) mod stop_record;
 pub(crate) mod watch;
 
 pub use crate::commands::server::ServerConfig;
@@ -16,7 +17,6 @@ pub use decision::{
     Action, Decision, Finding, Outcome, Patch, Provenance, StopReason, WorkingRow, WorkingTable,
 };
 pub use record::{ConfigFile, EnvAction, LaunchRecord, RecordedArgs, RecordedEnv};
-#[allow(unused_imports)] // the policy-stop latch in a later task compares launches by it
 pub(crate) use record::fingerprint;
 pub use slots::{
     Admission, ChoiceOption, ControlCatalog, ControlDescriptor, ControlKind, ControlScope,
@@ -24,6 +24,7 @@ pub use slots::{
     LaunchView, MinRole, Proposal, Provider, Purpose, ReplacedServer, RestartLabel, RuntimeWatch,
     WatchContext, WatchEnd,
 };
+pub use stop_record::PolicyStop;
 
 pub const SURFACE_VERSION: u32 = 1;
 
