@@ -14,7 +14,7 @@ use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::launch_policy::pipeline::{self, Admitted, Request, Verdict};
-use crate::launch_policy::{Decision, Purpose};
+use crate::launch_policy::{Decision, Purpose, ReplacedServer};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
 
@@ -532,6 +532,50 @@ pub async fn start_server(
 
     spawn_readiness_probe(app, state.server.clone(), id, config);
     Ok(StartStatus::Started)
+}
+
+/// What starting `config` would decide, without starting anything: the same
+/// checks a start runs except Herd's key check, with no token built, no slot
+/// lock taken and no port probed. With no advisors and no admission
+/// providers it admits without resolving the launch.
+pub(crate) async fn check_config(
+    ext: &crate::launch_policy::Extensions,
+    config: ServerConfig,
+    purpose: Purpose,
+    replacing: Option<ReplacedServer>,
+) -> HerdResult<Decision> {
+    if let Some(problem) = ext.problems.first() {
+        return Ok(crate::launch_policy::decision::registration_problem(problem));
+    }
+    if !ext.wants_grammar() {
+        return Ok(Decision::admit());
+    }
+    let launch_config = config.clone();
+    let resolved = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
+        ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true })
+    }))
+    .await
+    .map_err(|_| HerdError::Server(PREPARE_TIMED_OUT.into()))?
+    .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
+    let request = Request { config, purpose, replacing };
+    Ok(pipeline::check(ext, Arc::new(resolved?), request).await)
+}
+
+/// What starting `config` would decide, for the UI to show while the user
+/// edits it. With `replacing_current` set, the running server counts as the
+/// one the launch replaces. Changes nothing.
+#[tauri::command]
+pub async fn check_launch(
+    state: State<'_, AppState>,
+    config: ServerConfig,
+    replacing_current: Option<bool>,
+) -> HerdResult<Decision> {
+    let replacing = if replacing_current == Some(true) {
+        state.server.lock().await.replaced()
+    } else {
+        None
+    };
+    check_config(&state.extensions, config, Purpose::Check, replacing).await
 }
 
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
@@ -1469,5 +1513,11 @@ mod tests {
         assert!(out.status.success());
         let ppid = String::from_utf8_lossy(&out.stdout).trim().to_string();
         assert_eq!(ppid, std::process::id().to_string());
+    }
+
+    #[tokio::test]
+    async fn checking_with_no_policy_providers_resolves_nothing() {
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        assert_eq!(check_config(&crate::launch_policy::Extensions::none(), config, Purpose::Check, None).await.unwrap(), Decision::admit());
     }
 }

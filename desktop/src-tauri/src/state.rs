@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::server::ServerConfig;
-use crate::launch_policy::{Extensions, LaunchRecord};
+use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer};
 
 /// Lifecycle of the server Herd manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,6 +94,12 @@ impl ServerSlot {
                 launch: None,
             },
         }
+    }
+
+    /// The running server as a launch replaces it, if one is running.
+    pub(crate) fn replaced(&self) -> Option<ReplacedServer> {
+        let h = self.current.as_ref()?;
+        Some(ReplacedServer::new(h.id, h.pid, h.launch.as_deref().cloned()))
     }
 
     /// Why a new server may not start now, if it may not.
@@ -319,5 +325,13 @@ mod tests {
             serde_json::to_string(&phases).unwrap(),
             r#"["stopped","starting","ready","stopping"]"#
         );
+    }
+
+    #[test]
+    fn the_running_server_is_the_one_a_launch_replaces() {
+        let (slot, _kill_rx, _exited_tx) = started_slot();
+        let replaced = slot.replaced().unwrap();
+        assert_eq!((replaced.server_id, replaced.pid), (1, Some(4242)));
+        assert!(ServerSlot::default().replaced().is_none());
     }
 }

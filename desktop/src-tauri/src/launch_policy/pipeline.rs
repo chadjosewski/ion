@@ -381,6 +381,28 @@ pub(crate) async fn admit_by(
     Verdict::Admitted(Admitted { command, launch, decision })
 }
 
+/// `check_by`, waiting for providers up to `PROVIDER_TIMEOUT` from now.
+pub(crate) async fn check(ext: &Extensions, resolved: Arc<Resolved>, request: Request) -> Decision {
+    check_by(ext, resolved, request, Instant::now() + PROVIDER_TIMEOUT).await
+}
+
+/// What `admit_by` would decide for `request`, without starting anything:
+/// the same registration, proposal and admission steps, but no key check, no
+/// token and no side effects, so the UI can check a launch while it is
+/// edited. Providers see `request.purpose` and are waited for until
+/// `deadline`, which their views carry.
+pub(crate) async fn check_by(
+    ext: &Extensions,
+    resolved: Arc<Resolved>,
+    request: Request,
+    deadline: Instant,
+) -> Decision {
+    match proposed_launch(ext, &resolved, &request, deadline).await {
+        Ok((_, launch)) => decide(ext, launch, deadline).await,
+        Err(refusal) => refusal,
+    }
+}
+
 /// `request`'s launch with the advisors' proposals applied, and the view of
 /// it that the admission providers decide on; or the refusal: a provider
 /// failed registration, an advisor refused, or Herd cannot apply a proposal.
@@ -527,5 +549,16 @@ pub(crate) mod tests {
         let fresh = call_each(&ext.admission, Instant::now() + Duration::from_secs(5), move |p| p.decide(&view)).await;
         assert!(matches!(fresh[..], [(_, Call::Done(_))]), "a passed deadline must not leave the provider busy");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "a passed deadline calls no provider");
+    }
+
+    struct Recorder(Arc<std::sync::Mutex<Option<(Purpose, Option<u64>)>>>);
+    impl Provider for Recorder { fn extension_id(&self) -> &str { "example.recorder" } fn surface_version(&self) -> u32 { 1 } }
+    impl Admission for Recorder { fn decide(&self, v: &LaunchView) -> Decision { *self.0.lock().unwrap() = Some((v.purpose, v.replacing.as_ref().map(|r| r.server_id))); Decision::admit() } }
+    #[tokio::test]
+    async fn checks_never_build_a_token_and_tell_providers_why() {
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: Some(ReplacedServer { server_id: 3, pid: Some(9), record: None }) };
+        let d = check_by(&ext(Recorder(seen.clone())), Arc::new(crate::engine::launch::test_resolved()), request, Instant::now() + Duration::from_secs(5)).await;
+        assert_eq!((d.outcome, *seen.lock().unwrap()), (Outcome::Admit, Some((Purpose::Check, Some(3)))));
     }
 }
