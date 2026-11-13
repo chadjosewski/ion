@@ -157,15 +157,16 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
 }
 
 /// `words` with each secret value redacted: the word after `--api-key`,
-/// `--hf-token` or `-hft`, and the value of their `<option>=<value>` form,
-/// which keeps the option as written. `pending` is set while such an option
-/// still waits for its value.
+/// `--hf-token` or `-hft`, also when that word is one of these options (the
+/// word after it is then hidden too), and the value of their
+/// `<option>=<value>` form, which keeps the option as written. `pending` is
+/// set while such an option still waits for its value.
 fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
     words
         .iter()
         .map(|word| {
             if *pending {
-                *pending = false;
+                *pending = secret_option(word);
                 return REDACTED.to_string();
             }
             match word.split_once('=') {
@@ -340,5 +341,21 @@ mod tests {
         ]);
         assert!(!serde_json::to_string(&record).unwrap().contains("sk-next-group"));
         assert_eq!(record.argv()[..3], ["/opt/engine/llama-server", "--model", "/m/x.gguf"]);
+        // A secret option where a value belongs, doubled or after one that ends
+        // Settings' list, is redacted and so is the word after it.
+        for (first, second, value) in [("--api-key", "--api-key", "sk-real"), ("--hf-token", "--hf-token", "hf_real"),
+            ("-hft", "-hft", "hf_real"), ("--api_key", "-hft", "hf_real")] {
+            let mut doubled = test_resolved();
+            doubled.groups[2].words = [first, second, value].map(String::from).into();
+            let mut dangling = test_resolved();
+            dangling.groups[1].words.push(first.into());
+            dangling.groups[2].words = [second, value].map(String::from).into();
+            for (r, expected) in [(doubled, vec![first, "[redacted]", "[redacted]"]), (dangling, vec!["[redacted]", "[redacted]"])] {
+                let record = assemble(&r).record;
+                assert_eq!(record.args[2].words, expected, "{first} {second}");
+                let json = serde_json::to_string(&record).unwrap();
+                assert!(!json.contains(value) && record.log_lines().iter().all(|l| !l.contains(value)), "{json}");
+            }
+        }
     }
 }

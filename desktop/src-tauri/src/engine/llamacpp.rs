@@ -27,8 +27,9 @@ pub struct LlamaCpp;
 
 /// The environment of every llama-server Herd runs, the `--help` probe and
 /// Doctor's `--version` included: RADV, which is specific to the Linux-AMD
-/// backend, never the Windows CUDA engine; and none of the variables that
-/// would make it a router child.
+/// backend, never the Windows CUDA engine; and neither router-child
+/// variable: the port variable makes llama-server a router child, and the
+/// role variable sets that child's role.
 fn platform_env() -> Vec<EnvChange> {
     let mut env = Vec::new();
     #[cfg(target_os = "linux")]
