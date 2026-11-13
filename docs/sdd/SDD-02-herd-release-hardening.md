@@ -138,7 +138,7 @@ The first build session carries these into its plan verbatim.
 | Hugging Face token | `HF_TOKEN`, else `~/.cache/huggingface/token`; Full honors `HF_TOKEN_PATH` and `HF_HOME` | same | same, under `%USERPROFILE%` |
 | MLX venv | `~/.herd/mlx-venv`, else `~/traveller-referee-env` | – | – |
 | Support bundles (Full) | `~/Downloads/` | `$XDG_DOWNLOAD_DIR`, else `~/Downloads` | `%USERPROFILE%\Downloads\` |
-| Machine launch policy, writable only by administrators (FR-34) | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramData%\Herd\required-extensions.json` |
+| Machine launch policy, writable only by administrators (FR-34) | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramFiles%\Herd\required-extensions.json` |
 | Policy-stop record, written by the launcher (FR-34) | `~/Library/Application Support/com.herd.app/policy-stop.json` | `$XDG_DATA_HOME/com.herd.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.herd.app\policy-stop.json` |
 
 - **C-14 Legacy scripts.** Nothing is carried over from `Windows-Nvidia/*.bat` (SETTLED, the program integration agreement item 2).

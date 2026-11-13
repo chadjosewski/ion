@@ -121,12 +121,13 @@ pub(crate) fn policy_path() -> Result<PathBuf, String> {
     Ok(Path::new("/etc/herd").join(POLICY_FILE))
 }
 
-/// Where this computer's launch policy file lives: `Herd` in the ProgramData
-/// folder that Windows reports. The ProgramData environment variable is
-/// never read, because any user can change it.
+/// Where this computer's launch policy file lives: `Herd` in the Program
+/// Files folder that Windows reports, where standard users cannot create a
+/// folder or a file. The ProgramFiles environment variable is never read,
+/// because any user can change it.
 #[cfg(windows)]
 pub(crate) fn policy_path() -> Result<PathBuf, String> {
-    windows::program_data().map(|folder| folder.join("Herd").join(POLICY_FILE))
+    windows::program_files().map(|folder| folder.join("Herd").join(POLICY_FILE))
 }
 
 /// Reads the policy file at `path`: the file and every folder above it must

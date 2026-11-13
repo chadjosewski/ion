@@ -30,7 +30,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
 use super::acl_rules::{object_problem, AceView, ALLOWED, TRUSTED_SIDS, WRITABLE};
 use super::{parse_policy, MachinePolicy, MAX_POLICY_BYTES};
@@ -59,18 +59,19 @@ impl Drop for TaskAllocation {
     }
 }
 
-/// The ProgramData folder, from Windows' known folders. The ProgramData
-/// environment variable is never read, because any user can change it.
-pub(super) fn program_data() -> Result<PathBuf, String> {
+/// The Program Files folder, from Windows' known folders. Standard users
+/// cannot create anything in it. The ProgramFiles environment variable is
+/// never read, because any user can change it.
+pub(super) fn program_files() -> Result<PathBuf, String> {
     let mut raw: *mut u16 = null_mut();
     let status = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT as u32, null_mut(), &mut raw)
+        SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT as u32, null_mut(), &mut raw)
     };
     // The caller frees the buffer whether or not the call succeeded.
     let _buffer = TaskAllocation(raw.cast());
     if status < 0 || raw.is_null() {
         return Err(format!(
-            "Windows did not report the ProgramData folder (error {:#010x})",
+            "Windows did not report the Program Files folder (error {:#010x})",
             status as u32
         ));
     }
@@ -79,7 +80,7 @@ pub(super) fn program_data() -> Result<PathBuf, String> {
         length += 1;
     }
     if length == MAX_FOLDER {
-        return Err("Windows reported a ProgramData folder path that is too long".into());
+        return Err("Windows reported a Program Files folder path that is too long".into());
     }
     let name = unsafe { std::slice::from_raw_parts(raw, length) };
     Ok(PathBuf::from(OsString::from_wide(name)))
