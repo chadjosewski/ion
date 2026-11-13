@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 pub(crate) mod decision;
+pub(crate) mod machine_policy;
 pub(crate) mod pipeline;
 pub(crate) mod record;
 pub(crate) mod slots;

@@ -373,6 +373,24 @@ pub(crate) fn registration_problem(problem: &str) -> Decision {
     Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, problem))
 }
 
+/// This computer's launch policy requires the extension `id`, which this
+/// build does not include.
+pub(crate) fn missing_extension(id: &str) -> Decision {
+    let headline = format!(
+        "This computer's launch policy requires the extension \"{id}\", which this build of Herd does not include."
+    );
+    let text = "Ask your administrator for a build of Herd that includes it.";
+    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text))
+}
+
+/// This computer's launch policy file, at `path`, cannot be used, for the
+/// reason `why`.
+pub(crate) fn untrusted_policy(path: &str, why: &str) -> Decision {
+    let headline = "This computer's launch policy file cannot be used, so Herd starts no server.";
+    let text = format!("{why}. Ask an administrator to fix or remove the file.");
+    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_value(path))
+}
+
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`
 pub(crate) fn valid_extension_id(id: &str) -> bool {
     let mut chars = id.chars();

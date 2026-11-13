@@ -16,6 +16,7 @@ use super::decision::{
     proposal_rejected, proposals_conflict, provider_busy, provider_failed, provider_timed_out,
     provider_unreadable, registration_problem, strictest, watched_without_watch,
 };
+use super::machine_policy;
 use super::slots::Registered;
 use super::{
     Decision, Extensions, LaunchRecord, LaunchView, Outcome, Proposal, Purpose, ReplacedServer,
@@ -341,17 +342,22 @@ pub(crate) async fn admit(ext: &Extensions, resolved: Arc<Resolved>, request: Re
 }
 
 /// Admits `request`'s launch, resolved as `resolved`, or says why it does
-/// not start. In order: a provider that failed registration refuses; the
-/// advisors' proposals join the launch, and one Herd cannot apply refuses;
-/// the final command passes Herd's key check within `PREPARE_TIMEOUT`; the
-/// admission providers decide on the final launch. Providers are waited for
-/// until `deadline`, which their views carry.
+/// not start. In order: this computer's launch policy refuses a start it
+/// does not allow, with providers or without; a provider that failed
+/// registration refuses; the advisors' proposals join the launch, and one
+/// Herd cannot apply refuses; the final command passes Herd's key check
+/// within `PREPARE_TIMEOUT`; the admission providers decide on the final
+/// launch. Providers are waited for until `deadline`, which their views
+/// carry.
 pub(crate) async fn admit_by(
     ext: &Extensions,
     resolved: Arc<Resolved>,
     request: Request,
     deadline: Instant,
 ) -> Verdict {
+    if let Some(refusal) = machine_policy::refusal(ext).await {
+        return Verdict::Refused(refusal);
+    }
     let (prepared, launch) = match proposed_launch(ext, &resolved, &request, deadline).await {
         Ok(proposed) => proposed,
         Err(refusal) => return Verdict::Refused(refusal),
@@ -458,7 +464,7 @@ pub(crate) mod tests {
     impl RuntimeWatch for Quiet { fn watch(&self, ctx: WatchContext) -> WatchEnd { while !ctx.wait_end(Duration::from_secs(1)) {} WatchEnd::ServerEnded } }
     impl Provider for Advises { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 1 } }
     impl LaunchAdvisor for Advises { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { vec![Proposal::new(self.1, vec![self.2.into()], "example")] } }
-    pub(crate) fn ext(p: impl Admission) -> Extensions { Extensions::none().with_admission(Arc::new(p)) }
+    pub(crate) fn ext(p: impl Admission) -> Extensions { Extensions::none().with_admission(Arc::new(p)).without_machine_policy() }
     fn soon() -> Instant { Instant::now() + Duration::from_millis(200) }
     struct Answers(&'static str, Vec<Proposal>);
     impl Provider for Answers { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 1 } }
@@ -513,7 +519,7 @@ pub(crate) mod tests {
         for ext in [ext(Fixed("example.deny", Decision::refuse("No."))), ext(Panics), ext(Fixed("example.bad", Decision::refuse(""))), ext(Slow(Duration::from_secs(2)))] {
             assert!(matches!(admit_by(&ext, resolved.clone(), request(), by()).await, Verdict::Refused(_)));
         }
-        let Verdict::Admitted(admitted) = admit_by(&Extensions::none(), resolved, request(), by()).await else { panic!("expected a token") };
+        let Verdict::Admitted(admitted) = admit_by(&Extensions::none().without_machine_policy(), resolved, request(), by()).await else { panic!("expected a token") };
         assert!(admitted.decision() == &Decision::admit() && admitted.launch().record.argv().iter().any(|w| w == "--model"));
     }
     #[tokio::test]

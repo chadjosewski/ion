@@ -388,6 +388,10 @@ pub struct Extensions {
     pub(crate) commands: Vec<Registered<dyn ExtensionCommands>>,
     /// One sentence for each provider that was not registered.
     pub(crate) problems: Vec<String>,
+    /// Checks this computer's launch policy against the registered ids and
+    /// returns the refusal, if any. None means
+    /// `machine_policy::machine_decision`, which reads the policy file.
+    pub(crate) machine_policy: Option<fn(&BTreeSet<String>) -> Option<Decision>>,
 }
 
 impl Extensions {
@@ -456,6 +460,14 @@ impl Extensions {
     /// admission providers see it.
     pub(crate) fn wants_grammar(&self) -> bool {
         !self.advisors.is_empty() || !self.admission.is_empty()
+    }
+
+    /// These providers with a machine launch policy that refuses nothing, so
+    /// that a test never reads this computer's policy file.
+    #[cfg(test)]
+    pub(crate) fn without_machine_policy(mut self) -> Self {
+        self.machine_policy = Some(|_| None);
+        self
     }
 
     /// `provider`, registered, or None after recording why it cannot be.

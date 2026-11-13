@@ -216,6 +216,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     use crate::commands::presets;
     use crate::engine::launch::{ResolveMode, ResolveOptions};
     use crate::engine::{ActiveEngine, InferenceEngine};
+    use crate::launch_policy::machine_policy;
     use crate::launch_policy::pipeline::{self, Request, Verdict};
     use crate::launch_policy::Purpose;
     use std::process::Stdio;
@@ -227,6 +228,23 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         "[herd] Launcher started at {}.",
         chrono::Utc::now().to_rfc3339()
     );
+    // This computer's launch policy applies to every start, so it is checked
+    // before the preset is read.
+    match cancellable(stop, machine_policy::decide_in_time(ext)).await {
+        None => return 0,
+        Some(Ok(None)) => {}
+        Some(Ok(Some(decision))) => {
+            log_refusal(log, &decision);
+            return EXIT_REFUSED;
+        }
+        Some(Err(_)) => {
+            let _ = writeln!(
+                log,
+                "[herd] Could not read this computer's launch policy in time; no engine started."
+            );
+            return EXIT_REFUSED;
+        }
+    }
     let preset = match cancellable(stop, async {
         tokio::time::timeout(
             Duration::from_secs(FILE_WAIT_SECS),
@@ -346,10 +364,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         Some(Verdict::Admitted(admitted)) => admitted,
         None => return 0,
         Some(Verdict::Refused(decision)) => {
-            let _ = writeln!(log, "[herd] Refused before start: {}", decision.headline);
-            for finding in &decision.findings {
-                let _ = writeln!(log, "[herd]   {}: {}", finding.field, finding.text);
-            }
+            log_refusal(log, &decision);
             return EXIT_REFUSED;
         }
         Some(Verdict::Failed(_)) => {
@@ -394,6 +409,14 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         "[herd] Engine supervision ended with launcher exit code {code}."
     );
     code
+}
+
+/// Logs a refusal before start: its headline, then each finding.
+fn log_refusal(log: &mut File, decision: &crate::launch_policy::Decision) {
+    let _ = writeln!(log, "[herd] Refused before start: {}", decision.headline);
+    for finding in &decision.findings {
+        let _ = writeln!(log, "[herd]   {}: {}", finding.field, finding.text);
+    }
 }
 
 fn files_available(model: &str) -> Option<()> {
@@ -511,6 +534,24 @@ mod tests {
         for code in [0, 2, 4, 5] {
             assert!(!retry_allowed(1, 4, code, false));
         }
+    }
+
+    #[tokio::test]
+    async fn the_machine_policy_refuses_before_the_preset_is_read() {
+        fn refusing(_: &std::collections::BTreeSet<String>) -> Option<crate::launch_policy::Decision> {
+            Some(crate::launch_policy::decision::missing_extension("example.other"))
+        }
+        let ext = Extensions { machine_policy: Some(refusing), ..Extensions::none() };
+        let dir = TempDir::new("launcher-machine-policy");
+        let path = dir.path().join("autostart.log");
+        let mut log = File::create(&path).unwrap();
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        // No preset has this id, so a launcher that read the presets first
+        // would exit 2.
+        let code = serve("conformance-no-such-preset".into(), &mut log, &mut stop, &ext).await;
+        assert_eq!(code, EXIT_REFUSED);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[herd] Refused before start: This computer's launch policy requires the extension \"example.other\""), "{text}");
     }
 
     #[tokio::test]

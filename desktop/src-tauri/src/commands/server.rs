@@ -536,8 +536,10 @@ pub async fn start_server(
 
 /// What starting `config` would decide, without starting anything: the same
 /// checks a start runs except Herd's key check, with no token built, no slot
-/// lock taken and no port probed. With no advisors and no admission
-/// providers it admits without resolving the launch.
+/// lock taken and no port probed. This computer's launch policy applies with
+/// providers or without, but not to a save: its refusals never block saving,
+/// and only a `blocks_save` refusal may stop one. With no advisors and no
+/// admission providers it then admits without resolving the launch.
 pub(crate) async fn check_config(
     ext: &crate::launch_policy::Extensions,
     config: ServerConfig,
@@ -546,6 +548,11 @@ pub(crate) async fn check_config(
 ) -> HerdResult<Decision> {
     if let Some(problem) = ext.problems.first() {
         return Ok(crate::launch_policy::decision::registration_problem(problem));
+    }
+    if purpose != Purpose::Save {
+        if let Some(refusal) = crate::launch_policy::machine_policy::refusal(ext).await {
+            return Ok(refusal);
+        }
     }
     if !ext.wants_grammar() {
         return Ok(Decision::admit());
@@ -1518,6 +1525,6 @@ mod tests {
     #[tokio::test]
     async fn checking_with_no_policy_providers_resolves_nothing() {
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        assert_eq!(check_config(&crate::launch_policy::Extensions::none(), config, Purpose::Check, None).await.unwrap(), Decision::admit());
+        assert_eq!(check_config(&crate::launch_policy::Extensions::none().without_machine_policy(), config, Purpose::Check, None).await.unwrap(), Decision::admit());
     }
 }
