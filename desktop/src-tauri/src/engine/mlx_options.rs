@@ -30,6 +30,18 @@ const SWITCHES: &[&str] = &[
     "--pipeline",
 ];
 
+/// How many values follow `option` when MLX takes it: 1 for an option with
+/// a value, 0 for a switch; None for any other word.
+pub(crate) fn arity(option: &str) -> Option<u8> {
+    if VALUE_FLAGS.contains(&option) {
+        Some(1)
+    } else if SWITCHES.contains(&option) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
     let args = super::arguments::split_posix(value)
         .ok_or_else(|| "have an unclosed quote or a trailing backslash.".to_string())?;

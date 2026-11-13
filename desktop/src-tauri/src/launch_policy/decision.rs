@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::PROVIDER_TIMEOUT;
+use crate::engine::launch::{redacted_word, ProposalError};
+
 const MAX_HEADLINE: usize = 300;
 const MAX_FINDINGS: usize = 16;
 const MAX_ACTIONS: usize = 3;
@@ -258,7 +261,6 @@ impl StopReason {
 }
 
 /// The decision that blocks the most: the highest severity wins and a tie keeps the first.
-#[allow(dead_code)] // consumed by the provider fan-out in a later task
 pub(crate) fn strictest(decisions: impl IntoIterator<Item = Decision>) -> Decision {
     fn severity(d: &Decision) -> u8 {
         match d.outcome {
@@ -277,6 +279,78 @@ pub(crate) fn strictest(decisions: impl IntoIterator<Item = Decision>) -> Decisi
         }
     }
     best.unwrap_or_default()
+}
+
+// Herd's own decisions about launch policy extensions. Their findings name
+// the field `engine`, and a decision about one provider has its id as
+// `source`.
+
+const ENGINE_FIELD: &str = "engine";
+
+const PROPOSAL_HEADLINE: &str =
+    "A launch policy extension proposed a setting Herd cannot apply, so Herd did not start the launch.";
+
+/// `decision`, as one about the provider `id`.
+fn about(mut decision: Decision, id: &str) -> Decision {
+    decision.source = Some(id.to_string());
+    decision
+}
+
+/// The provider `id` did not answer before Herd stopped waiting.
+pub(crate) fn provider_timed_out(id: &str) -> Decision {
+    let headline = "A launch policy extension did not answer in time. Try again in a moment.";
+    let secs = PROVIDER_TIMEOUT.as_secs();
+    let text = format!("Extension \"{id}\" took longer than {secs} seconds.");
+    about(Decision::refuse(headline).transient().with_finding(Finding::new(ENGINE_FIELD, text)), id)
+}
+
+/// The provider `id` panicked.
+pub(crate) fn provider_failed(id: &str) -> Decision {
+    let headline = "A launch policy extension failed while checking this launch, so Herd did not start it.";
+    let text = format!("Extension \"{id}\" stopped with an internal error.");
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text)), id)
+}
+
+/// The provider `id` returned a decision that breaks the rule `why`.
+pub(crate) fn provider_unreadable(id: &str, why: &str) -> Decision {
+    let headline = "A launch policy extension returned a decision Herd cannot read, so Herd did not start the launch.";
+    let text = format!("Extension \"{id}\": {why}.");
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text)), id)
+}
+
+/// The provider `id` has not returned from an earlier call that ran out of
+/// time.
+pub(crate) fn provider_busy(id: &str) -> Decision {
+    let headline = "A launch policy extension is still busy with an earlier check. Try again in a moment.";
+    about(Decision::refuse(headline).transient(), id)
+}
+
+/// A proposal Herd cannot apply. The finding's value is the option, with a
+/// secret option's `=` value redacted.
+pub(crate) fn proposal_rejected(error: &ProposalError) -> Decision {
+    let text = format!("{} ({}).", error.why, error.extension_id);
+    let finding = Finding::new(ENGINE_FIELD, text).with_value(redacted_word(&error.option));
+    about(Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding), &error.extension_id)
+}
+
+/// Proposals that give `option` different values.
+pub(crate) fn proposals_conflict(option: &str) -> Decision {
+    let text = "proposed by two extensions with different values.";
+    let finding = Finding::new(ENGINE_FIELD, text).with_value(redacted_word(option));
+    Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding)
+}
+
+/// An `admit_watched` decision in a build that registers no watch.
+pub(crate) fn watched_without_watch() -> Decision {
+    let headline = "A launch policy extension asked for a watched start, but no watch is registered, so Herd did not start the launch.";
+    Decision::refuse(headline)
+}
+
+/// A provider that failed registration (`Extensions::problems`).
+#[allow(dead_code)] // the admission pipeline in a later task refuses with it
+pub(crate) fn registration_problem(problem: &str) -> Decision {
+    let headline = "A launch policy extension is registered incorrectly, so Herd starts no server.";
+    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, problem))
 }
 
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`

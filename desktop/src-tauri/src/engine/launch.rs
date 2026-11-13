@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::arguments::managed_flag;
+use super::mlx_options;
 use super::option_grammar::OptionGrammar;
 use crate::launch_policy::{ConfigFile, EnvAction, LaunchRecord, Provenance, RecordedArgs, RecordedEnv};
 
@@ -75,7 +77,6 @@ pub(crate) struct Resolved {
     pub(crate) program_source: Option<String>,
     pub(crate) groups: Vec<ArgGroup>,
     /// Where the first Extra-arguments group is, or would be.
-    #[allow(dead_code)] // proposals from a later task are inserted here
     pub(crate) extra_at: usize,
     /// What Herd sets and removes in the engine's environment.
     pub(crate) env: Vec<EnvChange>,
@@ -90,6 +91,37 @@ pub(crate) struct Resolved {
     /// The program's option grammar, when Herd read its `--help` and found
     /// one (llama-server only).
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
+    /// What `assemble_with` checks proposals against.
+    pub(crate) rule: ProposalRule,
+}
+
+/// The option list a launch's proposals are checked against.
+#[derive(Clone, Copy)]
+pub(crate) enum ProposalRule {
+    /// The llama-server's option grammar, read from its `--help`.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server's resolve uses it
+    Grammar,
+    /// The MLX options Herd accepts (`mlx_options`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX's resolve uses it
+    Mlx,
+}
+
+/// A launch advisor's proposal as Herd applies it, with the extension that
+/// made it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AppliedProposal {
+    pub(crate) extension_id: String,
+    pub(crate) option: String,
+    pub(crate) values: Vec<String>,
+    pub(crate) reason: String,
+}
+
+/// A proposal Herd cannot apply, and why.
+#[derive(Debug)]
+pub(crate) struct ProposalError {
+    pub(crate) extension_id: String,
+    pub(crate) option: String,
+    pub(crate) why: &'static str,
 }
 
 /// The command to spawn (the caller sets its stdio), its effective-launch
@@ -167,6 +199,95 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
             .collect(),
     };
     PreparedLaunch { command, record, notes: resolved.notes.clone(), grammar: resolved.grammar.clone() }
+}
+
+/// `assemble` with each proposal inserted, in order, before the Extra
+/// arguments as its own `Extension` group, noted with its extension and
+/// reason; or why the first proposal that cannot be applied cannot.
+#[allow(dead_code)] // the admission pipeline in a later task calls it
+pub(crate) fn assemble_with(
+    resolved: &Resolved,
+    proposals: &[AppliedProposal],
+) -> Result<PreparedLaunch, ProposalError> {
+    let mut with = resolved.clone();
+    let mut at = with.extra_at.min(with.groups.len());
+    for proposal in proposals {
+        if let Err(why) = check_proposal(&with, proposal) {
+            return Err(ProposalError {
+                extension_id: proposal.extension_id.clone(),
+                option: proposal.option.clone(),
+                why,
+            });
+        }
+        let words = std::iter::once(&proposal.option).chain(&proposal.values).cloned().collect();
+        let note = Some(format!("{}: {}", proposal.extension_id, proposal.reason));
+        let group = ArgGroup { provenance: Provenance::Extension, words, shown: None, note };
+        with.groups.insert(at, group);
+        at += 1;
+    }
+    Ok(assemble(&with))
+}
+
+/// Why `proposal` cannot join `resolved`'s arguments, checked in this order:
+/// the llama-server's option list is missing; the engine does not take the
+/// option; Herd manages it; the arguments already set it, under any of its
+/// names (MLX: the exact name or `name=`); llama-server would also read it
+/// from an inherited variable, whose value the command line would override;
+/// it has the wrong number of values.
+fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(), &'static str> {
+    let option = proposal.option.as_str();
+    let words = flatten(&resolved.groups);
+    let arity = match resolved.rule {
+        ProposalRule::Grammar => {
+            let grammar = resolved
+                .grammar
+                .as_deref()
+                .ok_or("this llama-server's option list is unavailable")?;
+            let spec = grammar.lookup(option).ok_or("not an option of this engine")?;
+            if spec.names.iter().any(|name| herd_manages(name)) {
+                return Err("managed by Herd");
+            }
+            if words.iter().any(|word| grammar.lookup(word) == Some(spec)) {
+                return Err("already set by this launch");
+            }
+            let inherited = |env: &str| resolved.inherited.iter().any(|(name, _)| name == env);
+            if spec.env.as_deref().is_some_and(inherited) {
+                return Err("already set by this launch's environment");
+            }
+            spec.arity
+        }
+        ProposalRule::Mlx => {
+            let arity = mlx_options::arity(option).ok_or("not an option of this engine")?;
+            if herd_manages(option) {
+                return Err("managed by Herd");
+            }
+            let sets_option = |word: &String| {
+                word.strip_prefix(option).is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+            };
+            if words.iter().any(sets_option) {
+                return Err("already set by this launch");
+            }
+            arity
+        }
+    };
+    if proposal.values.len() != usize::from(arity) {
+        return Err("wrong number of values");
+    }
+    Ok(())
+}
+
+/// Whether Herd sets `option` itself: the model, host and port
+/// (`arguments::managed_flag`, which covers MLX's `--model`, `--host` and
+/// `--port`) and the engine key.
+fn herd_manages(option: &str) -> bool {
+    managed_flag(option).is_some() || matches!(option, "--api-key" | "--api-key-file")
+}
+
+/// `word` on its own as the record shows it: a secret option's `=` form
+/// keeps the option and hides the value (see `redact`).
+pub(crate) fn redacted_word(word: &str) -> String {
+    // `redact` gives one word for each word.
+    redact(&[word.to_string()], &mut false).concat()
 }
 
 /// `words` with each secret value redacted: the word after `--api-key`,
@@ -279,7 +400,7 @@ pub(crate) fn test_resolved() -> Resolved {
         extra_at: 2, env: vec![EnvChange::Set("AMD_VULKAN_ICD".into(), "RADV".into()), EnvChange::Remove("LLAMA_SERVER_ROUTER_PORT".into())],
         inherited: vec![("HF_TOKEN".into(), "hf_test".into()), ("LLAMA_ARG_CTX_SIZE".into(), "4096".into())],
         config_files: vec![(PathBuf::from("/etc/llama.cpp/config.ini"), false)], notes: vec!["llama-server: /opt/engine/llama-server (set in Settings)".into()],
-        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true, grammar: None }
+        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true, grammar: None, rule: ProposalRule::Grammar }
 }
 #[cfg(test)]
 mod tests {
@@ -370,5 +491,25 @@ mod tests {
                 assert!(!json.contains(value) && record.log_lines().iter().all(|l| !l.contains(value)), "{json}");
             }
         }
+    }
+    #[test]
+    fn proposals_go_before_extra_arguments_and_never_replace_a_set_option() {
+        let mut r = test_resolved();
+        r.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
+        let p = |option: &str, values: &[&str]| AppliedProposal { extension_id: "example.advisor".into(), option: option.into(),
+            values: values.iter().map(|v| v.to_string()).collect(), reason: "example".into() };
+        let launch = assemble_with(&r, &[p("--parallel", &["2"])]).unwrap();
+        let words = args(&launch.command);
+        assert!(words.iter().position(|w| w == "--parallel") < words.iter().position(|w| w == "--alias"));
+        assert_eq!(launch.record.args[2].provenance, Provenance::Extension);
+        for (option, values, why) in [("-c", vec!["4096"], "already set"), ("--ctx_size", vec!["4096"], "already set"), ("--alias", vec!["y"], "already set"),
+            ("--port", vec!["1"], "managed by Herd"), ("--api-key-file", vec!["k"], "managed by Herd"), ("--not-an-option", vec![], "not an option"),
+            ("--parallel", vec![], "wrong number of values")] {
+            assert!(assemble_with(&r, &[p(option, &values)]).unwrap_err().why.contains(why), "{option}");
+        }
+        r.inherited.push(("LLAMA_ARG_N_PARALLEL".into(), "4".into()));   // the user's value through llama.cpp's env twin
+        assert!(assemble_with(&r, &[p("--parallel", &["2"])]).unwrap_err().why.contains("environment"));
+        r.grammar = None;
+        assert!(assemble_with(&r, &[p("--parallel", &["2"])]).unwrap_err().why.contains("option list"));
     }
 }

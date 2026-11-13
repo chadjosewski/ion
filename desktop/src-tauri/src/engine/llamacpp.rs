@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::launch::{
     flatten, inherited_env, llama_config_candidates, router_child_notes, ArgGroup, EnvChange,
-    KeyPlan, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
+    KeyPlan, ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
 };
 use super::option_grammar::{definition, OptionGrammar};
 use super::InferenceEngine;
@@ -991,6 +991,7 @@ impl InferenceEngine for LlamaCpp {
             key,
             hide_console: true,
             grammar,
+            rule: ProposalRule::Grammar,
         })
     }
 

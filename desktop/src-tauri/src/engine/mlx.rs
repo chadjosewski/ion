@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::launch::{inherited_env, ArgGroup, KeyPlan, ResolveOptions, Resolved};
+use super::launch::{inherited_env, ArgGroup, KeyPlan, ProposalRule, ResolveOptions, Resolved};
 use super::InferenceEngine;
 use crate::commands::models::{CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
@@ -151,6 +151,7 @@ impl InferenceEngine for Mlx {
             key: KeyPlan::None,
             hide_console: false,
             grammar: None,
+            rule: ProposalRule::Mlx,
         })
     }
 

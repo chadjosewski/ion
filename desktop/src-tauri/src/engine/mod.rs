@@ -12,7 +12,7 @@ use launch::{ResolveOptions, Resolved};
 
 pub(crate) mod arguments;
 pub(crate) mod launch;
-#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX's resolve splits its Extra arguments
 pub(crate) mod mlx_options;
 pub mod option_grammar;
 
