@@ -284,6 +284,7 @@ mod tests {
                 stop_error: None,
                 kill_tx: Some(kill),
                 exited: receiver,
+                launch: None,
                 config: ServerConfig {
                     model_path: "fixture.gguf".into(),
                     host: address.ip().to_string(),

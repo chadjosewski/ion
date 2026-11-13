@@ -1,6 +1,8 @@
 //! Platform process helpers. Only inference engines join the lifetime job;
 //! diagnostic tools and installers must remain outside it.
 
+use crate::launch_policy::pipeline::Admitted;
+
 const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
 
 /// Model deletion also protects MLX launched by Herd's same-process bootstrap.
@@ -15,10 +17,11 @@ pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
     })
 }
 
-/// The shared desktop/launcher engine boundary. Diagnostic tools never use it.
-pub(crate) async fn spawn_engine(
-    mut cmd: tokio::process::Command,
-) -> std::io::Result<tokio::process::Child> {
+/// The shared desktop/launcher engine boundary. It takes an `Admitted`
+/// launch, which only the admission pipeline builds, so no engine starts
+/// without passing admission. Diagnostic tools never use it.
+pub(crate) async fn spawn_engine(admitted: Admitted) -> std::io::Result<tokio::process::Child> {
+    let mut cmd = admitted.into_command();
     cmd.kill_on_drop(true);
     #[cfg(windows)]
     {
@@ -123,8 +126,9 @@ pub(crate) fn hide_console(cmd: &mut std::process::Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Outside Windows a child opens no console window, so there is nothing to
+/// hide.
 #[cfg(not(windows))]
-#[allow(dead_code)] // The macOS engine does not need this helper.
 pub(crate) fn hide_console(_cmd: &mut std::process::Command) {}
 
 /// Resolve an inbox tool without searching the working directory or PATH.
@@ -247,7 +251,7 @@ pub(crate) mod windows {
 
     /// The OS closes the static job handle even when Herd is force-killed or
     /// aborts without running Rust destructors. Never assign Herd itself.
-    pub(crate) async fn spawn_engine(cmd: Command) -> io::Result<Child> {
+    pub(super) async fn spawn_engine(cmd: Command) -> io::Result<Child> {
         let mut failed = FAILED_ENGINE.lock().await;
         ensure_cleanup_finished(&mut failed)?;
         let job = get_or_create_job(&ENGINE_JOB, &JOB_INIT, Job::new)?;
@@ -759,7 +763,7 @@ pub(crate) mod linux_spawner {
 
     static SPAWNER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
 
-    pub async fn spawn(mut cmd: Command) -> io::Result<Child> {
+    pub(super) async fn spawn(mut cmd: Command) -> io::Result<Child> {
         set_death_signal(cmd.as_std_mut());
         let gone = || io::Error::other("server spawner thread is gone");
         let (reply_tx, reply_rx) = oneshot::channel();

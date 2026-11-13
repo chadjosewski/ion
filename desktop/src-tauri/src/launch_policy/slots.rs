@@ -454,7 +454,6 @@ impl Extensions {
 
     /// Whether launches need the llama-server's option grammar: advisors and
     /// admission providers see it.
-    #[allow(dead_code)] // the start paths in a later task read it
     pub(crate) fn wants_grammar(&self) -> bool {
         !self.advisors.is_empty() || !self.admission.is_empty()
     }

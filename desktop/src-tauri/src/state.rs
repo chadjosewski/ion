@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::server::ServerConfig;
-use crate::launch_policy::Extensions;
+use crate::launch_policy::{Extensions, LaunchRecord};
 
 /// Lifecycle of the server Herd manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,6 +27,9 @@ pub struct ServerHandle {
     #[cfg(target_os = "linux")]
     pub(crate) process_pin: Option<Arc<crate::commands::server::linux_probe::ProcessPin>>,
     pub config: ServerConfig,
+    /// What Herd started: the effective-launch record, secret values
+    /// redacted.
+    pub(crate) launch: Option<Arc<LaunchRecord>>,
     pub started_at: std::time::SystemTime,
     pub phase: ServerPhase,
     /// Why the last stop gave up while the process may still be alive.
@@ -56,6 +59,10 @@ pub struct ServerState {
     pub config: Option<ServerConfig>,
     pub pid: Option<u32>,
     pub stop_error: Option<String>,
+    /// The current server's effective-launch record; left out when there
+    /// is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) launch: Option<LaunchRecord>,
 }
 
 /// The managed-server slot. Only the exit watcher empties it, so a handle is
@@ -76,6 +83,7 @@ impl ServerSlot {
                 config: Some(h.config.clone()),
                 pid: h.pid,
                 stop_error: h.stop_error.clone(),
+                launch: h.launch.as_deref().cloned(),
             },
             None => ServerState {
                 id: self.last_id,
@@ -83,6 +91,7 @@ impl ServerSlot {
                 config: None,
                 pid: None,
                 stop_error: None,
+                launch: None,
             },
         }
     }
@@ -159,7 +168,6 @@ pub struct AppState {
     /// One stop at a time, so concurrent callers do not double-signal the child.
     pub stop_lock: Mutex<()>,
     /// The launch policy providers Herd runs with.
-    #[allow(dead_code)] // the start paths in a later task read it
     pub(crate) extensions: Extensions,
 }
 
@@ -196,6 +204,7 @@ mod tests {
             #[cfg(target_os = "linux")]
             process_pin: None,
             config,
+            launch: None,
             started_at: std::time::SystemTime::now(),
             phase: ServerPhase::Starting,
             stop_error: None,
@@ -286,6 +295,16 @@ mod tests {
         assert!(slot.current.is_some());
         assert_eq!(slot.finish(1), Some(ServerPhase::Starting));
         assert_eq!(slot.next_id(), 2, "ids keep growing after an exit");
+    }
+
+    #[test]
+    fn a_running_state_gains_only_its_launch_record() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        slot.current.as_mut().unwrap().launch = Some(Arc::new(crate::launch_policy::LaunchRecord::default()));
+        let mut json = serde_json::to_value(slot.snapshot()).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("launch").is_some());
+        assert_eq!(json, serde_json::json!({"id":1,"phase":"starting","config":{"model_path":"/models/a.gguf","host":"127.0.0.1","port":8080,
+            "ctx_size":null,"n_gpu_layers":null,"threads":null,"extra_args":null},"pid":4242,"stop_error":null}));
     }
 
     #[test]

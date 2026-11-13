@@ -124,13 +124,12 @@ pub(crate) struct ProposalError {
     pub(crate) why: &'static str,
 }
 
-/// The command to spawn (the caller sets its stdio), its effective-launch
-/// record and the notes for the server log.
+/// The command to spawn (the caller sets its stdio) and its effective-launch
+/// record. The notes for the server log stay in `Resolved`.
 #[derive(Debug)]
 pub(crate) struct PreparedLaunch {
     pub(crate) command: tokio::process::Command,
     pub(crate) record: LaunchRecord,
-    pub(crate) notes: Vec<String>,
     /// The program's option grammar from `Resolved`, for checking the
     /// command's arguments (`net::validate_prepared_command`).
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
@@ -198,13 +197,12 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
             .map(|(path, present)| ConfigFile::new(path.display().to_string(), *present))
             .collect(),
     };
-    PreparedLaunch { command, record, notes: resolved.notes.clone(), grammar: resolved.grammar.clone() }
+    PreparedLaunch { command, record, grammar: resolved.grammar.clone() }
 }
 
 /// `assemble` with each proposal inserted, in order, before the Extra
 /// arguments as its own `Extension` group, noted with its extension and
 /// reason; or why the first proposal that cannot be applied cannot.
-#[allow(dead_code)] // the admission pipeline in a later task calls it
 pub(crate) fn assemble_with(
     resolved: &Resolved,
     proposals: &[AppliedProposal],

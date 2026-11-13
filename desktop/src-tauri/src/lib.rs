@@ -29,7 +29,7 @@ pub fn run() {
 /// Runs Herd with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
-    if let Some(code) = launcher::dispatch() {
+    if let Some(code) = launcher::dispatch(&extensions) {
         std::process::exit(code);
     }
     tauri::Builder::default()

@@ -1,20 +1,32 @@
 //! Herd's calls to launch policy providers, each on a blocking thread with a
 //! deadline, and what it makes of their answers: one decision from the
-//! admission providers, and the advisors' proposals.
+//! admission providers, and the advisors' proposals. `admit_by` runs them
+//! for a launch and returns the `Admitted` token that
+//! `process::spawn_engine` takes.
 
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::future::join_all;
+use tokio::process::Command;
 use tokio::time::Instant;
 
 use super::decision::{
     proposal_rejected, proposals_conflict, provider_busy, provider_failed, provider_timed_out,
-    provider_unreadable, strictest, watched_without_watch,
+    provider_unreadable, registration_problem, strictest, watched_without_watch,
 };
 use super::slots::Registered;
-use super::{Decision, Extensions, LaunchView, Outcome, Proposal};
-use crate::engine::launch::{AppliedProposal, ProposalError};
+use super::{
+    Decision, Extensions, LaunchRecord, LaunchView, Outcome, Proposal, Purpose, ReplacedServer,
+    ServerConfig, PROVIDER_TIMEOUT,
+};
+use crate::commands::server::PREPARE_TIMEOUT;
+use crate::engine::launch::{
+    assemble, assemble_with, AppliedProposal, PreparedLaunch, ProposalError, Resolved,
+};
+use crate::net::validate_prepared_command;
+use crate::HerdError;
 
 // Only the tests name these; they reach them through `use super::*`.
 #[cfg(test)]
@@ -124,7 +136,6 @@ impl Drop for SetOnDrop {
 /// refusal for each provider that returned a decision failing validation,
 /// timed out, panicked or is still busy. A watched admission refuses when
 /// no watch is registered. No providers admit.
-#[allow(dead_code)] // the admission pipeline in a later task calls it
 pub(crate) async fn decide(
     ext: &Extensions,
     view: Arc<LaunchView>,
@@ -154,7 +165,6 @@ pub(crate) async fn decide(
 /// values are equal and refuse when they differ. An advisor that timed out,
 /// panicked, is still busy, or answered with a malformed proposal or more
 /// than 32 refuses; the strictest such refusal is the `Err`.
-#[allow(dead_code)] // the admission pipeline in a later task calls it
 pub(crate) async fn propose(
     ext: &Extensions,
     view: Arc<LaunchView>,
@@ -233,6 +243,156 @@ fn option_key(option: &str) -> String {
     }
 }
 
+/// A launch to admit: its configuration, why Herd asks, and the running
+/// server it replaces, if any.
+#[derive(Clone)]
+pub(crate) struct Request {
+    pub(crate) config: ServerConfig,
+    pub(crate) purpose: Purpose,
+    pub(crate) replacing: Option<ReplacedServer>,
+}
+
+/// How an admission ended.
+pub(crate) enum Verdict {
+    /// Every check passed; the token is what `process::spawn_engine` takes.
+    Admitted(Admitted),
+    /// Refused before start, by a provider or by Herd because of one.
+    Refused(Decision),
+    /// The final command failed Herd's key check.
+    Failed(HerdError),
+    /// The key check did not finish within `PREPARE_TIMEOUT`.
+    PrepareTimedOut,
+}
+
+/// An admitted launch: the command to spawn, the launch as the providers
+/// saw it and the decision that admitted it. Only `admit_by` builds one, and
+/// `process::spawn_engine` takes nothing else, so every engine start passes
+/// admission.
+pub(crate) struct Admitted {
+    command: Command,
+    launch: Arc<LaunchView>,
+    decision: Decision,
+}
+
+impl Admitted {
+    /// The launch as admission saw it.
+    pub(crate) fn launch(&self) -> Arc<LaunchView> {
+        Arc::clone(&self.launch)
+    }
+
+    /// The decision that admitted the launch.
+    #[allow(dead_code)] // the runtime watches in a later task read it
+    pub(crate) fn decision(&self) -> &Decision {
+        &self.decision
+    }
+
+    /// Sets the engine's stdio. With `stdin` None, the engine inherits
+    /// Herd's.
+    pub(crate) fn set_stdio(&mut self, stdin: Option<Stdio>, stdout: Stdio, stderr: Stdio) {
+        if let Some(stdin) = stdin {
+            self.command.stdin(stdin);
+        }
+        self.command.stdout(stdout).stderr(stderr);
+    }
+
+    /// The command to spawn, for `process::spawn_engine`.
+    pub(crate) fn into_command(self) -> Command {
+        self.command
+    }
+}
+
+#[cfg(test)]
+impl Admitted {
+    /// A token for `command`, as if a launch with no providers had been
+    /// admitted.
+    pub(crate) fn for_test(command: Command) -> Admitted {
+        Admitted { command, launch: Arc::new(LaunchView::for_test()), decision: Decision::admit() }
+    }
+}
+
+/// `admit_by`, waiting for providers up to `PROVIDER_TIMEOUT` from now.
+pub(crate) async fn admit(ext: &Extensions, resolved: Arc<Resolved>, request: Request) -> Verdict {
+    admit_by(ext, resolved, request, Instant::now() + PROVIDER_TIMEOUT).await
+}
+
+/// Admits `request`'s launch, resolved as `resolved`, or says why it does
+/// not start. In order: a provider that failed registration refuses; the
+/// advisors' proposals join the launch, and one Herd cannot apply refuses;
+/// the final command passes Herd's key check within `PREPARE_TIMEOUT`; the
+/// admission providers decide on the final launch. Providers are waited for
+/// until `deadline`, which their views carry.
+pub(crate) async fn admit_by(
+    ext: &Extensions,
+    resolved: Arc<Resolved>,
+    request: Request,
+    deadline: Instant,
+) -> Verdict {
+    let (prepared, launch) = match proposed_launch(ext, &resolved, &request, deadline).await {
+        Ok(proposed) => proposed,
+        Err(refusal) => return Verdict::Refused(refusal),
+    };
+    // The key check reads --api-key-file, which may sit on an unreachable
+    // share: it runs on a blocking thread, and Herd stops waiting in time.
+    let PreparedLaunch { command, grammar, .. } = prepared;
+    let config = request.config;
+    let checked = tokio::time::timeout(
+        PREPARE_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            let checked = validate_prepared_command(&config, &command, grammar.as_deref());
+            (command, checked)
+        }),
+    )
+    .await;
+    let command = match checked {
+        Ok(Ok((command, Ok(())))) => command,
+        Ok(Ok((_, Err(error)))) => return Verdict::Failed(error),
+        // The check ran out of time, or its thread panicked or never ran.
+        Ok(Err(_)) | Err(_) => return Verdict::PrepareTimedOut,
+    };
+    let decision = decide(ext, Arc::clone(&launch), deadline).await;
+    if decision.is_refusal() {
+        return Verdict::Refused(decision);
+    }
+    Verdict::Admitted(Admitted { command, launch, decision })
+}
+
+/// `request`'s launch with the advisors' proposals applied, and the view of
+/// it that the admission providers decide on; or the refusal: a provider
+/// failed registration, an advisor refused, or Herd cannot apply a proposal.
+async fn proposed_launch(
+    ext: &Extensions,
+    resolved: &Resolved,
+    request: &Request,
+    deadline: Instant,
+) -> Result<(PreparedLaunch, Arc<LaunchView>), Decision> {
+    if let Some(problem) = ext.problems.first() {
+        return Err(registration_problem(problem));
+    }
+    let base = assemble(resolved);
+    let base_view = launch_view(resolved, request, base.record.clone(), deadline);
+    if ext.advisors.is_empty() {
+        return Ok((base, base_view));
+    }
+    let proposals = propose(ext, base_view, deadline).await?;
+    let applied = assemble_with(resolved, &proposals).map_err(|error| proposal_rejected(&error))?;
+    let view = launch_view(resolved, request, applied.record.clone(), deadline);
+    Ok((applied, view))
+}
+
+/// What providers see of `request`'s launch when Herd would start `record`.
+fn launch_view(
+    resolved: &Resolved,
+    request: &Request,
+    record: LaunchRecord,
+    deadline: Instant,
+) -> Arc<LaunchView> {
+    let mut view = LaunchView::new(resolved.engine, request.purpose, request.config.clone(), record);
+    view.grammar = resolved.grammar.clone();
+    view.replacing = request.replacing.clone();
+    view.deadline = deadline.into_std();
+    Arc::new(view)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -291,5 +451,16 @@ pub(crate) mod tests {
         assert!(alone.is_refusal() && alone.headline.contains("no watch is registered"));
         let paired = ext(watched()).with_watch(Arc::new(Quiet));
         assert_eq!(decide(&paired, view, Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::AdmitWatched);
+    }
+    #[tokio::test]
+    async fn only_an_admitting_pipeline_returns_a_token() {
+        let resolved = Arc::new(crate::engine::launch::test_resolved());
+        let request = || Request { config: LaunchView::for_test().config, purpose: Purpose::Start, replacing: None };
+        let by = || Instant::now() + Duration::from_millis(200);
+        for ext in [ext(Fixed("example.deny", Decision::refuse("No."))), ext(Panics), ext(Fixed("example.bad", Decision::refuse(""))), ext(Slow(Duration::from_secs(2)))] {
+            assert!(matches!(admit_by(&ext, resolved.clone(), request(), by()).await, Verdict::Refused(_)));
+        }
+        let Verdict::Admitted(admitted) = admit_by(&Extensions::none(), resolved, request(), by()).await else { panic!("expected a token") };
+        assert!(admitted.decision() == &Decision::admit() && admitted.launch().record.argv().iter().any(|w| w == "--model"));
     }
 }

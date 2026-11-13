@@ -5,8 +5,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::launch_policy::Extensions;
+
 pub(crate) const FILE_WAIT_SECS: u64 = 300;
 const LOG_LIMIT: u64 = 10 * 1024 * 1024;
+/// The launch was refused before start.
+const EXIT_REFUSED: i32 = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -72,7 +76,7 @@ fn exit_code(code: Option<i32>) -> i32 {
     code.unwrap_or(1)
 }
 
-pub(crate) fn dispatch() -> Option<i32> {
+pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
     let mode = parse_args(std::env::args_os().skip(1));
     if mode == Mode::Desktop {
         return None;
@@ -102,7 +106,7 @@ pub(crate) fn dispatch() -> Option<i32> {
             return Some(1);
         }
     };
-    let code = runtime.block_on(run_launcher(id, &mut log));
+    let code = runtime.block_on(run_launcher(id, &mut log, extensions));
     let _ = log.flush();
     // A disconnected NAS can leave a blocking filesystem call outstanding.
     // Do not wait without a deadline while shutting down the launcher runtime.
@@ -147,7 +151,7 @@ fn retry_allowed(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
     !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5)
 }
 
-async fn run_launcher(id: String, log: &mut File) -> i32 {
+async fn run_launcher(id: String, log: &mut File, ext: &Extensions) -> i32 {
     let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
     #[cfg(unix)]
     let signals = {
@@ -184,7 +188,7 @@ async fn run_launcher(id: String, log: &mut File) -> i32 {
         if *stop.borrow() {
             break 0;
         }
-        let code = serve(id.clone(), log, &mut stop).await;
+        let code = serve(id.clone(), log, &mut stop, ext).await;
         completed += 1;
         if !retry_allowed(completed, limit, code, *stop.borrow()) {
             break code;
@@ -208,11 +212,14 @@ async fn run_launcher(id: String, log: &mut File) -> i32 {
     code
 }
 
-async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
+async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) -> i32 {
     use crate::commands::presets;
-    use crate::engine::launch::{assemble, ResolveMode, ResolveOptions};
+    use crate::engine::launch::{ResolveMode, ResolveOptions};
     use crate::engine::{ActiveEngine, InferenceEngine};
+    use crate::launch_policy::pipeline::{self, Request, Verdict};
+    use crate::launch_policy::Purpose;
     use std::process::Stdio;
+    use std::sync::Arc;
     use std::time::Duration;
 
     let _ = writeln!(
@@ -315,53 +322,62 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop) -> i32 {
         return 1;
     }
     let build_config = config.clone();
-    let built = cancellable(stop, async {
+    let want_grammar = ext.wants_grammar();
+    let resolved = cancellable(stop, async {
         tokio::time::timeout(
             Duration::from_secs(30),
             tokio::task::spawn_blocking(move || {
-                let resolved = ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start, want_grammar: false }).map_err(|_| 1)?;
-                let launch = assemble(&resolved);
-                crate::net::validate_prepared_command(&build_config, &launch.command, launch.grammar.as_deref()).map_err(|_| 4)?;
-                Ok::<_, i32>(launch)
+                ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start, want_grammar })
             }),
         )
         .await
     })
     .await;
-    let launch = match built {
-        Some(Ok(Ok(Ok(launch)))) => launch,
+    let resolved = match resolved {
+        Some(Ok(Ok(Ok(resolved)))) => Arc::new(resolved),
         None => return 0,
-        Some(Ok(Ok(Err(4)))) => {
-            let _ = writeln!(log, "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
-            return 4;
-        }
         _ => {
             let _ = writeln!(log, "[herd] Could not prepare engine launch; run Doctor and check the engine key and arguments.");
             return 1;
         }
     };
-    for note in &launch.notes {
+    let request = Request { config, purpose: Purpose::Start, replacing: None };
+    let mut admitted = match cancellable(stop, pipeline::admit(ext, Arc::clone(&resolved), request)).await {
+        Some(Verdict::Admitted(admitted)) => admitted,
+        None => return 0,
+        Some(Verdict::Refused(decision)) => {
+            let _ = writeln!(log, "[herd] Refused before start: {}", decision.headline);
+            for finding in &decision.findings {
+                let _ = writeln!(log, "[herd]   {}: {}", finding.field, finding.text);
+            }
+            return EXIT_REFUSED;
+        }
+        Some(Verdict::Failed(_)) => {
+            let _ = writeln!(log, "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
+            return 4;
+        }
+        Some(Verdict::PrepareTimedOut) => {
+            let _ = writeln!(log, "[herd] Could not prepare engine launch; run Doctor and check the engine key and arguments.");
+            return 1;
+        }
+    };
+    for note in &resolved.notes {
         let _ = writeln!(log, "[herd] {note}");
     }
-    for line in launch.record.log_lines() {
+    for line in admitted.launch().record.log_lines() {
         let _ = writeln!(log, "[herd] {line}");
     }
-    let mut command = launch.command;
     let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
         (Ok(stdout), Ok(stderr)) => (stdout, stderr),
         _ => return 1,
     };
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .kill_on_drop(true);
+    admitted.set_stdio(Some(Stdio::null()), Stdio::from(stdout), Stdio::from(stderr));
     // Do not cancel an in-flight native spawn: receive the retained child and
     // explicitly kill/reap it if Stop arrived during containment setup.
     if *stop.borrow() {
         return 0;
     }
-    let mut child = match crate::process::spawn_engine(command).await {
+    let mut child = match crate::process::spawn_engine(admitted).await {
         Ok(child) => child,
         Err(_) => {
             let _ = writeln!(

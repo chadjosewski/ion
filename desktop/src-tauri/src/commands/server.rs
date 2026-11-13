@@ -7,12 +7,14 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::TcpSocket;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::settings::{autostart_serving, AutostartServer};
-use crate::engine::launch::{assemble, PreparedLaunch, ResolveMode, ResolveOptions};
+use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine};
+use crate::launch_policy::pipeline::{self, Admitted, Request, Verdict};
+use crate::launch_policy::{Decision, Purpose};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState};
 use crate::{HerdError, HerdResult};
 
@@ -38,7 +40,11 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// (slow name lookups, unroutable addresses).
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
-const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Bounds resolving a launch, and Herd's key check of the final command.
+pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
+
+const PREPARE_TIMED_OUT: &str =
+    "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
 
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
@@ -62,11 +68,13 @@ pub struct ServerConfig {
     pub extra_args: Option<String>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum StartStatus {
     Started,
     ConfirmNonloopback,
+    /// Refused before start; nothing was spawned.
+    Refused { decision: Decision },
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -435,21 +443,27 @@ pub async fn start_server(
     ensure_port_free(&config.host, config.port).await?;
     // Before the slot is locked: resolving llama-server and reading its
     // --help (once per binary; with the Recommended flags toggle off, only for
-    // a server bound beyond loopback) can take seconds, and state reads and
-    // stops would wait on the lock.
+    // a server bound beyond loopback or when launch policy providers need its
+    // option grammar) can take seconds, and state reads and stops would wait
+    // on the lock.
     let launch_config = config.clone();
-    let (_paths_stable, launch) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
-        let launch = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start, want_grammar: false }).and_then(|resolved| {
-            let launch = assemble(&resolved);
-            crate::net::validate_prepared_command(&launch_config, &launch.command, launch.grammar.as_deref())?;
-            Ok(launch)
-        });
-        (admission, launch)
+    let want_grammar = state.extensions.wants_grammar();
+    let (_paths_stable, resolved) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
+        let resolved = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start, want_grammar });
+        (admission, resolved)
     }))
     .await
-    .map_err(|_| HerdError::Server("Engine preparation timed out. Check the engine, model and credential paths before retrying.".into()))?
+    .map_err(|_| HerdError::Server(PREPARE_TIMED_OUT.into()))?
     .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
-    let PreparedLaunch { command: mut cmd, notes, .. } = launch?;
+    let resolved = Arc::new(resolved?);
+    // Also before the lock: providers may take up to PROVIDER_TIMEOUT.
+    let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
+    let mut admitted = match pipeline::admit(&state.extensions, Arc::clone(&resolved), request).await {
+        Verdict::Admitted(admitted) => admitted,
+        Verdict::Refused(decision) => return Ok(StartStatus::Refused { decision }),
+        Verdict::Failed(e) => return Err(e),
+        Verdict::PrepareTimedOut => return Err(HerdError::Server(PREPARE_TIMED_OUT.into())),
+    };
 
     // Held until the handle is in place, so the exit watcher always finds it.
     let mut slot = state.server.lock().await;
@@ -458,7 +472,7 @@ pub async fn start_server(
         return Err(HerdError::Server(reason.into()));
     }
 
-    for note in notes {
+    for note in &resolved.notes {
         let _ = app.emit(
             "server://log",
             LogEvent {
@@ -467,10 +481,9 @@ pub async fn start_server(
             },
         );
     }
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = spawn_server_process(cmd)
+    admitted.set_stdio(None, Stdio::piped(), Stdio::piped());
+    let launch = admitted.launch();
+    let mut child = spawn_server_process(admitted)
         .await
         .map_err(|e| HerdError::Server(format!("spawn failed: {e}")))?;
 
@@ -507,6 +520,7 @@ pub async fn start_server(
         #[cfg(target_os = "linux")]
         process_pin,
         config: config.clone(),
+        launch: Some(Arc::new(launch.record.clone())),
         started_at: std::time::SystemTime::now(),
         phase: ServerPhase::Starting,
         stop_error: None,
@@ -921,8 +935,8 @@ fn signal_name(signal: i32) -> Option<&'static str> {
     })
 }
 
-async fn spawn_server_process(cmd: Command) -> io::Result<Child> {
-    crate::process::spawn_engine(cmd).await
+async fn spawn_server_process(admitted: Admitted) -> io::Result<Child> {
+    crate::process::spawn_engine(admitted).await
 }
 
 /// Test-only. A forked child holds a copy of every socket the test process
@@ -939,6 +953,8 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::process::linux_spawner;
+    #[cfg(unix)]
+    use tokio::process::Command;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -946,7 +962,7 @@ mod tests {
         let _forks = FORKS.read().await;
         let mut command = Command::new("/bin/sleep");
         command.arg("15");
-        let mut managed = crate::process::spawn_engine(command).await.unwrap();
+        let mut managed = crate::process::spawn_engine(Admitted::for_test(command)).await.unwrap();
         let mut unrelated = Command::new("/bin/sleep")
             .arg("15")
             .kill_on_drop(true)
@@ -960,6 +976,14 @@ mod tests {
         assert!(managed.try_wait().unwrap().is_some());
         assert!(unrelated.try_wait().unwrap().is_none());
         unrelated.kill().await.unwrap();
+    }
+
+    #[test]
+    fn start_status_golden_json() {
+        assert_eq!(serde_json::to_string(&StartStatus::Started).unwrap(), r#"{"status":"started"}"#);
+        assert_eq!(serde_json::to_string(&StartStatus::ConfirmNonloopback).unwrap(), r#"{"status":"confirm_nonloopback"}"#);
+        assert_eq!(serde_json::to_string(&StartStatus::Refused { decision: Decision::refuse("No.") }).unwrap(),
+            r#"{"status":"refused","decision":{"outcome":"refuse","transient":false,"blocks_save":false,"headline":"No.","findings":[],"actions":[],"working":[]}}"#);
     }
 
     /// A single in-process HTTP exchange, bounded even when a regression
@@ -1130,6 +1154,7 @@ mod tests {
             phase: ServerPhase::Ready,
             pid: Some(42),
             stop_error: None,
+            launch: None,
             config: Some(ServerConfig {
                 model_path: "/models/selected".into(),
                 host: "127.0.0.1".into(),
@@ -1192,6 +1217,7 @@ mod tests {
             phase: ServerPhase::Ready,
             pid: Some(42),
             stop_error: None,
+            launch: None,
             config: Some(ServerConfig {
                 model_path: "fixture-model.gguf".into(),
                 host: "127.0.0.1".into(),
@@ -1434,7 +1460,7 @@ mod tests {
         let _forking = FORKS.read().await;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo $PPID"]).stdout(Stdio::piped());
-        let out = spawn_server_process(cmd)
+        let out = spawn_server_process(Admitted::for_test(cmd))
             .await
             .unwrap()
             .wait_with_output()

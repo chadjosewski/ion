@@ -2558,7 +2558,7 @@ mod tests {
             "model_path": path, "host": "127.0.0.1", "port": 8080
         })).unwrap();
         let mut herd = ServerState {
-            id: 1, phase: ServerPhase::Starting, config: Some(config), pid: Some(1234), stop_error: None,
+            id: 1, phase: ServerPhase::Starting, config: Some(config), pid: Some(1234), stop_error: None, launch: None,
         };
         for phase in [ServerPhase::Starting, ServerPhase::Ready, ServerPhase::Stopping] {
             herd.phase = phase;
