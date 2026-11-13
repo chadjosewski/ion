@@ -245,13 +245,15 @@ pub(crate) fn llama_config_candidates(windows: bool, var: impl Fn(&str) -> Optio
 /// removes them from every llama-server it starts.
 #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server reads them
 pub(crate) fn router_child_notes(var: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
-    ROUTER_CHILD_VARS
-        .into_iter()
-        .filter(|&name| var(name).is_some())
-        .map(|name| {
-            format!("Removed {name} from the engine environment; it would make llama-server run as a router child.")
-        })
-        .collect()
+    let [port, role] = ROUTER_CHILD_VARS;
+    [
+        (port, "it would make llama-server run as a router child"),
+        (role, "llama-server reads it as a router child's role"),
+    ]
+    .into_iter()
+    .filter(|&(name, _)| var(name).is_some())
+    .map(|(name, why)| format!("Removed {name} from the engine environment; {why}."))
+    .collect()
 }
 
 #[cfg(test)]
@@ -314,7 +316,7 @@ mod tests {
         assert_eq!(names("llamacpp"), ["CUDA_VISIBLE_DEVICES", "GGML_X", "HF_HOME", "LLAMA_ARG_N_GPU_LAYERS"]);
         assert_eq!(names("mlx"), ["HF_HOME", "MLX_Y"]);
         assert_eq!(router_child_notes(|n| (n == "LLAMA_SERVER_CHILD_ROLE").then(|| OsString::from("measure"))),
-            ["Removed LLAMA_SERVER_CHILD_ROLE from the engine environment; it would make llama-server run as a router child."]);
+            ["Removed LLAMA_SERVER_CHILD_ROLE from the engine environment; llama-server reads it as a router child's role."]);
     }
     #[test]
     fn log_lines_keep_one_entry_per_line_and_redaction_crosses_groups() {
