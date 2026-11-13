@@ -277,6 +277,17 @@ pub(crate) mod acl_rules {
 
     pub(crate) const WRITABLE: &str = "writable by other accounts";
     pub(crate) const UNCHECKABLE: &str = "has an access rule Herd cannot check";
+    pub(crate) const UNTRUSTED_OWNER: &str = "has an owner Herd does not trust";
+
+    /// One access rule (ACE) as the reader saw it.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) enum AceView {
+        /// A rule Herd read: its type and flags, whether its account is in
+        /// `TRUSTED_SIDS`, and its access mask.
+        Rule { ace_type: u8, flags: u8, trusted: bool, mask: u32 },
+        /// A rule, or a list of rules, that Herd could not read.
+        Unreadable,
+    }
 
     /// Whether `mask` grants a right that lets an account change the
     /// policy: the file's contents, or a folder's entries.
@@ -304,6 +315,30 @@ pub(crate) mod acl_rules {
             return Some(UNCHECKABLE);
         }
         (!trusted && grants_tampering(mask, is_directory)).then_some(WRITABLE)
+    }
+
+    /// The first problem with one object on the policy's path: the file, or
+    /// any folder above it. Its owner must be in `TRUSTED_SIDS`, because an
+    /// owner can always rewrite the object's access rules. An object without
+    /// a DACL (`aces` None) grants every account every right. Then each rule
+    /// must pass `ace_problem`, in order.
+    pub(crate) fn object_problem(
+        owner_trusted: bool,
+        aces: Option<&[AceView]>,
+        is_directory: bool,
+    ) -> Option<&'static str> {
+        if !owner_trusted {
+            return Some(UNTRUSTED_OWNER);
+        }
+        let Some(aces) = aces else {
+            return Some(WRITABLE);
+        };
+        aces.iter().find_map(|ace| match *ace {
+            AceView::Rule { ace_type, flags, trusted, mask } => {
+                ace_problem(ace_type, flags, trusted, mask, is_directory)
+            }
+            AceView::Unreadable => Some(UNCHECKABLE),
+        })
     }
 }
 
@@ -383,6 +418,39 @@ mod tests {
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("example.other")), "a start with no providers is refused");
         let save = crate::commands::server::check_config(&ext, config, Purpose::Save, None).await.unwrap();
         assert_eq!(save, Decision::admit(), "a save skips the machine policy, which never blocks saving");
+    }
+    struct TooNew;
+    impl crate::launch_policy::Provider for TooNew { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { crate::launch_policy::SURFACE_VERSION + 1 } }
+    impl crate::launch_policy::Admission for TooNew { fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision { Decision::admit() } }
+    fn requires_example_policy(present: &BTreeSet<String>) -> Option<Decision> {
+        decision_for(Ok(MachinePolicy::Requires(["example.policy".to_string()].into())), present, "p")
+    }
+    #[tokio::test]
+    async fn a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly() {
+        use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
+        let ext = Extensions { machine_policy: Some(requires_example_policy), ..Extensions::none().with_admission(std::sync::Arc::new(TooNew)) };
+        assert!(ext.problems.len() == 1 && requires_example_policy(&ext.extension_ids()).is_some(), "both problems are present");
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
+        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let verdict = admit_by(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
+        assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("registered incorrectly")), "Start");
+        let check = crate::commands::server::check_config(&ext, config, Purpose::Check, None).await.unwrap();
+        assert!(check.headline.contains("registered incorrectly"), "Check: {check:?}");
+    }
+    #[test]
+    fn windows_rules_require_a_trusted_owner_on_the_file_and_every_folder() {
+        use acl_rules::*;
+        let rule = |ace_type, flags, trusted, mask| AceView::Rule { ace_type, flags, trusted, mask };
+        // Full control for a trusted account, an inherit-only rule, and read and add-file rights for others.
+        let folder = [rule(0, 0x03, true, 0x001F_01FF), rule(0, 0x0B, false, 0x1000_0000), rule(0, 0x03, false, 0x0012_00A9), rule(0, 0x02, false, 0x0000_0116)];
+        assert_eq!(object_problem(true, Some(&folder), true), None, "a folder Herd trusts");
+        assert_eq!(object_problem(false, Some(&folder), true), Some("has an owner Herd does not trust"), "an untrusted folder owner");
+        assert_eq!(object_problem(false, Some(&[]), false), Some("has an owner Herd does not trust"), "an untrusted file owner");
+        assert_eq!(object_problem(false, Some(&[AceView::Unreadable]), true), Some("has an owner Herd does not trust"), "the owner comes first");
+        assert_eq!(object_problem(true, None, true), Some("writable by other accounts"), "no DACL grants every right");
+        assert_eq!(object_problem(true, Some(&[rule(0, 0, false, 0x40)]), true), Some("writable by other accounts"), "delete a child");
+        assert_eq!(object_problem(true, Some(&[rule(1, 0, false, 0x001F_01FF), AceView::Unreadable]), false), Some("has an access rule Herd cannot check"));
     }
     #[test]
     fn a_utf8_byte_order_mark_is_not_part_of_the_policy() {

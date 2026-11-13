@@ -342,9 +342,9 @@ pub(crate) async fn admit(ext: &Extensions, resolved: Arc<Resolved>, request: Re
 }
 
 /// Admits `request`'s launch, resolved as `resolved`, or says why it does
-/// not start. In order: this computer's launch policy refuses a start it
-/// does not allow, with providers or without; a provider that failed
-/// registration refuses; the advisors' proposals join the launch, and one
+/// not start. In order: a provider that failed registration refuses; this
+/// computer's launch policy refuses a start it does not allow, with
+/// providers or without; the advisors' proposals join the launch, and one
 /// Herd cannot apply refuses; the final command passes Herd's key check
 /// within `PREPARE_TIMEOUT`; the admission providers decide on the final
 /// launch. Providers are waited for until `deadline`, which their views
@@ -355,6 +355,11 @@ pub(crate) async fn admit_by(
     request: Request,
     deadline: Instant,
 ) -> Verdict {
+    // Registration comes first, as in check_config: the policy would call a
+    // required provider that failed registration missing from the build.
+    if let Some(problem) = ext.problems.first() {
+        return Verdict::Refused(registration_problem(problem));
+    }
     if let Some(refusal) = machine_policy::refusal(ext).await {
         return Verdict::Refused(refusal);
     }

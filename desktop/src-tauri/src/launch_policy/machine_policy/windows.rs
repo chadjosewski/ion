@@ -1,8 +1,7 @@
 //! Reads this computer's launch policy file on Windows. Neither the file nor
-//! a folder above it may be a reparse point, the file's owner must be an
-//! account Herd trusts, and no access rule on the file or on a folder above
-//! it may let another account replace the policy. Errors name their reason,
-//! never a SID.
+//! a folder above it may be a reparse point, each of them must have an owner
+//! Herd trusts, and no access rule on any of them may let another account
+//! replace the policy. Errors name their reason, never a SID.
 
 use std::ffi::{c_void, OsString};
 use std::fs::File;
@@ -33,7 +32,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
-use super::acl_rules::{ace_problem, ALLOWED, TRUSTED_SIDS, UNCHECKABLE, WRITABLE};
+use super::acl_rules::{object_problem, AceView, ALLOWED, TRUSTED_SIDS, WRITABLE};
 use super::{parse_policy, MachinePolicy, MAX_POLICY_BYTES};
 
 /// The longest folder path Herd accepts from Windows, in UTF-16 units.
@@ -147,13 +146,12 @@ fn sentence(subject: &str, problem: &str) -> String {
     }
 }
 
-/// Checks the access rules on `handle`, and its owner when `check_owner` is
-/// set. The first problem is the error.
+/// Checks the owner and the access rules of the file or folder behind
+/// `handle` with `object_problem`. The first problem is the error.
 fn check_security(
     handle: HANDLE,
     subject: &str,
     is_directory: bool,
-    check_owner: bool,
     trusted: &Trusted,
 ) -> Result<(), String> {
     let mut owner: PSID = null_mut();
@@ -176,49 +174,44 @@ fn check_security(
     }
     // The owner and the DACL point into the descriptor, which this frees.
     let _descriptor = LocalAllocation(descriptor);
-    if check_owner
-        && (owner.is_null() || unsafe { IsValidSid(owner) } == 0 || !trusted.contains(owner))
-    {
-        return Err(format!("{subject} has an owner Herd does not trust"));
-    }
-    // An object without a DACL grants every account every right.
-    if dacl.is_null() {
-        return Err(sentence(subject, WRITABLE));
-    }
-    match dacl_problem(dacl, is_directory, trusted) {
+    let owner_trusted =
+        !owner.is_null() && unsafe { IsValidSid(owner) } != 0 && trusted.contains(owner);
+    // A null DACL means the object has none.
+    let aces = (!dacl.is_null()).then(|| dacl_aces(dacl, trusted));
+    match object_problem(owner_trusted, aces.as_deref(), is_directory) {
         Some(problem) => Err(sentence(subject, problem)),
         None => Ok(()),
     }
 }
 
-/// The first problem `ace_problem` finds in `dacl`, if any.
-fn dacl_problem(dacl: *mut ACL, is_directory: bool, trusted: &Trusted) -> Option<&'static str> {
+/// The rules in `dacl`, in order, as `object_problem` judges them. Reading
+/// stops at a rule `GetAce` cannot return, which ends the list as
+/// `Unreadable`.
+fn dacl_aces(dacl: *mut ACL, trusted: &Trusted) -> Vec<AceView> {
     if unsafe { IsValidAcl(dacl) } == 0 {
-        return Some(UNCHECKABLE);
+        return vec![AceView::Unreadable];
     }
     let count = unsafe { (*dacl).AceCount };
+    let mut aces = Vec::with_capacity(usize::from(count));
     for index in 0..u32::from(count) {
         let mut raw: *mut c_void = null_mut();
         if unsafe { GetAce(dacl, index, &mut raw) } == 0 || raw.is_null() {
-            return Some(UNCHECKABLE);
+            aces.push(AceView::Unreadable);
+            break;
         }
         let header = unsafe { std::ptr::read_unaligned(raw.cast::<ACE_HEADER>()) };
-        let (is_trusted, mask) = if header.AceType == ALLOWED {
+        let (ace_type, flags) = (header.AceType, header.AceFlags);
+        aces.push(if ace_type == ALLOWED {
             match allowed_ace(raw, header.AceSize, trusted) {
-                Some(seen) => seen,
-                None => return Some(UNCHECKABLE),
+                Some((is_trusted, mask)) => AceView::Rule { ace_type, flags, trusted: is_trusted, mask },
+                None => AceView::Unreadable,
             }
         } else {
             // ace_problem judges every other kind by its type and flags.
-            (false, 0)
-        };
-        if let Some(problem) =
-            ace_problem(header.AceType, header.AceFlags, is_trusted, mask, is_directory)
-        {
-            return Some(problem);
-        }
+            AceView::Rule { ace_type, flags, trusted: false, mask: 0 }
+        });
     }
-    None
+    aces
 }
 
 /// Whether an allow ACE's account is one Herd trusts, and the ACE's access
@@ -247,8 +240,9 @@ fn allowed_ace(raw: *mut c_void, size: u16, trusted: &Trusted) -> Option<(bool, 
     Some((trusted.contains(sid), mask))
 }
 
-/// Checks one folder above the policy file: not a reparse point, and no
-/// access rule that lets another account delete or rename what it holds.
+/// Checks one folder above the policy file: not a reparse point, an owner
+/// Herd trusts, and no access rule that lets another account delete or
+/// rename what it holds.
 fn check_folder(folder: &Path, trusted: &Trusted) -> Result<(), String> {
     let subject = format!("the folder {}", folder.display());
     let name = wide(folder)?;
@@ -275,13 +269,13 @@ fn check_folder(folder: &Path, trusted: &Trusted) -> Result<(), String> {
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Err(format!("{subject} is not a folder"));
     }
-    check_security(handle.as_raw_handle(), &subject, true, false, trusted)
+    check_security(handle.as_raw_handle(), &subject, true, trusted)
 }
 
 /// Reads the policy file at `path`. A missing file is `Absent`. Neither the
-/// file nor a folder above it may be a reparse point, the file's owner must
-/// be in `TRUSTED_SIDS`, and every access rule on the file and on each folder
-/// above it must pass `ace_problem`. The first problem is the error.
+/// file nor a folder above it may be a reparse point, and each of them must
+/// pass `object_problem`: an owner in `TRUSTED_SIDS`, and access rules that
+/// pass `ace_problem`. The first problem is the error.
 pub(crate) fn read_policy_windows(path: &Path) -> Result<MachinePolicy, String> {
     let trusted = Trusted::new()?;
     let name = wide(path)?;
@@ -314,7 +308,7 @@ pub(crate) fn read_policy_windows(path: &Path) -> Result<MachinePolicy, String> 
     if info.nFileSizeHigh != 0 || u64::from(info.nFileSizeLow) > MAX_POLICY_BYTES {
         return Err("the file is larger than 64 KiB".into());
     }
-    check_security(file.as_raw_handle(), "the file", false, true, &trusted)?;
+    check_security(file.as_raw_handle(), "the file", false, &trusted)?;
     for folder in path.ancestors().skip(1) {
         check_folder(folder, &trusted)?;
     }

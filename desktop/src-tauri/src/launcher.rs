@@ -229,7 +229,13 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         chrono::Utc::now().to_rfc3339()
     );
     // This computer's launch policy applies to every start, so it is checked
-    // before the preset is read.
+    // before the preset is read. A provider that failed registration is
+    // reported first, as admission reports it: the policy would call a
+    // required one missing from the build.
+    if let Some(problem) = ext.problems.first() {
+        log_refusal(log, &crate::launch_policy::decision::registration_problem(problem));
+        return EXIT_REFUSED;
+    }
     match cancellable(stop, machine_policy::decide_in_time(ext)).await {
         None => return 0,
         Some(Ok(None)) => {}
@@ -552,6 +558,25 @@ mod tests {
         assert_eq!(code, EXIT_REFUSED);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("[herd] Refused before start: This computer's launch policy requires the extension \"example.other\""), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_failed_registration_is_reported_before_the_machine_policy() {
+        use crate::launch_policy::{Admission, Decision, LaunchView, Provider, SURFACE_VERSION};
+        struct TooNew;
+        impl Provider for TooNew { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { SURFACE_VERSION + 1 } }
+        impl Admission for TooNew { fn decide(&self, _: &LaunchView) -> Decision { Decision::admit() } }
+        fn requires(present: &std::collections::BTreeSet<String>) -> Option<Decision> {
+            (!present.contains("example.policy")).then(|| crate::launch_policy::decision::missing_extension("example.policy"))
+        }
+        let ext = Extensions { machine_policy: Some(requires), ..Extensions::none().with_admission(std::sync::Arc::new(TooNew)) };
+        let dir = TempDir::new("launcher-registration-first");
+        let path = dir.path().join("autostart.log");
+        let mut log = File::create(&path).unwrap();
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        assert_eq!(serve("conformance-no-such-preset".into(), &mut log, &mut stop, &ext).await, EXIT_REFUSED);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("registered incorrectly") && !text.contains("requires the extension"), "{text}");
     }
 
     #[tokio::test]
