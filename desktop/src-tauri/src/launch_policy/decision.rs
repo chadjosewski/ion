@@ -347,7 +347,6 @@ pub(crate) fn watched_without_watch() -> Decision {
 }
 
 /// A provider that failed registration (`Extensions::problems`).
-#[allow(dead_code)] // the admission pipeline in a later task refuses with it
 pub(crate) fn registration_problem(problem: &str) -> Decision {
     let headline = "A launch policy extension is registered incorrectly, so Herd starts no server.";
     Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, problem))
