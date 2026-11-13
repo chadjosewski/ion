@@ -1,0 +1,440 @@
+//! The decision envelope that launch policy extensions return.
+
+use serde::{Deserialize, Serialize};
+
+const MAX_HEADLINE: usize = 300;
+const MAX_FINDINGS: usize = 16;
+const MAX_ACTIONS: usize = 3;
+const MAX_PATCHES: usize = 8;
+const MAX_TABLES: usize = 8;
+const MAX_ROWS: usize = 32;
+const MAX_SHORT: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Outcome {
+    #[default]
+    Admit,
+    AdmitWatched,
+    Refuse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Provenance {
+    Herd,
+    Launch,
+    Settings,
+    Recommended,
+    Extension,
+    ExtraArgsSettings,
+    ExtraArgsLaunch,
+    Environment,
+    ConfigIni,
+    EngineDefault,
+}
+
+impl Provenance {
+    pub fn label(self) -> &'static str {
+        match self {
+            Provenance::Herd => "Herd",
+            Provenance::Launch => "this launch",
+            Provenance::Settings => "Settings",
+            Provenance::Recommended => "Recommended flags",
+            Provenance::Extension => "launch policy extension",
+            Provenance::ExtraArgsSettings => "Extra arguments in Settings",
+            Provenance::ExtraArgsLaunch => "Extra arguments",
+            Provenance::Environment => "environment",
+            Provenance::ConfigIni => "config.ini",
+            Provenance::EngineDefault => "engine default",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Finding {
+    pub field: String,
+    pub value: Option<String>,
+    pub provenance: Option<Provenance>,
+    pub limit: Option<String>,
+    pub text: String,
+}
+
+impl Finding {
+    pub fn new(field: impl Into<String>, text: impl Into<String>) -> Self {
+        Finding { field: field.into(), value: None, provenance: None, limit: None, text: text.into() }
+    }
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+    pub fn with_provenance(mut self, provenance: Provenance) -> Self {
+        self.provenance = Some(provenance);
+        self
+    }
+    pub fn with_limit(mut self, name: impl Into<String>) -> Self {
+        self.limit = Some(name.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Patch {
+    pub field: String,
+    pub value: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Action {
+    pub label: String,
+    pub patch: Vec<Patch>,
+}
+
+impl Action {
+    pub fn new(label: impl Into<String>) -> Self {
+        Action { label: label.into(), patch: Vec::new() }
+    }
+    pub fn set(mut self, field: impl Into<String>, value: serde_json::Value) -> Self {
+        self.patch.push(Patch { field: field.into(), value });
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkingRow {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkingTable {
+    pub title: String,
+    pub rows: Vec<WorkingRow>,
+}
+
+impl WorkingTable {
+    pub fn new(title: impl Into<String>) -> Self {
+        WorkingTable { title: title.into(), rows: Vec::new() }
+    }
+    pub fn row(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
+        self.rows.push(WorkingRow { label: label.into(), value: value.into() });
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Decision {
+    pub outcome: Outcome,
+    pub transient: bool,
+    pub blocks_save: bool,
+    pub headline: String,
+    pub findings: Vec<Finding>,
+    pub actions: Vec<Action>,
+    pub working: Vec<WorkingTable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl Decision {
+    pub fn admit() -> Self {
+        Decision::default()
+    }
+    pub fn admit_watched(headline: impl Into<String>) -> Self {
+        Decision { outcome: Outcome::AdmitWatched, headline: headline.into(), ..Decision::default() }
+    }
+    pub fn refuse(headline: impl Into<String>) -> Self {
+        Decision { outcome: Outcome::Refuse, headline: headline.into(), ..Decision::default() }
+    }
+    pub fn transient(mut self) -> Self {
+        self.transient = true;
+        self
+    }
+    pub fn blocking_save(mut self) -> Self {
+        self.blocks_save = true;
+        self
+    }
+    pub fn with_finding(mut self, finding: Finding) -> Self {
+        self.findings.push(finding);
+        self
+    }
+    pub fn with_action(mut self, action: Action) -> Self {
+        self.actions.push(action);
+        self
+    }
+    pub fn with_working(mut self, table: WorkingTable) -> Self {
+        self.working.push(table);
+        self
+    }
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+    pub fn is_refusal(&self) -> bool {
+        self.outcome == Outcome::Refuse
+    }
+
+    /// Returns the first broken rule, if any.
+    pub fn validate(&self) -> Result<(), String> {
+        let refusal = self.is_refusal();
+        if self.outcome != Outcome::Admit && self.headline.is_empty() {
+            return Err("the headline is empty".into());
+        }
+        check_text("headline", &self.headline, 0, MAX_HEADLINE)?;
+        if !refusal && (self.transient || self.blocks_save) {
+            return Err("only a refusal can be transient or block saving".into());
+        }
+        if self.transient && self.blocks_save {
+            return Err("a decision cannot be both transient and block saving".into());
+        }
+        validate_findings(&self.findings)?;
+        if !self.actions.is_empty() && !refusal {
+            return Err("only a refusal can carry actions".into());
+        }
+        if self.actions.len() > MAX_ACTIONS {
+            return Err(format!("more than {MAX_ACTIONS} actions"));
+        }
+        for action in &self.actions {
+            validate_action(action)?;
+        }
+        validate_tables(&self.working)?;
+        if let Some(id) = &self.id {
+            check_text("id", id, 0, 128)?;
+        }
+        if let Some(source) = &self.source {
+            check_text("source", source, 0, MAX_SHORT)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StopReason {
+    pub headline: String,
+    pub findings: Vec<Finding>,
+    pub working: Vec<WorkingTable>,
+    pub immediate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl StopReason {
+    pub fn new(headline: impl Into<String>) -> Self {
+        StopReason { headline: headline.into(), ..StopReason::default() }
+    }
+    pub fn immediate(mut self) -> Self {
+        self.immediate = true;
+        self
+    }
+    pub fn with_finding(mut self, finding: Finding) -> Self {
+        self.findings.push(finding);
+        self
+    }
+    pub fn with_working(mut self, table: WorkingTable) -> Self {
+        self.working.push(table);
+        self
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        check_text("headline", &self.headline, 1, MAX_HEADLINE)?;
+        validate_findings(&self.findings)?;
+        validate_tables(&self.working)?;
+        if let Some(source) = &self.source {
+            check_text("source", source, 0, MAX_SHORT)?;
+        }
+        Ok(())
+    }
+}
+
+/// The decision that blocks the most: the highest severity wins and a tie keeps the first.
+#[allow(dead_code)] // consumed by the provider fan-out in a later task
+pub(crate) fn strictest(decisions: impl IntoIterator<Item = Decision>) -> Decision {
+    fn severity(d: &Decision) -> u8 {
+        match d.outcome {
+            Outcome::Admit => 0,
+            Outcome::AdmitWatched => 1,
+            Outcome::Refuse if d.blocks_save => 4,
+            Outcome::Refuse if d.transient => 2,
+            Outcome::Refuse => 3,
+        }
+    }
+    let mut best: Option<Decision> = None;
+    for d in decisions {
+        match &best {
+            Some(b) if severity(b) >= severity(&d) => {}
+            _ => best = Some(d),
+        }
+    }
+    best.unwrap_or_default()
+}
+
+/// `^[a-z0-9][a-z0-9._-]{0,63}$`
+pub(crate) fn valid_extension_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
+        _ => return false,
+    }
+    id.chars().count() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `[a-z0-9_]{1,64}`
+fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Splits `extensions/<id>/<key>` after checking both parts.
+fn extension_field(field: &str) -> Option<(&str, &str)> {
+    let rest = field.strip_prefix("extensions/")?;
+    let (id, key) = rest.split_once('/')?;
+    (valid_extension_id(id) && valid_name(key)).then_some((id, key))
+}
+
+fn check_text(what: &str, text: &str, min: usize, max: usize) -> Result<(), String> {
+    let len = text.chars().count();
+    if len < min || len > max {
+        return Err(format!("{what} must hold {min} to {max} characters"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(format!("{what} holds a control character"));
+    }
+    Ok(())
+}
+
+fn validate_findings(findings: &[Finding]) -> Result<(), String> {
+    if findings.len() > MAX_FINDINGS {
+        return Err(format!("more than {MAX_FINDINGS} findings"));
+    }
+    for f in findings {
+        if !valid_name(&f.field) && extension_field(&f.field).is_none() {
+            return Err("a finding names an unknown field".into());
+        }
+        if let Some(v) = &f.value {
+            check_text("finding value", v, 0, MAX_SHORT)?;
+        }
+        if let Some(l) = &f.limit {
+            check_text("finding limit", l, 0, 64)?;
+        }
+        check_text("finding text", &f.text, 1, 500)?;
+    }
+    Ok(())
+}
+
+fn validate_tables(tables: &[WorkingTable]) -> Result<(), String> {
+    if tables.len() > MAX_TABLES {
+        return Err(format!("more than {MAX_TABLES} working tables"));
+    }
+    for t in tables {
+        check_text("working title", &t.title, 0, MAX_SHORT)?;
+        if t.rows.len() > MAX_ROWS {
+            return Err(format!("more than {MAX_ROWS} rows in a working table"));
+        }
+        for r in &t.rows {
+            check_text("working label", &r.label, 0, MAX_SHORT)?;
+            check_text("working value", &r.value, 0, MAX_SHORT)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_action(action: &Action) -> Result<(), String> {
+    check_text("action label", &action.label, 1, 80)?;
+    if action.patch.is_empty() || action.patch.len() > MAX_PATCHES {
+        return Err(format!("an action needs 1 to {MAX_PATCHES} patch entries"));
+    }
+    for p in &action.patch {
+        check_text("patch field", &p.field, 1, 200)?;
+        validate_patch(&p.field, &p.value)?;
+    }
+    Ok(())
+}
+
+fn validate_patch(field: &str, value: &serde_json::Value) -> Result<(), String> {
+    let (name, in_settings) = match field.strip_prefix("settings/") {
+        Some(rest) => (rest, true),
+        None => (field, false),
+    };
+    if extension_field(name).is_some() {
+        return Ok(());
+    }
+    let bad = || format!("the value for {field} is not allowed");
+    let int = || value.as_i64().ok_or_else(bad);
+    match name {
+        "port" if !in_settings => {
+            if (1..=65535).contains(&int()?) { Ok(()) } else { Err(bad()) }
+        }
+        "ctx_size" => if value.is_null() || int()? >= 0 { Ok(()) } else { Err(bad()) },
+        "threads" => if value.is_null() || int()? >= 1 { Ok(()) } else { Err(bad()) },
+        "n_gpu_layers" => {
+            if value.is_null() || int().ok().is_some_and(|n| i32::try_from(n).is_ok()) { Ok(()) } else { Err(bad()) }
+        }
+        "extra_args" => {
+            if value.is_null() || value.is_string() { Ok(()) } else { Err(bad()) }
+        }
+        _ => Err(format!("the field {field} cannot be patched")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn example() -> Decision {
+        Decision::refuse("Refused by policy: example.").blocking_save()
+            .with_finding(Finding::new("ctx_size", "Example finding.").with_value("65536").with_provenance(Provenance::Launch).with_limit("example_limit"))
+            .with_action(Action::new("Use 4,096").set("ctx_size", json!(4096)))
+            .with_working(WorkingTable::new("Working").row("Example", "1"))
+    }
+    #[test]
+    fn decision_golden_json_is_stable() {
+        assert_eq!(serde_json::to_string(&Decision::admit()).unwrap(),
+            r#"{"outcome":"admit","transient":false,"blocks_save":false,"headline":"","findings":[],"actions":[],"working":[]}"#);
+        assert_eq!(serde_json::to_string(&example()).unwrap(),
+            r#"{"outcome":"refuse","transient":false,"blocks_save":true,"headline":"Refused by policy: example.","findings":[{"field":"ctx_size","value":"65536","provenance":"launch","limit":"example_limit","text":"Example finding."}],"actions":[{"label":"Use 4,096","patch":[{"field":"ctx_size","value":4096}]}],"working":[{"title":"Working","rows":[{"label":"Example","value":"1"}]}]}"#);
+        assert_eq!(serde_json::to_string(&StopReason::new("Stopped by policy: example.").immediate()).unwrap(),
+            r#"{"headline":"Stopped by policy: example.","findings":[],"working":[],"immediate":true}"#);
+    }
+    #[test]
+    fn validation_refuses_malformed_decisions() {
+        assert!(Decision::admit().validate().is_ok() && example().validate().is_ok());
+        assert!(Decision::refuse("x").with_action(Action::new("a").set("extensions/example.policy/flavor", json!("plain"))).validate().is_ok());
+        assert!(Decision::refuse("x").with_action(Action::new("a").set("settings/ctx_size", json!(8192))
+            .set("settings/extensions/example.policy/flavor", json!("plain"))).validate().is_ok());
+        for bad in [Decision::refuse(""), Decision::refuse("x").transient().blocking_save(), Decision::admit().transient(),
+            Decision::admit().with_action(Action::new("a").set("ctx_size", json!(1))),
+            Decision::refuse("x").with_action(Action::new("a").set("model_path", json!("m"))),
+            Decision::refuse("x").with_action(Action::new("a").set("settings/port", json!(8080))),
+            Decision::refuse("x").with_action(Action::new("a").set("port", json!(0))),
+            Decision::refuse("x").with_action(Action::new("a").set("extensions/example.policy", json!(1))),
+            Decision::refuse("h".repeat(301)), Decision::refuse("x").with_finding(Finding::new("ctx size", "spaces"))] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let mut many = Decision::refuse("x");
+        for _ in 0..4 { many = many.with_action(Action::new("a").set("threads", json!(2))); }
+        assert!(many.validate().is_err() && StopReason::new("").validate().is_err());
+    }
+    #[test]
+    fn the_strictest_decision_wins_and_ties_keep_the_first() {
+        let first = Decision::refuse("first").transient();
+        assert_eq!(strictest(vec![Decision::admit(), first.clone(), Decision::refuse("second").transient()]).headline, "first");
+        assert_eq!(strictest(vec![first, Decision::refuse("hard")]).headline, "hard");
+        assert_eq!(strictest(vec![Decision::refuse("hard"), Decision::refuse("save").blocking_save()]).headline, "save");
+        assert_eq!(strictest(vec![Decision::admit(), Decision::admit_watched("w")]).outcome, Outcome::AdmitWatched);
+        assert_eq!(strictest(Vec::new()), Decision::admit());
+        assert_eq!(Decision::default(), Decision::admit());
+        assert_eq!(Provenance::ExtraArgsLaunch.label(), "Extra arguments");
+    }
+}

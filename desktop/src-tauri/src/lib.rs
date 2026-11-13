@@ -4,6 +4,7 @@ mod engine;
 mod engine_key;
 mod error;
 mod hf_auth;
+pub mod launch_policy;
 mod launcher;
 mod net;
 mod model_context;
