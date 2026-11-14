@@ -596,6 +596,33 @@ pub(crate) async fn check_config(
     Ok(pipeline::check(ext, Arc::new(resolved?), request).await)
 }
 
+/// The decision, if it is a refusal that blocks saving; nothing else stops a save.
+pub(crate) fn blocking_save_decision(decision: Decision) -> Option<Decision> {
+    if decision.outcome == crate::launch_policy::Outcome::Refuse && decision.blocks_save {
+        Some(decision)
+    } else {
+        None
+    }
+}
+
+/// Whether a launch policy extension blocks saving `config` (a preset or an
+/// auto-start install). With no advisors and no admission providers nothing is
+/// checked. A failed check never blocks a save. Runs `block_on`, so call it
+/// only from a blocking thread, never from async code.
+pub(crate) fn save_gate(
+    handle: &tokio::runtime::Handle,
+    ext: &crate::launch_policy::Extensions,
+    config: &ServerConfig,
+) -> HerdResult<Option<Decision>> {
+    if !ext.wants_grammar() {
+        return Ok(None);
+    }
+    Ok(handle
+        .block_on(check_config(ext, config.clone(), Purpose::Save, None))
+        .ok()
+        .and_then(blocking_save_decision))
+}
+
 /// What starting `config` would decide, for the UI to show while the user
 /// edits it. With `replacing_current` set, the running server counts as the
 /// one the launch replaces. Changes nothing.
@@ -1065,6 +1092,22 @@ pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_ne
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_are_blocked_only_by_refusals_that_say_so() {
+        assert_eq!(blocking_save_decision(Decision::refuse("x").transient()), None);
+        assert_eq!(blocking_save_decision(Decision::refuse("x")), None);
+        assert!(blocking_save_decision(Decision::refuse("x").blocking_save()).is_some());
+        assert_eq!(blocking_save_decision(Decision::admit()), None);
+    }
+
+    #[test]
+    fn saves_and_installs_run_no_check_without_providers() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/none.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        assert_eq!(save_gate(runtime.handle(), &crate::launch_policy::Extensions::none(), &config).unwrap(), None);
+    }
+
     #[cfg(target_os = "linux")]
     use crate::process::linux_spawner;
     #[cfg(unix)]

@@ -92,6 +92,11 @@ pub enum AutostartInstall {
         autostart: AutostartStatus,
         conflict: String,
     },
+    /// Nothing changed: a launch policy extension refused the install.
+    Refused {
+        autostart: AutostartStatus,
+        decision: crate::launch_policy::Decision,
+    },
 }
 
 /// Herd's auto-start job, found serving on a port.
@@ -412,13 +417,21 @@ pub async fn install_autostart(
 ) -> HerdResult<AutostartInstall> {
     // Every platform applies the persisted bind confirmation before writing or
     // registering an auto-start job. Every launcher repeats it at sign-in.
-    tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
+    let config = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
         let store = presets::list_presets_readonly()?;
         let id = store.default_id.ok_or_else(|| HerdError::System("no default preset set".into()))?;
         let preset = store.presets.into_iter().find(|preset| preset.id == id)
             .ok_or_else(|| HerdError::System("default preset not found".into()))?;
-        crate::net::validate_preset_for_autostart(&preset, &preset.server_config())
+        let config = preset.server_config();
+        crate::net::validate_preset_for_autostart(&preset, &config)?;
+        Ok(config)
     })).await.map_err(|_| HerdError::System("auto-start bind check timed out; no job was changed".into()))??;
+    // Outside the timeout above: a check may take PREPARE_TIMEOUT plus PROVIDER_TIMEOUT.
+    let handle = tokio::runtime::Handle::current();
+    let ext = state.extensions.clone();
+    if let Some(decision) = blocking(move || crate::commands::server::save_gate(&handle, &ext, &config)).await? {
+        return Ok(AutostartInstall::Refused { autostart: autostart_status().await?, decision });
+    }
     install_autostart_impl(&state, confirm_conflict).await
 }
 
@@ -985,6 +998,15 @@ pub(crate) mod serving {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_install_carries_its_decision() {
+        let autostart = super::AutostartStatus { kind: "systemd".into(), installed: false, path: String::new(), label: String::new(), loaded: false,
+            task_running: None, bound_preset_name: None, unit: None, conflict: None, file_wait_secs: None };
+        let v = serde_json::to_value(super::AutostartInstall::Refused { autostart, decision: crate::launch_policy::Decision::refuse("No.") }).unwrap();
+        assert_eq!((v["status"].as_str(), v["autostart"]["kind"].as_str()), (Some("refused"), Some("systemd")));
+        assert_eq!(v["decision"], serde_json::to_value(crate::launch_policy::Decision::refuse("No.")).unwrap());
+    }
+
     #[test]
     fn platform_defaults_preserve_saved_values() {
         let defaults = super::Settings::default();

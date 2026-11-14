@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::launch_policy::ExtensionValues;
+use crate::launch_policy::{Decision, ExtensionValues};
 use crate::{HerdError, HerdResult};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -63,6 +63,14 @@ pub enum PresetConfirmation {
 pub enum PresetWriteResult {
     Saved(Preset),
     Confirmation(PresetConfirmation),
+    Refused(PresetRefusal),
+}
+
+/// A launch policy extension refused the save; nothing was written.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PresetRefusal {
+    Refused { decision: Decision },
 }
 
 fn confirm_result() -> PresetWriteResult {
@@ -83,11 +91,15 @@ fn create_preset_at(
     location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
     mut preset: Preset,
     confirmed: bool,
+    gate: impl FnOnce(&crate::commands::server::ServerConfig) -> HerdResult<Option<Decision>>,
 ) -> HerdResult<PresetWriteResult> {
     if crate::net::validate_launch(&preset.server_config(), confirmed)?
         == crate::net::GuardDecision::ConfirmNonloopback
     {
         return Ok(confirm_result());
+    }
+    if let Some(decision) = gate(&preset.server_config())? {
+        return Ok(PresetWriteResult::Refused(PresetRefusal::Refused { decision }));
     }
     record_confirmation(&mut preset, confirmed);
     mutate_store(location, |store| {
@@ -107,11 +119,19 @@ fn update_preset_at(
     config: crate::commands::server::ServerConfig,
     extensions: Option<ExtensionValues>,
     confirmed: bool,
+    gate: impl FnOnce(&crate::commands::server::ServerConfig) -> HerdResult<Option<Decision>>,
 ) -> HerdResult<PresetWriteResult> {
     if crate::net::validate_launch(&config, confirmed)?
         == crate::net::GuardDecision::ConfirmNonloopback
     {
         return Ok(confirm_result());
+    }
+    let mut checked = config.clone();
+    if let Some(values) = &extensions {
+        checked.extensions = values.clone();
+    }
+    if let Some(decision) = gate(&checked)? {
+        return Ok(PresetWriteResult::Refused(PresetRefusal::Refused { decision }));
     }
     mutate_store(location, |store| {
         let p = store.presets.iter_mut().find(|p| p.id == id)
@@ -256,6 +276,7 @@ pub(crate) fn list_presets_readonly() -> HerdResult<PresetStore> {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_preset(
+    state: tauri::State<'_, crate::state::AppState>,
     name: String,
     model_path: String,
     host: String,
@@ -267,6 +288,8 @@ pub async fn create_preset(
     extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
 ) -> HerdResult<PresetWriteResult> {
+    let handle = tokio::runtime::Handle::current();
+    let ext = state.extensions.clone();
     tokio::task::spawn_blocking(move || {
         let preset = Preset {
             id: new_id(), name, model_path, host, port, created_at: now_secs(),
@@ -274,7 +297,9 @@ pub async fn create_preset(
             nonloopback_confirmed_at: None, nonloopback_confirmed_host: None,
             extensions: extensions.unwrap_or_default(), other: Default::default(),
         };
-        create_preset_at(store_location, preset, confirmed.unwrap_or(false))
+        create_preset_at(store_location, preset, confirmed.unwrap_or(false), |config| {
+            crate::commands::server::save_gate(&handle, &ext, config)
+        })
     })
     .await
     .map_err(|e| HerdError::System(format!("preset creation stopped: {e}")))?
@@ -283,6 +308,7 @@ pub async fn create_preset(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn update_preset(
+    state: tauri::State<'_, crate::state::AppState>,
     id: String,
     name: String,
     model_path: String,
@@ -295,12 +321,16 @@ pub async fn update_preset(
     extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
 ) -> HerdResult<PresetWriteResult> {
+    let handle = tokio::runtime::Handle::current();
+    let ext = state.extensions.clone();
     tokio::task::spawn_blocking(move || {
         let config = crate::commands::server::ServerConfig {
             model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args,
             extensions: ExtensionValues::new(),
         };
-        update_preset_at(store_location, id, name, config, extensions, confirmed.unwrap_or(false))
+        update_preset_at(store_location, id, name, config, extensions, confirmed.unwrap_or(false), |config| {
+            crate::commands::server::save_gate(&handle, &ext, config)
+        })
     })
     .await
     .map_err(|e| HerdError::System(format!("preset update stopped: {e}")))?
@@ -355,22 +385,42 @@ mod tests {
         let dir = TempDir::new("preset-bind-refusal");
         let path = dir.path().join("presets.json");
         let location = || Ok((path.clone(), true));
-        let result = create_preset_at(location, fixture("0.0.0.0"), false);
+        let result = create_preset_at(location, fixture("0.0.0.0"), false, |_| Ok(None));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
         #[cfg(target_os = "macos")]
         assert!(result.is_err());
         assert!(!path.exists());
 
-        create_preset_at(location, fixture("127.0.0.1"), false).unwrap();
+        create_preset_at(location, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
         let before = fs::read(&path).unwrap();
-        let result = update_preset_at(location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), None, false);
+        let result = update_preset_at(location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), None, false, |_| Ok(None));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
         #[cfg(target_os = "macos")]
         assert!(result.is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(load_store_at(&path, false).unwrap().presets[0].host, "127.0.0.1");
+    }
+
+    #[test]
+    fn a_blocking_decision_leaves_the_store_untouched() {
+        let dir = TempDir::new("preset-gate");
+        let path = dir.path().join("presets.json");
+        let loc = || Ok((path.clone(), true));
+        let block = |_: &crate::commands::server::ServerConfig| Ok(Some(Decision::refuse("Refused by policy: example.").blocking_save()));
+        assert_eq!(serde_json::to_value(create_preset_at(loc, fixture("127.0.0.1"), false, block).unwrap()).unwrap()["status"], "refused");
+        assert!(!path.exists());
+        assert!(matches!(create_preset_at(loc, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap(), PresetWriteResult::Saved(_)));
+        let bytes = fs::read(&path).unwrap();
+        let refused = update_preset_at(loc, "fixture".into(), "n".into(), fixture("127.0.0.1").server_config(), None, false, block).unwrap();
+        assert!(matches!(refused, PresetWriteResult::Refused(_)) && fs::read(&path).unwrap() == bytes);
+        let sent: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "plain"}))].into();
+        let sees_sent = |c: &crate::commands::server::ServerConfig| { assert_eq!(c.extensions, sent, "the gate checks the values being saved"); Ok(None) };
+        assert!(matches!(update_preset_at(loc, "fixture".into(), "n".into(), fixture("127.0.0.1").server_config(), Some(sent.clone()), false, sees_sent).unwrap(),
+            PresetWriteResult::Saved(_)));
+        assert_eq!(serde_json::to_string(&PresetWriteResult::Refused(PresetRefusal::Refused { decision: Decision::refuse("No.") })).unwrap(),
+            r#"{"status":"refused","decision":{"outcome":"refuse","transient":false,"blocks_save":false,"headline":"No.","findings":[],"actions":[],"working":[]}}"#);
     }
 
     #[test]
@@ -381,14 +431,14 @@ mod tests {
         let loc = || Ok((path.clone(), false));
         let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
         let config = fixture("127.0.0.1").server_config();
-        update_preset_at(loc, "a".into(), "A2".into(), config.clone(), None, false).unwrap();
+        update_preset_at(loc, "a".into(), "A2".into(), config.clone(), None, false, |_| Ok(None)).unwrap();
         mutate_store(loc, |store| { store.default_id = Some("b".into()); Ok(()) }).unwrap();
         let saved = read();
         assert_eq!((saved["presets"][0]["name"].as_str(), saved["presets"][0]["future_field"]["x"].as_i64()), (Some("A2"), Some(1)));
         assert_eq!(saved["presets"][0]["extensions"]["example.policy"]["flavor"], "plain");
         assert_eq!((saved["presets"][1]["other_future"][0].as_i64(), saved["future_top"].as_bool()), (Some(1), Some(true)));
         let replaced: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "fancy"}))].into();
-        update_preset_at(loc, "a".into(), "A2".into(), config, Some(replaced), false).unwrap();
+        update_preset_at(loc, "a".into(), "A2".into(), config, Some(replaced), false, |_| Ok(None)).unwrap();
         assert_eq!(read()["presets"][0]["extensions"]["example.policy"]["flavor"], "fancy");
     }
 
