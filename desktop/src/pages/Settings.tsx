@@ -245,9 +245,11 @@ export function Settings() {
       if (outcome.status === "confirm_conflict") {
         // The TUI's unit turned up after the status was read: confirm first.
         setPendingInstall(true);
-      } else {
+      } else if (outcome.status === "installed") {
         setPendingInstall(false);
         setInstallNote(outcome.note);
+      } else {
+        setPendingInstall(false);
       }
     } catch (e) {
       setError(String(e));

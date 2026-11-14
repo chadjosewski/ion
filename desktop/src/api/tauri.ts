@@ -69,6 +69,10 @@ export interface ServerState {
   pid: number | null;
   /** Set when a stop gave up while the process may still be alive. */
   stop_error: string | null;
+  /** What Herd started; left out when there is none. */
+  launch?: LaunchRecord;
+  /** Why a launch policy stopped this server, also once it has exited. */
+  stop_reason?: StopReason;
 }
 
 /** Engine launch options shared by ServerConfig and Preset. */
@@ -79,6 +83,8 @@ export interface LlamaOptions {
   n_gpu_layers?: number | null;
   threads?: number | null;
   extra_args?: string | null;
+  /** Launch policy extension values, by extension id and then key. */
+  extensions?: ExtensionValues;
 }
 
 export interface ServerConfig extends LlamaOptions {
@@ -87,8 +93,112 @@ export interface ServerConfig extends LlamaOptions {
   port: number;
 }
 
-export type StartStatus = { status: "started" | "confirm_nonloopback" };
-export type PresetWriteResult = Preset | { status: "confirm_nonloopback" };
+export type StartStatus =
+  | { status: "started" }
+  | { status: "confirm_nonloopback" }
+  | { status: "refused"; decision: Decision };
+export type PresetWriteResult =
+  | Preset
+  | { status: "confirm_nonloopback" }
+  | { status: "refused"; decision: Decision };
+
+/** Launch policy extension values: extension id, then key. */
+export type ExtensionValues = Record<string, unknown>;
+
+export type DecisionOutcome = "admit" | "admit_watched" | "refuse";
+
+export type Provenance =
+  | "herd"
+  | "launch"
+  | "settings"
+  | "recommended"
+  | "extension"
+  | "extra_args_settings"
+  | "extra_args_launch"
+  | "environment"
+  | "config_ini"
+  | "engine_default";
+
+export interface DecisionFinding {
+  field: string;
+  value: string | null;
+  provenance: Provenance | null;
+  limit: string | null;
+  text: string;
+}
+
+export interface DecisionAction {
+  label: string;
+  patch: { field: string; value: unknown }[];
+}
+
+export interface WorkingTable {
+  title: string;
+  rows: { label: string; value: string }[];
+}
+
+/** What a launch policy decided about a launch or a save. */
+export interface Decision {
+  outcome: DecisionOutcome;
+  transient: boolean;
+  blocks_save: boolean;
+  headline: string;
+  findings: DecisionFinding[];
+  actions: DecisionAction[];
+  working: WorkingTable[];
+  id?: string;
+  source?: string;
+}
+
+/** Why a launch policy stopped a running server. */
+export interface StopReason {
+  headline: string;
+  findings: DecisionFinding[];
+  working: WorkingTable[];
+  immediate: boolean;
+  source?: string;
+}
+
+export interface LaunchRecord {
+  engine: string;
+  program: string;
+  program_source: string | null;
+  args: { provenance: Provenance; words: string[]; note: string | null }[];
+  env: { name: string; action: "set" | "removed" | "inherited"; value: string | null }[];
+  config_files: { path: string; present: boolean }[];
+}
+
+/** The launch the auto-start launcher refuses until it is acknowledged. */
+export interface PolicyStop {
+  version: number;
+  fingerprint: string;
+  preset_id: string;
+  stopped_at: string;
+  reason: StopReason;
+}
+
+export type ControlKind =
+  | { type: "integer"; min: number; max: number }
+  | { type: "number"; min: number; max: number }
+  | { type: "toggle" }
+  | { type: "choice"; options: { value: string; label: string }[] }
+  | { type: "text"; max_len: number };
+
+export interface ControlDescriptor {
+  key: string;
+  label: string;
+  help: string;
+  kind: ControlKind;
+  default: unknown | null;
+  restart: "needs_restart" | "next_request";
+  provenance: Provenance | null;
+}
+
+export interface ControlGroup {
+  extension_id: string;
+  controls: ControlDescriptor[];
+  problem: string | null;
+}
 
 export interface LocalModel {
   name: string;
@@ -125,6 +235,8 @@ export interface ExitEvent {
   signal: number | null;
   /** e.g. "exited with code 1", "killed by signal 9 (SIGKILL), possibly the kernel OOM killer" */
   message: string;
+  /** Why a launch policy stopped it; left out when none did. */
+  stop_reason?: StopReason;
 }
 
 export interface LogEvent {
@@ -213,6 +325,7 @@ export interface Settings {
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
    *  --help lists; off adds none of them; --help still runs when Herd needs the option list. */
   recommended_flags: boolean;
+  extensions?: ExtensionValues;
 }
 
 /** How Start reads an extra-arguments value (check_extra_args). */
@@ -298,7 +411,8 @@ export interface AutostartStatus {
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */
 export type AutostartInstall =
   | { status: "installed"; autostart: AutostartStatus; note: string | null }
-  | { status: "confirm_conflict"; autostart: AutostartStatus; conflict: string };
+  | { status: "confirm_conflict"; autostart: AutostartStatus; conflict: string }
+  | { status: "refused"; autostart: AutostartStatus; decision: Decision };
 
 export const api = {
   getPlatformInfo: () => invoke<PlatformInfo>("get_platform_info"),
@@ -312,6 +426,17 @@ export const api = {
 
   startServer: (config: ServerConfig, confirmed = false) =>
     invoke<StartStatus>("start_server", { config, confirmed }),
+
+  /** What a launch policy says about starting this config; changes nothing. */
+  checkLaunch: (config: ServerConfig, replacingCurrent = false) =>
+    invoke<Decision>("check_launch", { config, replacingCurrent }),
+
+  listControls: (scope: "launch" | "settings") =>
+    invoke<ControlGroup[]>("list_controls", { scope }),
+
+  getPolicyStop: () => invoke<PolicyStop | null>("get_policy_stop"),
+
+  acknowledgePolicyStop: () => invoke<void>("acknowledge_policy_stop"),
 
   stopServer: () => invoke<void>("stop_server"),
 
@@ -358,6 +483,7 @@ export const api = {
       nGpuLayers: opts.n_gpu_layers ?? null,
       threads: opts.threads ?? null,
       extraArgs: opts.extra_args ?? null,
+      extensions: opts.extensions ?? null,
       confirmed,
     }),
 
@@ -380,6 +506,7 @@ export const api = {
       nGpuLayers: opts.n_gpu_layers ?? null,
       threads: opts.threads ?? null,
       extraArgs: opts.extra_args ?? null,
+      extensions: opts.extensions ?? null,
       confirmed,
     }),
 

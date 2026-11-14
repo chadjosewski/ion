@@ -25,5 +25,5 @@ export function isLoopbackHost(host: string): boolean {
 
 export function isBindConfirmation(value: unknown): value is { status: "confirm_nonloopback" } {
   return typeof value === "object" && value !== null
-    && "status" in value && value.status === "confirm_nonloopback";
+    && "status" in value && value.status === "confirm_nonloopback" && !("id" in value);
 }
