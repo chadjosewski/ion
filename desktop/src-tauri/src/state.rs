@@ -7,7 +7,7 @@ use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer, StopReason}
 
 /// How a stop ends the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StopMode {
+pub(crate) enum StopMode {
     /// Ask it to exit first, then force it after the grace period (Unix);
     /// Windows always forces it.
     Graceful,
@@ -40,7 +40,6 @@ pub struct ServerHandle {
     /// What Herd started: the effective-launch record, secret values
     /// redacted.
     pub(crate) launch: Option<Arc<LaunchRecord>>,
-    pub started_at: std::time::SystemTime,
     pub phase: ServerPhase,
     /// Why the last stop gave up while the process may still be alive.
     pub stop_error: Option<String>,
@@ -271,7 +270,6 @@ mod tests {
             process_pin: None,
             config,
             launch: None,
-            started_at: std::time::SystemTime::now(),
             phase: ServerPhase::Starting,
             stop_error: None,
             kill_tx: Some(kill_tx),

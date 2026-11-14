@@ -537,7 +537,6 @@ pub async fn start_server(
         process_pin,
         config: config.clone(),
         launch: Some(Arc::new(launch.record.clone())),
-        started_at: std::time::SystemTime::now(),
         phase: ServerPhase::Starting,
         stop_error: None,
         kill_tx: Some(kill_tx),

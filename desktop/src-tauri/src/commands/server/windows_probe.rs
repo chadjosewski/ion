@@ -292,7 +292,7 @@ mod tests {
     use crate::state::{ServerHandle, ServerPhase};
     use std::process::{Child, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Instant, SystemTime};
+    use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpSocket};
     use tokio::sync::{oneshot, watch, Notify};
@@ -306,7 +306,6 @@ mod tests {
             current: Some(ServerHandle {
                 id: 1,
                 pid: Some(pid),
-                started_at: SystemTime::now(),
                 phase: ServerPhase::Ready,
                 stop_error: None,
                 kill_tx: Some(kill),

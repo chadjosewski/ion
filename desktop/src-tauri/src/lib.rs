@@ -16,9 +16,9 @@ mod task;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod unix_autostart;
 
-pub use error::{HerdError, HerdResult};
+pub(crate) use error::{HerdError, HerdResult};
 pub use launch_policy::Extensions;
-pub use state::{AppState, ServerHandle};
+pub(crate) use state::AppState;
 
 /// Runs Herd without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
