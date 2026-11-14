@@ -283,6 +283,41 @@ impl ControlDescriptor {
             provenance: None,
         }
     }
+
+    /// Whether Herd can show the control: why not, when it cannot.
+    pub fn validate(&self) -> Result<(), String> {
+        let key_ok = (1..=64).contains(&self.key.chars().count())
+            && self.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !key_ok {
+            return Err("the key must be 1 to 64 characters of a-z, 0-9 or _".into());
+        }
+        if !(1..=80).contains(&self.label.chars().count()) {
+            return Err("the label must be 1 to 80 characters".into());
+        }
+        if self.help.chars().count() > 500 {
+            return Err("the help text must be at most 500 characters".into());
+        }
+        match &self.kind {
+            ControlKind::Integer { min, max } if min > max => {
+                Err("the minimum must not exceed the maximum".into())
+            }
+            ControlKind::Number { min, max } if !(min.is_finite() && max.is_finite() && min <= max) => {
+                Err("the minimum and maximum must be finite, and the minimum must not exceed the maximum".into())
+            }
+            ControlKind::Choice { options } if !(1..=32).contains(&options.len()) => {
+                Err("a choice must have 1 to 32 options".into())
+            }
+            ControlKind::Choice { options }
+                if options.iter().enumerate().any(|(i, o)| options[..i].iter().any(|p| p.value == o.value)) =>
+            {
+                Err("the option values must be unique".into())
+            }
+            ControlKind::Text { max_len } if !(1..=4096).contains(max_len) => {
+                Err("the text length limit must be 1 to 4096".into())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What a control holds.

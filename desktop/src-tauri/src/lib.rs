@@ -73,6 +73,8 @@ pub fn run_with(extensions: Extensions) {
             commands::settings::read_autostart_log,
             commands::policy::get_policy_stop,
             commands::policy::acknowledge_policy_stop,
+            commands::policy::list_controls,
+            commands::policy::ext_invoke,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Herd")
