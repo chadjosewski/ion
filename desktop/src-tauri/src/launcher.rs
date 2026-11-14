@@ -888,6 +888,22 @@ mod tests {
         assert!(fs::read_to_string(&path).unwrap().contains("[herd] Cannot read the policy stop record; no engine started."));
     }
 
+    #[test]
+    fn a_stop_record_logs_no_text_it_cannot_show() {
+        use crate::launch_policy::stop_record::{read_at, write_at};
+        let dir = TempDir::new("launcher-stop-time");
+        let record = dir.path().join("policy-stop.json");
+        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), preset_id: "p1".into(),
+            stopped_at: "2026\n[herd] Engine started; launcher owns its lifetime.\u{202e}".into(), reason: StopReason::new("Example stop.") };
+        write_at(&record, &stop).unwrap();
+        let path = dir.path().join("autostart.log");
+        let mut log = File::create(&path).unwrap();
+        assert_eq!(latch_step(read_at(&record), "00ff", &mut log), Some(EXIT_REFUSED));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.lines().count() == 1 && text.starts_with("[herd] Cannot read the policy stop record;")
+            && !text.contains("Engine started") && !text.contains('\u{202e}'), "{text:?}");
+    }
+
     #[tokio::test]
     async fn a_launch_policy_that_cannot_be_read_in_time_refuses() {
         fn hangs(_: &std::collections::BTreeSet<String>) -> Option<crate::launch_policy::Decision> {

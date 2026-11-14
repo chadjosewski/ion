@@ -41,14 +41,18 @@ pub(crate) fn record_path() -> HerdResult<PathBuf> {
 /// The record at `path`, or None when nothing is there. Every other read or
 /// parse failure is an error, never None, so an unreadable record still
 /// refuses. A link to a missing file is an error too, and so is a record of
-/// another version (it may come from a newer build) or one whose reason
-/// fails validation.
+/// another version (it may come from a newer build), one whose reason fails
+/// validation, or one whose `stopped_at` holds a character that is not
+/// `decision::showable`, since the launcher writes it into its log.
 pub(crate) fn read_at(path: &Path) -> Result<Option<PolicyStop>, String> {
     match fs::read(path) {
         Ok(bytes) => {
             let stop: PolicyStop =
                 serde_json::from_slice(&bytes).map_err(|_| UNREADABLE.to_string())?;
-            if stop.version != RECORD_VERSION || stop.reason.validate().is_err() {
+            if stop.version != RECORD_VERSION
+                || stop.reason.validate().is_err()
+                || !stop.stopped_at.chars().all(super::decision::showable)
+            {
                 return Err(UNREADABLE.to_string());
             }
             Ok(Some(stop))
@@ -155,6 +159,22 @@ mod tests {
         }
         fs::write(&path, record(1, r#"{"headline":"Example stop."}"#)).unwrap();
         assert!(matches!(latch(read_at(&path), "00ff"), Latch::Stopped(_)));
+    }
+    #[test]
+    fn a_record_whose_stop_time_cannot_be_shown_is_unreadable() {
+        let dir = TempDir::new("policy-stop-time");
+        let path = dir.path().join(STOP_RECORD);
+        // A hand edit that would forge a log line, or reverse the rest of it.
+        let read: Vec<String> = ["2026\n[herd] Engine started; launcher owns its lifetime.", "2026-11-13T10:00:00Z\u{202e}"]
+            .into_iter()
+            .filter(|stopped_at| {
+                let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), preset_id: "p1".into(), stopped_at: (*stopped_at).into(), reason: StopReason::new("Example stop.") };
+                write_at(&path, &stop).unwrap();
+                !matches!(latch(read_at(&path), "00ff"), Latch::Unreadable)
+            })
+            .map(|stopped_at| format!("{stopped_at:?}"))
+            .collect();
+        assert!(read.is_empty(), "{read:#?}");
     }
     #[test]
     fn an_unreadable_record_refuses_until_acknowledged() {
