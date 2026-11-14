@@ -43,7 +43,9 @@ setup debug
 for mode in malformed panic-admission; do   # debug builds unwind, so a panic is caught and refuses
   [ "$(run debug $mode --serve-preset check)" = 6 ] || fail "$mode must exit 6 before start"
   [ ! -e "$home/engine.pid" ] || fail "$mode started an engine"; done
-start slow; sleep 25
+start slow; timed_out='^\[herd] Not started yet: A launch policy extension did not answer in time\.'
+for _ in $(seq 450); do grep -q "$timed_out" "$data/logs/autostart.log" 2>/dev/null && break; sleep 0.1; done   # its call times out at 30 s
+grep -q "$timed_out" "$data/logs/autostart.log" 2>/dev/null || fail "a provider that does not answer within 30 s must refuse the start; no 'did not answer in time' line was logged within 45 s"
 [ ! -e "$home/engine.pid" ] || fail "a slow provider let an engine start"
 stop_bg; [ "$status" = 0 ] || fail "a stop while a provider is slow must exit 0"
 [ "$(run debug watch-panic --serve-preset check)" = 7 ] || fail "a watch that dies must stop its engine with exit 7"

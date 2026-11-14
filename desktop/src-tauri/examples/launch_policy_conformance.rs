@@ -4,7 +4,7 @@ use herd_lib::launch_policy::{Admission, Decision, LaunchView, Provider, Runtime
 struct Conformance(&'static str);
 impl Provider for Conformance { fn extension_id(&self) -> &str { "conformance.check" } fn surface_version(&self) -> u32 { SURFACE_VERSION } }
 impl Admission for Conformance { fn decide(&self, _: &LaunchView) -> Decision { match self.0 {
-    "refuse" => Decision::refuse("Refused by the conformance check."), "malformed" => Decision::refuse(""),
+    "refuse" => Decision::refuse("Refused by the conformance check."), "malformed" => Decision::admit_watched(""),
     "slow" => { std::thread::sleep(Duration::from_secs(60)); Decision::admit() },
     "panic-admission" => panic!("conformance: admission panic"), _ => Decision::admit() } } }
 impl RuntimeWatch for Conformance { fn watch(&self, ctx: WatchContext) -> WatchEnd {
