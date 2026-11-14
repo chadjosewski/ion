@@ -49,12 +49,16 @@ interface Props {
   disabled?: boolean;
   /** A launch check finding on this field; shown when the field has no error of its own. */
   mark?: string | null;
+  /** The input's id, for a label's htmlFor. */
+  id?: string;
+  /** Id of the element that describes the input. */
+  describedBy?: string;
 }
 
 /** A whole-number input. It keeps what was typed, passes on only values within
  *  its bounds and says under the field why anything else is refused, so a
  *  negative or fractional number never reaches the backend as a serde error. */
-export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark }: Props) {
+export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark, id, describedBy }: Props) {
   const [text, setText] = useState(() => format(value));
   const [error, setError] = useState(() => boundsError(value, bounds));
   const [shown, setShown] = useState(value);
@@ -88,6 +92,8 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
   return (
     <>
       <input
+        id={id}
+        aria-describedby={describedBy}
         type="number"
         min={bounds.min}
         max={bounds.max}

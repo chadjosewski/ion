@@ -46,4 +46,7 @@ const groups = [{ extension_id: "example.policy", problem: "Control \"Bad Key\":
   { key: "flavor", label: "Flavor", help: "", kind: { type: "choice", options: [{ value: "plain", label: "Plain" }] }, default: null, restart: "next_request", provenance: null }] }];
 const html = renderToStaticMarkup(createElement(ExtensionControlsView, { groups, values, onChange() {}, onValidity() {} }));
 for (const text of [/Example level\./, /\(Settings\)/, /needs restart/, /next request/, /Plain/, /invalid key/, /value="2"/]) assert.match(html, text);
+assert.match(html, /<label for="ext-example\.policy-level"/);
+assert.match(html, /<input id="ext-example\.policy-level" aria-describedby="ext-example\.policy-level-help"/);
+assert.match(html, /<div id="ext-example\.policy-level-help"/);
 console.log("extension control checks passed");

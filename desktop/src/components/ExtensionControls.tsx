@@ -47,6 +47,8 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
           onChange={onValue}
           onValidity={onValidity}
           disabled={disabled}
+          id={id}
+          describedBy={described}
         />
       );
     case "number": {
@@ -140,7 +142,7 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
               const id = `ext-${group.extension_id}-${control.key}`;
               return (
                 <div key={control.key}>
-                  <label htmlFor={control.kind.type === "integer" ? undefined : id} className="text-[11px] text-zinc-400 block mb-1.5">
+                  <label htmlFor={id} className="text-[11px] text-zinc-400 block mb-1.5">
                     {control.label}
                     {control.provenance && ` (${PROVENANCE_LABEL[control.provenance]})`}
                     <span className="ml-2 text-[10px] text-zinc-600">
