@@ -639,6 +639,11 @@ mod tests {
             ("'--x\u{200b}y'", "does not accept --x….", &["\u{200b}"]),
             ("'--x\u{2028}y'", "does not accept --x….", &["\u{2028}"]),
             ("'--\u{202e}yek-ipa--'", "does not accept --….", &["\u{202e}", "yek-ipa"]),
+            // And any other format character: a soft hyphen, a deprecated
+            // format control or a tag character.
+            ("'--x\u{ad}y'", "does not accept --x….", &["\u{ad}"]),
+            ("'--x\u{206a}y'", "does not accept --x….", &["\u{206a}"]),
+            ("'--x\u{e0041}y'", "does not accept --x….", &["\u{e0041}"]),
             // A quoted word with a line break shows only up to it.
             ("'--example\n[herd] Engine started; launcher owns its lifetime.'", "does not accept --example….", &["[herd]"]),
             // A long word is cut.

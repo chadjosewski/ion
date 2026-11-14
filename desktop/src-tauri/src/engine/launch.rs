@@ -682,10 +682,10 @@ mod tests {
     #[test]
     fn log_lines_escape_line_separators_and_invisible_format_characters() {
         let mut r = test_resolved();
-        r.groups[2].words = ["--alias", "a\u{2028}[herd] forged", "--alias", "b\u{202e}c"].map(String::from).into();
+        r.groups[2].words = ["--alias", "a\u{2028}[herd] forged", "--alias", "b\u{202e}c", "--alias", "d\u{ad}e\u{e0041}"].map(String::from).into();
         r.inherited.push(("LLAMA_ARG_ALIAS".into(), "x\u{2029}y".into()));
         let lines = assemble(&r).record.log_lines();
-        for line in [r#"Arguments from Extra arguments: --alias "a\u{2028}[herd] forged" --alias "b\u{202e}c""#,
+        for line in [r#"Arguments from Extra arguments: --alias "a\u{2028}[herd] forged" --alias "b\u{202e}c" --alias "d\u{ad}e\u{e0041}""#,
             r#"Environment: inherited LLAMA_ARG_ALIAS="x\u{2029}y""#] {
             assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
         }

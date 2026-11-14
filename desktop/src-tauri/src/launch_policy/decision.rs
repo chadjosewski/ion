@@ -392,27 +392,42 @@ pub(crate) fn shown_text(text: &str) -> String {
     }
 }
 
-/// Whether a message, record or log line may show `c` as it is: false for a
-/// control character (Unicode category Cc), for U+2028 and U+2029, which
-/// end a line, and for the invisible format characters (category Cf) that
-/// reorder or hide text: the bidirectional marks, embeddings, overrides and
-/// isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069),
-/// the zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the
-/// invisible operators (U+2061 to U+2064) and U+180E. Rust's standard
-/// library has no lookup by general category, so the ranges are listed here.
+/// Whether a message, record or log line may show `c` as it is: false for
+/// every character in Unicode's general categories Cc (control, which
+/// `char::is_control` covers), Zl and Zp (U+2028 and U+2029, which end a
+/// line) and Cf (format characters, which can reorder, join, hide or
+/// annotate text, such as the bidirectional controls, the zero-width
+/// characters, the soft hyphen and the tag characters). Rust's standard
+/// library has no lookup by general category, so the Cf ranges are listed
+/// here, as Unicode 16.0 assigns them.
 pub(crate) fn showable(c: char) -> bool {
     !c.is_control()
         && !matches!(
             c,
-            '\u{2028}'
-                | '\u{2029}'
-                | '\u{061C}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
+            // Zl and Zp.
+            '\u{2028}' | '\u{2029}'
+            // Cf, Unicode's format characters.
+            | '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
         )
 }
 
@@ -645,21 +660,34 @@ mod tests {
         assert_eq!(Provenance::ExtraArgsLaunch.label(), "Extra arguments");
     }
     #[test]
-    fn only_controls_line_separators_and_invisible_format_characters_are_not_showable() {
-        for c in ['\0', '\n', '\u{1b}', '\u{7f}', '\u{85}', '\u{9b}', '\u{2028}', '\u{2029}', '\u{061c}', '\u{180e}', '\u{200b}', '\u{200d}',
-            '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{feff}'] {
-            assert!(!showable(c), "{c:?}");
-        }
-        for c in ['a', 'Z', '0', ' ', '-', '_', '=', '"', '…', 'é', 'ß', '中', '\u{2010}', '\u{202f}'] {
-            assert!(showable(c), "{c:?}");
-        }
+    fn only_control_format_and_line_separator_characters_are_not_showable() {
+        // The first and last character of each range of Unicode's Cc, Cf, Zl
+        // and Zp characters.
+        let hidden = ['\0', '\u{1f}', '\u{7f}', '\u{9f}', '\n', '\u{1b}', '\u{85}', '\u{2028}', '\u{2029}',
+            '\u{ad}', '\u{600}', '\u{605}', '\u{61c}', '\u{6dd}', '\u{70f}', '\u{890}', '\u{891}', '\u{8e2}', '\u{180e}',
+            '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2064}', '\u{2066}', '\u{206a}', '\u{206f}',
+            '\u{feff}', '\u{fff9}', '\u{fffb}', '\u{110bd}', '\u{110cd}', '\u{13430}', '\u{1343f}', '\u{1bca0}', '\u{1bca3}',
+            '\u{1d173}', '\u{1d17a}', '\u{e0001}', '\u{e0020}', '\u{e0041}', '\u{e007f}'];
+        let shown = ['a', 'Z', '0', ' ', '-', '_', '=', '"', '…', 'é', 'ß', '中', '\u{606}', '\u{2010}', '\u{202f}', '\u{2070}', '\u{fffc}'];
+        let wrong: Vec<String> = hidden.iter().filter(|&&c| showable(c)).map(|c| format!("{c:?} is showable"))
+            .chain(shown.iter().filter(|&&c| !showable(c)).map(|c| format!("{c:?} is not showable")))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+    #[test]
+    fn shown_text_never_shows_a_character_showable_rejects() {
+        // `{:?}`, which escapes the text, must escape each of them.
+        let raw: Vec<String> = (0..=0x10ffff_u32).filter_map(char::from_u32).filter(|&c| !showable(c))
+            .filter(|&c| shown_text(&format!("x{c}")).contains(c)).map(|c| format!("{c:?}")).collect();
+        assert!(raw.is_empty(), "{raw:?}");
     }
     #[test]
     fn shown_text_escapes_what_it_cannot_show_as_given() {
         // A bidirectional, zero-width or line separator character is escaped
         // like a control character, so it cannot reorder or hide the text.
         let wrong: Vec<String> = [("--x", "--x"), ("a\nb", r#""a\nb""#), ("--x\u{202e}y", r#""--x\u{202e}y""#), ("a\u{2028}b", r#""a\u{2028}b""#),
-            ("x\u{200b}", r#""x\u{200b}""#), ("x\u{2066}", r#""x\u{2066}""#), ("x\u{feff}", r#""x\u{feff}""#), ("x\u{61c}", r#""x\u{61c}""#)]
+            ("x\u{200b}", r#""x\u{200b}""#), ("x\u{2066}", r#""x\u{2066}""#), ("x\u{feff}", r#""x\u{feff}""#), ("x\u{61c}", r#""x\u{61c}""#),
+            ("x\u{ad}", r#""x\u{ad}""#), ("x\u{206a}", r#""x\u{206a}""#), ("x\u{e0041}", r#""x\u{e0041}""#)]
             .into_iter()
             .filter_map(|(text, shown)| { let got = shown_text(text); (got != shown).then(|| format!("{text:?} gives {got:?}")) })
             .collect();
