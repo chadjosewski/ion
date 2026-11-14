@@ -25,7 +25,6 @@ pub(crate) enum ResolveMode {
     /// A start: a missing engine key is created.
     Start,
     /// A check without side effects: nothing is created.
-    #[allow(dead_code)] // the side-effect-free launch check in a later task resolves with it
     Check,
 }
 
@@ -232,8 +231,10 @@ pub(crate) fn assemble_with(
 /// the llama-server's option list is missing; the engine does not take the
 /// option; Herd manages it; the arguments already set it, under any of its
 /// names (MLX: the exact name or `name=`); llama-server would also read it
-/// from an inherited variable, whose value the command line would override;
-/// it has the wrong number of values.
+/// from an inherited variable, whose value the command line would override:
+/// its own, or for a `LLAMA_ARG_<X>` variable also `LLAMA_ARG_NO_<X>`, which
+/// llama.cpp reads as the option turned off; it has the wrong number of
+/// values.
 fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(), &'static str> {
     let option = proposal.option.as_str();
     let words = flatten(&resolved.groups);
@@ -251,7 +252,10 @@ fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(),
                 return Err("already set by this launch");
             }
             let inherited = |env: &str| resolved.inherited.iter().any(|(name, _)| name == env);
-            if spec.env.as_deref().is_some_and(inherited) {
+            let negated = |env: &str| {
+                env.strip_prefix("LLAMA_ARG_").is_some_and(|rest| inherited(&format!("LLAMA_ARG_NO_{rest}")))
+            };
+            if spec.env.as_deref().is_some_and(|env| inherited(env) || negated(env)) {
                 return Err("already set by this launch's environment");
             }
             spec.arity
@@ -293,8 +297,10 @@ pub(crate) fn redacted_word(word: &str) -> String {
 /// `words` with each secret value redacted: the word after `--api-key`,
 /// `--hf-token` or `-hft`, also when that word is one of these options (the
 /// word after it is then hidden too), and the value of their
-/// `<option>=<value>` form, which keeps the option as written. `pending` is
-/// set while such an option still waits for its value.
+/// `<option>=<value>` form, which keeps the option as written. Every other
+/// word keeps only the user information of its URLs redacted
+/// (`without_url_credentials`). `pending` is set while such an option still
+/// waits for its value.
 fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
     words
         .iter()
@@ -307,11 +313,39 @@ fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
                 Some((option, _)) if secret_option(option) => format!("{option}={REDACTED}"),
                 _ => {
                     *pending = secret_option(word);
-                    word.clone()
+                    without_url_credentials(word)
                 }
             }
         })
         .collect()
+}
+
+/// `text` with the user information of each URL in it redacted:
+/// `scheme://userinfo@` becomes `scheme://[redacted]@`, whether or not the
+/// user information holds a `:`. A URL's authority runs from `://` to the
+/// next `/`, `?`, `#`, whitespace or the end, and its user information to
+/// the last `@` in the authority.
+fn without_url_credentials(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let start = at + "://".len();
+        shown.push_str(&rest[..start]);
+        let end = rest[start..]
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .map_or(rest.len(), |length| start + length);
+        let authority = &rest[start..end];
+        match authority.rfind('@') {
+            Some(host) => {
+                shown.push_str(REDACTED);
+                shown.push_str(&authority[host..]);
+            }
+            None => shown.push_str(authority),
+        }
+        rest = &rest[end..];
+    }
+    shown.push_str(rest);
+    shown
 }
 
 /// llama.cpp reads `_` as `-` in a word that starts with `--`, so
@@ -325,13 +359,14 @@ fn secret_option(option: &str) -> bool {
     matches!(option.as_str(), "--api-key" | "--hf-token" | "-hft")
 }
 
-/// A variable's value, redacted when its name says it holds a secret.
+/// A variable's value, redacted when its name says it holds a secret, and
+/// otherwise with the user information of its URLs redacted.
 fn shown_value(name: &str, value: &str) -> String {
     let name = name.to_uppercase();
     if ["KEY", "TOKEN", "SECRET", "PASSWORD"].into_iter().any(|word| name.contains(word)) {
         REDACTED.to_string()
     } else {
-        value.to_string()
+        without_url_credentials(value)
     }
 }
 
@@ -447,9 +482,9 @@ mod tests {
         assert_eq!(llama_config_candidates(true, vars), [PathBuf::from(r"C:\ProgramData").join("llama.cpp").join("config.ini")]);
         assert_eq!(llama_config_candidates(false, vars), [PathBuf::from("/etc/llama.cpp/config.ini"), PathBuf::from("/home/u/.config/llama.cpp/config.ini")]);
         let env = [("LLAMA_ARG_N_GPU_LAYERS", "10"), ("PATH", "/bin"), ("GGML_X", "1"), ("HF_HOME", "/h"), ("MLX_Y", "2"),
-            ("CUDA_VISIBLE_DEVICES", "0"), ("LLAMA_SERVER_ROUTER_PORT", "1")].map(|(k, v)| (OsString::from(k), OsString::from(v)));
+            ("CUDA_VISIBLE_DEVICES", "0"), ("LLAMA_SERVER_ROUTER_PORT", "1"), ("LLAMA_API_KEY", "k")].map(|(k, v)| (OsString::from(k), OsString::from(v)));
         let names = |engine| inherited_env(engine, env.clone()).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
-        assert_eq!(names("llamacpp"), ["CUDA_VISIBLE_DEVICES", "GGML_X", "HF_HOME", "LLAMA_ARG_N_GPU_LAYERS"]);
+        assert_eq!(names("llamacpp"), ["CUDA_VISIBLE_DEVICES", "GGML_X", "HF_HOME", "LLAMA_API_KEY", "LLAMA_ARG_N_GPU_LAYERS"]);
         assert_eq!(names("mlx"), ["HF_HOME", "MLX_Y"]);
         assert_eq!(router_child_notes(|n| (n == "LLAMA_SERVER_CHILD_ROLE").then(|| OsString::from("measure"))),
             ["Removed LLAMA_SERVER_CHILD_ROLE from the engine environment; llama-server reads it as a router child's role."]);
@@ -510,7 +545,78 @@ mod tests {
         }
         r.inherited.push(("LLAMA_ARG_N_PARALLEL".into(), "4".into()));   // the user's value through llama.cpp's env twin
         assert!(assemble_with(&r, &[p("--parallel", &["2"])]).unwrap_err().why.contains("environment"));
+        // llama.cpp reads LLAMA_ARG_NO_<X> as the option set to off.
+        assert!(assemble_with(&r, &[p("--context-shift", &[])]).is_ok());
+        r.inherited.push(("LLAMA_ARG_NO_CONTEXT_SHIFT".into(), "1".into()));
+        assert_eq!(assemble_with(&r, &[p("--context-shift", &[])]).unwrap_err().why, "already set by this launch's environment");
         r.grammar = None;
         assert!(assemble_with(&r, &[p("--parallel", &["2"])]).unwrap_err().why.contains("option list"));
+    }
+    #[test]
+    fn url_credentials_are_redacted_in_the_record_but_not_in_the_command() {
+        let mut r = test_resolved();
+        r.groups[2].words.extend(["--model-url", "https://user:pass@example.invalid/m.gguf", "--model-url=https://tok@example.invalid/x"].map(String::from));
+        r.inherited.push(("HF_ENDPOINT".into(), "https://user:pass@mirror.example.invalid".into()));
+        let launch = assemble(&r);
+        let json = serde_json::to_string(&launch.record).unwrap();
+        let lines = launch.record.log_lines().join("\n");
+        for text in [&json, &lines] {
+            assert!(text.contains("https://[redacted]@example.invalid/m.gguf") && text.contains("--model-url=https://[redacted]@example.invalid/x")
+                && text.contains("https://[redacted]@mirror.example.invalid"), "{text}");
+            assert!(!text.contains("pass") && !text.contains("tok"), "{text}");
+        }
+        let words = args(&launch.command);
+        assert!(words.iter().any(|w| w == "https://user:pass@example.invalid/m.gguf") && words.iter().any(|w| w == "--model-url=https://tok@example.invalid/x"));
+        // Only the user information goes: the path, an '@' after it and a
+        // URL without credentials stay as written.
+        for (word, shown) in [("https://host.invalid/a@b", "https://host.invalid/a@b"), ("file:///m.gguf", "file:///m.gguf"),
+            ("x=https://a:b@one.invalid/p,https://c@two.invalid?q", "x=https://[redacted]@one.invalid/p,https://[redacted]@two.invalid?q"),
+            ("https://u:p@ss@host.invalid#f", "https://[redacted]@host.invalid#f"), ("s3://key@bucket", "s3://[redacted]@bucket")] {
+            assert_eq!(redacted_word(word), shown, "{word}");
+        }
+    }
+    #[test]
+    fn secret_variables_are_redacted_by_any_secret_word_in_any_case() {
+        let mut r = test_resolved();
+        r.inherited.extend([("LLAMA_API_KEY", "value-one"), ("EXAMPLE_SECRET", "value-two"), ("EXAMPLE_PASSWORD", "value-three"), ("example_token", "value-four")]
+            .map(|(name, value)| (name.to_string(), value.to_string())));
+        r.env.push(EnvChange::Set("EXAMPLE_KEY_FILE".into(), "value-five".into()));
+        let record = assemble(&r).record;
+        let json = serde_json::to_string(&record).unwrap();
+        let lines = record.log_lines().join("\n");
+        for value in ["value-one", "value-two", "value-three", "value-four", "value-five"] {
+            assert!(!json.contains(value) && !lines.contains(value), "{value}: {json}");
+        }
+        assert!(lines.contains("inherited example_token=[redacted]") && lines.contains("set EXAMPLE_KEY_FILE=[redacted]"), "{lines}");
+    }
+    #[test]
+    fn mlx_proposals_use_its_option_table() {
+        let mut r = test_resolved();
+        r.rule = ProposalRule::Mlx;
+        r.groups[2].words = ["--temp", "0.7", "--top-p=0.9"].map(String::from).into();
+        let p = |option: &str, values: &[&str]| AppliedProposal { extension_id: "example.advisor".into(), option: option.into(),
+            values: values.iter().map(|v| v.to_string()).collect(), reason: "example".into() };
+        let launch = assemble_with(&r, &[p("--max-tokens", &["256"])]).unwrap();
+        let words = args(&launch.command);
+        assert!(words.iter().position(|w| w == "--max-tokens") < words.iter().position(|w| w == "--temp"));
+        assert_eq!(launch.record.args[2].provenance, Provenance::Extension);
+        // MLX's option table leaves out the options Herd manages, so those
+        // are not options of this engine.
+        for (option, values, why) in [("--temp", vec!["0.5"], "already set by this launch"), ("--top-p", vec!["0.5"], "already set by this launch"),
+            ("--port", vec!["1"], "not an option of this engine"), ("--model", vec!["m"], "not an option of this engine"),
+            ("--not-an-option", vec![], "not an option of this engine"), ("--trust-remote-code", vec!["1"], "wrong number of values"),
+            ("--max-tokens", vec![], "wrong number of values")] {
+            assert_eq!(assemble_with(&r, &[p(option, &values)]).unwrap_err().why, why, "{option}");
+        }
+    }
+    #[test]
+    fn herd_manages_the_engine_key_options() {
+        let mut r = test_resolved();
+        r.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
+        r.groups[2].words = ["--alias", "x"].map(String::from).into();
+        let p = |option: &str| AppliedProposal { extension_id: "example.advisor".into(), option: option.into(), values: vec!["k".into()], reason: "example".into() };
+        for option in ["--api-key", "--api_key", "--api-key-file"] {
+            assert_eq!(assemble_with(&r, &[p(option)]).unwrap_err().why, "managed by Herd", "{option}");
+        }
     }
 }

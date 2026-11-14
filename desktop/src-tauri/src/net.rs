@@ -175,10 +175,13 @@ fn require_key(args: &[String], grammar: Option<&OptionGrammar>) -> HerdResult<(
         if content.len() as u64 > MAX_KEY_FILE || content.contains(&0) {
             return Err(missing());
         }
+        // llama-server keeps a line as a key only when it is not empty and
+        // does not start with '#', a comment; with no key left it serves
+        // without authentication.
         if std::str::from_utf8(&content)
             .map_err(|_| missing())?
             .lines()
-            .any(|line| !line.trim().is_empty())
+            .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
         {
             return Ok(());
         }
@@ -486,6 +489,27 @@ mod tests {
         assert!(require_key(&args, None).is_err());
         std::fs::write(&path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
         assert!(require_key(&args, None).is_err());
+    }
+
+    #[test]
+    fn a_key_file_of_comments_holds_no_key() {
+        // llama-server skips empty lines and lines that start with '#', and
+        // with no key left it serves without authentication.
+        let dir = TempDir::new("bind-key-comments");
+        let path = dir.path().join("key.txt");
+        let args = words(&["--api-key-file", path.to_str().unwrap()]);
+        let mut command = tokio::process::Command::new("does-not-exist-test-engine");
+        command.args(["--host", "0.0.0.0", "--port", "8080"]).args(&args);
+        std::fs::write(&path, "# only a comment\n\n").unwrap();
+        let err = require_key(&args, None).unwrap_err().to_string();
+        assert!(err.contains("requires a verifiable engine API key"), "{err}");
+        assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_err());
+        for content in ["# note\nsk-example\n", " #x"] {
+            std::fs::write(&path, content).unwrap();
+            assert!(require_key(&args, None).is_ok(), "{content:?}");
+            #[cfg(not(target_os = "macos"))]
+            assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_ok(), "{content:?}");
+        }
     }
 
     #[test]
