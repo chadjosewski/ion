@@ -60,8 +60,10 @@ impl Drop for TaskAllocation {
 }
 
 /// The Program Files folder, from Windows' known folders. Standard users
-/// cannot create anything in it. The ProgramFiles environment variable is
-/// never read, because any user can change it.
+/// cannot create anything in it. Herd itself never reads the ProgramFiles or
+/// SystemDrive variables, which any user can change. Whether
+/// SHGetKnownFolderPath follows a changed process environment is not
+/// verified yet: the maintainer checks it on Windows before release.
 pub(super) fn program_files() -> Result<PathBuf, String> {
     let mut raw: *mut u16 = null_mut();
     let status = unsafe {

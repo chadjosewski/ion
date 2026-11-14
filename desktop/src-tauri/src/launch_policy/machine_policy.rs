@@ -123,8 +123,10 @@ pub(crate) fn policy_path() -> Result<PathBuf, String> {
 
 /// Where this computer's launch policy file lives: `Herd` in the Program
 /// Files folder that Windows reports, where standard users cannot create a
-/// folder or a file. The ProgramFiles environment variable is never read,
-/// because any user can change it.
+/// folder or a file. Herd itself never reads the ProgramFiles or SystemDrive
+/// variables, which any user can change. Whether the known-folder call
+/// follows a changed process environment is not verified yet: the
+/// maintainer checks it on Windows before release.
 #[cfg(windows)]
 pub(crate) fn policy_path() -> Result<PathBuf, String> {
     windows::program_files().map(|folder| folder.join("Herd").join(POLICY_FILE))
@@ -222,16 +224,17 @@ fn unix_protected(subject: &str, meta: &std::fs::Metadata, owner: u32) -> Result
 }
 
 /// Runs `ext`'s machine policy check on a blocking thread and waits up to
-/// `READ_TIMEOUT` for it. `Ok(None)` allows the start and `Ok(Some(refusal))`
-/// refuses it; a check that panics refuses too. `Err` means the check did
-/// not finish in time.
+/// `timeout` for it (`READ_TIMEOUT` outside tests). `Ok(None)` allows the
+/// start and `Ok(Some(refusal))` refuses it; a check that panics refuses
+/// too. `Err` means the check did not finish in time.
 pub(crate) async fn decide_in_time(
     ext: &Extensions,
+    timeout: Duration,
 ) -> Result<Option<Decision>, tokio::time::error::Elapsed> {
     let check = ext.machine_policy.unwrap_or(machine_decision);
     let present = ext.extension_ids();
     let checked =
-        tokio::time::timeout(READ_TIMEOUT, tokio::task::spawn_blocking(move || check(&present)))
+        tokio::time::timeout(timeout, tokio::task::spawn_blocking(move || check(&present)))
             .await?;
     Ok(checked.unwrap_or_else(|_| Some(unread_policy())))
 }
@@ -239,7 +242,12 @@ pub(crate) async fn decide_in_time(
 /// The refusal from `ext`'s machine policy, if any. A check that does not
 /// finish within `READ_TIMEOUT` refuses.
 pub(crate) async fn refusal(ext: &Extensions) -> Option<Decision> {
-    decide_in_time(ext).await.unwrap_or_else(|_| Some(unread_policy()))
+    refusal_within(ext, READ_TIMEOUT).await
+}
+
+/// `refusal`, waiting up to `timeout` for the check.
+async fn refusal_within(ext: &Extensions, timeout: Duration) -> Option<Decision> {
+    decide_in_time(ext, timeout).await.unwrap_or_else(|_| Some(unread_policy()))
 }
 
 /// Herd's refusal when it could not finish reading the policy.
@@ -371,18 +379,24 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new("machine-policy");
         let (root, owner) = (dir.path(), unsafe { libc::geteuid() });
-        let (folder, file) = (root.join("herd"), root.join("herd").join(POLICY_FILE));
+        // Two folders between the file and stop_at, so the walk must go past the first.
+        let (above, folder) = (root.join("a"), root.join("a").join("herd"));
+        let file = folder.join(POLICY_FILE);
         let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
         mode(root, 0o755);
         assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Absent)));
-        fs::create_dir(&folder).unwrap();
+        fs::create_dir_all(&folder).unwrap();
         fs::write(&file, br#"{"version":1,"required":["example.policy"]}"#).unwrap();
-        mode(&folder, 0o755); mode(&file, 0o644);
+        mode(&above, 0o755); mode(&folder, 0o755); mode(&file, 0o644);
         assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Requires(_))));
         assert!(read_policy_unix(&file, owner + 1, root).is_err(), "wrong owner");
         mode(&file, 0o664); assert!(read_policy_unix(&file, owner, root).is_err(), "group-writable file");
+        mode(&file, 0o646); assert!(read_policy_unix(&file, owner, root).is_err(), "file writable by others");
         mode(&file, 0o644); mode(&folder, 0o777); assert!(read_policy_unix(&file, owner, root).is_err(), "writable folder");
-        mode(&folder, 0o755);
+        mode(&folder, 0o757); assert!(read_policy_unix(&file, owner, root).is_err(), "folder writable by others");
+        mode(&folder, 0o755); mode(&above, 0o777); assert!(read_policy_unix(&file, owner, root).is_err(), "writable folder above the parent");
+        mode(&above, 0o755);
+        assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Requires(_))));
         std::os::unix::fs::symlink(&file, folder.join("link.json")).unwrap();
         assert!(read_policy_unix(&folder.join("link.json"), owner, root).is_err(), "symlink");
     }
@@ -391,6 +405,10 @@ mod tests {
         use acl_rules::*;
         assert!(!grants_tampering(0x0012_00A9, false) && grants_tampering(0x0000_0002, false) && !grants_tampering(0x0000_0006, true));
         for mask in [0x0001_0000, 0x0000_0040, 0x0004_0000, 0x0008_0000, 0x1000_0000] { assert!(grants_tampering(mask, true), "{mask:#x}"); }
+        // Every right that changes a file: write and append data, extended attributes, attributes,
+        // delete, the DACL, the owner, and the generic all and write rights.
+        for mask in [0x2, 0x4, 0x10, 0x100, 0x1_0000, 0x4_0000, 0x8_0000, 0x1000_0000, 0x4000_0000] { assert!(grants_tampering(mask, false), "{mask:#x}"); }
+        assert_eq!(ace_problem(0, 0, false, 0x4_0000, false), Some(WRITABLE), "write the DACL");
         assert_eq!(TRUSTED_SIDS[1], "S-1-5-32-544");
         assert_eq!(ace_problem(0, 0x08, false, 0x2, false), None, "inherit-only");
         assert_eq!(ace_problem(0, 0, true, 0x001F_01FF, false), None, "trusted account");
@@ -419,6 +437,22 @@ mod tests {
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("example.other")), "a start with no providers is refused");
         let save = crate::commands::server::check_config(&ext, config, Purpose::Save, None).await.unwrap();
         assert_eq!(save, Decision::admit(), "a save skips the machine policy, which never blocks saving");
+    }
+    fn panics(_: &BTreeSet<String>) -> Option<Decision> { panic!("conformance: machine policy panic") }
+    fn hangs(_: &BTreeSet<String>) -> Option<Decision> { std::thread::sleep(std::time::Duration::from_secs(1)); None }
+    #[tokio::test]
+    async fn a_policy_check_that_panics_or_does_not_finish_refuses() {
+        use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let request = Request { config, purpose: Purpose::Start, replacing: None };
+        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let ext = Extensions { machine_policy: Some(panics), ..Extensions::none() };
+        let verdict = admit_by(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
+        assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("cannot be used")), "a check that panics refuses");
+        let ext = Extensions { machine_policy: Some(hangs), ..Extensions::none() };
+        let refused = refusal_within(&ext, std::time::Duration::from_millis(50)).await.expect("a check that does not finish refuses");
+        assert!(refused.headline.contains("cannot be used") && refused.findings[0].text.contains("could not finish reading"), "{refused:?}");
+        assert!(decide_in_time(&ext, std::time::Duration::from_millis(50)).await.is_err(), "the caller learns that the check ran out of time");
     }
     struct TooNew;
     impl crate::launch_policy::Provider for TooNew { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { crate::launch_policy::SURFACE_VERSION + 1 } }

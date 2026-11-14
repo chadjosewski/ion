@@ -16,11 +16,15 @@ pub(crate) const STOP_RECORD: &str = "policy-stop.json";
 /// The error for a record that cannot be read, whatever the cause.
 const UNREADABLE: &str = "the policy stop record cannot be read";
 
+/// The record version this build writes and reads.
+pub(crate) const RECORD_VERSION: u8 = 1;
+
 /// A launch stopped by policy, as the launcher recorded it. The launcher
 /// refuses every launch with this `fingerprint` until the record is
 /// acknowledged, which removes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct PolicyStop {
     pub version: u8,
     pub fingerprint: String,
@@ -36,10 +40,19 @@ pub(crate) fn record_path() -> HerdResult<PathBuf> {
 
 /// The record at `path`, or None when nothing is there. Every other read or
 /// parse failure is an error, never None, so an unreadable record still
-/// refuses. A link to a missing file is an error too.
+/// refuses. A link to a missing file is an error too, and so is a record of
+/// another version (it may come from a newer build) or one whose reason
+/// fails validation.
 pub(crate) fn read_at(path: &Path) -> Result<Option<PolicyStop>, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| UNREADABLE.to_string()),
+        Ok(bytes) => {
+            let stop: PolicyStop =
+                serde_json::from_slice(&bytes).map_err(|_| UNREADABLE.to_string())?;
+            if stop.version != RECORD_VERSION || stop.reason.validate().is_err() {
+                return Err(UNREADABLE.to_string());
+            }
+            Ok(Some(stop))
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound && nothing_at(path) => Ok(None),
         Err(_) => Err(UNREADABLE.to_string()),
     }
@@ -128,6 +141,20 @@ mod tests {
         assert!(matches!(latch(Ok(Some(stop.clone())), "00ff"), Latch::Stopped(_)));
         assert!(matches!(latch(Ok(Some(stop)), "0100"), Latch::Clear) && matches!(latch(Ok(None), "00ff"), Latch::Clear));
         assert!(matches!(latch(Err("the policy stop record cannot be read".into()), "00ff"), Latch::Unreadable));
+    }
+    #[test]
+    fn a_record_of_another_version_or_with_a_bad_reason_is_unreadable() {
+        let dir = TempDir::new("policy-stop-invalid");
+        let path = dir.path().join(STOP_RECORD);
+        let record = |version: u8, reason: &str| format!(r#"{{"version":{version},"fingerprint":"00ff","preset_id":"p1","stopped_at":"2026-11-13T10:00:00Z","reason":{reason}}}"#);
+        // A newer build's record, a reason with no headline, and a headline that would split a log line.
+        for text in [record(2, r#"{"headline":"Example stop."}"#), record(1, "{}"), record(1, r#"{"headline":"Example\nstop."}"#)] {
+            fs::write(&path, &text).unwrap();
+            assert!(read_at(&path).is_err(), "{text}");
+            assert!(matches!(latch(read_at(&path), "00ff"), Latch::Unreadable), "{text}");
+        }
+        fs::write(&path, record(1, r#"{"headline":"Example stop."}"#)).unwrap();
+        assert!(matches!(latch(read_at(&path), "00ff"), Latch::Stopped(_)));
     }
     #[test]
     fn an_unreadable_record_refuses_until_acknowledged() {

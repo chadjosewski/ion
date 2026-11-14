@@ -15,13 +15,31 @@ use super::{Provider, RuntimeWatch};
 #[cfg(test)]
 use std::time::Duration;
 
+/// Who calls for a watch's stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopKind {
+    /// The watch asked for it with `WatchEnd::Stop`; a reason that fails
+    /// validation is Herd's `stop_unreadable`.
+    Requested,
+    /// Herd's own stop, `watch_stopped`: the watch ended before its server,
+    /// panicked or could not start.
+    WatchFailed,
+}
+
+/// A stop that the end of a watch calls for.
+#[derive(Debug)]
+pub(crate) struct WatchStop {
+    pub(crate) kind: StopKind,
+    pub(crate) reason: StopReason,
+}
+
 /// The watches of one server.
 pub(crate) struct WatchSet {
     /// Tells the watches that their server has ended.
     end: Arc<EndSignal>,
     /// One message from each watch as it ends: the stop it asks for, or
     /// Herd's stop because it failed; None when it ended with the server.
-    ends: mpsc::UnboundedReceiver<Option<StopReason>>,
+    ends: mpsc::UnboundedReceiver<Option<WatchStop>>,
 }
 
 impl WatchSet {
@@ -30,12 +48,28 @@ impl WatchSet {
         Arc::clone(&self.end)
     }
 
+    /// The reason of the first stop (`next_watch_stop`).
+    pub(crate) async fn next_stop(&mut self) -> Option<StopReason> {
+        self.next_watch_stop().await.map(|stop| stop.reason)
+    }
+
     /// The first stop a watch asks for, or that Herd makes because a watch
     /// failed; None once every watch has ended with the server. Cancel-safe,
     /// so it may be a `select!` branch: dropping it loses no stop.
-    pub(crate) async fn next_stop(&mut self) -> Option<StopReason> {
+    pub(crate) async fn next_watch_stop(&mut self) -> Option<WatchStop> {
         while let Some(end) = self.ends.recv().await {
-            if let Some(reason) = end {
+            if let Some(stop) = end {
+                return Some(stop);
+            }
+        }
+        None
+    }
+
+    /// The reason of a stop a watch has already asked for, without waiting:
+    /// reads every message that is there and passes over Herd's own stops.
+    pub(crate) fn try_requested_stop(&mut self) -> Option<StopReason> {
+        while let Ok(end) = self.ends.try_recv() {
+            if let Some(WatchStop { kind: StopKind::Requested, reason }) = end {
                 return Some(reason);
             }
         }
@@ -69,7 +103,7 @@ pub(crate) fn start_watches(
         if started.is_err() {
             // A watch that cannot start stops its server, as one that ends
             // early does, so the server never runs unwatched.
-            let _ = tx.send(Some(watch_stopped(&registered.id)));
+            let _ = tx.send(Some(WatchStop { kind: StopKind::WatchFailed, reason: watch_stopped(&registered.id) }));
         }
     }
     Some(WatchSet { end, ends })
@@ -79,18 +113,21 @@ pub(crate) fn start_watches(
 /// that reason; None means the watch ended with the server. `ended` tells
 /// whether the server had ended when the watch returned. The id replaces
 /// any source the watch gave before the reason is checked.
-fn stop_for(id: &str, watched: std::thread::Result<WatchEnd>, ended: bool) -> Option<StopReason> {
+fn stop_for(id: &str, watched: std::thread::Result<WatchEnd>, ended: bool) -> Option<WatchStop> {
     match watched {
-        Ok(WatchEnd::Stop(mut reason)) => Some({
+        Ok(WatchEnd::Stop(mut reason)) => {
             reason.source = Some(id.to_string());
-            match reason.validate() {
+            let reason = match reason.validate() {
                 Ok(()) => reason,
                 Err(_) => stop_unreadable(id),
-            }
-        }),
+            };
+            Some(WatchStop { kind: StopKind::Requested, reason })
+        }
         Ok(WatchEnd::ServerEnded) if ended => None,
         // A panic, or an end before the server's.
-        Ok(WatchEnd::ServerEnded) | Err(_) => Some(watch_stopped(id)),
+        Ok(WatchEnd::ServerEnded) | Err(_) => {
+            Some(WatchStop { kind: StopKind::WatchFailed, reason: watch_stopped(id) })
+        }
     }
 }
 
@@ -134,5 +171,24 @@ mod tests {
         // Herd replaces whatever source the watch gave before it checks the reason.
         let long = first_stop(StopReason { source: Some("x".repeat(300)), ..StopReason::new("Example stop.") }).await;
         assert_eq!((long.headline.as_str(), long.source.as_deref()), ("Example stop.", Some("example.watch")));
+    }
+    #[tokio::test]
+    async fn a_stop_says_whether_the_watch_asked_for_it() {
+        assert_eq!(set("stop").next_watch_stop().await.unwrap().kind, StopKind::Requested);
+        let unreadable = Extensions::none().with_watch(Arc::new(Returns(StopReason::new(""))));
+        let stop = start_watches(&unreadable, 1, None, Arc::new(LaunchView::for_test()), Decision::admit()).unwrap().next_watch_stop().await.unwrap();
+        assert_eq!(stop.kind, StopKind::Requested, "an unreadable reason is still the watch's own stop");
+        for failed in ["panic", "early"] { assert_eq!(set(failed).next_watch_stop().await.unwrap().kind, StopKind::WatchFailed, "{failed}"); }
+    }
+    #[test]
+    fn only_a_requested_stop_is_taken_without_waiting() {
+        let (tx, ends) = mpsc::unbounded_channel();
+        let mut watches = WatchSet { end: Arc::new(EndSignal::new()), ends };
+        assert!(watches.try_requested_stop().is_none(), "nothing there yet");
+        let stop = |kind, headline| Some(WatchStop { kind, reason: StopReason::new(headline) });
+        for end in [None, stop(StopKind::WatchFailed, "Herd's stop."), stop(StopKind::Requested, "Example stop.")] { tx.send(end).unwrap(); }
+        assert_eq!(watches.try_requested_stop().map(|r| r.headline), Some("Example stop.".to_string()));
+        tx.send(stop(StopKind::WatchFailed, "Herd's stop.")).unwrap();
+        assert!(watches.try_requested_stop().is_none(), "Herd's own stop is not a requested one");
     }
 }

@@ -4,10 +4,12 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::launch_policy::stop_record;
-use crate::launch_policy::watch::WatchSet;
+use crate::launch_policy::stop_record::{self, PolicyStop};
+use crate::launch_policy::watch::{StopKind, WatchSet, WatchStop};
 use crate::launch_policy::{Extensions, StopReason};
+use crate::HerdError;
 
 pub(crate) const FILE_WAIT_SECS: u64 = 300;
 const LOG_LIMIT: u64 = 10 * 1024 * 1024;
@@ -107,6 +109,7 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
     if mode == Mode::AcknowledgePolicyStop {
         let cleared = stop_record::record_path().and_then(|path| stop_record::clear_at(&path));
         if cleared.is_err() {
+            let _ = writeln!(log, "[herd] Could not remove the policy stop record.");
             return Some(1);
         }
         let _ = writeln!(log, "[herd] Policy stop acknowledged.");
@@ -265,7 +268,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     use crate::engine::{ActiveEngine, InferenceEngine};
     use crate::launch_policy::machine_policy;
     use crate::launch_policy::pipeline::{self, Request, Verdict};
-    use crate::launch_policy::stop_record::{latch, launch_fingerprint, read_at, record_path, write_at, Latch, PolicyStop};
+    use crate::launch_policy::stop_record::{launch_fingerprint, read_at, record_path, write_at, RECORD_VERSION};
     use crate::launch_policy::watch::start_watches;
     use crate::launch_policy::Purpose;
     use std::process::Stdio;
@@ -285,20 +288,8 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         log_refusal(log, &crate::launch_policy::decision::registration_problem(problem));
         return EXIT_REFUSED;
     }
-    match cancellable(stop, machine_policy::decide_in_time(ext)).await {
-        None => return 0,
-        Some(Ok(None)) => {}
-        Some(Ok(Some(decision))) => {
-            log_refusal(log, &decision);
-            return EXIT_REFUSED;
-        }
-        Some(Err(_)) => {
-            let _ = writeln!(
-                log,
-                "[herd] Could not read this computer's launch policy in time; no engine started."
-            );
-            return EXIT_REFUSED;
-        }
+    if let Some(code) = machine_policy_step(ext, log, stop, machine_policy::READ_TIMEOUT).await {
+        return code;
     }
     let preset_id = id.clone();
     let preset = match cancellable(stop, async {
@@ -418,20 +409,9 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     // A launch that was stopped by policy stays refused until the stop is
     // acknowledged. It is compared as configured, without proposals.
     let fp = launch_fingerprint(&assemble(&resolved).record, &config.extensions, &resolved.settings_extensions);
-    match latch(record_path().map_err(|e| e.to_string()).and_then(|p| read_at(&p)), &fp) {
-        Latch::Clear => {}
-        Latch::Stopped(stopped) => {
-            let _ = writeln!(
-                log,
-                "[herd] This launch was stopped by policy at {}: {} Acknowledge the stop in Herd's Settings, run herd --acknowledge-policy-stop, or change the preset.",
-                stopped.stopped_at, stopped.reason.headline
-            );
-            return EXIT_REFUSED;
-        }
-        Latch::Unreadable => {
-            let _ = writeln!(log, "[herd] Cannot read the policy stop record; no engine started. Acknowledge the stop in Herd's Settings or run herd --acknowledge-policy-stop.");
-            return EXIT_REFUSED;
-        }
+    let record = record_path().map_err(|e| e.to_string()).and_then(|p| read_at(&p));
+    if let Some(code) = latch_step(record, &fp, log) {
+        return code;
     }
     let request = Request { config, purpose: Purpose::Start, replacing: None };
     let mut admitted = match admit_with_recheck(stop, log, ext.recheck_window(), RECHECK_INTERVAL, || {
@@ -445,8 +425,8 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
             log_refusal(log, &decision);
             return EXIT_REFUSED;
         }
-        Some(Verdict::Failed(_)) => {
-            let _ = writeln!(log, "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
+        Some(Verdict::Failed(error)) => {
+            let _ = writeln!(log, "{}", failed_launch_line(&error));
             return 4;
         }
         Some(Verdict::PrepareTimedOut) => {
@@ -483,12 +463,12 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         }
     };
     // Each watch runs from here until the engine has ended.
-    let mut watches = start_watches(ext, 1, child.id(), launch, decision);
+    let mut watches = start_watches(ext, next_server_id(), child.id(), launch, decision);
     let _ = writeln!(log, "[herd] Engine started; launcher owns its lifetime.");
     let (code, reason) = wait_for_engine(&mut child, stop, log, watches.as_mut()).await;
     if let Some(reason) = reason {
         let stopped = PolicyStop {
-            version: 1,
+            version: RECORD_VERSION,
             fingerprint: fp,
             preset_id,
             stopped_at: chrono::Utc::now().to_rfc3339(),
@@ -513,6 +493,85 @@ fn log_refusal(log: &mut File, decision: &crate::launch_policy::Decision) {
     }
 }
 
+/// Logs a stop by policy: its headline, then each finding.
+fn log_policy_stop(log: &mut File, reason: &StopReason) {
+    let _ = writeln!(log, "[herd] Stopped by policy: {}", reason.headline);
+    for finding in &reason.findings {
+        let _ = writeln!(log, "[herd]   {}: {}", finding.field, finding.text);
+    }
+}
+
+/// This computer's launch policy, checked with up to `timeout` to read it:
+/// the exit code when the launcher ends here (0 when Stop arrived), with
+/// the refusal logged, or None to go on.
+async fn machine_policy_step(
+    ext: &Extensions,
+    log: &mut File,
+    stop: &mut Stop,
+    timeout: std::time::Duration,
+) -> Option<i32> {
+    use crate::launch_policy::machine_policy;
+    match cancellable(stop, machine_policy::decide_in_time(ext, timeout)).await {
+        None => Some(0),
+        Some(Ok(None)) => None,
+        Some(Ok(Some(decision))) => {
+            log_refusal(log, &decision);
+            Some(EXIT_REFUSED)
+        }
+        Some(Err(_)) => {
+            let _ = writeln!(
+                log,
+                "[herd] Could not read this computer's launch policy in time; no engine started."
+            );
+            Some(EXIT_REFUSED)
+        }
+    }
+}
+
+/// The policy-stop record's latch for the launch with `fingerprint`, given
+/// the record as `read_at` returned it: `EXIT_REFUSED`, with the reason
+/// logged, when the record stopped this launch or cannot be read; None to go
+/// on.
+fn latch_step(
+    record: Result<Option<PolicyStop>, String>,
+    fingerprint: &str,
+    log: &mut File,
+) -> Option<i32> {
+    use crate::launch_policy::stop_record::{latch, Latch};
+    match latch(record, fingerprint) {
+        Latch::Clear => None,
+        Latch::Stopped(stopped) => {
+            let _ = writeln!(
+                log,
+                "[herd] This launch was stopped by policy at {}: {} Acknowledge the stop in Herd's Settings, run herd --acknowledge-policy-stop, or change the preset.",
+                stopped.stopped_at, stopped.reason.headline
+            );
+            Some(EXIT_REFUSED)
+        }
+        Latch::Unreadable => {
+            let _ = writeln!(log, "[herd] Cannot read the policy stop record; no engine started. Acknowledge the stop in Herd's Settings or run herd --acknowledge-policy-stop.");
+            Some(EXIT_REFUSED)
+        }
+    }
+}
+
+/// The log line for a launch whose final command failed Herd's key check:
+/// the check's own reason, which names an option but never a value, or the
+/// general line for any other error.
+fn failed_launch_line(error: &HerdError) -> String {
+    match error {
+        HerdError::Server(why) => format!("[herd] Refused prepared launch: {why}"),
+        _ => "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.".into(),
+    }
+}
+
+/// Herd's id for the next engine this launcher starts. On macOS one launcher
+/// makes up to four attempts, and every start gets a new id.
+fn next_server_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 fn files_available(model: &str) -> Option<()> {
     #[cfg(target_os = "macos")]
     {
@@ -532,34 +591,46 @@ fn files_available(model: &str) -> Option<()> {
 
 /// Supervises the engine until it exits, Stop arrives or a watch stops it.
 /// Returns the launcher's exit code, with the reason when policy stopped
-/// the engine.
+/// the engine. A stop a watch asked for wins over the engine's own exit,
+/// also when the exit comes first; Herd's own stop for a failed watch does
+/// not, when the engine had already exited.
 async fn wait_for_engine(
     child: &mut tokio::process::Child,
     stop: &mut Stop,
     log: &mut File,
-    watches: Option<&mut WatchSet>,
+    mut watches: Option<&mut WatchSet>,
 ) -> (i32, Option<StopReason>) {
     enum Ended {
         Stopped,
         Exited(io::Result<std::process::ExitStatus>),
-        Policy(StopReason),
+        Policy(WatchStop),
     }
     let end = watches.as_ref().map(|watches| watches.end_signal());
-    // Never ready without watches, nor once every watch has ended quietly.
-    let policy_stop = async move {
-        match watches {
-            Some(watches) => match watches.next_stop().await {
-                Some(reason) => reason,
+    let ended = {
+        // Never ready without watches, nor once every watch has ended quietly.
+        let policy_stop = async {
+            match watches.as_deref_mut() {
+                Some(watches) => match watches.next_watch_stop().await {
+                    Some(stop) => stop,
+                    None => std::future::pending().await,
+                },
                 None => std::future::pending().await,
-            },
-            None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled(stop) => Ended::Stopped,
+            status = child.wait() => Ended::Exited(status),
+            stop = policy_stop => Ended::Policy(stop),
         }
     };
-    let ended = tokio::select! {
-        biased;
-        _ = cancelled(stop) => Ended::Stopped,
-        status = child.wait() => Ended::Exited(status),
-        reason = policy_stop => Ended::Policy(reason),
+    // A watch that saw the engine end before Herd did is not a policy stop.
+    let ended = match ended {
+        Ended::Policy(stop) if stop.kind == StopKind::WatchFailed => match child.try_wait() {
+            Ok(Some(status)) => Ended::Exited(Ok(status)),
+            _ => Ended::Policy(stop),
+        },
+        other => other,
     };
     let (code, reason) = match ended {
         Ended::Exited(Ok(status)) => {
@@ -580,16 +651,18 @@ async fn wait_for_engine(
                 }
                 (None, None) => {}
             }
+            // A stop a watch had already asked for still stops this launch.
+            if let Some(reason) = watches.as_deref_mut().and_then(WatchSet::try_requested_stop) {
+                log_policy_stop(log, &reason);
+                return (EXIT_POLICY_STOP, Some(reason));
+            }
             return (engine_exit_code(status.code()), None);
         }
         Ended::Exited(Err(_)) => (1, None),
         Ended::Stopped => (0, None),
-        Ended::Policy(reason) => {
-            let _ = writeln!(log, "[herd] Stopped by policy: {}", reason.headline);
-            for finding in &reason.findings {
-                let _ = writeln!(log, "[herd]   {}: {}", finding.field, finding.text);
-            }
-            (EXIT_POLICY_STOP, Some(reason))
+        Ended::Policy(stop) => {
+            log_policy_stop(log, &stop.reason);
+            (EXIT_POLICY_STOP, Some(stop.reason))
         }
     };
     // Child::kill includes wait/reaping. The retained child, not a port or an
@@ -796,6 +869,56 @@ mod tests {
     }
 
     #[test]
+    fn refusals_and_policy_stops_keep_their_exit_codes() {
+        // The systemd unit's RestartPreventExitStatus=2 4 5 6 7 names these numbers.
+        assert_eq!((EXIT_REFUSED, EXIT_POLICY_STOP), (6, 7));
+    }
+
+    #[test]
+    fn the_latch_refuses_the_stopped_launch_and_an_unreadable_record() {
+        let dir = TempDir::new("launcher-latch");
+        let path = dir.path().join("autostart.log");
+        let mut log = File::create(&path).unwrap();
+        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), preset_id: "p1".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        assert_eq!(latch_step(Ok(Some(stop.clone())), "00ff", &mut log), Some(6));
+        assert!(fs::read_to_string(&path).unwrap().contains("[herd] This launch was stopped by policy at 2026-11-13T10:00:00Z: Example stop."));
+        assert_eq!(latch_step(Ok(Some(stop)), "0100", &mut log), None, "another launch goes on");
+        assert_eq!(latch_step(Ok(None), "00ff", &mut log), None);
+        assert_eq!(latch_step(Err("the policy stop record cannot be read".into()), "00ff", &mut log), Some(6));
+        assert!(fs::read_to_string(&path).unwrap().contains("[herd] Cannot read the policy stop record; no engine started."));
+    }
+
+    #[tokio::test]
+    async fn a_launch_policy_that_cannot_be_read_in_time_refuses() {
+        fn hangs(_: &std::collections::BTreeSet<String>) -> Option<crate::launch_policy::Decision> {
+            std::thread::sleep(Duration::from_secs(1));
+            None
+        }
+        let ext = Extensions { machine_policy: Some(hangs), ..Extensions::none() };
+        let dir = TempDir::new("launcher-policy-timeout");
+        let path = dir.path().join("autostart.log");
+        let mut log = File::create(&path).unwrap();
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        assert_eq!(machine_policy_step(&ext, &mut log, &mut stop, Duration::from_millis(50)).await, Some(EXIT_REFUSED));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[herd] Could not read this computer's launch policy in time; no engine started."), "{text}");
+    }
+
+    #[test]
+    fn a_failed_key_check_logs_its_reason() {
+        let named = HerdError::Server("Cannot verify the engine key: this llama-server does not accept --foo. Correct or remove it in Extra arguments.".into());
+        assert_eq!(failed_launch_line(&named), "[herd] Refused prepared launch: Cannot verify the engine key: this llama-server does not accept --foo. Correct or remove it in Extra arguments.");
+        assert_eq!(failed_launch_line(&HerdError::System("x".into())),
+            "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
+    }
+
+    #[test]
+    fn every_engine_start_gets_a_new_server_id() {
+        let (first, second) = (next_server_id(), next_server_id());
+        assert!(first >= 1 && second > first, "{first} {second}");
+    }
+
+    #[test]
     fn acknowledging_a_policy_stop_is_its_own_exact_mode() {
         assert_eq!(args(&["--acknowledge-policy-stop"]), Mode::AcknowledgePolicyStop);
         assert_eq!(args(&["--acknowledge-policy-stop", "p1"]), Mode::Invalid);
@@ -826,5 +949,67 @@ mod tests {
         let (code, reason) = wait_for_engine(&mut child, &mut stop, &mut log, Some(&mut watches)).await;
         assert!(code == EXIT_POLICY_STOP && reason.is_some() && child.try_wait().unwrap().is_some());
         assert!(fs::read_to_string(dir.path().join("log")).unwrap().contains("[herd] Stopped by policy: Example stop."));
+    }
+
+    /// A watch that ends at once: "early" returns ServerEnded, which Herd
+    /// turns into its own stop; "stop" asks for a stop.
+    #[cfg(target_os = "linux")]
+    struct EndsAtOnce(&'static str);
+    #[cfg(target_os = "linux")]
+    impl Provider for EndsAtOnce { fn extension_id(&self) -> &str { "example.watch" } fn surface_version(&self) -> u32 { 1 } }
+    #[cfg(target_os = "linux")]
+    impl RuntimeWatch for EndsAtOnce { fn watch(&self, _: WatchContext) -> WatchEnd {
+        if self.0 == "stop" { WatchEnd::Stop(StopReason::new("Example stop.")) } else { WatchEnd::ServerEnded } } }
+    /// An engine that exits with code 3 once its stdin closes, watched by
+    /// `watch`, after the watch's end is queued. This thread blocks until
+    /// then, so the runtime handles no event meanwhile: on Linux,
+    /// `Child::wait` learns of the exit only when the runtime next runs.
+    #[cfg(target_os = "linux")]
+    async fn exited_engine(watch: &'static str) -> (tokio::process::Child, WatchSet) {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "read line; exit 3"]).stdin(std::process::Stdio::piped());
+        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd)).await.unwrap();
+        let ext = Extensions::none().with_watch(Arc::new(EndsAtOnce(watch)));
+        let watches = start_watches(&ext, 1, child.id(), Arc::new(LaunchView::for_test()), Decision::admit()).unwrap();
+        drop(child.stdin.take());
+        let pid = child.id().unwrap();
+        let started = std::time::Instant::now();
+        let zombie = || fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')));
+        while !zombie() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the engine did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));   // the watch thread queues its end meanwhile
+        (child, watches)
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_engine_that_exits_first_is_not_stopped_by_policy() {
+        let _forks = crate::commands::server::FORKS.read().await;
+        let dir = TempDir::new("launcher-engine-first");
+        let mut log = File::create(dir.path().join("log")).unwrap();
+        // Herd's own stop for the watch that ended early is queued before the
+        // runtime sees the exit, so the select! sees it first.
+        let (mut child, mut watches) = exited_engine("early").await;
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let (code, reason) = wait_for_engine(&mut child, &mut stop, &mut log, Some(&mut watches)).await;
+        let text = fs::read_to_string(dir.path().join("log")).unwrap();
+        assert!(code == 1 && reason.is_none(), "{code}: {text}");
+        assert!(text.contains("[herd] Engine exited with code 3.") && !text.contains("Stopped by policy"), "{text}");
+    }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_the_watch_asked_for_wins_over_the_engine_exit() {
+        let _forks = crate::commands::server::FORKS.read().await;
+        let dir = TempDir::new("launcher-stop-pending");
+        let mut log = File::create(dir.path().join("log")).unwrap();
+        let (mut child, mut watches) = exited_engine("stop").await;
+        // Let the runtime see the exit, so the engine's end comes first.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let (code, reason) = wait_for_engine(&mut child, &mut stop, &mut log, Some(&mut watches)).await;
+        let text = fs::read_to_string(dir.path().join("log")).unwrap();
+        assert!(code == EXIT_POLICY_STOP && reason.is_some_and(|r| r.headline == "Example stop."), "{code}: {text}");
+        assert!(text.contains("[herd] Engine exited with code 3.") && text.contains("[herd] Stopped by policy: Example stop."), "{text}");
     }
 }
