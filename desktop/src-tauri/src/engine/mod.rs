@@ -46,8 +46,19 @@ pub(crate) trait InferenceEngine {
     /// Recommended models offered in the download panel.
     fn catalog() -> Vec<CatalogEntry>;
 
-    /// HTTP path that answers 2xx once the model is loaded and serving.
-    fn readiness_path() -> &'static str;
+    /// How Herd decides the model is loaded and serving.
+    fn readiness() -> Readiness;
+}
+
+/// How an engine proves it is ready to serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    /// `GET` this path answers 2xx.
+    Get(&'static str),
+    /// A one-token completion succeeds; `/health` answering 503 means the
+    /// engine can no longer serve.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX uses it
+    Completion,
 }
 
 #[cfg(target_os = "macos")]

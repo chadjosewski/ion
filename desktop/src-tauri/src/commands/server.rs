@@ -12,7 +12,7 @@ use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
-use crate::engine::{ActiveEngine, InferenceEngine};
+use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
 use crate::launch_policy::pipeline::{self, Admitted, Request, Verdict};
 use crate::launch_policy::watch::{start_watches, WatchSet};
 use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
@@ -36,6 +36,11 @@ const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
 
 /// Large models can take many minutes to load from disk.
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// One completion request may wait this long for a loading model.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Pauses between failed completion rounds; the last one repeats.
+const COMPLETION_BACKOFF: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5)];
 
 /// A listener answers a loopback connect at once; this only bounds odd hosts
 /// (slow name lookups, unroutable addresses).
@@ -803,8 +808,94 @@ async fn stop_owned_child(child: &mut Child, mode: StopMode) -> (Option<ExitStat
     (child.wait().await.ok(), true)
 }
 
-/// Readiness probe: poll the engine's health endpoint until it answers 2xx,
-/// the server is no longer starting (stopping or gone), or we give up.
+/// How a readiness wait ended.
+pub(crate) enum ReadyEnd {
+    Ready,
+    /// The engine's `/health` answered 503.
+    Failed,
+    /// The server is no longer the one starting.
+    Superseded,
+    /// The deadline passed.
+    GaveUp,
+}
+
+/// The one-token request that proves a model serves.
+fn completion_body(model: &str) -> serde_json::Value {
+    serde_json::json!({"model": model, "messages": [{"role": "user", "content": "."}], "max_tokens": 1, "stream": false})
+}
+
+/// Probe `base` one request at a time until the engine is ready, a MLX-style
+/// `/health` answers 503, `still_starting` turns false, or `deadline` passes.
+async fn wait_until_ready<S, F>(
+    readiness: Readiness,
+    base: &str,
+    model: &str,
+    backoff: &[Duration],
+    deadline: tokio::time::Instant,
+    mut still_starting: S,
+) -> ReadyEnd
+where
+    S: FnMut() -> F,
+    F: std::future::Future<Output = bool>,
+{
+    let client = match reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return ReadyEnd::GaveUp,
+    };
+    let mut round = 0usize;
+    loop {
+        if !still_starting().await {
+            return ReadyEnd::Superseded;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return ReadyEnd::GaveUp;
+        }
+        let pause = match readiness {
+            Readiness::Get(path) => {
+                let answered = matches!(
+                    client.get(format!("{base}{path}")).timeout(HEALTH_TIMEOUT).send().await,
+                    Ok(r) if r.status().is_success()
+                );
+                if answered {
+                    return ReadyEnd::Ready;
+                }
+                Duration::from_millis(500)
+            }
+            Readiness::Completion => {
+                let health = client.get(format!("{base}/health")).timeout(HEALTH_TIMEOUT).send().await;
+                if matches!(health, Ok(r) if r.status().as_u16() == 503) {
+                    return ReadyEnd::Failed;
+                }
+                let completed = matches!(
+                    client
+                        .post(format!("{base}/v1/chat/completions"))
+                        .timeout(COMPLETION_TIMEOUT)
+                        .json(&completion_body(model))
+                        .send()
+                        .await,
+                    Ok(r) if r.status().is_success()
+                );
+                if completed {
+                    return ReadyEnd::Ready;
+                }
+                backoff
+                    .get(round.min(backoff.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or(Duration::from_millis(500))
+            }
+        };
+        round += 1;
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Readiness probe: wait until the engine is ready, the server is no longer
+/// starting (stopping or gone), or we give up. An engine whose `/health`
+/// answers 503 is stopped with a Herd reason.
 fn spawn_readiness_probe(
     app: AppHandle,
     slot: Arc<Mutex<ServerSlot>>,
@@ -812,37 +903,32 @@ fn spawn_readiness_probe(
     config: ServerConfig,
 ) {
     tokio::spawn(async move {
-        let url = format!(
-            "{}{}",
-            server_url(&config.host, config.port),
-            ActiveEngine::readiness_path()
-        );
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => return,
-        };
-        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
-        while tokio::time::Instant::now() < deadline {
-            if !slot.lock().await.is_starting(id) {
-                return;
-            }
-            let answered = matches!(
-                client.get(&url).send().await,
-                Ok(r) if r.status().is_success()
-            );
-            if answered {
+        let end = wait_until_ready(
+            ActiveEngine::readiness(),
+            &server_url(&config.host, config.port),
+            &config.model_path,
+            &COMPLETION_BACKOFF,
+            tokio::time::Instant::now() + READY_TIMEOUT,
+            || {
+                let slot = slot.clone();
+                async move { slot.lock().await.is_starting(id) }
+            },
+        )
+        .await;
+        match end {
+            ReadyEnd::Ready => {
                 // The port was free at spawn, so this is our child's answer,
                 // provided the watcher has not reaped it in the meantime.
                 let mut slot = slot.lock().await;
                 if slot.mark_ready(id) {
                     let _ = app.emit("server://ready", slot.snapshot());
                 }
-                return;
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            ReadyEnd::Failed => {
+                let reason = crate::launch_policy::decision::engine_cannot_serve();
+                let _ = stop_with(&app, &app.state::<AppState>(), StopRequest::Policy { id, reason }).await;
+            }
+            ReadyEnd::Superseded | ReadyEnd::GaveUp => {}
         }
     });
 }
@@ -1092,6 +1178,52 @@ pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_ne
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers scripted statuses on sequential connections; returns the port, the most requests open at once, and the request lines.
+    async fn scripted(health: u16, completions: Vec<(u16, u64)>) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, peak, seen) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (peak2, seen2, script) = (peak.clone(), seen.clone(), Arc::new(Mutex::new(completions.into_iter())));
+        tokio::spawn(async move { loop {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let (open, peak, seen, script) = (open.clone(), peak2.clone(), seen2.clone(), script.clone());
+            tokio::spawn(async move {
+                peak.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let (status, delay) = if line.starts_with("GET /health") { (health, 0) } else { script.lock().await.next().unwrap_or((200, 0)) };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                seen.lock().await.push(line);
+                open.fetch_sub(1, Ordering::SeqCst);   // before the answer, so the client's next request never overlaps
+                let _ = socket.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await;
+            });
+        } });
+        (port, peak, seen)
+    }
+    #[tokio::test]
+    async fn mlx_readiness_needs_a_completion_and_never_overlaps_probes() {
+        let (port, peak, seen) = scripted(200, vec![(503, 0), (503, 0), (200, 300)]).await;
+        let end = wait_until_ready(Readiness::Completion, &format!("http://127.0.0.1:{port}"), "/models/mlx-example", &[Duration::from_millis(10)],
+            tokio::time::Instant::now() + Duration::from_secs(10), || async { true }).await;
+        assert!(matches!(end, ReadyEnd::Ready) && peak.load(std::sync::atomic::Ordering::SeqCst) == 1);
+        assert_eq!(seen.lock().await.iter().filter(|l| l.starts_with("POST /v1/chat/completions")).count(), 3);
+        assert_eq!(completion_body("/models/mlx-example"),
+            serde_json::json!({"model": "/models/mlx-example", "messages": [{"role": "user", "content": "."}], "max_tokens": 1, "stream": false}));
+    }
+    #[tokio::test]
+    async fn mlx_health_503_fails_the_start_and_llama_cpp_keeps_its_health_poll() {
+        let (port, _, _) = scripted(503, vec![]).await;
+        let (base, quick) = (format!("http://127.0.0.1:{port}"), [Duration::from_millis(10)]);
+        let soon = || tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(matches!(wait_until_ready(Readiness::Completion, &base, "m", &quick, soon(), || async { true }).await, ReadyEnd::Failed));
+        assert!(matches!(wait_until_ready(Readiness::Get("/health"), &base, "m", &quick, tokio::time::Instant::now() + Duration::from_millis(300), || async { true }).await, ReadyEnd::GaveUp));
+        assert!(matches!(wait_until_ready(Readiness::Completion, &base, "m", &quick, soon(), || async { false }).await, ReadyEnd::Superseded));
+        assert!(crate::launch_policy::decision::engine_cannot_serve().headline.contains("503"));
+    }
 
     #[test]
     fn saves_are_blocked_only_by_refusals_that_say_so() {

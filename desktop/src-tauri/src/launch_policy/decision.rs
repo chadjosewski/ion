@@ -377,6 +377,14 @@ pub(crate) fn watch_stopped(id: &str) -> StopReason {
     stop_about("A launch policy extension stopped watching this server, so Herd stopped it.", id)
 }
 
+/// The engine's `/health` answered 503, so it can no longer serve.
+pub(crate) fn engine_cannot_serve() -> StopReason {
+    StopReason {
+        source: Some("herd".to_string()),
+        ..StopReason::new("The engine reported that it can no longer serve requests (/health answered 503), so Herd stopped it.")
+    }
+}
+
 /// The watch `id` asked for a stop with a reason that fails validation.
 pub(crate) fn stop_unreadable(id: &str) -> StopReason {
     stop_about("A launch policy extension stopped this server with a reason Herd cannot read.", id)

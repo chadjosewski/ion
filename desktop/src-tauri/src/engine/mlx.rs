@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::launch::{inherited_env, ArgGroup, KeyPlan, ProposalRule, ResolveOptions, Resolved};
-use super::InferenceEngine;
+use super::{InferenceEngine, Readiness};
 use crate::commands::models::{CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::Provenance;
@@ -248,7 +248,7 @@ impl InferenceEngine for Mlx {
         ]
     }
 
-    fn readiness_path() -> &'static str {
-        "/v1/models"
+    fn readiness() -> Readiness {
+        Readiness::Completion
     }
 }

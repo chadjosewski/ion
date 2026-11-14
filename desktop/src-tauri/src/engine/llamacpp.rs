@@ -14,7 +14,7 @@ use super::launch::{
     KeyPlan, ProposalRule, ResolveMode, ResolveOptions, Resolved, ROUTER_CHILD_VARS,
 };
 use super::option_grammar::{definition, OptionGrammar};
-use super::InferenceEngine;
+use super::{InferenceEngine, Readiness};
 use crate::commands::models::{
     is_downloading, is_projector, model_file_name, split_shard, with_suffix, CatalogEntry,
     LocalModel, ModelEntry,
@@ -1197,8 +1197,8 @@ impl InferenceEngine for LlamaCpp {
         ]
     }
 
-    fn readiness_path() -> &'static str {
-        "/health"
+    fn readiness() -> Readiness {
+        Readiness::Get("/health")
     }
 }
 
