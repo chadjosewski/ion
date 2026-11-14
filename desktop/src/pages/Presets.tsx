@@ -9,7 +9,7 @@ import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { DecisionPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
 import { applyAction, applyPatches, blocksSave, formConfig, isRefused, presetConfig, presetForm, type PresetForm } from "../lib/launchPolicy";
-import { launchPreset } from "../lib/presetLaunch";
+import { launchPreset, startPreviousConfig } from "../lib/presetLaunch";
 import { useAppStore } from "../store/appStore";
 
 const blankForm: PresetForm = {
@@ -51,6 +51,7 @@ export function Presets() {
   const [confirmation, setConfirmation] = useState<
     | { action: "save"; form: PresetForm; revision: number }
     | { action: "start"; preset: Preset; revision: number }
+    | { action: "previous"; config: ServerConfig; revision: number }
     | null
   >(null);
   // An invalid number field in the form blocks saving it.
@@ -78,7 +79,9 @@ export function Presets() {
   useEffect(() => { setConfirmation(null); }, [form, pathsRevision, pathsBusy]);
   const currentConfirmation = confirmation && !pathsBusy
     && confirmation.revision === pathsRevision
-    && (confirmation.action === "save"
+    && (confirmation.action === "previous"
+      ? true
+      : confirmation.action === "save"
       ? !hasInvalid && JSON.stringify(confirmation.form) === JSON.stringify(form)
       : JSON.stringify(confirmation.preset) === JSON.stringify(presets.find((p) => p.id === confirmation.preset.id)))
     ? confirmation : null;
@@ -230,13 +233,19 @@ export function Presets() {
     }
   };
 
-  const startPrevious = async (previous: ServerConfig) => {
-    if (useAppStore.getState().serverBusy) return;
+  const startPrevious = async (previous: ServerConfig, confirmed = false) => {
+    if (useAppStore.getState().serverBusy || useAppStore.getState().pathsBusy) return;
+    if (confirmed && currentConfirmation?.action !== "previous") return;
     setServerBusy(true);
     setError(null);
     try {
-      const outcome = await api.startServer(previous);
-      if (isRefused(outcome)) {
+      const outcome = await startPreviousConfig(api, previous, confirmed);
+      if (outcome.kind === "confirm") {
+        setConfirmation({ action: "previous", config: { ...previous }, revision: pathsRevision });
+        return;
+      }
+      setConfirmation(null);
+      if (outcome.kind === "refused") {
         setLaunchDecision({ presetId: "", decision: outcome.decision, previous: null });
         return;
       }
@@ -299,11 +308,14 @@ export function Presets() {
 
       {currentConfirmation && (
         <BindConfirmation
-          host={currentConfirmation.action === "save" ? currentConfirmation.form.host : currentConfirmation.preset.host}
-          port={currentConfirmation.action === "save" ? currentConfirmation.form.port : currentConfirmation.preset.port}
-          action={currentConfirmation.action} busy={saving || serverBusy}
-          onConfirm={() => currentConfirmation.action === "save"
-            ? handleSave(true) : handleLaunch(currentConfirmation.preset, true)}
+          host={currentConfirmation.action === "save" ? currentConfirmation.form.host
+            : currentConfirmation.action === "previous" ? currentConfirmation.config.host : currentConfirmation.preset.host}
+          port={currentConfirmation.action === "save" ? currentConfirmation.form.port
+            : currentConfirmation.action === "previous" ? currentConfirmation.config.port : currentConfirmation.preset.port}
+          action={currentConfirmation.action === "save" ? "save" : "start"} busy={saving || serverBusy}
+          onConfirm={() => currentConfirmation.action === "save" ? handleSave(true)
+            : currentConfirmation.action === "previous" ? startPrevious(currentConfirmation.config, true)
+            : handleLaunch(currentConfirmation.preset, true)}
           onCancel={() => setConfirmation(null)} />
       )}
 
@@ -378,9 +390,9 @@ export function Presets() {
 
             <NonLoopbackWarning host={form.host} isMlx={isMlx} />
 
-            {(formCheck.decision ?? saveDecision) && (
+            {(saveDecision ?? formCheck.decision) && (
               <DecisionPanel
-                decision={(formCheck.decision ?? saveDecision) as Decision}
+                decision={(saveDecision ?? formCheck.decision) as Decision}
                 onAction={onFormAction}
                 onRecheck={formCheck.recheck}
               />

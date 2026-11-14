@@ -49,3 +49,15 @@ export async function launchPreset(
   }
   return { kind: "started" };
 }
+
+/** Starts the previous configuration. A non-loopback bind asks first (`confirm`) unless confirmed. */
+export async function startPreviousConfig(
+  api: Pick<PresetLaunchApi, "startServer">,
+  previous: ServerConfig,
+  confirmed: boolean,
+): Promise<{ kind: "started" } | { kind: "confirm" } | { kind: "refused"; decision: Decision }> {
+  const outcome = await api.startServer(previous, confirmed);
+  if (isBindConfirmation(outcome)) return { kind: "confirm" };
+  if (isRefused(outcome)) return { kind: "refused", decision: outcome.decision };
+  return { kind: "started" };
+}

@@ -35,7 +35,7 @@ async function load(entry) {
 import { readFileSync } from "node:fs";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
-const { launchPreset } = await load("src/lib/presetLaunch.ts");
+const { launchPreset, startPreviousConfig } = await load("src/lib/presetLaunch.ts");
 const { presetForm, formConfig, presetConfig } = await load("src/lib/launchPolicy.ts");
 const { api } = await load("src/api/tauri.ts");
 const refuse = { ...admit, outcome: "refuse", headline: "Refused by policy: example." };
@@ -58,6 +58,15 @@ const previous = { model_path: "/old.gguf", host: "127.0.0.1", port: 8080 };
   assert.deepEqual(order, [["stop"], ["start", false]], "nothing running: no replacement check"); }
 { const { api } = fake({ start: { status: "confirm_nonloopback" } });
   assert.equal((await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, running: true, previous })).kind, "confirm"); }
+{ const { api, order } = fake({ start: { status: "confirm_nonloopback" } });
+  const lan = { ...previous, host: "0.0.0.0" };
+  assert.equal((await startPreviousConfig(api, lan, false)).kind, "confirm", "a non-loopback previous asks first");
+  assert.deepEqual(order, [["start", false]], "nothing more starts"); }
+{ const { api, order } = fake();
+  assert.equal((await startPreviousConfig(api, previous, true)).kind, "started");
+  assert.deepEqual(order, [["start", true]]); }
+{ const { api } = fake({ start: { status: "refused", decision: refuse } });
+  assert.equal((await startPreviousConfig(api, previous, false)).kind, "refused"); }
 assert.deepEqual(config, { model_path: "/m.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
 assert.match(read("../src/pages/Presets.tsx"), /useLaunchCheck\([\s\S]*?settingsRevision/, "the preset form keys its check on Settings saves");
 
@@ -66,4 +75,5 @@ assert.deepEqual(formConfig(presetForm(stored)).extensions, stored.extensions);
 await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, presetForm(stored));
 assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends the stored values back");
 assert.match(read("../src/pages/Presets.tsx"), /setForm\(presetForm\(/);
+assert.match(read("../src/pages/Presets.tsx"), /saveDecision \?\? formCheck\.decision/, "a refused save outranks the live check");
 console.log("preset launch checks passed");
