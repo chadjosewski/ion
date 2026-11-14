@@ -1,4 +1,4 @@
-import type { ExtensionValues } from "../api/tauri";
+import { api, type ControlGroup, type ExtensionValues } from "../api/tauri";
 
 function entry(values: ExtensionValues | undefined, extensionId: string): Record<string, unknown> {
   const own = values?.[extensionId];
@@ -21,4 +21,24 @@ export function withControlValue(
   if (value === null) delete own[key];
   else own[key] = value;
   return { ...values, [extensionId]: own };
+}
+
+/** Why `text` cannot be saved as a number control's value, or null when it can.
+ *  Blank means unset and is valid. */
+export function numberError(text: string, min: number, max: number): string | null {
+  if (text.trim() === "") return null;
+  const n = Number(text);
+  if (!Number.isFinite(n)) return "Numbers only";
+  if (n < min) return `At least ${min}`;
+  if (n > max) return `At most ${max}`;
+  return null;
+}
+
+/** The declared controls for a scope; none when they cannot be listed. */
+export async function loadControls(scope: "launch" | "settings"): Promise<ControlGroup[]> {
+  try {
+    return await api.listControls(scope);
+  } catch {
+    return [];
+  }
 }

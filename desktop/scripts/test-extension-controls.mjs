@@ -32,7 +32,7 @@ async function load(entry) {
   return module.exports;
 }
 
-const { controlValue, withControlValue } = await load("src/lib/extensionControls.ts");
+const { controlValue, withControlValue, numberError, loadControls } = await load("src/lib/extensionControls.ts");
 const values = { "example.policy": { level: 2 }, other: { keep: true } };
 assert.equal(controlValue(values, "example.policy", "level"), 2);
 assert.equal(controlValue(undefined, "example.policy", "level"), undefined);
@@ -49,4 +49,31 @@ for (const text of [/Example level\./, /\(Settings\)/, /needs restart/, /next re
 assert.match(html, /<label for="ext-example\.policy-level"/);
 assert.match(html, /<input id="ext-example\.policy-level" aria-describedby="ext-example\.policy-level-help"/);
 assert.match(html, /<div id="ext-example\.policy-level-help"/);
+
+// Number, Toggle, Choice and Text markup.
+const more = [{ extension_id: "example.policy", problem: null, controls: [
+  { key: "ratio", label: "Ratio", help: "", kind: { type: "number", min: 0.5, max: 2.5 }, default: 1.5, restart: "next_request", provenance: null },
+  { key: "enabled", label: "Enabled", help: "", kind: { type: "toggle" }, default: true, restart: "next_request", provenance: null },
+  { key: "note", label: "Note", help: "", kind: { type: "text", max_len: 12 }, default: null, restart: "next_request", provenance: null }] }];
+const moreHtml = renderToStaticMarkup(createElement(ExtensionControlsView, { groups: more, values: { "example.policy": { ratio: 2, enabled: false, note: "hi" } }, onChange() {}, onValidity() {} }));
+assert.match(moreHtml, /type="number" step="any" min="0\.5" max="2\.5" placeholder="1\.5" aria-invalid="false"[^>]*value="2"/);
+assert.match(moreHtml, /type="checkbox"/);
+assert.doesNotMatch(moreHtml, /checked=""/, "an explicit false stays unchecked despite a true default");
+assert.match(moreHtml, /maxLength="12"[^>]*value="hi"/);
+assert.doesNotMatch(moreHtml, /rose-400/, "valid values show no error");
+
+// What the Number control accepts.
+assert.equal(numberError("", 0.5, 2.5), null, "blank is unset");
+assert.equal(numberError("1.25", 0.5, 2.5), null);
+assert.equal(numberError("0.4", 0.5, 2.5), "At least 0.5");
+assert.equal(numberError("3", 0.5, 2.5), "At most 2.5");
+assert.equal(numberError("abc", 0.5, 2.5), "Numbers only");
+
+// The loader asks once per scope and returns none on a failure.
+const before = calls.length;
+globalThis.fixtureInvoke = async (command, args) => { calls.push({ command, args }); return groups; };
+assert.deepEqual(await loadControls("launch"), groups);
+assert.deepEqual(calls.slice(before), [{ command: "list_controls", args: { scope: "launch" } }]);
+globalThis.fixtureInvoke = async () => { throw new Error("no extension"); };
+assert.deepEqual(await loadControls("settings"), []);
 console.log("extension control checks passed");

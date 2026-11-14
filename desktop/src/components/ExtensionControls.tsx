@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type ControlDescriptor, type ControlGroup, type ExtensionValues } from "../api/tauri";
-import { controlValue, withControlValue } from "../lib/extensionControls";
+import { type ControlDescriptor, type ControlGroup, type ExtensionValues } from "../api/tauri";
+import { controlValue, loadControls, numberError, withControlValue } from "../lib/extensionControls";
 import { PROVENANCE_LABEL } from "../lib/launchPolicy";
 import { IntField } from "./IntField";
 
@@ -24,18 +24,73 @@ interface ControlProps {
   disabled?: boolean;
 }
 
+interface NumberProps {
+  id: string;
+  name: string;
+  min: number;
+  max: number;
+  value: number | null;
+  placeholder?: string;
+  describedBy?: string;
+  onValue: (value: number | null) => void;
+  onValidity: (name: string, valid: boolean) => void;
+  disabled?: boolean;
+}
+
+/** A decimal input that keeps what was typed (like IntField), passes on only
+ *  values within min..max and says under the field why anything else is refused. */
+function NumberControl({ id, name, min, max, value, placeholder, describedBy, onValue, onValidity, disabled }: NumberProps) {
+  const [text, setText] = useState(() => (value === null ? "" : String(value)));
+  const [shown, setShown] = useState(value);
+  // A value set elsewhere (a preset switch, a resync) replaces the text.
+  if (value !== shown) {
+    setShown(value);
+    if (value !== (text.trim() === "" ? null : Number(text))) setText(value === null ? "" : String(value));
+  }
+  const error = numberError(text, min, max);
+  const invalid = error !== null;
+  useEffect(() => {
+    if (!invalid) return;
+    onValidity(name, false);
+    return () => onValidity(name, true);
+  }, [invalid, name, onValidity]);
+
+  const errorId = `${id}-error`;
+  const described = [describedBy, invalid ? errorId : undefined].filter(Boolean).join(" ") || undefined;
+  return (
+    <>
+      <input
+        id={id}
+        type="number"
+        step="any"
+        min={min}
+        max={max}
+        value={text}
+        placeholder={placeholder}
+        aria-describedby={described}
+        aria-invalid={invalid}
+        disabled={disabled}
+        onInput={(e) => {
+          const next = e.currentTarget.value;
+          setText(next);
+          if (numberError(next, min, max) === null) onValue(next.trim() === "" ? null : Number(next));
+        }}
+        className={invalid ? `${INPUT} border-rose-500/50` : INPUT}
+      />
+      {error && (
+        <div id={errorId} className="text-[10px] text-rose-400 mt-1">
+          {error}
+        </div>
+      )}
+    </>
+  );
+}
+
 function Control({ id, extensionId, control, value, onValue, onValidity, disabled }: ControlProps) {
   const { kind } = control;
   const name = `ext:${extensionId}/${control.key}`;
   const described = control.help ? `${id}-help` : undefined;
   const placeholder = control.default == null ? undefined : String(control.default);
-  const [outOfRange, setOutOfRange] = useState(false);
-  useEffect(() => {
-    if (!outOfRange) return;
-    onValidity(name, false);
-    return () => onValidity(name, true);
-  }, [outOfRange, name, onValidity]);
-
   switch (kind.type) {
     case "integer":
       return (
@@ -51,36 +106,21 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
           describedBy={described}
         />
       );
-    case "number": {
-      const bad = outOfRange;
+    case "number":
       return (
-        <input
+        <NumberControl
           id={id}
-          type="number"
-          step="any"
+          name={name}
           min={kind.min}
           max={kind.max}
-          value={typeof value === "number" ? value : ""}
+          value={typeof value === "number" ? value : null}
           placeholder={placeholder}
-          aria-describedby={described}
-          aria-invalid={bad}
+          describedBy={described}
+          onValue={onValue}
+          onValidity={onValidity}
           disabled={disabled}
-          onInput={(e) => {
-            const text = e.currentTarget.value;
-            if (text.trim() === "") {
-              setOutOfRange(false);
-              onValue(null);
-              return;
-            }
-            const n = Number(text);
-            const ok = Number.isFinite(n) && n >= kind.min && n <= kind.max;
-            setOutOfRange(!ok);
-            if (ok) onValue(n);
-          }}
-          className={`${INPUT} ${bad ? "border-rose-500/50" : ""}`}
         />
       );
-    }
     case "toggle":
       return (
         <input
@@ -180,7 +220,7 @@ export function ExtensionControls({
 }: { scope: "launch" | "settings" } & Omit<ViewProps, "groups">) {
   const [groups, setGroups] = useState<ControlGroup[]>([]);
   useEffect(() => {
-    api.listControls(scope).then(setGroups).catch(() => {});
+    loadControls(scope).then(setGroups);
   }, [scope]);
   return <ExtensionControlsView groups={groups} {...rest} />;
 }
