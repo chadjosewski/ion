@@ -508,13 +508,17 @@ fn extension_field(field: &str) -> Option<(&str, &str)> {
     (valid_extension_id(id) && valid_name(key)).then_some((id, key))
 }
 
+/// Why a provider's `text`, named `what`, is invalid, if it is: it holds
+/// fewer than `min` or more than `max` characters, or a character that is
+/// not `showable`, which Herd would otherwise write into a message, record
+/// or log line.
 fn check_text(what: &str, text: &str, min: usize, max: usize) -> Result<(), String> {
     let len = text.chars().count();
     if len < min || len > max {
         return Err(format!("{what} must hold {min} to {max} characters"));
     }
-    if text.chars().any(char::is_control) {
-        return Err(format!("{what} holds a control character"));
+    if !text.chars().all(showable) {
+        return Err(format!("{what} holds a control, format or line-break character"));
     }
     Ok(())
 }
@@ -633,6 +637,14 @@ mod tests {
         let mut many = Decision::refuse("x");
         for _ in 0..4 { many = many.with_action(Action::new("a").set("threads", json!(2))); }
         assert!(many.validate().is_err() && StopReason::new("").validate().is_err());
+        // A format or line separator character fails like a control character:
+        // in a headline, in a finding and in a stop's headline.
+        let texts = ["x\u{202e}y", "x\u{2028}y"];
+        let mut accepted: Vec<String> = texts.iter()
+            .flat_map(|text| [Decision::refuse(*text), Decision::refuse("x").with_finding(Finding::new("ctx_size", *text))])
+            .filter(|d| d.validate().is_ok()).map(|d| format!("{d:?}")).collect();
+        accepted.extend(texts.iter().filter(|text| StopReason::new(**text).validate().is_ok()).map(|text| format!("stop reason {text:?}")));
+        assert!(accepted.is_empty(), "{accepted:#?}");
         // ctx_size and threads are u32 fields of the server config and Settings.
         for field in ["ctx_size", "threads", "settings/ctx_size", "settings/threads"] {
             let set = |value: serde_json::Value| Decision::refuse("x").with_action(Action::new("a").set(field, value)).validate();

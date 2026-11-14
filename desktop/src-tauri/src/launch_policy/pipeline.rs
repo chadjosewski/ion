@@ -14,8 +14,8 @@ use tokio::time::Instant;
 
 use super::decision::{
     option_list_unavailable, proposal_rejected, proposals_conflict, provider_busy,
-    provider_failed, provider_timed_out, provider_unreadable, registration_problem, strictest,
-    watched_without_watch,
+    provider_failed, provider_timed_out, provider_unreadable, registration_problem, showable,
+    strictest, watched_without_watch,
 };
 use super::machine_policy;
 use super::slots::Registered;
@@ -242,21 +242,21 @@ fn too_many(id: &str, option: &str) -> Decision {
 }
 
 /// Why `proposal` is malformed, if it is. The option and the reason reach
-/// Herd's log and refusals, so neither may hold a control character; a
-/// value may hold any character but NUL, since a chat template may span
-/// lines.
+/// Herd's log and refusals, so neither may hold a character that is not
+/// `decision::showable`: a control, format or line-break character; a value
+/// may hold any character but NUL, since a chat template may span lines.
 fn malformed(proposal: &Proposal) -> Option<&'static str> {
     let chars = |text: &str| text.chars().count();
-    let control = |text: &str| text.chars().any(char::is_control);
+    let hidden = |text: &str| !text.chars().all(showable);
     let option = &proposal.option;
-    if option.is_empty() || chars(option) > MAX_OPTION || control(option) {
-        Some("the option is empty, longer than 64 characters or holds a control character")
+    if option.is_empty() || chars(option) > MAX_OPTION || hidden(option) {
+        Some("the option is empty, longer than 64 characters or holds a control, format or line-break character")
     } else if proposal.values.len() > MAX_VALUES {
         Some("more than 8 values")
     } else if proposal.values.iter().any(|value| chars(value) > MAX_VALUE || value.contains('\0')) {
         Some("a value is longer than 4,096 characters or holds NUL")
-    } else if chars(&proposal.reason) > MAX_REASON || control(&proposal.reason) {
-        Some("the reason is longer than 300 characters or holds a control character")
+    } else if chars(&proposal.reason) > MAX_REASON || hidden(&proposal.reason) {
+        Some("the reason is longer than 300 characters or holds a control, format or line-break character")
     } else {
         None
     }
@@ -567,6 +567,16 @@ pub(crate) mod tests {
         // A line break is whitespace too: the option is shown up to it.
         let line = propose(&one(Proposal::new("--para\nllel", Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
         assert!(line.validate().is_ok() && line.findings[0].value.as_deref() == Some("--para…"), "{line:?}");
+        // A format or line separator character refuses like a control character.
+        let mut accepted = Vec::new();
+        for (proposal, part, shown) in [(Proposal::new("--parallel", vec!["2".into()], "two\u{2028}[herd] Started"), "the reason", None),
+            (Proposal::new("--para\u{202e}llel", Vec::new(), "example"), "the option", Some("\"--para\\u{202e}llel\""))] {
+            match propose(&one(proposal), view.clone(), soon()).await {
+                Err(d) if d.validate().is_ok() && d.findings[0].text.contains(part) && (shown.is_none() || d.findings[0].value.as_deref() == shown) => {}
+                other => accepted.push(format!("{other:?}")),
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:#?}");
         // a value may span lines, as a chat template does
         assert!(propose(&one(Proposal::new("--chat-template", vec!["{{ a }}\n{{ b }}".into()], "example")), view, soon()).await.is_ok());
     }
