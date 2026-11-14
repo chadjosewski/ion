@@ -324,18 +324,27 @@ fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
 /// `text` with the user information of each URL in it redacted:
 /// `scheme://userinfo@` becomes `scheme://[redacted]@`, whether or not the
 /// user information holds a `:`. A URL's authority runs from `://` to the
-/// next `/`, `?`, `#`, whitespace or the end, and its user information to
-/// the last `@` in the authority.
+/// next `/`, `?`, `#`, whitespace or the end, or to where the next URL's
+/// scheme (its run of letters, digits, `+`, `-` and `.`) begins, whichever
+/// comes first, so each URL of a list such as `a://h,b://u:p@h` is
+/// scanned. Its user information runs to the last `@` in the authority, so
+/// a `,`, `;` or `@` in it stays hidden.
 fn without_url_credentials(text: &str) -> String {
+    let scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("://") {
         let start = at + "://".len();
         shown.push_str(&rest[..start]);
-        let end = rest[start..]
+        let tail = &rest[start..];
+        let end = tail
             .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
-            .map_or(rest.len(), |length| start + length);
-        let authority = &rest[start..end];
+            .unwrap_or(tail.len());
+        let end = match tail.find("://") {
+            Some(next) if next < end => tail[..next].trim_end_matches(scheme).len(),
+            _ => end,
+        };
+        let authority = &tail[..end];
         match authority.rfind('@') {
             Some(host) => {
                 shown.push_str(REDACTED);
@@ -343,7 +352,7 @@ fn without_url_credentials(text: &str) -> String {
             }
             None => shown.push_str(authority),
         }
-        rest = &rest[end..];
+        rest = &tail[end..];
     }
     shown.push_str(rest);
     shown
@@ -556,8 +565,10 @@ mod tests {
     #[test]
     fn url_credentials_are_redacted_in_the_record_but_not_in_the_command() {
         let mut r = test_resolved();
-        r.groups[2].words.extend(["--model-url", "https://user:pass@example.invalid/m.gguf", "--model-url=https://tok@example.invalid/x"].map(String::from));
+        r.groups[2].words.extend(["--model-url", "https://user:pass@example.invalid/m.gguf", "--model-url=https://tok@example.invalid/x",
+            "x=https://a:b@one.invalid,https://c:d@two.invalid"].map(String::from));
         r.inherited.push(("HF_ENDPOINT".into(), "https://user:pass@mirror.example.invalid".into()));
+        r.inherited.push(("HF_EXAMPLE".into(), "http://proxy.invalid,http://u:p@two.invalid".into()));
         let launch = assemble(&r);
         let json = serde_json::to_string(&launch.record).unwrap();
         let lines = launch.record.log_lines().join("\n");
@@ -565,9 +576,13 @@ mod tests {
             assert!(text.contains("https://[redacted]@example.invalid/m.gguf") && text.contains("--model-url=https://[redacted]@example.invalid/x")
                 && text.contains("https://[redacted]@mirror.example.invalid"), "{text}");
             assert!(!text.contains("pass") && !text.contains("tok"), "{text}");
+            // Each URL of a list, in a word or a variable, loses its own.
+            assert!(text.contains("x=https://[redacted]@one.invalid,https://[redacted]@two.invalid")
+                && text.contains("http://proxy.invalid,http://[redacted]@two.invalid"), "{text}");
         }
         let words = args(&launch.command);
-        assert!(words.iter().any(|w| w == "https://user:pass@example.invalid/m.gguf") && words.iter().any(|w| w == "--model-url=https://tok@example.invalid/x"));
+        assert!(words.iter().any(|w| w == "https://user:pass@example.invalid/m.gguf") && words.iter().any(|w| w == "--model-url=https://tok@example.invalid/x")
+            && words.iter().any(|w| w == "x=https://a:b@one.invalid,https://c:d@two.invalid"));
         // Only the user information goes: the path, an '@' after it and a
         // URL without credentials stay as written.
         for (word, shown) in [("https://host.invalid/a@b", "https://host.invalid/a@b"), ("file:///m.gguf", "file:///m.gguf"),
@@ -575,6 +590,25 @@ mod tests {
             ("https://u:p@ss@host.invalid#f", "https://[redacted]@host.invalid#f"), ("s3://key@bucket", "s3://[redacted]@bucket")] {
             assert_eq!(redacted_word(word), shown, "{word}");
         }
+    }
+    #[test]
+    fn every_url_of_a_list_loses_its_user_information() {
+        // An authority also ends where the next URL's scheme begins, and its
+        // user information runs to its last '@', so a ',', ';' or '@' in the
+        // user information stays hidden.
+        let cases = [
+            ("x=https://a:b@one.invalid,https://c:d@two.invalid", "x=https://[redacted]@one.invalid,https://[redacted]@two.invalid"),
+            ("http://proxy.invalid,http://u:p@two.invalid", "http://proxy.invalid,http://[redacted]@two.invalid"),
+            ("https://a:b@one.invalid;https://c:d@two.invalid", "https://[redacted]@one.invalid;https://[redacted]@two.invalid"),
+            ("https://u:p,q@host.invalid/x", "https://[redacted]@host.invalid/x"),
+            ("https://u:p@q@host.invalid", "https://[redacted]@host.invalid"),
+            ("--alias=a:b@c,d;e", "--alias=a:b@c,d;e"),
+            ("https://host.invalid/a@b", "https://host.invalid/a@b"),
+        ];
+        let wrong: Vec<String> = cases.iter()
+            .filter_map(|&(word, shown)| { let got = redacted_word(word); (got != shown).then(|| format!("{word} gives {got}")) })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
     #[test]
     fn secret_variables_are_redacted_by_any_secret_word_in_any_case() {
