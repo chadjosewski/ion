@@ -489,7 +489,7 @@ pub async fn start_server(
             "server://log",
             LogEvent {
                 stream: "stdout".into(),
-                message: format!("[herd] {note}"),
+                message: crate::engine::launch::note_line(note),
             },
         );
     }

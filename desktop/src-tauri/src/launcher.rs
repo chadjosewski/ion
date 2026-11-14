@@ -435,7 +435,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         }
     };
     for note in &resolved.notes {
-        let _ = writeln!(log, "[herd] {note}");
+        let _ = writeln!(log, "{}", crate::engine::launch::note_line(note));
     }
     for line in admitted.launch().record.log_lines() {
         let _ = writeln!(log, "[herd] {line}");

@@ -145,6 +145,13 @@ pub(crate) fn flatten(groups: &[ArgGroup]) -> Vec<String> {
     groups.iter().flat_map(|group| group.words.iter().cloned()).collect()
 }
 
+/// The server-log line for one of `Resolved::notes`, as the launcher and
+/// the desktop write it: the note as `decision::shown_inline` shows it, so a
+/// path in it stays on the line.
+pub(crate) fn note_line(note: &str) -> String {
+    format!("[herd] {}", crate::launch_policy::decision::shown_inline(note))
+}
+
 /// The command `resolved` describes, and its record: each group's `shown`
 /// words (else its words) with secret values redacted, the engine key as a
 /// Herd group, the variables Herd sets or removes, then the inherited ones,
@@ -692,6 +699,29 @@ mod tests {
         // No character Rust's `{:?}` would escape, quotes and backslashes aside.
         let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
         assert!(lines.iter().all(|line| !line.chars().any(raw)), "{lines:#?}");
+    }
+    #[test]
+    fn a_path_a_variable_name_or_a_note_stays_on_its_own_log_line() {
+        // Each would otherwise start a forged [herd] line, then reverse the rest.
+        let forged = "\n[herd] forged\u{202e}";
+        let mut r = test_resolved();
+        r.program = PathBuf::from(format!("/opt/x{forged}/llama-server"));
+        r.groups[1].note = Some(format!("example{forged}"));
+        r.inherited.push((format!("LLAMA_ARG_X{forged}"), "1".into()));
+        r.config_files.push((PathBuf::from(format!("/home/u{forged}/config.ini")), true));
+        let lines = assemble(&r).record.log_lines();
+        let note = note_line(&format!("llama-server: /opt/x{forged}/llama-server (set in Settings)"));
+        let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
+        let mut wrong: Vec<String> = [r#"Launch: "/opt/x\n[herd] forged\u{202e}/llama-server" (set in Settings)"#,
+            r#"Arguments from Settings: --ctx-size 32768 (example\n[herd] forged\u{202e})"#,
+            r#"Environment: inherited "LLAMA_ARG_X\n[herd] forged\u{202e}"=1"#,
+            r#"config.ini: "/home/u\n[herd] forged\u{202e}/config.ini" (present)"#]
+            .into_iter().filter(|line| !lines.iter().any(|l| l == line)).map(|line| format!("missing {line}")).collect();
+        wrong.extend(lines.iter().filter(|l| l.chars().any(raw)).map(|l| format!("raw {l:?}")));
+        if note != r#"[herd] llama-server: /opt/x\n[herd] forged\u{202e}/llama-server (set in Settings)"# {
+            wrong.push(format!("note {note:?}"));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
     #[test]
     fn secret_variables_are_redacted_by_any_secret_word_in_any_case() {

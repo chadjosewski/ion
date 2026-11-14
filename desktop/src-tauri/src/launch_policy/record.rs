@@ -76,31 +76,37 @@ impl LaunchRecord {
             .collect()
     }
 
-    /// The record as lines for a log, one entry per line.
+    /// The record as lines for a log, one entry per line: the program path,
+    /// each word, each variable's name and value and each config.ini path
+    /// as `shown_word` shows it, and the program's source and each note as
+    /// `decision::shown_inline` does.
     pub fn log_lines(&self) -> Vec<String> {
+        use super::decision::shown_inline;
+        let program = shown_word(&self.program);
         let mut lines = vec![match &self.program_source {
-            Some(source) => format!("Launch: {} ({source})", self.program),
-            None => format!("Launch: {}", self.program),
+            Some(source) => format!("Launch: {program} ({})", shown_inline(source)),
+            None => format!("Launch: {program}"),
         }];
         for group in &self.args {
             let words: Vec<String> = group.words.iter().map(|word| shown_word(word)).collect();
             let mut line = format!("Arguments from {}: {}", group.provenance.label(), words.join(" "));
             if let Some(note) = &group.note {
-                line.push_str(&format!(" ({note})"));
+                line.push_str(&format!(" ({})", shown_inline(note)));
             }
             lines.push(line);
         }
         for var in &self.env {
+            let name = shown_word(&var.name);
             let value = var.value.as_deref().map(shown_word).unwrap_or_default();
             lines.push(match var.action {
-                EnvAction::Set => format!("Environment: set {}={value}", var.name),
-                EnvAction::Removed => format!("Environment: removed {}", var.name),
-                EnvAction::Inherited => format!("Environment: inherited {}={value}", var.name),
+                EnvAction::Set => format!("Environment: set {name}={value}"),
+                EnvAction::Removed => format!("Environment: removed {name}"),
+                EnvAction::Inherited => format!("Environment: inherited {name}={value}"),
             });
         }
         for file in &self.config_files {
             let state = if file.present { "present" } else { "not present" };
-            lines.push(format!("config.ini: {} ({state})", file.path));
+            lines.push(format!("config.ini: {} ({state})", shown_word(&file.path)));
         }
         lines
     }

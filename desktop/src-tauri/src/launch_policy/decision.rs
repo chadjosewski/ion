@@ -392,6 +392,22 @@ pub(crate) fn shown_text(text: &str) -> String {
     }
 }
 
+/// `text` as a log line or message shows it within a sentence: in full and
+/// unquoted, with each character that is not `showable` escaped as
+/// `char::escape_default` writes it (`\n`, `\u{202e}`), so it stays on one
+/// line and nothing in it reorders or hides what the line shows.
+pub(crate) fn shown_inline(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if showable(c) {
+            shown.push(c);
+        } else {
+            shown.extend(c.escape_default());
+        }
+    }
+    shown
+}
+
 /// Whether a message, record or log line may show `c` as it is: false for
 /// every character in Unicode's general categories Cc (control, which
 /// `char::is_control` covers), Zl and Zp (U+2028 and U+2029, which end a
