@@ -267,15 +267,18 @@ pub(crate) fn scan_keys<'a>(
     Ok(found)
 }
 
-/// A word the key check names in a message, as the message shows it: only
-/// up to its first whitespace or control character, so the message stays on
-/// one line, and only up to the end of the longest key or secret option it
-/// starts with (`KEY_OPTIONS`, `engine::launch::SECRET_OPTIONS`), so a value
-/// glued to that option stays hidden (`_` counts as `-` in a word that
-/// starts with `--`, as llama.cpp reads it); with `…` added when anything
-/// was cut, then as `decision::shown_text` writes it, which bounds its
-/// length.
+/// A word the key check names in a message, as the message shows it: with
+/// the user information of its URLs redacted first
+/// (`engine::launch::without_url_credentials`), so no cut can leave part of
+/// one; then only up to its first whitespace or control character, so the
+/// message stays on one line, and only up to the end of the longest key or
+/// secret option it starts with (`KEY_OPTIONS`,
+/// `engine::launch::SECRET_OPTIONS`), so a value glued to that option stays
+/// hidden (`_` counts as `-` in a word that starts with `--`, as llama.cpp
+/// reads it); with `…` added when anything was cut, then as
+/// `decision::shown_text` writes it, which bounds its length.
 fn shown_unknown(word: &str) -> String {
+    let word = crate::engine::launch::without_url_credentials(word);
     let mut end = word
         .find(|c: char| c.is_whitespace() || c.is_control())
         .unwrap_or(word.len());
@@ -623,6 +626,10 @@ mod tests {
             // So does a token glued to a secret option the launch record hides.
             ("--hf-tokenhf_x", "does not accept --hf-token….", &["hf_x", "tokenhf"]),
             ("-hfthf_x", "does not accept -hft….", &["hf_x", "hfthf"]),
+            // URL user information is redacted before anything is cut.
+            ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
+            ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
+            ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
             // A quoted word with a line break shows only up to it.
             ("'--example\n[herd] Engine started; launcher owns its lifetime.'", "does not accept --example….", &["[herd]"]),
             // A long word is cut.

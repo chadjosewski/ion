@@ -919,8 +919,12 @@ mod tests {
     async fn a_failed_key_check_logs_one_line_without_a_glued_key() {
         use crate::launch_policy::pipeline::{admit, Request, Verdict};
         let mut wrong = Vec::new();
-        for (extra, shown) in [("--api-keysk-example", "does not accept --api-key…."),
-            ("--example\n[herd] Engine started; launcher owns its lifetime.", "does not accept --example….")] {
+        for (extra, shown, hidden) in [("--api-keysk-example", "does not accept --api-key….", &["sk-example", "keysk"][..]),
+            ("--example\n[herd] Engine started; launcher owns its lifetime.", "does not accept --example….", &[]),
+            // URL user information is redacted before anything is cut.
+            ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
+            ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
+            ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"])] {
             let mut resolved = crate::engine::launch::test_resolved();
             resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).map(Arc::new);
             resolved.groups[0].words[3] = "0.0.0.0".into();
@@ -934,7 +938,7 @@ mod tests {
             };
             let line = failed_launch_line(&error);
             let one_line = line.lines().count() == 1 && line.matches("[herd]").count() == 1;
-            if !one_line || !line.contains(shown) || line.contains("sk-example") || line.contains("keysk") {
+            if !one_line || !line.contains(shown) || ["sk-example", "keysk"].iter().chain(hidden).any(|value| line.contains(value)) {
                 wrong.push(line);
             }
         }

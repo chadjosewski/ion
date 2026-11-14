@@ -329,7 +329,7 @@ fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
 /// comes first, so each URL of a list such as `a://h,b://u:p@h` is
 /// scanned. Its user information runs to the last `@` in the authority, so
 /// a `,`, `;` or `@` in it stays hidden.
-fn without_url_credentials(text: &str) -> String {
+pub(crate) fn without_url_credentials(text: &str) -> String {
     let scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
