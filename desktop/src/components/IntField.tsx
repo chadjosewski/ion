@@ -47,12 +47,14 @@ interface Props {
   onValidity: (name: string, valid: boolean) => void;
   placeholder?: string;
   disabled?: boolean;
+  /** A launch check finding on this field; shown when the field has no error of its own. */
+  mark?: string | null;
 }
 
 /** A whole-number input. It keeps what was typed, passes on only values within
  *  its bounds and says under the field why anything else is refused, so a
  *  negative or fractional number never reaches the backend as a serde error. */
-export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled }: Props) {
+export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark }: Props) {
   const [text, setText] = useState(() => format(value));
   const [error, setError] = useState(() => boundsError(value, bounds));
   const [shown, setShown] = useState(value);
@@ -95,12 +97,16 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
         placeholder={placeholder}
         onInput={handleInput}
         disabled={disabled}
-        aria-invalid={error !== null}
+        aria-invalid={error !== null || !!mark}
         className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
-          error ? "border-rose-500/50" : "border-zinc-800"
+          error || mark ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
-      {error && <div className="text-[10px] text-rose-400 mt-1">{error}</div>}
+      {error ? (
+        <div className="text-[10px] text-rose-400 mt-1">{error}</div>
+      ) : (
+        mark && <div className="text-[10px] text-rose-400 mt-1">{mark}</div>
+      )}
     </>
   );
 }

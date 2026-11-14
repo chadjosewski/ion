@@ -10,11 +10,13 @@ interface Props {
   disabled?: boolean;
   /** Shown under the fields. */
   note: string;
+  /** Launch check findings by field name. */
+  marks?: Record<string, string>;
 }
 
 /** Per-launch llama.cpp options for the Server page and presets. Blank fields
  *  fall back to Settings, whose values show as placeholders. */
-export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note }: Props) {
+export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note, marks }: Props) {
   const [defaults, setDefaults] = useState<Settings | null>(null);
 
   useEffect(() => {
@@ -35,6 +37,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             onChange={(ctx_size) => onChange({ ctx_size })}
             onValidity={onValidity}
             disabled={disabled}
+            mark={marks?.ctx_size}
           />
         </div>
         <div>
@@ -47,6 +50,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             onChange={(n_gpu_layers) => onChange({ n_gpu_layers })}
             onValidity={onValidity}
             disabled={disabled}
+            mark={marks?.n_gpu_layers}
           />
         </div>
         <div>
@@ -59,6 +63,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             onChange={(threads) => onChange({ threads })}
             onValidity={onValidity}
             disabled={disabled}
+            mark={marks?.threads}
           />
         </div>
       </div>
@@ -72,6 +77,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
           onChange={(extra_args) => onChange({ extra_args })}
           onValidity={onValidity}
           disabled={disabled}
+          mark={marks?.extra_args}
         />
       </div>
       <div className="text-[10px] text-zinc-600">{note}</div>

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type PlatformInfo, type ServerConfig } from "../api/tauri";
+import { api, type Decision, type DecisionAction, type PlatformInfo, type ServerConfig } from "../api/tauri";
 import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirmation";
 import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
+import { DecisionPanel } from "../components/DecisionPanel";
+import { useLaunchCheck } from "../components/useLaunchCheck";
+import { applyAction, applyPatches, blocksSave, blocksStart, fieldMarks, isRefused } from "../lib/launchPolicy";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
@@ -108,6 +111,8 @@ export function Server() {
   const setModels = useAppStore((s) => s.setModels);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const pathsBusy = useAppStore((s) => s.pathsBusy);
+  const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
   const logs = useAppStore((s) => s.logs);
   const clearLogs = useAppStore((s) => s.clearLogs);
   const busy = useAppStore((s) => s.serverBusy);
@@ -133,6 +138,24 @@ export function Server() {
   } | null>(null);
   // The config holds the last valid numbers; an invalid field blocks start and save.
   const [hasInvalid, reportValidity] = useInvalidFields();
+  // A refusal from Start or Save, shown until the config changes.
+  const [startDecision, setStartDecision] = useState<Decision | null>(null);
+  useEffect(() => { setStartDecision(null); }, [config]);
+  const managed = server.phase !== "stopped";
+  const policy = useLaunchCheck(config, { enabled: !managed && !pathsBusy, revision: `${pathsRevision}:${settingsRevision}` });
+  const marks = fieldMarks(policy.decision ?? startDecision);
+  const onAction = async (action: DecisionAction) => {
+    const applied = applyAction(config, action);
+    setConfig(applied.config);
+    if (applied.settings.length > 0) {
+      try {
+        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings));
+        bumpSettingsRevision();
+      } catch (e) {
+        setStartError(String(e));
+      }
+    }
+  };
 
   useEffect(() => { setConfirmation(null); }, [config, savePresetName, pathsRevision, pathsBusy]);
   const currentConfirmation = confirmation && !hasInvalid && !pathsBusy
@@ -200,7 +223,6 @@ export function Server() {
     const box = logsBoxRef.current;
     if (box && followLogs.current) box.scrollTop = box.scrollHeight;
   }, [logs.length, autostartLog.length, autostartLast]);
-  const managed = server.phase !== "stopped";
   const locked = managed || busy || pathsBusy || savingPreset;
   const endpoint = server.config
     ? formatEndpoint(server.config.host, server.config.port)
@@ -225,6 +247,11 @@ export function Server() {
       const outcome = await api.startServer(config, confirmed);
       if (isBindConfirmation(outcome)) {
         setConfirmation({ action: "start", config: { ...config }, name: null, revision: pathsRevision });
+        return;
+      }
+      if (isRefused(outcome)) {
+        setStartDecision(outcome.decision);
+        setConfirmation(null);
         return;
       }
       setConfirmation(null);
@@ -288,6 +315,11 @@ export function Server() {
       );
       if (isBindConfirmation(outcome)) {
         setConfirmation({ action: "save", config: { ...config }, name: savePresetName, revision });
+        return;
+      }
+      if (isRefused(outcome)) {
+        setStartDecision(outcome.decision);
+        setConfirmation(null);
         return;
       }
       setConfirmation(null);
@@ -362,6 +394,9 @@ export function Server() {
           onConfirm={() => currentConfirmation.action === "start" ? handleStart(true) : handleSavePreset(true)}
           onCancel={() => setConfirmation(null)} />
       )}
+
+      {policy.decision && <DecisionPanel decision={policy.decision} onAction={onAction} onRecheck={policy.recheck} />}
+      {startDecision && <DecisionPanel decision={startDecision} onAction={onAction} />}
 
       {display === "autostart" && (
         <div className="bg-gradient-to-br from-cyan-900/20 to-zinc-900 border border-cyan-800/40 rounded-xl p-4 mb-4 flex items-center justify-between gap-4">
@@ -444,8 +479,12 @@ export function Server() {
                   value={config.host}
                   onChange={(e) => setConfig({ host: e.target.value })}
                   disabled={locked}
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50"
+                  aria-invalid={!!marks.host}
+                  className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
+                    marks.host ? "border-rose-500/50" : "border-zinc-800"
+                  }`}
                 />
+                {marks.host && <div className="text-[10px] text-rose-400 mt-1">{marks.host}</div>}
               </div>
               <div>
                 <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
@@ -458,6 +497,7 @@ export function Server() {
                   }}
                   onValidity={reportValidity}
                   disabled={locked}
+                  mark={marks.port}
                 />
               </div>
             </div>
@@ -472,10 +512,11 @@ export function Server() {
                 onValidity={reportValidity}
                 disabled={locked}
                 note="Blank fields use the defaults from Settings. Saved with presets."
+                marks={marks}
               />
             )}
             {platform?.engine === "mlx" && <MlxOptionsFields options={config} onChange={(patch) => setConfig({ ...config, ...patch })}
-              onValidity={reportValidity} disabled={locked} />}
+              onValidity={reportValidity} disabled={locked} marks={marks} />}
           </div>
 
           <div className="pt-4 border-t border-zinc-800 space-y-2">
@@ -502,7 +543,9 @@ export function Server() {
             ) : (
               <button
                 onClick={() => handleStart()}
-                disabled={busy || savingPreset || pathsBusy || currentConfirmation !== null || display === "external" || !config.model_path || hasInvalid}
+                disabled={busy || savingPreset || pathsBusy || currentConfirmation !== null || display === "external" || !config.model_path || hasInvalid
+                  // Policy refusals disable Start here, not through useInvalidFields: hasInvalid also blocks saves, and only a decision with blocks_save may block a save.
+                  || blocksStart(policy.decision)}
                 className="w-full px-4 py-2.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold"
               >
                 {busy ? "Starting..." : "Start server"}
@@ -524,7 +567,7 @@ export function Server() {
             {savePresetName === null ? (
               <button
                 onClick={() => setSavePresetName("")}
-                disabled={pathsBusy || savingPreset || !config.model_path || hasInvalid}
+                disabled={pathsBusy || savingPreset || !config.model_path || hasInvalid || blocksSave(policy.decision)}
                 className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700"
               >
                 Save current config as preset
@@ -542,7 +585,7 @@ export function Server() {
                 />
                 <button
                   onClick={() => handleSavePreset()}
-                  disabled={pathsBusy || savingPreset || currentConfirmation !== null || hasInvalid}
+                  disabled={pathsBusy || savingPreset || currentConfirmation !== null || hasInvalid || blocksSave(policy.decision)}
                   className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
                 >
                   Save

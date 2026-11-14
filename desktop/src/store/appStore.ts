@@ -106,6 +106,9 @@ interface AppState {
   pathsBusy: boolean;
   setPathsBusy: (busy: boolean) => void;
   invalidatePathData: () => number;
+  // A Settings save can change a launch decision, so it keys the Server page's check.
+  settingsRevision: number;
+  bumpSettingsRevision: () => void;
 
   // Catalog + HF auth
   catalog: CatalogEntry[];
@@ -179,6 +182,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     return true;
   },
   pathsRevision: 0,
+  settingsRevision: 0,
+  bumpSettingsRevision: () => set((s) => ({ settingsRevision: s.settingsRevision + 1 })),
   pathsBusy: false,
   setPathsBusy: (pathsBusy) => set({ pathsBusy }),
   invalidatePathData: () => {

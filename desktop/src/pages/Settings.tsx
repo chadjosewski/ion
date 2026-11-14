@@ -113,6 +113,7 @@ export function Settings() {
       // Preserve edits made while the request was in flight; only synchronize
       // the path field, whose editor lives in the separate Paths form.
       setSettings((draft) => draft && { ...draft, llama_server_path: saved.llama_server_path });
+      useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
       setError(String(e));

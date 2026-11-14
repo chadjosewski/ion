@@ -39,6 +39,8 @@ interface Props {
   onValidity: (name: string, valid: boolean) => void;
   placeholder: string;
   disabled?: boolean;
+  /** A launch check finding on this field; shown when the field has no problem of its own. */
+  mark?: string | null;
 }
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
@@ -47,7 +49,7 @@ interface Props {
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
@@ -68,14 +70,15 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value || null)}
         disabled={disabled}
-        aria-invalid={problem !== null}
+        aria-invalid={problem !== null || !!mark}
         className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
-          problem ? "border-rose-500/50" : "border-zinc-800"
+          problem || mark ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
       <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
         {problem ? `These arguments ${problem}` : QUOTING_HINT}
       </div>
+      {!problem && mark && <div className="text-[10px] text-rose-400 mt-1">{mark}</div>}
       {!problem && text === saved && check?.resplit && (
         <ResplitWarning subject="this saved value" resplit={check.resplit} />
       )}
