@@ -23,6 +23,8 @@ export const PROVENANCE_LABEL: Record<Provenance, string> = {
 };
 
 const LAUNCH_FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
+/** The launch fields an action may set, as Herd's decision validation allows them; Settings has no port. */
+const PATCH_FIELDS = ["port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
 const EXTENSION_PREFIX = "extensions/";
 const SETTINGS_PREFIX = "settings/";
 
@@ -73,21 +75,23 @@ export function applyPatches<T extends { extensions?: ExtensionValues }>(
       const own = all[id];
       all[id] = { ...(typeof own === "object" && own !== null ? own : {}), [key]: value };
       out.extensions = all;
-    } else if (LAUNCH_FIELDS.includes(field)) {
+    } else if (PATCH_FIELDS.includes(field)) {
       (out as Record<string, unknown>)[field] = value;
     }
   }
   return out;
 }
 
-/** Applies an action: its launch patches to `config`, its Settings patches returned unprefixed. */
+/** Applies an action: its launch patches to `config`, its Settings patches returned unprefixed.
+ *  Settings patches keep only extension values and the fields Settings has: no port. */
 export function applyAction(
   config: ServerConfig,
   action: DecisionAction,
 ): { config: ServerConfig; settings: DecisionAction["patch"] } {
   const settings = action.patch
     .filter((p) => p.field.startsWith(SETTINGS_PREFIX))
-    .map((p) => ({ field: p.field.slice(SETTINGS_PREFIX.length), value: p.value }));
+    .map((p) => ({ field: p.field.slice(SETTINGS_PREFIX.length), value: p.value }))
+    .filter((p) => p.field.startsWith(EXTENSION_PREFIX) || (PATCH_FIELDS.includes(p.field) && p.field !== "port"));
   const own = action.patch.filter((p) => !p.field.startsWith(SETTINGS_PREFIX));
   return { config: applyPatches(config, own), settings };
 }

@@ -35,8 +35,8 @@ async function load(entry) {
 import { readFileSync } from "node:fs";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
-const { createLaunchChecker, checkKey } = await load("src/lib/launchCheck.ts");
-function fakeTimers() { let queue = []; return { set(run) { const h = {}; queue.push([h, run]); return h; },
+const { createLaunchChecker, checkKey, CHECK_DELAY_MS } = await load("src/lib/launchCheck.ts");
+function fakeTimers() { let queue = []; const delays = []; return { delays, set(run, ms) { delays.push(ms); const h = {}; queue.push([h, run]); return h; },
   clear(h) { queue = queue.filter(([x]) => x !== h); }, flush() { const due = queue; queue = []; for (const [, run] of due) run(); } }; }
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const refusal = (headline) => ({ outcome: "refuse", transient: false, blocks_save: false, headline, findings: [], actions: [], working: [] });
@@ -55,6 +55,13 @@ const refusal = (headline) => ({ outcome: "refuse", transient: false, blocks_sav
   assert.equal(results.length, 3, "cancel drops pending work");
   checker.request("k7", async () => { throw new Error("check failed"); }); timers.flush(); await settle();
   assert.deepEqual(results.at(-1), ["k7", null], "a failed check reports no decision");
+}
+{ // The app's checker, built without a delay, waits 400 ms after each edit.
+  const timers = fakeTimers();
+  const checker = createLaunchChecker(() => {}, undefined, timers);
+  for (const n of [1, 2]) checker.request(`k${n}`, async () => refusal(`r${n}`));
+  assert.equal(CHECK_DELAY_MS, 400);
+  assert.deepEqual(timers.delays, [400, 400], "each request waits CHECK_DELAY_MS");
 }
 assert.notEqual(checkKey({ model_path: "/m", host: "h", port: 1 }, "0:0"), checkKey({ model_path: "/m", host: "h", port: 1 }, "0:0", true));
 const { IntField, PORT } = await load("src/components/IntField.tsx");

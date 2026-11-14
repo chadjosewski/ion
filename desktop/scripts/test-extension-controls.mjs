@@ -32,7 +32,10 @@ async function load(entry) {
   return module.exports;
 }
 
-const { controlValue, withControlValue, numberError, loadControls } = await load("src/lib/extensionControls.ts");
+import { readFileSync } from "node:fs";
+const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
+
+const { controlValue, withControlValue, numberError, numberInputError, loadControls } = await load("src/lib/extensionControls.ts");
 const values = { "example.policy": { level: 2 }, other: { keep: true } };
 assert.equal(controlValue(values, "example.policy", "level"), 2);
 assert.equal(controlValue(undefined, "example.policy", "level"), undefined);
@@ -62,12 +65,44 @@ assert.doesNotMatch(moreHtml, /checked=""/, "an explicit false stays unchecked d
 assert.match(moreHtml, /maxLength="12"[^>]*value="hi"/);
 assert.doesNotMatch(moreHtml, /rose-400/, "valid values show no error");
 
+// A launch check finding marks the control it names, and only that one.
+const marked = renderToStaticMarkup(createElement(ExtensionControlsView, { groups, values, onChange() {}, onValidity() {},
+  marks: { "extensions/example.policy/level": "Example finding.", "extensions/other/level": "Another extension's finding." } }));
+assert.match(marked, /<input id="ext-example\.policy-level" aria-describedby="ext-example\.policy-level-help ext-example\.policy-level-message"[^>]*aria-invalid="true"/);
+assert.match(marked, /<div id="ext-example\.policy-level-message" class="[^"]*rose-400[^"]*">Example finding\.<\/div>/);
+assert.equal(marked.match(/aria-invalid="true"/g)?.length, 1, "only the marked control");
+assert.doesNotMatch(marked, /Another extension/);
+const allKinds = [{ extension_id: "example.policy", problem: null, controls: [...more[0].controls, groups[0].controls[1]] }];
+const markAll = Object.fromEntries(allKinds[0].controls.map((c) => [`extensions/example.policy/${c.key}`, `Finding on ${c.key}.`]));
+const allMarked = renderToStaticMarkup(createElement(ExtensionControlsView, { groups: allKinds,
+  values: { "example.policy": { ratio: 2, enabled: false, note: "hi" } }, onChange() {}, onValidity() {}, marks: markAll }));
+for (const key of ["ratio", "enabled", "note", "flavor"]) {
+  const control = new RegExp(`<(?:input|select) id="ext-example\\.policy-${key}"[^>]*>`).exec(allMarked)?.[0] ?? "";
+  assert.ok(control.includes(`aria-describedby="ext-example.policy-${key}-message"`) && control.includes('aria-invalid="true"'), `${key}: ${control}`);
+  assert.match(allMarked, new RegExp(`<div id="ext-example\\.policy-${key}-message"[^>]*>Finding on ${key}\\.</div>`), key);
+}
+// Each pin stays inside one element: nothing between the tag and the prop closes it.
+const inside = (tag, prop) => new RegExp(`<${tag}(?:(?!/>)[\\s\\S])*?${prop}`);
+assert.match(read("../src/pages/Server.tsx"), inside("ExtensionControls", "marks=\\{marks\\}"), "the Server page marks extension controls");
+assert.match(read("../src/pages/Server.tsx"), /<select(?:(?!<\/select>)[\s\S])*?aria-invalid=\{!!marks\.model_path\}/, "the Server page marks the model");
+assert.match(read("../src/pages/Presets.tsx"), /const formMarks = fieldMarks\(saveDecision \?\? formCheck\.decision\)/, "the preset form computes its marks");
+for (const field of [inside("IntField", "mark=\\{formMarks\\.port\\}"), inside("LlamaOptionsFields", "marks=\\{formMarks\\}"),
+  inside("MlxOptionsFields", "marks=\\{formMarks\\}"), inside("ExtensionControls", "marks=\\{formMarks\\}"), /aria-invalid=\{!!formMarks\.host\}/]) {
+  assert.match(read("../src/pages/Presets.tsx"), field, "the preset form passes its marks on");
+}
+
 // What the Number control accepts.
 assert.equal(numberError("", 0.5, 2.5), null, "blank is unset");
 assert.equal(numberError("1.25", 0.5, 2.5), null);
 assert.equal(numberError("0.4", 0.5, 2.5), "At least 0.5");
 assert.equal(numberError("3", 0.5, 2.5), "At most 2.5");
 assert.equal(numberError("abc", 0.5, 2.5), "Numbers only");
+// The input reports "" for text it cannot read, such as "1.5-": that is no number, not a blank.
+assert.equal(numberInputError("", true, 0, 1), "Numbers only");
+assert.equal(numberInputError("", false, 0, 1), null);
+assert.equal(numberInputError("2", false, 0, 1), "At most 1");
+assert.match(read("../src/components/ExtensionControls.tsx"), /function NumberControl[\s\S]*?onInput=\{\(e\) => \{[^}]*validity\.badInput/,
+  "the Number control reads validity.badInput as it takes input");
 
 // The loader asks once per scope and returns none on a failure.
 const before = calls.length;

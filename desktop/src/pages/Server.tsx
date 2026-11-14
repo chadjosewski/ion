@@ -455,7 +455,11 @@ export function Server() {
                   value={config.model_path}
                   onChange={(e) => setConfig({ model_path: e.target.value })}
                   disabled={locked}
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs disabled:opacity-50"
+                  aria-invalid={!!marks.model_path}
+                  aria-describedby={marks.model_path ? "server-model-mark" : undefined}
+                  className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs disabled:opacity-50 ${
+                    marks.model_path ? "border-rose-500/50" : "border-zinc-800"
+                  }`}
                 >
                   {models.map((m) => (
                     <option key={m.path} value={m.path}>
@@ -464,6 +468,7 @@ export function Server() {
                   ))}
                 </select>
               )}
+              {marks.model_path && <div id="server-model-mark" className="text-[10px] text-rose-400 mt-1">{marks.model_path}</div>}
               {selectedModel && (
                 <div className="text-[10px] text-zinc-600 mono mt-1 truncate">
                   {selectedModel.path}
@@ -525,6 +530,7 @@ export function Server() {
               onChange={(extensions) => setConfig({ ...config, extensions })}
               onValidity={reportValidity}
               disabled={locked}
+              marks={marks}
             />
           </div>
 

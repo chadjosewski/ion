@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { type ControlDescriptor, type ControlGroup, type ExtensionValues } from "../api/tauri";
-import { controlValue, loadControls, numberError, withControlValue } from "../lib/extensionControls";
+import { controlValue, loadControls, numberInputError, withControlValue } from "../lib/extensionControls";
 import { PROVENANCE_LABEL } from "../lib/launchPolicy";
 import { IntField } from "./IntField";
 
 const INPUT = "w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50";
+const MARKED = `${INPUT} border-rose-500/50`;
+const MESSAGE = "text-[10px] text-rose-400 mt-1";
 
 interface ViewProps {
   groups: ControlGroup[];
@@ -12,6 +14,8 @@ interface ViewProps {
   onChange: (next: ExtensionValues) => void;
   onValidity: (name: string, valid: boolean) => void;
   disabled?: boolean;
+  /** Launch check findings by field (fieldMarks); a control's is under extensions/<extension id>/<key>. */
+  marks?: Record<string, string>;
 }
 
 interface ControlProps {
@@ -22,6 +26,8 @@ interface ControlProps {
   onValue: (value: unknown) => void;
   onValidity: (name: string, valid: boolean) => void;
   disabled?: boolean;
+  /** A launch check finding on this control. */
+  mark?: string;
 }
 
 interface NumberProps {
@@ -32,6 +38,8 @@ interface NumberProps {
   value: number | null;
   placeholder?: string;
   describedBy?: string;
+  /** A launch check finding; shown when the control has no error of its own. */
+  mark?: string;
   onValue: (value: number | null) => void;
   onValidity: (name: string, valid: boolean) => void;
   disabled?: boolean;
@@ -39,15 +47,20 @@ interface NumberProps {
 
 /** A decimal input that keeps what was typed (like IntField), passes on only
  *  values within min..max and says under the field why anything else is refused. */
-function NumberControl({ id, name, min, max, value, placeholder, describedBy, onValue, onValidity, disabled }: NumberProps) {
+function NumberControl({ id, name, min, max, value, placeholder, describedBy, mark, onValue, onValidity, disabled }: NumberProps) {
   const [text, setText] = useState(() => (value === null ? "" : String(value)));
+  // The input reports "" for text it cannot read; validity.badInput tells that from a blank.
+  const [badInput, setBadInput] = useState(false);
   const [shown, setShown] = useState(value);
   // A value set elsewhere (a preset switch, a resync) replaces the text.
   if (value !== shown) {
     setShown(value);
-    if (value !== (text.trim() === "" ? null : Number(text))) setText(value === null ? "" : String(value));
+    if (value !== (text.trim() === "" ? null : Number(text))) {
+      setText(value === null ? "" : String(value));
+      setBadInput(false);
+    }
   }
-  const error = numberError(text, min, max);
+  const error = numberInputError(text, badInput, min, max);
   const invalid = error !== null;
   useEffect(() => {
     if (!invalid) return;
@@ -55,8 +68,9 @@ function NumberControl({ id, name, min, max, value, placeholder, describedBy, on
     return () => onValidity(name, true);
   }, [invalid, name, onValidity]);
 
-  const errorId = `${id}-error`;
-  const described = [describedBy, invalid ? errorId : undefined].filter(Boolean).join(" ") || undefined;
+  const message = error ?? (mark || null);
+  const messageId = `${id}-message`;
+  const described = [describedBy, message !== null ? messageId : undefined].filter(Boolean).join(" ") || undefined;
   return (
     <>
       <input
@@ -68,29 +82,40 @@ function NumberControl({ id, name, min, max, value, placeholder, describedBy, on
         value={text}
         placeholder={placeholder}
         aria-describedby={described}
-        aria-invalid={invalid}
+        aria-invalid={message !== null}
         disabled={disabled}
         onInput={(e) => {
-          const next = e.currentTarget.value;
+          const input = e.currentTarget;
+          const bad = input.validity.badInput;
+          const next = input.value;
           setText(next);
-          if (numberError(next, min, max) === null) onValue(next.trim() === "" ? null : Number(next));
+          setBadInput(bad);
+          if (numberInputError(next, bad, min, max) === null) onValue(next.trim() === "" ? null : Number(next));
         }}
-        className={invalid ? `${INPUT} border-rose-500/50` : INPUT}
+        className={message !== null ? MARKED : INPUT}
       />
-      {error && (
-        <div id={errorId} className="text-[10px] text-rose-400 mt-1">
-          {error}
+      {message !== null && (
+        <div id={messageId} className={MESSAGE}>
+          {message}
         </div>
       )}
     </>
   );
 }
 
-function Control({ id, extensionId, control, value, onValue, onValidity, disabled }: ControlProps) {
+function Control({ id, extensionId, control, value, onValue, onValidity, disabled, mark }: ControlProps) {
   const { kind } = control;
   const name = `ext:${extensionId}/${control.key}`;
-  const described = control.help ? `${id}-help` : undefined;
+  const help = control.help ? `${id}-help` : undefined;
   const placeholder = control.default == null ? undefined : String(control.default);
+  // The integer and number fields show a finding themselves; the other kinds show it here.
+  const markId = mark ? `${id}-message` : undefined;
+  const described = [help, markId].filter(Boolean).join(" ") || undefined;
+  const marked = mark ? (
+    <div id={markId} className={MESSAGE}>
+      {mark}
+    </div>
+  ) : null;
   switch (kind.type) {
     case "integer":
       return (
@@ -102,8 +127,9 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
           onChange={onValue}
           onValidity={onValidity}
           disabled={disabled}
+          mark={mark}
           id={id}
-          describedBy={described}
+          describedBy={help}
         />
       );
     case "number":
@@ -115,7 +141,8 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
           max={kind.max}
           value={typeof value === "number" ? value : null}
           placeholder={placeholder}
-          describedBy={described}
+          describedBy={help}
+          mark={mark}
           onValue={onValue}
           onValidity={onValidity}
           disabled={disabled}
@@ -123,53 +150,66 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
       );
     case "toggle":
       return (
-        <input
-          id={id}
-          type="checkbox"
-          checked={typeof value === "boolean" ? value : control.default === true}
-          aria-describedby={described}
-          disabled={disabled}
-          onChange={(e) => onValue(e.currentTarget.checked)}
-        />
+        <>
+          <input
+            id={id}
+            type="checkbox"
+            checked={typeof value === "boolean" ? value : control.default === true}
+            aria-describedby={described}
+            aria-invalid={!!mark}
+            disabled={disabled}
+            onChange={(e) => onValue(e.currentTarget.checked)}
+            className={mark ? "outline outline-1 outline-rose-500/50" : undefined}
+          />
+          {marked}
+        </>
       );
     case "choice":
       return (
-        <select
-          id={id}
-          value={typeof value === "string" ? value : ""}
-          aria-describedby={described}
-          disabled={disabled}
-          onChange={(e) => onValue(e.currentTarget.value === "" ? null : e.currentTarget.value)}
-          className={INPUT}
-        >
-          <option value="">{control.default == null ? "" : String(control.default)}</option>
-          {kind.options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+        <>
+          <select
+            id={id}
+            value={typeof value === "string" ? value : ""}
+            aria-describedby={described}
+            aria-invalid={!!mark}
+            disabled={disabled}
+            onChange={(e) => onValue(e.currentTarget.value === "" ? null : e.currentTarget.value)}
+            className={mark ? MARKED : INPUT}
+          >
+            <option value="">{control.default == null ? "" : String(control.default)}</option>
+            {kind.options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          {marked}
+        </>
       );
     case "text":
       return (
-        <input
-          id={id}
-          type="text"
-          maxLength={kind.max_len}
-          value={typeof value === "string" ? value : ""}
-          placeholder={placeholder}
-          aria-describedby={described}
-          disabled={disabled}
-          onChange={(e) => onValue(e.currentTarget.value === "" ? null : e.currentTarget.value)}
-          className={INPUT}
-        />
+        <>
+          <input
+            id={id}
+            type="text"
+            maxLength={kind.max_len}
+            value={typeof value === "string" ? value : ""}
+            placeholder={placeholder}
+            aria-describedby={described}
+            aria-invalid={!!mark}
+            disabled={disabled}
+            onChange={(e) => onValue(e.currentTarget.value === "" ? null : e.currentTarget.value)}
+            className={mark ? MARKED : INPUT}
+          />
+          {marked}
+        </>
       );
   }
 }
 
 /** The controls the launch policy extensions declare, one group per extension.
  *  Renders nothing without groups. */
-export function ExtensionControlsView({ groups, values, onChange, onValidity, disabled }: ViewProps) {
+export function ExtensionControlsView({ groups, values, onChange, onValidity, disabled, marks }: ViewProps) {
   if (groups.length === 0) return null;
   return (
     <>
@@ -197,6 +237,7 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
                     onValue={(v) => onChange(withControlValue(values, group.extension_id, control.key, v))}
                     onValidity={onValidity}
                     disabled={disabled}
+                    mark={marks?.[`extensions/${group.extension_id}/${control.key}`]}
                   />
                   {control.help && (
                     <div id={`${id}-help`} className="text-[10px] text-zinc-600 mt-1">

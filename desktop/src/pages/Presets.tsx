@@ -9,7 +9,7 @@ import { ExtensionControls } from "../components/ExtensionControls";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { DecisionPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
-import { applyAction, applyPatches, blocksSave, formConfig, isRefused, presetConfig, presetForm, type PresetForm } from "../lib/launchPolicy";
+import { applyAction, applyPatches, blocksSave, fieldMarks, formConfig, isRefused, presetConfig, presetForm, type PresetForm } from "../lib/launchPolicy";
 import { launchPreset, startPreviousConfig } from "../lib/presetLaunch";
 import { useAppStore } from "../store/appStore";
 
@@ -62,6 +62,8 @@ export function Presets() {
     enabled: form !== null && !pathsBusy,
     revision: `${pathsRevision}:${settingsRevision}`,
   });
+  // The fields a refusal names, marked as on the Server page.
+  const formMarks = fieldMarks(saveDecision ?? formCheck.decision);
   const onFormAction = async (action: DecisionAction) => {
     if (!form) return;
     const applied = applyAction(formConfig(form), action);
@@ -202,8 +204,8 @@ export function Presets() {
     if (confirmed && (currentConfirmation?.action !== "start" || currentConfirmation.preset.id !== p.id)) return;
     setServerBusy(true);
     setError(null);
+    const config = presetConfig(p);
     try {
-      const config = presetConfig(p);
       const outcome = await launchPreset(api, config, {
         confirmed,
         loopback: isLoopbackHost(p.host),
@@ -228,6 +230,9 @@ export function Presets() {
       setServerConfig(config);
       setPage("server");
     } catch (e) {
+      // A start that failed (a port in use, a missing model) leaves the
+      // preset on the Server page, ready to fix.
+      setServerConfig(config);
       setError(String(e));
     } finally {
       setServerBusy(false);
@@ -372,8 +377,12 @@ export function Presets() {
                   type="text"
                   value={form.host}
                   onChange={(e) => setForm({ ...form, host: e.target.value })}
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                  aria-invalid={!!formMarks.host}
+                  className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono ${
+                    formMarks.host ? "border-rose-500/50" : "border-zinc-800"
+                  }`}
                 />
+                {formMarks.host && <div className="text-[10px] text-rose-400 mt-1">{formMarks.host}</div>}
               </div>
               <div>
                 <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
@@ -385,6 +394,7 @@ export function Presets() {
                     if (port !== null) setForm({ ...form, port });
                   }}
                   onValidity={reportValidity}
+                  mark={formMarks.port}
                 />
               </div>
             </div>
@@ -405,15 +415,17 @@ export function Presets() {
                 onChange={(patch) => setForm({ ...form, ...patch })}
                 onValidity={reportValidity}
                 note="Blank fields use the defaults from Settings."
+                marks={formMarks}
               />
             )}
             {isMlx && <MlxOptionsFields options={form} onChange={(patch) => setForm({ ...form, ...patch })}
-              onValidity={reportValidity} />}
+              onValidity={reportValidity} marks={formMarks} />}
             <ExtensionControls
               scope="launch"
               values={form.extensions}
               onChange={(extensions) => setForm({ ...form, extensions })}
               onValidity={reportValidity}
+              marks={formMarks}
             />
 
             <div className="flex gap-2 pt-2">

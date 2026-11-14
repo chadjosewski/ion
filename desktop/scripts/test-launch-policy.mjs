@@ -49,6 +49,14 @@ assert.deepEqual(applyAction(config, refusal.actions[0]),
 assert.deepEqual(applyAction(config, { label: "In Settings", patch: [{ field: "settings/ctx_size", value: 8192 }] }),
   { config, settings: [{ field: "ctx_size", value: 8192 }] }, "a value from Settings is written to Settings");
 assert.deepEqual(applyPatches({ ctx_size: 1 }, [{ field: "extensions/example.policy/flavor", value: "plain" }]), { ctx_size: 1, extensions: { "example.policy": { flavor: "plain" } } });
+// Only what Herd's decision validation lets an action patch: never the host or the model, and Settings has no port.
+const forbidden = { label: "Not allowed", patch: [{ field: "host", value: "0.0.0.0" }, { field: "model_path", value: "/other.gguf" },
+  { field: "settings/port", value: 9090 }, { field: "settings/host", value: "0.0.0.0" }] };
+assert.deepEqual(applyAction(config, forbidden), { config, settings: [] }, "the config and Settings stay as they are");
+const settingsBefore = { ctx_size: 4096, threads: null };
+assert.deepEqual(applyPatches(settingsBefore, [{ field: "host", value: "0.0.0.0" }, { field: "model_path", value: "/other.gguf" }]), settingsBefore);
+assert.deepEqual(applyAction(config, { label: "Both", patch: [{ field: "port", value: 9090 }, { field: "settings/threads", value: 4 }] }),
+  { config: { ...config, port: 9090 }, settings: [{ field: "threads", value: 4 }] });
 assert.equal(stableKey({ b: 1, a: [1, { d: 2, c: 3 }] }), stableKey({ a: [1, { c: 3, d: 2 }], b: 1 }));
 assert.equal(PROVENANCE_LABEL.extra_args_launch, "Extra arguments");
 const { api } = await load("src/api/tauri.ts");
@@ -63,6 +71,9 @@ for (const text of [/role="alert"/, /Refused by policy: example\./, /ctx_size/, 
 assert.doesNotMatch(html, /Confirm/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal })), /Use 4,096/, "no action buttons without onAction");
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: { ...refusal, transient: true, blocks_save: false }, onRecheck() {} })), /role="status"[\s\S]*Check again/);
+// A refusal that is not transient (an untrusted machine policy file) may be fixed outside Herd, so it can be checked again too.
+assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal, onRecheck() {} })), /role="alert"[\s\S]*Check again/);
+assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal })), /Check again/, "no re-check without onRecheck");
 assert.equal(renderToStaticMarkup(createElement(DecisionPanel, { decision: admit })), "");
 assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "Example stop.", findings: [], working: [], immediate: false } })), /Stopped by a launch policy extension[\s\S]*Example stop\./);
 assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "x", findings: [], working: [], immediate: false, source: "herd" } })), /Stopped by Herd/,

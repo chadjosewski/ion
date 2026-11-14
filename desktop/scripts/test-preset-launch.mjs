@@ -76,4 +76,11 @@ await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, p
 assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends the stored values back");
 assert.match(read("../src/pages/Presets.tsx"), /setForm\(presetForm\(/);
 assert.match(read("../src/pages/Presets.tsx"), /saveDecision \?\? formCheck\.decision/, "a refused save outranks the live check");
+// As before launch policy checks, a start that fails leaves the preset on the Server page, ready to fix; a refusal does not.
+const presetsPage = read("../src/pages/Presets.tsx");
+const handleLaunch = presetsPage.slice(presetsPage.indexOf("const handleLaunch"), presetsPage.indexOf("const startPrevious"));
+assert.match(handleLaunch, /const config = presetConfig\(p\);\s*try \{/, "the config is built before the try");
+assert.match(handleLaunch, /\} catch \(e\) \{\s*(?:\/\/[^\n]*\n\s*)*setServerConfig\(config\);\s*setError\(String\(e\)\);/, "a failed start loads the preset");
+const refusedBranch = handleLaunch.slice(handleLaunch.indexOf('outcome.kind === "refused"'), handleLaunch.indexOf('outcome.kind === "stop_failed"'));
+assert.ok(refusedBranch.length > 0 && !/setServerConfig/.test(refusedBranch), "a refused launch loads nothing");
 console.log("preset launch checks passed");

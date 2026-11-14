@@ -34,6 +34,12 @@ export function numberError(text: string, min: number, max: number): string | nu
   return null;
 }
 
+/** `numberError` for what a number input holds. The input reports "" for text it cannot
+ *  read, such as "1.5-", and sets `badInput`: that is "Numbers only", not a blank. */
+export function numberInputError(text: string, badInput: boolean, min: number, max: number): string | null {
+  return badInput ? "Numbers only" : numberError(text, min, max);
+}
+
 /** The declared controls for a scope; none when they cannot be listed. */
 export async function loadControls(scope: "launch" | "settings"): Promise<ControlGroup[]> {
   try {

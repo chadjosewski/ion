@@ -70,7 +70,8 @@ export function DecisionPanel(props: {
           ))}
         </div>
       )}
-      {refusal && decision.transient && onRecheck && (
+      {/* Every refusal: one that is not transient may be fixed outside Herd, such as this computer's launch policy file. */}
+      {refusal && onRecheck && (
         <div className="mt-2">
           <button type="button" className="px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50" disabled={busy} onClick={onRecheck}>
             Check again

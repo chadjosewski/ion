@@ -89,11 +89,15 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
     if (problem === null) onChange(parse(next));
   };
 
+  const message = error ?? (mark || null);
+  // With an id, the message under the field also describes the input.
+  const messageId = id && message !== null ? `${id}-message` : undefined;
+  const described = [describedBy, messageId].filter(Boolean).join(" ") || undefined;
   return (
     <>
       <input
         id={id}
-        aria-describedby={describedBy}
+        aria-describedby={described}
         type="number"
         min={bounds.min}
         max={bounds.max}
@@ -108,10 +112,10 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
           error || mark ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
-      {error ? (
-        <div className="text-[10px] text-rose-400 mt-1">{error}</div>
-      ) : (
-        mark && <div className="text-[10px] text-rose-400 mt-1">{mark}</div>
+      {message !== null && (
+        <div id={messageId} className="text-[10px] text-rose-400 mt-1">
+          {message}
+        </div>
       )}
     </>
   );
