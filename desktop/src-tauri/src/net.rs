@@ -203,7 +203,9 @@ pub(crate) fn has_key_argument(args: &[String]) -> bool {
     has_key_argument_with(args, None)
 }
 
-/// The key options the key check knows, as llama-server names them.
+/// The key options the key check knows, as llama-server names them. Its
+/// messages also cut a word glued to a secret option
+/// (`engine::launch::SECRET_OPTIONS`, see `shown_unknown`).
 const KEY_OPTIONS: [&str; 2] = ["--api-key", "--api-key-file"];
 
 /// Why `scan_keys` cannot list the key options in the arguments.
@@ -267,11 +269,12 @@ pub(crate) fn scan_keys<'a>(
 
 /// A word the key check names in a message, as the message shows it: only
 /// up to its first whitespace or control character, so the message stays on
-/// one line, and only up to the end of the longest key option it starts
-/// with, so a value glued to that option stays hidden (`_` counts as `-` in
-/// a word that starts with `--`, as llama.cpp reads it); with `…` added when
-/// anything was cut, then as `decision::shown_text` writes it, which bounds
-/// its length.
+/// one line, and only up to the end of the longest key or secret option it
+/// starts with (`KEY_OPTIONS`, `engine::launch::SECRET_OPTIONS`), so a value
+/// glued to that option stays hidden (`_` counts as `-` in a word that
+/// starts with `--`, as llama.cpp reads it); with `…` added when anything
+/// was cut, then as `decision::shown_text` writes it, which bounds its
+/// length.
 fn shown_unknown(word: &str) -> String {
     let mut end = word
         .find(|c: char| c.is_whitespace() || c.is_control())
@@ -284,6 +287,7 @@ fn shown_unknown(word: &str) -> String {
     // `read` has `word`'s length: '_' and '-' are one byte each.
     if let Some(key) = KEY_OPTIONS
         .into_iter()
+        .chain(crate::engine::launch::SECRET_OPTIONS)
         .filter(|key| read.starts_with(key))
         .max_by_key(|key| key.len())
     {
@@ -614,7 +618,11 @@ mod tests {
             ("--api-keysk-example", "does not accept --api-key….", &["sk-example", "keysk"][..]),
             ("--api_keysk-example", "does not accept --api_key….", &["sk-example", "keysk"]),
             ("--api-key-filesecret", "does not accept --api-key-file….", &["filesecret"]),
+            ("--api_key_filex", "does not accept --api_key_file….", &["filex"]),
             ("--api-keysk-example=x", "does not accept --api-key…=...", &["sk-example", "keysk"]),
+            // So does a token glued to a secret option the launch record hides.
+            ("--hf-tokenhf_x", "does not accept --hf-token….", &["hf_x", "tokenhf"]),
+            ("-hfthf_x", "does not accept -hft….", &["hf_x", "hfthf"]),
             // A quoted word with a line break shows only up to it.
             ("'--example\n[herd] Engine started; launcher owns its lifetime.'", "does not accept --example….", &["[herd]"]),
             // A long word is cut.

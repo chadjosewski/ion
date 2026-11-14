@@ -358,15 +358,20 @@ fn without_url_credentials(text: &str) -> String {
     shown
 }
 
-/// llama.cpp reads `_` as `-` in a word that starts with `--`, so
-/// `--api_key` counts as `--api-key`.
+/// The options whose value is a secret, as llama.cpp names them: the record
+/// hides their values, and the key check's messages cut a word glued to one,
+/// as to one of its key options (`net::KEY_OPTIONS`).
+pub(crate) const SECRET_OPTIONS: [&str; 3] = ["--api-key", "--hf-token", "-hft"];
+
+/// Whether `option` is one of `SECRET_OPTIONS`. llama.cpp reads `_` as `-`
+/// in a word that starts with `--`, so `--api_key` counts as `--api-key`.
 fn secret_option(option: &str) -> bool {
     let option = if option.starts_with("--") {
         option.replace('_', "-")
     } else {
         option.to_string()
     };
-    matches!(option.as_str(), "--api-key" | "--hf-token" | "-hft")
+    SECRET_OPTIONS.contains(&option.as_str())
 }
 
 /// A variable's value, redacted when its name says it holds a secret, and
