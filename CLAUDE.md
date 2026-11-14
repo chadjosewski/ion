@@ -263,7 +263,12 @@ Load those skills when the user is actively working on or asking about the legac
 ## Testing Strategy
 
 Herd desktop changes are checked with `cargo test --locked` in `desktop/src-tauri/`
-and `npm run build` in `desktop/`. Hardware, process-lifecycle and model-serving
+and `npm run build` in `desktop/`. `npm test` in `desktop/` runs every
+`scripts/test-*.mjs` frontend check. On Linux and macOS,
+`desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
+with conformance launch policy providers, in debug and release builds; run it
+after changing the launcher or launch policy code (it takes several minutes).
+Hardware, process-lifecycle and model-serving
 acceptance also require native evidence; see [Windows serving](docs/windows-serving.md)
 and [Windows process lifecycle](docs/windows-process-lifecycle.md).
 
