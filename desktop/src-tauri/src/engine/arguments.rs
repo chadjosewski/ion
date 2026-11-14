@@ -13,8 +13,9 @@ pub(crate) fn parse_extra_args(value: &str, source: &str) -> HerdResult<Vec<Stri
 /// Split an extra-arguments string into words (`split_words`). Refused,
 /// with the reason phrased to follow "Extra arguments in …": unbalanced
 /// quotes; JSON outside single quotes, whose double quotes the split would
-/// remove (bare `{"a":1}` worked before quotes were honoured); and the flags
-/// Herd manages, also as `--flag=value`.
+/// remove (bare `{"a":1}` worked before quotes were honoured), named without
+/// its text, which may hold a key, a URL's user information or a character
+/// a message cannot show; and the flags Herd manages, also as `--flag=value`.
 pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
     let words = split_words(value).ok_or_else(|| {
         if cfg!(unix) {
@@ -23,11 +24,10 @@ pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
             "have an unclosed quote.".to_string()
         }
     })?;
-    if let Some(json) = bare_json(value) {
-        return Err(format!(
-            "have JSON outside single quotes ({json}), so its double quotes would be removed. \
-             Wrap it in single quotes, e.g. '{{\"enable_thinking\":false}}'."
-        ));
+    if bare_json(value).is_some() {
+        return Err("have JSON outside single quotes, so its double quotes would be removed. \
+             Wrap it in single quotes, e.g. '{\"enable_thinking\":false}'."
+            .into());
     }
     if let Some(flag) = words.iter().find_map(|w| managed_flag(w)) {
         return Err(format!(

@@ -1505,24 +1505,26 @@ mod tests {
     #[test]
     fn json_outside_single_quotes_is_refused_not_mangled() {
         // Bare compact JSON worked while extra arguments were split at
-        // whitespace only; splitting now would strip its double quotes.
-        for (args, shown) in [
-            (
-                r#"--chat-template-kwargs {"enable_thinking":false}"#,
-                r#"{"enable_thinking":false}"#,
-            ),
-            (r#"--json-schema {"type": "object"}"#, r#"{"type":"#),
-            (r#"-b 512 --override-x ["a","b"]"#, r#"["a","b"]"#),
-        ] {
-            let e = parse_extra_args(args, "the Server page or preset")
-                .unwrap_err()
-                .to_string();
-            assert!(
-                e.contains(&format!("JSON outside single quotes ({shown})")),
-                "{args}: {e}"
-            );
-            assert!(e.contains("Wrap it in single quotes"), "{args}: {e}");
-        }
+        // whitespace only; splitting now would strip its double quotes. The
+        // message names no part of the JSON, which may hold a key, a URL's
+        // user information or a character a message cannot show.
+        let refused = "server request failed: Extra arguments in the Server page or preset have JSON outside \
+             single quotes, so its double quotes would be removed. Wrap it in single quotes, e.g. \
+             '{\"enable_thinking\":false}'.";
+        let wrong: Vec<String> = [
+            r#"--chat-template-kwargs {"enable_thinking":false}"#,
+            r#"--json-schema {"type": "object"}"#,
+            r#"-b 512 --override-x ["a","b"]"#,
+            r#"--chat-template-kwargs {"u":"https://u:p@h.invalid"}"#,
+            "--x {\"a\u{1b}[31m\":1}",
+            "--x {\"a\u{202e}b\":1}",
+        ]
+        .into_iter()
+        .map(|args| (args, parse_extra_args(args, "the Server page or preset").unwrap_err().to_string()))
+        .filter(|(_, e)| e != refused)
+        .map(|(args, e)| format!("{args:?} gives {e:?}"))
+        .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
         let ok = |s: &str| parse_extra_args(s, "Settings").unwrap();
         assert_eq!(
             ok(r#"--chat-template-kwargs "{\"a\":1}""#)[1],
@@ -1531,8 +1533,8 @@ mod tests {
         assert_eq!(ok("--grammar {x} [y]"), ["--grammar", "{x}", "[y]"]);
         assert_eq!(
             extra_args_words(r#"{"a":1}"#).unwrap_err(),
-            "have JSON outside single quotes ({\"a\":1}), so its double quotes would be \
-             removed. Wrap it in single quotes, e.g. '{\"enable_thinking\":false}'."
+            "have JSON outside single quotes, so its double quotes would be removed. Wrap it \
+             in single quotes, e.g. '{\"enable_thinking\":false}'."
         );
     }
 
