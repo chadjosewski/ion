@@ -213,10 +213,11 @@ pub(crate) const KEY_OPTIONS: [&str; 2] = ["--api-key", "--api-key-file"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeyScanError {
     /// A word the binary's grammar does not know stands where an option
-    /// belongs. `option` is the word up to any `=`, as `shown_unknown`
-    /// shows it, or "a value with no option before it" for a word that does
-    /// not start with `-`; `inline_value` is set for an option written
-    /// `option=value`.
+    /// belongs. `option` is the word, with the user information of its URLs
+    /// redacted first (a password may hold `=`), up to any `=`, as
+    /// `shown_unknown` shows it, or "a value with no option before it" for a
+    /// word that does not start with `-`; `inline_value` is set for an option
+    /// written `option=value`.
     Unknown { option: String, inline_value: bool },
     /// An option Herd's built-in table does not know, a missing value, or a
     /// key value that proves no key.
@@ -241,13 +242,16 @@ pub(crate) fn scan_keys<'a>(
     while let Some(word) = args.get(index) {
         let Some(spec) = grammar.lookup(word) else {
             let dashed = word.starts_with('-');
+            // `[redacted]` holds no '=', so no cut at '=' falls inside a URL's
+            // user information.
+            let redacted = crate::engine::launch::without_url_credentials(word);
             return Err(KeyScanError::Unknown {
                 option: if dashed {
-                    shown_unknown(word.split_once('=').map_or(word.as_str(), |(option, _)| option))
+                    shown_unknown(redacted.split_once('=').map_or(redacted.as_str(), |(option, _)| option))
                 } else {
                     "a value with no option before it".into()
                 },
-                inline_value: dashed && word.contains('='),
+                inline_value: dashed && redacted.contains('='),
             });
         };
         let values = args
@@ -633,6 +637,10 @@ mod tests {
             ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
             ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
             ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
+            // Also when the user information holds '=', as base64 padding does.
+            ("--model-url:https://u:p=@h.invalid/m", "does not accept --model-url:https://[redacted]@h.invalid/m.", &["//u", "u:p"]),
+            ("-xhttps://u:dG9r==@h", "does not accept -xhttps://[redacted]@h.", &["//u", "dG9r"]),
+            ("--hf-repohttps://u=x:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["//u", "x:p"]),
             // So does one with a bidirectional, zero-width or line separator
             // character, which could reorder or hide what the message shows.
             ("'--x\u{202e}y'", "does not accept --x….", &["\u{202e}"]),

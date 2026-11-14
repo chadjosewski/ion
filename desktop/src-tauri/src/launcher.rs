@@ -925,6 +925,10 @@ mod tests {
             ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
             ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
             ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
+            // Also when the user information holds '=', as base64 padding does.
+            ("--model-url:https://u:p=@h.invalid/m", "does not accept --model-url:https://[redacted]@h.invalid/m.", &["//u", "u:p"]),
+            ("-xhttps://u:dG9r==@h", "does not accept -xhttps://[redacted]@h.", &["//u", "dG9r"]),
+            ("--hf-repohttps://u=x:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["//u", "x:p"]),
             // So does one with a bidirectional, zero-width or line separator character.
             ("--x\u{202e}y", "does not accept --x….", &["\u{202e}"]),
             ("--x\u{200b}y", "does not accept --x….", &["\u{200b}"]),
