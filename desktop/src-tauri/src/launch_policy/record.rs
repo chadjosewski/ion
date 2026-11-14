@@ -115,7 +115,8 @@ impl LaunchRecord {
 /// A word or value as a log line shows it: quoted when it is empty or holds
 /// whitespace or a character that is not `decision::showable`, which is
 /// escaped, so word boundaries stay visible, the entry stays on one line and
-/// nothing in it reorders or hides what the line shows.
+/// nothing in it reorders or hides what the line shows. Inside the quotes a
+/// `"` or `\` is escaped too, so the quoted word reads back as one word.
 fn shown_word(word: &str) -> String {
     use super::decision::showable;
     if !word.is_empty() && word.chars().all(|c| !c.is_whitespace() && showable(c)) {
@@ -125,6 +126,7 @@ fn shown_word(word: &str) -> String {
     for c in word.chars() {
         match c {
             '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
             c if !showable(c) => quoted.extend(c.escape_default()),
             c => quoted.push(c),
         }
