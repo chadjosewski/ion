@@ -5,6 +5,7 @@ import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { PresetExtraArgsNotice } from "../components/ExtraArgsField";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
+import { ExtensionControls } from "../components/ExtensionControls";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { DecisionPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
@@ -408,6 +409,12 @@ export function Presets() {
             )}
             {isMlx && <MlxOptionsFields options={form} onChange={(patch) => setForm({ ...form, ...patch })}
               onValidity={reportValidity} />}
+            <ExtensionControls
+              scope="launch"
+              values={form.extensions}
+              onChange={(extensions) => setForm({ ...form, extensions })}
+              onValidity={reportValidity}
+            />
 
             <div className="flex gap-2 pt-2">
               <button

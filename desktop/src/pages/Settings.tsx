@@ -12,6 +12,7 @@ import {
 } from "../api/tauri";
 import { DecisionPanel } from "../components/DecisionPanel";
 import { PolicyStopNotice } from "../components/PolicyStopNotice";
+import { ExtensionControls } from "../components/ExtensionControls";
 import { lastLauncherRefusal } from "../lib/launchPolicy";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
 import { NonLoopbackWarning } from "../components/BindConfirmation";
@@ -564,6 +565,12 @@ export function Settings() {
               )}
               {isMlx && <MlxOptionsFields options={settings} onChange={(patch) => setSettings({ ...settings, ...patch })}
                 onValidity={reportValidity} defaults />}
+              <ExtensionControls
+                scope="settings"
+                values={settings.extensions}
+                onChange={(extensions) => setSettings({ ...settings, extensions })}
+                onValidity={reportValidity}
+              />
               <button
                 onClick={handleSaveServerDefaults}
                 disabled={hasInvalid || savingDefaults || pathsBusy}

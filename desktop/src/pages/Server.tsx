@@ -7,6 +7,7 @@ import { useLaunchCheck } from "../components/useLaunchCheck";
 import { applyAction, applyPatches, blocksSave, blocksStart, fieldMarks, isRefused } from "../lib/launchPolicy";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
+import { ExtensionControls } from "../components/ExtensionControls";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { ServerContextSummary } from "../components/ContextCapacity";
 import { OpenChatButton } from "../components/OpenChatButton";
@@ -518,6 +519,13 @@ export function Server() {
             )}
             {platform?.engine === "mlx" && <MlxOptionsFields options={config} onChange={(patch) => setConfig({ ...config, ...patch })}
               onValidity={reportValidity} disabled={locked} marks={marks} />}
+            <ExtensionControls
+              scope="launch"
+              values={config.extensions}
+              onChange={(extensions) => setConfig({ ...config, extensions })}
+              onValidity={reportValidity}
+              disabled={locked}
+            />
           </div>
 
           <div className="pt-4 border-t border-zinc-800 space-y-2">
