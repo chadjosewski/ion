@@ -4,6 +4,9 @@ use serde::Serialize;
 use tauri::State;
 use tokio::time::Instant;
 
+use std::collections::BTreeSet;
+
+use crate::launch_policy::decision::shown_text;
 use crate::launch_policy::pipeline::{call_each, Call};
 use crate::launch_policy::stop_record::{clear_at, read_at, record_path};
 use crate::launch_policy::{ControlDescriptor, ControlScope, Extensions, PolicyStop, PROVIDER_TIMEOUT};
@@ -18,6 +21,9 @@ use std::time::Duration;
 
 /// The most valid controls one extension's group may hold.
 const MAX_CONTROLS: usize = 32;
+
+/// The most invalid controls a group's problem names one by one.
+const MAX_NAMED_INVALID: usize = 8;
 
 /// The launch that the auto-start launcher refuses because it was stopped
 /// by policy; None when there is none.
@@ -47,7 +53,9 @@ pub struct ControlGroup {
 }
 
 /// The controls of every extension that registered a catalog, each group
-/// holding at most 32 valid descriptors in catalog order.
+/// holding at most 32 valid descriptors in catalog order, with unique keys.
+/// The problem names at most 8 invalid or repeated controls, each key as
+/// `shown_text` shows it, and counts the rest.
 pub(crate) async fn controls_for(
     ext: &Extensions,
     scope: ControlScope,
@@ -61,15 +69,36 @@ pub(crate) async fn controls_for(
             let mut controls = Vec::new();
             match call {
                 Call::Done(descriptors) => {
-                    let mut dropped = 0usize;
+                    let mut keys = BTreeSet::new();
+                    let (mut invalid, mut dropped) = (0usize, 0usize);
                     for descriptor in descriptors {
-                        match descriptor.validate() {
-                            Err(why) => {
-                                problems.push(format!("Control \"{}\": {why}.", descriptor.key));
+                        let why = match descriptor.validate() {
+                            Err(why) => Some(why),
+                            // The page keys its rows and ids by the key.
+                            Ok(()) if keys.contains(&descriptor.key) => {
+                                Some("the key is already used by an earlier control".to_string())
                             }
-                            Ok(()) if controls.len() < MAX_CONTROLS => controls.push(descriptor),
-                            Ok(()) => dropped += 1,
+                            Ok(()) => None,
+                        };
+                        match why {
+                            Some(why) => {
+                                invalid += 1;
+                                if invalid <= MAX_NAMED_INVALID {
+                                    problems.push(format!("Control {}: {why}.", quoted_key(&descriptor.key)));
+                                }
+                            }
+                            None if controls.len() < MAX_CONTROLS => {
+                                keys.insert(descriptor.key.clone());
+                                controls.push(descriptor);
+                            }
+                            None => dropped += 1,
                         }
+                    }
+                    if invalid > MAX_NAMED_INVALID {
+                        problems.push(format!(
+                            "{} more controls were invalid.",
+                            invalid - MAX_NAMED_INVALID
+                        ));
                     }
                     if dropped > 0 {
                         problems.push(format!(
@@ -86,6 +115,17 @@ pub(crate) async fn controls_for(
             ControlGroup { extension_id, controls, problem }
         })
         .collect()
+}
+
+/// A control's key in quotes, as `shown_text` shows it: an escaped key
+/// already comes quoted.
+fn quoted_key(key: &str) -> String {
+    let shown = shown_text(key);
+    if shown == key {
+        format!("\"{key}\"")
+    } else {
+        shown
+    }
 }
 
 /// Whether `name` is `ext.` followed by two or more dot-separated parts of
@@ -108,7 +148,9 @@ fn valid_command_name(name: &str) -> bool {
 
 /// Runs the extension command `name` on the first provider that declares
 /// it. A name that does not match the pattern, or that no provider declares,
-/// calls no provider's `invoke`.
+/// calls no provider's `invoke`. When no provider that answered declares
+/// it, a provider that did not answer in time or failed may: the error says
+/// so, and calls the name unknown only when every provider answered.
 pub(crate) async fn invoke_ext(
     ext: &Extensions,
     name: &str,
@@ -116,6 +158,8 @@ pub(crate) async fn invoke_ext(
     deadline: Instant,
 ) -> HerdResult<serde_json::Value> {
     let unknown = || HerdError::Server(format!("unknown extension command {name}"));
+    let late = || HerdError::Server(format!("the launch policy extension did not answer {name} in time"));
+    let failed = || HerdError::Server(format!("the launch policy extension failed while running {name}"));
     if !valid_command_name(name) {
         return Err(unknown());
     }
@@ -123,6 +167,12 @@ pub(crate) async fn invoke_ext(
     let Some(index) = declared.iter().position(|(_, call)| {
         matches!(call, Call::Done(specs) if specs.iter().any(|spec| spec.name == name))
     }) else {
+        if declared.iter().any(|(_, call)| matches!(call, Call::TimedOut | Call::Busy)) {
+            return Err(late());
+        }
+        if declared.iter().any(|(_, call)| matches!(call, Call::Panicked)) {
+            return Err(failed());
+        }
         return Err(unknown());
     };
     let owner = [ext.commands[index].clone()];
@@ -130,12 +180,8 @@ pub(crate) async fn invoke_ext(
     let mut answers = call_each(&owner, deadline, move |p| p.invoke(&command, args.clone())).await;
     match answers.pop().map(|(_, call)| call) {
         Some(Call::Done(answer)) => answer.map_err(HerdError::Server),
-        Some(Call::TimedOut | Call::Busy) => Err(HerdError::Server(format!(
-            "the launch policy extension did not answer {name} in time"
-        ))),
-        _ => Err(HerdError::Server(format!(
-            "the launch policy extension failed while running {name}"
-        ))),
+        Some(Call::TimedOut | Call::Busy) => Err(late()),
+        _ => Err(failed()),
     }
 }
 
@@ -218,6 +264,48 @@ mod tests {
         let failed = controls_for(&Extensions::none().with_catalog(Arc::new(Ext("panic"))), ControlScope::Launch, soon()).await;
         assert!(failed[0].controls.is_empty() && failed[0].problem.is_some());
         assert!(controls_for(&Extensions::none(), ControlScope::Settings, soon()).await.is_empty());
+    }
+    struct Listed(Vec<ControlDescriptor>);
+    impl Provider for Listed { fn extension_id(&self) -> &str { "example.listed" } fn surface_version(&self) -> u32 { 1 } }
+    impl ControlCatalog for Listed { fn controls(&self, _: ControlScope) -> Vec<ControlDescriptor> { self.0.clone() } }
+    #[tokio::test]
+    async fn a_key_used_twice_keeps_the_first_control() {
+        let level = |label: &str| ControlDescriptor::new("level", label, ControlKind::Integer { min: 0, max: 3 });
+        let groups = controls_for(&Extensions::none().with_catalog(Arc::new(Listed(vec![level("First"), level("Second")]))), ControlScope::Launch, soon()).await;
+        assert_eq!(groups[0].controls.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["First"]);
+        assert_eq!(groups[0].problem.as_deref(), Some("Control \"level\": the key is already used by an earlier control."));
+    }
+    #[tokio::test]
+    async fn invalid_controls_are_named_briefly_on_one_line() {
+        let bad = (0..100).map(|i| ControlDescriptor::new(format!("{i}\n{}", "k".repeat(500)), "Bad", ControlKind::Toggle)).collect();
+        let groups = controls_for(&Extensions::none().with_catalog(Arc::new(Listed(bad))), ControlScope::Launch, soon()).await;
+        let problem = groups[0].problem.clone().unwrap();
+        assert!(!problem.chars().any(char::is_control) && problem.chars().count() < 9 * 160, "{problem}");
+        assert_eq!(problem.matches("Control ").count(), 8, "{problem}");
+        assert!(problem.starts_with("Control \"0\\nkkk") && problem.ends_with(" 92 more controls were invalid."), "{problem}");
+    }
+    struct SlowCommand(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Provider for SlowCommand { fn extension_id(&self) -> &str { "example.slow" } fn surface_version(&self) -> u32 { 1 } }
+    impl ExtensionCommands for SlowCommand {
+        fn commands(&self) -> Vec<ExtCommandSpec> { vec![ExtCommandSpec::new("ext.example.wait", MinRole::User, false)] }
+        fn invoke(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> { let _ = self.0.lock().unwrap().recv(); Ok(json!(null)) } }
+    struct CannotList;
+    impl Provider for CannotList { fn extension_id(&self) -> &str { "example.broken" } fn surface_version(&self) -> u32 { 1 } }
+    impl ExtensionCommands for CannotList {
+        fn commands(&self) -> Vec<ExtCommandSpec> { panic!("conformance: command list panic") }
+        fn invoke(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> { Err("unexpected".into()) } }
+    #[tokio::test]
+    async fn a_command_of_a_provider_that_did_not_answer_is_not_unknown() {
+        let (release, blocked) = std::sync::mpsc::channel();
+        let ext = Extensions::none().with_commands(Arc::new(SlowCommand(std::sync::Mutex::new(blocked))));
+        let late = invoke_ext(&ext, "ext.example.wait", json!(null), Instant::now() + Duration::from_millis(100)).await.unwrap_err().to_string();
+        assert!(late.contains("did not answer ext.example.wait in time"), "{late}");
+        // Its invoke still runs, so the next listing finds the provider busy.
+        let busy = invoke_ext(&ext, "ext.example.wait", json!(null), soon()).await.unwrap_err().to_string();
+        assert!(busy.contains("did not answer ext.example.wait in time") && !busy.contains("unknown"), "{busy}");
+        release.send(()).unwrap();
+        let failed = invoke_ext(&Extensions::none().with_commands(Arc::new(CannotList)), "ext.example.wait", json!(null), soon()).await.unwrap_err().to_string();
+        assert!(failed.contains("failed while running ext.example.wait"), "{failed}");
     }
     #[tokio::test]
     async fn extension_commands_dispatch_by_declared_name_only() {

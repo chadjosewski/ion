@@ -358,18 +358,23 @@ pub(crate) fn proposals_conflict(option: &str) -> Decision {
     Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding)
 }
 
-/// A proposed option as a refusal shows it: as given, with a secret
-/// option's `=` value redacted. One that is empty, longer than 64
-/// characters or holds a control character is quoted and escaped, as
-/// `{:?}` writes it, and cut after 64 characters, so the finding stays
-/// short and on one line.
+/// A proposed option as a refusal shows it: with a secret option's `=`
+/// value and the user information of a URL redacted (`redacted_word`), as
+/// `shown_text` writes it.
 fn shown_option(option: &str) -> String {
-    let shown = redacted_word(option);
-    let length = shown.chars().count();
-    if (1..=SHOWN_OPTION).contains(&length) && !shown.chars().any(char::is_control) {
-        return shown;
+    shown_text(&redacted_word(option))
+}
+
+/// `text` as a finding or problem shows it: as given when it holds 1 to 64
+/// characters and no control character; otherwise quoted and escaped, as
+/// `{:?}` writes it, and cut after 64 characters with `…`, so it stays short
+/// and on one line.
+pub(crate) fn shown_text(text: &str) -> String {
+    let length = text.chars().count();
+    if (1..=SHOWN_OPTION).contains(&length) && !text.chars().any(char::is_control) {
+        return text.to_string();
     }
-    let escaped = format!("{shown:?}");
+    let escaped = format!("{text:?}");
     match escaped.char_indices().nth(SHOWN_OPTION) {
         Some((cut, _)) => format!("{}…", &escaped[..cut]),
         None => escaped,
