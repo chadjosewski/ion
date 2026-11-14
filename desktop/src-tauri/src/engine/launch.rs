@@ -117,6 +117,10 @@ pub(crate) struct AppliedProposal {
     pub(crate) reason: String,
 }
 
+/// Why a proposal cannot be checked: the launch has no option grammar for
+/// its llama-server.
+pub(crate) const NO_OPTION_LIST: &str = "this llama-server's option list is unavailable";
+
 /// A proposal Herd cannot apply, and why.
 #[derive(Debug)]
 pub(crate) struct ProposalError {
@@ -240,10 +244,7 @@ fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(),
     let words = flatten(&resolved.groups);
     let arity = match resolved.rule {
         ProposalRule::Grammar => {
-            let grammar = resolved
-                .grammar
-                .as_deref()
-                .ok_or("this llama-server's option list is unavailable")?;
+            let grammar = resolved.grammar.as_deref().ok_or(NO_OPTION_LIST)?;
             let spec = grammar.lookup(option).ok_or("not an option of this engine")?;
             if spec.names.iter().any(|name| herd_manages(name)) {
                 return Err("managed by Herd");

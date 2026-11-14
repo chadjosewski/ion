@@ -13,8 +13,9 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use super::decision::{
-    proposal_rejected, proposals_conflict, provider_busy, provider_failed, provider_timed_out,
-    provider_unreadable, registration_problem, strictest, watched_without_watch,
+    option_list_unavailable, proposal_rejected, proposals_conflict, provider_busy,
+    provider_failed, provider_timed_out, provider_unreadable, registration_problem, strictest,
+    watched_without_watch,
 };
 use super::machine_policy;
 use super::slots::Registered;
@@ -25,6 +26,7 @@ use super::{
 use crate::commands::server::PREPARE_TIMEOUT;
 use crate::engine::launch::{
     assemble, assemble_with, AppliedProposal, PreparedLaunch, ProposalError, Resolved,
+    NO_OPTION_LIST,
 };
 use crate::net::validate_prepared_command;
 use crate::HerdError;
@@ -144,8 +146,9 @@ impl Drop for SetOnDrop {
 /// The admission providers' decision on `view`: the strictest of their
 /// answers, each valid one with its provider's id as `source`, and Herd's
 /// refusal for each provider that returned a decision failing validation,
-/// timed out, panicked or is still busy. A watched admission refuses when
-/// no watch is registered. No providers admit.
+/// timed out, panicked or is still busy. The id replaces any source the
+/// provider gave before the decision is checked. A watched admission
+/// refuses when no watch is registered. No providers admit.
 pub(crate) async fn decide(
     ext: &Extensions,
     view: Arc<LaunchView>,
@@ -153,13 +156,13 @@ pub(crate) async fn decide(
 ) -> Decision {
     let answers = call_each(&ext.admission, deadline, move |p| p.decide(&view)).await;
     let decision = strictest(answers.into_iter().map(|(id, call)| match call {
-        Call::Done(mut decision) => match decision.validate() {
-            Ok(()) => {
-                decision.source = Some(id);
-                decision
+        Call::Done(mut decision) => {
+            decision.source = Some(id.clone());
+            match decision.validate() {
+                Ok(()) => decision,
+                Err(why) => provider_unreadable(&id, &why),
             }
-            Err(why) => provider_unreadable(&id, &why),
-        },
+        }
         Call::TimedOut => provider_timed_out(&id),
         Call::Panicked => provider_failed(&id),
         Call::Busy => provider_busy(&id),
@@ -415,7 +418,8 @@ pub(crate) async fn check_by(
 
 /// `request`'s launch with the advisors' proposals applied, and the view of
 /// it that the admission providers decide on; or the refusal: a provider
-/// failed registration, an advisor refused, or Herd cannot apply a proposal.
+/// failed registration, an advisor refused, Herd cannot apply a proposal,
+/// or, for now, Herd has no option list to check proposals against.
 async fn proposed_launch(
     ext: &Extensions,
     resolved: &Resolved,
@@ -431,7 +435,14 @@ async fn proposed_launch(
         return Ok((base, base_view));
     }
     let proposals = propose(ext, base_view, deadline).await?;
-    let applied = assemble_with(resolved, &proposals).map_err(|error| proposal_rejected(&error))?;
+    let applied = assemble_with(resolved, &proposals).map_err(|error| {
+        // The extension is not to blame for a --help that failed.
+        if error.why == NO_OPTION_LIST {
+            option_list_unavailable()
+        } else {
+            proposal_rejected(&error)
+        }
+    })?;
     let view = launch_view(resolved, request, applied.record.clone(), deadline);
     Ok((applied, view))
 }
@@ -534,7 +545,8 @@ pub(crate) mod tests {
         let resolved = Arc::new(crate::engine::launch::test_resolved());
         let request = || Request { config: LaunchView::for_test().config, purpose: Purpose::Start, replacing: None };
         let by = || Instant::now() + Duration::from_millis(200);
-        for ext in [ext(Fixed("example.deny", Decision::refuse("No."))), ext(Panics), ext(Fixed("example.bad", Decision::refuse(""))), ext(Slow(Duration::from_secs(2)))] {
+        for ext in [ext(Fixed("example.deny", Decision::refuse("No."))), ext(Panics), ext(Fixed("example.bad", Decision::refuse(""))), ext(Slow(Duration::from_secs(2))),
+            ext(Fixed("example.bad", Decision::admit_watched(""))).with_watch(Arc::new(Quiet))] {
             assert!(matches!(admit_by(&ext, resolved.clone(), request(), by()).await, Verdict::Refused(_)));
         }
         let Verdict::Admitted(admitted) = admit_by(&Extensions::none().without_machine_policy(), resolved, request(), by()).await else { panic!("expected a token") };
@@ -584,5 +596,86 @@ pub(crate) mod tests {
         let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: Some(ReplacedServer { server_id: 3, pid: Some(9), record: None }) };
         let d = check_by(&ext(Recorder(seen.clone())), Arc::new(crate::engine::launch::test_resolved()), request, Instant::now() + Duration::from_secs(5)).await;
         assert_eq!((d.outcome, *seen.lock().unwrap()), (Outcome::Admit, Some((Purpose::Check, Some(3)))));
+    }
+
+    fn with_grammar() -> Resolved {
+        let mut resolved = crate::engine::launch::test_resolved();
+        resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("../engine/fixtures/llama-server-help-master.txt")).map(Arc::new);
+        resolved
+    }
+    fn start_request() -> Request { Request { config: LaunchView::for_test().config, purpose: Purpose::Start, replacing: None } }
+    #[tokio::test]
+    async fn a_missing_option_list_refuses_for_now_without_blaming_the_extension() {
+        let advised = || Extensions::none().with_advisor(Arc::new(Advises("example.a", "--parallel", "2"))).without_machine_policy();
+        let resolved = Arc::new(crate::engine::launch::test_resolved());
+        assert!(resolved.grammar.is_none());
+        let checked = check_by(&advised(), resolved.clone(), start_request(), Instant::now() + Duration::from_secs(5)).await;
+        let Verdict::Refused(started) = admit_by(&advised(), resolved, start_request(), Instant::now() + Duration::from_secs(5)).await else { panic!("expected a refusal") };
+        for d in [checked, started] {
+            assert!(d.is_refusal() && d.transient && d.validate().is_ok(), "{d:?}");
+            assert_ne!(d.headline, proposals_conflict("--parallel").headline, "the extension's proposal is not to blame");
+            assert!(d.headline.contains("option list") && d.source.is_none(), "{d:?}");
+        }
+    }
+    #[tokio::test]
+    async fn herd_names_the_provider_without_checking_the_source_it_gave() {
+        let refusal = Decision { source: Some("x".repeat(300)), ..Decision::refuse("No.") };
+        let d = decide(&ext(Fixed("example.deny", refusal)), Arc::new(LaunchView::for_test()), Instant::now() + Duration::from_secs(5)).await;
+        assert_eq!((d.headline.as_str(), d.source.as_deref()), ("No.", Some("example.deny")));
+    }
+    #[tokio::test]
+    async fn the_key_check_runs_on_the_final_command_before_any_provider_decides() {
+        let mut resolved = crate::engine::launch::test_resolved();
+        resolved.groups[0].words[3] = "0.0.0.0".into();
+        resolved.groups[2].words = ["--alias", "x"].map(String::from).into();
+        resolved.key = crate::engine::launch::KeyPlan::None;
+        let mut request = start_request();
+        request.config.host = "0.0.0.0".into();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let verdict = admit_by(&ext(Counted(calls.clone())), Arc::new(resolved), request, Instant::now() + Duration::from_secs(5)).await;
+        assert!(matches!(verdict, Verdict::Failed(_)), "a remote launch with no key fails the key check");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "no admission provider is asked about it");
+    }
+    struct SeesArgv(Arc<std::sync::Mutex<Vec<String>>>);
+    impl Provider for SeesArgv { fn extension_id(&self) -> &str { "example.sees" } fn surface_version(&self) -> u32 { 1 } }
+    impl Admission for SeesArgv { fn decide(&self, v: &LaunchView) -> Decision { *self.0.lock().unwrap() = v.record.argv(); Decision::admit() } }
+    #[tokio::test]
+    async fn admission_decides_on_the_launch_with_the_proposals() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ext = Extensions::none().with_advisor(Arc::new(Advises("example.a", "--parallel", "2"))).with_admission(Arc::new(SeesArgv(seen.clone()))).without_machine_policy();
+        let Verdict::Admitted(admitted) = admit_by(&ext, Arc::new(with_grammar()), start_request(), Instant::now() + Duration::from_secs(5)).await else { panic!("expected a token") };
+        assert!(seen.lock().unwrap().iter().any(|w| w == "--parallel"), "the admission view holds the proposal");
+        assert!(admitted.launch().record.argv().iter().any(|w| w == "--parallel"));
+        assert!(admitted.into_command().as_std().get_args().any(|w| w == "--parallel"), "the command holds the proposal");
+    }
+    impl LaunchAdvisor for Panics { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { panic!("conformance: advisor panic") } }
+    struct Blocks(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Provider for Blocks { fn extension_id(&self) -> &str { "example.blocks" } fn surface_version(&self) -> u32 { 1 } }
+    impl LaunchAdvisor for Blocks { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { let _ = self.0.lock().unwrap().recv(); Vec::new() } }
+    #[tokio::test]
+    async fn an_advisor_that_fails_refuses_and_names_itself() {
+        let view = Arc::new(LaunchView::for_test());
+        let failed = propose(&Extensions::none().with_advisor(Arc::new(Panics)), view.clone(), soon()).await.unwrap_err();
+        assert_eq!((failed.headline.as_str(), failed.source.as_deref()), (provider_failed("example.panics").headline.as_str(), Some("example.panics")));
+        assert!(!failed.transient);
+        let (release, blocked) = std::sync::mpsc::channel();
+        let ext = Extensions::none().with_advisor(Arc::new(Blocks(std::sync::Mutex::new(blocked))));
+        let late = propose(&ext, view.clone(), Instant::now() + Duration::from_millis(50)).await.unwrap_err();
+        assert_eq!((late.headline.as_str(), late.source.as_deref()), (provider_timed_out("example.blocks").headline.as_str(), Some("example.blocks")));
+        assert!(late.transient);
+        let busy = propose(&ext, view, Instant::now() + Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!((busy.headline.as_str(), busy.source.as_deref()), (provider_busy("example.blocks").headline.as_str(), Some("example.blocks")));
+        assert!(busy.headline.contains("still busy") && busy.transient);
+        release.send(()).unwrap();
+    }
+    #[tokio::test]
+    async fn every_decision_is_validated_not_only_refusals() {
+        let view = Arc::new(LaunchView::for_test());
+        let watched = ext(Fixed("example.bad", Decision::admit_watched(""))).with_watch(Arc::new(Quiet));
+        let transient: Decision = serde_json::from_value(serde_json::json!({"outcome": "admit", "transient": true})).unwrap();
+        for ext in [watched, ext(Fixed("example.bad", transient))] {
+            let d = decide(&ext, view.clone(), Instant::now() + Duration::from_secs(5)).await;
+            assert!(d.is_refusal() && d.headline.contains("cannot read") && d.source.as_deref() == Some("example.bad"), "{d:?}");
+        }
     }
 }

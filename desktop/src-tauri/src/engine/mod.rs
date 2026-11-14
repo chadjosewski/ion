@@ -54,6 +54,7 @@ pub(crate) trait InferenceEngine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Readiness {
     /// `GET` this path answers 2xx.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server uses it
     Get(&'static str),
     /// A one-token completion succeeds; `/health` answering 503 means the
     /// engine can no longer serve.

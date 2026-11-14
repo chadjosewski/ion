@@ -11,7 +11,7 @@
 use std::collections::btree_map::{BTreeMap, Entry};
 
 /// One option of a llama-server's `--help`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct OptionSpec {
     /// Every name the option goes by, negated forms included, in `--help`
@@ -25,7 +25,7 @@ pub struct OptionSpec {
 }
 
 /// The options a llama-server binary lists in its `--help`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OptionGrammar {
     specs: Vec<OptionSpec>,
     /// Where each name's option is in `specs`.

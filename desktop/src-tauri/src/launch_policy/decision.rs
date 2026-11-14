@@ -133,19 +133,26 @@ impl WorkingTable {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
 #[non_exhaustive]
 pub struct Decision {
+    /// Required in JSON, so that an empty or unrelated object never reads as
+    /// an admission; every other field has a default.
     pub outcome: Outcome,
+    #[serde(default)]
     pub transient: bool,
+    #[serde(default)]
     pub blocks_save: bool,
+    #[serde(default)]
     pub headline: String,
+    #[serde(default)]
     pub findings: Vec<Finding>,
+    #[serde(default)]
     pub actions: Vec<Action>,
+    #[serde(default)]
     pub working: Vec<WorkingTable>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
@@ -326,6 +333,14 @@ pub(crate) fn provider_unreadable(id: &str, why: &str) -> Decision {
 pub(crate) fn provider_busy(id: &str) -> Decision {
     let headline = "A launch policy extension is still busy with an earlier check. Try again in a moment.";
     about(Decision::refuse(headline).transient(), id)
+}
+
+/// Herd has no option list for this llama-server (its `--help` failed or
+/// listed none), so it cannot check proposals against it. Transient: Herd
+/// reads `--help` again after a while.
+pub(crate) fn option_list_unavailable() -> Decision {
+    let headline = "Herd could not read this llama-server's option list, so it cannot apply launch policy settings yet. Try again in a moment.";
+    Decision::refuse(headline).transient()
 }
 
 /// A proposal Herd cannot apply. The finding's value is the option, as
@@ -511,8 +526,11 @@ fn validate_patch(field: &str, value: &serde_json::Value) -> Result<(), String> 
         "port" if !in_settings => {
             if (1..=65535).contains(&int()?) { Ok(()) } else { Err(bad()) }
         }
-        "ctx_size" => if value.is_null() || int()? >= 0 { Ok(()) } else { Err(bad()) },
-        "threads" => if value.is_null() || int()? >= 1 { Ok(()) } else { Err(bad()) },
+        // Both are u32 fields of the server config and Settings.
+        "ctx_size" => if value.is_null() || u32::try_from(int()?).is_ok() { Ok(()) } else { Err(bad()) },
+        "threads" => {
+            if value.is_null() || int().ok().is_some_and(|n| n >= 1 && u32::try_from(n).is_ok()) { Ok(()) } else { Err(bad()) }
+        }
         "n_gpu_layers" => {
             if value.is_null() || int().ok().is_some_and(|n| i32::try_from(n).is_ok()) { Ok(()) } else { Err(bad()) }
         }
@@ -560,6 +578,20 @@ mod tests {
         let mut many = Decision::refuse("x");
         for _ in 0..4 { many = many.with_action(Action::new("a").set("threads", json!(2))); }
         assert!(many.validate().is_err() && StopReason::new("").validate().is_err());
+        // ctx_size and threads are u32 fields of the server config and Settings.
+        for field in ["ctx_size", "threads", "settings/ctx_size", "settings/threads"] {
+            let set = |value: serde_json::Value| Decision::refuse("x").with_action(Action::new("a").set(field, value)).validate();
+            assert!(set(json!(u32::MAX)).is_ok() && set(json!(8_589_934_592u64)).is_err(), "{field}");
+        }
+    }
+    #[test]
+    fn a_decision_names_its_outcome() {
+        for text in ["{}", r#"{"error":"unavailable"}"#] {
+            assert!(serde_json::from_str::<Decision>(text).is_err(), "{text}");
+        }
+        let refusal: Decision = serde_json::from_str(r#"{"outcome":"refuse","headline":"x"}"#).unwrap();
+        assert_eq!(refusal, Decision::refuse("x"));
+        assert!(refusal.findings.is_empty() && refusal.actions.is_empty() && refusal.working.is_empty());
     }
     #[test]
     fn the_strictest_decision_wins_and_ties_keep_the_first() {

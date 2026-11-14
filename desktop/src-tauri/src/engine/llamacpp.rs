@@ -706,33 +706,49 @@ fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_gramma
     }
 }
 
-/// `--help` results per binary, with the mtime and size they were read at.
-type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, Probe)>;
+/// `--help` results per binary, with the mtime and size they were read at
+/// and, for a `--help` that could not run or timed out, when it failed.
+type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, Probe, Option<Instant>)>;
 
 static FLAG_CACHE: OnceLock<Mutex<FlagCache>> = OnceLock::new();
+
+/// How long a `--help` that could not run or timed out stays cached. After
+/// it, the next launch reads `--help` again, so one slow probe does not last
+/// until Herd restarts.
+const FAILED_PROBE_LIFETIME: Duration = Duration::from_secs(30);
+
+/// Whether a cached probe may still be used at `now`: one that read its
+/// `--help` always, one whose `--help` failed at `failed_at` only for
+/// `FAILED_PROBE_LIFETIME`.
+fn probe_fresh(failed_at: Option<Instant>, now: Instant) -> bool {
+    failed_at.map_or(true, |at| now.saturating_duration_since(at) < FAILED_PROBE_LIFETIME)
+}
 
 /// What `bin`'s `--help` offers, read once per binary and again only when
 /// its mtime or size changes. A probe that fails or times out gives no flags
 /// and no grammar, so the server's own defaults apply and the key check
-/// keeps Herd's built-in option table.
+/// keeps Herd's built-in option table; it is kept for 30 seconds
+/// (`probe_fresh`), then `--help` runs again.
 fn probed(bin: &Path) -> Probe {
     let meta = fs::metadata(bin).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
     let size = meta.as_ref().map_or(0, |m| m.len());
     let cache = FLAG_CACHE.get_or_init(Default::default);
     let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((cached_mtime, cached_size, probe)) = lock().get(bin) {
-        if *cached_mtime == mtime && *cached_size == size {
+    if let Some((cached_mtime, cached_size, probe, failed_at)) = lock().get(bin) {
+        if *cached_mtime == mtime && *cached_size == size && probe_fresh(*failed_at, Instant::now()) {
             return probe.clone();
         }
     }
-    let probe = blocking(|| help_text(bin, HELP_TIMEOUT))
+    let help = blocking(|| help_text(bin, HELP_TIMEOUT));
+    let failed_at = help.is_none().then(Instant::now);
+    let probe = help
         .map(|help| Probe {
             flags: help_flags(&help),
             grammar: OptionGrammar::from_help(&help).map(Arc::new),
         })
         .unwrap_or_default();
-    lock().insert(bin.to_path_buf(), (mtime, size, probe.clone()));
+    lock().insert(bin.to_path_buf(), (mtime, size, probe.clone(), failed_at));
     probe
 }
 
@@ -1206,6 +1222,16 @@ impl InferenceEngine for LlamaCpp {
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::{write_file, TempDir};
+
+    #[test]
+    fn a_failed_probe_is_kept_for_30_seconds_and_a_read_one_for_good() {
+        let at = Instant::now();
+        assert!(probe_fresh(Some(at), at + Duration::from_secs(29)));
+        assert!(!probe_fresh(Some(at), at + Duration::from_secs(31)));
+        for age in [0, 31, 86_400 * 365] {
+            assert!(probe_fresh(None, at + Duration::from_secs(age)), "{age}");
+        }
+    }
 
     #[test]
     fn platform_env_only_selects_radv_on_linux() {

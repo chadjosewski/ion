@@ -146,7 +146,7 @@ impl ReplacedServer {
 }
 
 /// A value an advisor proposes for an option the launch leaves unset.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Proposal {
     /// The option, as the engine names it ("--parallel").
@@ -338,7 +338,7 @@ pub enum ControlKind {
 }
 
 /// One option of a [`ControlKind::Choice`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct ChoiceOption {
     /// The value stored when the option is chosen.

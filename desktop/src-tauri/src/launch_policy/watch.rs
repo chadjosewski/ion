@@ -77,15 +77,16 @@ pub(crate) fn start_watches(
 
 /// What the end of the watch `id` means for its server: Some stops it, for
 /// that reason; None means the watch ended with the server. `ended` tells
-/// whether the server had ended when the watch returned.
+/// whether the server had ended when the watch returned. The id replaces
+/// any source the watch gave before the reason is checked.
 fn stop_for(id: &str, watched: std::thread::Result<WatchEnd>, ended: bool) -> Option<StopReason> {
     match watched {
-        Ok(WatchEnd::Stop(mut reason)) => Some(match reason.validate() {
-            Ok(()) => {
-                reason.source = Some(id.to_string());
-                reason
+        Ok(WatchEnd::Stop(mut reason)) => Some({
+            reason.source = Some(id.to_string());
+            match reason.validate() {
+                Ok(()) => reason,
+                Err(_) => stop_unreadable(id),
             }
-            Err(_) => stop_unreadable(id),
         }),
         Ok(WatchEnd::ServerEnded) if ended => None,
         // A panic, or an end before the server's.
@@ -130,5 +131,8 @@ mod tests {
         let failed = set("panic").next_stop().await.unwrap();
         assert_eq!((failed.headline.as_str(), failed.source.as_deref()),
             ("A launch policy extension stopped watching this server, so Herd stopped it.", Some("example.watch")));
+        // Herd replaces whatever source the watch gave before it checks the reason.
+        let long = first_stop(StopReason { source: Some("x".repeat(300)), ..StopReason::new("Example stop.") }).await;
+        assert_eq!((long.headline.as_str(), long.source.as_deref()), ("Example stop.", Some("example.watch")));
     }
 }
