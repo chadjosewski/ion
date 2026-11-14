@@ -1,22 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type LlamaOptions, type Preset } from "../api/tauri";
+import { api, type Decision, type DecisionAction, type Preset, type ServerConfig } from "../api/tauri";
 import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirmation";
 import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { PresetExtraArgsNotice } from "../components/ExtraArgsField";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
+import { DecisionPanel } from "../components/DecisionPanel";
+import { useLaunchCheck } from "../components/useLaunchCheck";
+import { applyAction, applyPatches, blocksSave, formConfig, isRefused, presetConfig, presetForm, type PresetForm } from "../lib/launchPolicy";
+import { launchPreset } from "../lib/presetLaunch";
 import { useAppStore } from "../store/appStore";
 
-interface FormState extends LlamaOptions {
-  id: string | null; // null = create, otherwise edit
-  name: string;
-  model_path: string;
-  host: string;
-  port: number;
-}
-
-const blankForm: FormState = {
+const blankForm: PresetForm = {
   id: null,
   name: "",
   model_path: "",
@@ -40,20 +36,45 @@ export function Presets() {
   const launchBlocked = pathsBusy || serverBusy || serverPhase === "starting" || serverPhase === "stopping";
   const isLlama = useAppStore((s) => s.platform?.engine === "llamacpp");
   const isMlx = useAppStore((s) => s.platform?.engine === "mlx");
+  const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
 
-  const [form, setForm] = useState<FormState | null>(null);
+  const [form, setForm] = useState<PresetForm | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [launchDecision, setLaunchDecision] = useState<
+    { presetId: string; decision: Decision; previous: ServerConfig | null } | null
+  >(null);
+  const [saveDecision, setSaveDecision] = useState<Decision | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const saveOperation = useRef(false);
   const [confirmation, setConfirmation] = useState<
-    | { action: "save"; form: FormState; revision: number }
+    | { action: "save"; form: PresetForm; revision: number }
     | { action: "start"; preset: Preset; revision: number }
     | null
   >(null);
   // An invalid number field in the form blocks saving it.
   const [hasInvalid, reportValidity] = useInvalidFields();
 
+  const formCheck = useLaunchCheck(form ? formConfig(form) : null, {
+    enabled: form !== null && !pathsBusy,
+    revision: `${pathsRevision}:${settingsRevision}`,
+  });
+  const onFormAction = async (action: DecisionAction) => {
+    if (!form) return;
+    const applied = applyAction(formConfig(form), action);
+    setForm({ ...form, ...applied.config });
+    if (applied.settings.length > 0) {
+      try {
+        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings));
+        bumpSettingsRevision();
+      } catch (e) {
+        setError(String(e));
+      }
+    }
+  };
+
+  useEffect(() => { setSaveDecision(null); }, [form]);
   useEffect(() => { setConfirmation(null); }, [form, pathsRevision, pathsBusy]);
   const currentConfirmation = confirmation && !pathsBusy
     && confirmation.revision === pathsRevision
@@ -92,17 +113,7 @@ export function Presets() {
 
   const startEdit = (p: Preset) => {
     setError(null);
-    setForm({
-      id: p.id,
-      name: p.name,
-      model_path: p.model_path,
-      host: p.host,
-      port: p.port,
-      ctx_size: p.ctx_size,
-      n_gpu_layers: p.n_gpu_layers,
-      threads: p.threads,
-      extra_args: p.extra_args,
-    });
+    setForm(presetForm(p));
   };
 
   const handleSave = async (confirmed = false) => {
@@ -120,6 +131,7 @@ export function Presets() {
     saveOperation.current = true;
     setSaving(true);
     setError(null);
+    setSaveDecision(null);
     try {
       const outcome = form.id
         ? await api.updatePreset(
@@ -132,6 +144,10 @@ export function Presets() {
           confirmed
         )
         : await api.createPreset(form.name.trim(), form.model_path, form.host, form.port, form, confirmed);
+      if (isRefused(outcome)) {
+        setSaveDecision(outcome.decision);
+        return;
+      }
       if (isBindConfirmation(outcome)) {
         setConfirmation({ action: "save", form: { ...form }, revision: pathsRevision });
         return;
@@ -183,43 +199,49 @@ export function Presets() {
     setServerBusy(true);
     setError(null);
     try {
-      const launchConfig = {
-        model_path: p.model_path,
-        host: p.host,
-        port: p.port,
-        ctx_size: p.ctx_size ?? null,
-        n_gpu_layers: p.n_gpu_layers ?? null,
-        threads: p.threads ?? null,
-        extra_args: p.extra_args ?? null,
-      };
-      // Ask before stopping an existing model. The backend's unconfirmed
-      // remote-bind path has no process or server-state side effects.
-      if (!confirmed && !isLoopbackHost(p.host)) {
-        const preview = await api.startServer(launchConfig);
-        if (isBindConfirmation(preview)) {
-          setConfirmation({ action: "start", preset: { ...p }, revision: pathsRevision });
-          return;
-        }
-        // A started response is handled as success; never issue a second Start.
-        setServerConfig(launchConfig);
-        setPage("server");
-        return;
-      }
-      // Stop the server Herd runs, if any (no-op otherwise). If that fails the
-      // old process may still be alive, so do not launch another one.
-      try {
-        await api.stopServer();
-      } catch (e) {
-        setError(`Could not stop the running server: ${String(e)}`);
-        return;
-      }
-      setServerConfig(launchConfig);
-      const outcome = await api.startServer(launchConfig, confirmed);
-      if (isBindConfirmation(outcome)) {
+      const config = presetConfig(p);
+      const outcome = await launchPreset(api, config, {
+        confirmed,
+        loopback: isLoopbackHost(p.host),
+        running: server.phase !== "stopped", // starting and stopping returned above
+        previous: server.config,
+      });
+      if (outcome.kind === "confirm") {
         setConfirmation({ action: "start", preset: { ...p }, revision: pathsRevision });
         return;
       }
+      if (outcome.kind === "refused") {
+        setConfirmation(null);
+        setLaunchDecision({ presetId: p.id, decision: outcome.decision, previous: outcome.previous });
+        return;
+      }
+      if (outcome.kind === "stop_failed") {
+        setError(`Could not stop the running server: ${outcome.error}`);
+        return;
+      }
       setConfirmation(null);
+      setLaunchDecision(null);
+      setServerConfig(config);
+      setPage("server");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
+  const startPrevious = async (previous: ServerConfig) => {
+    if (useAppStore.getState().serverBusy) return;
+    setServerBusy(true);
+    setError(null);
+    try {
+      const outcome = await api.startServer(previous);
+      if (isRefused(outcome)) {
+        setLaunchDecision({ presetId: "", decision: outcome.decision, previous: null });
+        return;
+      }
+      setLaunchDecision(null);
+      setServerConfig(previous);
       setPage("server");
     } catch (e) {
       setError(String(e));
@@ -257,6 +279,21 @@ export function Presets() {
       {error && (
         <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
           {error}
+        </div>
+      )}
+
+      {launchDecision && (
+        <div className="mb-4">
+          <DecisionPanel decision={launchDecision.decision} />
+          {launchDecision.previous && (
+            <button
+              onClick={() => startPrevious(launchDecision.previous as ServerConfig)}
+              disabled={serverBusy}
+              className="mt-2 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded border border-zinc-700"
+            >
+              Start the previous configuration
+            </button>
+          )}
         </div>
       )}
 
@@ -341,6 +378,14 @@ export function Presets() {
 
             <NonLoopbackWarning host={form.host} isMlx={isMlx} />
 
+            {(formCheck.decision ?? saveDecision) && (
+              <DecisionPanel
+                decision={(formCheck.decision ?? saveDecision) as Decision}
+                onAction={onFormAction}
+                onRecheck={formCheck.recheck}
+              />
+            )}
+
             {isLlama && (
               <LlamaOptionsFields
                 options={form}
@@ -355,7 +400,7 @@ export function Presets() {
             <div className="flex gap-2 pt-2">
               <button
                 onClick={() => handleSave()}
-                disabled={pathsBusy || saving || currentConfirmation !== null || hasInvalid}
+                disabled={pathsBusy || saving || currentConfirmation !== null || hasInvalid || blocksSave(formCheck.decision)}
                 className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
                 {form.id ? "Save changes" : "Create preset"}

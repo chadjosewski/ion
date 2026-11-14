@@ -1,0 +1,51 @@
+import type { Decision, ServerConfig, StartStatus } from "../api/tauri";
+import { isBindConfirmation } from "./bindGuard";
+import { blocksStart, isRefused } from "./launchPolicy";
+
+export interface PresetLaunchApi {
+  checkLaunch(config: ServerConfig, replacingCurrent: boolean): Promise<Decision>;
+  stopServer(): Promise<void>;
+  startServer(config: ServerConfig, confirmed?: boolean): Promise<StartStatus>;
+}
+
+export type PresetLaunchOutcome =
+  | { kind: "started" }
+  | { kind: "confirm" }
+  | { kind: "refused"; decision: Decision; previous: ServerConfig | null }
+  | { kind: "stop_failed"; error: string };
+
+/** Launches a preset: checks first, so a refusal leaves the running server alone. */
+export async function launchPreset(
+  api: PresetLaunchApi,
+  config: ServerConfig,
+  opts: { confirmed: boolean; loopback: boolean; running: boolean; previous: ServerConfig | null },
+): Promise<PresetLaunchOutcome> {
+  // Ask before stopping an existing model. The backend's unconfirmed
+  // remote-bind path has no process or server-state side effects.
+  if (!opts.confirmed && !opts.loopback) {
+    const preview = await api.startServer(config);
+    if (isBindConfirmation(preview)) return { kind: "confirm" };
+    if (isRefused(preview)) return { kind: "refused", decision: preview.decision, previous: null };
+    return { kind: "started" };
+  }
+  if (opts.running) {
+    let decision: Decision | null = null;
+    try {
+      decision = await api.checkLaunch(config, true);
+    } catch {
+      // A failed check counts as admit; Start decides.
+    }
+    if (decision && blocksStart(decision)) return { kind: "refused", decision, previous: null };
+  }
+  try {
+    await api.stopServer();
+  } catch (e) {
+    return { kind: "stop_failed", error: String(e) };
+  }
+  const outcome = await api.startServer(config, opts.confirmed);
+  if (isBindConfirmation(outcome)) return { kind: "confirm" };
+  if (isRefused(outcome)) {
+    return { kind: "refused", decision: outcome.decision, previous: opts.running ? opts.previous : null };
+  }
+  return { kind: "started" };
+}
