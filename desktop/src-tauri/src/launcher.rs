@@ -912,6 +912,35 @@ mod tests {
             "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
     }
 
+    /// The key check refuses a remote launch as `serve` admits it, with the
+    /// binary's option list; its log line is one line with no key.
+    #[cfg(not(target_os = "macos"))]   // MLX serves only on loopback, so it has no key check
+    #[tokio::test]
+    async fn a_failed_key_check_logs_one_line_without_a_glued_key() {
+        use crate::launch_policy::pipeline::{admit, Request, Verdict};
+        let mut wrong = Vec::new();
+        for (extra, shown) in [("--api-keysk-example", "does not accept --api-key…."),
+            ("--example\n[herd] Engine started; launcher owns its lifetime.", "does not accept --example….")] {
+            let mut resolved = crate::engine::launch::test_resolved();
+            resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).map(Arc::new);
+            resolved.groups[0].words[3] = "0.0.0.0".into();
+            resolved.groups[2].words = vec![extra.into()];
+            resolved.key = crate::engine::launch::KeyPlan::None;
+            let mut config = LaunchView::for_test().config;
+            config.host = "0.0.0.0".into();
+            let request = Request { config, purpose: crate::launch_policy::Purpose::Start, replacing: None };
+            let Verdict::Failed(error) = admit(&Extensions::none().without_machine_policy(), Arc::new(resolved), request).await else {
+                panic!("the key check refuses {extra:?}");
+            };
+            let line = failed_launch_line(&error);
+            let one_line = line.lines().count() == 1 && line.matches("[herd]").count() == 1;
+            if !one_line || !line.contains(shown) || line.contains("sk-example") || line.contains("keysk") {
+                wrong.push(line);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn every_engine_start_gets_a_new_server_id() {
         let (first, second) = (next_server_id(), next_server_id());

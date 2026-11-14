@@ -203,13 +203,17 @@ pub(crate) fn has_key_argument(args: &[String]) -> bool {
     has_key_argument_with(args, None)
 }
 
+/// The key options the key check knows, as llama-server names them.
+const KEY_OPTIONS: [&str; 2] = ["--api-key", "--api-key-file"];
+
 /// Why `scan_keys` cannot list the key options in the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum KeyScanError {
     /// A word the binary's grammar does not know stands where an option
-    /// belongs. `option` is the word up to any `=`, or "a value with no
-    /// option before it" for a word that does not start with `-`;
-    /// `inline_value` is set for an option written `option=value`.
+    /// belongs. `option` is the word up to any `=`, as `shown_unknown`
+    /// shows it, or "a value with no option before it" for a word that does
+    /// not start with `-`; `inline_value` is set for an option written
+    /// `option=value`.
     Unknown { option: String, inline_value: bool },
     /// An option Herd's built-in table does not know, a missing value, or a
     /// key value that proves no key.
@@ -236,7 +240,7 @@ pub(crate) fn scan_keys<'a>(
             let dashed = word.starts_with('-');
             return Err(KeyScanError::Unknown {
                 option: if dashed {
-                    word.split_once('=').map_or(word.as_str(), |(option, _)| option).to_string()
+                    shown_unknown(word.split_once('=').map_or(word.as_str(), |(option, _)| option))
                 } else {
                     "a value with no option before it".into()
                 },
@@ -248,7 +252,7 @@ pub(crate) fn scan_keys<'a>(
             .ok_or(KeyScanError::Incomplete)?;
         index += 1 + values.len();
         // The grammar reads `--api_key` as `--api-key`, so compare its names.
-        let key = ["--api-key", "--api-key-file"]
+        let key = KEY_OPTIONS
             .into_iter()
             .find(|key| spec.names.iter().any(|name| name == key));
         if let Some(option) = key {
@@ -259,6 +263,38 @@ pub(crate) fn scan_keys<'a>(
         }
     }
     Ok(found)
+}
+
+/// A word the key check names in a message, as the message shows it: only
+/// up to its first whitespace or control character, so the message stays on
+/// one line, and only up to the end of the longest key option it starts
+/// with, so a value glued to that option stays hidden (`_` counts as `-` in
+/// a word that starts with `--`, as llama.cpp reads it); with `…` added when
+/// anything was cut, then as `decision::shown_text` writes it, which bounds
+/// its length.
+fn shown_unknown(word: &str) -> String {
+    let mut end = word
+        .find(|c: char| c.is_whitespace() || c.is_control())
+        .unwrap_or(word.len());
+    let read = if word.starts_with("--") {
+        word.replace('_', "-")
+    } else {
+        word.to_string()
+    };
+    // `read` has `word`'s length: '_' and '-' are one byte each.
+    if let Some(key) = KEY_OPTIONS
+        .into_iter()
+        .filter(|key| read.starts_with(key))
+        .max_by_key(|key| key.len())
+    {
+        end = end.min(key.len());
+    }
+    let shown = if end < word.len() {
+        format!("{}…", &word[..end])
+    } else {
+        word.to_string()
+    };
+    crate::launch_policy::decision::shown_text(&shown)
 }
 
 /// Whether `value`, given to the key option `option`, can hold a key: it is
@@ -283,7 +319,7 @@ fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
         let (option, inline) = word
             .split_once('=')
             .map_or((word.as_str(), None), |(name, value)| (name, Some(value)));
-        let key_option = matches!(option, "--api-key" | "--api-key-file");
+        let key_option = KEY_OPTIONS.contains(&option);
         let arity = if key_option {
             Some(1)
         } else {
@@ -566,6 +602,33 @@ mod tests {
         let err = require_key(&words(&["--tempp", "0.7", "--api-key-file", &key]), Some(&grammar)).unwrap_err().to_string();
         assert!(err.contains("--tempp") && !err.contains("0.7"), "{err}");
         assert!(!require_key(&words(&["--api-key=secret-value"]), Some(&grammar)).unwrap_err().to_string().contains("secret-value"));
+    }
+
+    #[test]
+    fn a_word_the_key_check_names_shows_on_one_line_without_a_glued_key() {
+        let grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).unwrap();
+        let (long, run) = (format!("--{}", "x".repeat(200)), "x".repeat(65));
+        // Extra arguments, what the message shows and what it must not.
+        let cases = [
+            // A value glued to a key option shows only up to the longest one.
+            ("--api-keysk-example", "does not accept --api-key….", &["sk-example", "keysk"][..]),
+            ("--api_keysk-example", "does not accept --api_key….", &["sk-example", "keysk"]),
+            ("--api-key-filesecret", "does not accept --api-key-file….", &["filesecret"]),
+            ("--api-keysk-example=x", "does not accept --api-key…=...", &["sk-example", "keysk"]),
+            // A quoted word with a line break shows only up to it.
+            ("'--example\n[herd] Engine started; launcher owns its lifetime.'", "does not accept --example….", &["[herd]"]),
+            // A long word is cut.
+            (long.as_str(), "…", &[run.as_str()]),
+        ];
+        let wrong: Vec<String> = cases.iter()
+            .filter_map(|&(extra, shown, hidden)| {
+                let args = crate::engine::arguments::parse_extra_args(extra, "Settings").unwrap();
+                let err = require_key(&args, Some(&grammar)).unwrap_err().to_string();
+                let bad = !err.contains(shown) || hidden.iter().any(|value| err.contains(value)) || err.chars().any(char::is_control);
+                bad.then(|| format!("{extra:?} gives {err:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
