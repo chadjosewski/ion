@@ -924,7 +924,12 @@ mod tests {
             // URL user information is redacted before anything is cut.
             ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
             ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
-            ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"])] {
+            ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
+            // So does one with a bidirectional, zero-width or line separator character.
+            ("--x\u{202e}y", "does not accept --x….", &["\u{202e}"]),
+            ("--x\u{200b}y", "does not accept --x….", &["\u{200b}"]),
+            ("--x\u{2028}y", "does not accept --x….", &["\u{2028}"]),
+            ("--\u{202e}yek-ipa--", "does not accept --….", &["\u{202e}", "yek-ipa"])] {
             let mut resolved = crate::engine::launch::test_resolved();
             resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).map(Arc::new);
             resolved.groups[0].words[3] = "0.0.0.0".into();
@@ -937,7 +942,9 @@ mod tests {
                 panic!("the key check refuses {extra:?}");
             };
             let line = failed_launch_line(&error);
-            let one_line = line.lines().count() == 1 && line.matches("[herd]").count() == 1;
+            // No character Rust's `{:?}` would escape, quotes and backslashes aside.
+            let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
+            let one_line = line.lines().count() == 1 && line.matches("[herd]").count() == 1 && !line.chars().any(raw);
             if !one_line || !line.contains(shown) || ["sk-example", "keysk"].iter().chain(hidden).any(|value| line.contains(value)) {
                 wrong.push(line);
             }

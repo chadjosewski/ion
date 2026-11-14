@@ -377,12 +377,12 @@ fn shown_option(option: &str) -> String {
 }
 
 /// `text` as a finding or problem shows it: as given when it holds 1 to 64
-/// characters and no control character; otherwise quoted and escaped, as
-/// `{:?}` writes it, and cut after 64 characters with `…`, so it stays short
-/// and on one line.
+/// characters, each `showable`; otherwise quoted and escaped, as `{:?}`
+/// writes it, and cut after 64 characters with `…`, so it stays short and on
+/// one line, and nothing in it reorders or hides what it shows.
 pub(crate) fn shown_text(text: &str) -> String {
     let length = text.chars().count();
-    if (1..=SHOWN_OPTION).contains(&length) && !text.chars().any(char::is_control) {
+    if (1..=SHOWN_OPTION).contains(&length) && text.chars().all(showable) {
         return text.to_string();
     }
     let escaped = format!("{text:?}");
@@ -390,6 +390,30 @@ pub(crate) fn shown_text(text: &str) -> String {
         Some((cut, _)) => format!("{}…", &escaped[..cut]),
         None => escaped,
     }
+}
+
+/// Whether a message, record or log line may show `c` as it is: false for a
+/// control character (Unicode category Cc), for U+2028 and U+2029, which
+/// end a line, and for the invisible format characters (category Cf) that
+/// reorder or hide text: the bidirectional marks, embeddings, overrides and
+/// isolates (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069),
+/// the zero-width characters (U+200B to U+200D, U+2060, U+FEFF), the
+/// invisible operators (U+2061 to U+2064) and U+180E. Rust's standard
+/// library has no lookup by general category, so the ranges are listed here.
+pub(crate) fn showable(c: char) -> bool {
+    !c.is_control()
+        && !matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 /// An `admit_watched` decision in a build that registers no watch.
@@ -619,5 +643,26 @@ mod tests {
         assert_eq!(strictest(Vec::new()), Decision::admit());
         assert_eq!(Decision::default(), Decision::admit());
         assert_eq!(Provenance::ExtraArgsLaunch.label(), "Extra arguments");
+    }
+    #[test]
+    fn only_controls_line_separators_and_invisible_format_characters_are_not_showable() {
+        for c in ['\0', '\n', '\u{1b}', '\u{7f}', '\u{85}', '\u{9b}', '\u{2028}', '\u{2029}', '\u{061c}', '\u{180e}', '\u{200b}', '\u{200d}',
+            '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{feff}'] {
+            assert!(!showable(c), "{c:?}");
+        }
+        for c in ['a', 'Z', '0', ' ', '-', '_', '=', '"', '…', 'é', 'ß', '中', '\u{2010}', '\u{202f}'] {
+            assert!(showable(c), "{c:?}");
+        }
+    }
+    #[test]
+    fn shown_text_escapes_what_it_cannot_show_as_given() {
+        // A bidirectional, zero-width or line separator character is escaped
+        // like a control character, so it cannot reorder or hide the text.
+        let wrong: Vec<String> = [("--x", "--x"), ("a\nb", r#""a\nb""#), ("--x\u{202e}y", r#""--x\u{202e}y""#), ("a\u{2028}b", r#""a\u{2028}b""#),
+            ("x\u{200b}", r#""x\u{200b}""#), ("x\u{2066}", r#""x\u{2066}""#), ("x\u{feff}", r#""x\u{feff}""#), ("x\u{61c}", r#""x\u{61c}""#)]
+            .into_iter()
+            .filter_map(|(text, shown)| { let got = shown_text(text); (got != shown).then(|| format!("{text:?} gives {got:?}")) })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

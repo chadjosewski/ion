@@ -270,17 +270,19 @@ pub(crate) fn scan_keys<'a>(
 /// A word the key check names in a message, as the message shows it: with
 /// the user information of its URLs redacted first
 /// (`engine::launch::without_url_credentials`), so no cut can leave part of
-/// one; then only up to its first whitespace or control character, so the
-/// message stays on one line, and only up to the end of the longest key or
+/// one; then only up to its first whitespace or character that is not
+/// `decision::showable`, so the message stays on one line and nothing in it
+/// reorders or hides what it shows, and only up to the end of the longest key or
 /// secret option it starts with (`KEY_OPTIONS`,
 /// `engine::launch::SECRET_OPTIONS`), so a value glued to that option stays
 /// hidden (`_` counts as `-` in a word that starts with `--`, as llama.cpp
 /// reads it); with `…` added when anything was cut, then as
 /// `decision::shown_text` writes it, which bounds its length.
 fn shown_unknown(word: &str) -> String {
+    use crate::launch_policy::decision::{showable, shown_text};
     let word = crate::engine::launch::without_url_credentials(word);
     let mut end = word
-        .find(|c: char| c.is_whitespace() || c.is_control())
+        .find(|c: char| c.is_whitespace() || !showable(c))
         .unwrap_or(word.len());
     let read = if word.starts_with("--") {
         word.replace('_', "-")
@@ -301,7 +303,7 @@ fn shown_unknown(word: &str) -> String {
     } else {
         word.to_string()
     };
-    crate::launch_policy::decision::shown_text(&shown)
+    shown_text(&shown)
 }
 
 /// Whether `value`, given to the key option `option`, can hold a key: it is
@@ -630,16 +632,25 @@ mod tests {
             ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
             ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
             ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
+            // So does one with a bidirectional, zero-width or line separator
+            // character, which could reorder or hide what the message shows.
+            ("'--x\u{202e}y'", "does not accept --x….", &["\u{202e}"]),
+            ("'--x\u{200b}y'", "does not accept --x….", &["\u{200b}"]),
+            ("'--x\u{2028}y'", "does not accept --x….", &["\u{2028}"]),
+            ("'--\u{202e}yek-ipa--'", "does not accept --….", &["\u{202e}", "yek-ipa"]),
             // A quoted word with a line break shows only up to it.
             ("'--example\n[herd] Engine started; launcher owns its lifetime.'", "does not accept --example….", &["[herd]"]),
             // A long word is cut.
             (long.as_str(), "…", &[run.as_str()]),
         ];
+        // A character Rust's `{:?}` would escape: a control, format or line
+        // separator character, among others; quotes and backslashes aside.
+        let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
         let wrong: Vec<String> = cases.iter()
             .filter_map(|&(extra, shown, hidden)| {
                 let args = crate::engine::arguments::parse_extra_args(extra, "Settings").unwrap();
                 let err = require_key(&args, Some(&grammar)).unwrap_err().to_string();
-                let bad = !err.contains(shown) || hidden.iter().any(|value| err.contains(value)) || err.chars().any(char::is_control);
+                let bad = !err.contains(shown) || hidden.iter().any(|value| err.contains(value)) || err.chars().any(char::is_control) || err.chars().any(raw);
                 bad.then(|| format!("{extra:?} gives {err:?}"))
             })
             .collect();
