@@ -680,6 +680,20 @@ mod tests {
         assert_eq!(assemble(&r).record.args[2].words, ["--api-key-file", "/k/a.key", "--api_key_file=/k/b.key", "--hf-token-file", "/k/token"]);
     }
     #[test]
+    fn log_lines_escape_line_separators_and_invisible_format_characters() {
+        let mut r = test_resolved();
+        r.groups[2].words = ["--alias", "a\u{2028}[herd] forged", "--alias", "b\u{202e}c"].map(String::from).into();
+        r.inherited.push(("LLAMA_ARG_ALIAS".into(), "x\u{2029}y".into()));
+        let lines = assemble(&r).record.log_lines();
+        for line in [r#"Arguments from Extra arguments: --alias "a\u{2028}[herd] forged" --alias "b\u{202e}c""#,
+            r#"Environment: inherited LLAMA_ARG_ALIAS="x\u{2029}y""#] {
+            assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
+        }
+        // No character Rust's `{:?}` would escape, quotes and backslashes aside.
+        let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
+        assert!(lines.iter().all(|line| !line.chars().any(raw)), "{lines:#?}");
+    }
+    #[test]
     fn secret_variables_are_redacted_by_any_secret_word_in_any_case() {
         let mut r = test_resolved();
         r.inherited.extend([("LLAMA_API_KEY", "value-one"), ("EXAMPLE_SECRET", "value-two"), ("EXAMPLE_PASSWORD", "value-three"), ("example_token", "value-four")]
