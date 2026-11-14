@@ -358,11 +358,22 @@ pub(crate) fn proposals_conflict(option: &str) -> Decision {
     Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding)
 }
 
-/// A proposed option as a refusal shows it: with a secret option's `=`
-/// value and the user information of a URL redacted (`redacted_word`), as
-/// `shown_text` writes it.
+/// A proposed option as a refusal shows it: only up to its first whitespace
+/// character, with `…` added when anything was cut, because a provider may
+/// have written an option and its value as one word; with a secret option's
+/// `=` value and the user information of a URL redacted (`redacted_word`);
+/// and then as `shown_text` writes it.
 fn shown_option(option: &str) -> String {
-    shown_text(&redacted_word(option))
+    let (word, cut) = match option.find(char::is_whitespace) {
+        Some(at) => (&option[..at], true),
+        None => (option, false),
+    };
+    let shown = shown_text(&redacted_word(word));
+    if cut {
+        format!("{shown}…")
+    } else {
+        shown
+    }
 }
 
 /// `text` as a finding or problem shows it: as given when it holds 1 to 64

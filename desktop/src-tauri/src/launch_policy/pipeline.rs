@@ -562,8 +562,11 @@ pub(crate) mod tests {
         let long = propose(&one(Proposal::new(format!("--{}", "x".repeat(500)), Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
         let shown = long.findings[0].value.clone().unwrap_or_default();
         assert!(long.validate().is_ok() && shown.starts_with("\"--x") && shown.ends_with('…') && shown.chars().count() == 65, "{long:?}");
-        let control = propose(&one(Proposal::new("--para\nllel", Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
-        assert!(control.validate().is_ok() && control.findings[0].value.as_deref() == Some("\"--para\\nllel\""), "{control:?}");
+        let control = propose(&one(Proposal::new("--para\u{1b}llel", Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
+        assert!(control.validate().is_ok() && control.findings[0].value.as_deref() == Some("\"--para\\u{1b}llel\""), "{control:?}");
+        // A line break is whitespace too: the option is shown up to it.
+        let line = propose(&one(Proposal::new("--para\nllel", Vec::new(), "example")), view.clone(), soon()).await.unwrap_err();
+        assert!(line.validate().is_ok() && line.findings[0].value.as_deref() == Some("--para…"), "{line:?}");
         // a value may span lines, as a chat template does
         assert!(propose(&one(Proposal::new("--chat-template", vec!["{{ a }}\n{{ b }}".into()], "example")), view, soon()).await.is_ok());
     }
@@ -615,6 +618,16 @@ pub(crate) mod tests {
             assert!(d.is_refusal() && d.transient && d.validate().is_ok(), "{d:?}");
             assert_ne!(d.headline, proposals_conflict("--parallel").headline, "the extension's proposal is not to blame");
             assert!(d.headline.contains("option list") && d.source.is_none(), "{d:?}");
+        }
+    }
+    #[tokio::test]
+    async fn a_proposal_option_with_a_space_shows_no_value() {
+        let one = |option: &str| Extensions::none().with_advisor(Arc::new(Answers("example.a", vec![Proposal::new(option, Vec::new(), "example")])));
+        for option in ["--api-key sk-example", "--api-key\tsk-example"] {
+            let d = check_by(&one(option), Arc::new(with_grammar()), start_request(), Instant::now() + Duration::from_secs(5)).await;
+            let json = serde_json::to_string(&d).unwrap();
+            assert!(d.is_refusal() && !json.contains("sk-example") && d.validate().is_ok(), "{json}");
+            assert_eq!(d.findings[0].value.as_deref(), Some("--api-key…"), "{option:?}");
         }
     }
     #[tokio::test]
