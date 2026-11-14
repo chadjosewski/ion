@@ -74,6 +74,8 @@ pub struct LaunchView {
     pub grammar: Option<Arc<OptionGrammar>>,
     /// The running server this launch replaces, if any.
     pub replacing: Option<ReplacedServer>,
+    /// The Settings-scope extension values, keyed by extension id.
+    pub settings: ExtensionValues,
     /// When Herd stops waiting for this call.
     pub deadline: Instant,
 }
@@ -94,6 +96,7 @@ impl LaunchView {
             record,
             grammar: None,
             replacing: None,
+            settings: ExtensionValues::new(),
             deadline: Instant::now() + PROVIDER_TIMEOUT,
         }
     }

@@ -67,6 +67,9 @@ pub struct ServerConfig {
     pub threads: Option<u32>,
     #[serde(default)]
     pub extra_args: Option<String>,
+    /// Launch policy extension values, keyed by extension id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: crate::launch_policy::ExtensionValues,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -1293,6 +1296,7 @@ mod tests {
                 n_gpu_layers: None,
                 threads: None,
                 extra_args: None,
+                extensions: crate::launch_policy::ExtensionValues::new(),
             }),
         };
         assert!(same_mlx_model_generation(
@@ -1357,6 +1361,7 @@ mod tests {
                 n_gpu_layers: None,
                 threads: None,
                 extra_args: None,
+                extensions: crate::launch_policy::ExtensionValues::new(),
             }),
         };
         for phase in [ServerPhase::Starting, ServerPhase::Ready] {

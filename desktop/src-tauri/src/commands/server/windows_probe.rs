@@ -321,6 +321,7 @@ mod tests {
                     n_gpu_layers: None,
                     threads: None,
                     extra_args: None,
+                    extensions: crate::launch_policy::ExtensionValues::new(),
                 },
             }),
         };

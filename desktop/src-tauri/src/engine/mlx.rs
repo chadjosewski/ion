@@ -152,6 +152,7 @@ impl InferenceEngine for Mlx {
             hide_console: false,
             grammar: None,
             rule: ProposalRule::Mlx,
+            settings_extensions: settings.extensions.clone(),
         })
     }
 

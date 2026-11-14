@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::launch_policy::ExtensionValues;
 use crate::{HerdError, HerdResult};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -27,6 +28,12 @@ pub struct Preset {
     /// Prevent a hand-edited host from inheriting confirmation for another bind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonloopback_confirmed_host: Option<String>,
+    /// Launch policy extension values, keyed by extension id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: ExtensionValues,
+    /// Fields this version does not recognize, kept through every write.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Preset {
@@ -39,6 +46,7 @@ impl Preset {
             n_gpu_layers: self.n_gpu_layers,
             threads: self.threads,
             extra_args: self.extra_args.clone(),
+            extensions: self.extensions.clone(),
         }
     }
 }
@@ -97,6 +105,7 @@ fn update_preset_at(
     id: String,
     name: String,
     config: crate::commands::server::ServerConfig,
+    extensions: Option<ExtensionValues>,
     confirmed: bool,
 ) -> HerdResult<PresetWriteResult> {
     if crate::net::validate_launch(&config, confirmed)?
@@ -115,6 +124,9 @@ fn update_preset_at(
         p.n_gpu_layers = config.n_gpu_layers;
         p.threads = config.threads;
         p.extra_args = non_empty(config.extra_args);
+        if let Some(extensions) = extensions {
+            p.extensions = extensions;
+        }
         record_confirmation(p, confirmed);
         Ok(PresetWriteResult::Saved(p.clone()))
     })
@@ -124,6 +136,9 @@ fn update_preset_at(
 pub struct PresetStore {
     pub presets: Vec<Preset>,
     pub default_id: Option<String>,
+    /// Fields this version does not recognize, kept through every write.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 // ========================================================================
@@ -249,6 +264,7 @@ pub async fn create_preset(
     n_gpu_layers: Option<i32>,
     threads: Option<u32>,
     extra_args: Option<String>,
+    extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
 ) -> HerdResult<PresetWriteResult> {
     tokio::task::spawn_blocking(move || {
@@ -256,6 +272,7 @@ pub async fn create_preset(
             id: new_id(), name, model_path, host, port, created_at: now_secs(),
             ctx_size, n_gpu_layers, threads, extra_args: non_empty(extra_args),
             nonloopback_confirmed_at: None, nonloopback_confirmed_host: None,
+            extensions: extensions.unwrap_or_default(), other: Default::default(),
         };
         create_preset_at(store_location, preset, confirmed.unwrap_or(false))
     })
@@ -275,13 +292,15 @@ pub async fn update_preset(
     n_gpu_layers: Option<i32>,
     threads: Option<u32>,
     extra_args: Option<String>,
+    extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
 ) -> HerdResult<PresetWriteResult> {
     tokio::task::spawn_blocking(move || {
         let config = crate::commands::server::ServerConfig {
             model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args,
+            extensions: ExtensionValues::new(),
         };
-        update_preset_at(store_location, id, name, config, confirmed.unwrap_or(false))
+        update_preset_at(store_location, id, name, config, extensions, confirmed.unwrap_or(false))
     })
     .await
     .map_err(|e| HerdError::System(format!("preset update stopped: {e}")))?
@@ -345,13 +364,39 @@ mod tests {
 
         create_preset_at(location, fixture("127.0.0.1"), false).unwrap();
         let before = fs::read(&path).unwrap();
-        let result = update_preset_at(location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), false);
+        let result = update_preset_at(location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), None, false);
         #[cfg(not(target_os = "macos"))]
         assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
         #[cfg(target_os = "macos")]
         assert!(result.is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(load_store_at(&path, false).unwrap().presets[0].host, "127.0.0.1");
+    }
+
+    #[test]
+    fn preset_writes_keep_unknown_fields_and_extension_values() {
+        let dir = TempDir::new("preset-keep");
+        let path = dir.path().join("presets.json");
+        fs::write(&path, r#"{"presets":[{"id":"a","name":"A","model_path":"/m/a.gguf","host":"127.0.0.1","port":8080,"created_at":1,"future_field":{"x":1},"extensions":{"example.policy":{"flavor":"plain"}}},{"id":"b","name":"B","model_path":"/m/b.gguf","host":"127.0.0.1","port":8081,"created_at":2,"other_future":[1]}],"default_id":"a","future_top":true}"#).unwrap();
+        let loc = || Ok((path.clone(), false));
+        let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
+        let config = fixture("127.0.0.1").server_config();
+        update_preset_at(loc, "a".into(), "A2".into(), config.clone(), None, false).unwrap();
+        mutate_store(loc, |store| { store.default_id = Some("b".into()); Ok(()) }).unwrap();
+        let saved = read();
+        assert_eq!((saved["presets"][0]["name"].as_str(), saved["presets"][0]["future_field"]["x"].as_i64()), (Some("A2"), Some(1)));
+        assert_eq!(saved["presets"][0]["extensions"]["example.policy"]["flavor"], "plain");
+        assert_eq!((saved["presets"][1]["other_future"][0].as_i64(), saved["future_top"].as_bool()), (Some(1), Some(true)));
+        let replaced: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "fancy"}))].into();
+        update_preset_at(loc, "a".into(), "A2".into(), config, Some(replaced), false).unwrap();
+        assert_eq!(read()["presets"][0]["extensions"]["example.policy"]["flavor"], "fancy");
+    }
+
+    #[test]
+    fn configs_without_extension_values_serialize_as_before() {
+        let config: crate::commands::server::ServerConfig = serde_json::from_value(serde_json::json!({"model_path":"m","host":"127.0.0.1","port":1})).unwrap();
+        assert_eq!(serde_json::to_value(&config).unwrap(),
+            serde_json::json!({"model_path":"m","host":"127.0.0.1","port":1,"ctx_size":null,"n_gpu_layers":null,"threads":null,"extra_args":null}));
     }
 
     #[test]
@@ -418,6 +463,8 @@ mod tests {
                                 extra_args: None,
                                 nonloopback_confirmed_at: None,
                                 nonloopback_confirmed_host: None,
+                                extensions: ExtensionValues::new(),
+                                other: Default::default(),
                             });
                             Ok(())
                         },

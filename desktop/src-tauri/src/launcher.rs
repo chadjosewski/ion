@@ -138,20 +138,6 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
     Some(code)
 }
 
-pub(crate) fn config_for(
-    preset: &crate::commands::presets::Preset,
-) -> crate::commands::server::ServerConfig {
-    crate::commands::server::ServerConfig {
-        model_path: preset.model_path.clone(),
-        host: preset.host.clone(),
-        port: preset.port,
-        ctx_size: preset.ctx_size,
-        n_gpu_layers: preset.n_gpu_layers,
-        threads: preset.threads,
-        extra_args: preset.extra_args.clone(),
-    }
-}
-
 type Stop = tokio::sync::watch::Receiver<bool>;
 
 async fn cancelled(stop: &mut Stop) {
@@ -279,9 +265,9 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     use crate::engine::{ActiveEngine, InferenceEngine};
     use crate::launch_policy::machine_policy;
     use crate::launch_policy::pipeline::{self, Request, Verdict};
-    use crate::launch_policy::stop_record::{latch, read_at, record_path, write_at, Latch, PolicyStop};
+    use crate::launch_policy::stop_record::{latch, launch_fingerprint, read_at, record_path, write_at, Latch, PolicyStop};
     use crate::launch_policy::watch::start_watches;
-    use crate::launch_policy::{fingerprint, Purpose};
+    use crate::launch_policy::Purpose;
     use std::process::Stdio;
     use std::sync::Arc;
     use std::time::Duration;
@@ -337,7 +323,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
             return 2;
         }
     };
-    let config = config_for(&preset);
+    let config = preset.server_config();
     let guard_config = config.clone();
     let admitted = cancellable(stop, async {
         tokio::time::timeout(
@@ -431,7 +417,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     };
     // A launch that was stopped by policy stays refused until the stop is
     // acknowledged. It is compared as configured, without proposals.
-    let fp = fingerprint(&assemble(&resolved).record);
+    let fp = launch_fingerprint(&assemble(&resolved).record, &config.extensions, &resolved.settings_extensions);
     match latch(record_path().map_err(|e| e.to_string()).and_then(|p| read_at(&p)), &fp) {
         Latch::Clear => {}
         Latch::Stopped(stopped) => {

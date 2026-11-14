@@ -93,6 +93,8 @@ pub(crate) struct Resolved {
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
     /// What `assemble_with` checks proposals against.
     pub(crate) rule: ProposalRule,
+    /// The Settings-scope launch policy extension values.
+    pub(crate) settings_extensions: crate::launch_policy::ExtensionValues,
 }
 
 /// The option list a launch's proposals are checked against.
@@ -398,7 +400,8 @@ pub(crate) fn test_resolved() -> Resolved {
         extra_at: 2, env: vec![EnvChange::Set("AMD_VULKAN_ICD".into(), "RADV".into()), EnvChange::Remove("LLAMA_SERVER_ROUTER_PORT".into())],
         inherited: vec![("HF_TOKEN".into(), "hf_test".into()), ("LLAMA_ARG_CTX_SIZE".into(), "4096".into())],
         config_files: vec![(PathBuf::from("/etc/llama.cpp/config.ini"), false)], notes: vec!["llama-server: /opt/engine/llama-server (set in Settings)".into()],
-        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true, grammar: None, rule: ProposalRule::Grammar }
+        key: KeyPlan::Inject(PathBuf::from("/data/engine.key")), hide_console: true, grammar: None, rule: ProposalRule::Grammar,
+        settings_extensions: Default::default() }
 }
 #[cfg(test)]
 mod tests {

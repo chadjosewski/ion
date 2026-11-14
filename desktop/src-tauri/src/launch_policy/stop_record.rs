@@ -86,10 +86,30 @@ pub(crate) fn latch(record: Result<Option<PolicyStop>, String>, fingerprint: &st
     }
 }
 
+/// The fingerprint the launcher latches on: what Herd would start, with the
+/// preset's and Settings' extension values (control settings, never keys).
+pub(crate) fn launch_fingerprint(
+    record: &super::LaunchRecord,
+    preset: &super::ExtensionValues,
+    settings: &super::ExtensionValues,
+) -> String {
+    super::fingerprint(&(record, preset, settings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::TempDir;
+    use crate::launch_policy::{ExtensionValues, LaunchRecord};
+
+    #[test]
+    fn the_latch_fingerprint_covers_extension_values() {
+        let (record, none) = (LaunchRecord::default(), ExtensionValues::new());
+        let some: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "plain"}))].into();
+        assert_eq!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &none, &none));
+        assert_ne!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &some, &none));
+        assert_ne!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &none, &some));
+    }
 
     #[test]
     fn policy_stop_records_round_trip_and_clear() {

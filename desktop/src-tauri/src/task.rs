@@ -432,7 +432,7 @@ $principalSid=Resolve-HerdPrincipalSid $definition.Principal.UserId;
                 let preset = default_preset()?;
                 crate::net::validate_preset_for_autostart(
                     &preset,
-                    &crate::launcher::config_for(&preset),
+                    &preset.server_config(),
                 )?;
                 Ok(preset)
             }),

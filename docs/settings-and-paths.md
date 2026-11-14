@@ -32,7 +32,7 @@ These are reference abbreviations; the Settings page shows the resolved paths. H
 
 Herd validates the current JSON files, copies them to the changed destinations and then switches to those locations. It preserves the original files and their contents. A changed destination must not already exist; Herd will not overwrite an unrelated file, a previous backup, or a retained original. An unchanged destination is not rewritten by Save paths. On first use, absent original settings or presets receive defaults.
 
-Copies preserve the existing JSON content, including fields this version does not recognize. Later **Save defaults** operations update known settings fields while preserving unknown keys. Ordinary settings saves cannot change the engine path; use **Save paths** for that field.
+Copies preserve the existing JSON content, including fields this version does not recognize. Later **Save defaults** operations update known settings fields while preserving unknown keys. Ordinary settings saves cannot change the engine path; use **Save paths** for that field. Preset saves keep fields this version does not recognize, on each preset and in the file, together with launch policy extension values in `extensions`.
 
 Changing the Models folder does not move model files, update model paths inside presets, or move a Python environment. If you move models yourself, update the affected presets and select the intended model before starting the server. Existing settings and preset originals remain as snapshots; subsequent changes go to the selected copies.
 

@@ -446,6 +446,7 @@ fn launch_view(
     let mut view = LaunchView::new(resolved.engine, request.purpose, request.config.clone(), record);
     view.grammar = resolved.grammar.clone();
     view.replacing = request.replacing.clone();
+    view.settings = resolved.settings_extensions.clone();
     view.deadline = deadline.into_std();
     Arc::new(view)
 }
@@ -468,6 +469,19 @@ pub(crate) mod tests {
     impl RuntimeWatch for Quiet { fn watch(&self, ctx: WatchContext) -> WatchEnd { while !ctx.wait_end(Duration::from_secs(1)) {} WatchEnd::ServerEnded } }
     impl Provider for Advises { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 1 } }
     impl LaunchAdvisor for Advises { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { vec![Proposal::new(self.1, vec![self.2.into()], "example")] } }
+    #[tokio::test]
+    async fn providers_see_the_settings_extension_values() {
+        struct Sees(Arc<std::sync::Mutex<Option<crate::launch_policy::ExtensionValues>>>);
+        impl Provider for Sees { fn extension_id(&self) -> &str { "example.sees" } fn surface_version(&self) -> u32 { 1 } }
+        impl Admission for Sees { fn decide(&self, v: &LaunchView) -> Decision { *self.0.lock().unwrap() = Some(v.settings.clone()); Decision::admit() } }
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let mut resolved = crate::engine::launch::test_resolved();
+        resolved.settings_extensions.insert("example.policy".into(), serde_json::json!({"flavor": "plain"}));
+        let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: None };
+        check_by(&ext(Sees(seen.clone())), Arc::new(resolved), request, Instant::now() + Duration::from_secs(5)).await;
+        assert!(seen.lock().unwrap().as_ref().is_some_and(|s| s.contains_key("example.policy")));
+    }
+
     pub(crate) fn ext(p: impl Admission) -> Extensions { Extensions::none().with_admission(Arc::new(p)).without_machine_policy() }
     fn soon() -> Instant { Instant::now() + Duration::from_millis(200) }
     struct Answers(&'static str, Vec<Proposal>);

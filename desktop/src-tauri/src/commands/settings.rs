@@ -30,6 +30,9 @@ pub struct Settings {
     /// it accepts. Off adds none of them; --help still runs when Herd needs the
     /// binary's option list, as for a server bound beyond loopback. Ignored by MLX.
     pub recommended_flags: bool,
+    /// Launch policy extension values, keyed by extension id.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: crate::launch_policy::ExtensionValues,
 }
 
 impl Default for Settings {
@@ -43,6 +46,7 @@ impl Default for Settings {
             threads: None,
             extra_args: None,
             recommended_flags: true,
+            extensions: Default::default(),
         }
     }
 }
@@ -158,10 +162,36 @@ fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec
     let updates = serde_json::to_value(settings)
         .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
     if let Some(updates) = updates.as_object() {
-        object.extend(updates.clone());
+        let mut updates = updates.clone();
+        // Replace only the extension ids this save sends; others stay.
+        if let Some(sent) = updates.remove("extensions").and_then(|v| match v {
+            serde_json::Value::Object(map) => Some(map),
+            _ => None,
+        }) {
+            let kept = object.entry("extensions").or_insert_with(|| serde_json::json!({}));
+            if !kept.is_object() {
+                *kept = serde_json::json!({});
+            }
+            if let Some(kept) = kept.as_object_mut() {
+                kept.extend(sent);
+            }
+        }
+        object.extend(updates);
     }
     serde_json::to_vec_pretty(&document)
         .map_err(|e| HerdError::System(format!("settings serialization: {e}")))
+}
+
+#[cfg(test)]
+mod extension_tests {
+    #[test]
+    fn settings_saves_replace_only_the_extension_ids_they_send() {
+        let mut settings = super::Settings::default();
+        settings.extensions.insert("example.b".into(), serde_json::json!({"v": 2}));
+        let merged = |previous: &str, s: &super::Settings| serde_json::from_slice::<serde_json::Value>(&super::merge_settings(Some(previous), s).unwrap()).unwrap();
+        assert_eq!(merged(r#"{"extensions":{"example.a":{"v":1},"example.b":{"v":1}}}"#, &settings)["extensions"], serde_json::json!({"example.a":{"v":1},"example.b":{"v":2}}));
+        assert_eq!(merged(r#"{"extensions":{"example.a":{"v":1}}}"#, &super::Settings::default())["extensions"], serde_json::json!({"example.a":{"v":1}}));
+    }
 }
 
 // ========================================================================

@@ -992,6 +992,7 @@ impl InferenceEngine for LlamaCpp {
             hide_console: true,
             grammar,
             rule: ProposalRule::Grammar,
+            settings_extensions: settings.extensions.clone(),
         })
     }
 
