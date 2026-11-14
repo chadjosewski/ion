@@ -205,8 +205,9 @@ pub(crate) fn has_key_argument(args: &[String]) -> bool {
 
 /// The key options the key check knows, as llama-server names them. Its
 /// messages also cut a word glued to a secret option
-/// (`engine::launch::SECRET_OPTIONS`, see `shown_unknown`).
-const KEY_OPTIONS: [&str; 2] = ["--api-key", "--api-key-file"];
+/// (`engine::launch::SECRET_OPTIONS`, see `shown_unknown`), and the launch
+/// record never takes one of these for a secret option with a value glued on.
+pub(crate) const KEY_OPTIONS: [&str; 2] = ["--api-key", "--api-key-file"];
 
 /// Why `scan_keys` cannot list the key options in the arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]

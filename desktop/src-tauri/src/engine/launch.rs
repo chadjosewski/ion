@@ -154,12 +154,13 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
     command.args(flatten(&resolved.groups));
     // A secret option that ends one group takes its value from the next.
     let mut pending = false;
+    let known = |word: &str| known_option(resolved, word);
     let mut args: Vec<RecordedArgs> = resolved
         .groups
         .iter()
         .map(|group| RecordedArgs {
             provenance: group.provenance,
-            words: redact(group.shown.as_deref().unwrap_or(&group.words), &mut pending),
+            words: redact(group.shown.as_deref().unwrap_or(&group.words), &mut pending, &known),
             note: group.note.clone(),
         })
         .collect();
@@ -167,7 +168,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
         command.arg("--api-key-file").arg(path);
         args.push(RecordedArgs {
             provenance: Provenance::Herd,
-            words: redact(&["--api-key-file".to_string(), path.display().to_string()], &mut pending),
+            words: redact(&["--api-key-file".to_string(), path.display().to_string()], &mut pending, &known),
             note: Some("engine key".into()),
         });
     }
@@ -288,21 +289,24 @@ fn herd_manages(option: &str) -> bool {
     managed_flag(option).is_some() || matches!(option, "--api-key" | "--api-key-file")
 }
 
-/// `word` on its own as the record shows it: a secret option's `=` form
-/// keeps the option and hides the value (see `redact`).
+/// `word` on its own as the record shows it: a secret option's `=` form, or
+/// one with its value glued on, keeps the option and hides the value (see
+/// `redact`); only a key option counts as an option of its own.
 pub(crate) fn redacted_word(word: &str) -> String {
     // `redact` gives one word for each word.
-    redact(&[word.to_string()], &mut false).concat()
+    redact(&[word.to_string()], &mut false, &key_option).concat()
 }
 
 /// `words` with each secret value redacted: the word after `--api-key`,
 /// `--hf-token` or `-hft`, also when that word is one of these options (the
-/// word after it is then hidden too), and the value of their
-/// `<option>=<value>` form, which keeps the option as written. Every other
+/// word after it is then hidden too); the value of their `<option>=<value>`
+/// form; and a value glued to one of them, as in `--api-keyVALUE`, unless
+/// `known` says the word, up to any `=`, is an option of its own, such as
+/// `--api-key-file`. Both forms keep the option as written. Every other
 /// word keeps only the user information of its URLs redacted
 /// (`without_url_credentials`). `pending` is set while such an option still
 /// waits for its value.
-fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
+fn redact(words: &[String], pending: &mut bool, known: &dyn Fn(&str) -> bool) -> Vec<String> {
     words
         .iter()
         .map(|word| {
@@ -312,13 +316,56 @@ fn redact(words: &[String], pending: &mut bool) -> Vec<String> {
             }
             match word.split_once('=') {
                 Some((option, _)) if secret_option(option) => format!("{option}={REDACTED}"),
-                _ => {
-                    *pending = secret_option(word);
-                    without_url_credentials(word)
-                }
+                _ => match glued_secret(word, known) {
+                    Some(option) => format!("{option}{REDACTED}"),
+                    None => {
+                        *pending = secret_option(word);
+                        without_url_credentials(word)
+                    }
+                },
             }
         })
         .collect()
+}
+
+/// The longest secret option `word` starts with, as `word` writes it, when
+/// more text follows it and `known` does not take the word, up to any `=`,
+/// for an option of its own.
+fn glued_secret<'a>(word: &'a str, known: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    // `read` has `word`'s length: '_' and '-' are one byte each.
+    let read = as_read(word);
+    let length = SECRET_OPTIONS
+        .into_iter()
+        .filter(|option| read.starts_with(option))
+        .map(str::len)
+        .max()?;
+    let name = word.split_once('=').map_or(word, |(name, _)| name);
+    (word.len() > length && !known(name)).then(|| &word[..length])
+}
+
+/// Whether `word` names an option of `resolved`'s engine exactly: a key
+/// option, or an option in the binary's option grammar when Herd read one.
+fn known_option(resolved: &Resolved, word: &str) -> bool {
+    key_option(word)
+        || resolved
+            .grammar
+            .as_deref()
+            .is_some_and(|grammar| grammar.lookup(word).is_some())
+}
+
+/// Whether `word` is one of the key check's key options (`net::KEY_OPTIONS`).
+fn key_option(word: &str) -> bool {
+    crate::net::KEY_OPTIONS.contains(&as_read(word).as_str())
+}
+
+/// `word` as llama.cpp reads an option's name: `_` counts as `-` in a word
+/// that starts with `--`, so `--api_key` is `--api-key`.
+fn as_read(word: &str) -> String {
+    if word.starts_with("--") {
+        word.replace('_', "-")
+    } else {
+        word.to_string()
+    }
 }
 
 /// `text` with the user information of each URL in it redacted:
@@ -359,19 +406,14 @@ pub(crate) fn without_url_credentials(text: &str) -> String {
 }
 
 /// The options whose value is a secret, as llama.cpp names them: the record
-/// hides their values, and the key check's messages cut a word glued to one,
-/// as to one of its key options (`net::KEY_OPTIONS`).
+/// hides their values, also when glued to one, and the key check's messages
+/// cut a word glued to one, as to one of its key options (`net::KEY_OPTIONS`).
 pub(crate) const SECRET_OPTIONS: [&str; 3] = ["--api-key", "--hf-token", "-hft"];
 
-/// Whether `option` is one of `SECRET_OPTIONS`. llama.cpp reads `_` as `-`
-/// in a word that starts with `--`, so `--api_key` counts as `--api-key`.
+/// Whether `option` is one of `SECRET_OPTIONS`, as llama.cpp reads it
+/// (`as_read`).
 fn secret_option(option: &str) -> bool {
-    let option = if option.starts_with("--") {
-        option.replace('_', "-")
-    } else {
-        option.to_string()
-    };
-    SECRET_OPTIONS.contains(&option.as_str())
+    SECRET_OPTIONS.contains(&as_read(option).as_str())
 }
 
 /// A variable's value, redacted when its name says it holds a secret, and
@@ -614,6 +656,28 @@ mod tests {
             .filter_map(|&(word, shown)| { let got = redacted_word(word); (got != shown).then(|| format!("{word} gives {got}")) })
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+    #[test]
+    fn a_value_glued_to_a_secret_option_is_redacted_in_the_record_but_not_in_the_command() {
+        let glued = ["--api-keysk-x", "--api_keysk-x", "--hf-tokenhf_x", "--hf_tokenhf_x", "-hfthf_x", "--api-keysk=x"];
+        let mut r = test_resolved();
+        r.groups[2].words = glued.map(String::from).into();
+        let launch = assemble(&r);
+        assert_eq!(launch.record.args[2].words,
+            ["--api-key[redacted]", "--api_key[redacted]", "--hf-token[redacted]", "--hf_token[redacted]", "-hft[redacted]", "--api-key[redacted]"]);
+        let json = serde_json::to_string(&launch.record).unwrap();
+        let lines = launch.record.log_lines().join("\n");
+        for text in [&json, &lines] {
+            assert!(["sk-x", "hf_x", "sk=x"].iter().all(|value| !text.contains(value)), "{text}");
+        }
+        assert_eq!(args(&launch.command)[8..14], glued, "the command keeps every word as written");
+        // A word that is an option of its own is left alone: a key option, or
+        // one the binary's option list holds.
+        r.groups[2].words = ["--api-key-file", "/k/a.key", "--api_key_file=/k/b.key", "--hf-token-file", "/k/token"].map(String::from).into();
+        assert_eq!(assemble(&r).record.args[2].words, ["--api-key-file", "/k/a.key", "--api_key_file=/k/b.key", "--hf-token[redacted]", "/k/token"]);
+        r.grammar = OptionGrammar::from_help("--host HOST    h\n--port PORT    p\n--model FNAME    m\n--hf-token-file FNAME    example\n").map(Arc::new);
+        assert!(r.grammar.is_some());
+        assert_eq!(assemble(&r).record.args[2].words, ["--api-key-file", "/k/a.key", "--api_key_file=/k/b.key", "--hf-token-file", "/k/token"]);
     }
     #[test]
     fn secret_variables_are_redacted_by_any_secret_word_in_any_case() {
