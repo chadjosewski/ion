@@ -9,6 +9,7 @@ export interface GpuInfo {
   driver_version: string;
   memory_total_bytes: number | null;
   memory_used_bytes: number | null;
+  memory_free_bytes: number | null;
   compute_capability: string | null;
 }
 

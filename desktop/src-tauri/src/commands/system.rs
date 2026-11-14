@@ -346,6 +346,7 @@ impl DrmGpu {
             driver_version: String::new(),
             memory_total_bytes: self.vram_bytes,
             memory_used_bytes: self.vram_used_bytes,
+            memory_free_bytes: None,
             compute_capability: None,
         }
     }

@@ -33,4 +33,6 @@ assert.match(serverContext(config, null, llama), /Waiting/);
 assert.match(serverContext(config, { ctx_size: null }, llama), /startup/);
 assert.match(serverContext({ ...config, ctx_size: 0 }, { ctx_size: null }, llama), /Model context requested/);
 assert.match(serverContext({ ...config, ctx_size: 8192, extra_args: "--max-tokens 100" }, {}, mlx), /Grows with/);
+assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_free_bytes: 14 * GiB }] }, llama, false).tokens, 16384, "Windows uses nvidia-smi memory.free");
+assert.equal(estimateContext(model, { ...hardware, gpu_integrated: false, gpus: [{ ...gpu, memory_free_bytes: 14 * GiB }] }, { ...llama, os: "linux" }, false).tokens, 32768, "other platforms keep total minus used");
 console.log("context capacity checks passed");

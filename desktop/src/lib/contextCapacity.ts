@@ -27,13 +27,17 @@ export function estimateContext(model: LocalModel, hardware: HardwareInfo | null
     // Windows cards come from NVIDIA's discrete-device probe; its shared
     // gpu_integrated field is intentionally null (only Vulkan populates it).
     const discrete = platform.os === "windows" || hardware.gpu_integrated === false;
-    if (cards.length !== 1 || !discrete ||
-        !valid(cards[0].memory_total_bytes) || cards[0].memory_used_bytes === null ||
-        !Number.isFinite(cards[0].memory_used_bytes) || cards[0].memory_used_bytes < 0) {
+    const card = cards[0];
+    // On Windows nvidia-smi's own memory.free is the known free memory.
+    const reportedFree = platform.os === "windows" && typeof card?.memory_free_bytes === "number" &&
+      Number.isFinite(card.memory_free_bytes) && card.memory_free_bytes >= 0 ? card.memory_free_bytes : null;
+    if (cards.length !== 1 || !discrete || !valid(card.memory_total_bytes) ||
+        (reportedFree === null && (card.memory_used_bytes === null ||
+        !Number.isFinite(card.memory_used_bytes) || card.memory_used_bytes < 0))) {
       return { tokens: null, detail: "GPU placement or free GPU memory is unknown; the engine determines fit at startup." };
     }
-    total = cards[0].memory_total_bytes;
-    free = Math.max(0, total - cards[0].memory_used_bytes);
+    total = card.memory_total_bytes;
+    free = reportedFree !== null ? Math.min(reportedFree, total) : Math.max(0, total - card.memory_used_bytes!);
   }
   if (!valid(total) || !Number.isFinite(free) || free < 0 || !valid(model.size_bytes)) {
     return { tokens: null, detail: "Available memory could not be measured." };

@@ -12,6 +12,7 @@ pub struct GpuInfo {
     pub driver_version: String,
     pub memory_total_bytes: Option<u64>,
     pub memory_used_bytes: Option<u64>,
+    pub memory_free_bytes: Option<u64>,
     pub compute_capability: Option<String>,
 }
 
@@ -103,7 +104,7 @@ fn csv_fields(line: &str) -> Result<Vec<String>, String> {
     Ok(fields)
 }
 
-/// index,name,uuid,pci.bus_id,driver_version,memory.total,memory.used,compute_cap
+/// index,name,uuid,pci.bus_id,driver_version,memory.total,memory.used,compute_cap[,memory.free]
 /// Numeric memory fields are MiB (`--format=csv,noheader,nounits`).
 pub fn parse_csv(text: &str) -> Result<Vec<GpuInfo>, String> {
     let mut gpus = Vec::new();
@@ -114,8 +115,8 @@ pub fn parse_csv(text: &str) -> Result<Vec<GpuInfo>, String> {
         }
         let invalid = |reason: &str| format!("nvidia-smi row {}: {reason}", line_number + 1);
         let fields = csv_fields(line).map_err(|_| invalid("invalid CSV"))?;
-        if fields.len() != 8 {
-            return Err(invalid("expected eight fields"));
+        if fields.len() != 8 && fields.len() != 9 {
+            return Err(invalid("expected eight or nine fields"));
         }
         let index = fields[0]
             .parse::<u32>()
@@ -132,6 +133,12 @@ pub fn parse_csv(text: &str) -> Result<Vec<GpuInfo>, String> {
         let memory_used_bytes = memory_bytes(&fields[6])
             .map_err(|_| invalid("invalid used memory"))?
             .filter(|used| reported_total.map_or(true, |total| total > 0 && *used <= total));
+        let memory_free_bytes = match fields.get(8) {
+            Some(field) => memory_bytes(field)
+                .map_err(|_| invalid("invalid free memory"))?
+                .filter(|free| reported_total.map_or(true, |total| total > 0 && *free <= total)),
+            None => None,
+        };
         gpus.push(GpuInfo {
             index,
             name: name.to_string(),
@@ -140,6 +147,7 @@ pub fn parse_csv(text: &str) -> Result<Vec<GpuInfo>, String> {
             driver_version: available(&fields[4]).unwrap_or_default().to_string(),
             memory_total_bytes,
             memory_used_bytes,
+            memory_free_bytes,
             compute_capability: available(&fields[7]).map(String::from),
         });
     }
@@ -227,7 +235,7 @@ mod probe {
     const CACHE_TTL: Duration = Duration::from_secs(60);
     const SMI_TIMEOUT: Duration = Duration::from_secs(5);
     const CIM_TIMEOUT: Duration = Duration::from_secs(10);
-    const QUERY: &str = "--query-gpu=index,name,uuid,pci.bus_id,driver_version,memory.total,memory.used,compute_cap";
+    const QUERY: &str = "--query-gpu=index,name,uuid,pci.bus_id,driver_version,memory.total,memory.used,compute_cap,memory.free";
     const CIM: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); Get-CimInstance -ClassName Win32_VideoController -Property Name,PNPDeviceID,DriverVersion,ConfigManagerErrorCode | Select-Object Name,PNPDeviceID,DriverVersion,ConfigManagerErrorCode | ConvertTo-Json -Compress";
     static CACHE: Mutex<Option<(Instant, Arc<NvidiaProbe>)>> = Mutex::new(None);
 
@@ -437,6 +445,14 @@ mod tests {
                 parse_csv(&TWO_GPUS.replace("16303, 512", &format!("16303, {used}"))).unwrap();
             assert_eq!(gpus[0].memory_used_bytes, Some(used * 1024 * 1024));
         }
+    }
+
+    #[test]
+    fn memory_free_is_read_when_present_and_never_above_the_total() {
+        let with = |free: &str| TWO_GPUS.replace(", 12.0\r\n", &format!(", 12.0, {free}\r\n"));
+        assert_eq!(parse_csv(&with("15000")).unwrap()[0].memory_free_bytes, Some(15000 * 1024 * 1024));
+        assert_eq!(parse_csv(TWO_GPUS).unwrap()[0].memory_free_bytes, None, "eight fields stay valid");
+        for unknown in ["20000", "[N/A]"] { assert_eq!(parse_csv(&with(unknown)).unwrap()[0].memory_free_bytes, None, "{unknown}"); }
     }
 
     #[test]
