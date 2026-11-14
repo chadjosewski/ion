@@ -6,8 +6,13 @@ import {
   type PathSettings,
   type HfAuthStatus,
   type Settings as AppSettings,
+  type Decision,
+  type PolicyStop,
   type UnitState,
 } from "../api/tauri";
+import { DecisionPanel } from "../components/DecisionPanel";
+import { PolicyStopNotice } from "../components/PolicyStopNotice";
+import { lastLauncherRefusal } from "../lib/launchPolicy";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
 import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
@@ -29,6 +34,13 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const agentOperation = useRef(false);
+  // The auto-start launcher's policy stop, or why its record cannot be read.
+  const [policyStop, setPolicyStop] = useState<PolicyStop | null>(null);
+  const [policyStopError, setPolicyStopError] = useState<string | null>(null);
+  const [acknowledging, setAcknowledging] = useState(false);
+  // The decision that refused an install, and the launcher's last refusal in the log.
+  const [installDecision, setInstallDecision] = useState<Decision | null>(null);
+  const [launcherRefusal, setLauncherRefusal] = useState<string | null>(null);
   const [presetsLoaded, setPresetsLoaded] = useState(false);
   const [presetError, setPresetError] = useState<string | null>(null);
   const [presetReload, setPresetReload] = useState(0);
@@ -99,6 +111,8 @@ export function Settings() {
       .catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
       .catch((e) => { if (current) setError(String(e)); });
+    api.getPolicyStop().then((stop) => { if (current) { setPolicyStop(stop); setPolicyStopError(null); } })
+      .catch((e) => { if (current) { setPolicyStop(null); setPolicyStopError(String(e)); } });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
     }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
@@ -240,6 +254,7 @@ export function Settings() {
     setBusy(true);
     setError(null);
     setInstallNote(null);
+    setInstallDecision(null);
     try {
       const outcome = await api.installAutostart(pendingInstall);
       setAgent(outcome.autostart);
@@ -251,6 +266,7 @@ export function Settings() {
         setInstallNote(outcome.note);
       } else {
         setPendingInstall(false);
+        setInstallDecision(outcome.decision);
       }
     } catch (e) {
       setError(String(e));
@@ -259,6 +275,30 @@ export function Settings() {
       setBusy(false);
     }
   };
+
+  const handleAcknowledgeStop = async () => {
+    if (acknowledging) return;
+    setAcknowledging(true);
+    try {
+      await api.acknowledgePolicyStop();
+      setPolicyStop(await api.getPolicyStop());
+      setPolicyStopError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setAcknowledging(false);
+    }
+  };
+
+  // A failing unit may have been refused by the launcher before it started the engine.
+  const unitFailing = Boolean(agent?.installed && agent.unit && isFailing(agent.unit));
+  useEffect(() => {
+    if (!unitFailing) { setLauncherRefusal(null); return; }
+    let current = true;
+    api.readAutostartLog().then((lines) => { if (current) setLauncherRefusal(lastLauncherRefusal(lines)); })
+      .catch(() => { if (current) setLauncherRefusal(null); });
+    return () => { current = false; };
+  }, [unitFailing]);
 
   const handleRemoveAgent = async () => {
     if (agentOperation.current || useAppStore.getState().pathsBusy) return;
@@ -390,7 +430,7 @@ export function Settings() {
   // Why the installed systemd unit is failing, and what to do about it.
   const failure =
     agent?.installed && agent.unit && isFailing(agent.unit)
-      ? describeFailure(agent, agent.unit)
+      ? describeFailure(agent, agent.unit, launcherRefusal)
       : null;
 
   return (
@@ -643,6 +683,13 @@ export function Settings() {
                     " Click Confirm install to install Herd's unit anyway."}
                 </div>
               )}
+              <PolicyStopNotice
+                stop={policyStop}
+                error={policyStopError}
+                busy={acknowledging}
+                onAcknowledge={handleAcknowledgeStop}
+              />
+              {installDecision && <DecisionPanel decision={installDecision} />}
               {installNote && (
                 <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2">
                   {installNote}
@@ -829,7 +876,17 @@ function isFailing(unit: UnitState): boolean {
 }
 
 /** What a failing unit's note says happened, and what to do about it. */
-function describeFailure(agent: AutostartStatus, unit: UnitState): { what: string; todo: string } {
+function describeFailure(
+  agent: AutostartStatus,
+  unit: UnitState,
+  refusal: string | null,
+): { what: string; todo: string } {
+  if (refusal !== null) {
+    return {
+      what: `Auto-start refused this launch before starting it: ${refusal}`,
+      todo: "fix what it names; the unit does not retry a refusal",
+    };
+  }
   const fixServer = "fix the preset or the binary, then remove and re-install";
   if (unit.active_state !== "failed") {
     return {

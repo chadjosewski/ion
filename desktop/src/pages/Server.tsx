@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Decision, type DecisionAction, type PlatformInfo, type ServerConfig } from "../api/tauri";
 import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirmation";
 import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
-import { DecisionPanel } from "../components/DecisionPanel";
+import { DecisionPanel, StopReasonPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
 import { applyAction, applyPatches, blocksSave, blocksStart, fieldMarks, isRefused } from "../lib/launchPolicy";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
@@ -387,6 +387,7 @@ export function Server() {
           {startError ?? server.stop_error}
         </div>
       )}
+      {server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
 
       {currentConfirmation && (
         <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}

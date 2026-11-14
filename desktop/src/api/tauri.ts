@@ -72,7 +72,7 @@ export interface ServerState {
   /** What Herd started; left out when there is none. */
   launch?: LaunchRecord;
   /** Why a launch policy stopped this server, also once it has exited. */
-  stop_reason?: StopReason;
+  stop_reason?: StopReason | null;
 }
 
 /** Engine launch options shared by ServerConfig and Preset. */

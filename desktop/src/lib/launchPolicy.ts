@@ -144,3 +144,15 @@ export function formConfig(form: PresetForm): ServerConfig {
   const { id: _id, name: _name, ...config } = form;
   return config;
 }
+
+const REFUSED_PREFIX = "[herd] Refused before start: ";
+const STARTED_PREFIX = "[herd] Engine started";
+
+/** The launcher's last refusal in the auto-start log, or null when the engine started after it. */
+export function lastLauncherRefusal(lines: string[]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].startsWith(STARTED_PREFIX)) return null;
+    if (lines[i].startsWith(REFUSED_PREFIX)) return lines[i].slice(REFUSED_PREFIX.length);
+  }
+  return null;
+}

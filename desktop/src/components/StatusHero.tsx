@@ -3,6 +3,7 @@ import { api, type ServerState, type ServerStatus } from "../api/tauri";
 import { formatEndpoint, useAppStore, type ServerDisplay } from "../store/appStore";
 import { OpenChatButton } from "./OpenChatButton";
 import { MlxChatConnection } from "./MlxChatConnection";
+import { StopReasonPanel } from "./DecisionPanel";
 
 interface Props {
   display: ServerDisplay;
@@ -220,10 +221,16 @@ function StatusHeroContent({ display, server, status }: Props) {
               Offline
             </span>
           </div>
-          <h2 className="text-2xl font-semibold mb-1">Server not running</h2>
-          <p className="text-sm text-zinc-400">
-            Start the inference server to begin serving requests on localhost.
-          </p>
+          {server.stop_reason ? (
+            <StopReasonPanel reason={server.stop_reason} />
+          ) : (
+            <>
+              <h2 className="text-2xl font-semibold mb-1">Server not running</h2>
+              <p className="text-sm text-zinc-400">
+                Start the inference server to begin serving requests on localhost.
+              </p>
+            </>
+          )}
         </div>
         {/* Starting needs a model and flags, which the Server page holds */}
         <button

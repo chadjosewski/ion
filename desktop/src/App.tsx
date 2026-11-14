@@ -113,7 +113,16 @@ export default function App() {
 
     unlisteners.push(
       events.onExited((evt) => {
-        if (applyServerExit(evt)) herdLog(`server process ${evt.message}`);
+        if (applyServerExit(evt)) {
+          herdLog(`server process ${evt.message}`);
+          if (evt.stop_reason) {
+            herdLog(
+              evt.stop_reason.source === "herd"
+                ? `stopped by Herd: ${evt.stop_reason.headline}`
+                : `stopped by a launch policy extension: ${evt.stop_reason.headline}`
+            );
+          }
+        }
       })
     );
 

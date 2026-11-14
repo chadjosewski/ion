@@ -165,6 +165,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       config: null,
       pid: null,
       stop_error: null,
+      stop_reason: evt.stop_reason ?? null,
     }),
 
   serverConfig: {
