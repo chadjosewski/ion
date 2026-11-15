@@ -27,11 +27,13 @@ pub trait Provider: Send + Sync + 'static {
 
 /// Proposes values for options a launch leaves unset.
 pub trait LaunchAdvisor: Provider {
+    /// Return proposals for options the launch has not set. Herd validates them.
     fn propose(&self, launch: &LaunchView) -> Vec<Proposal>;
 }
 
 /// Returns a decision for a fully resolved launch.
 pub trait Admission: Provider {
+    /// Return the admission outcome; Herd validates it and combines refusals.
     fn decide(&self, launch: &LaunchView) -> Decision;
 }
 
@@ -47,10 +49,13 @@ pub trait RuntimeWatch: Provider {
 /// Describes extra controls, whose values live under the extension's id in
 /// the `extensions` maps of presets, Settings and the server config.
 pub trait ControlCatalog: Provider {
+    /// Return controls in display order for the requested scope.
     fn controls(&self, scope: ControlScope) -> Vec<ControlDescriptor>;
 }
 
-/// Adds `ext.*` commands.
+/// Declares `ext.*` commands for a future authenticated command transport.
+/// The desktop does not expose a generic extension-command IPC endpoint.
+/// A transport must enforce each command's role and mutation/audit requirements.
 pub trait ExtensionCommands: Provider {
     /// The commands the provider runs.
     fn commands(&self) -> Vec<ExtCommandSpec>;
@@ -66,7 +71,10 @@ pub struct LaunchView {
     pub engine: String,
     /// Why Herd asks.
     pub purpose: Purpose,
-    /// The configuration being launched.
+    /// The configuration being launched. Herd replaces `extra_args` with
+    /// normalized, quoted words from the redacted launch record; engine
+    /// credential values are never supplied here. Inspect `record` for
+    /// effective arguments from both Settings and this launch.
     pub config: ServerConfig,
     /// What Herd starts for it, each argument with its source.
     pub record: LaunchRecord,
@@ -82,13 +90,28 @@ pub struct LaunchView {
 
 impl LaunchView {
     /// A view with no grammar and nothing replaced, whose deadline is 30
-    /// seconds from now.
+    /// seconds from now. The config's `extra_args`, when present, are rebuilt
+    /// from `record`'s redacted launch-specific words. As with any
+    /// [`LaunchRecord`], callers must redact the record they supply.
     pub fn new(
         engine: impl Into<String>,
         purpose: Purpose,
-        config: ServerConfig,
+        mut config: ServerConfig,
         record: LaunchRecord,
     ) -> Self {
+        // Use the already-redacted effective words rather than parsing the
+        // config again: a secret option in Settings may consume the first
+        // launch-specific word. The original config and command stay private
+        // to the launcher and are not changed by this provider-facing copy.
+        if config.extra_args.is_some() {
+            config.extra_args = Some(record.args.iter()
+                .filter(|group| group.provenance == Provenance::ExtraArgsLaunch)
+                .flat_map(|group| &group.words)
+                // Single-quoted segments preserve every word on both Herd
+                // tokenizers, including Windows paths and embedded quotes.
+                .map(|word| format!("'{}'", word.replace('\'', "'\"'\"'")))
+                .collect::<Vec<_>>().join(" "));
+        }
         LaunchView {
             engine: engine.into(),
             purpose,
@@ -140,6 +163,7 @@ pub struct ReplacedServer {
 }
 
 impl ReplacedServer {
+    /// A snapshot of a server that a new launch would replace.
     pub fn new(server_id: u64, pid: Option<u32>, record: Option<LaunchRecord>) -> Self {
         ReplacedServer { server_id, pid, record }
     }
@@ -158,6 +182,7 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    /// A proposal to validate against the resolved engine grammar.
     pub fn new(option: impl Into<String>, values: Vec<String>, reason: impl Into<String>) -> Self {
         Proposal { option: option.into(), values, reason: reason.into() }
     }
@@ -228,6 +253,7 @@ pub struct EndSignal {
 }
 
 impl EndSignal {
+    /// A signal for a server that has not ended.
     pub fn new() -> Self {
         EndSignal::default()
     }
@@ -257,9 +283,11 @@ pub enum ControlScope {
 pub struct ControlDescriptor {
     /// The value's key under the extension's id.
     pub key: String,
+    /// User-facing label, not the stored value or key.
     pub label: String,
     /// Help text; empty for none.
     pub help: String,
+    /// Input type and its value constraints.
     pub kind: ControlKind,
     /// The default value, if any.
     pub default: Option<serde_json::Value>,
@@ -297,6 +325,9 @@ impl ControlDescriptor {
         if self.help.chars().count() > 500 {
             return Err("the help text must be at most 500 characters".into());
         }
+        if !self.label.chars().chain(self.help.chars()).all(super::decision::showable) {
+            return Err("the label and help must not contain control or formatting characters".into());
+        }
         match &self.kind {
             ControlKind::Integer { min, max } if min > max => {
                 Err("the minimum must not exceed the maximum".into())
@@ -306,6 +337,11 @@ impl ControlDescriptor {
             }
             ControlKind::Choice { options } if !(1..=32).contains(&options.len()) => {
                 Err("a choice must have 1 to 32 options".into())
+            }
+            ControlKind::Choice { options }
+                if options.iter().any(|option| !option.label.chars().all(super::decision::showable)) =>
+            {
+                Err("choice labels must not contain control or formatting characters".into())
             }
             ControlKind::Choice { options }
                 if options.iter().enumerate().any(|(i, o)| options[..i].iter().any(|p| p.value == o.value)) =>
@@ -326,15 +362,31 @@ impl ControlDescriptor {
 #[non_exhaustive]
 pub enum ControlKind {
     /// A whole number from `min` to `max`.
-    Integer { min: i64, max: i64 },
+    Integer {
+        /// Inclusive minimum.
+        min: i64,
+        /// Inclusive maximum.
+        max: i64,
+    },
     /// A number from `min` to `max`.
-    Number { min: f64, max: f64 },
+    Number {
+        /// Inclusive minimum.
+        min: f64,
+        /// Inclusive maximum.
+        max: f64,
+    },
     /// On or off.
     Toggle,
     /// One of `options`.
-    Choice { options: Vec<ChoiceOption> },
+    Choice {
+        /// Choices in display order, with unique stored values.
+        options: Vec<ChoiceOption>,
+    },
     /// Text of at most `max_len` characters.
-    Text { max_len: u32 },
+    Text {
+        /// Maximum input length.
+        max_len: u32,
+    },
 }
 
 /// One option of a [`ControlKind::Choice`].
@@ -343,10 +395,12 @@ pub enum ControlKind {
 pub struct ChoiceOption {
     /// The value stored when the option is chosen.
     pub value: String,
+    /// User-facing label, not the stored value or key.
     pub label: String,
 }
 
 impl ChoiceOption {
+    /// A stored choice value and its display label.
     pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
         ChoiceOption { value: value.into(), label: label.into() }
     }
@@ -376,6 +430,7 @@ pub struct ExtCommandSpec {
 }
 
 impl ExtCommandSpec {
+    /// A declaration whose role and mutation rules must be enforced by its transport.
     pub fn new(name: impl Into<String>, min_role: MinRole, mutates: bool) -> Self {
         ExtCommandSpec { name: name.into(), min_role, mutates }
     }
@@ -386,8 +441,11 @@ impl ExtCommandSpec {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum MinRole {
+    /// The transport's basic authenticated role.
     User,
+    /// The transport's operational role.
     Operator,
+    /// The transport's administrative role.
     Admin,
 }
 
@@ -398,9 +456,9 @@ pub type ExtensionValues = BTreeMap<String, serde_json::Value>;
 pub(crate) struct Registered<P: ?Sized> {
     pub(crate) provider: Arc<P>,
     pub(crate) id: String,
-    /// The done flag of a call that ran out of time, while that call may
-    /// still be running.
-    pub(crate) stuck: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Done flags for calls whose waiters timed out or were cancelled,
+    /// while their blocking work may still be running.
+    pub(crate) stuck: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
 }
 
 // By hand: a derive would require `P: Clone`, which no trait object is.
@@ -441,6 +499,11 @@ impl Extensions {
         Extensions::default()
     }
 
+    /// Reasons providers were rejected during registration, in registration order.
+    pub fn registration_problems(&self) -> &[String] {
+        &self.problems
+    }
+
     /// How long the launcher checks a transient refusal again before it gives
     /// up. The value is kept between 10 and 600 seconds.
     pub fn with_recheck_window(mut self, window: Duration) -> Self {
@@ -452,6 +515,7 @@ impl Extensions {
         self.recheck_window.unwrap_or(Duration::from_secs(120))
     }
 
+    /// Register an advisor after checking its identity and surface version.
     pub fn with_advisor(mut self, p: Arc<dyn LaunchAdvisor>) -> Self {
         if let Some(registered) = self.register(p) {
             self.advisors.push(registered);
@@ -459,6 +523,7 @@ impl Extensions {
         self
     }
 
+    /// Register an admission provider after checking its identity and version.
     pub fn with_admission(mut self, p: Arc<dyn Admission>) -> Self {
         if let Some(registered) = self.register(p) {
             self.admission.push(registered);
@@ -466,6 +531,7 @@ impl Extensions {
         self
     }
 
+    /// Register a watch to run for each admitted server.
     pub fn with_watch(mut self, p: Arc<dyn RuntimeWatch>) -> Self {
         if let Some(registered) = self.register(p) {
             self.watches.push(registered);
@@ -473,6 +539,7 @@ impl Extensions {
         self
     }
 
+    /// Register controls for launch and Settings forms.
     pub fn with_catalog(mut self, p: Arc<dyn ControlCatalog>) -> Self {
         if let Some(registered) = self.register(p) {
             self.catalogs.push(registered);
@@ -480,6 +547,7 @@ impl Extensions {
         self
     }
 
+    /// Register command declarations; registration does not expose a transport.
     pub fn with_commands(mut self, p: Arc<dyn ExtensionCommands>) -> Self {
         if let Some(registered) = self.register(p) {
             self.commands.push(registered);

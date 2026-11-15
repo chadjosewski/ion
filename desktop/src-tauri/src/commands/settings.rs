@@ -94,9 +94,19 @@ pub enum AutostartInstall {
     },
     /// Nothing changed: a launch policy extension refused the install.
     Refused {
-        autostart: AutostartStatus,
+        autostart: Option<AutostartStatus>,
+        status_error: Option<String>,
         decision: crate::launch_policy::Decision,
     },
+}
+
+/// A status-read failure must not hide the decision that prevented a write.
+fn refused_install(decision: crate::launch_policy::Decision, status: HerdResult<AutostartStatus>) -> AutostartInstall {
+    let (autostart, status_error) = match status {
+        Ok(status) => (Some(status), None),
+        Err(_) => (None, Some("Auto-start status could not be read. Refresh Settings to check it; no job was changed.".into())),
+    };
+    AutostartInstall::Refused { autostart, status_error, decision }
 }
 
 /// Herd's auto-start job, found serving on a port.
@@ -196,6 +206,12 @@ mod extension_tests {
         let merged = |previous: &str, s: &super::Settings| serde_json::from_slice::<serde_json::Value>(&super::merge_settings(Some(previous), s).unwrap()).unwrap();
         assert_eq!(merged(r#"{"extensions":{"example.a":{"v":1},"example.b":{"v":1}}}"#, &settings)["extensions"], serde_json::json!({"example.a":{"v":1},"example.b":{"v":2}}));
         assert_eq!(merged(r#"{"extensions":{"example.a":{"v":1}}}"#, &super::Settings::default())["extensions"], serde_json::json!({"example.a":{"v":1}}));
+        for value in [serde_json::json!(null), serde_json::json!([]), serde_json::json!("invalid"), serde_json::json!(42)] {
+            let previous = serde_json::json!({"extensions": value, "future_option": true}).to_string();
+            let repaired = merged(&previous, &settings);
+            assert_eq!(repaired["extensions"], serde_json::json!({"example.b":{"v":2}}));
+            assert_eq!(repaired["future_option"], serde_json::json!(true));
+        }
     }
 }
 
@@ -430,7 +446,7 @@ pub async fn install_autostart(
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();
     if let Some(decision) = blocking(move || crate::commands::server::save_gate(&handle, &ext, &config)).await? {
-        return Ok(AutostartInstall::Refused { autostart: autostart_status().await?, decision });
+        return Ok(refused_install(decision, autostart_status().await));
     }
     install_autostart_impl(&state, confirm_conflict).await
 }
@@ -1002,9 +1018,15 @@ mod tests {
     fn a_refused_install_carries_its_decision() {
         let autostart = super::AutostartStatus { kind: "systemd".into(), installed: false, path: String::new(), label: String::new(), loaded: false,
             task_running: None, bound_preset_name: None, unit: None, conflict: None, file_wait_secs: None };
-        let v = serde_json::to_value(super::AutostartInstall::Refused { autostart, decision: crate::launch_policy::Decision::refuse("No.") }).unwrap();
+        let v = serde_json::to_value(super::refused_install(crate::launch_policy::Decision::refuse("No."), Ok(autostart))).unwrap();
         assert_eq!((v["status"].as_str(), v["autostart"]["kind"].as_str()), (Some("refused"), Some("systemd")));
         assert_eq!(v["decision"], serde_json::to_value(crate::launch_policy::Decision::refuse("No.")).unwrap());
+        let failed = serde_json::to_value(super::refused_install(crate::launch_policy::Decision::refuse("No."), Err(crate::HerdError::System("private diagnostic".into())))).unwrap();
+        assert_eq!(failed["status"], "refused");
+        assert_eq!(failed["decision"], v["decision"]);
+        assert!(failed["autostart"].is_null());
+        assert!(failed["status_error"].as_str().unwrap().contains("no job was changed"));
+        assert!(!failed.to_string().contains("private diagnostic"));
     }
 
     #[test]

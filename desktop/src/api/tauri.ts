@@ -146,7 +146,6 @@ export interface Decision {
   findings: DecisionFinding[];
   actions: DecisionAction[];
   working: WorkingTable[];
-  id?: string;
   source?: string;
 }
 
@@ -172,10 +171,16 @@ export interface LaunchRecord {
 export interface PolicyStop {
   version: number;
   fingerprint: string;
-  preset_id: string;
   stopped_at: string;
   reason: StopReason;
 }
+
+/** Read-only comparison with the installed auto-start launch, without proposals. */
+export interface PolicyStopStatus extends PolicyStop {
+  applicability: "matches" | "differs" | "unknown";
+}
+
+export type ControlScope = "launch" | "settings";
 
 export type ControlKind =
   | { type: "integer"; min: number; max: number }
@@ -412,7 +417,7 @@ export interface AutostartStatus {
 export type AutostartInstall =
   | { status: "installed"; autostart: AutostartStatus; note: string | null }
   | { status: "confirm_conflict"; autostart: AutostartStatus; conflict: string }
-  | { status: "refused"; autostart: AutostartStatus; decision: Decision };
+  | { status: "refused"; autostart: AutostartStatus | null; status_error: string | null; decision: Decision };
 
 export const api = {
   getPlatformInfo: () => invoke<PlatformInfo>("get_platform_info"),
@@ -431,10 +436,10 @@ export const api = {
   checkLaunch: (config: ServerConfig, replacingCurrent = false) =>
     invoke<Decision>("check_launch", { config, replacingCurrent }),
 
-  listControls: (scope: "launch" | "settings") =>
+  listControls: (scope: ControlScope) =>
     invoke<ControlGroup[]>("list_controls", { scope }),
 
-  getPolicyStop: () => invoke<PolicyStop | null>("get_policy_stop"),
+  getPolicyStop: () => invoke<PolicyStopStatus | null>("get_policy_stop"),
 
   acknowledgePolicyStop: () => invoke<void>("acknowledge_policy_stop"),
 

@@ -43,7 +43,7 @@ export function Presets() {
   const [form, setForm] = useState<PresetForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [launchDecision, setLaunchDecision] = useState<
-    { presetId: string; decision: Decision; previous: ServerConfig | null } | null
+    { decision: Decision; previous: ServerConfig | null } | null
   >(null);
   const [saveDecision, setSaveDecision] = useState<Decision | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -119,6 +119,7 @@ export function Presets() {
 
   const startEdit = (p: Preset) => {
     setError(null);
+    setLaunchDecision(null);
     setForm(presetForm(p));
   };
 
@@ -218,7 +219,7 @@ export function Presets() {
       }
       if (outcome.kind === "refused") {
         setConfirmation(null);
-        setLaunchDecision({ presetId: p.id, decision: outcome.decision, previous: outcome.previous });
+        setLaunchDecision({ decision: outcome.decision, previous: outcome.previous });
         return;
       }
       if (outcome.kind === "stop_failed") {
@@ -230,9 +231,9 @@ export function Presets() {
       setServerConfig(config);
       setPage("server");
     } catch (e) {
-      // A start that failed (a port in use, a missing model) leaves the
-      // preset on the Server page, ready to fix.
-      setServerConfig(config);
+      // Keep an approved start available to fix; a failed remote preview
+      // must preserve the current configuration until the user confirms it.
+      if (confirmed || isLoopbackHost(p.host)) setServerConfig(config);
       setError(String(e));
     } finally {
       setServerBusy(false);
@@ -252,13 +253,14 @@ export function Presets() {
       }
       setConfirmation(null);
       if (outcome.kind === "refused") {
-        setLaunchDecision({ presetId: "", decision: outcome.decision, previous: null });
+        setLaunchDecision({ decision: outcome.decision, previous: null });
         return;
       }
       setLaunchDecision(null);
       setServerConfig(previous);
       setPage("server");
     } catch (e) {
+      setConfirmation(null);
       setError(String(e));
     } finally {
       setServerBusy(false);
@@ -405,7 +407,10 @@ export function Presets() {
               <DecisionPanel
                 decision={(saveDecision ?? formCheck.decision) as Decision}
                 onAction={onFormAction}
-                onRecheck={formCheck.recheck}
+                onRecheck={() => {
+                  setSaveDecision(null);
+                  formCheck.recheck();
+                }}
               />
             )}
 

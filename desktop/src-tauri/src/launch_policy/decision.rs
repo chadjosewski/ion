@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::PROVIDER_TIMEOUT;
 use crate::engine::launch::{redacted_word, ProposalError};
 
 const MAX_HEADLINE: usize = 300;
@@ -13,33 +12,49 @@ const MAX_TABLES: usize = 8;
 const MAX_ROWS: usize = 32;
 const MAX_SHORT: usize = 200;
 
+/// Whether a launch is admitted, admitted with a runtime watch, or refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Outcome {
     #[default]
+    /// Allow this launch without requiring a runtime watch.
     Admit,
+    /// Allow this launch only with a registered runtime watch.
     AdmitWatched,
+    /// Prevent this launch.
     Refuse,
 }
 
+/// The source of a launch value, as shown in findings and launch records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Provenance {
+    /// A value managed by Herd.
     Herd,
+    /// A value supplied by this launch configuration.
     Launch,
+    /// A shared Settings value.
     Settings,
+    /// A value added by the recommended-flags resolver.
     Recommended,
+    /// A value proposed by a launch policy extension.
     Extension,
+    /// An Extra arguments word from Settings.
     ExtraArgsSettings,
+    /// An Extra arguments word from this launch.
     ExtraArgsLaunch,
+    /// An inherited or explicitly set environment value.
     Environment,
+    /// A value from an engine configuration file.
     ConfigIni,
+    /// The engine's own default.
     EngineDefault,
 }
 
 impl Provenance {
+    /// The user-facing name of this source.
     pub fn label(self) -> &'static str {
         match self {
             Provenance::Herd => "Herd",
@@ -56,82 +71,110 @@ impl Provenance {
     }
 }
 
+/// A field-specific explanation, with optional value, source and named limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Finding {
+    /// Config field or extension field path to mark in the UI.
     pub field: String,
+    /// Display value relevant to this finding, if supplied.
     pub value: Option<String>,
+    /// Where the value came from, if known.
     pub provenance: Option<Provenance>,
+    /// Name of the constraint that the value violates.
     pub limit: Option<String>,
+    /// User-facing explanation of the finding.
     pub text: String,
 }
 
 impl Finding {
+    /// A finding with no value, source or named limit.
     pub fn new(field: impl Into<String>, text: impl Into<String>) -> Self {
         Finding { field: field.into(), value: None, provenance: None, limit: None, text: text.into() }
     }
+    /// Attach the relevant display value.
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
         self.value = Some(value.into());
         self
     }
+    /// Attach the source of the value.
     pub fn with_provenance(mut self, provenance: Provenance) -> Self {
         self.provenance = Some(provenance);
         self
     }
+    /// Attach the name of the violated constraint.
     pub fn with_limit(mut self, name: impl Into<String>) -> Self {
         self.limit = Some(name.into());
         self
     }
 }
 
+/// One replacement value applied by an action; field paths use `/` separators.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Patch {
+    /// Config field, `settings/<field>`, or `extensions/<id>/<key>`.
     pub field: String,
+    /// Replacement JSON value; null clears an optional field.
     pub value: serde_json::Value,
 }
 
+/// A user-selected correction containing one or more field replacements.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Action {
+    /// Text for the correction button.
     pub label: String,
+    /// Replacements applied together when the user chooses this action.
     pub patch: Vec<Patch>,
 }
 
 impl Action {
+    /// An action with no replacements; add them with `set` before use.
     pub fn new(label: impl Into<String>) -> Self {
         Action { label: label.into(), patch: Vec::new() }
     }
+    /// Append a field replacement to this action.
     pub fn set(mut self, field: impl Into<String>, value: serde_json::Value) -> Self {
         self.patch.push(Patch { field: field.into(), value });
         self
     }
 }
 
+/// One label/value pair explaining a decision calculation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorkingRow {
+    /// Name of the quantity or calculation.
     pub label: String,
+    /// Formatted result shown beside the label.
     pub value: String,
 }
 
+/// A titled set of calculation rows shown with a decision or stop reason.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorkingTable {
+    /// Heading for the calculation.
     pub title: String,
+    /// Rows in display order.
     pub rows: Vec<WorkingRow>,
 }
 
 impl WorkingTable {
+    /// An empty calculation table.
     pub fn new(title: impl Into<String>) -> Self {
         WorkingTable { title: title.into(), rows: Vec::new() }
     }
+    /// Append a calculation row in display order.
     pub fn row(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
         self.rows.push(WorkingRow { label: label.into(), value: value.into() });
         self
     }
 }
 
+/// The result of checking a launch or save. Constructors do not validate it;
+/// Herd validates provider answers before using them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Decision {
@@ -139,57 +182,67 @@ pub struct Decision {
     /// an admission; every other field has a default.
     pub outcome: Outcome,
     #[serde(default)]
+    /// Whether a refused launch may succeed after waiting; only valid for refusals.
     pub transient: bool,
     #[serde(default)]
+    /// Whether a refusal also prevents saving; cannot accompany `transient`.
     pub blocks_save: bool,
     #[serde(default)]
+    /// Summary shown to the user; required for refused or watched outcomes.
     pub headline: String,
     #[serde(default)]
+    /// Field-level explanations in display order.
     pub findings: Vec<Finding>,
     #[serde(default)]
+    /// User-selected corrections; permitted only on refusals.
     pub actions: Vec<Action>,
     #[serde(default)]
+    /// Supporting calculations in display order.
     pub working: Vec<WorkingTable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Registered provider id, assigned by Herd before validation.
     pub source: Option<String>,
 }
 
 impl Decision {
+    /// An admission with no findings, actions or watch requirement.
     pub fn admit() -> Self {
         Decision::default()
     }
+    /// An admission requiring a registered runtime watch.
     pub fn admit_watched(headline: impl Into<String>) -> Self {
         Decision { outcome: Outcome::AdmitWatched, headline: headline.into(), ..Decision::default() }
     }
+    /// A permanent refusal that does not block saving unless requested.
     pub fn refuse(headline: impl Into<String>) -> Self {
         Decision { outcome: Outcome::Refuse, headline: headline.into(), ..Decision::default() }
     }
+    /// Mark this refusal as eligible for a later check.
     pub fn transient(mut self) -> Self {
         self.transient = true;
         self
     }
+    /// Make this refusal block preset saves and autostart installation.
     pub fn blocking_save(mut self) -> Self {
         self.blocks_save = true;
         self
     }
+    /// Append a field-level explanation.
     pub fn with_finding(mut self, finding: Finding) -> Self {
         self.findings.push(finding);
         self
     }
+    /// Append a user-selected correction to this refusal.
     pub fn with_action(mut self, action: Action) -> Self {
         self.actions.push(action);
         self
     }
+    /// Append a supporting calculation table.
     pub fn with_working(mut self, table: WorkingTable) -> Self {
         self.working.push(table);
         self
     }
-    pub fn with_id(mut self, id: impl Into<String>) -> Self {
-        self.id = Some(id.into());
-        self
-    }
+    /// Whether the outcome refuses this launch.
     pub fn is_refusal(&self) -> bool {
         self.outcome == Outcome::Refuse
     }
@@ -218,9 +271,6 @@ impl Decision {
             validate_action(action)?;
         }
         validate_tables(&self.working)?;
-        if let Some(id) = &self.id {
-            check_text("id", id, 0, 128)?;
-        }
         if let Some(source) = &self.source {
             check_text("source", source, 0, MAX_SHORT)?;
         }
@@ -228,34 +278,46 @@ impl Decision {
     }
 }
 
+/// Why a runtime watch requests a stop. Herd validates the reason and sets
+/// its source to the registered provider before exposing it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct StopReason {
+    /// Nonempty summary of the stop.
     pub headline: String,
+    /// Field-level explanations in display order.
     pub findings: Vec<Finding>,
+    /// Supporting calculations in display order.
     pub working: Vec<WorkingTable>,
+    /// Whether the watch requests immediate termination.
     pub immediate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Registered provider id assigned by Herd.
     pub source: Option<String>,
 }
 
 impl StopReason {
+    /// A stop reason with no findings or calculations and no immediate-stop request.
     pub fn new(headline: impl Into<String>) -> Self {
         StopReason { headline: headline.into(), ..StopReason::default() }
     }
+    /// Request immediate termination rather than a graceful stop.
     pub fn immediate(mut self) -> Self {
         self.immediate = true;
         self
     }
+    /// Append a field-level explanation.
     pub fn with_finding(mut self, finding: Finding) -> Self {
         self.findings.push(finding);
         self
     }
+    /// Append a supporting calculation table.
     pub fn with_working(mut self, table: WorkingTable) -> Self {
         self.working.push(table);
         self
     }
+    /// Reject empty, oversized or unsafe display text and invalid findings/tables.
     pub fn validate(&self) -> Result<(), String> {
         check_text("headline", &self.headline, 1, MAX_HEADLINE)?;
         validate_findings(&self.findings)?;
@@ -309,9 +371,22 @@ fn about(mut decision: Decision, id: &str) -> Decision {
 /// The provider `id` did not answer before Herd stopped waiting.
 pub(crate) fn provider_timed_out(id: &str) -> Decision {
     let headline = "A launch policy extension did not answer in time. Try again in a moment.";
-    let secs = PROVIDER_TIMEOUT.as_secs();
-    let text = format!("Extension \"{id}\" took longer than {secs} seconds.");
+    let text = format!("Extension \"{id}\" did not answer before this check's deadline.");
     about(Decision::refuse(headline).transient().with_finding(Finding::new(ENGINE_FIELD, text)), id)
+}
+
+/// The shared deadline expired before Herd could call provider `id`.
+pub(crate) fn provider_not_called(id: &str) -> Decision {
+    let headline = "Launch policy checking ran out of time before every extension could be called. Try again in a moment.";
+    let text = format!("Extension \"{id}\" was not called because the check's deadline had already passed.");
+    about(Decision::refuse(headline).transient().with_finding(Finding::new(ENGINE_FIELD, text)), id)
+}
+
+/// The runtime cancelled provider `id`'s queued task before its callback ran.
+pub(crate) fn provider_cancelled(id: &str) -> Decision {
+    let headline = "Launch policy checking was interrupted, so Herd did not start the launch.";
+    let text = format!("The task for extension \"{id}\" was cancelled before its check ran.");
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text)), id)
 }
 
 /// The provider `id` panicked.
@@ -369,7 +444,7 @@ fn shown_option(option: &str) -> String {
         None => (option, false),
     };
     let shown = shown_text(&redacted_word(word));
-    if cut {
+    if cut && !shown.ends_with('…') {
         format!("{shown}…")
     } else {
         shown
@@ -395,11 +470,14 @@ pub(crate) fn shown_text(text: &str) -> String {
 /// `text` as a log line or message shows it within a sentence: in full and
 /// unquoted, with each character that is not `showable` escaped as
 /// `char::escape_default` writes it (`\n`, `\u{202e}`), so it stays on one
-/// line and nothing in it reorders or hides what the line shows.
+/// line and nothing in it reorders or hides what the line shows. Literal
+/// backslashes are doubled to distinguish them from these escapes.
 pub(crate) fn shown_inline(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        if showable(c) {
+        if c == '\\' {
+            shown.push_str("\\\\");
+        } else if showable(c) {
             shown.push(c);
         } else {
             shown.extend(c.escape_default());
@@ -447,10 +525,10 @@ pub(crate) fn showable(c: char) -> bool {
         )
 }
 
-/// An `admit_watched` decision in a build that registers no watch.
-pub(crate) fn watched_without_watch() -> Decision {
-    let headline = "A launch policy extension asked for a watched start, but no watch is registered, so Herd did not start the launch.";
-    Decision::refuse(headline)
+/// Extension `id` requested a watched start without registering its own watch.
+pub(crate) fn watched_without_watch(id: &str) -> Decision {
+    let headline = "A launch policy extension asked for a watched start, but no watch from that extension is registered, so Herd did not start the launch.";
+    Decision { source: Some(id.to_string()), ..Decision::refuse(headline) }
 }
 
 /// Herd's stop because of the watch `id`, which it names as `source`.
@@ -610,7 +688,7 @@ fn validate_patch(field: &str, value: &serde_json::Value) -> Result<(), String> 
             if value.is_null() || int().ok().is_some_and(|n| i32::try_from(n).is_ok()) { Ok(()) } else { Err(bad()) }
         }
         "extra_args" => {
-            if value.is_null() || value.is_string() { Ok(()) } else { Err(bad()) }
+            if value.is_null() || value.as_str().is_some_and(|text| text.chars().all(showable)) { Ok(()) } else { Err(bad()) }
         }
         _ => Err(format!("the field {field} cannot be patched")),
     }
@@ -668,6 +746,62 @@ mod tests {
         }
     }
     #[test]
+    fn patches_reject_hidden_characters_and_options_have_one_truncation_marker() {
+        for field in ["extra_args", "settings/extra_args"] {
+            for bad in ["--alias a\nb", "--alias a\0b", "--alias a\u{202e}b"] {
+                assert!(validate_patch(field, &json!(bad)).is_err());
+            }
+            for ok in [json!(null), json!("--alias plain"), json!(r"--model C:\models\x.gguf")] {
+                assert!(validate_patch(field, &ok).is_ok());
+            }
+        }
+        let shown = shown_option(&format!("--{} value", "x".repeat(80)));
+        assert_eq!(shown.matches('…').count(), 1);
+    }
+    #[test]
+    fn patch_integer_bounds_and_extension_ids_are_explicit() {
+        for (field, min, max) in [("n_gpu_layers", i32::MIN as i64, i32::MAX as i64),
+            ("threads", 1, u32::MAX as i64), ("ctx_size", 0, u32::MAX as i64)] {
+            for field in [field.to_string(), format!("settings/{field}")] {
+                for value in [json!(min), json!(max), json!(null)] {
+                    assert!(validate_patch(&field, &value).is_ok(), "{field}: {value}");
+                }
+                for value in [json!(min - 1), json!(max + 1), json!(1.5), json!("1"), json!(true)] {
+                    assert!(validate_patch(&field, &value).is_err(), "{field}: {value}");
+                }
+            }
+        }
+        for id in ["a".into(), "1.a_b-c".into(), "a".repeat(64)] { assert!(valid_extension_id(&id), "{id}"); }
+        for id in ["".into(), "_a".into(), "-a".into(), ".a".into(), "A".into(), "a b".into(), "a\n".into(), "é".into(), "a".repeat(65)] {
+            assert!(!valid_extension_id(&id), "{id:?}");
+        }
+    }
+    #[test]
+    fn decision_collection_and_label_limits_accept_the_boundary_only() {
+        for (count, valid) in [(MAX_FINDINGS, true), (MAX_FINDINGS + 1, false)] {
+            let mut d = Decision::refuse("x"); d.findings = vec![Finding::new("threads", "x"); count];
+            assert_eq!(d.validate().is_ok(), valid);
+        }
+        for (count, valid) in [(MAX_ACTIONS, true), (MAX_ACTIONS + 1, false)] {
+            let mut d = Decision::refuse("x"); d.actions = vec![Action::new("Set").set("threads", json!(1)); count];
+            assert_eq!(d.validate().is_ok(), valid);
+        }
+        for (count, valid) in [(0, false), (MAX_PATCHES, true), (MAX_PATCHES + 1, false)] {
+            let mut a = Action::new("Set"); a.patch = vec![Patch { field: "threads".into(), value: json!(1) }; count];
+            assert_eq!(validate_action(&a).is_ok(), valid);
+        }
+        for (count, valid) in [(MAX_TABLES, true), (MAX_TABLES + 1, false)] {
+            assert_eq!(validate_tables(&vec![WorkingTable::new("T"); count]).is_ok(), valid);
+        }
+        for (count, valid) in [(MAX_ROWS, true), (MAX_ROWS + 1, false)] {
+            let mut t = WorkingTable::new("T"); t.rows = vec![WorkingRow { label: "L".into(), value: "V".into() }; count];
+            assert_eq!(validate_tables(&[t]).is_ok(), valid);
+        }
+        for (label, valid) in [("".into(), false), ("a".repeat(80), true), ("a".repeat(81), false), ("x\ny".into(), false)] {
+            assert_eq!(validate_action(&Action::new(label).set("threads", json!(1))).is_ok(), valid);
+        }
+    }
+    #[test]
     fn a_decision_names_its_outcome() {
         for text in ["{}", r#"{"error":"unavailable"}"#] {
             assert!(serde_json::from_str::<Decision>(text).is_err(), "{text}");
@@ -675,6 +809,9 @@ mod tests {
         let refusal: Decision = serde_json::from_str(r#"{"outcome":"refuse","headline":"x"}"#).unwrap();
         assert_eq!(refusal, Decision::refuse("x"));
         assert!(refusal.findings.is_empty() && refusal.actions.is_empty() && refusal.working.is_empty());
+        let legacy: Decision = serde_json::from_str(r#"{"outcome":"admit","id":"unused"}"#).unwrap();
+        assert_eq!(legacy, Decision::admit());
+        assert!(serde_json::to_value(legacy).unwrap().get("id").is_none());
     }
     #[test]
     fn the_strictest_decision_wins_and_ties_keep_the_first() {

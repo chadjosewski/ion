@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::decision::{
     option_list_unavailable, proposal_rejected, proposals_conflict, provider_busy,
-    provider_failed, provider_timed_out, provider_unreadable, registration_problem, showable,
+    provider_failed, provider_cancelled, provider_not_called, provider_timed_out, provider_unreadable, registration_problem, showable,
     strictest, watched_without_watch,
 };
 use super::machine_policy;
@@ -53,11 +53,14 @@ const MAX_REASON: usize = 300;
 pub(crate) enum Call<T> {
     /// The provider answered in time.
     Done(T),
-    /// The deadline passed before the provider answered, or before Herd
-    /// called it; a call that started may still be running.
+    /// The deadline passed before the provider answered; the call may still run.
     TimedOut,
+    /// The shared deadline had already passed, so the provider was not called.
+    DeadlineElapsed,
     /// The provider panicked.
     Panicked,
+    /// The runtime cancelled the task before its blocking callback ran.
+    Cancelled,
     /// A call that timed out earlier has not returned yet, so Herd did not
     /// call the provider again.
     Busy,
@@ -66,7 +69,7 @@ pub(crate) enum Call<T> {
 /// Calls every provider at once, each on a blocking thread, and waits for
 /// their answers until `deadline`. A provider whose call timed out is
 /// `Busy` until that call returns. A deadline that has already passed calls
-/// no provider: each is `TimedOut`, and none becomes `Busy`. The results
+/// no provider: each is `DeadlineElapsed`, and none becomes `Busy`. The results
 /// keep the providers' order, each with the provider's id.
 pub(crate) async fn call_each<P, T, F>(
     providers: &[Registered<P>],
@@ -89,32 +92,38 @@ async fn call_one<P, T, F>(registered: &Registered<P>, deadline: Instant, call: 
 where
     P: ?Sized + Send + Sync + 'static,
     T: Send + 'static,
-    F: Fn(&P) -> T + Send + 'static,
+    F: FnOnce(&P) -> T + Send + 'static,
 {
     // An earlier step of the same admission may have used up the deadline;
     // a call that started now would only time out and leave the provider
     // busy.
     if deadline <= Instant::now() {
-        return Call::TimedOut;
+        return Call::DeadlineElapsed;
     }
     let Some(done) = start(registered) else {
         return Call::Busy;
     };
+    let _pending = PendingCall { stuck: &registered.stuck, done: Arc::clone(&done) };
     let provider = Arc::clone(&registered.provider);
     let returned = SetOnDrop(Arc::clone(&done));
+    let crash = super::crash::capture();
+    let source = registered.id.clone();
     let task = tokio::task::spawn_blocking(move || {
         let _returned = returned;
-        call(&*provider)
+        super::crash::scope(crash, source, || call(&*provider))
     });
     match tokio::time::timeout_at(deadline, task).await {
-        Ok(Ok(answer)) => Call::Done(answer),
-        // A blocking task fails by panicking, or when the runtime shuts down
-        // before it runs; either way the provider gave no answer.
-        Ok(Err(_)) => Call::Panicked,
-        Err(_) => {
-            *lock(&registered.stuck) = Some(done);
-            Call::TimedOut
-        }
+        Ok(answer) => joined(answer),
+        Err(_) => Call::TimedOut,
+    }
+}
+
+/// Distinguish a callback panic from a task cancelled before it could run.
+fn joined<T>(answer: Result<T, tokio::task::JoinError>) -> Call<T> {
+    match answer {
+        Ok(answer) => Call::Done(answer),
+        Err(error) if error.is_cancelled() => Call::Cancelled,
+        Err(_) => Call::Panicked,
     }
 }
 
@@ -122,11 +131,26 @@ where
 /// timed out is still running.
 fn start<P: ?Sized>(registered: &Registered<P>) -> Option<Arc<AtomicBool>> {
     let mut stuck = lock(&registered.stuck);
-    if stuck.as_ref().is_some_and(|done| !done.load(Ordering::Acquire)) {
+    stuck.retain(|done| !done.load(Ordering::Acquire));
+    if !stuck.is_empty() {
         return None;
     }
-    *stuck = None;
     Some(Arc::new(AtomicBool::new(false)))
+}
+
+/// Retain every unfinished call when its waiter times out or is cancelled.
+/// Concurrent calls must not overwrite one another's outstanding work.
+struct PendingCall<'a> {
+    stuck: &'a Mutex<Vec<Arc<AtomicBool>>>,
+    done: Arc<AtomicBool>,
+}
+
+impl Drop for PendingCall<'_> {
+    fn drop(&mut self) {
+        if !self.done.load(Ordering::Acquire) {
+            lock(self.stuck).push(Arc::clone(&self.done));
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -148,29 +172,31 @@ impl Drop for SetOnDrop {
 /// refusal for each provider that returned a decision failing validation,
 /// timed out, panicked or is still busy. The id replaces any source the
 /// provider gave before the decision is checked. A watched admission
-/// refuses when no watch is registered. No providers admit.
+/// refuses unless a watch from that same extension is registered. Each
+/// provider's watch requirement is checked before decisions are combined.
+/// No providers admit.
 pub(crate) async fn decide(
     ext: &Extensions,
     view: Arc<LaunchView>,
     deadline: Instant,
 ) -> Decision {
     let answers = call_each(&ext.admission, deadline, move |p| p.decide(&view)).await;
-    let decision = strictest(answers.into_iter().map(|(id, call)| match call {
+    strictest(answers.into_iter().map(|(id, call)| match call {
         Call::Done(mut decision) => {
             decision.source = Some(id.clone());
             match decision.validate() {
+                Ok(()) if decision.outcome == Outcome::AdmitWatched
+                    && !ext.watches.iter().any(|watch| watch.id == id) => watched_without_watch(&id),
                 Ok(()) => decision,
                 Err(why) => provider_unreadable(&id, &why),
             }
         }
         Call::TimedOut => provider_timed_out(&id),
+        Call::DeadlineElapsed => provider_not_called(&id),
         Call::Panicked => provider_failed(&id),
+        Call::Cancelled => provider_cancelled(&id),
         Call::Busy => provider_busy(&id),
-    }));
-    if decision.outcome == Outcome::AdmitWatched && ext.watches.is_empty() {
-        return watched_without_watch();
-    }
-    decision
+    }))
 }
 
 /// The advisors' proposals for `view`, in their order. Proposals whose
@@ -199,7 +225,9 @@ pub(crate) async fn propose(
                 })),
             },
             Call::TimedOut => refusals.push(provider_timed_out(&id)),
+            Call::DeadlineElapsed => refusals.push(provider_not_called(&id)),
             Call::Panicked => refusals.push(provider_failed(&id)),
+            Call::Cancelled => refusals.push(provider_cancelled(&id)),
             Call::Busy => refusals.push(provider_busy(&id)),
         }
     }
@@ -525,6 +553,45 @@ pub(crate) mod tests {
         }
     }
     #[tokio::test]
+    async fn cancelled_concurrent_calls_remain_busy_until_both_return() {
+        let ext = ext(Fixed("example.blocked", Decision::admit()));
+        let registered = &ext.admission[0];
+        let mut waits = Vec::new();
+        let mut releases = Vec::new();
+        for _ in 0..2 {
+            let provider = registered.clone();
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            waits.push(tokio::spawn(async move {
+                call_one(&provider, Instant::now() + Duration::from_secs(10), move |_| {
+                    let _ = entered.send(());
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                }).await
+            }));
+            tokio::time::timeout(Duration::from_secs(2), started).await.unwrap().unwrap();
+            releases.push(release);
+        }
+        for wait in waits {
+            wait.abort();
+            assert!(matches!(wait.await, Err(error) if error.is_cancelled()));
+        }
+        let pending = lock(&registered.stuck).clone();
+        assert_eq!(pending.len(), 2);
+        releases.pop().unwrap().send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !pending[1].load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(matches!(call_one(registered, deadline, |_| ()).await, Call::Busy));
+        releases.pop().unwrap().send(()).unwrap();
+        while !pending[0].load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(matches!(call_one(registered, deadline, |_| ()).await, Call::Done(())));
+    }
+    #[tokio::test]
     async fn advisors_that_disagree_refuse() {
         let view = Arc::new(LaunchView::for_test());
         let two = |a, b| Extensions::none().with_advisor(Arc::new(Advises("example.a", "--parallel", a))).with_advisor(Arc::new(Advises("example.b", "--parallel", b)));
@@ -532,13 +599,97 @@ pub(crate) mod tests {
         assert!(propose(&two("2", "4"), view, soon()).await.unwrap_err().headline.contains("cannot apply"));
     }
     #[tokio::test]
-    async fn a_watched_admission_needs_a_registered_watch() {
+    async fn every_watched_admission_needs_its_own_extensions_watch() {
+        struct WatchFor(&'static str);
+        impl Provider for WatchFor { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 1 } }
+        impl RuntimeWatch for WatchFor { fn watch(&self, _: WatchContext) -> WatchEnd { WatchEnd::ServerEnded } }
         let view = Arc::new(LaunchView::for_test());
         let watched = || Fixed("example.watched", Decision::admit_watched("Watched start."));
         let alone = decide(&ext(watched()), view.clone(), Instant::now() + Duration::from_secs(5)).await;
-        assert!(alone.is_refusal() && alone.headline.contains("no watch is registered"));
-        let paired = ext(watched()).with_watch(Arc::new(Quiet));
-        assert_eq!(decide(&paired, view, Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::AdmitWatched);
+        assert!(alone.is_refusal() && alone.headline.contains("no watch from that extension is registered"));
+        let unrelated = ext(watched()).with_watch(Arc::new(Quiet));
+        let refused = decide(&unrelated, view.clone(), Instant::now() + Duration::from_secs(5)).await;
+        assert!(refused.is_refusal() && refused.source.as_deref() == Some("example.watched"));
+        let paired = ext(watched()).with_watch(Arc::new(WatchFor("example.watched")));
+        assert_eq!(decide(&paired, view.clone(), Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::AdmitWatched);
+        // The second watched answer would lose the strictest-decision tie.
+        // Its missing watch must still refuse the entire launch.
+        let two = paired.with_admission(Arc::new(Fixed("example.second", Decision::admit_watched("Another watch."))));
+        let refused = decide(&two, view.clone(), Instant::now() + Duration::from_secs(5)).await;
+        assert!(refused.is_refusal() && refused.source.as_deref() == Some("example.second"));
+        let both = two.with_watch(Arc::new(WatchFor("example.second")));
+        assert_eq!(decide(&both, view, Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::AdmitWatched);
+    }
+
+    #[tokio::test]
+    async fn advisors_admission_and_watches_get_redacted_config_without_changing_the_command() {
+        use crate::engine::arguments::{split_posix, split_windows};
+        use crate::launch_policy::Provenance;
+        struct Sees(Arc<Mutex<Vec<(&'static str, LaunchView)>>>);
+        impl Provider for Sees { fn extension_id(&self) -> &str { "example.sees" } fn surface_version(&self) -> u32 { 1 } }
+        impl LaunchAdvisor for Sees {
+            fn propose(&self, view: &LaunchView) -> Vec<Proposal> {
+                self.0.lock().unwrap().push(("advisor", view.clone()));
+                Vec::new()
+            }
+        }
+        impl Admission for Sees {
+            fn decide(&self, view: &LaunchView) -> Decision {
+                self.0.lock().unwrap().push(("admission", view.clone()));
+                Decision::admit_watched("Watched start.")
+            }
+        }
+        impl RuntimeWatch for Sees {
+            fn watch(&self, ctx: WatchContext) -> WatchEnd {
+                self.0.lock().unwrap().push(("watch", (*ctx.launch).clone()));
+                WatchEnd::Stop(super::super::StopReason::new("Test complete."))
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Sees(seen.clone()));
+        let extensions = Extensions::none().without_machine_policy()
+            .with_advisor(provider.clone()).with_admission(provider.clone()).with_watch(provider);
+        let extra = r#"cross-secret --api-key 'launch secret' --hf-token=hf-secret --model-url https://user:pass@host.invalid/model --alias 'C:\models\two words' --chat-template 'say "hello"' --alias "it's""#;
+        let mut request = start_request();
+        request.config.extra_args = Some(extra.into());
+        let original_config = serde_json::to_value(&request.config).unwrap();
+        let mut resolved = with_grammar();
+        // The first launch word is a key supplied to an option from Settings.
+        resolved.groups[1].words.push("--api-key".into());
+        resolved.groups[2].words = split_posix(extra).unwrap();
+        let prepared = assemble(&resolved);
+        let expected_args: Vec<_> = prepared.command.as_std().get_args().map(|word| word.to_owned()).collect();
+        let expected_record = prepared.record;
+        request.replacing = Some(ReplacedServer::new(3, Some(9), Some(expected_record.clone())));
+        let resolved = Arc::new(resolved);
+        for purpose in [Purpose::Check, Purpose::Save] {
+            let mut check = request.clone();
+            check.purpose = purpose;
+            assert_eq!(check_by(&extensions, resolved.clone(), check, Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::AdmitWatched);
+        }
+        let Verdict::Admitted(admitted) = admit_by(&extensions, resolved, request.clone(), Instant::now() + Duration::from_secs(5)).await else { panic!("expected admission") };
+        assert_eq!(admitted.launch().record, expected_record, "redaction does not change launch identity");
+        let mut watches = super::super::watch::start_watches(&extensions, 1, None, admitted.launch(), admitted.decision().clone()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), watches.next_stop()).await.unwrap().unwrap();
+        let actual_args: Vec<_> = admitted.into_command().as_std().get_args().map(|word| word.to_owned()).collect();
+        assert_eq!(actual_args, expected_args, "execution receives the original credentials");
+        assert_eq!(serde_json::to_value(&request.config).unwrap(), original_config);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 7, "two providers for Check, Save and Start, then the watch");
+        for (stage, view) in seen.iter() {
+            let text = format!("{view:?}");
+            for secret in ["cross-secret", "launch secret", "hf-secret", "user:pass"] {
+                assert!(!text.contains(secret), "{stage} exposed {secret}");
+            }
+            let words: Vec<_> = view.record.args.iter()
+                .filter(|group| group.provenance == Provenance::ExtraArgsLaunch)
+                .flat_map(|group| group.words.iter().cloned()).collect();
+            let extra = view.config.extra_args.as_deref().unwrap();
+            assert_eq!(split_posix(extra).unwrap(), words);
+            assert_eq!(split_windows(extra).unwrap(), words);
+            assert!(words.iter().any(|word| word == r"C:\models\two words"));
+            assert!(words.iter().any(|word| word == "it's"));
+        }
     }
     #[tokio::test]
     async fn only_an_admitting_pipeline_returns_a_token() {
@@ -594,10 +745,66 @@ pub(crate) mod tests {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (ext, view) = (ext(Counted(calls.clone())), Arc::new(LaunchView::for_test()));
         let late = call_each(&ext.admission, Instant::now(), { let view = view.clone(); move |p| p.decide(&view) }).await;
-        assert!(matches!(late[..], [(_, Call::TimedOut)]));
+        assert!(matches!(late[..], [(_, Call::DeadlineElapsed)]));
+        let refused = decide(&ext, view.clone(), Instant::now()).await;
+        assert!(refused.is_refusal() && refused.transient && refused.validate().is_ok());
+        assert!(refused.findings[0].text.contains("was not called"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         let fresh = call_each(&ext.admission, Instant::now() + Duration::from_secs(5), move |p| p.decide(&view)).await;
         assert!(matches!(fresh[..], [(_, Call::Done(_))]), "a passed deadline must not leave the provider busy");
         assert_eq!(calls.load(Ordering::SeqCst), 1, "a passed deadline calls no provider");
+    }
+
+    #[tokio::test]
+    async fn cancelled_tasks_are_not_classified_as_provider_panics() {
+        let cancelled = tokio::spawn(std::future::pending::<()>());
+        cancelled.abort();
+        assert!(matches!(joined(cancelled.await), Call::Cancelled));
+        let panicked = tokio::spawn(async { panic!("synthetic provider panic") });
+        assert!(matches!(joined(panicked.await), Call::<()>::Panicked));
+        assert!(matches!(joined(Ok(7)), Call::Done(7)));
+        let interrupted = provider_cancelled("example.cancelled");
+        assert!(interrupted.is_refusal() && !interrupted.transient && interrupted.validate().is_ok());
+        assert_ne!(interrupted.headline, provider_failed("example.cancelled").headline);
+    }
+
+    #[tokio::test]
+    async fn machine_policy_then_proposal_failure_prevent_later_checks_and_tokens() {
+        struct Stage(Arc<Mutex<Vec<&'static str>>>);
+        impl Provider for Stage { fn extension_id(&self) -> &str { "example.stage" } fn surface_version(&self) -> u32 { 1 } }
+        impl LaunchAdvisor for Stage {
+            fn propose(&self, _: &LaunchView) -> Vec<Proposal> {
+                self.0.lock().unwrap().push("advisor");
+                vec![Proposal::new("--host", vec!["127.0.0.1".into()], "Herd owns the host")]
+            }
+        }
+        impl Admission for Stage {
+            fn decide(&self, _: &LaunchView) -> Decision {
+                self.0.lock().unwrap().push("admission");
+                Decision::admit()
+            }
+        }
+        fn machine_refuses(_: &std::collections::BTreeSet<String>) -> Option<Decision> {
+            Some(Decision::refuse("Synthetic machine policy refusal."))
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Stage(seen.clone()));
+        let mut ext = Extensions::none().with_advisor(provider.clone()).with_admission(provider);
+        ext.machine_policy = Some(machine_refuses);
+        // With no key, this command would fail the later authentication check.
+        let mut resolved = with_grammar();
+        resolved.key = crate::engine::launch::KeyPlan::None;
+        resolved.groups[0].words[3] = "0.0.0.0".into();
+        resolved.groups[2].words = vec!["--alias".into(), "example".into()];
+        let resolved = Arc::new(resolved);
+        let mut request = start_request();
+        request.config.host = "0.0.0.0".into();
+        let verdict = admit_by(&ext, resolved.clone(), request.clone(), Instant::now() + Duration::from_secs(5)).await;
+        assert!(matches!(verdict, Verdict::Refused(d) if d.headline == "Synthetic machine policy refusal."));
+        assert!(seen.lock().unwrap().is_empty(), "machine policy must run before providers");
+        let verdict = admit_by(&ext.without_machine_policy(), resolved, request, Instant::now() + Duration::from_secs(5)).await;
+        assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("cannot apply")), "proposal rejection must precede authentication and token issuance");
+        assert_eq!(*seen.lock().unwrap(), ["advisor"]);
     }
 
     struct Recorder(Arc<std::sync::Mutex<Option<(Purpose, Option<u64>)>>>);

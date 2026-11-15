@@ -2,7 +2,15 @@
 //! or exits at once with HERD_FAKE_ENGINE_EXIT.
 fn main() {
     if std::env::args().any(|a| a == "--help") {
-        println!("-m,    --model FNAME                    model path\n--host HOST                             ip address\n--port PORT                             port");
+        if let Some(path) = std::env::var_os("HERD_FAKE_HELP_CALLS") {
+            use std::io::Write;
+            let mut calls = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(calls, "help").unwrap();
+        }
+        if std::env::var_os("HERD_FAKE_HELP_READY").is_some_and(|path| !std::path::Path::new(&path).exists()) {
+            std::process::exit(1);
+        }
+        println!("-m,    --model FNAME                    model path\n--host HOST                             ip address\n--port PORT                             port\n-t, --threads N                         threads");
         return;
     }
     if let Some(path) = std::env::var_os("HERD_FAKE_ENGINE_PID") { std::fs::write(path, std::process::id().to_string()).unwrap(); }

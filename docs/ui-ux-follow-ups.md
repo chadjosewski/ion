@@ -1,7 +1,16 @@
 # UI/UX follow-ups
 
-These usability improvements are implemented. Automated validation and native
-macOS spot-checks are recorded below; remaining acceptance checks are explicit.
+This document tracks requested improvements and implementation evidence.
+Implemented items have automated validation and native macOS spot-checks
+recorded below; remaining acceptance checks are explicit.
+
+## REQUESTED — engine settings — 2026-11-12
+
+**Owner direction:** Make Herd's engine settings easier to understand and set.
+
+**Status:** Requirement recorded; scope and acceptance checks remain to be
+defined in the applicable milestone plan. Typed fields for common settings are
+planned in [SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32.
 
 For the newer context-capacity guidance, November 8 automated results and the
 AI Accelerator handoff, see [Mac capstone handoff](mac-capstone-handoff.md).

@@ -141,7 +141,7 @@ impl InferenceEngine for Mlx {
         Ok(Resolved {
             engine: Self::KIND,
             program: venv_python,
-            program_source: None,
+            program_source: Some("MLX Python environment".into()),
             groups,
             extra_at: 2,
             env: Vec::new(),

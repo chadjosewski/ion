@@ -47,7 +47,9 @@ const COMPLETION_BACKOFF: [Duration; 3] = [Duration::from_secs(1), Duration::fro
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounds resolving a launch, and Herd's key check of the final command.
-pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(15);
+// Allow the 15-second help probe to finish and report its own outcome,
+// with bounded headroom for path resolution and command preparation.
+pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const PREPARE_TIMED_OUT: &str =
     "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
@@ -578,6 +580,8 @@ pub(crate) async fn check_config(
     purpose: Purpose,
     replacing: Option<ReplacedServer>,
 ) -> HerdResult<Decision> {
+    // Match admission ordering: report a rejected registration before machine
+    // policy can misreport that same extension as absent from this build.
     if let Some(problem) = ext.problems.first() {
         return Ok(crate::launch_policy::decision::registration_problem(problem));
     }
@@ -621,10 +625,15 @@ pub(crate) fn save_gate(
     if !ext.wants_grammar() {
         return Ok(None);
     }
-    Ok(handle
-        .block_on(check_config(ext, config.clone(), Purpose::Save, None))
-        .ok()
-        .and_then(blocking_save_decision))
+    match handle.block_on(check_config(ext, config.clone(), Purpose::Save, None)) {
+        Ok(decision) => Ok(blocking_save_decision(decision)),
+        Err(_) => {
+            // A preparation error can contain paths or credentials. Keep the
+            // diagnostic fixed; a failed check is never a refusal to save.
+            eprintln!("[herd] Could not check launch policy while saving; save continues. Run Check again before starting.");
+            Ok(None)
+        }
+    }
 }
 
 /// What starting `config` would decide, for the UI to show while the user
@@ -845,50 +854,58 @@ where
         Ok(c) => c,
         Err(_) => return ReadyEnd::GaveUp,
     };
-    let mut round = 0usize;
-    loop {
-        if !still_starting().await {
-            return ReadyEnd::Superseded;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return ReadyEnd::GaveUp;
-        }
-        let pause = match readiness {
-            Readiness::Get(path) => {
-                let answered = matches!(
-                    client.get(format!("{base}{path}")).timeout(HEALTH_TIMEOUT).send().await,
-                    Ok(r) if r.status().is_success()
-                );
-                if answered {
-                    return ReadyEnd::Ready;
-                }
-                Duration::from_millis(500)
+    let probing = async {
+        let mut round = 0usize;
+        loop {
+            if !still_starting().await {
+                return ReadyEnd::Superseded;
             }
-            Readiness::Completion => {
-                let health = client.get(format!("{base}/health")).timeout(HEALTH_TIMEOUT).send().await;
-                if matches!(health, Ok(r) if r.status().as_u16() == 503) {
-                    return ReadyEnd::Failed;
-                }
-                let completed = matches!(
-                    client
-                        .post(format!("{base}/v1/chat/completions"))
-                        .timeout(COMPLETION_TIMEOUT)
-                        .json(&completion_body(model))
-                        .send()
-                        .await,
-                    Ok(r) if r.status().is_success()
-                );
-                if completed {
-                    return ReadyEnd::Ready;
-                }
-                backoff
-                    .get(round.min(backoff.len().saturating_sub(1)))
-                    .copied()
-                    .unwrap_or(Duration::from_millis(500))
+            if tokio::time::Instant::now() >= deadline {
+                return ReadyEnd::GaveUp;
             }
-        };
-        round += 1;
-        tokio::time::sleep(pause).await;
+            let pause = match readiness {
+                Readiness::Get(path) => {
+                    let answered = matches!(
+                        client.get(format!("{base}{path}")).timeout(HEALTH_TIMEOUT).send().await,
+                        Ok(r) if r.status().is_success()
+                    );
+                    if answered {
+                        return ReadyEnd::Ready;
+                    }
+                    Duration::from_millis(500)
+                }
+                Readiness::Completion => {
+                    let health = client.get(format!("{base}/health")).timeout(HEALTH_TIMEOUT).send().await;
+                    if matches!(health, Ok(r) if r.status().as_u16() == 503) {
+                        return ReadyEnd::Failed;
+                    }
+                    let completed = matches!(
+                        client
+                            .post(format!("{base}/v1/chat/completions"))
+                            .timeout(COMPLETION_TIMEOUT)
+                            .json(&completion_body(model))
+                            .send()
+                            .await,
+                        Ok(r) if r.status().is_success()
+                    );
+                    if completed {
+                        return ReadyEnd::Ready;
+                    }
+                    backoff
+                        .get(round.min(backoff.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(Duration::from_millis(500))
+                }
+            };
+            round += 1;
+            tokio::time::sleep(pause).await;
+        }
+    };
+    // Bound the whole round, including slot checks, HTTP requests and backoff.
+    // A per-request timeout alone can finish after the readiness deadline.
+    match tokio::time::timeout_at(deadline, probing).await {
+        Ok(end) if tokio::time::Instant::now() < deadline => end,
+        Ok(_) | Err(_) => ReadyEnd::GaveUp,
     }
 }
 
@@ -1180,6 +1197,9 @@ mod tests {
 
     /// Answers scripted statuses on sequential connections; returns the port, the most requests open at once, and the request lines.
     async fn scripted(health: u16, completions: Vec<(u16, u64)>) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        scripted_with_health((health, 0), completions).await
+    }
+    async fn scripted_with_health(health: (u16, u64), completions: Vec<(u16, u64)>) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<Vec<String>>>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1194,9 +1214,9 @@ mod tests {
                 let mut buf = vec![0u8; 8192];
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-                let (status, delay) = if line.starts_with("GET /health") { (health, 0) } else { script.lock().await.next().unwrap_or((200, 0)) };
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                let (status, delay) = if line.starts_with("GET /health") { health } else { script.lock().await.next().unwrap_or((200, 0)) };
                 seen.lock().await.push(line);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
                 open.fetch_sub(1, Ordering::SeqCst);   // before the answer, so the client's next request never overlaps
                 let _ = socket.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await;
             });
@@ -1215,13 +1235,41 @@ mod tests {
     }
     #[tokio::test]
     async fn mlx_health_503_fails_the_start_and_llama_cpp_keeps_its_health_poll() {
-        let (port, _, _) = scripted(503, vec![]).await;
+        let (port, _, seen) = scripted(503, vec![]).await;
         let (base, quick) = (format!("http://127.0.0.1:{port}"), [Duration::from_millis(10)]);
         let soon = || tokio::time::Instant::now() + Duration::from_secs(5);
         assert!(matches!(wait_until_ready(Readiness::Completion, &base, "m", &quick, soon(), || async { true }).await, ReadyEnd::Failed));
+        assert_eq!(*seen.lock().await, ["GET /health HTTP/1.1"], "health 503 must not send a completion");
         assert!(matches!(wait_until_ready(Readiness::Get("/health"), &base, "m", &quick, tokio::time::Instant::now() + Duration::from_millis(300), || async { true }).await, ReadyEnd::GaveUp));
         assert!(matches!(wait_until_ready(Readiness::Completion, &base, "m", &quick, soon(), || async { false }).await, ReadyEnd::Superseded));
         assert!(crate::launch_policy::decision::engine_cannot_serve().headline.contains("503"));
+    }
+
+    #[tokio::test]
+    async fn readiness_deadline_bounds_health_completion_and_backoff() {
+        for (readiness, health, completions) in [
+            (Readiness::Get("/health"), (200, 5000), vec![]),
+            (Readiness::Completion, (200, 5000), vec![]),
+            (Readiness::Completion, (200, 0), vec![(200, 5000)]),
+            (Readiness::Completion, (200, 0), vec![(503, 0)]),
+        ] {
+            let (port, _, _) = scripted_with_health(health, completions).await;
+            let end = tokio::time::timeout(Duration::from_secs(1), wait_until_ready(
+                readiness, &format!("http://127.0.0.1:{port}"), "m", &[Duration::from_secs(5)],
+                tokio::time::Instant::now() + Duration::from_millis(50), || async { true },
+            )).await.expect("a readiness round outlived its deadline");
+            assert!(matches!(end, ReadyEnd::GaveUp));
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_deadline_also_bounds_the_current_server_check() {
+        let end = tokio::time::timeout(Duration::from_secs(1), wait_until_ready(
+            Readiness::Completion, "http://127.0.0.1:1", "m", &[],
+            tokio::time::Instant::now() + Duration::from_millis(50),
+            std::future::pending::<bool>,
+        )).await.expect("a blocked server check outlived the readiness deadline");
+        assert!(matches!(end, ReadyEnd::GaveUp));
     }
 
     #[test]

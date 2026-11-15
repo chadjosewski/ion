@@ -13,4 +13,4 @@ Private program companions with the same filenames own the original §5 work bre
 
 Windows Core is accepted for the source identified in SDD-01. Remaining Full/Extended work and broader native-platform qualification retain their own requirements. Document migration does not implement those features, rerun tests, merge code or publish a release. Product conventions and accepted implementation amendments referenced by SDD-01 take precedence over superseded draft assumptions.
 
-Raw workstation evidence, configuration backups, authorization receipts, personal paths and course planning do not belong in this public repository. The private program owner maintains curated acceptance summaries and a hash-indexed local evidence archive.
+Raw workstation evidence, configuration backups, authorization receipts, personal paths and course planning do not belong in this repository. The private program owner maintains curated acceptance summaries and a hash-indexed local evidence archive.

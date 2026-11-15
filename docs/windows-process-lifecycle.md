@@ -53,7 +53,7 @@ The baseline frontend production build uses `npm run build` in `desktop/`.
 
 `tools/windows/task-scheduler-spike.ps1` is an explicit, isolated probe, not the
 production autostart installer. It requires an unelevated, medium-integrity user
-session and an evidence directory outside the public repository. It registers
+session and an evidence directory outside the repository. It registers
 uniquely named test tasks and removes only its own tasks and processes.
 
 ```powershell

@@ -4,6 +4,7 @@ import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirma
 import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
 import { DecisionPanel, StopReasonPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
+import { checkKey } from "../lib/launchCheck";
 import { applyAction, applyPatches, blocksSave, blocksStart, fieldMarks, isRefused } from "../lib/launchPolicy";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
 import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
@@ -139,22 +140,39 @@ export function Server() {
   } | null>(null);
   // The config holds the last valid numbers; an invalid field blocks start and save.
   const [hasInvalid, reportValidity] = useInvalidFields();
-  // A refusal from Start or Save, shown until the config changes.
-  const [startDecision, setStartDecision] = useState<Decision | null>(null);
-  useEffect(() => { setStartDecision(null); }, [config]);
+  // Hide stale Start/Save refusals during render, including late answers for
+  // an older configuration. Waiting for an effect would flash old findings.
+  const decisionKey = checkKey(config, `${pathsRevision}:${settingsRevision}`);
+  const [startResult, setStartResult] = useState<{ key: string; decision: Decision } | null>(null);
+  const startDecision = startResult?.key === decisionKey ? startResult.decision : null;
+  const setStartDecision = (decision: Decision | null) => {
+    setStartResult(decision ? { key: decisionKey, decision } : null);
+  };
   const managed = server.phase !== "stopped";
   const policy = useLaunchCheck(config, { enabled: !managed && !pathsBusy, revision: `${pathsRevision}:${settingsRevision}` });
-  const marks = fieldMarks(policy.decision ?? startDecision);
+  const marks = fieldMarks(startDecision ?? policy.decision);
   const onAction = async (action: DecisionAction) => {
+    const current = useAppStore.getState();
+    if (current.serverBusy || current.pathsBusy || current.serverConfig !== config) return;
     const applied = applyAction(config, action);
-    setConfig(applied.config);
-    if (applied.settings.length > 0) {
-      try {
+    setServerBusy(true);
+    setStartError(null);
+    try {
+      if (applied.settings.length > 0) {
         await api.updateSettings(applyPatches(await api.getSettings(), applied.settings));
         bumpSettingsRevision();
-      } catch (e) {
-        setStartError(String(e));
       }
+      // A failed Settings write must not partially apply the local patches;
+      // a newer edit made while saving must not be overwritten either.
+      const latest = useAppStore.getState();
+      if (!latest.pathsBusy && latest.pathsRevision === pathsRevision && latest.serverConfig === config) {
+        setConfig(applied.config);
+        setStartDecision(null);
+      }
+    } catch (e) {
+      setStartError(String(e));
+    } finally {
+      setServerBusy(false);
     }
   };
 
@@ -242,6 +260,7 @@ export function Server() {
       return;
     }
     setStartError(null);
+    setStartDecision(null);
     setServerBusy(true);
     try {
       if (confirmed || isLoopbackHost(config.host)) clearLogs();
@@ -305,6 +324,7 @@ export function Server() {
     }
     presetSaveOperation.current = true;
     setSavingPreset(true);
+    setStartDecision(null);
     try {
       const outcome = await api.createPreset(
         savePresetName.trim(),
@@ -397,8 +417,8 @@ export function Server() {
           onCancel={() => setConfirmation(null)} />
       )}
 
-      {policy.decision && <DecisionPanel decision={policy.decision} onAction={onAction} onRecheck={policy.recheck} />}
-      {startDecision && <DecisionPanel decision={startDecision} onAction={onAction} />}
+      {policy.decision && <DecisionPanel decision={policy.decision} onAction={onAction} onRecheck={policy.recheck} busy={busy || savingPreset} />}
+      {startDecision && <DecisionPanel decision={startDecision} onAction={onAction} busy={busy || savingPreset} />}
 
       {display === "autostart" && (
         <div className="bg-gradient-to-br from-cyan-900/20 to-zinc-900 border border-cyan-800/40 rounded-xl p-4 mb-4 flex items-center justify-between gap-4">

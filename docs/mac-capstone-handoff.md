@@ -183,7 +183,7 @@ Follow the [settings/path contract](settings-and-paths.md) and
    workflows and safety contracts.
 5. Assemble the capstone evidence package using this summary, the source
    revision, sanitized test results and recordings of the accepted workflows.
-   Keep raw workstation evidence outside this public repository: no tokens,
+   Keep raw workstation evidence outside this repository: no tokens,
    account/group details, GPU identifiers, private documents or model payloads.
    Record remaining checks as pending rather than converting planned tests
    into results.

@@ -52,6 +52,12 @@ for (const text of [/Example level\./, /\(Settings\)/, /needs restart/, /next re
 assert.match(html, /<label for="ext-example\.policy-level"/);
 assert.match(html, /<input id="ext-example\.policy-level" aria-describedby="ext-example\.policy-level-help"/);
 assert.match(html, /<div id="ext-example\.policy-level-help"/);
+assert.match(html, /role="group" aria-label="example.policy"/);
+assert.match(html, /role="alert"/);
+const defaultChoice = structuredClone(groups);
+defaultChoice[0].controls[1].default = "plain";
+const defaultHtml = renderToStaticMarkup(createElement(ExtensionControlsView, { groups: defaultChoice, values, onChange() {}, onValidity() {} }));
+assert.match(defaultHtml, /<option value="" selected="">Plain<\/option>/, "the default uses the choice label");
 
 // Number, Toggle, Choice and Text markup.
 const more = [{ extension_id: "example.policy", problem: null, controls: [
@@ -61,6 +67,9 @@ const more = [{ extension_id: "example.policy", problem: null, controls: [
 const moreHtml = renderToStaticMarkup(createElement(ExtensionControlsView, { groups: more, values: { "example.policy": { ratio: 2, enabled: false, note: "hi" } }, onChange() {}, onValidity() {} }));
 assert.match(moreHtml, /type="number" step="any" min="0\.5" max="2\.5" placeholder="1\.5" aria-invalid="false"[^>]*value="2"/);
 assert.match(moreHtml, /type="checkbox"/);
+assert.match(moreHtml, /aria-label="Use default for Enabled"/, "an explicit toggle can return to its default");
+const unsetHtml = renderToStaticMarkup(createElement(ExtensionControlsView, { groups: more, values: {}, onChange() {}, onValidity() {} }));
+assert.doesNotMatch(unsetHtml, /Use default for Enabled/, "an unset toggle already uses its default");
 assert.doesNotMatch(moreHtml, /checked=""/, "an explicit false stays unchecked despite a true default");
 assert.match(moreHtml, /maxLength="12"[^>]*value="hi"/);
 assert.doesNotMatch(moreHtml, /rose-400/, "valid values show no error");

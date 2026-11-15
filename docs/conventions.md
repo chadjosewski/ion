@@ -77,7 +77,7 @@ From `desktop/`, run `npm run build` and `npm run tauri build`. From
 `desktop/src-tauri/`, run `cargo test --locked`. Keep lockfiles and the declared
 Rust version; toolchain changes need separate release-hardening verification.
 Console behavior must be observed on a release build. Raw process, account,
-model and GPU evidence belongs outside this public repository.
+model and GPU evidence belongs outside this repository.
 
 ## Cross-platform and historical record
 

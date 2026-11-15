@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type ControlDescriptor, type ControlGroup, type ExtensionValues } from "../api/tauri";
+import { type ControlDescriptor, type ControlGroup, type ControlScope, type ExtensionValues } from "../api/tauri";
 import { controlValue, loadControls, numberInputError, withControlValue } from "../lib/extensionControls";
 import { PROVENANCE_LABEL } from "../lib/launchPolicy";
 import { IntField } from "./IntField";
@@ -161,6 +161,13 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
             onChange={(e) => onValue(e.currentTarget.checked)}
             className={mark ? "outline outline-1 outline-rose-500/50" : undefined}
           />
+          {typeof value === "boolean" && (
+            <button type="button" disabled={disabled} onClick={() => onValue(null)}
+              aria-label={`Use default for ${control.label}`}
+              className="ml-2 text-[11px] text-sky-400 disabled:opacity-50">
+              Use default
+            </button>
+          )}
           {marked}
         </>
       );
@@ -176,7 +183,7 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
             onChange={(e) => onValue(e.currentTarget.value === "" ? null : e.currentTarget.value)}
             className={mark ? MARKED : INPUT}
           >
-            <option value="">{control.default == null ? "" : String(control.default)}</option>
+            <option value="">{control.default == null ? "" : (kind.options.find((o) => o.value === control.default)?.label ?? String(control.default))}</option>
             {kind.options.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -214,10 +221,10 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
   return (
     <>
       {groups.map((group) => (
-        <div key={group.extension_id} className="pt-3 border-t border-zinc-800/60 space-y-3">
+        <div key={group.extension_id} role="group" aria-label={group.extension_id} className="pt-3 border-t border-zinc-800/60 space-y-3">
           <div className="text-[11px] uppercase tracking-wider text-zinc-500">{group.extension_id}</div>
-          {group.problem && <div className="text-[11px] text-rose-400">{group.problem}</div>}
-          <div className="grid grid-cols-3 gap-3">
+          {group.problem && <div role="alert" className="text-[11px] text-rose-400">{group.problem}</div>}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {group.controls.map((control) => {
               const id = `ext-${group.extension_id}-${control.key}`;
               return (
@@ -258,10 +265,12 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
 export function ExtensionControls({
   scope,
   ...rest
-}: { scope: "launch" | "settings" } & Omit<ViewProps, "groups">) {
+}: { scope: ControlScope } & Omit<ViewProps, "groups">) {
   const [groups, setGroups] = useState<ControlGroup[]>([]);
   useEffect(() => {
-    loadControls(scope).then(setGroups);
+    let cancelled = false;
+    loadControls(scope).then((next) => { if (!cancelled) setGroups(next); });
+    return () => { cancelled = true; };
   }, [scope]);
   return <ExtensionControlsView groups={groups} {...rest} />;
 }

@@ -142,17 +142,22 @@ fn indent(line: &str) -> usize {
 /// "<tensor name pattern>=<buffer type>,..." is one word, "START END" two.
 fn hint_words(hint: &str) -> usize {
     let mut depth = 0usize;
-    // The pattern sees every character in order, so it can track brackets.
-    hint.split(|c: char| {
+    let mut words = 0;
+    let mut in_word = false;
+    for c in hint.chars() {
         match c {
             '[' | '{' | '(' | '<' => depth += 1,
             ']' | '}' | ')' | '>' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        c == ' ' && depth == 0
-    })
-    .filter(|word| !word.is_empty())
-    .count()
+        if c == ' ' && depth == 0 {
+            in_word = false;
+        } else if !in_word {
+            words += 1;
+            in_word = true;
+        }
+    }
+    words
 }
 
 /// NAME from the first `(env: NAME)` in `line`.

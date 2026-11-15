@@ -35,4 +35,11 @@ assert.match(serverContext({ ...config, ctx_size: 0 }, { ctx_size: null }, llama
 assert.match(serverContext({ ...config, ctx_size: 8192, extra_args: "--max-tokens 100" }, {}, mlx), /Grows with/);
 assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_free_bytes: 14 * GiB }] }, llama, false).tokens, 16384, "Windows uses nvidia-smi memory.free");
 assert.equal(estimateContext(model, { ...hardware, gpu_integrated: false, gpus: [{ ...gpu, memory_free_bytes: 14 * GiB }] }, { ...llama, os: "linux" }, false).tokens, 32768, "other platforms keep total minus used");
+for (const free of [NaN, Infinity, -1]) {
+  const unknown = { ...gpu, memory_used_bytes: null, memory_free_bytes: free };
+  assert.equal(estimateContext(model, { ...hardware, gpus: [unknown] }, llama, false).tokens, null, "invalid free and unknown used cannot establish capacity");
+  assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_free_bytes: free }] }, llama, false).tokens, 32768, "invalid free falls back to valid total minus used");
+}
+assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_used_bytes: null, memory_free_bytes: 14 * GiB }] }, llama, false).tokens, 16384, "reported free works even when used is unknown");
+assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_used_bytes: null, memory_free_bytes: 0 }] }, llama, false).tokens, 0, "zero free is known exhaustion");
 console.log("context capacity checks passed");

@@ -8,16 +8,10 @@ use std::collections::BTreeSet;
 
 use crate::launch_policy::decision::shown_text;
 use crate::launch_policy::pipeline::{call_each, Call};
-use crate::launch_policy::stop_record::{clear_at, read_at, record_path};
+use crate::launch_policy::stop_record::{clear_at, launch_fingerprint, read_at, record_path};
 use crate::launch_policy::{ControlDescriptor, ControlScope, Extensions, PolicyStop, PROVIDER_TIMEOUT};
 use crate::state::AppState;
 use crate::{HerdError, HerdResult};
-
-// Only the tests name these; they reach them through `use super::*`.
-#[cfg(test)]
-use std::sync::Arc;
-#[cfg(test)]
-use std::time::Duration;
 
 /// The most valid controls one extension's group may hold.
 const MAX_CONTROLS: usize = 32;
@@ -25,13 +19,98 @@ const MAX_CONTROLS: usize = 32;
 /// The most invalid controls a group's problem names one by one.
 const MAX_NAMED_INVALID: usize = 8;
 
-/// The launch that the auto-start launcher refuses because it was stopped
-/// by policy; None when there is none.
+/// Whether the recorded stop matches the installed auto-start preset as it
+/// resolves now. Unknown never claims that the launch is safe to restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopApplicability {
+    /// The read-only configured launch has the stopped fingerprint.
+    Matches,
+    /// The read-only configured launch has a different fingerprint.
+    Differs,
+    /// No bound preset was resolved, or comparison failed or timed out.
+    Unknown,
+}
+
+/// A retained policy stop with advisory applicability for Settings. These
+/// extra fields are not written to the stop record or used by admission.
+#[derive(Debug, Serialize)]
+pub struct PolicyStopStatus {
+    /// The unchanged stop, flattened for compatibility with existing clients.
+    #[serde(flatten)]
+    pub stop: PolicyStop,
+    /// Advisory comparison as resolved now, not a future sign-in guarantee.
+    pub applicability: StopApplicability,
+}
+
+/// Compare the installed launch without advisors, just as the launcher does.
+/// No binding (including a legacy unit) or an unresolved launch is unknown.
+fn stop_applicability(stop: &PolicyStop, fingerprint: Option<&str>) -> StopApplicability {
+    match fingerprint {
+        Some(current) if current == stop.fingerprint => StopApplicability::Matches,
+        Some(_) => StopApplicability::Differs,
+        None => StopApplicability::Unknown,
+    }
+}
+
+fn current_autostart_fingerprint(want_grammar: bool) -> HerdResult<Option<String>> {
+    use crate::engine::launch::{ResolveMode, ResolveOptions};
+    use crate::engine::{ActiveEngine, InferenceEngine};
+    let Some(id) = super::settings::autostart_bound_preset_id()? else { return Ok(None) };
+    let store = super::presets::list_presets_readonly()?;
+    let Some(preset) = store.presets.into_iter().find(|preset| preset.id == id) else { return Ok(None) };
+    let config = preset.server_config();
+    let grammar_required = ActiveEngine::KIND == "llamacpp"
+        && (want_grammar || !crate::net::is_loopback(&config.host)
+            || super::settings::get_settings_sync()?.recommended_flags);
+    // Check neither creates a key nor calls an extension. The key's path is
+    // redacted in the record identically to Start, including when it is absent.
+    let resolved = ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar })?;
+    Ok(resolved_fingerprint(&resolved, &config.extensions, grammar_required))
+}
+
+fn resolved_fingerprint(
+    resolved: &crate::engine::launch::Resolved,
+    extensions: &crate::launch_policy::ExtensionValues,
+    grammar_required: bool,
+) -> Option<String> {
+    // llama.cpp deliberately continues without Recommended flags after a
+    // failed help probe. That fallback is not evidence that a saved stop no
+    // longer applies. MLX has no help grammar, and an intentionally unprobed
+    // loopback llama.cpp launch remains comparable.
+    if resolved.engine == "llamacpp" && grammar_required && resolved.grammar.is_none() {
+        return None;
+    }
+    Some(launch_fingerprint(&crate::engine::launch::assemble(resolved).record,
+        extensions, &resolved.settings_extensions))
+}
+
+async fn stop_status_by(
+    stop: PolicyStop,
+    fingerprint: impl std::future::Future<Output = HerdResult<Option<String>>>,
+    deadline: Instant,
+) -> PolicyStopStatus {
+    let fingerprint = tokio::time::timeout_at(deadline, fingerprint).await.ok().and_then(Result::ok).flatten();
+    let applicability = stop_applicability(&stop, fingerprint.as_deref());
+    PolicyStopStatus { stop, applicability }
+}
+
+/// The retained stop and whether it matches the installed auto-start launch;
+/// None when no record exists. Reads and diagnostics have bounded waits. A
+/// failed comparison keeps the record visible and reports Unknown.
 #[tauri::command]
-pub async fn get_policy_stop() -> HerdResult<Option<PolicyStop>> {
-    tokio::task::spawn_blocking(|| read_at(&record_path()?).map_err(HerdError::System))
-        .await
-        .map_err(|_| HerdError::System("reading the policy stop record stopped".into()))?
+pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<PolicyStopStatus>> {
+    let stop = tokio::time::timeout(std::time::Duration::from_secs(5),
+        tokio::task::spawn_blocking(|| read_at(&record_path()?).map_err(HerdError::System)))
+        .await.map_err(|_| HerdError::System("reading the policy stop record timed out".into()))?
+        .map_err(|_| HerdError::System("reading the policy stop record stopped".into()))??;
+    let Some(stop) = stop else { return Ok(None) };
+    let want_grammar = state.extensions.wants_grammar();
+    let deadline = Instant::now() + super::server::PREPARE_TIMEOUT;
+    Ok(Some(stop_status_by(stop, async move {
+        tokio::task::spawn_blocking(move || current_autostart_fingerprint(want_grammar))
+            .await.map_err(|_| HerdError::System("comparing the auto-start launch stopped".into()))?
+    }, deadline).await))
 }
 
 /// Acknowledges the policy stop, so the auto-start launcher starts that
@@ -108,8 +187,14 @@ pub(crate) async fn controls_for(
                 }
                 Call::Panicked => problems
                     .push("The launch policy extension failed while listing its controls.".into()),
-                Call::TimedOut | Call::Busy => problems
+                Call::TimedOut => problems
                     .push("The launch policy extension did not list its controls in time.".into()),
+                Call::DeadlineElapsed => problems
+                    .push("The deadline passed before the launch policy extension could be asked for its controls.".into()),
+                Call::Cancelled => problems
+                    .push("Listing controls was cancelled before the launch policy extension could run.".into()),
+                Call::Busy => problems
+                    .push("The launch policy extension is still busy with an earlier request. Try again shortly.".into()),
             }
             let problem = (!problems.is_empty()).then(|| problems.join(" "));
             ControlGroup { extension_id, controls, problem }
@@ -130,6 +215,7 @@ fn quoted_key(key: &str) -> String {
 
 /// Whether `name` is `ext.` followed by two or more dot-separated parts of
 /// `[a-z0-9_]`, none empty.
+#[cfg_attr(not(test), allow(dead_code))]
 fn valid_command_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("ext.") else {
         return false;
@@ -151,6 +237,8 @@ fn valid_command_name(name: &str) -> bool {
 /// calls no provider's `invoke`. When no provider that answered declares
 /// it, a provider that did not answer in time or failed may: the error says
 /// so, and calls the name unknown only when every provider answered.
+// Reserved for a future command transport; no desktop IPC endpoint exposes it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn invoke_ext(
     ext: &Extensions,
     name: &str,
@@ -160,6 +248,8 @@ pub(crate) async fn invoke_ext(
     let unknown = || HerdError::Server(format!("unknown extension command {name}"));
     let late = || HerdError::Server(format!("the launch policy extension did not answer {name} in time"));
     let failed = || HerdError::Server(format!("the launch policy extension failed while running {name}"));
+    let not_called = || HerdError::Server(format!("the deadline passed before the launch policy extension could be called for {name}"));
+    let cancelled = || HerdError::Server(format!("the task for extension command {name} was cancelled before it ran"));
     if !valid_command_name(name) {
         return Err(unknown());
     }
@@ -169,6 +259,12 @@ pub(crate) async fn invoke_ext(
     }) else {
         if declared.iter().any(|(_, call)| matches!(call, Call::TimedOut | Call::Busy)) {
             return Err(late());
+        }
+        if declared.iter().any(|(_, call)| matches!(call, Call::DeadlineElapsed)) {
+            return Err(not_called());
+        }
+        if declared.iter().any(|(_, call)| matches!(call, Call::Cancelled)) {
+            return Err(cancelled());
         }
         if declared.iter().any(|(_, call)| matches!(call, Call::Panicked)) {
             return Err(failed());
@@ -181,6 +277,8 @@ pub(crate) async fn invoke_ext(
     match answers.pop().map(|(_, call)| call) {
         Some(Call::Done(answer)) => answer.map_err(HerdError::Server),
         Some(Call::TimedOut | Call::Busy) => Err(late()),
+        Some(Call::DeadlineElapsed) => Err(not_called()),
+        Some(Call::Cancelled) => Err(cancelled()),
         _ => Err(failed()),
     }
 }
@@ -194,27 +292,90 @@ pub async fn list_controls(
     Ok(controls_for(&state.extensions, scope, Instant::now() + PROVIDER_TIMEOUT).await)
 }
 
-/// Runs an extension command by its `ext.` name.
-#[tauri::command]
-pub async fn ext_invoke(
-    state: State<'_, AppState>,
-    name: String,
-    args: Option<serde_json::Value>,
-) -> HerdResult<serde_json::Value> {
-    invoke_ext(
-        &state.extensions,
-        &name,
-        args.unwrap_or(serde_json::Value::Null),
-        Instant::now() + PROVIDER_TIMEOUT,
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
     use crate::launch_policy::*;
     use serde_json::json;
+    fn stopped_launch() -> PolicyStop {
+        let resolved = crate::engine::launch::test_resolved();
+        PolicyStop {
+            version: crate::launch_policy::stop_record::RECORD_VERSION,
+            fingerprint: launch_fingerprint(&crate::engine::launch::assemble(&resolved).record,
+                &ExtensionValues::new(), &resolved.settings_extensions),
+            stopped_at: "2026-11-15T12:00:00Z".into(),
+            reason: StopReason::new("Example stop."),
+        }
+    }
+    #[tokio::test]
+    async fn stop_status_compares_the_launch_and_retains_old_records() {
+        use crate::commands::models::test_dirs::TempDir;
+        use crate::launch_policy::stop_record::write_at;
+        let stop = stopped_launch();
+        let dir = TempDir::new("policy-stop-applicability");
+        let path = dir.path().join("policy-stop.json");
+        write_at(&path, &stop).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let read = || read_at(&path).unwrap().unwrap();
+        let matches = stop_status_by(read(), async { Ok(Some(stop.fingerprint.clone())) }, soon()).await;
+        assert_eq!(matches.applicability, StopApplicability::Matches);
+        // The same record becomes applicable again when old settings return.
+        let differs = stop_status_by(read(), async { Ok(Some("other".into())) }, soon()).await;
+        assert_eq!(differs.applicability, StopApplicability::Differs);
+        assert_eq!(differs.stop, stop);
+        let again = stop_status_by(read(), async { Ok(Some(stop.fingerprint.clone())) }, soon()).await;
+        assert_eq!(again.applicability, StopApplicability::Matches);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let json = serde_json::to_value(matches).unwrap();
+        assert_eq!(json["applicability"], "matches");
+        assert_eq!(json["reason"]["headline"], "Example stop.");
+    }
+    #[tokio::test]
+    async fn stop_status_is_unknown_without_a_resolved_launch_or_when_late() {
+        let stop = stopped_launch();
+        let missing = stop_status_by(stop.clone(), async { Ok(None) }, soon()).await;
+        assert_eq!(missing.applicability, StopApplicability::Unknown);
+        let failed = stop_status_by(stop.clone(), async { Err(HerdError::System("probe failed".into())) }, soon()).await;
+        assert_eq!(failed.applicability, StopApplicability::Unknown);
+        let late = tokio::time::timeout(Duration::from_secs(1), stop_status_by(stop.clone(),
+            std::future::pending(), Instant::now() + Duration::from_millis(5))).await.unwrap();
+        assert_eq!(late.applicability, StopApplicability::Unknown);
+        assert_eq!(late.stop, stop);
+    }
+    #[test]
+    fn stop_status_fingerprint_tracks_configuration_and_both_extension_scopes() {
+        let stop = stopped_launch();
+        let resolved = crate::engine::launch::test_resolved();
+        let base = crate::engine::launch::assemble(&resolved).record;
+        let none = ExtensionValues::new();
+        let some: ExtensionValues = [("example.policy".into(), json!({"level": 2}))].into();
+        for fingerprint in [launch_fingerprint(&base, &some, &none), launch_fingerprint(&base, &none, &some)] {
+            assert_eq!(stop_applicability(&stop, Some(&fingerprint)), StopApplicability::Differs);
+        }
+        let mut changed = resolved.clone();
+        changed.groups[0].words[1] = "/models/other.gguf".into();
+        let fingerprint = launch_fingerprint(&crate::engine::launch::assemble(&changed).record, &none, &none);
+        assert_eq!(stop_applicability(&stop, Some(&fingerprint)), StopApplicability::Differs);
+    }
+    #[test]
+    fn failed_required_help_probe_cannot_report_a_stop_as_different() {
+        let stop = stopped_launch();
+        let mut resolved = crate::engine::launch::test_resolved();
+        // A failed probe can remove flags and change the assembled record.
+        resolved.groups.retain(|group| group.provenance != Provenance::Recommended);
+        let none = ExtensionValues::new();
+        assert_eq!(stop_applicability(&stop, resolved_fingerprint(&resolved, &none, true).as_deref()),
+            StopApplicability::Unknown);
+        assert!(resolved_fingerprint(&resolved, &none, false).is_some(), "a deliberately skipped probe is valid");
+        resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(
+            include_str!("../engine/fixtures/llama-server-help-master.txt")).map(Arc::new);
+        assert!(resolved_fingerprint(&resolved, &none, true).is_some(), "a completed probe is comparable");
+        resolved.engine = "mlx";
+        resolved.grammar = None;
+        assert!(resolved_fingerprint(&resolved, &none, true).is_some(), "MLX does not have a help grammar");
+    }
     struct Ext(&'static str);
     impl Provider for Ext { fn extension_id(&self) -> &str { "example.ext" } fn surface_version(&self) -> u32 { 1 } }
     impl ControlCatalog for Ext { fn controls(&self, _: ControlScope) -> Vec<ControlDescriptor> {
@@ -268,6 +429,33 @@ mod tests {
     struct Listed(Vec<ControlDescriptor>);
     impl Provider for Listed { fn extension_id(&self) -> &str { "example.listed" } fn surface_version(&self) -> u32 { 1 } }
     impl ControlCatalog for Listed { fn controls(&self, _: ControlScope) -> Vec<ControlDescriptor> { self.0.clone() } }
+    #[tokio::test]
+    async fn controls_with_hidden_or_line_breaking_labels_are_not_exposed() {
+        let mut descriptors = vec![ControlDescriptor::new("valid", "Valid", ControlKind::Toggle)];
+        for bad in ["bad\nlabel", "bad\rlabel", "bad\u{202e}label", "bad\u{200b}label", "bad\u{2028}label"] {
+            descriptors.push(ControlDescriptor::new("label", bad, ControlKind::Toggle));
+            let mut help = ControlDescriptor::new("help", "Help", ControlKind::Toggle);
+            help.help = bad.into();
+            descriptors.push(help);
+            descriptors.push(ControlDescriptor::new("choice", "Choice", ControlKind::Choice {
+                options: vec![ChoiceOption::new("value", bad)],
+            }));
+        }
+        let groups = controls_for(&Extensions::none().with_catalog(Arc::new(Listed(descriptors))), ControlScope::Launch, soon()).await;
+        assert_eq!(groups[0].controls.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["valid"]);
+        let problem = groups[0].problem.as_deref().unwrap();
+        assert!(problem.chars().all(crate::launch_policy::decision::showable));
+        assert!(problem.contains("control or formatting characters"));
+    }
+    #[tokio::test]
+    async fn control_count_boundaries_keep_all_allowed_rows() {
+        for count in [0, 1, MAX_CONTROLS, MAX_CONTROLS + 1] {
+            let controls = (0..count).map(|i| ControlDescriptor::new(format!("c{i}"), "C", ControlKind::Toggle)).collect();
+            let groups = controls_for(&Extensions::none().with_catalog(Arc::new(Listed(controls))), ControlScope::Launch, soon()).await;
+            assert_eq!(groups[0].controls.len(), count.min(MAX_CONTROLS));
+            assert_eq!(groups[0].problem.is_some(), count > MAX_CONTROLS);
+        }
+    }
     #[tokio::test]
     async fn a_key_used_twice_keeps_the_first_control() {
         let level = |label: &str| ControlDescriptor::new("level", label, ControlKind::Integer { min: 0, max: 3 });

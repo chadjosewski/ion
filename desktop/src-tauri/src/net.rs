@@ -140,13 +140,13 @@ fn require_key(args: &[String], grammar: Option<&OptionGrammar>) -> HerdResult<(
     const MAX_KEY_FILE: u64 = 1024 * 1024;
     let missing = || {
         HerdError::Server(
-        "Non-loopback serving requires a verifiable engine API key. Configure --api-key-file with a nonempty key file, or use a loopback host.".into(),
+        "Non-loopback serving requires a verifiable engine API key. Configure --api-key-file with a readable key file containing at least one nonblank line that does not start with '#', or use a loopback host.".into(),
     )
     };
     // Name the option the binary refuses, never a value: a value may be a key.
     let keys = scan_keys(args, grammar).map_err(|error| match error {
         KeyScanError::Unknown { option, inline_value: false } => HerdError::Server(format!(
-            "Cannot verify the engine key: this llama-server does not accept {option}. Correct or remove it in Extra arguments."
+            "Cannot verify the engine key: this llama-server does not accept {option}. Review the engine version and launch options."
         )),
         KeyScanError::Unknown { option, inline_value: true } => HerdError::Server(format!(
             "Cannot verify the engine key: this llama-server does not accept {option}=... Write the option and its value as two words."
@@ -553,6 +553,7 @@ mod tests {
         std::fs::write(&path, "# only a comment\n\n").unwrap();
         let err = require_key(&args, None).unwrap_err().to_string();
         assert!(err.contains("requires a verifiable engine API key"), "{err}");
+        assert!(err.contains("nonblank line that does not start with '#'"), "{err}");
         assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_err());
         for content in ["# note\nsk-example\n", " #x"] {
             std::fs::write(&path, content).unwrap();

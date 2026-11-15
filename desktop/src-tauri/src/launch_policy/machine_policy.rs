@@ -168,7 +168,7 @@ pub(crate) fn read_policy_unix(
         Ok(file) => file,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(MachinePolicy::Absent),
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-            return Err("the file is a symbolic link".into())
+            return Err("the policy path contains a symbolic link or symbolic-link loop".into())
         }
         Err(e) => return Err(format!("the file cannot be opened ({e})")),
     };
@@ -399,6 +399,44 @@ mod tests {
         assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Requires(_))));
         std::os::unix::fs::symlink(&file, folder.join("link.json")).unwrap();
         assert!(read_policy_unix(&folder.join("link.json"), owner, root).is_err(), "symlink");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unix_policy_rejects_linked_folders_and_fifos_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+        let dir = TempDir::new("policy-links-and-fifo");
+        let root = dir.path();
+        let owner = unsafe { libc::geteuid() };
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(real.join(POLICY_FILE), br#"{"version":1,"required":["example.policy"]}"#).unwrap();
+        symlink(&real, root.join("linked")).unwrap();
+        let error = read_policy_unix(&root.join("linked").join(POLICY_FILE), owner, root).unwrap_err();
+        assert!(error.contains("the folder") && error.contains("is a symbolic link"), "{error}");
+        symlink("loop", root.join("loop")).unwrap();
+        let error = read_policy_unix(&root.join("loop").join(POLICY_FILE), owner, root).unwrap_err();
+        assert!(error.contains("policy path") && error.contains("symbolic-link loop"), "{error}");
+
+        let fifo = root.join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is NUL-terminated and belongs to this test's directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (sent, received) = std::sync::mpsc::channel();
+        let (path, stop_at) = (fifo.clone(), root.to_path_buf());
+        let worker = std::thread::spawn(move || {
+            sent.send(read_policy_unix(&path, owner, &stop_at)).unwrap();
+        });
+        let result = received.recv_timeout(Duration::from_secs(2));
+        // If O_NONBLOCK regresses, release the blocked open before failing so
+        // the test does not leave a thread or FIFO waiter behind.
+        let unblock = result.as_ref().err().map(|_| std::fs::OpenOptions::new()
+            .read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap());
+        worker.join().unwrap();
+        drop(unblock);
+        assert_eq!(result.expect("policy open blocked on a FIFO").unwrap_err(), "the file is not a regular file");
     }
     #[test]
     fn windows_rules_refuse_rights_that_replace_the_policy() {

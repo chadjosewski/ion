@@ -9,12 +9,6 @@ use tokio::sync::mpsc;
 use super::decision::{stop_unreadable, watch_stopped};
 use super::{Decision, EndSignal, Extensions, LaunchView, StopReason, WatchContext, WatchEnd};
 
-// Only the tests name these; they reach them through `use super::*`.
-#[cfg(test)]
-use super::{Provider, RuntimeWatch};
-#[cfg(test)]
-use std::time::Duration;
-
 /// Who calls for a watch's stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopKind {
@@ -95,9 +89,12 @@ pub(crate) fn start_watches(
     for registered in &ext.watches {
         let ctx = WatchContext::new(server_id, pid, Arc::clone(&launch), admitted.clone(), Arc::clone(&end));
         let (provider, id, sender) = (Arc::clone(&registered.provider), registered.id.clone(), tx.clone());
+        let crash = super::crash::capture();
         let started = std::thread::Builder::new().name("herd-watch".into()).spawn(move || {
             let server = ctx.clone();
-            let watched = catch_unwind(AssertUnwindSafe(|| provider.watch(ctx)));
+            let watched = catch_unwind(AssertUnwindSafe(|| {
+                super::crash::scope(crash, id.clone(), || provider.watch(ctx))
+            }));
             let _ = sender.send(stop_for(&id, watched, server.has_ended()));
         });
         if started.is_err() {
@@ -133,6 +130,8 @@ fn stop_for(id: &str, watched: std::thread::Result<WatchEnd>, ended: bool) -> Op
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Provider, RuntimeWatch};
+    use std::time::Duration;
     use super::*;
     struct Behaves(&'static str);
     impl Provider for Behaves { fn extension_id(&self) -> &str { "example.watch" } fn surface_version(&self) -> u32 { 1 } }

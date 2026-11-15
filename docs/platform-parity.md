@@ -70,7 +70,7 @@ warnings did not fail the checks.
 
 All 78 product inputs matched before and after the checks on both targets.
 Raw command logs, source snapshots and immutable package copies remain outside
-this public repository.
+this repository.
 
 The packages were not installed and no inference engine or user service was
 started in this build checkpoint. Installed-app download/context workflows,

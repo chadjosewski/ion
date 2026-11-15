@@ -9,6 +9,7 @@ pub(crate) mod pipeline;
 pub(crate) mod record;
 pub(crate) mod slots;
 pub(crate) mod stop_record;
+pub(crate) mod crash;
 pub(crate) mod watch;
 
 pub use crate::commands::server::ServerConfig;
@@ -46,6 +47,35 @@ mod tests {
     impl Provider for Named { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { self.1 } }
     impl Admission for Named { fn decide(&self, _: &LaunchView) -> Decision { Decision::admit() } }
     impl RuntimeWatch for Named { fn watch(&self, _: WatchContext) -> WatchEnd { WatchEnd::ServerEnded } }
+    impl LaunchAdvisor for Named { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { Vec::new() } }
+    #[test]
+    fn registration_reports_zero_versions_and_accepts_advisors() {
+        let rejected = Extensions::none().with_advisor(Arc::new(Named("example.zero", 0)));
+        assert_eq!(rejected.registration_problems(), &["Launch policy extension \"example.zero\" is registered incorrectly: its surface version is 0, and versions start at 1.".to_string()]);
+        assert!(rejected.extension_ids().is_empty() && !rejected.is_empty());
+        let accepted = Extensions::none().with_advisor(Arc::new(Named("example.advisor", SURFACE_VERSION)));
+        assert!(accepted.registration_problems().is_empty() && accepted.wants_grammar());
+        assert_eq!(accepted.extension_ids().into_iter().collect::<Vec<_>>(), ["example.advisor"]);
+    }
+    #[test]
+    fn ending_a_server_wakes_every_waiting_watch() {
+        let end = Arc::new(EndSignal::new());
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let (sent, received) = std::sync::mpsc::channel();
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let (end, barrier, sent) = (end.clone(), barrier.clone(), sent.clone());
+            workers.push(std::thread::spawn(move || {
+                let ctx = WatchContext::new(1, None, Arc::new(LaunchView::for_test()), Decision::admit(), end);
+                barrier.wait();
+                sent.send(ctx.wait_end(Duration::from_secs(5))).unwrap();
+            }));
+        }
+        barrier.wait();
+        end.signal();
+        for _ in 0..2 { assert!(received.recv_timeout(Duration::from_secs(2)).unwrap()); }
+        for worker in workers { worker.join().unwrap(); }
+    }
     #[test]
     fn registration_checks_ids_and_surface_versions() {
         let ext = Extensions::none().with_admission(Arc::new(Named("example.policy", SURFACE_VERSION))).with_watch(Arc::new(Named("example.watch", 1)));

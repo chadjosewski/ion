@@ -20,14 +20,14 @@ function loadModule(code, scope = {}, mocks = {}) {
 }
 async function load(entry) {
   const result = await build({
-    absWorkingDir: root, entryPoints: [entry], bundle: true, write: false,
+    absWorkingDir: root, stdin: { contents: `export * from "./${entry}"; export { useAppStore as fixtureStore } from "./src/store/appStore";`, resolveDir: root }, bundle: true, write: false,
     platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
     plugins: [{
       name: "stub-tauri-ipc",
       setup(builder) {
-        builder.onResolve({ filter: /^@tauri-apps\/api\// }, ({ path }) => ({ path, namespace: "fixture" }));
+        builder.onResolve({ filter: /^@tauri-apps\/(api\/|plugin-shell$)/ }, ({ path }) => ({ path, namespace: "fixture" }));
         builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-          contents: "export const invoke = async () => null; export const listen = async () => () => {};",
+          contents: "export const invoke = async () => null; export const listen = async () => () => {}; export const open = async () => {};",
         }));
       },
     }],
@@ -48,9 +48,22 @@ const { lastLauncherRefusal } = await load("src/lib/launchPolicy.ts");
 assert.equal(lastLauncherRefusal(["[herd] Engine started; launcher owns its lifetime.", "[herd] Refused before start: No."]), "No.");
 assert.equal(lastLauncherRefusal(["[herd] Refused before start: Old.", "[herd] Engine started; launcher owns its lifetime."]), null);
 const { PolicyStopNotice } = await load("src/components/PolicyStopNotice.tsx");
-const stop = { version: 1, fingerprint: "00ff", preset_id: "p1", stopped_at: "2026-11-13T10:00:00Z", reason };
+const stop = { version: 1, fingerprint: "00ff", stopped_at: "2026-11-13T10:00:00Z", reason, applicability: "matches" };
 const render = (props) => renderToStaticMarkup(createElement(PolicyStopNotice, { busy: false, onAcknowledge() {}, ...props }));
 assert.match(render({ stop, error: null }), /Auto-start stopped by policy[\s\S]*Example stop\.[\s\S]*Acknowledge stop/);
+assert.match(render({ stop, error: null }), /This stop applies to the current auto-start configuration/);
+const historical = render({ stop: { ...stop, applicability: "differs" }, error: null });
+assert.match(historical, /does not apply to the current auto-start configuration/);
+assert.match(historical, /will apply again if the stopped configuration returns/);
+assert.doesNotMatch(historical, /Auto-start stopped by policy|It blocks that launch/);
+const unknown = render({ stop: { ...stop, applicability: "unknown" }, error: null, onRefresh() {} });
+assert.match(unknown, /could not determine whether this stop applies/);
+assert.match(unknown, /Refresh status/);
+assert.doesNotMatch(unknown, /Auto-start stopped by policy/);
+const refreshing = render({ stop, error: null, refreshing: true });
+assert.match(refreshing, /Checking whether this stop applies/);
+assert.doesNotMatch(refreshing, /Auto-start stopped by policy|It blocks that launch/);
+assert.match(render({ stop, error: null, acknowledgeError: "permission denied" }), /role="alert"[^>]*>Could not acknowledge the stop: permission denied/);
 assert.match(render({ stop: null, error: "the policy stop record cannot be read" }), /cannot be read[\s\S]*Acknowledge stop/, "an unreadable record can still be cleared");
 assert.equal(render({ stop: null, error: null }), "");
 // A HerdError prefix is stripped, so the record's own sentence is not doubled.
@@ -58,4 +71,73 @@ const doubled = render({ stop: null, error: "system detection failed: the policy
 assert.match(doubled, /The policy stop record cannot be read\./);
 assert.doesNotMatch(doubled, /cannot be read: /);
 assert.match(render({ stop: null, error: "io error: permission denied" }), /The policy stop record cannot be read: permission denied/);
+// Execute the real Settings handler: losing service status must not hide an
+// authoritative policy refusal or leave installation stuck in its busy state.
+const settingsPage = read("../src/pages/Settings.tsx");
+const installHandler = settingsPage.slice(settingsPage.indexOf("const handleInstallAgent"), settingsPage.indexOf("const handleAcknowledgeStop"));
+const decision = { outcome: "refuse", headline: "This launch is refused.", findings: [], actions: [], working: [] };
+const changes = { agent: [], decision: [], note: [], error: [], busy: [], pending: [] };
+const operation = { current: false };
+let installs = 0;
+const context = {
+  agentOperation: operation,
+  useAppStore: { getState: () => ({ pathsBusy: false }) },
+  presetsLoaded: true, defaultPreset: { id: "p1" }, agent: null, pendingInstall: false,
+  setAgent: value => changes.agent.push(value),
+  setInstallDecision: value => changes.decision.push(value),
+  setInstallNote: value => changes.note.push(value),
+  setError: value => changes.error.push(value),
+  setBusy: value => changes.busy.push(value),
+  setPendingInstall: value => changes.pending.push(value),
+  api: { async installAutostart() {
+    installs++;
+    return { status: "refused", decision, autostart: null, status_error: "The service manager could not be reached." };
+  } },
+};
+await vm.runInNewContext(compile(`${installHandler}\nhandleInstallAgent();`), context);
+assert.equal(installs, 1);
+assert.equal(changes.decision.at(-1), decision, "the original refusal remains visible");
+assert.deepEqual(changes.agent, [null], "unavailable service status is represented honestly");
+assert.equal(changes.note.at(-1), "The service manager could not be reached.");
+assert.deepEqual(changes.error, [null], "status failure does not replace the refusal with a generic error");
+assert.deepEqual(changes.busy, [true, false]);
+assert.equal(operation.current, false);
+const { StatusHero } = await load("src/components/StatusHero.tsx");
+const stoppedServer = { id: 1, phase: "stopped", config: null, pid: null, stop_error: null, stop_reason: reason };
+const hero = renderToStaticMarkup(createElement(StatusHero, { display: "stopped", server: stoppedServer, status: null }));
+assert.match(hero, /Stopped by a launch policy extension[\s\S]*Example stop\./);
+assert.doesNotMatch(hero, /Server not running/, "a policy stop replaces generic offline copy");
+const serverPage = await load("src/pages/Server.tsx");
+// Zustand's SSR snapshot is isolated to this bundled fixture.
+serverPage.fixtureStore.getInitialState().server = stoppedServer;
+const serverHtml = renderToStaticMarkup(createElement(serverPage.Server));
+assert.match(serverHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./);
+assert.match(serverHtml, /<h1[^>]*>Server<\/h1>/);
+
+
+// Refresh the refusal tail even if the service remains in the same failing
+// boolean state. A late read from the previous service snapshot is ignored.
+const refusalEffect = settingsPage.slice(settingsPage.indexOf("const unitFailing"), settingsPage.indexOf("const handleRemoveAgent"));
+function refusalRead(agent) {
+  let finish, cleanup, dependencies;
+  const observed = [];
+  vm.runInNewContext(compile(refusalEffect), {
+    agent, policyStopReload: 0, isFailing: () => true, lastLauncherRefusal,
+    useEffect: (effect, deps) => { dependencies = deps; cleanup = effect(); },
+    api: { readAutostartLog: () => new Promise(resolve => { finish = resolve; }) },
+    setLauncherRefusal: text => observed.push(text),
+  });
+  return { observed, dependencies, cleanup, finish: lines => finish(lines) };
+}
+const oldAgent = { installed: true, unit: { result: "exit-code", main_status: 6 } };
+const newAgent = { installed: true, unit: { result: "exit-code", main_status: 7 } };
+const earlier = refusalRead(oldAgent), refreshed = refusalRead(newAgent);
+assert.ok(earlier.dependencies.includes(oldAgent) && refreshed.dependencies.includes(newAgent), "service snapshots trigger a fresh read even while failing");
+earlier.cleanup();
+earlier.finish(["[herd] Refused before start: Old."]);
+refreshed.finish(["[herd] Refused before start: Current."]);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(earlier.observed, []);
+assert.deepEqual(refreshed.observed, ["Current."]);
+refreshed.cleanup();
 console.log("policy status checks passed");

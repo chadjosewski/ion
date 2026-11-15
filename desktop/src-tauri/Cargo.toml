@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Local LLM manager for Windows NVIDIA (CUDA), Apple Silicon (MLX), and Linux AMD (Vulkan)"
 authors = ["Chad Josewski"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 
 [lib]
 name = "herd_lib"

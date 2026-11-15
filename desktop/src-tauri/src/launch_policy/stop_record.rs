@@ -23,14 +23,41 @@ pub(crate) const RECORD_VERSION: u8 = 1;
 /// refuses every launch with this `fingerprint` until the record is
 /// acknowledged, which removes it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredPolicyStop")]
 #[non_exhaustive]
 pub struct PolicyStop {
+    /// On-disk schema version; this build reads and writes version 1.
     pub version: u8,
+    /// Digest of the effective launch and extension values; the latch identity.
     pub fingerprint: String,
-    pub preset_id: String,
+    /// UTC timestamp recorded when the watch stopped the launch.
     pub stopped_at: String,
+    /// Validated reason shown to the user.
     pub reason: StopReason,
+}
+
+// Accept the removed field in existing version-1 records without exposing or
+// writing it. Other unknown fields still make a record unreadable.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPolicyStop {
+    version: u8,
+    fingerprint: String,
+    stopped_at: String,
+    reason: StopReason,
+    #[serde(default, rename = "preset_id")]
+    _preset_id: Option<String>,
+}
+
+impl From<StoredPolicyStop> for PolicyStop {
+    fn from(stored: StoredPolicyStop) -> Self {
+        Self {
+            version: stored.version,
+            fingerprint: stored.fingerprint,
+            stopped_at: stored.stopped_at,
+            reason: stored.reason,
+        }
+    }
 }
 
 /// Where the record lives.
@@ -42,8 +69,8 @@ pub(crate) fn record_path() -> HerdResult<PathBuf> {
 /// parse failure is an error, never None, so an unreadable record still
 /// refuses. A link to a missing file is an error too, and so is a record of
 /// another version (it may come from a newer build), one whose reason fails
-/// validation, or one whose `stopped_at` holds a character that is not
-/// `decision::showable`, since the launcher writes it into its log.
+/// validation, or one whose `stopped_at` is not a showable RFC 3339 timestamp,
+/// since the launcher writes it into its log.
 pub(crate) fn read_at(path: &Path) -> Result<Option<PolicyStop>, String> {
     match fs::read(path) {
         Ok(bytes) => {
@@ -52,6 +79,7 @@ pub(crate) fn read_at(path: &Path) -> Result<Option<PolicyStop>, String> {
             if stop.version != RECORD_VERSION
                 || stop.reason.validate().is_err()
                 || !stop.stopped_at.chars().all(super::decision::showable)
+                || chrono::DateTime::parse_from_rfc3339(&stop.stopped_at).is_err()
             {
                 return Err(UNREADABLE.to_string());
             }
@@ -133,15 +161,35 @@ mod tests {
         let dir = TempDir::new("policy-stop");
         let path = dir.path().join(STOP_RECORD);
         assert_eq!(read_at(&path), Ok(None));
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), preset_id: "p1".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
-        assert_eq!(serde_json::to_string(&stop).unwrap(), r#"{"version":1,"fingerprint":"00ff","preset_id":"p1","stopped_at":"2026-11-13T10:00:00Z","reason":{"headline":"Example stop.","findings":[],"working":[],"immediate":false}}"#);
+        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        assert_eq!(serde_json::to_string(&stop).unwrap(), r#"{"version":1,"fingerprint":"00ff","stopped_at":"2026-11-13T10:00:00Z","reason":{"headline":"Example stop.","findings":[],"working":[],"immediate":false}}"#);
         write_at(&path, &stop).unwrap();
         assert_eq!(read_at(&path), Ok(Some(stop)));
         assert!(clear_at(&path).unwrap() && !clear_at(&path).unwrap());
     }
     #[test]
+    fn legacy_preset_ids_are_read_but_never_written_and_unknown_fields_still_refuse() {
+        let dir = TempDir::new("policy-stop-legacy");
+        let path = dir.path().join(STOP_RECORD);
+        let legacy = serde_json::json!({
+            "version": 1, "fingerprint": "00ff", "preset_id": "old-preset",
+            "stopped_at": "2026-11-13T10:00:00Z", "reason": { "headline": "Example stop." }
+        });
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(matches!(latch(read_at(&path), "00ff"), Latch::Stopped(_)));
+        assert!(matches!(latch(read_at(&path), "different"), Latch::Clear));
+        let stop = read_at(&path).unwrap().unwrap();
+        write_at(&path, &stop).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("preset_id"));
+        assert_eq!(read_at(&path).unwrap(), Some(stop));
+        let mut unknown = legacy;
+        unknown["unexpected"] = true.into();
+        fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+        assert!(matches!(latch(read_at(&path), "00ff"), Latch::Unreadable));
+    }
+    #[test]
     fn only_the_stopped_launch_or_an_unreadable_record_is_latched() {
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), preset_id: "p1".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
         assert!(matches!(latch(Ok(Some(stop.clone())), "00ff"), Latch::Stopped(_)));
         assert!(matches!(latch(Ok(Some(stop)), "0100"), Latch::Clear) && matches!(latch(Ok(None), "00ff"), Latch::Clear));
         assert!(matches!(latch(Err("the policy stop record cannot be read".into()), "00ff"), Latch::Unreadable));
@@ -150,7 +198,7 @@ mod tests {
     fn a_record_of_another_version_or_with_a_bad_reason_is_unreadable() {
         let dir = TempDir::new("policy-stop-invalid");
         let path = dir.path().join(STOP_RECORD);
-        let record = |version: u8, reason: &str| format!(r#"{{"version":{version},"fingerprint":"00ff","preset_id":"p1","stopped_at":"2026-11-13T10:00:00Z","reason":{reason}}}"#);
+        let record = |version: u8, reason: &str| format!(r#"{{"version":{version},"fingerprint":"00ff","stopped_at":"2026-11-13T10:00:00Z","reason":{reason}}}"#);
         // A newer build's record, a reason with no headline, and a headline that would split a log line.
         for text in [record(2, r#"{"headline":"Example stop."}"#), record(1, "{}"), record(1, r#"{"headline":"Example\nstop."}"#)] {
             fs::write(&path, &text).unwrap();
@@ -165,10 +213,10 @@ mod tests {
         let dir = TempDir::new("policy-stop-time");
         let path = dir.path().join(STOP_RECORD);
         // A hand edit that would forge a log line, or reverse the rest of it.
-        let read: Vec<String> = ["2026\n[herd] Engine started; launcher owns its lifetime.", "2026-11-13T10:00:00Z\u{202e}"]
+        let read: Vec<String> = ["2026\n[herd] Engine started; launcher owns its lifetime.", "2026-11-13T10:00:00Z\u{202e}", "", "not a date", "2026-99-99T99:99:99Z"]
             .into_iter()
             .filter(|stopped_at| {
-                let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), preset_id: "p1".into(), stopped_at: (*stopped_at).into(), reason: StopReason::new("Example stop.") };
+                let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: (*stopped_at).into(), reason: StopReason::new("Example stop.") };
                 write_at(&path, &stop).unwrap();
                 !matches!(latch(read_at(&path), "00ff"), Latch::Unreadable)
             })

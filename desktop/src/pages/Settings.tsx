@@ -7,7 +7,7 @@ import {
   type HfAuthStatus,
   type Settings as AppSettings,
   type Decision,
-  type PolicyStop,
+  type PolicyStopStatus,
   type UnitState,
 } from "../api/tauri";
 import { DecisionPanel } from "../components/DecisionPanel";
@@ -36,8 +36,11 @@ export function Settings() {
   const [busy, setBusy] = useState(false);
   const agentOperation = useRef(false);
   // The auto-start launcher's policy stop, or why its record cannot be read.
-  const [policyStop, setPolicyStop] = useState<PolicyStop | null>(null);
+  const [policyStop, setPolicyStop] = useState<PolicyStopStatus | null>(null);
   const [policyStopError, setPolicyStopError] = useState<string | null>(null);
+  const [acknowledgeError, setAcknowledgeError] = useState<string | null>(null);
+  const [policyStopRefreshing, setPolicyStopRefreshing] = useState(false);
+  const [policyStopReload, setPolicyStopReload] = useState(0);
   const [acknowledging, setAcknowledging] = useState(false);
   // The decision that refused an install, and the launcher's last refusal in the log.
   const [installDecision, setInstallDecision] = useState<Decision | null>(null);
@@ -72,6 +75,7 @@ export function Settings() {
   const download = useAppStore((s) => s.download);
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const settingsRevision = useAppStore((s) => s.settingsRevision);
   // Unset when the platform could not be detected: labels stay neutral then.
   const engine = useAppStore((s) => s.platform?.engine);
   const isLlama = engine === "llamacpp";
@@ -112,13 +116,23 @@ export function Settings() {
       .catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
       .catch((e) => { if (current) setError(String(e)); });
-    api.getPolicyStop().then((stop) => { if (current) { setPolicyStop(stop); setPolicyStopError(null); } })
-      .catch((e) => { if (current) { setPolicyStop(null); setPolicyStopError(String(e)); } });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
     }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
     return () => { current = false; };
   }, [pathsBusy]);
+
+  useEffect(() => {
+    if (pathsBusy || acknowledging) return;
+    let current = true;
+    setPolicyStopRefreshing(true);
+    api.getPolicyStop().then((stop) => {
+      if (current) { setPolicyStop(stop); setPolicyStopError(null); }
+    }).catch((e) => {
+      if (current) { setPolicyStop(null); setPolicyStopError(String(e)); }
+    }).finally(() => { if (current) setPolicyStopRefreshing(false); });
+    return () => { current = false; };
+  }, [pathsBusy, pathsRevision, settingsRevision, presets, agent, acknowledging, policyStopReload]);
 
   const handleSaveServerDefaults = async () => {
     if (!settings || savingDefaults || useAppStore.getState().pathsBusy) return;
@@ -268,6 +282,7 @@ export function Settings() {
       } else {
         setPendingInstall(false);
         setInstallDecision(outcome.decision);
+        setInstallNote(outcome.status_error);
       }
     } catch (e) {
       setError(String(e));
@@ -280,12 +295,13 @@ export function Settings() {
   const handleAcknowledgeStop = async () => {
     if (acknowledging) return;
     setAcknowledging(true);
+    setAcknowledgeError(null);
     try {
       await api.acknowledgePolicyStop();
-      setPolicyStop(await api.getPolicyStop());
+      setPolicyStop(null);
       setPolicyStopError(null);
     } catch (e) {
-      setError(String(e));
+      setAcknowledgeError(String(e));
     } finally {
       setAcknowledging(false);
     }
@@ -299,7 +315,7 @@ export function Settings() {
     api.readAutostartLog().then((lines) => { if (current) setLauncherRefusal(lastLauncherRefusal(lines)); })
       .catch(() => { if (current) setLauncherRefusal(null); });
     return () => { current = false; };
-  }, [unitFailing]);
+  }, [unitFailing, agent, policyStopReload]);
 
   const handleRemoveAgent = async () => {
     if (agentOperation.current || useAppStore.getState().pathsBusy) return;
@@ -693,6 +709,9 @@ export function Settings() {
               <PolicyStopNotice
                 stop={policyStop}
                 error={policyStopError}
+                acknowledgeError={acknowledgeError}
+                refreshing={policyStopRefreshing || pathsBusy}
+                onRefresh={() => setPolicyStopReload((n) => n + 1)}
                 busy={acknowledging}
                 onAcknowledge={handleAcknowledgeStop}
               />

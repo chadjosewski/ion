@@ -42,14 +42,7 @@ fn platform_env() -> Vec<EnvChange> {
 /// `platform_env` on a run of llama-server that is not a launch.
 pub(crate) fn apply_platform_env(cmd: &mut std::process::Command) {
     for change in platform_env() {
-        match change {
-            EnvChange::Set(name, value) => {
-                cmd.env(name, value);
-            }
-            EnvChange::Remove(name) => {
-                cmd.env_remove(name);
-            }
-        }
+        change.apply(cmd);
     }
 }
 
@@ -508,6 +501,17 @@ fn launch_groups(
     settings_extra: Vec<String>,
     launch_extra: Vec<String>,
 ) -> Vec<ArgGroup> {
+    launch_groups_for(config, settings, added, settings_extra, launch_extra, cfg!(windows))
+}
+
+fn launch_groups_for(
+    config: &ServerConfig,
+    settings: &Settings,
+    added: &HelpFlags,
+    settings_extra: Vec<String>,
+    launch_extra: Vec<String>,
+    windows: bool,
+) -> Vec<ArgGroup> {
     let group = |provenance, words: Vec<String>| ArgGroup {
         provenance,
         words,
@@ -535,8 +539,7 @@ fn launch_groups(
         Some(ngl) => groups.push(option("--n-gpu-layers", ngl)),
         // Older builds (or a disabled/failed help probe) cannot fit layers
         // automatically. Preserve full offload as the Windows fallback.
-        #[cfg(windows)]
-        None if !added.fit => groups.push(ArgGroup {
+        None if windows && !added.fit => groups.push(ArgGroup {
             note: Some(
                 "Windows default: this llama-server lists no --fit, or Recommended flags is off"
                     .into(),
@@ -707,12 +710,12 @@ fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_gramma
 }
 
 /// `--help` results per binary, with the mtime and size they were read at
-/// and, for a `--help` that could not run or timed out, when it failed.
+/// and, for a failed or unreadable `--help`, when it failed.
 type FlagCache = HashMap<PathBuf, (Option<SystemTime>, u64, Probe, Option<Instant>)>;
 
 static FLAG_CACHE: OnceLock<Mutex<FlagCache>> = OnceLock::new();
 
-/// How long a `--help` that could not run or timed out stays cached. After
+/// How long a failed, timed-out or unreadable `--help` stays cached. After
 /// it, the next launch reads `--help` again, so one slow probe does not last
 /// until Herd restarts.
 const FAILED_PROBE_LIFETIME: Duration = Duration::from_secs(30);
@@ -725,10 +728,9 @@ fn probe_fresh(failed_at: Option<Instant>, now: Instant) -> bool {
 }
 
 /// What `bin`'s `--help` offers, read once per binary and again only when
-/// its mtime or size changes. A probe that fails or times out gives no flags
-/// and no grammar, so the server's own defaults apply and the key check
-/// keeps Herd's built-in option table; it is kept for 30 seconds
-/// (`probe_fresh`), then `--help` runs again.
+/// its mtime or size changes. A failed or unreadable probe has no grammar,
+/// so the key check keeps Herd's built-in option table; it is kept for 30
+/// seconds (`probe_fresh`), then `--help` runs again.
 fn probed(bin: &Path) -> Probe {
     let meta = fs::metadata(bin).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
@@ -741,13 +743,15 @@ fn probed(bin: &Path) -> Probe {
         }
     }
     let help = blocking(|| help_text(bin, HELP_TIMEOUT));
-    let failed_at = help.is_none().then(Instant::now);
     let probe = help
         .map(|help| Probe {
             flags: help_flags(&help),
             grammar: OptionGrammar::from_help(&help).map(Arc::new),
         })
         .unwrap_or_default();
+    // Startup errors may print nonempty text. That is not a successful help
+    // probe and must expire so a repaired runtime can be rediscovered.
+    let failed_at = probe.grammar.is_none().then(Instant::now);
     lock().insert(bin.to_path_buf(), (mtime, size, probe.clone(), failed_at));
     probe
 }
@@ -1385,6 +1389,31 @@ mod tests {
             value(&args, "--n-gpu-layers"),
             cfg!(windows).then(|| "999".into())
         );
+    }
+
+    #[test]
+    fn windows_fallback_group_retains_its_source_and_respects_explicit_layers() {
+        let settings = Settings { n_gpu_layers: None, ..Settings::default() };
+        let mut config = server_config(None);
+        config.n_gpu_layers = None;
+        for windows in [false, true] {
+            for fit in [false, true] {
+                let groups = launch_groups_for(&config, &settings, &HelpFlags { fit, ..HelpFlags::default() }, vec![], vec![], windows);
+                let layers = groups.iter().find(|group| group.words.first().is_some_and(|word| word == "--n-gpu-layers"));
+                assert_eq!(layers.is_some(), windows && !fit);
+                if let Some(group) = layers {
+                    assert_eq!(group.words, ["--n-gpu-layers", "999"]);
+                    assert_eq!(group.provenance, Provenance::Herd);
+                    assert!(group.note.as_deref().unwrap().starts_with("Windows default:"));
+                }
+            }
+        }
+        config.n_gpu_layers = Some(0);
+        let groups = launch_groups_for(&config, &settings, &HelpFlags::default(), vec![], vec![], true);
+        let layers = groups.iter().find(|group| group.words.first().is_some_and(|word| word == "--n-gpu-layers")).unwrap();
+        assert_eq!(layers.words, ["--n-gpu-layers", "0"]);
+        assert_eq!(layers.provenance, Provenance::Launch);
+        assert!(layers.note.is_none());
     }
 
     #[test]
@@ -2183,6 +2212,37 @@ mod tests {
         }
 
         #[test]
+        fn nonempty_failed_help_expires_and_partial_grammar_stays_cached() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("failed-help-retry");
+            let runs = dir.path().join("runs");
+            let help = dir.path().join("help.txt");
+            let bin = dir.path().join(SERVER_EXE);
+            fs::write(&help, "llama-server: error while loading shared libraries: unavailable\n").unwrap();
+            fake_server(&bin, &format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display()));
+            let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
+            assert!(probed(&bin).grammar.is_none());
+            assert_eq!(run_count(), 1);
+
+            // Repair the runtime without changing the executable's identity.
+            // A partial but parseable option list is a successful probe too.
+            fs::write(&help, "--host HOST  bind address\n--port PORT  listen port\n--model FILE  model path\n--alias NAME  model alias\n").unwrap();
+            assert!(probed(&bin).grammar.is_none(), "failed probes remain cached briefly");
+            assert_eq!(run_count(), 1);
+            {
+                let mut cache = FLAG_CACHE.get().unwrap().lock().unwrap_or_else(|e| e.into_inner());
+                let failed_at = &mut cache.get_mut(&bin).unwrap().3;
+                assert!(failed_at.is_some(), "nonempty startup errors must expire");
+                *failed_at = Some(Instant::now() - FAILED_PROBE_LIFETIME);
+            }
+            assert!(probed(&bin).grammar.is_some(), "the repaired runtime must be rediscovered");
+            assert_eq!(run_count(), 2);
+            assert!(FLAG_CACHE.get().unwrap().lock().unwrap_or_else(|e| e.into_inner()).get(&bin).unwrap().3.is_none());
+            assert!(probed(&bin).grammar.is_some());
+            assert_eq!(run_count(), 2, "valid partial grammar stays cached");
+        }
+
+        #[test]
         fn remote_launches_probe_the_grammar_even_with_recommended_flags_off() {
             let _forking = FORKS.blocking_read();
             let dir = TempDir::new("grammar-probe");
@@ -2197,6 +2257,79 @@ mod tests {
             fake_server(&other, "exit 1");
             assert!(probe_for(&off, &server_config(None), &other, false).grammar.is_none());
             assert!(!FLAG_CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).contains_key(&other), "loopback and off: no probe");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn check_resolution_plans_keys_without_creating_them_and_locates_extra_arguments() {
+            const MARKER: &str = "HERD_CHECK_RESOLUTION_TEST_ROOT";
+            if let Some(root) = env::var_os(MARKER).map(PathBuf::from) {
+                let settings_path = crate::paths::settings_path().unwrap();
+                let key_path = crate::paths::local_data_dir().unwrap().join("engine.key");
+                let mut config = server_config(None);
+                config.model_path = root.join("model.gguf").to_string_lossy().into_owned();
+                for (settings_extra, launch_extra, first_source) in [
+                    (None, None, None),
+                    (Some("--alias settings"), None, Some(Provenance::ExtraArgsSettings)),
+                    (None, Some("--alias launch"), Some(Provenance::ExtraArgsLaunch)),
+                    (Some("--alias settings"), Some("--parallel 2"), Some(Provenance::ExtraArgsSettings)),
+                ] {
+                    fs::write(&settings_path, serde_json::to_vec(&serde_json::json!({
+                        "llama_server_path": root.join("llama-server"), "recommended_flags": false,
+                        "extra_args": settings_extra,
+                    })).unwrap()).unwrap();
+                    config.extra_args = launch_extra.map(String::from);
+                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true }).unwrap();
+                    assert_eq!(resolved.groups.get(resolved.extra_at).map(|group| group.provenance), first_source);
+                    if first_source.is_none() { assert_eq!(resolved.extra_at, resolved.groups.len()); }
+                    assert_eq!(resolved.key, KeyPlan::Inject(key_path.clone()));
+                    assert!(!key_path.exists(), "Check must not create a credential");
+                }
+                for (extra, own_key) in [
+                    ("--alias --api-key", false),
+                    ("--alias -starts-with-dash", false),
+                    ("--api-key synthetic-only", true),
+                ] {
+                    config.extra_args = Some(extra.into());
+                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true }).unwrap();
+                    assert_eq!(resolved.key == KeyPlan::None, own_key, "{extra}");
+                    assert!(!key_path.exists());
+                    let assembled = super::super::super::launch::assemble(&resolved);
+                    assert!(Arc::ptr_eq(assembled.grammar.as_ref().unwrap(), resolved.grammar.as_ref().unwrap()));
+                }
+                config.extra_args = None;
+                let existing = crate::engine_key::ensure_key().unwrap();
+                let before = fs::read(&existing).unwrap();
+                let checked = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true }).unwrap();
+                assert_eq!(checked.key, KeyPlan::Inject(existing.clone()));
+                assert_eq!(fs::read(existing).unwrap(), before);
+                return;
+            }
+            // Isolate path and settings lookup in a child, so parallel tests
+            // and the developer's real configuration cannot be affected.
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("check-resolution");
+            let root = dir.path();
+            chmod(root, 0o700);
+            let config_dir = root.join("config").join("com.herd.app");
+            fs::create_dir_all(&config_dir).unwrap();
+            fs::write(root.join("model.gguf"), b"fixture").unwrap();
+            fake_server(&root.join("llama-server"), &format!("cat '{}'", concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/fixtures/llama-server-help-master.txt")));
+            let mut child = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "engine::llamacpp::tests::unix::check_resolution_plans_keys_without_creating_them_and_locates_extra_arguments", "--nocapture"])
+                .env(MARKER, root).env("HOME", root).env("XDG_CONFIG_HOME", root.join("config"))
+                .env("XDG_DATA_HOME", root.join("data"))
+                .spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); break; }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("isolated Check resolver exceeded its deadline");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
 
         #[test]

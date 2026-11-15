@@ -46,6 +46,20 @@ function fake({ check = admit, start = { status: "started" } } = {}) {
 }
 const config = presetConfig({ id: "p1", name: "P", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, created_at: 1 });
 const previous = { model_path: "/old.gguf", host: "127.0.0.1", port: 8080 };
+{ const { api, order } = fake();
+  api.stopServer = async () => { order.push(["stop"]); throw new Error("stop failed"); };
+  const out = await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous });
+  assert.equal(out.kind, "stop_failed");
+  assert.match(out.error, /stop failed/);
+  assert.deepEqual(order, [["check", true], ["stop"]], "a failed stop starts nothing"); }
+{ const { api, order } = fake();
+  api.checkLaunch = async () => { order.push(["check"]); throw new Error("check failed"); };
+  assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous })).kind, "started");
+  assert.deepEqual(order, [["check"], ["stop"], ["start", false]], "Start remains authoritative after a failed check"); }
+{ const { api, order } = fake({ start: { status: "refused", decision: refuse } });
+  const out = await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, running: true, previous });
+  assert.deepEqual(out, { kind: "refused", decision: refuse, previous: null });
+  assert.deepEqual(order, [["start", undefined]], "a refused remote preview stops nothing"); }
 { const { api, order } = fake({ check: refuse });
   assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous })).kind, "refused");
   assert.deepEqual(order, [["check", true]], "a refusal stops nothing"); }
@@ -80,7 +94,27 @@ assert.match(read("../src/pages/Presets.tsx"), /saveDecision \?\? formCheck\.dec
 const presetsPage = read("../src/pages/Presets.tsx");
 const handleLaunch = presetsPage.slice(presetsPage.indexOf("const handleLaunch"), presetsPage.indexOf("const startPrevious"));
 assert.match(handleLaunch, /const config = presetConfig\(p\);\s*try \{/, "the config is built before the try");
-assert.match(handleLaunch, /\} catch \(e\) \{\s*(?:\/\/[^\n]*\n\s*)*setServerConfig\(config\);\s*setError\(String\(e\)\);/, "a failed start loads the preset");
+const { isLoopbackHost } = await load("src/lib/bindGuard.ts");
+const ts = require("typescript");
+for (const [host, confirmed, shouldLoad] of [["0.0.0.0", false, false], ["0.0.0.0", true, true], ["127.0.0.1", false, true]]) {
+  const loaded = [], errors = [], busy = [];
+  const p = { ...stored, host };
+  const context = {
+    useAppStore: { getState: () => ({ serverBusy: false, pathsBusy: false, server: { phase: "stopped" } }) },
+    currentConfirmation: { action: "start", preset: p },
+    setServerBusy: value => busy.push(value), setError: value => errors.push(value),
+    setServerConfig: value => loaded.push(value), presetConfig, isLoopbackHost, api: {},
+    launchPreset: async () => { throw new Error("preview or start failed"); }, p, confirmed,
+  };
+  const script = ts.transpileModule(`${handleLaunch}\nhandleLaunch(p, confirmed);`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  await vm.runInNewContext(script, context);
+  assert.equal(loaded.length, shouldLoad ? 1 : 0, `${host}, confirmed=${confirmed}: failed preview requires approval`);
+  if (shouldLoad) assert.deepEqual(loaded[0], presetConfig(p));
+  assert.match(errors.at(-1), /preview or start failed/);
+  assert.deepEqual(busy, [true, false]);
+}
 const refusedBranch = handleLaunch.slice(handleLaunch.indexOf('outcome.kind === "refused"'), handleLaunch.indexOf('outcome.kind === "stop_failed"'));
 assert.ok(refusedBranch.length > 0 && !/setServerConfig/.test(refusedBranch), "a refused launch loads nothing");
 console.log("preset launch checks passed");

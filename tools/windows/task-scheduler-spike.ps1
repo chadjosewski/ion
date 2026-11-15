@@ -25,7 +25,8 @@ https://learn.microsoft.com/windows-server/administration/windows-commands/schta
 param(
     [switch]$Execute,
     [string]$EvidenceDirectory = '',
-    [ValidateRange(75, 120)][int]$RestartWaitSeconds = 95
+    [ValidateRange(75, 120)][int]$RestartWaitSeconds = 95,
+    [ValidateSet(6, 7, 23)][int]$RestartExitCode = 23
 )
 
 Set-StrictMode -Version Latest
@@ -158,7 +159,8 @@ function New-ProbeTask([string]$Mode) {
     if ($null -ne (Find-Task $name)) { throw "Task already exists; refusing to replace $name" }
     $arguments = (@('-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
         '-ExecutionPolicy', 'Bypass', '-File', $PayloadPath, '-Mode', $Mode,
-        '-OutputRoot', $MarkerDirectory, '-RunId', $RunId) | ForEach-Object { Quote-Argument $_ }) -join ' '
+        '-OutputRoot', $MarkerDirectory, '-RunId', $RunId,
+        '-PlannedExit', [string]$RestartExitCode) | ForEach-Object { Quote-Argument $_ }) -join ' '
     $marker = 'herd-ms1-spike:' + $RunId + ':' + $Mode + ':' + $CurrentSid
     $definition = [pscustomobject]@{ name = $name; mode = $Mode; marker = $marker; arguments = $arguments }
     $OwnedTasks.Add($definition) # Also inspect cleanup after an ambiguous /create result.
@@ -241,7 +243,7 @@ try {
 
     # One self-contained helper; it starts only itself and never touches Herd.
     $payload = @'
-param([ValidateSet('restart','parent','child','grandchild')][string]$Mode, [string]$OutputRoot, [string]$RunId)
+param([ValidateSet('restart','parent','child','grandchild')][string]$Mode, [string]$OutputRoot, [string]$RunId, [ValidateSet(6, 7, 23)][int]$PlannedExit = 23)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 function Quote([string]$s) { '"' + (($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
@@ -253,7 +255,7 @@ $record = [ordered]@{
     start_time_utc_ticks = $me.StartTime.ToUniversalTime().Ticks.ToString()
     started_at_utc = [DateTime]::UtcNow.ToString('o'); attempt = $attempt
     administrator_enabled = ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    planned_exit_code = $(if ($Mode -eq 'restart' -and $attempt -eq 1) { 23 } else { 0 })
+    planned_exit_code = $(if ($Mode -eq 'restart' -and $attempt -eq 1) { $PlannedExit } else { 0 })
 }
 $path = Join-Path $OutputRoot ($Mode + '-' + $PID + '.json')
 [IO.File]::WriteAllText($path + '.tmp', ($record | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
@@ -279,17 +281,17 @@ exit 0
     $run = Invoke-Native 'restart-run' $SchtasksPath @('/run', '/tn', $restart.name)
     if ($run.exit_code -ne 0) { throw 'Could not start the restart probe.' }
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $sawExit23 = $false
+    $sawPlannedExit = $false
     do {
         $registered = Find-Task $restart.name
-        if ([int64]$registered.LastTaskResult -eq 23) { $sawExit23 = $true }
+        if ([int64]$registered.LastTaskResult -eq $RestartExitCode) { $sawPlannedExit = $true }
         $attempts = @(Get-Markers 'restart')
         if ($attempts.Count -ge 2 -and [int]$registered.State -ne 4) { break }
         Start-Sleep -Milliseconds 250
     } while ($watch.Elapsed.TotalSeconds -lt $RestartWaitSeconds)
     $Result.restart = [ordered]@{
         observation_deadline_seconds = $RestartWaitSeconds; elapsed_seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 2)
-        first_exit_23_observed = $sawExit23; attempts = $attempts.Count
+        first_planned_exit_observed = $sawPlannedExit; attempts = $attempts.Count
         restart_observed = ($attempts.Count -ge 2); last_task_result = [int64]$registered.LastTaskResult
         final_state = [int]$registered.State; markers = $attempts
     }
@@ -324,7 +326,7 @@ exit 0
     }
     $allMarkers = @(Get-Markers '')
     if (@($allMarkers | Where-Object { $_.administrator_enabled }).Count -gt 0) { throw 'A task payload unexpectedly ran with administrator membership enabled.' }
-    $complete = $Result.restart.restart_observed -and $sawExit23 -and ($Result.restart.last_task_result -eq 0) -and $Result.tree_end.whole_tree_ended
+    $complete = $Result.restart.restart_observed -and $sawPlannedExit -and ($Result.restart.last_task_result -eq 0) -and $Result.tree_end.whole_tree_ended
     $Result.status = if ($complete) { 'completed' } else { 'completed_with_limitations' }
     $Result.exit_code = if ($complete) { 0 } else { 1 }
 }

@@ -1,4 +1,4 @@
-import { api, type ControlGroup, type ExtensionValues } from "../api/tauri";
+import { api, type ControlGroup, type ControlScope, type ExtensionValues } from "../api/tauri";
 
 function entry(values: ExtensionValues | undefined, extensionId: string): Record<string, unknown> {
   const own = values?.[extensionId];
@@ -41,7 +41,7 @@ export function numberInputError(text: string, badInput: boolean, min: number, m
 }
 
 /** The declared controls for a scope; none when they cannot be listed. */
-export async function loadControls(scope: "launch" | "settings"): Promise<ControlGroup[]> {
+export async function loadControls(scope: ControlScope): Promise<ControlGroup[]> {
   try {
     return await api.listControls(scope);
   } catch {

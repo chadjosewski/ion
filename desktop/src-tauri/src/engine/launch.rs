@@ -57,6 +57,15 @@ pub(crate) enum EnvChange {
     Remove(String),
 }
 
+impl EnvChange {
+    pub(crate) fn apply(&self, command: &mut std::process::Command) {
+        match self {
+            Self::Set(name, value) => { command.env(name, value); }
+            Self::Remove(name) => { command.env_remove(name); }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum KeyPlan {
     /// The arguments carry their own key, or the engine takes none.
@@ -149,7 +158,7 @@ pub(crate) fn flatten(groups: &[ArgGroup]) -> Vec<String> {
 /// the desktop write it: the note as `decision::shown_inline` shows it, so a
 /// path in it stays on the line.
 pub(crate) fn note_line(note: &str) -> String {
-    format!("[herd] {}", crate::launch_policy::decision::shown_inline(note))
+    format!("[herd] {}", crate::launch_policy::decision::shown_inline(&without_url_credentials(note)))
 }
 
 /// The command `resolved` describes, and its record: each group's `shown`
@@ -168,7 +177,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
         .map(|group| RecordedArgs {
             provenance: group.provenance,
             words: redact(group.shown.as_deref().unwrap_or(&group.words), &mut pending, &known),
-            note: group.note.clone(),
+            note: group.note.as_deref().map(without_url_credentials),
         })
         .collect();
     if let KeyPlan::Inject(path) = &resolved.key {
@@ -181,13 +190,12 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
     }
     let mut env = Vec::new();
     for change in &resolved.env {
+        change.apply(command.as_std_mut());
         match change {
             EnvChange::Set(name, value) => {
-                command.env(name, value);
                 env.push(RecordedEnv::new(name, EnvAction::Set, Some(shown_value(name, value))));
             }
             EnvChange::Remove(name) => {
-                command.env_remove(name);
                 env.push(RecordedEnv::new(name, EnvAction::Removed, None));
             }
         }
@@ -201,7 +209,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
     let record = LaunchRecord {
         engine: resolved.engine.into(),
         program: resolved.program.display().to_string(),
-        program_source: resolved.program_source.clone(),
+        program_source: resolved.program_source.as_deref().map(without_url_credentials),
         args,
         env,
         config_files: resolved
@@ -270,10 +278,10 @@ fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(),
             spec.arity
         }
         ProposalRule::Mlx => {
-            let arity = mlx_options::arity(option).ok_or("not an option of this engine")?;
             if herd_manages(option) {
                 return Err("managed by Herd");
             }
+            let arity = mlx_options::arity(option).ok_or("not an option of this engine")?;
             let sets_option = |word: &String| {
                 word.strip_prefix(option).is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
             };
@@ -319,6 +327,16 @@ fn redact(words: &[String], pending: &mut bool, known: &dyn Fn(&str) -> bool) ->
         .map(|word| {
             if *pending {
                 *pending = secret_option(word);
+                return REDACTED.to_string();
+            }
+            // A malformed option may still contain a credential. Hide the
+            // entire word when a secret option/value is embedded in it.
+            let normalized = word.replace('_', "-");
+            if SECRET_OPTIONS.iter().any(|option| normalized.match_indices(option).any(|(at, _)| {
+                if at == 0 { return false; }
+                let suffix = &word[at..];
+                glued_secret(suffix, known).is_some() || secret_option(suffix)
+            })) {
                 return REDACTED.to_string();
             }
             match word.split_once('=') {
@@ -382,13 +400,47 @@ fn as_read(word: &str) -> String {
 /// scheme (its run of letters, digits, `+`, `-` and `.`) begins, whichever
 /// comes first, so each URL of a list such as `a://h,b://u:p@h` is
 /// scanned. Its user information runs to the last `@` in the authority, so
-/// a `,`, `;` or `@` in it stays hidden.
+/// a `,`, `;` or `@` in it stays hidden. Scheme-relative URLs are treated
+/// the same way. Ambiguous malformed credentials and percent-encoded
+/// credential URLs hide the whole value; decoding is bounded to eight passes.
 pub(crate) fn without_url_credentials(text: &str) -> String {
+    // Inspect nested percent encoding without exposing a decoded secret in
+    // the record. Bound the work; deeper encoding is hidden conservatively.
+    let mut decoded = text.to_string();
+    for _ in 0..8 {
+        let bytes = decoded.as_bytes();
+        let mut next = Vec::with_capacity(bytes.len());
+        let mut at = 0;
+        let mut changed = false;
+        while at < bytes.len() {
+            if bytes[at] == b'%' && at + 2 < bytes.len() {
+                if let (Some(a), Some(b)) = ((bytes[at + 1] as char).to_digit(16), (bytes[at + 2] as char).to_digit(16)) {
+                    next.push((a * 16 + b) as u8);
+                    at += 3;
+                    changed = true;
+                    continue;
+                }
+            }
+            next.push(bytes[at]);
+            at += 1;
+        }
+        if !changed {
+            return without_plain_url_credentials(text);
+        }
+        decoded = String::from_utf8_lossy(&next).into_owned();
+        if without_plain_url_credentials(&decoded) != decoded {
+            return REDACTED.to_string();
+        }
+    }
+    REDACTED.to_string()
+}
+
+fn without_plain_url_credentials(text: &str) -> String {
     let scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let start = at + "://".len();
+    while let Some(at) = rest.find("//") {
+        let start = at + "//".len();
         shown.push_str(&rest[..start]);
         let tail = &rest[start..];
         let end = tail
@@ -398,6 +450,12 @@ pub(crate) fn without_url_credentials(text: &str) -> String {
             Some(next) if next < end => tail[..next].trim_end_matches(scheme).len(),
             _ => end,
         };
+        // Invalid user information can contain a path/query delimiter or
+        // whitespace. If it looks like user:password but ends after that
+        // delimiter, hide the whole value rather than guess its boundaries.
+        if tail[..end].contains(':') && tail.find('@').is_some_and(|host| host >= end) {
+            return REDACTED.to_string();
+        }
         let authority = &tail[..end];
         match authority.rfind('@') {
             Some(host) => {
@@ -436,23 +494,37 @@ fn shown_value(name: &str, value: &str) -> String {
 
 /// The parent's variables `engine` reads, sorted by name: for llama.cpp
 /// `LLAMA_ARG_*`, `GGML_*`, `HF_*`, `LLAMA_API_KEY`, `CUDA_VISIBLE_DEVICES`
-/// and `HIP_VISIBLE_DEVICES`; for MLX `HF_*` and `MLX_*`. Never the
-/// router-child variables, which Herd removes.
+/// `HIP_VISIBLE_DEVICES` and `MTMD_BACKEND_DEVICE`; for MLX `HF_*` and
+/// `MLX_*`. Never the router-child variables, which Herd removes. On Windows,
+/// names are matched and recorded in uppercase, so their spelling does not
+/// change the launch fingerprint or hide an existing value from a proposal.
 pub(crate) fn inherited_env(
     engine: &str,
     vars: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(String, String)> {
+    inherited_env_for(engine, vars, cfg!(windows))
+}
+
+fn inherited_env_for(
+    engine: &str,
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    windows: bool,
+) -> Vec<(String, String)> {
     let reads = |name: &str| match engine {
         "llamacpp" => {
             ["LLAMA_ARG_", "GGML_", "HF_"].into_iter().any(|prefix| name.starts_with(prefix))
-                || matches!(name, "LLAMA_API_KEY" | "CUDA_VISIBLE_DEVICES" | "HIP_VISIBLE_DEVICES")
+                || matches!(name, "LLAMA_API_KEY" | "CUDA_VISIBLE_DEVICES" | "HIP_VISIBLE_DEVICES" | "MTMD_BACKEND_DEVICE")
         }
         "mlx" => name.starts_with("HF_") || name.starts_with("MLX_"),
         _ => false,
     };
     let mut kept: Vec<(String, String)> = vars
         .into_iter()
-        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
+        .map(|(name, value)| {
+            let name = name.to_string_lossy();
+            let name = if windows { name.to_ascii_uppercase() } else { name.into_owned() };
+            (name, value.to_string_lossy().into_owned())
+        })
         .filter(|(name, _)| reads(name) && !ROUTER_CHILD_VARS.contains(&name.as_str()))
         .collect();
     kept.sort_by(|a, b| a.0.cmp(&b.0));
@@ -554,6 +626,39 @@ mod tests {
             ["Removed LLAMA_SERVER_CHILD_ROLE from the engine environment; llama-server reads it as a router child's role."]);
     }
     #[test]
+    fn windows_environment_names_are_canonical_but_unix_names_remain_case_sensitive() {
+        let env = [
+            ("llama_arg_n_parallel", "4"), ("gGmL_test", "1"),
+            ("hf_token", "secret"), ("llama_api_key", "secret"),
+            ("cuda_visible_devices", "0"), ("hip_visible_devices", "1"),
+            ("mtmd_backend_device", "Vulkan0"), ("mlx_test", "2"),
+            ("llama_server_router_port", "1234"), ("llama_server_child_role", "measure"),
+            ("PATH", "/bin"), ("MTMD_BACKEND_DEVICE", "Vulkan1"),
+        ].map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        // A real Windows environment has just one value for differently cased
+        // spellings of a name; exclude the uppercase Unix control below.
+        let windows = inherited_env_for("llamacpp", env[..11].to_vec(), true);
+        let names: Vec<_> = windows.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["CUDA_VISIBLE_DEVICES", "GGML_TEST", "HF_TOKEN", "HIP_VISIBLE_DEVICES",
+            "LLAMA_API_KEY", "LLAMA_ARG_N_PARALLEL", "MTMD_BACKEND_DEVICE"]);
+        assert_eq!(inherited_env_for("llamacpp", env.clone(), false),
+            [("MTMD_BACKEND_DEVICE".into(), "Vulkan1".into())]);
+        assert_eq!(inherited_env_for("mlx", env.clone(), true),
+            [("HF_TOKEN".into(), "secret".into()), ("MLX_TEST".into(), "2".into())]);
+        assert!(inherited_env_for("mlx", env, false).is_empty());
+
+        let mut resolved = test_resolved();
+        resolved.inherited = windows;
+        resolved.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
+        let record = assemble(&resolved).record;
+        assert!(record.env.iter().any(|v| v.name == "MTMD_BACKEND_DEVICE" && v.value.as_deref() == Some("Vulkan0")));
+        for name in ["HF_TOKEN", "LLAMA_API_KEY"] {
+            assert!(record.env.iter().any(|v| v.name == name && v.value.as_deref() == Some(REDACTED)));
+        }
+        let proposal = AppliedProposal { extension_id: "example.test".into(), option: "--parallel".into(), values: vec!["2".into()], reason: "test".into() };
+        assert_eq!(check_proposal(&resolved, &proposal), Err("already set by this launch's environment"));
+    }
+    #[test]
     fn log_lines_keep_one_entry_per_line_and_redaction_crosses_groups() {
         let mut r = test_resolved();
         r.groups[1].words.push("--api-key".into());   // its value starts the next group
@@ -616,6 +721,25 @@ mod tests {
         r.grammar = None;
         assert!(assemble_with(&r, &[p("--parallel", &["2"])]).unwrap_err().why.contains("option list"));
     }
+
+    #[test]
+    fn assembling_proposals_keeps_the_resolved_launch_and_its_grammar_unchanged() {
+        let mut resolved = test_resolved();
+        resolved.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
+        let groups = resolved.groups.clone();
+        let before = assemble(&resolved);
+        let proposal = AppliedProposal { extension_id: "example.advisor".into(), option: "--parallel".into(),
+            values: vec!["2".into()], reason: "two conversations".into() };
+        let mut proposed = assemble_with(&resolved, &[proposal]).unwrap();
+        assert!(Arc::ptr_eq(proposed.grammar.as_ref().unwrap(), resolved.grammar.as_ref().unwrap()));
+        assert_ne!(proposed.record, before.record);
+        proposed.record.args[0].words.clear();
+        proposed.command.arg("--alias").arg("another launch");
+        let after = assemble(&resolved);
+        assert_eq!(resolved.groups, groups);
+        assert_eq!(after.record, before.record);
+        assert_eq!(args(&after.command), args(&before.command));
+    }
     #[test]
     fn url_credentials_are_redacted_in_the_record_but_not_in_the_command() {
         let mut r = test_resolved();
@@ -645,6 +769,44 @@ mod tests {
             assert_eq!(redacted_word(word), shown, "{word}");
         }
     }
+    #[test]
+    fn unusual_url_credentials_and_embedded_secrets_stay_out_of_records() {
+        for value in [
+            "//user:secret@host.invalid/model",
+            "https://user:sec/ret@host.invalid",
+            "https://user:sec#ret@host.invalid",
+            "https://user:sec?ret@host.invalid",
+            "https://user:sec ret@host.invalid",
+            "https://user:sec://ret@host.invalid",
+            "https%3A%2F%2Fuser%3Asecret%40host.invalid",
+            "https%253A%252F%252Fuser%253Asecret%2540host.invalid",
+            "--x,--api-keysecret",
+            "--x,--hf_tokensecret",
+        ] {
+            let mut r = test_resolved();
+            r.groups[2].words = vec!["--alias".into(), value.into()];
+            let launch = assemble(&r);
+            let json = serde_json::to_string(&launch.record).unwrap();
+            assert!(!json.contains("secret") && !json.contains("sec/ret") && !json.contains("sec#ret")
+                && !json.contains("sec?ret") && !json.contains("sec ret") && !json.contains("sec://ret"), "{json}");
+            assert!(launch.command.as_std().get_args().any(|arg| arg == value));
+        }
+        for value in ["//host.invalid/model", "https://host.invalid/a@b", "a%20b", "https://host.invalid/%E2%82%AC"] {
+            assert_eq!(without_url_credentials(value), value);
+        }
+    }
+
+    #[test]
+    fn proposal_notes_hide_url_credentials_in_json_and_log_lines() {
+        let mut r = test_resolved();
+        r.groups[1].note = Some("example: https://user:secret@host.invalid".into());
+        r.program_source = Some("https://user:secret@host.invalid".into());
+        let record = assemble(&r).record;
+        assert!(!serde_json::to_string(&record).unwrap().contains("secret"));
+        assert!(!record.log_lines().join("\n").contains("secret"));
+        assert!(!note_line("https://user:secret@host.invalid").contains("secret"));
+    }
+
     #[test]
     fn every_url_of_a_list_loses_its_user_information() {
         // An authority also ends where the next URL's scheme begins, and its
@@ -753,7 +915,7 @@ mod tests {
         // MLX's option table leaves out the options Herd manages, so those
         // are not options of this engine.
         for (option, values, why) in [("--temp", vec!["0.5"], "already set by this launch"), ("--top-p", vec!["0.5"], "already set by this launch"),
-            ("--port", vec!["1"], "not an option of this engine"), ("--model", vec!["m"], "not an option of this engine"),
+            ("--port", vec!["1"], "managed by Herd"), ("--model", vec!["m"], "managed by Herd"),
             ("--not-an-option", vec![], "not an option of this engine"), ("--trust-remote-code", vec!["1"], "wrong number of values"),
             ("--max-tokens", vec![], "wrong number of values")] {
             assert_eq!(assemble_with(&r, &[p(option, &values)]).unwrap_err().why, why, "{option}");

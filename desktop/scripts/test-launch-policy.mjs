@@ -49,6 +49,16 @@ assert.deepEqual(applyAction(config, refusal.actions[0]),
 assert.deepEqual(applyAction(config, { label: "In Settings", patch: [{ field: "settings/ctx_size", value: 8192 }] }),
   { config, settings: [{ field: "ctx_size", value: 8192 }] }, "a value from Settings is written to Settings");
 assert.deepEqual(applyPatches({ ctx_size: 1 }, [{ field: "extensions/example.policy/flavor", value: "plain" }]), { ctx_size: 1, extensions: { "example.policy": { flavor: "plain" } } });
+const original = { extensions: { "example.policy": { keep: true } } };
+const snapshot = structuredClone(original);
+const patched = applyPatches(original, [{ field: "extensions/example.policy/__proto__", value: { polluted: true } }]);
+assert.deepEqual(original, snapshot, "patching leaves nested input untouched");
+assert.equal(Object.getPrototypeOf(patched.extensions["example.policy"]), Object.prototype);
+assert.equal(Object.hasOwn(patched.extensions["example.policy"], "__proto__"), true);
+assert.equal({}.polluted, undefined, "a valid key named __proto__ is data, not a prototype change");
+assert.deepEqual(fieldMarks({ ...refusal, findings: [
+  ...refusal.findings, { field: "ctx_size", text: "Second" }, { field: "unrecognized", text: "Ignored" },
+] }), fieldMarks(refusal), "first field finding wins and unknown fields are ignored");
 // Only what Herd's decision validation lets an action patch: never the host or the model, and Settings has no port.
 const forbidden = { label: "Not allowed", patch: [{ field: "host", value: "0.0.0.0" }, { field: "model_path", value: "/other.gguf" },
   { field: "settings/port", value: 9090 }, { field: "settings/host", value: "0.0.0.0" }] };
@@ -75,6 +85,9 @@ assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: { ...
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal, onRecheck() {} })), /role="alert"[\s\S]*Check again/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal })), /Check again/, "no re-check without onRecheck");
 assert.equal(renderToStaticMarkup(createElement(DecisionPanel, { decision: admit })), "");
+for (const outcome of ["admit", "admit_watched"]) {
+  assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: { ...admit, outcome, headline: "Ready" } })), /role="status"/);
+}
 assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "Example stop.", findings: [], working: [], immediate: false } })), /Stopped by a launch policy extension[\s\S]*Example stop\./);
 assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "x", findings: [], working: [], immediate: false, source: "herd" } })), /Stopped by Herd/,
   "Herd's own stop (MLX /health 503) never blames an extension");

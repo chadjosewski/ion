@@ -5,7 +5,8 @@ context, `docs/conventions.md` for desktop rules, and
 `docs/windows-process-lifecycle.md` for the Windows process contract.
 `docs/sdd/README.md` indexes the owning technical contracts for SDD-01–04.
 Private program companions own estimates, course/calendar context and historical
-checkpoints; do not copy them or raw acceptance artifacts into this public repo.
+checkpoints; do not copy them or raw acceptance artifacts into this repo. It stays
+private until release, then becomes public with its full history.
 The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
 `Windows-Nvidia/`; do not load them for desktop work.
 
@@ -23,9 +24,18 @@ The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
   mechanisms. See `docs/platform-parity.md` for source coverage and build evidence.
 - Keep decision logic independently testable. Exercise Windows process lifetime
   with actual child processes and bounded waits, including failure paths.
-- Store raw workstation evidence outside this public repository. Do not commit
+- Store raw workstation evidence outside this repository. Do not commit
   tokens, account/group details, GPU identifiers, private source documents or models.
 
 From `desktop/`: `npm ci`, `npm run build`. From `desktop/src-tauri/`:
 `cargo test --locked`. Use the existing lockfiles and preserve the declared Rust
 version until the release-hardening toolchain work verifies a replacement.
+
+## Subagent workflow
+
+Use subagents when independent tasks can run in parallel.
+Delegate bounded exploration, review, and validation tasks.
+Give each subagent a clear scope and expected output.
+Assign non-overlapping file ownership when delegating edits.
+The main agent integrates results, resolves conflicts, and runs
+the required final checks. Use a single agent for small changes.
