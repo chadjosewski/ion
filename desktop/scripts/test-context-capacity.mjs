@@ -6,7 +6,7 @@ import ts from "typescript";
 const code = readFileSync(new URL("../src/lib/contextCapacity.ts", import.meta.url), "utf8");
 const module = { exports: {} };
 vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module, exports: module.exports });
-const { estimateContext, serverContext } = module.exports;
+const { estimateContext, serverContext, weightFitWarning } = module.exports;
 const GiB = 1024 ** 3;
 const model = { name: "fixture", path: "/fixture", size_bytes: 8 * GiB, context_length: 131072, kv_cache_bytes_per_token: 131072 };
 const hardware = { free_memory_gb: 16, total_memory_gb: 32, gpus: [] };
@@ -42,4 +42,25 @@ for (const free of [NaN, Infinity, -1]) {
 }
 assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_used_bytes: null, memory_free_bytes: 14 * GiB }] }, llama, false).tokens, 16384, "reported free works even when used is unknown");
 assert.equal(estimateContext(model, { ...hardware, gpus: [{ ...gpu, memory_used_bytes: null, memory_free_bytes: 0 }] }, llama, false).tokens, 0, "zero free is known exhaustion");
+const large = { ...model, size_bytes: 40 * GiB };
+const pair = { ...hardware, gpus: [
+  { memory_total_bytes: 16 * GiB, memory_used_bytes: 15 * GiB },
+  { memory_total_bytes: 16 * GiB, memory_used_bytes: 15 * GiB },
+] };
+assert.match(weightFitWarning(large, pair, llama), /40.0 GiB.*32.0 GiB.*2 devices/);
+assert.match(weightFitWarning(large, pair, llama), /CPU offload is likely/);
+assert.equal(weightFitWarning(model, pair, llama), null, "a smaller file does not establish whether the full deployment fits");
+assert.equal(weightFitWarning(large, { ...pair, total_memory_gb: 1024 }, llama), weightFitWarning(large, pair, llama), "system RAM does not expand discrete VRAM");
+assert.equal(weightFitWarning(large, { ...pair, gpus: pair.gpus.map(g => ({ ...g, memory_used_bytes: 0 })) }, llama), weightFitWarning(large, pair, llama), "resident weights never get subtracted twice");
+assert.equal(weightFitWarning(large, { ...pair, gpu_integrated: true }, llama), null);
+assert.equal(weightFitWarning(large, pair, mlx), null);
+assert.equal(weightFitWarning(large, pair, { engine: "llamacpp", os: "linux" }), null, "unknown memory architecture is not treated as discrete");
+assert.match(weightFitWarning(large, { ...pair, gpu_integrated: false }, { engine: "llamacpp", os: "linux" }), /32.0 GiB/);
+for (const total of [null, undefined, NaN, -1, Infinity, 0]) {
+  assert.equal(weightFitWarning(large, { ...pair, gpus: [pair.gpus[0], { memory_total_bytes: total }] }, llama), null, "partial inventory must not invent aggregate capacity");
+}
+assert.equal(weightFitWarning({ ...large, size_bytes: NaN }, pair, llama), null);
+assert.equal(weightFitWarning(large, { ...pair, gpus: [] }, llama), null);
+assert.equal(weightFitWarning(large, null, llama), null);
+assert.equal(weightFitWarning(large, pair, null), null);
 console.log("context capacity checks passed");

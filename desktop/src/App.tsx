@@ -86,6 +86,7 @@ export default function App() {
     unlisteners.push(
       events.onLog((evt) => {
         appendLog({
+          server_id: evt.id ?? undefined,
           ts: Date.now(),
           stream: evt.stream,
           message: evt.message,

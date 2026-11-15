@@ -245,6 +245,8 @@ export interface ExitEvent {
 }
 
 export interface LogEvent {
+  /** Managed server generation; null for preparation notes before spawn. */
+  id: number | null;
   stream: "stdout" | "stderr";
   message: string;
 }

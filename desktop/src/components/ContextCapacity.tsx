@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type HardwareInfo, type LocalModel, type PlatformInfo, type ServerConfig, type Settings } from "../api/tauri";
-import { estimateContext, serverContext } from "../lib/contextCapacity";
+import { estimateContext, serverContext, weightFitWarning } from "../lib/contextCapacity";
 import { useAppStore } from "../store/appStore";
 
 /** One snapshot per page, not one hardware probe per model row. */
@@ -38,10 +38,12 @@ interface Props {
 
 export function MemoryContextEstimate(props: Props) {
   const estimate = estimateContext(props.model, props.hardware, props.platform, props.running);
+  const warning = weightFitWarning(props.model, props.hardware, props.platform);
   return <div className="text-[11px] text-zinc-400 mt-1">
     <span className="text-zinc-300">Estimated memory fit: </span>
     {estimate.tokens === null ? "Unavailable" : estimate.tokens === 0 ? "Insufficient headroom" : `~${estimate.tokens.toLocaleString()} tokens`}
     <div className="text-[10px] text-zinc-500 mt-0.5">{estimate.detail}</div>
+    {warning && <p className="mt-2 rounded border border-orange-500/30 bg-orange-500/10 p-2 text-orange-300" role="status">{warning}</p>}
   </div>;
 }
 

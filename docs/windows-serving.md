@@ -56,6 +56,30 @@ place the key in a URL or automatically populate browser authentication.
 
 ## GPU and storage reporting
 
+The context summary now separates a model-weight capacity warning from its
+context estimate. When model files are at least as large as the known total
+discrete-GPU capacity, it warns that CPU offload is likely, including on multi-GPU
+systems and while serving. File size is an approximation; the warning never
+certifies placement, counts system RAM as VRAM, or changes launch settings.
+Smaller files do not imply that cache, compute and display memory will fit.
+Unified-memory and incomplete GPU inventories retain their existing unknown or
+platform-specific estimates.
+
+The Server page retains the current managed engine's reported GPU-layer count,
+last measured output-token rate and cancellation count separately from the
+500-line console. Prompt-processing speed is not generation speed. Clearing the
+console preserves those measurements; replacing/stopping the engine or reloading
+the view clears them. Unsupported log formats remain unknown. Log events carry
+the owning server generation, and late output cannot update a replacement engine.
+This summary is presently available for llama.cpp; MLX output is not parsed as
+llama.cpp data.
+
+A client can cancel a healthy, slowly generating model when its own timeout
+expires. The cancellation notice identifies that possibility without claiming a
+specific client action or engine failure. Changing llama-server's timeout does
+not override a shorter timeout in an external client. Diagnose actual offload and
+latency before changing settings; additional waiting does not improve throughput.
+
 Windows uses a hidden, bounded `nvidia-smi` probe, caching results for 60 seconds
 and refreshing them for each Doctor run. Dashboard lists individual CUDA GPUs
 and separates VRAM from system RAM. Unknown capacity stays unknown. If the NVIDIA

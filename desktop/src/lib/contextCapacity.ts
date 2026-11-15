@@ -6,6 +6,23 @@ const valid = (value: number | null | undefined): value is number =>
 
 export interface ContextEstimate { tokens: number | null; detail: string }
 
+/** Total device capacity is only an upper bound, never a placement guarantee.
+ * Use capacity rather than free memory so this warning also works while serving.
+ * Model file size is an approximation of weight storage, not measured offload.
+ */
+export function weightFitWarning(model: LocalModel, hardware: HardwareInfo | null,
+  platform: PlatformInfo | null): string | null {
+  if (!hardware || !platform || platform.engine !== "llamacpp" ||
+      hardware.gpu_integrated === true ||
+      (platform.os !== "windows" && hardware.gpu_integrated !== false) ||
+      !valid(model.size_bytes)) return null;
+  const cards = hardware.gpus ?? [];
+  if (!cards.length || cards.some((card) => !valid(card.memory_total_bytes))) return null;
+  const total = cards.reduce((sum, card) => sum + card.memory_total_bytes!, 0);
+  if (!valid(total) || model.size_bytes < total) return null;
+  return `Model files are ${(model.size_bytes / GIB).toFixed(1)} GiB; total GPU memory is ${(total / GIB).toFixed(1)} GiB across ${cards.length} device${cards.length === 1 ? "" : "s"}, before cache, compute and display use. CPU offload is likely and can make generation much slower. This is a storage estimate; check the engine’s actual offload report. Increasing a client timeout allows more time but does not speed up inference.`;
+}
+
 /** A pre-load estimate for one conversation with full model offload and unquantized KV.
  * Never add back presumed resident weights: an active server invalidates it.
  * Keep discrete GPU memory separate from system RAM; multi-GPU placement needs

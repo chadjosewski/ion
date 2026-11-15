@@ -34,7 +34,9 @@ assert.ok(confirmDependencies.includes("pathsRevision") && confirmDependencies.i
 const bytesFunction = find(models, (node) => ts.isFunctionDeclaration(node) && node.name?.text === "formatBytes").getText(models);
 
 function fixture({ llama = false } = {}) {
-  const { useAppStore } = loadModule(read("../src/store/appStore.ts"));
+  const { useAppStore } = loadModule(read("../src/store/appStore.ts"), {}, {
+    "../lib/servingDiagnostics": loadModule(read("../src/lib/servingDiagnostics.ts")),
+  });
   const requests = [], cancels = [], cancelResults = [], listeners = {};
   const context = vm.createContext({
     useAppStore,

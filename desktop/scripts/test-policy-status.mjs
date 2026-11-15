@@ -39,7 +39,9 @@ async function load(entry) {
   return module.exports;
 }
 
-const { useAppStore } = loadModule(read("../src/store/appStore.ts"));
+const { useAppStore } = loadModule(read("../src/store/appStore.ts"), {}, {
+  "../lib/servingDiagnostics": loadModule(read("../src/lib/servingDiagnostics.ts")),
+});
 const reason = { headline: "Example stop.", findings: [], working: [], immediate: false };
 useAppStore.getState().applyServerState({ id: 1, phase: "ready", config: null, pid: 1, stop_error: null });
 assert.equal(useAppStore.getState().applyServerExit({ id: 1, code: null, signal: 15, message: "stopped by signal 15 (SIGTERM)", stop_reason: reason }), true);

@@ -11,6 +11,7 @@ import { LlamaOptionsFields } from "../components/LlamaOptionsFields";
 import { ExtensionControls } from "../components/ExtensionControls";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { ServerContextSummary } from "../components/ContextCapacity";
+import { ServingDiagnostics } from "../components/ServingDiagnostics";
 import { OpenChatButton } from "../components/OpenChatButton";
 import { MlxAccessNotice, MlxChatConnection } from "../components/MlxChatConnection";
 import { formatEndpoint, serverDisplay, useAppStore } from "../store/appStore";
@@ -455,6 +456,8 @@ export function Server() {
       )}
 
       <MlxChatConnection className="mb-4" />
+
+      <div className="mb-4"><ServingDiagnostics /></div>
 
       <div className="grid grid-cols-5 gap-4" style={{ height: "620px" }}>
         {/* Config pane */}

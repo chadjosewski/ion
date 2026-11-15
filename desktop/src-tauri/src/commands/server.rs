@@ -90,6 +90,8 @@ pub enum StartStatus {
 
 #[derive(Debug, Serialize, Clone)]
 pub struct LogEvent {
+    /// None for preparation notes; engine output carries its owning generation.
+    pub id: Option<u64>,
     pub stream: String, // "stdout" | "stderr"
     pub message: String,
 }
@@ -490,6 +492,7 @@ pub async fn start_server(
         let _ = app.emit(
             "server://log",
             LogEvent {
+                id: None,
                 stream: "stdout".into(),
                 message: crate::engine::launch::note_line(note),
             },
@@ -511,9 +514,6 @@ pub async fn start_server(
         .stderr
         .take()
         .ok_or_else(|| HerdError::Server("failed to capture stderr".into()))?;
-    spawn_log_reader(app.clone(), "stdout", stdout);
-    spawn_log_reader(app.clone(), "stderr", stderr);
-
     let id = slot.next_id();
     let pid = child.id();
     #[cfg(target_os = "linux")]
@@ -546,6 +546,9 @@ pub async fn start_server(
         exited,
     });
     let _ = app.emit("server://started", slot.snapshot());
+    // Publish lifecycle ownership before output can arrive at the frontend.
+    spawn_log_reader(app.clone(), id, "stdout", stdout);
+    spawn_log_reader(app.clone(), id, "stderr", stderr);
     drop(slot);
 
     if let Some(watches) = watches {
@@ -949,7 +952,7 @@ fn spawn_readiness_probe(
     });
 }
 
-fn spawn_log_reader<R>(app: AppHandle, stream: &'static str, reader: R)
+fn spawn_log_reader<R>(app: AppHandle, id: u64, stream: &'static str, reader: R)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
@@ -958,6 +961,7 @@ where
             let _ = app.emit(
                 "server://log",
                 LogEvent {
+                    id: Some(id),
                     stream: stream.to_string(),
                     message,
                 },

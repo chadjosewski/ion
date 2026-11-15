@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { emptyServingDiagnostics, updateServingDiagnostics, type ServingDiagnostics } from "../lib/servingDiagnostics";
 import type {
   CatalogEntry,
   ExitEvent,
@@ -14,6 +15,7 @@ import type {
 export type Page = "dashboard" | "models" | "server" | "presets" | "doctor" | "settings";
 
 export interface LogLine {
+  server_id?: number;
   ts: number;
   stream: "stdout" | "stderr";
   message: string;
@@ -128,6 +130,7 @@ interface AppState {
 
   // Logs (bounded circular buffer)
   logs: LogLine[];
+  servingDiagnostics: ServingDiagnostics;
   appendLog: (line: LogLine) => void;
   clearLogs: () => void;
 
@@ -155,7 +158,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   server: { id: 0, phase: "stopped", config: null, pid: null, stop_error: null },
   applyServerState: (server) => {
     if (isStale(server, get().server)) return false;
-    set({ server });
+    const reset = server.id !== get().server.id || server.phase === "stopped";
+    set((s) => ({ server, servingDiagnostics: reset ? emptyServingDiagnostics() : s.servingDiagnostics }));
     return true;
   },
   applyServerExit: (evt) =>
@@ -227,10 +231,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   logs: [],
+  servingDiagnostics: emptyServingDiagnostics(),
   appendLog: (line) =>
     set((s) => {
+      // Lifecycle notes have no generation and never provide measurements.
+      // Readers can drain final errors after exit; retain the current engine's
+      // output, but never accept output from a replaced generation.
+      if (line.server_id !== undefined && line.server_id !== s.server.id) return s;
       const next = s.logs.length >= MAX_LOG_LINES ? s.logs.slice(-MAX_LOG_LINES + 1) : s.logs;
-      return { logs: [...next, line] };
+      return { logs: [...next, line], servingDiagnostics:
+        line.server_id !== undefined && s.server.phase !== "stopped" && s.platform?.engine === "llamacpp"
+          ? updateServingDiagnostics(s.servingDiagnostics, line.message, line.ts)
+          : s.servingDiagnostics };
     }),
   clearLogs: () => set({ logs: [] }),
 
