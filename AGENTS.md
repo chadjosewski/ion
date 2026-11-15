@@ -12,7 +12,12 @@ The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
 
 - Preserve user changes in local settings and untracked working directories.
 - Use the approved milestone plan. Keep incomplete acceptance evidence explicit.
-- Commit as `Chad Josewski <cjosewski@gmail.com>`; pushes remain the owner's step.
+- Commit as `Chad Josewski <cjosewski@gmail.com>`.
+- Codex may commit and push reviewed changes and milestone baseline tags within
+  approved task scope. Run relevant checks and update GitHub issues at meaningful
+  checkpoints. Preserve unrelated changes and private source boundaries. Do not
+  force-push, delete remote refs, publish releases, spend money, or run the deferred
+  Windows/macOS sweep without explicit authorization.
 - Route Windows inference engines through `process::windows::spawn_engine`.
   Diagnostic tools and installers must not join the engine's lifetime job.
 - Hide Windows diagnostic consoles through `process::hide_console`; resolve

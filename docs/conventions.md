@@ -5,7 +5,12 @@ surfaces with their own behavior and defects; their skills do not apply to
 desktop implementation. User instructions and the accepted milestone plan
 control scope. Present implementation plans for approval before new milestones;
 once the user approves proceeding, finish the authorized work and verification.
-Pushes remain the owner's step. Preserve unrelated local changes.
+Codex may commit and push reviewed changes and milestone baseline tags within
+approved task scope. Run relevant checks and update GitHub issues at meaningful
+checkpoints. Preserve unrelated changes and private source boundaries. Do not
+force-push, delete remote refs, publish releases, spend money, or run the deferred
+Windows/macOS sweep without explicit authorization.
+Preserve unrelated local changes.
 
 ## Application contracts
 
