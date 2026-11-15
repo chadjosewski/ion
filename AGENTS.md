@@ -36,7 +36,7 @@ From `desktop/`: `npm ci`, `npm run build`. From `desktop/src-tauri/`:
 `cargo test --locked`. Use the existing lockfiles and preserve the declared Rust
 version until the release-hardening toolchain work verifies a replacement.
 
-## Subagent workflow
+## Subagent Workflow
 
 Use subagents when independent tasks can run in parallel.
 Delegate bounded exploration, review, and validation tasks.
