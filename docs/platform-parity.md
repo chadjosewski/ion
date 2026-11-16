@@ -200,6 +200,35 @@ modified service files or Linux drop-ins are preserved with an inspection error;
 they are never silently adopted or removed. Review and remove an old definition
 with its native service manager before using the new install control.
 
+New macOS registrations use launchd `ProcessType=Interactive` for the
+user-facing inference service. Apple's [launchd property-list reference](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
+places this class under application resource limits; `Background` applies
+background resource limits. Existing registrations with Herd's exact previous
+`Background` definition and matching owner binding remain recognized for Stop
+and Remove. Remove and reinstall the owned service to apply the new definition;
+modified definitions remain refused. The scheduling class alone does not
+establish API readiness.
+Remove an Interactive registration with the new application before downgrading
+to a version that recognizes only Background registrations.
+
+The November 16 scheduling change passed Rust 1.88 tests on Windows (398),
+macOS ARM64 (324), and Ubuntu under WSL2 (406), with zero failures. The frontend
+build and all 11 frontend test scripts also passed. These checks cover source
+regression and exact previous-definition compatibility. The installed release
+app recognized an existing stopped Background binding, accepted an idempotent
+Stop and removed it. A new Interactive registration completed an inference
+response; Stop ended its launcher, engine and listener while retaining the
+binding, and Remove cleared the registration. Original settings and presets
+were preserved. A subsequent owner-performed restart and login passed: a new
+boot/session identity and unchanged installed executable/configuration were
+verified, and the expected service and owned engine returned a completed HTTP
+200 inference response. The bounded request reached its token limit with
+nonempty content; exact prompt wording was not an acceptance requirement.
+This establishes the restart-and-login route, not a separate logout-only test.
+Native scheduled policy refusal also passed with exit 6 and exact restoration.
+After acceptance, UI Remove cleared the temporary service, the engine/listener
+ended, and the original configuration and log were restored.
+
 Stop service retains its login registration. Remove stops the owned service,
 verifies that it stopped, and removes only its matching definition and binding.
 If the selected endpoint is already occupied during installation, immediate
