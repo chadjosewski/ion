@@ -43,12 +43,15 @@ fn xml(value: &str) -> HerdResult<String> {
         .replace('\'', "&apos;"))
 }
 
-/// The definition written before exits 6 and 7 were never restarted. A saved
-/// binding that holds it still belongs to Herd.
+/// Exact previous definitions remain owned: Linux before policy exit handling,
+/// and macOS before application-class scheduling. Other changes still fail closed.
 fn previous_definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<Option<String>> {
     Ok(match platform {
         Platform::Linux => Some(definition(platform, executable, preset)?.replace("2 4 5 6 7\n", "2 4 5\n")),
-        Platform::Macos => None,
+        Platform::Macos => Some(definition(platform, executable, preset)?.replace(
+            "<key>ProcessType</key><string>Interactive</string>",
+            "<key>ProcessType</key><string>Background</string>",
+        )),
     })
 }
 
@@ -87,7 +90,7 @@ fn definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<
                  <key>KeepAlive</key><false/>\n\
                  <key>ExitTimeOut</key><integer>5</integer>\n\
                  <key>AbandonProcessGroup</key><false/>\n\
-                 <key>ProcessType</key><string>Background</string>\n\
+                 <key>ProcessType</key><string>Interactive</string>\n\
                  <key>Umask</key><integer>63</integer>\n\
                  </dict></plist>\n"
             ))
@@ -868,6 +871,7 @@ mod tests {
         assert!(mac.contains("x&lt;&amp;&quot;&apos;"));
         assert!(mac.contains("<key>AbandonProcessGroup</key><false/>"));
         assert!(mac.contains("<key>KeepAlive</key><false/>"));
+        assert!(mac.contains("<key>ProcessType</key><string>Interactive</string>"));
         assert!(!mac.contains("mlx_lm"));
         assert!(!mac.contains("--api-key"));
         for platform in [Platform::Linux, Platform::Macos] {
@@ -883,8 +887,66 @@ mod tests {
         assert!(saved.definition.contains("RestartPreventExitStatus=2 4 5\n") && saved.validate(Platform::Linux, 501).is_ok());
         saved.definition = saved.definition.replace("2 4 5\n", "2 4\n");
         assert!(saved.validate(Platform::Linux, 501).is_err());
-        assert!(previous_definition(Platform::Macos, "/opt/Herd/herd", "preset-1").unwrap().is_none());
     }
+    #[test]
+    fn macos_current_and_exact_previous_scheduling_definitions_stay_owned() {
+        let current = binding(Platform::Macos);
+        // Freeze the previous generated plist independently of the migration helper.
+        let previous = concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+            "<plist version=\"1.0\"><dict>\n",
+            "<key>Label</key><string>com.herd.app</string>\n",
+            "<key>ProgramArguments</key><array><string>/opt/Herd/herd</string>",
+            "<string>--serve-preset</string><string>preset-1</string></array>\n",
+            "<key>RunAtLoad</key><true/>\n",
+            "<key>KeepAlive</key><false/>\n",
+            "<key>ExitTimeOut</key><integer>5</integer>\n",
+            "<key>AbandonProcessGroup</key><false/>\n",
+            "<key>ProcessType</key><string>Background</string>\n",
+            "<key>Umask</key><integer>63</integer>\n",
+            "</dict></plist>\n",
+        );
+        assert_eq!(
+            previous_definition(Platform::Macos, &current.executable, &current.preset_id)
+                .unwrap()
+                .as_deref(),
+            Some(previous)
+        );
+        for definition in [current.definition.as_str(), previous] {
+            let mut saved = current.clone();
+            saved.definition = definition.into();
+            assert!(saved.validate(Platform::Macos, 501).is_ok());
+            assert!(saved.validate(Platform::Macos, 502).is_err());
+            assert!(saved.validate(Platform::Linux, 501).is_err());
+            for (original, replacement) in [
+                ("/opt/Herd/herd", "/opt/Other/herd"),
+                ("preset-1", "preset-2"),
+                ("<key>KeepAlive</key><false/>", "<key>KeepAlive</key><true/>"),
+                (
+                    "<key>AbandonProcessGroup</key><false/>",
+                    "<key>AbandonProcessGroup</key><true/>",
+                ),
+                (
+                    "<key>Umask</key><integer>63</integer>",
+                    "<key>Umask</key><integer>0</integer>",
+                ),
+            ] {
+                saved.definition = definition.replace(original, replacement);
+                assert!(saved.validate(Platform::Macos, 501).is_err(), "{original}");
+            }
+            saved.definition = definition
+                .replace("Background", "Adaptive")
+                .replace("Interactive", "Adaptive");
+            assert!(saved.validate(Platform::Macos, 501).is_err());
+            saved.definition = definition.replace(
+                "</dict></plist>",
+                "<key>EnvironmentVariables</key><dict/></dict></plist>",
+            );
+            assert!(saved.validate(Platform::Macos, 501).is_err());
+        }
+    }
+
     #[test]
     fn only_vendor_drop_ins_leave_the_unit_owned() {
         assert!(vendor_drop_ins_only(""));
