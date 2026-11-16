@@ -206,16 +206,20 @@ places this class under application resource limits; `Background` applies
 background resource limits. Existing registrations with Herd's exact previous
 `Background` definition and matching owner binding remain recognized for Stop
 and Remove. Remove and reinstall the owned service to apply the new definition;
-modified definitions remain refused. Installed-app service validation of this
-change is still required; the scheduling class does not establish API readiness.
+modified definitions remain refused. The scheduling class alone does not
+establish API readiness.
 Remove an Interactive registration with the new application before downgrading
 to a version that recognizes only Background registrations.
 
 The November 16 scheduling change passed Rust 1.88 tests on Windows (398),
 macOS ARM64 (324), and Ubuntu under WSL2 (406), with zero failures. The frontend
 build and all 11 frontend test scripts also passed. These checks cover source
-regression and exact previous-definition compatibility; installed migration,
-serving, and real sign-in remain separate acceptance gates.
+regression and exact previous-definition compatibility. The installed release
+app recognized an existing stopped Background binding, accepted an idempotent
+Stop and removed it. A new Interactive registration completed an inference
+response; Stop ended its launcher, engine and listener while retaining the
+binding, and Remove cleared the registration. Original settings and presets
+were preserved. Real sign-out/sign-in remains a separate pending acceptance gate.
 
 Stop service retains its login registration. Remove stops the owned service,
 verifies that it stopped, and removes only its matching definition and binding.
