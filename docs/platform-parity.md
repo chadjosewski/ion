@@ -219,7 +219,15 @@ app recognized an existing stopped Background binding, accepted an idempotent
 Stop and removed it. A new Interactive registration completed an inference
 response; Stop ended its launcher, engine and listener while retaining the
 binding, and Remove cleared the registration. Original settings and presets
-were preserved. Real sign-out/sign-in remains a separate pending acceptance gate.
+were preserved. A subsequent owner-performed restart and login passed: a new
+boot/session identity and unchanged installed executable/configuration were
+verified, and the expected service and owned engine returned a completed HTTP
+200 inference response. The bounded request reached its token limit with
+nonempty content; exact prompt wording was not an acceptance requirement.
+This establishes the restart-and-login route, not a separate logout-only test.
+Native scheduled policy refusal also passed with exit 6 and exact restoration.
+After acceptance, UI Remove cleared the temporary service, the engine/listener
+ended, and the original configuration and log were restored.
 
 Stop service retains its login registration. Remove stops the owned service,
 verifies that it stopped, and removes only its matching definition and binding.
