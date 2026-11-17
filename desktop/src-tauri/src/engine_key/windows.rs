@@ -34,8 +34,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, CREATE_NEW, DELETE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
-    FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_READ, FILE_TYPE_DISK, OPEN_EXISTING, READ_CONTROL,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -235,7 +235,10 @@ fn directories(dir: &Path, create: Option<&Descriptor>) -> HerdResult<Option<Vec
         let open = || unsafe {
             CreateFileW(
                 name.as_ptr(),
-                FILE_READ_ATTRIBUTES,
+                // Attribute-only opens do not participate in read/delete share
+                // checks. Directory read access makes the no-delete share pin
+                // effective against ancestor renames until the read completes.
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
                 FILE_SHARE_READ,
                 null(),
                 OPEN_EXISTING,
@@ -525,7 +528,20 @@ fn read_at(dir: &Path) -> HerdResult<Option<Secret<64>>> {
     let Some(_parents) = directories(dir, None)? else {
         return Ok(None);
     };
+    #[cfg(test)]
+    AFTER_DIRECTORY_PINS.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
     read_file(&dir.join(KEY_FILE), &CurrentUser::get()?)
+}
+
+#[cfg(test)]
+thread_local! {
+    // Exercise the real read path at the boundary before opening the key file.
+    static AFTER_DIRECTORY_PINS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
 }
 
 /// Called only for Start when no explicit API-key argument is present.
@@ -792,6 +808,52 @@ mod tests {
         assert!(!absent.exists());
         assert!(read_at(&temp.0).unwrap().is_none());
         assert!(!temp.0.join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn existing_key_read_blocks_ancestor_and_directory_rename_until_return() {
+        let temp = Temp::new();
+        let ancestor = temp.0.join("ancestor");
+        let dir = ancestor.join("credentials");
+        fs::create_dir_all(&dir).unwrap();
+        fixture(
+            &dir,
+            SYNTHETIC,
+            &Descriptor::owner_only(&CurrentUser::get().unwrap()).unwrap(),
+        );
+        let renamed_ancestor = temp.0.join("renamed-ancestor");
+        let renamed_dir = ancestor.join("renamed-credentials");
+        let (send, receive) = std::sync::mpsc::channel();
+        let (hook_ancestor, hook_dir) = (ancestor.clone(), dir.clone());
+        let (hook_renamed_ancestor, hook_renamed_dir) =
+            (renamed_ancestor.clone(), renamed_dir.clone());
+        AFTER_DIRECTORY_PINS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                // Both mutations occur before any key-file handle could itself
+                // block a rename. These are actual native filesystem operations.
+                let first = fs::rename(&hook_ancestor, &hook_renamed_ancestor);
+                let second = fs::rename(&hook_dir, &hook_renamed_dir);
+                let _ = send.send((first, second));
+            }));
+        });
+        let value = read_at(&dir);
+        let (ancestor_result, directory_result) = receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("read must exercise the directory-pin boundary");
+        for result in [directory_result, ancestor_result] {
+            assert_eq!(
+                result.err().and_then(|error| error.raw_os_error()),
+                Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32),
+                "directory pins must block rename with a sharing violation"
+            );
+        }
+        assert!(value.unwrap().unwrap().0 == *SYNTHETIC);
+        // Positive controls prove permissions allow the same mutations once
+        // read_at has released its retained directory handles.
+        fs::rename(&dir, &renamed_dir).unwrap();
+        fs::rename(&renamed_dir, &dir).unwrap();
+        fs::rename(&ancestor, &renamed_ancestor).unwrap();
+        fs::rename(&renamed_ancestor, &ancestor).unwrap();
     }
 
     #[test]
