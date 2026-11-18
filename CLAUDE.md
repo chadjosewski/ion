@@ -248,17 +248,12 @@ Each platform directory contains a complete, standalone implementation of Llama 
 
 ## Development Guidelines
 
-- **Shell TUIs (`mac/`, `Linux-AMD/`, `Windows-Nvidia/`):** see skill `shell_tui_conventions` for full bash/zsh/batch code style, function structure, naming, and ERR_EXIT gotchas. Load that skill any time you edit a `.sh`, `.zsh`, or `.bat` file in this repo.
+- **Shell TUIs (`mac/`, `Linux-AMD/`, `Windows-Nvidia/`):** legacy, read-only reference that gets no new work. Their platform READMEs describe them. Carry nothing over from `Windows-Nvidia/*.bat`: `call common.bat :label` never reaches the label.
 - **Herd desktop (`desktop/`):** follow `AGENTS.md` and the current desktop code. Key rules: sky/cyan/orange palette only, inline delete confirmation (never `window.confirm`), an additional confirmation for named model references, inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based). Active model use and downloads are backend deletion blockers, not dismissible warnings.
 
 ## Shell TUI Menus, Env Vars, Deployment
 
-Legacy shell TUI menu option tables, `start-referee` CLI flags, user-configurable environment variables, and per-platform deployment notes have been extracted to dedicated skills to keep this file lean:
-
-- **skill `shell_tui_menus`** — all 3 menu option tables (mac/Linux/Windows) and `start-referee` flag references
-- **skill `shell_tui_ops`** — environment variables, example usage, and macOS/Linux/Windows deployment notes
-
-Load those skills when the user is actively working on or asking about the legacy shell interfaces. Herd development does not need them.
+The macOS and Linux READMEs cover the legacy menus, `start-referee` flags and environment variables. The fuller tables, including the Windows menu, were in the `shell_tui_*` skills removed on 2026-11-18; recover them from git history (`git show 1294b21:.claude/skills/shell_tui_menus/SKILL.md`). Herd development does not need them.
 
 ## Testing Strategy
 
@@ -340,49 +335,13 @@ The optional [MCP image patch](patches/llama.cpp/mcp-images.patch) is a separate
 - **Model sources:** Models downloaded from Hugging Face Hub (require authentication for private models)
 
 
-## Skill Usage Guide
+## Agent tooling
 
-Auto-loaded context lives in skills instead of inline in this file. Load the relevant skill when working on a given surface:
+This repository carries no project agents or skills. The 6 agents, 23 skills and per-prompt skill-loading hook were removed on 2026-11-18 (SDD-02 D-02.9) and remain in git history. Use the user-level agents.
 
-### Llama Manager core reference (newly extracted)
-| Skill | Invoke When |
-|-------|-------------|
-| shell_tui_menus | Need the macOS/Linux/Windows menu option tables or `start-referee` CLI flag reference |
-| shell_tui_conventions | Editing any `.sh`, `.zsh`, or `.bat` file in `mac/`, `Linux-AMD/`, or `Windows-Nvidia/` |
-| shell_tui_ops | Configuring env vars (`MODEL_DIR`, `VENV_DIR`, etc.) or following per-platform deployment steps |
-
-### Historical external client (Traveller AI repository only)
-| Skill | Invoke When |
-|-------|-------------|
-| TAI_desktop_wrap | Working in the separate Traveller AI repository; consult that repository's current instructions, not the Herd desktop workflow |
-
-### Legacy per-language skills (shell TUIs)
-| Skill | Invoke When |
-|-------|-------------|
-| bash | Bash shell scripts for Linux-AMD |
-| zsh | Zsh shell scripts for mac |
-| batch | Windows batch scripts |
-| mlx | MLX inference engine integration on Apple Silicon |
-| llama-cpp | llama.cpp inference for AMD Vulkan and NVIDIA CUDA |
-| python | Python runtime + huggingface_hub model management |
-| node | Legacy script client tooling; Herd itself uses Node.js for Vite and frontend development |
-| cmake | CMake build configuration for llama.cpp |
-| ollama | Ollama as optional fallback inference engine |
-
-### Product/UX skills (apply to any surface)
-| Skill | Invoke When |
-|-------|-------------|
-| mapping-user-journeys | Tracing user flows and identifying friction points |
-| designing-onboarding-paths | First-run experiences and checklists |
-| designing-inapp-guidance | Tooltips, tours, contextual guidance |
-| crafting-page-messaging | Writing CTA copy, banners, help text |
-| orchestrating-feature-adoption | Feature discovery and adoption flows |
-| instrumenting-product-metrics | Events, funnels, activation metrics |
-| mapping-conversion-events | Funnel events, tracking, success signals |
-| structuring-offer-ladders | Plan tiers, value ladders |
-| tuning-landing-journeys | Landing page flow and hierarchy |
-| inspecting-search-coverage | Technical and on-page search coverage |
-| adding-structured-signals | Structured data for rich results |
+- `/herd-checks` (`.claude/commands/herd-checks.md`) runs the build, test and repository-hygiene checks before a change is called done or committed.
+- `.claude/settings.json` runs the maintainer's local exclusion guard before tool calls and asks before `git push`. The guard is inert on machines without it. When it blocks, rephrase.
+- Git ignores `.omc/`, `.omx/`, `.agents/`, `.codex/` and `.claude/settings.local.json`. Add tooling only through a change the maintainer approves; run no kit generator or installer here.
 
 ### Local memory
 

@@ -7,8 +7,9 @@ context, `docs/conventions.md` for desktop rules, and
 Private program companions own estimates, course/calendar context and historical
 checkpoints; do not copy them or raw acceptance artifacts into this repo. It stays
 private until release, then becomes public with its full history.
-The legacy shell-TUI skills apply only to `mac/`, `Linux-AMD/` and
-`Windows-Nvidia/`; do not load them for desktop work.
+The legacy shell TUIs in `mac/`, `Linux-AMD/` and `Windows-Nvidia/` are
+read-only reference. The repository carries no project agents or skills; run
+`/herd-checks` before calling a change done.
 
 - Preserve user changes in local settings and untracked working directories.
 - Use the approved milestone plan. Keep incomplete acceptance evidence explicit.

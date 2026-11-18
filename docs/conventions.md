@@ -1,7 +1,7 @@
 # Herd desktop conventions
 
 The primary application is `desktop/`. The legacy shell TUIs are reference
-surfaces with their own behavior and defects; their skills do not apply to
+surfaces with their own behavior and defects; their conventions do not apply to
 desktop implementation. User instructions and the accepted milestone plan
 control scope. Present implementation plans for approval before new milestones;
 once the user approves proceeding, finish the authorized work and verification.
