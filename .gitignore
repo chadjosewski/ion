@@ -40,3 +40,10 @@ Thumbs.db
 
 # Node
 node_modules/
+
+# Agent tooling: local Claude Code settings, oh-my-claudecode/omx state, Codex project mirroring
+.claude/settings.local.json
+.omc/
+.omx/
+.agents/
+.codex/

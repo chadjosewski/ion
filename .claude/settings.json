@@ -1,14 +1,34 @@
 {
   "hooks": {
-    "UserPromptSubmit": [
+    "PreToolUse": [
       {
+        "matcher": "^(?!(Read|Grep|Glob|WebFetch|WebSearch|ToolSearch|TaskStop|ListAgents|Agent|Skill|EnterPlanMode|ExitPlanMode)$).*",
         "hooks": [
           {
             "type": "command",
-            "command": ".claude/hooks/skill-instructions-hook.sh"
+            "shell": "bash",
+            "timeout": 10,
+            "statusMessage": "aia-guard",
+            "command": "d=\"${AIA_PRIVATE_DIR:-$HOME/.aia-private}\"; g=\"$d/guard/aia_guard.py\"; case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) p=python ;; *) p=python3 ;; esac; if [ -f \"$g\" ] && command -v \"$p\" >/dev/null 2>&1; then exec \"$p\" -I -S \"$g\" hook; fi; if [ -n \"$AIA_GUARD_REQUIRED\" ]; then echo \"aia-guard: guard script or Python missing under $d; install it or unset AIA_GUARD_REQUIRED\" >&2; exit 2; fi; exit 0"
           }
         ]
       }
     ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(~/.aia-private/guard/denylist.txt)",
+      "Edit(~/.aia-private/guard/denylist.txt)"
+    ],
+    "ask": [
+      "Edit(/.claude/settings.json)",
+      "Bash(git push:*)",
+      "PowerShell(git push:*)"
+    ]
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
   }
 }
