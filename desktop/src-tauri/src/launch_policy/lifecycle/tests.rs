@@ -6,6 +6,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Event {
     Prepare,
+    BeforeSpawn,
     Attach(EngineProcess),
     Finish(LaunchEnd),
 }
@@ -15,6 +16,7 @@ struct Probe {
     events: UnboundedSender<Event>,
     prepare_gate: Option<Mutex<mpsc::Receiver<()>>>,
     attach_gate: Mutex<Option<mpsc::Receiver<()>>>,
+    before_gate: Mutex<Option<mpsc::Receiver<()>>>,
     deny_prepare: bool,
     deny_attach: bool,
 }
@@ -27,6 +29,7 @@ fn probe(id: &'static str) -> (Probe, UnboundedReceiver<Event>) {
             events,
             prepare_gate: None,
             attach_gate: Mutex::new(None),
+            before_gate: Mutex::new(None),
             deny_prepare: false,
             deny_attach: false,
         },
@@ -45,6 +48,7 @@ impl Provider for Probe {
 
 struct Observer {
     events: UnboundedSender<Event>,
+    before_gate: Option<mpsc::Receiver<()>>,
     gate: Option<mpsc::Receiver<()>>,
     deny: bool,
 }
@@ -67,6 +71,7 @@ impl LaunchLifecycle for Probe {
         let gate = self.attach_gate.lock().unwrap().take();
         Ok(Box::new(ObserverGuard(Mutex::new(Observer {
             events: self.events.clone(),
+            before_gate: self.before_gate.lock().unwrap().take(),
             gate,
             deny: self.deny_attach,
         }))))
@@ -74,6 +79,15 @@ impl LaunchLifecycle for Probe {
 }
 
 impl PreparedStart for ObserverGuard {
+    fn before_spawn(&self, _: Instant) -> Result<(), Decision> {
+        let observer = self.0.lock().unwrap();
+        if let Some(gate) = &observer.before_gate {
+            observer.events.send(Event::BeforeSpawn).unwrap();
+            gate.recv_timeout(Duration::from_secs(8)).unwrap();
+            return Err(Decision::refuse("Check again.").transient());
+        }
+        Ok(())
+    }
     fn attach(&self, process: EngineProcess, _: Instant) -> Result<(), Decision> {
         let observer = self.0.lock().unwrap();
         observer.events.send(Event::Attach(process)).unwrap();
@@ -354,4 +368,37 @@ async fn sign_in_stop_reaps_the_owned_engine_before_a_blocked_attachment_returns
         event(&mut events).await,
         Event::Finish(LaunchEnd::Exited(process))
     );
+}
+
+#[tokio::test]
+async fn refusal_or_cancellation_before_spawn_finishes_every_prepared_guard() {
+    for cancel in [false, true] {
+        let (mut first, mut first_events) = probe("example.first");
+        let (second, mut second_events) = probe("example.second");
+        let (resume, gate) = mpsc::channel();
+        first.before_gate = Mutex::new(Some(gate));
+        let ext = Extensions::none()
+            .with_lifecycle(Arc::new(first))
+            .with_lifecycle(Arc::new(second));
+        let worker = tokio::spawn(async move { start(&ext, command(true)).await });
+        assert_eq!(event(&mut first_events).await, Event::Prepare);
+        assert_eq!(event(&mut first_events).await, Event::BeforeSpawn);
+        assert_eq!(event(&mut second_events).await, Event::Prepare);
+        if cancel {
+            worker.abort();
+            assert!(worker.await.is_err());
+            resume.send(()).unwrap();
+        } else {
+            resume.send(()).unwrap();
+            assert!(matches!(worker.await.unwrap(), Err(StartError::Refused(d)) if d.transient));
+        }
+        assert_eq!(
+            event(&mut first_events).await,
+            Event::Finish(LaunchEnd::NeverStarted)
+        );
+        assert_eq!(
+            event(&mut second_events).await,
+            Event::Finish(LaunchEnd::NeverStarted)
+        );
+    }
 }

@@ -79,6 +79,11 @@ pub trait LaunchLifecycle: Provider {
 /// If the host process is terminated, callbacks may never finish. Durable
 /// external state must have its own recovery path.
 pub trait PreparedStart: Send + Sync + 'static {
+    /// Called after every participant has prepared, before Herd attempts to
+    /// create the process. A refusal ends this attempt before spawn.
+    fn before_spawn(&self, _deadline: Instant) -> Result<(), Decision> {
+        Ok(())
+    }
     fn attach(&self, process: EngineProcess, deadline: Instant) -> Result<(), Decision>;
     fn finished(self: Box<Self>, end: LaunchEnd);
 }
@@ -208,16 +213,19 @@ impl Guards {
         .await;
     }
 
-    async fn attach(&self, identity: EngineProcess) -> Result<(), Decision> {
-        let deadline = tokio::time::Instant::now() + PROVIDER_TIMEOUT;
+    async fn notify(
+        &self,
+        identity: Option<EngineProcess>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Decision> {
         for (provider, guard) in &self.entries {
             let guard = Arc::clone(guard);
             let result = call_detached(provider, deadline, move |_| {
-                guard
-                    .inner
-                    .as_ref()
-                    .expect("live start guard")
-                    .attach(identity, deadline.into_std())
+                let guard = guard.inner.as_ref().expect("live start guard");
+                match identity {
+                    Some(identity) => guard.attach(identity, deadline.into_std()),
+                    None => guard.before_spawn(deadline.into_std()),
+                }
             })
             .await;
             checked_call(&provider.id, result)?;
@@ -312,14 +320,10 @@ pub(crate) async fn prepare(
     deadline: tokio::time::Instant,
 ) -> Result<Admitted, Decision> {
     if !ext.lifecycle.is_empty() {
-        admitted.prepared = Some(
-            Guards::prepare(
-                ext,
-                admitted.launch(),
-                deadline.min(tokio::time::Instant::now() + PROVIDER_TIMEOUT),
-            )
-            .await?,
-        );
+        let deadline = deadline.min(tokio::time::Instant::now() + PROVIDER_TIMEOUT);
+        let guards = Guards::prepare(ext, admitted.launch(), deadline).await?;
+        guards.notify(None, deadline).await?;
+        admitted.prepared = Some(guards);
     }
     Ok(admitted)
 }
@@ -382,7 +386,10 @@ pub(crate) async fn spawn_prepared(
     engine.identity = Some(identity);
     let guards = engine.guards.as_ref().expect("prepared start");
     guards.set(LaunchEnd::Unconfirmed(Some(identity)));
-    let attach = guards.attach(identity);
+    let attach = guards.notify(
+        Some(identity),
+        tokio::time::Instant::now() + PROVIDER_TIMEOUT,
+    );
     let result = if let Some(stop) = &mut stop {
         tokio::select! { biased;
             _ = stop.wait_for(|requested| *requested) => None,
