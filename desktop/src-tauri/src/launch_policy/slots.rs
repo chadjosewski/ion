@@ -477,6 +477,7 @@ impl<P: ?Sized> Clone for Registered<P> {
 /// fails is not registered, and the problem is recorded.
 #[derive(Clone, Default)]
 pub struct Extensions {
+    pub(crate) lifecycle: Vec<Registered<dyn super::LaunchLifecycle>>,
     pub(crate) advisors: Vec<Registered<dyn LaunchAdvisor>>,
     pub(crate) admission: Vec<Registered<dyn Admission>>,
     pub(crate) watches: Vec<Registered<dyn RuntimeWatch>>,
@@ -494,6 +495,13 @@ pub struct Extensions {
 }
 
 impl Extensions {
+    /// Register an extension that prepares and follows actual engine starts.
+    pub fn with_lifecycle(mut self, provider: Arc<dyn super::LaunchLifecycle>) -> Self {
+        if let Some(registered) = self.register(provider) {
+            self.lifecycle.push(registered);
+        }
+        self
+    }
     /// No providers.
     pub fn none() -> Self {
         Extensions::default()
@@ -562,13 +570,22 @@ impl Extensions {
         let watches = self.watches.iter().map(|r| &r.id);
         let catalogs = self.catalogs.iter().map(|r| &r.id);
         let commands = self.commands.iter().map(|r| &r.id);
-        advisors.chain(admission).chain(watches).chain(catalogs).chain(commands).cloned().collect()
+        let lifecycle = self.lifecycle.iter().map(|r| &r.id);
+        advisors
+            .chain(admission)
+            .chain(watches)
+            .chain(catalogs)
+            .chain(commands)
+            .chain(lifecycle)
+            .cloned()
+            .collect()
     }
 
     /// Whether nothing was registered: no provider, and no provider that
     /// failed its checks.
     pub fn is_empty(&self) -> bool {
         self.advisors.is_empty()
+            && self.lifecycle.is_empty()
             && self.admission.is_empty()
             && self.watches.is_empty()
             && self.catalogs.is_empty()
@@ -579,7 +596,7 @@ impl Extensions {
     /// Whether launches need the llama-server's option grammar: advisors and
     /// admission providers see it.
     pub(crate) fn wants_grammar(&self) -> bool {
-        !self.advisors.is_empty() || !self.admission.is_empty()
+        !self.advisors.is_empty() || !self.admission.is_empty() || !self.lifecycle.is_empty()
     }
 
     /// These providers with a machine launch policy that refuses nothing, so

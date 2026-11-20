@@ -175,14 +175,16 @@ async fn admit_with_recheck<F, Fut>(
     mut attempt: F,
 ) -> Option<crate::launch_policy::pipeline::Verdict>
 where
-    F: FnMut() -> Fut,
+    F: FnMut(tokio::time::Instant) -> Fut,
     Fut: std::future::Future<Output = crate::launch_policy::pipeline::Verdict>,
 {
     use crate::launch_policy::pipeline::Verdict;
     let deadline = tokio::time::Instant::now() + window;
     let mut announced = false;
     loop {
-        let verdict = match cancellable(stop, tokio::time::timeout_at(deadline, attempt())).await? {
+        let verdict = match cancellable(stop, tokio::time::timeout_at(deadline, attempt(deadline)))
+            .await?
+        {
             Ok(verdict) => verdict,
             Err(_) => return Some(Verdict::Refused(crate::launch_policy::Decision::refuse(
                 "Launch policy checking did not finish within the re-check window. Try again."
@@ -274,7 +276,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     use crate::engine::launch::{assemble, ResolveMode, ResolveOptions};
     use crate::engine::{ActiveEngine, InferenceEngine};
     use crate::launch_policy::machine_policy;
-    use crate::launch_policy::pipeline::{self, Request, Verdict};
+    use crate::launch_policy::pipeline::{Request, Verdict};
     use crate::launch_policy::stop_record::{launch_fingerprint, read_at, record_path, write_at, RECORD_VERSION};
     use crate::launch_policy::watch::start_watches;
     use crate::launch_policy::Purpose;
@@ -423,7 +425,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     let latest = std::sync::Mutex::new(Arc::clone(&resolved));
     let request = Request { config, purpose: Purpose::Start, replacing: None };
     let mut first = true;
-    let mut admitted = match admit_with_recheck(stop, log, ext.recheck_window(), RECHECK_INTERVAL, || {
+    let mut admitted = match admit_with_recheck(stop, log, ext.recheck_window(), RECHECK_INTERVAL, |boot_deadline| {
         let refresh = !std::mem::replace(&mut first, false);
         let request = request.clone();
         let (latest, crash) = (&latest, &crash);
@@ -452,7 +454,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
             }
             crash.arm(path, fingerprint);
             *latest.lock().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&resolved);
-            pipeline::admit(ext, resolved, request).await
+            admit_for_boot(ext, resolved, request, boot_deadline).await
         }
     })
     .await
@@ -492,9 +494,16 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     if *stop.borrow() {
         return 0;
     }
-    let mut child = match crate::process::spawn_engine(admitted).await {
-        Ok(child) => child,
-        Err(_) => {
+    use crate::launch_policy::lifecycle::{self, StartError};
+    let mut child = match lifecycle::spawn_prepared(admitted, Some(stop)).await {
+        Ok(None) => return 0,
+        Ok(Some(child)) => child,
+        Err(StartError::Refused(decision)) => {
+            // An engine already spawned. End this invocation after cleanup.
+            log_refusal(log, &decision);
+            return EXIT_REFUSED;
+        }
+        Err(StartError::Process(_)) => {
             let _ = writeln!(
                 log,
                 "[herd] Engine spawn or containment failed; no uncontained engine is accepted."
@@ -506,6 +515,7 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
     let mut watches = start_watches(ext, next_server_id(), child.id(), launch, decision);
     let _ = writeln!(log, "[herd] Engine started; launcher owns its lifetime.");
     let (code, reason) = wait_for_engine(&mut child, stop, log, watches.as_mut()).await;
+    child.finish().await;
     if let Some(reason) = reason {
         let stopped = PolicyStop {
             version: RECORD_VERSION,
@@ -522,6 +532,27 @@ async fn serve(id: String, log: &mut File, stop: &mut Stop, ext: &Extensions) ->
         "[herd] Engine supervision ended with launcher exit code {code}."
     );
     code
+}
+
+async fn admit_for_boot(
+    ext: &Extensions,
+    resolved: std::sync::Arc<crate::engine::launch::Resolved>,
+    request: crate::launch_policy::pipeline::Request,
+    boot_deadline: tokio::time::Instant,
+) -> crate::launch_policy::pipeline::Verdict {
+    use crate::launch_policy::{
+        lifecycle,
+        pipeline::{admit_by, Verdict},
+        PROVIDER_TIMEOUT,
+    };
+    let deadline = boot_deadline.min(tokio::time::Instant::now() + PROVIDER_TIMEOUT);
+    match admit_by(ext, resolved, request, deadline).await {
+        Verdict::Admitted(admitted) => match lifecycle::prepare(ext, admitted, deadline).await {
+            Ok(prepared) => Verdict::Admitted(prepared),
+            Err(reason) => Verdict::Refused(reason),
+        },
+        other => other,
+    }
 }
 
 /// Logs a refusal before start: its headline, then each finding.
@@ -831,12 +862,12 @@ mod tests {
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let mut attempts = 0;
         let verdict = admit_with_recheck(&mut stop, &mut log, Duration::from_millis(300), Duration::from_millis(50),
-            || { attempts += 1; async { Verdict::Refused(Decision::refuse("Not now.").transient()) } }).await;
+            |_| { attempts += 1; async { Verdict::Refused(Decision::refuse("Not now.").transient()) } }).await;
         assert!(matches!(verdict, Some(Verdict::Refused(d)) if d.transient) && (2..=7).contains(&attempts), "{attempts}");   // 7 on an idle machine; at least one re-check
         assert_eq!(fs::read_to_string(dir.path().join("log")).unwrap().matches("[herd] Not started yet: Not now.").count(), 1);
         let mut hard = 0;
         let verdict = admit_with_recheck(&mut stop, &mut log, Duration::from_secs(5), Duration::from_millis(50),
-            || { hard += 1; async { Verdict::Refused(Decision::refuse("No.")) } }).await;
+            |_| { hard += 1; async { Verdict::Refused(Decision::refuse("No.")) } }).await;
         assert!(matches!(verdict, Some(Verdict::Refused(_))) && hard == 1);
     }
 
@@ -848,9 +879,96 @@ mod tests {
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let outcome = tokio::time::timeout(Duration::from_secs(1), admit_with_recheck(
             &mut stop, &mut log, Duration::from_millis(30), Duration::from_millis(5),
-            std::future::pending::<Verdict>,
+            |_| std::future::pending::<Verdict>(),
         )).await.expect("the admission overran its re-check window");
         assert!(matches!(outcome, Some(Verdict::Refused(d)) if d.transient && d.validate().is_ok()));
+    }
+
+    #[tokio::test]
+    async fn transient_preparation_repeats_full_admission_under_one_boot_deadline() {
+        use crate::launch_policy::{Admission, EngineProcess, LaunchEnd, LaunchLifecycle, PreparedStart, Purpose};
+        use crate::launch_policy::pipeline::{Request, Verdict};
+        use std::sync::Mutex;
+        use std::time::Instant;
+        struct Retry {
+            visits: Mutex<Vec<(Purpose, Instant)>>,
+            admissions: Mutex<usize>,
+        }
+        impl Provider for Retry {
+            fn extension_id(&self) -> &str {
+                "example.retry"
+            }
+            fn surface_version(&self) -> u32 {
+                2
+            }
+        }
+        impl Admission for Retry {
+            fn decide(&self, _: &LaunchView) -> Decision {
+                *self.admissions.lock().unwrap() += 1;
+                Decision::admit()
+            }
+        }
+        struct Ready;
+        impl PreparedStart for Ready {
+            fn attach(&self, _: EngineProcess, _: Instant) -> Result<(), Decision> {
+                unreachable!()
+            }
+            fn finished(self: Box<Self>, end: LaunchEnd) {
+                assert_eq!(end, LaunchEnd::NeverStarted);
+            }
+        }
+        impl LaunchLifecycle for Retry {
+            fn prepare(
+                &self,
+                view: &LaunchView,
+                deadline: Instant,
+            ) -> Result<Box<dyn PreparedStart>, Decision> {
+                let mut visits = self.visits.lock().unwrap();
+                visits.push((view.purpose, deadline));
+                if visits.len() == 1 {
+                    Err(Decision::refuse("Check again.").transient())
+                } else {
+                    Ok(Box::new(Ready))
+                }
+            }
+        }
+        let retry = Arc::new(Retry {
+            visits: Mutex::new(vec![]),
+            admissions: Mutex::new(0),
+        });
+        let ext = Extensions::none()
+            .without_machine_policy()
+            .with_admission(retry.clone())
+            .with_lifecycle(retry.clone());
+        let dir = TempDir::new("retry-prepare");
+        let mut log = File::create(dir.path().join("log")).unwrap();
+        let (_tx, mut stop) = tokio::sync::watch::channel(false);
+        let result = admit_with_recheck(
+            &mut stop,
+            &mut log,
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            |deadline| {
+                let request = Request {
+                    config: LaunchView::for_test().config,
+                    purpose: Purpose::Start,
+                    replacing: None,
+                };
+                admit_for_boot(
+                    &ext,
+                    Arc::new(crate::engine::launch::test_resolved()),
+                    request,
+                    deadline,
+                )
+            },
+        )
+        .await;
+        assert!(matches!(result, Some(Verdict::Admitted(_))));
+        assert_eq!(*retry.admissions.lock().unwrap(), 2);
+        let visits = retry.visits.lock().unwrap();
+        assert_eq!(visits.len(), 2);
+        assert_eq!(visits[0], visits[1]);
+        assert_eq!(visits[0].0, Purpose::Start);
     }
 
     #[tokio::test]
@@ -864,7 +982,7 @@ mod tests {
         tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(100)).await; let _ = tx.send(true); });
         let started = std::time::Instant::now();
         let verdict = admit_with_recheck(&mut stop, &mut log, Duration::from_secs(120), Duration::from_secs(10),
-            || async { Verdict::Refused(Decision::refuse("Not now.").transient()) }).await;
+            |_| async { Verdict::Refused(Decision::refuse("Not now.").transient()) }).await;
         assert!(verdict.is_none() && started.elapsed() < Duration::from_secs(2));
     }
 
