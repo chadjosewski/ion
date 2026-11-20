@@ -4,7 +4,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
 use super::decision::{stop_unreadable, watch_stopped};
 use super::{Decision, EndSignal, Extensions, LaunchView, StopReason, WatchContext, WatchEnd};
@@ -27,13 +27,48 @@ pub(crate) struct WatchStop {
     pub(crate) reason: StopReason,
 }
 
+// Stops always have a slot. Only warnings consume a permit, up to this
+// many pending for the generation, shared by all of its registered watches.
+const PENDING_WARNINGS: usize = 16;
+
+#[derive(Debug)]
+enum WatchEvent {
+    End(Option<WatchStop>),
+    Warning {
+        line: String,
+        _permit: OwnedSemaphorePermit,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct WarningSink {
+    id: String,
+    sender: mpsc::WeakUnboundedSender<WatchEvent>,
+    capacity: Arc<Semaphore>,
+}
+
+impl WarningSink {
+    pub(crate) fn send(&self, message: &str) -> bool {
+        let Ok(permit) = self.capacity.clone().try_acquire_owned() else {
+            return false;
+        };
+        let Some(sender) = self.sender.upgrade() else {
+            return false;
+        };
+        sender
+            .send(WatchEvent::Warning {
+                line: format!("[herd] Warning ({}): {message}", self.id),
+                _permit: permit,
+            })
+            .is_ok()
+    }
+}
+
 /// The watches of one server.
 pub(crate) struct WatchSet {
     /// Tells the watches that their server has ended.
     end: Arc<EndSignal>,
-    /// One message from each watch as it ends: the stop it asks for, or
-    /// Herd's stop because it failed; None when it ended with the server.
-    ends: mpsc::UnboundedReceiver<Option<WatchStop>>,
+    events: mpsc::UnboundedReceiver<WatchEvent>,
 }
 
 impl WatchSet {
@@ -43,6 +78,7 @@ impl WatchSet {
     }
 
     /// The reason of the first stop (`next_watch_stop`).
+    #[cfg(test)]
     pub(crate) async fn next_stop(&mut self) -> Option<StopReason> {
         self.next_watch_stop().await.map(|stop| stop.reason)
     }
@@ -50,21 +86,40 @@ impl WatchSet {
     /// The first stop a watch asks for, or that Herd makes because a watch
     /// failed; None once every watch has ended with the server. Cancel-safe,
     /// so it may be a `select!` branch: dropping it loses no stop.
+    #[cfg(test)]
     pub(crate) async fn next_watch_stop(&mut self) -> Option<WatchStop> {
-        while let Some(end) = self.ends.recv().await {
-            if let Some(stop) = end {
-                return Some(stop);
+        self.next_stop_with_warnings(|_| {}).await
+    }
+
+    pub(crate) async fn next_stop_with_warnings(
+        &mut self,
+        mut log: impl FnMut(String),
+    ) -> Option<WatchStop> {
+        while let Some(event) = self.events.recv().await {
+            match event {
+                WatchEvent::Warning { line, .. } => log(line),
+                WatchEvent::End(Some(stop)) => return Some(stop),
+                WatchEvent::End(None) => {}
             }
         }
         None
     }
 
-    /// The reason of a stop a watch has already asked for, without waiting:
-    /// reads every message that is there and passes over Herd's own stops.
-    pub(crate) fn try_requested_stop(&mut self) -> Option<StopReason> {
-        while let Ok(end) = self.ends.try_recv() {
-            if let Some(WatchStop { kind: StopKind::Requested, reason }) = end {
-                return Some(reason);
+    /// Drain already queued warnings and return the first stop a watch
+    /// requested. Herd's own stops do not supersede a known engine exit.
+    pub(crate) fn try_requested_stop(&mut self, mut log: impl FnMut(String)) -> Option<StopReason> {
+        // Only the events queued when the engine exited can win that race.
+        for _ in 0..self.events.len() {
+            let Ok(event) = self.events.try_recv() else {
+                break;
+            };
+            match event {
+                WatchEvent::Warning { line, .. } => log(line),
+                WatchEvent::End(Some(WatchStop {
+                    kind: StopKind::Requested,
+                    reason,
+                })) => return Some(reason),
+                _ => {}
             }
         }
         None
@@ -85,9 +140,11 @@ pub(crate) fn start_watches(
         return None;
     }
     let end = Arc::new(EndSignal::new());
-    let (tx, ends) = mpsc::unbounded_channel();
+    let (tx, events) = mpsc::unbounded_channel();
+    let capacity = Arc::new(Semaphore::new(PENDING_WARNINGS));
     for registered in &ext.watches {
-        let ctx = WatchContext::new(server_id, pid, Arc::clone(&launch), admitted.clone(), Arc::clone(&end));
+        let ctx = WatchContext::new(server_id, pid, Arc::clone(&launch), admitted.clone(), Arc::clone(&end))
+            .with_warning_sink(WarningSink { id: registered.id.clone(), sender: tx.downgrade(), capacity: capacity.clone() });
         let (provider, id, sender) = (Arc::clone(&registered.provider), registered.id.clone(), tx.clone());
         let crash = super::crash::capture();
         let started = std::thread::Builder::new().name("herd-watch".into()).spawn(move || {
@@ -95,15 +152,18 @@ pub(crate) fn start_watches(
             let watched = catch_unwind(AssertUnwindSafe(|| {
                 super::crash::scope(crash, id.clone(), || provider.watch(ctx))
             }));
-            let _ = sender.send(stop_for(&id, watched, server.has_ended()));
+            let _ = sender.send(WatchEvent::End(stop_for(&id, watched, server.has_ended())));
         });
         if started.is_err() {
             // A watch that cannot start stops its server, as one that ends
             // early does, so the server never runs unwatched.
-            let _ = tx.send(Some(WatchStop { kind: StopKind::WatchFailed, reason: watch_stopped(&registered.id) }));
+            let _ = tx.send(WatchEvent::End(Some(WatchStop {
+                kind: StopKind::WatchFailed,
+                reason: watch_stopped(&registered.id),
+            })));
         }
     }
-    Some(WatchSet { end, ends })
+    Some(WatchSet { end, events })
 }
 
 /// What the end of the watch `id` means for its server: Some stops it, for
@@ -180,14 +240,56 @@ mod tests {
         for failed in ["panic", "early"] { assert_eq!(set(failed).next_watch_stop().await.unwrap().kind, StopKind::WatchFailed, "{failed}"); }
     }
     #[test]
+    fn warnings_are_bounded_scoped_and_end_with_the_generation() {
+        let (sender, mut events) = mpsc::unbounded_channel();
+        let end = Arc::new(EndSignal::new());
+        let ctx = WatchContext::new(
+            7,
+            None,
+            Arc::new(LaunchView::for_test()),
+            Decision::admit(),
+            end.clone(),
+        )
+        .with_warning_sink(WarningSink {
+            id: "example.watch".into(),
+            sender: sender.downgrade(),
+            capacity: Arc::new(Semaphore::new(1)),
+        });
+        for text in [
+            "",
+            "  ",
+            "fake\nline",
+            "hidden\u{202e}text",
+            &"x".repeat(301),
+        ] {
+            assert!(!ctx.report_warning(text));
+        }
+        assert!(events.try_recv().is_err());
+        assert!(ctx.report_warning("Check the running engine."));
+        assert!(!ctx.report_warning("Queue full."));
+        let WatchEvent::Warning { line, .. } = events.try_recv().unwrap() else {
+            panic!("expected a warning")
+        };
+        assert_eq!(
+            line,
+            "[herd] Warning (example.watch): Check the running engine."
+        );
+        assert!(ctx.report_warning("Capacity restored."));
+        end.signal();
+        drop(events.try_recv().unwrap());
+        assert!(!ctx.report_warning("Too late."));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
     fn only_a_requested_stop_is_taken_without_waiting() {
-        let (tx, ends) = mpsc::unbounded_channel();
-        let mut watches = WatchSet { end: Arc::new(EndSignal::new()), ends };
-        assert!(watches.try_requested_stop().is_none(), "nothing there yet");
+        let (tx, events) = mpsc::unbounded_channel();
+        let mut watches = WatchSet { end: Arc::new(EndSignal::new()), events };
+        assert!(watches.try_requested_stop(|_| {}).is_none(), "nothing there yet");
         let stop = |kind, headline| Some(WatchStop { kind, reason: StopReason::new(headline) });
-        for end in [None, stop(StopKind::WatchFailed, "Herd's stop."), stop(StopKind::Requested, "Example stop.")] { tx.send(end).unwrap(); }
-        assert_eq!(watches.try_requested_stop().map(|r| r.headline), Some("Example stop.".to_string()));
-        tx.send(stop(StopKind::WatchFailed, "Herd's stop.")).unwrap();
-        assert!(watches.try_requested_stop().is_none(), "Herd's own stop is not a requested one");
+        for end in [None, stop(StopKind::WatchFailed, "Herd's stop."), stop(StopKind::Requested, "Example stop.")] { tx.send(WatchEvent::End(end)).unwrap(); }
+        assert_eq!(watches.try_requested_stop(|_| {}).map(|r| r.headline), Some("Example stop.".to_string()));
+        tx.send(WatchEvent::End(stop(StopKind::WatchFailed, "Herd's stop."))).unwrap();
+        assert!(watches.try_requested_stop(|_| {}).is_none(), "Herd's own stop is not a requested one");
     }
 }

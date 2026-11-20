@@ -567,7 +567,10 @@ pub async fn start_server(
 /// makes because one of them failed. Waiting holds no lock.
 fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
     tokio::spawn(async move {
-        let Some(reason) = watches.next_stop().await else {
+        let stop = watches
+            .next_stop_with_warnings(|message| emit_server_log(&app, id, "stderr", message))
+            .await;
+        let Some(reason) = stop.map(|event| event.reason) else {
             return;
         };
         let state = app.state::<AppState>();
@@ -958,22 +961,23 @@ fn spawn_readiness_probe(
     });
 }
 
+fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
+    let _ = app.emit(
+        "server://log",
+        LogEvent {
+            id: Some(id),
+            stream: stream.to_owned(),
+            message,
+        },
+    );
+}
+
 fn spawn_log_reader<R>(app: AppHandle, id: u64, stream: &'static str, reader: R)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        read_lines(reader, |message| {
-            let _ = app.emit(
-                "server://log",
-                LogEvent {
-                    id: Some(id),
-                    stream: stream.to_string(),
-                    message,
-                },
-            );
-        })
-        .await;
+        read_lines(reader, |message| emit_server_log(&app, id, stream, message)).await;
     });
 }
 

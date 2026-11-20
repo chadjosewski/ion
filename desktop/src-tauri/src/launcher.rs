@@ -685,7 +685,12 @@ async fn wait_for_engine(
         // Never ready without watches, nor once every watch has ended quietly.
         let policy_stop = async {
             match watches.as_deref_mut() {
-                Some(watches) => match watches.next_watch_stop().await {
+                Some(watches) => match watches
+                    .next_stop_with_warnings(|line| {
+                        let _ = writeln!(log, "{line}");
+                    })
+                    .await
+                {
                     Some(stop) => stop,
                     None => std::future::pending().await,
                 },
@@ -727,7 +732,11 @@ async fn wait_for_engine(
                 (None, None) => { let _ = writeln!(log, "[herd] Engine exited without a reported exit code."); }
             }
             // A stop a watch had already asked for still stops this launch.
-            if let Some(reason) = watches.as_deref_mut().and_then(WatchSet::try_requested_stop) {
+            if let Some(reason) = watches.as_deref_mut().and_then(|watch| {
+                watch.try_requested_stop(|line| {
+                    let _ = writeln!(log, "{line}");
+                })
+            }) {
                 log_policy_stop(log, &reason);
                 return (EXIT_POLICY_STOP, Some(reason));
             }
@@ -735,7 +744,7 @@ async fn wait_for_engine(
         }
         Ended::Exited(Err(_)) => {
             let _ = writeln!(log, "[herd] Could not read the engine's exit status; confirming cleanup.");
-            let reason = watches.as_deref_mut().and_then(WatchSet::try_requested_stop);
+            let reason = watches.as_deref_mut().and_then(|watch| watch.try_requested_stop(|line| { let _ = writeln!(log, "{line}"); }));
             if let Some(reason) = &reason { log_policy_stop(log, reason); }
             (if reason.is_some() { EXIT_POLICY_STOP } else { 1 }, reason)
         }
@@ -1172,10 +1181,19 @@ mod tests {
     async fn a_watch_stop_kills_the_engine_and_exits_seven() {
         struct StopsAtOnce;
         impl Provider for StopsAtOnce { fn extension_id(&self) -> &str { "example.watch" } fn surface_version(&self) -> u32 { 1 } }
-        impl RuntimeWatch for StopsAtOnce { fn watch(&self, _: WatchContext) -> WatchEnd { WatchEnd::Stop(StopReason::new("Example stop.")) } }
+        impl RuntimeWatch for StopsAtOnce {
+            fn watch(&self, ctx: WatchContext) -> WatchEnd {
+                assert!(ctx.report_warning("Check the engine."));
+                assert!(!ctx.report_warning("Injected\nlog line."));
+                WatchEnd::Stop(StopReason::new("Example stop."))
+            }
+        }
         let _forks = crate::commands::server::FORKS.read().await;
         let dir = TempDir::new("launcher-watch");
-        let mut log = File::create(dir.path().join("log")).unwrap();
+        let mut log = open_log(dir.path(), LOG_LIMIT).unwrap();
+        writeln!(log, "[herd] Earlier launch.").unwrap();
+        drop(log);
+        let mut log = open_log(dir.path(), LOG_LIMIT).unwrap();
         #[cfg(unix)]
         let cmd = { let mut c = tokio::process::Command::new("/bin/sleep"); c.arg("30"); c };
         #[cfg(windows)]   // a real child, as process::windows::tests uses: on Windows this is the launcher's only kill path
@@ -1188,7 +1206,11 @@ mod tests {
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let (code, reason) = wait_for_engine(&mut child, &mut stop, &mut log, Some(&mut watches)).await;
         assert!(code == EXIT_POLICY_STOP && reason.is_some() && child.try_wait().unwrap().is_some());
-        assert!(fs::read_to_string(dir.path().join("log")).unwrap().contains("[herd] Stopped by policy: Example stop."));
+        let contents = fs::read_to_string(dir.path().join("autostart.log")).unwrap();
+        assert!(contents.starts_with("[herd] Earlier launch."));
+        assert!(contents.contains("[herd] Warning (example.watch): Check the engine."));
+        assert!(!contents.contains("Injected"));
+        assert!(contents.contains("[herd] Stopped by policy: Example stop."));
     }
 
     /// A watch that ends at once: "early" returns ServerEnded, which Herd

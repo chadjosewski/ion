@@ -201,6 +201,7 @@ pub struct WatchContext {
     /// The decision that admitted it.
     pub admitted: Decision,
     end: Arc<EndSignal>,
+    warnings: Option<super::watch::WarningSink>,
 }
 
 impl WatchContext {
@@ -213,7 +214,34 @@ impl WatchContext {
         admitted: Decision,
         end: Arc<EndSignal>,
     ) -> Self {
-        WatchContext { server_id, pid, launch, admitted, end }
+        WatchContext {
+            server_id,
+            pid,
+            launch,
+            admitted,
+            end,
+            warnings: None,
+        }
+    }
+
+    pub(crate) fn with_warning_sink(mut self, sink: super::watch::WarningSink) -> Self {
+        self.warnings = Some(sink);
+        self
+    }
+
+    /// Queue a warning for this server's log without stopping it. Supply one
+    /// nonblank display line of at most 300 characters. Returns false for
+    /// unsafe text, a full or unavailable log channel, or an ended server.
+    pub fn report_warning(&self, message: &str) -> bool {
+        if !super::decision::valid_warning(message) {
+            return false;
+        }
+        let ended = self.end.ended.lock().unwrap_or_else(|e| e.into_inner());
+        !*ended
+            && self
+                .warnings
+                .as_ref()
+                .is_some_and(|sink| sink.send(message))
     }
 
     /// Waits up to `timeout` for the server to end: true once it has ended,
