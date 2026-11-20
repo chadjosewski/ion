@@ -222,6 +222,10 @@ export function Presets() {
         setLaunchDecision({ decision: outcome.decision, previous: outcome.previous });
         return;
       }
+      if (outcome.kind === "check_failed") {
+        setError(["Could not check the replacement preset. The current server is still running.", outcome.error].filter(Boolean).join(" "));
+        return;
+      }
       if (outcome.kind === "stop_failed") {
         setError(`Could not stop the running server: ${outcome.error}`);
         return;
@@ -478,7 +482,7 @@ export function Presets() {
                       )}
                     </div>
                     <div className="text-xs text-zinc-400 truncate">
-                      {modelName(p.model_path)} · {p.host}:{p.port}
+                      {modelName(p.model_path)} Â· {p.host}:{p.port}
                     </div>
                     <div className="text-[10px] text-zinc-600 mono truncate mt-0.5">
                       {p.model_path}

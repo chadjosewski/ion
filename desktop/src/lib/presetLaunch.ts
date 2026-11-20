@@ -1,6 +1,6 @@
 import type { Decision, ServerConfig, StartStatus } from "../api/tauri";
 import { isBindConfirmation } from "./bindGuard";
-import { blocksStart, isRefused } from "./launchPolicy";
+import { isRefused } from "./launchPolicy";
 
 export interface PresetLaunchApi {
   checkLaunch(config: ServerConfig, replacingCurrent: boolean): Promise<Decision>;
@@ -12,6 +12,7 @@ export type PresetLaunchOutcome =
   | { kind: "started" }
   | { kind: "confirm" }
   | { kind: "refused"; decision: Decision; previous: ServerConfig | null }
+  | { kind: "check_failed"; error: string }
   | { kind: "stop_failed"; error: string };
 
 /** Launches a preset: checks first, so a refusal leaves the running server alone. */
@@ -29,13 +30,16 @@ export async function launchPreset(
     return { kind: "started" };
   }
   if (opts.running) {
-    let decision: Decision | null = null;
     try {
-      decision = await api.checkLaunch(config, true);
-    } catch {
-      // A failed check counts as admit; Start decides.
+      const decision = await api.checkLaunch(config, true);
+      if (decision?.outcome === "refuse") return { kind: "refused", decision, previous: null };
+      if (decision?.outcome !== "admit" && decision?.outcome !== "admit_watched") {
+        return { kind: "check_failed", error: "The launch check returned no usable decision." };
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      return { kind: "check_failed", error: detail };
     }
-    if (decision && blocksStart(decision)) return { kind: "refused", decision, previous: null };
   }
   try {
     await api.stopServer();
