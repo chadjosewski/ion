@@ -873,7 +873,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn checks_never_build_a_token_and_tell_providers_why() {
         let seen = Arc::new(std::sync::Mutex::new(None));
-        let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: Some(ReplacedServer { server_id: 3, pid: Some(9), record: None }) };
+        let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: Some(ReplacedServer::new(3, Some(9), None)) };
         let d = check_by(&ext(Recorder(seen.clone())), Arc::new(crate::engine::launch::test_resolved()), request, Instant::now() + Duration::from_secs(5)).await;
         assert_eq!((d.outcome, *seen.lock().unwrap()), (Outcome::Admit, Some((Purpose::Check, Some(3)))));
     }

@@ -279,6 +279,7 @@ mod tests {
             current: Some(ServerHandle {
                 id: 1,
                 pid: Some(pid),
+                windows_creation_time: None,
                 process_pin: ProcessPin::open(pid).map(Arc::new),
                 phase: ServerPhase::Ready,
                 stop_error: None,

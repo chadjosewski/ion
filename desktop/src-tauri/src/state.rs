@@ -33,6 +33,7 @@ pub enum ServerPhase {
 pub struct ServerHandle {
     pub id: u64,
     pub pid: Option<u32>,
+    pub(crate) windows_creation_time: Option<u64>,
     /// Captured before the exit watcher can reap/release the numeric PID.
     #[cfg(target_os = "linux")]
     pub(crate) process_pin: Option<Arc<crate::commands::server::linux_probe::ProcessPin>>,
@@ -130,7 +131,12 @@ impl ServerSlot {
     /// The running server as a launch replaces it, if one is running.
     pub(crate) fn replaced(&self) -> Option<ReplacedServer> {
         let h = self.current.as_ref()?;
-        Some(ReplacedServer::new(h.id, h.pid, h.launch.as_deref().cloned()))
+        Some(ReplacedServer {
+            server_id: h.id,
+            pid: h.pid,
+            windows_creation_time: h.windows_creation_time,
+            record: h.launch.as_deref().cloned(),
+        })
     }
 
     /// Why a new server may not start now, if it may not.
@@ -266,6 +272,7 @@ mod tests {
         slot.current = Some(ServerHandle {
             id,
             pid: Some(4242),
+            windows_creation_time: None,
             #[cfg(target_os = "linux")]
             process_pin: None,
             config,
@@ -404,9 +411,12 @@ mod tests {
 
     #[test]
     fn the_running_server_is_the_one_a_launch_replaces() {
-        let (slot, _kill_rx, _exited_tx) = started_slot();
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert_eq!(slot.replaced().unwrap().windows_creation_time, None);
+        slot.current.as_mut().unwrap().windows_creation_time = Some(12345);
         let replaced = slot.replaced().unwrap();
         assert_eq!((replaced.server_id, replaced.pid), (1, Some(4242)));
+        assert_eq!(replaced.windows_creation_time, Some(12345));
         assert!(ServerSlot::default().replaced().is_none());
     }
 }

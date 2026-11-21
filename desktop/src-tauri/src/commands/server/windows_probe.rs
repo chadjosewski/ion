@@ -306,6 +306,7 @@ mod tests {
             current: Some(ServerHandle {
                 id: 1,
                 pid: Some(pid),
+                windows_creation_time: None,
                 phase: ServerPhase::Ready,
                 stop_error: None,
                 kill_tx: Some(kill),
