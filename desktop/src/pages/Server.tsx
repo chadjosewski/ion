@@ -160,7 +160,7 @@ export function Server() {
     setStartError(null);
     try {
       if (applied.settings.length > 0) {
-        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings));
+        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings), applied.settings.map((p) => p.field));
         bumpSettingsRevision();
       }
       // A failed Settings write must not partially apply the local patches;

@@ -70,7 +70,7 @@ export function Presets() {
     setForm({ ...form, ...applied.config });
     if (applied.settings.length > 0) {
       try {
-        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings));
+        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings), applied.settings.map((p) => p.field));
         bumpSettingsRevision();
       } catch (e) {
         setError(String(e));

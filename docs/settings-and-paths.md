@@ -38,6 +38,15 @@ Changing the Models folder does not move model files, update model paths inside 
 
 If autostart is installed, remove and reinstall it after changing paths. Its saved launch configuration is not rewritten by Save paths. Autostart availability still depends on the platform.
 
+## Herd defaults
+
+Some launch defaults in Settings may still hold the value Herd ships rather than one you chose: the context size on every platform, and also the GPU layers on Linux and macOS. `settings.json` records them in `herd_defaults`, a field name mapped to the shipped value it holds. A field counts as a Herd default while its key is absent from the file, since it then takes the shipped value, or while its stored value equals the recorded value. Changing the value, by hand or from an older Herd build, makes it your value without any record change. Entries for fields that this build or platform does not use are kept, so a settings file shared with another platform or build keeps them.
+
+- **First load.** The first time the desktop app loads a settings file that has no record, it marks each of those fields that is absent or equals this platform's current shipped value. It adds only `herd_defaults` and `defaults_notice`, which tells the app that this happened and has not yet been shown. Other keys keep their order and their values keep their text; only the spacing between keys may change. No stored value changes, an absent key stays absent, and later loads write nothing. A missing, blank or unreadable file is not written, and a missing file reads as all Herd defaults.
+- **Readers.** Only the desktop app writes the record: when it loads or saves Settings, and through the commands below. Every other reader, including the sign-in launcher, Doctor and engine resolution, only reads `settings.json`. The rule needs nothing but the file, so a file without a record gets the same answer as after the one-time record.
+- **Saves.** **Save defaults** drops the record of each field it changes. When a decision action changes a Settings value, the record of each field it sets is dropped, even when the value stays the same.
+- **Keep and restore.** The desktop backend provides two commands. Keeping a value removes its record and leaves the value unchanged; if the key was absent, its current value is written out. Using the Herd default restores the shipped value and its record. The Settings page does not yet show the notice, mark Herd defaults or offer these two actions.
+
 ## Offline folders and recovery
 
 An unavailable configured folder produces an error rather than falling back to another models folder or Python environment. An offline Models folder remains visible in Settings, so you can reconnect it or choose an accessible replacement.
