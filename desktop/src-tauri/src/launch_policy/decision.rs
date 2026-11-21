@@ -638,7 +638,10 @@ fn validate_findings(findings: &[Finding]) -> Result<(), String> {
         return Err(format!("more than {MAX_FINDINGS} findings"));
     }
     for f in findings {
-        if !valid_name(&f.field) && extension_field(&f.field).is_none() {
+        // As documented on `Finding::field`: a config field, `settings/<field>`, or
+        // `extensions/<id>/<key>`; a Settings field may also be an extension value.
+        let name = f.field.strip_prefix("settings/").unwrap_or(&f.field);
+        if !valid_name(name) && extension_field(name).is_none() {
             return Err("a finding names an unknown field".into());
         }
         if let Some(v) = &f.value {
@@ -735,6 +738,13 @@ mod tests {
         assert!(Decision::refuse("x").with_action(Action::new("a").set("extensions/example.policy/flavor", json!("plain"))).validate().is_ok());
         assert!(Decision::refuse("x").with_action(Action::new("a").set("settings/ctx_size", json!(8192))
             .set("settings/extensions/example.policy/flavor", json!("plain"))).validate().is_ok());
+        // A finding may mark a Settings field, as its field documentation says.
+        for field in ["settings/ctx_size", "settings/n_gpu_layers", "settings/extensions/example.policy/flavor"] {
+            assert!(Decision::refuse("x").with_finding(Finding::new(field, "names a Settings field")).validate().is_ok(), "{field}");
+        }
+        for field in ["settings/", "settings/ctx size", "settings/settings/ctx_size", "settings/extensions/example.policy"] {
+            assert!(Decision::refuse("x").with_finding(Finding::new(field, "unknown")).validate().is_err(), "{field}");
+        }
         for bad in [Decision::refuse(""), Decision::refuse("x").transient().blocking_save(), Decision::admit().transient(),
             Decision::admit().with_action(Action::new("a").set("ctx_size", json!(1))),
             Decision::refuse("x").with_action(Action::new("a").set("model_path", json!("m"))),
