@@ -79,6 +79,17 @@ pub trait LaunchLifecycle: Provider {
 /// If the host process is terminated, callbacks may never finish. Durable
 /// external state must have its own recovery path.
 pub trait PreparedStart: Send + Sync + 'static {
+    /// Request an owned-engine readiness notification. Windows supports a successful
+    /// llama.cpp health response on a verified local connection.
+    fn observes_readiness(&self) -> bool {
+        false
+    }
+
+    /// Return true when the notification is recorded. A false result can be
+    /// retried after a fresh health response while this same child is running.
+    fn ready(&self, _process: EngineProcess, _deadline: Instant) -> bool {
+        true
+    }
     /// Called after every participant has prepared, before Herd attempts to
     /// create the process. A refusal ends this attempt before spawn.
     fn before_spawn(&self, _deadline: Instant) -> Result<(), Decision> {
@@ -89,6 +100,8 @@ pub trait PreparedStart: Send + Sync + 'static {
 }
 
 struct Guard {
+    #[cfg(windows)]
+    observes_readiness: bool,
     inner: Option<Box<dyn PreparedStart>>,
     end: Arc<Mutex<LaunchEnd>>,
     finalizer: mpsc::Sender<(Box<dyn PreparedStart>, LaunchEnd)>,
@@ -142,6 +155,72 @@ pub(crate) struct Guards {
 }
 
 impl Guards {
+    #[cfg(windows)]
+    fn observe_windows_ready(&self, identity: EngineProcess, view: Arc<LaunchView>) {
+        let mut pending: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, guard)| guard.observes_readiness)
+            .map(|(provider, guard)| (provider.clone(), Arc::downgrade(guard)))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+            let observe = async {
+                loop {
+                    pending.retain(|(_, weak)| weak.strong_count() != 0);
+                    if pending.is_empty() {
+                        break;
+                    }
+                    match crate::commands::server::owned_windows_health(
+                        &view.config.host,
+                        view.config.port,
+                        identity,
+                    )
+                    .await
+                    {
+                        None => break,
+                        Some(false) => {}
+                        Some(true) => {
+                            let mut retry = Vec::new();
+                            for (provider, weak) in pending.drain(..) {
+                                let Some(guard) = weak.upgrade() else {
+                                    continue;
+                                };
+                                let until =
+                                    deadline.min(tokio::time::Instant::now() + PROVIDER_TIMEOUT);
+                                let result = call_detached(&provider, until, move |_| {
+                                    if *guard.end.lock().unwrap_or_else(|e| e.into_inner())
+                                        != LaunchEnd::Unconfirmed(Some(identity))
+                                    {
+                                        return true;
+                                    }
+                                    guard
+                                        .inner
+                                        .as_ref()
+                                        .expect("attached guard")
+                                        .ready(identity, until.into_std())
+                                })
+                                .await;
+                                if !matches!(result, Call::Done(true) | Call::Panicked) {
+                                    retry.push((provider, weak));
+                                }
+                            }
+                            pending = retry;
+                            if pending.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            };
+            let _ = tokio::time::timeout_at(deadline, observe).await;
+        });
+    }
+
     fn set(&self, end: LaunchEnd) {
         *self.end.lock().unwrap_or_else(|e| e.into_inner()) = end;
     }
@@ -180,16 +259,26 @@ impl Guards {
                     })
                     .map_err(|_| Decision::refuse("Herd could not prepare a launch extension."))?;
                 let inner = p.prepare(&view, deadline.into_std())?;
-                Ok((
-                    Arc::new(Guard {
-                        inner: Some(inner),
-                        end: on_return,
-                        finalizer,
-                        busy,
-                        done,
-                    }),
-                    received,
-                ))
+                let guard = Guard {
+                    #[cfg(windows)]
+                    observes_readiness: false,
+                    inner: Some(inner),
+                    end: on_return,
+                    finalizer,
+                    busy,
+                    done,
+                };
+                #[cfg(windows)]
+                let guard = {
+                    let mut guard = guard;
+                    guard.observes_readiness = guard
+                        .inner
+                        .as_ref()
+                        .expect("prepared guard")
+                        .observes_readiness();
+                    guard
+                };
+                Ok((Arc::new(guard), received))
             })
             .await;
             let (guard, receiver) = checked_call(&provider.id, result)?;
@@ -368,6 +457,8 @@ pub(crate) async fn spawn_prepared(
             identity: None,
         }));
     };
+    #[cfg(windows)]
+    let view = admitted.launch();
     guards.set(LaunchEnd::Unconfirmed(None));
     let child = match crate::process::spawn_classified(admitted).await {
         Ok(child) => child,
@@ -410,7 +501,13 @@ pub(crate) async fn spawn_prepared(
         Some(attach.await)
     };
     match result {
-        Some(Ok(())) => Ok(Some(engine)),
+        Some(Ok(())) => {
+            #[cfg(windows)]
+            if view.engine == "llamacpp" {
+                guards.observe_windows_ready(identity, view);
+            }
+            Ok(Some(engine))
+        }
         failed => {
             engine.stop(failed.is_some()).await;
             match failed {

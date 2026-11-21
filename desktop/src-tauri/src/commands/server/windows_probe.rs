@@ -73,6 +73,21 @@ impl ProcessPin {
         // SAFETY: the owned handle is live and was opened for synchronization.
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
+
+    fn birth(&self) -> Option<u64> {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+        let [mut birth, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+        let ok = unsafe {
+            GetProcessTimes(
+                self.0.as_raw_handle(),
+                &mut birth,
+                &mut end,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        (ok != 0).then(|| (u64::from(birth.dwHighDateTime) << 32) | u64::from(birth.dwLowDateTime))
+    }
 }
 
 /// Only built-in loopback addresses are resolved. A modified DNS/hosts entry
@@ -115,26 +130,7 @@ async fn probe_with_key_source(
         if !process.running() || identity(&*slot.lock().await, host, port) != Some(expected) {
             return None;
         }
-        let mut connected = None;
-        for address in loopback_addresses(host, port) {
-            if let Ok(stream) = TcpStream::connect(address).await {
-                connected = Some(stream);
-                break;
-            }
-        }
-        let stream = connected?;
-        let local = stream.local_addr().ok()?;
-        let peer = stream.peer_addr().ok()?;
-        if !local.ip().is_loopback() || !peer.ip().is_loopback() {
-            return None;
-        }
-        let owner = tokio::task::spawn_blocking(move || connection_owner(local, peer))
-            .await
-            .ok()?
-            .ok()??;
-        if owner != expected.pid {
-            return None;
-        }
+        let stream = owned_stream(host, port, expected.pid).await?;
 
         // No credential is read until a connection to the managed process is
         // proven. This exact stream is retained through the HTTP request.
@@ -147,6 +143,66 @@ async fn probe_with_key_source(
     .await
     .ok()
     .flatten()
+}
+
+async fn owned_stream(host: &str, port: u16, pid: u32) -> Option<TcpStream> {
+    let mut connected = None;
+    for address in loopback_addresses(host, port) {
+        // TcpSocket creates a non-inheritable Windows handle before connecting.
+        // Starting another child cannot keep a cancelled probe's socket open.
+        let socket = match address {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+        };
+        let Ok(socket) = socket else {
+            continue;
+        };
+        if let Ok(stream) = socket.connect(address).await {
+            connected = Some(stream);
+            break;
+        }
+    }
+    let stream = connected?;
+    let local = stream.local_addr().ok()?;
+    let peer = stream.peer_addr().ok()?;
+    if !local.ip().is_loopback() || !peer.ip().is_loopback() {
+        return None;
+    }
+    let owner = tokio::task::spawn_blocking(move || connection_owner(local, peer))
+        .await
+        .ok()?
+        .ok()??;
+    if owner != pid {
+        return None;
+    }
+
+    Some(stream)
+}
+
+/// Only the same live Windows process and its established loopback connection
+/// can supply the health response. No credentials or redirects are involved.
+pub(crate) async fn owned_windows_health(
+    host: &str,
+    port: u16,
+    child: crate::launch_policy::EngineProcess,
+) -> Option<bool> {
+    let birth = child.windows_creation_time?;
+    let process = ProcessPin::open(child.pid)?;
+    if process.birth() != Some(birth)
+        || !process.running()
+        || loopback_addresses(host, port).is_empty()
+    {
+        return None;
+    }
+    let healthy = tokio::time::timeout(PROBE_TIMEOUT, async {
+        let Some(stream) = owned_stream(host, port, child.pid).await else {
+            return false;
+        };
+        process.running() && super::pinned_http::healthy_on_stream(stream, host, port).await
+    })
+    .await
+    .unwrap_or(false);
+    process.running().then_some(healthy)
 }
 
 /// Query the server side of this established connection, not a reusable
@@ -352,6 +408,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_owned_probe_socket_is_private_to_herd() {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (client, accepted) = tokio::join!(
+            owned_stream("127.0.0.1", port, std::process::id()),
+            listener.accept()
+        );
+        let _peer = accepted.unwrap();
+        let client = client.unwrap();
+        let mut flags = 0;
+        assert_ne!(
+            unsafe { GetHandleInformation(client.as_raw_socket() as _, &mut flags) },
+            0
+        );
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+    }
+
+    #[tokio::test]
     async fn verified_ipv4_and_ipv6_connections_receive_the_fixture_key() {
         for bind in ["127.0.0.1:0", "[::1]:0"] {
             let listener = TcpListener::bind(bind).await.unwrap();
@@ -522,7 +598,9 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut data = Vec::new();
             // Deliberately never reply. A cancelled probe must close its end.
-            stream.read_to_end(&mut data).await.unwrap();
+            if let Err(error) = stream.read_to_end(&mut data).await {
+                assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+            }
             data
         });
         let started = Instant::now();

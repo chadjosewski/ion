@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(windows)]
+mod readiness;
 use crate::launch_policy::{pipeline::Admitted, SURFACE_VERSION};
 use std::sync::mpsc;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};

@@ -27,6 +27,8 @@ pub(crate) mod linux_probe;
 mod pinned_http;
 #[cfg(windows)]
 mod windows_probe;
+#[cfg(windows)]
+pub(crate) use windows_probe::owned_windows_health;
 
 const MODEL_LIST_LIMIT: usize = 64 * 1024;
 
