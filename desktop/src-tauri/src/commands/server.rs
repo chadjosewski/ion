@@ -13,7 +13,9 @@ use tokio::sync::{oneshot, watch, Mutex};
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
-use crate::launch_policy::pipeline::{self, Admitted, Request, Verdict};
+use crate::launch_policy::pipeline::{self, Request, Verdict};
+#[cfg(all(test, unix))]
+use crate::launch_policy::pipeline::Admitted;
 use crate::launch_policy::watch::{start_watches, WatchSet};
 use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode};
@@ -501,9 +503,12 @@ pub async fn start_server(
     admitted.set_stdio(None, Stdio::piped(), Stdio::piped());
     let launch = admitted.launch();
     let decision = admitted.decision().clone();
-    let mut child = spawn_server_process(admitted)
-        .await
-        .map_err(|e| HerdError::Server(format!("spawn failed: {e}")))?;
+    use crate::launch_policy::lifecycle::{self, StartError};
+    let mut child = match lifecycle::start(&state.extensions, admitted).await {
+        Ok(child) => child,
+        Err(StartError::Refused(decision)) => return Ok(StartStatus::Refused { decision }),
+        Err(StartError::Process(error)) => return Err(HerdError::Server(format!("spawn failed: {error}"))),
+    };
 
     // Capture streams for background readers.
     let stdout = child
@@ -562,7 +567,10 @@ pub async fn start_server(
 /// makes because one of them failed. Waiting holds no lock.
 fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
     tokio::spawn(async move {
-        let Some(reason) = watches.next_stop().await else {
+        let stop = watches
+            .next_stop_with_warnings(|message| emit_server_log(&app, id, "stderr", message))
+            .await;
+        let Some(reason) = stop.map(|event| event.reason) else {
             return;
         };
         let state = app.state::<AppState>();
@@ -759,7 +767,7 @@ fn spawn_exit_watcher(
     app: AppHandle,
     slot: Arc<Mutex<ServerSlot>>,
     id: u64,
-    mut child: Child,
+    mut child: crate::launch_policy::lifecycle::Engine,
     kill_rx: oneshot::Receiver<StopMode>,
     exited_tx: watch::Sender<bool>,
     end: Option<Arc<EndSignal>>,
@@ -778,6 +786,7 @@ fn spawn_exit_watcher(
         };
         let code = status.and_then(|s| s.code());
         let signal = status.and_then(|s| exit_signal(&s));
+        child.finish().await;
 
         // Empty the slot before announcing the exit, so a stop that sees it
         // can start the next server at once. The lock also keeps a new
@@ -952,22 +961,23 @@ fn spawn_readiness_probe(
     });
 }
 
+fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
+    let _ = app.emit(
+        "server://log",
+        LogEvent {
+            id: Some(id),
+            stream: stream.to_owned(),
+            message,
+        },
+    );
+}
+
 fn spawn_log_reader<R>(app: AppHandle, id: u64, stream: &'static str, reader: R)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        read_lines(reader, |message| {
-            let _ = app.emit(
-                "server://log",
-                LogEvent {
-                    id: Some(id),
-                    stream: stream.to_string(),
-                    message,
-                },
-            );
-        })
-        .await;
+        read_lines(reader, |message| emit_server_log(&app, id, stream, message)).await;
     });
 }
 
@@ -1182,9 +1192,6 @@ fn signal_name(signal: i32) -> Option<&'static str> {
     })
 }
 
-async fn spawn_server_process(admitted: Admitted) -> io::Result<Child> {
-    crate::process::spawn_engine(admitted).await
-}
 
 /// Test-only. A forked child holds a copy of every socket the test process
 /// has open until it execs, which closes them (they are CLOEXEC), so a socket
@@ -1822,7 +1829,7 @@ mod tests {
         let _forking = FORKS.read().await;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo $PPID"]).stdout(Stdio::piped());
-        let out = spawn_server_process(Admitted::for_test(cmd))
+        let out = crate::process::spawn_engine(Admitted::for_test(cmd))
             .await
             .unwrap()
             .wait_with_output()

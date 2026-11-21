@@ -3,6 +3,22 @@
 
 use crate::launch_policy::pipeline::Admitted;
 
+/// Marks an OS spawn call that returned without creating a child. A later
+/// containment or transport error does not establish the same fact.
+#[derive(Debug)]
+pub(crate) struct NotCreated(std::io::Error);
+
+impl std::fmt::Display for NotCreated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for NotCreated {}
+
+fn not_created(error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), NotCreated(error))
+}
+
 const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
 
 /// Model deletion also protects MLX launched by Herd's same-process bootstrap.
@@ -21,6 +37,15 @@ pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
 /// launch, which only the admission pipeline builds, so no engine starts
 /// without passing admission. Diagnostic tools never use it.
 pub(crate) async fn spawn_engine(admitted: Admitted) -> std::io::Result<tokio::process::Child> {
+    spawn_classified(admitted)
+        .await
+        .map_err(|e| match e.downcast::<NotCreated>() {
+            Ok(cause) => cause.0,
+            Err(other) => other,
+        })
+}
+
+pub(crate) async fn spawn_classified(admitted: Admitted) -> std::io::Result<tokio::process::Child> {
     let mut cmd = admitted.into_command();
     cmd.kill_on_drop(true);
     #[cfg(windows)]
@@ -36,11 +61,11 @@ pub(crate) async fn spawn_engine(admitted: Admitted) -> std::io::Result<tokio::p
         // The MLX bootstrap verifies this group before starting its watcher.
         // It remains the engine PID, with the caller's original stdio intact.
         cmd.process_group(0);
-        cmd.spawn()
+        cmd.spawn().map_err(not_created)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        cmd.spawn()
+        cmd.spawn().map_err(not_created)
     }
 }
 
@@ -253,8 +278,9 @@ pub(crate) mod windows {
     /// aborts without running Rust destructors. Never assign Herd itself.
     pub(super) async fn spawn_engine(cmd: Command) -> io::Result<Child> {
         let mut failed = FAILED_ENGINE.lock().await;
-        ensure_cleanup_finished(&mut failed)?;
-        let job = get_or_create_job(&ENGINE_JOB, &JOB_INIT, Job::new)?;
+        ensure_cleanup_finished(&mut failed).map_err(super::not_created)?;
+        let job =
+            get_or_create_job(&ENGINE_JOB, &JOB_INIT, Job::new).map_err(super::not_created)?;
         spawn_assigned(cmd, |child| job.assign(child), &mut failed).await
     }
 
@@ -303,7 +329,7 @@ pub(crate) mod windows {
         super::hide_console(cmd.as_std_mut());
         // Also protect callers other than the GUI and cancellation during cleanup.
         cmd.kill_on_drop(true);
-        let child = cmd.spawn()?;
+        let child = cmd.spawn().map_err(super::not_created)?;
         // This intentionally follows D-01.8's direct-engine spawn/assign design.
         // An engine spawning descendants before assignment needs suspended spawn.
         if let Err(error) = assign(&child) {
@@ -785,7 +811,7 @@ pub(crate) mod linux_spawner {
                     // tokio registers the child's pipes and reaper with the
                     // runtime current on the spawning thread: the caller's.
                     let _runtime = runtime.enter();
-                    let _ = reply.send(cmd.spawn());
+                    let _ = reply.send(cmd.spawn().map_err(super::not_created));
                 }
             })?;
         Ok(SPAWNER.get_or_init(|| tx))

@@ -602,6 +602,14 @@ fn extension_field(field: &str) -> Option<(&str, &str)> {
     (valid_extension_id(id) && valid_name(key)).then_some((id, key))
 }
 
+/// A watch warning is a single, nonblank display line, with the same
+/// character and length limits as a stop headline.
+pub(crate) fn valid_warning(text: &str) -> bool {
+    text.len() <= MAX_HEADLINE * 4
+        && !text.trim().is_empty()
+        && check_text("warning", text, 1, MAX_HEADLINE).is_ok()
+}
+
 /// Why a provider's `text`, named `what`, is invalid, if it is: it holds
 /// fewer than `min` or more than `max` characters, or a character that is
 /// not `showable`, which Herd would otherwise write into a message, record
