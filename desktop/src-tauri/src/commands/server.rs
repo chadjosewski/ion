@@ -595,18 +595,30 @@ pub(crate) async fn check_config(
     purpose: Purpose,
     replacing: Option<ReplacedServer>,
 ) -> HerdResult<Decision> {
+    Ok(check_config_detailed(ext, config, purpose, replacing).await?.decision)
+}
+
+/// `check_config`, also returning what the desktop shows beside the
+/// decision: the proposals Herd applied and the launch record the
+/// admission providers decided on, when the check got that far.
+pub(crate) async fn check_config_detailed(
+    ext: &crate::launch_policy::Extensions,
+    config: ServerConfig,
+    purpose: Purpose,
+    replacing: Option<ReplacedServer>,
+) -> HerdResult<pipeline::Checked> {
     // Match admission ordering: report a rejected registration before machine
     // policy can misreport that same extension as absent from this build.
     if let Some(problem) = ext.problems.first() {
-        return Ok(crate::launch_policy::decision::registration_problem(problem));
+        return Ok(pipeline::Checked::only(crate::launch_policy::decision::registration_problem(problem)));
     }
     if purpose != Purpose::Save {
         if let Some(refusal) = crate::launch_policy::machine_policy::refusal(ext).await {
-            return Ok(refusal);
+            return Ok(pipeline::Checked::only(refusal));
         }
     }
     if !ext.wants_grammar() {
-        return Ok(Decision::admit());
+        return Ok(pipeline::Checked::only(Decision::admit()));
     }
     let launch_config = config.clone();
     let resolved = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
@@ -616,7 +628,7 @@ pub(crate) async fn check_config(
     .map_err(|_| HerdError::Server(PREPARE_TIMED_OUT.into()))?
     .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
     let request = Request { config, purpose, replacing };
-    Ok(pipeline::check(ext, Arc::new(resolved?), request).await)
+    Ok(pipeline::check_detailed(ext, Arc::new(resolved?), request).await)
 }
 
 /// The decision, if it is a refusal that blocks saving; nothing else stops a save.
@@ -651,21 +663,177 @@ pub(crate) fn save_gate(
     }
 }
 
+/// A launch check as the desktop shows it: the decision, flattened so that
+/// a client reading only the decision keeps working, then what Herd applied.
+#[derive(Debug, Serialize)]
+pub struct LaunchCheck {
+    #[serde(flatten)]
+    pub decision: Decision,
+    /// The advisors' proposals Herd applied, in launch order; Herd fills
+    /// this list, not a provider.
+    pub applied: Vec<pipeline::ShownProposal>,
+    /// The launch the admission providers decided on, secrets redacted;
+    /// absent when no provider checks launches or the check ended earlier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::launch_policy::LaunchRecord>,
+}
+
+impl From<pipeline::Checked> for LaunchCheck {
+    fn from(checked: pipeline::Checked) -> Self {
+        LaunchCheck { decision: checked.decision, applied: checked.applied, launch: checked.record }
+    }
+}
+
+/// `check_launch` on `slot`'s server: with `replacing_current` set, the
+/// running server counts as the one the launch replaces, which is what a
+/// restart would decide. It only reads the slot; nothing starts or stops.
+pub(crate) async fn check_launch_in(
+    ext: &crate::launch_policy::Extensions,
+    slot: &Mutex<ServerSlot>,
+    config: ServerConfig,
+    replacing_current: bool,
+) -> HerdResult<LaunchCheck> {
+    let replacing = if replacing_current { slot.lock().await.replaced() } else { None };
+    Ok(check_config_detailed(ext, config, Purpose::Check, replacing).await?.into())
+}
+
 /// What starting `config` would decide, for the UI to show while the user
 /// edits it. With `replacing_current` set, the running server counts as the
-/// one the launch replaces. Changes nothing.
+/// one the launch replaces: a preview of what a restart would choose. Changes
+/// nothing.
 #[tauri::command]
 pub async fn check_launch(
     state: State<'_, AppState>,
     config: ServerConfig,
     replacing_current: Option<bool>,
-) -> HerdResult<Decision> {
-    let replacing = if replacing_current == Some(true) {
-        state.server.lock().await.replaced()
-    } else {
-        None
+) -> HerdResult<LaunchCheck> {
+    check_launch_in(&state.extensions, &state.server, config, replacing_current == Some(true)).await
+}
+
+/// What tells the desktop to check an unchanged launch again: a key that
+/// changes when the engine program or a provider's recheck token does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaunchRecheck {
+    /// Opaque; compare it only for equality.
+    pub key: String,
+    /// Whether asking again can change the key. False with no launch policy
+    /// providers, and once every admission provider answers no token.
+    pub poll: bool,
+}
+
+/// The key `launch_recheck` returns for `engine`, the engine program's last
+/// read revision, and the providers' `tokens`.
+fn recheck_key(engine: &Option<Option<String>>, tokens: &pipeline::Recheck) -> LaunchRecheck {
+    let engine = match engine {
+        None => "?".to_string(),
+        Some(None) => "-".to_string(),
+        Some(Some(revision)) => format!("={revision}"),
     };
-    check_config(&state.extensions, config, Purpose::Check, replacing).await
+    LaunchRecheck {
+        key: crate::launch_policy::fingerprint(&(engine, &tokens.key)),
+        poll: tokens.poll,
+    }
+}
+
+/// `launch_recheck`'s reads of the engine revision, one at a time. A read
+/// that outlives its deadline keeps running on its blocking thread and
+/// records its answer when it returns; until then later asks start no other
+/// read and use the last answer, so slow storage neither piles up threads
+/// nor moves the key back and forth.
+#[derive(Default)]
+pub(crate) struct EngineReads {
+    /// The done flag of the latest read.
+    running: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// The last answer: None before the first; `Some(None)` when the engine
+    /// could not be found or read.
+    last: std::sync::Mutex<Option<Option<String>>>,
+}
+
+impl EngineReads {
+    /// Reads the revision with `engine`, waiting until `deadline` at most,
+    /// unless an earlier read is still running.
+    async fn read(
+        self: &Arc<Self>,
+        engine: impl FnOnce() -> Option<String> + Send + 'static,
+        deadline: tokio::time::Instant,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if running.as_ref().is_some_and(|done| !done.load(Ordering::Acquire)) {
+                return;
+            }
+            let done = Arc::new(AtomicBool::new(false));
+            *running = Some(Arc::clone(&done));
+            done
+        };
+        struct Finished(Arc<AtomicBool>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let reads = Arc::clone(self);
+        let task = tokio::task::spawn_blocking(move || {
+            // Dropped last: the answer is recorded before the read counts as done.
+            let _finished = Finished(done);
+            let revision = engine();
+            *reads.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(revision);
+        });
+        let _ = tokio::time::timeout_at(deadline, task).await;
+    }
+
+    fn last(&self) -> Option<Option<String>> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// The engine program a launch would run now, as its path, size and
+/// modification time, so that a new build in its place checks launches
+/// again; None when it cannot be found or read.
+fn engine_revision() -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let settings = crate::commands::settings::get_settings_sync().ok()?;
+        let path = crate::engine::llamacpp::find_llama_server(settings.llama_server_path.as_deref())?;
+        let metadata = std::fs::metadata(&path).ok()?;
+        let modified = metadata.modified().ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        Some(format!("{}|{}|{modified}", path.display(), metadata.len()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
+}
+
+/// `launch_recheck` for `ext`, with `engine` reading the engine revision
+/// through `reads`, each answer waited for until `deadline`. With no
+/// provider that checks launches, nothing is read and nothing changes, so
+/// the desktop asks once and stops.
+pub(crate) async fn launch_recheck_by(
+    ext: &crate::launch_policy::Extensions,
+    reads: &Arc<EngineReads>,
+    engine: impl FnOnce() -> Option<String> + Send + 'static,
+    deadline: tokio::time::Instant,
+) -> LaunchRecheck {
+    if !ext.wants_grammar() {
+        return LaunchRecheck { key: String::new(), poll: false };
+    }
+    let ((), tokens) = tokio::join!(reads.read(engine, deadline), pipeline::recheck(ext, deadline));
+    recheck_key(&reads.last(), &tokens)
+}
+
+/// Whether the desktop should check an unchanged launch again: ask this
+/// while a launch form is open, every few seconds while `poll` is true and
+/// once more when the Herd window regains focus, and check again when `key`
+/// changes. Changes nothing; a slow provider answer never makes that
+/// provider busy for launches.
+#[tauri::command]
+pub async fn launch_recheck(state: State<'_, AppState>) -> HerdResult<LaunchRecheck> {
+    let deadline = tokio::time::Instant::now() + pipeline::TOKEN_TIMEOUT;
+    Ok(launch_recheck_by(&state.extensions, &state.engine_reads, engine_revision, deadline).await)
 }
 
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
@@ -1821,6 +1989,103 @@ mod tests {
             .unwrap()
             .port();
         ensure_port_free("127.0.0.1", port).await.unwrap();
+    }
+
+    fn running_slot() -> (Mutex<ServerSlot>, oneshot::Receiver<StopMode>, watch::Sender<bool>) {
+        let (kill_tx, kill_rx) = oneshot::channel();
+        let (exited_tx, exited) = watch::channel(false);
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/m/x.gguf", "host": "127.0.0.1", "port": 8080})).unwrap();
+        let record = crate::engine::launch::assemble(&crate::engine::launch::test_resolved()).record;
+        let slot = ServerSlot {
+            last_id: 7,
+            current: Some(ServerHandle {
+                id: 7, pid: Some(4242), windows_creation_time: None,
+                #[cfg(target_os = "linux")]
+                process_pin: None,
+                config, launch: Some(Arc::new(record)), phase: ServerPhase::Ready, stop_error: None,
+                kill_tx: Some(kill_tx), stop_reason: None, exited,
+            }),
+            last_stop: None,
+        };
+        (Mutex::new(slot), kill_rx, exited_tx)
+    }
+
+    #[tokio::test]
+    async fn a_restart_preview_reads_the_running_server_and_changes_nothing() {
+        let (slot, mut kill_rx, _exited) = running_slot();
+        let before = serde_json::to_value(slot.lock().await.snapshot()).unwrap();
+        let config = slot.lock().await.current.as_ref().unwrap().config.clone();
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        for replacing in [true, false] {
+            let check = check_launch_in(&ext, &slot, config.clone(), replacing).await.unwrap();
+            // With no provider nothing is resolved: free Herd shows nothing new.
+            assert_eq!(serde_json::to_value(&check).unwrap(),
+                serde_json::json!({"outcome": "admit", "transient": false, "blocks_save": false, "headline": "", "findings": [], "actions": [], "working": [], "applied": []}));
+        }
+        let guard = slot.lock().await;
+        assert_eq!(serde_json::to_value(guard.snapshot()).unwrap(), before, "the running server is untouched");
+        let handle = guard.current.as_ref().unwrap();
+        assert!(handle.kill_tx.is_some() && handle.phase == ServerPhase::Ready);
+        assert!(matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)), "no stop was requested");
+        assert_eq!(guard.replaced().map(|server| server.server_id), Some(7), "a restart would replace the running server");
+    }
+
+    #[tokio::test]
+    async fn the_recheck_key_follows_the_engine_and_stays_put_without_providers() {
+        let none = crate::launch_policy::Extensions::none().without_machine_policy();
+        let reads = Arc::new(EngineReads::default());
+        let soon = || tokio::time::Instant::now() + pipeline::TOKEN_TIMEOUT;
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = read.clone();
+        let free = launch_recheck_by(&none, &reads, move || { seen.store(true, std::sync::atomic::Ordering::SeqCst); Some("x".into()) }, soon()).await;
+        assert_eq!(free, LaunchRecheck { key: String::new(), poll: false });
+        assert!(!read.load(std::sync::atomic::Ordering::SeqCst), "free Herd reads no engine revision");
+        let ext = none.with_admission(Arc::new(RecheckPolicy));
+        let at = |engine: &'static str| launch_recheck_by(&ext, &reads, move || Some(engine.to_string()), soon());
+        let (first, again, rebuilt) = (at("/e/llama-server|10|1").await, at("/e/llama-server|10|1").await, at("/e/llama-server|11|2").await);
+        assert_eq!(first, again, "an unchanged engine keeps the key");
+        assert_ne!(first.key, rebuilt.key, "a new build in the same place moves the key");
+        assert!(!first.poll, "a provider with no token is asked once");
+        assert!(!first.key.contains("llama-server"), "the key is opaque");
+        let missing = launch_recheck_by(&ext, &reads, || None, soon()).await;
+        assert_ne!(missing.key, rebuilt.key, "an engine that went away moves the key");
+    }
+
+    struct RecheckPolicy;
+    impl crate::launch_policy::Provider for RecheckPolicy { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { 3 } }
+    impl crate::launch_policy::Admission for RecheckPolicy { fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision { Decision::admit() } }
+
+    #[tokio::test]
+    async fn a_slow_engine_read_keeps_the_key_and_starts_no_second_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy().with_admission(Arc::new(RecheckPolicy));
+        let reads = Arc::new(EngineReads::default());
+        let shortly = || tokio::time::Instant::now() + Duration::from_millis(50);
+        let known = launch_recheck_by(&ext, &reads, || Some("/e/llama-server|10|1".into()), shortly()).await;
+        // A read on slow storage outlives its deadline: the last answer stands.
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let slow = launch_recheck_by(&ext, &reads, move || {
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            Some("/e/llama-server|11|2".into())
+        }, shortly()).await;
+        assert_eq!(slow, known, "a late read neither moves the key nor reads as a missing engine");
+        // While it runs, no other read starts, so polls pile up no blocking threads.
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let meanwhile = launch_recheck_by(&ext, &reads, move || { flag.store(true, Ordering::SeqCst); None }, shortly()).await;
+        assert_eq!(meanwhile, known);
+        assert!(!ran.load(Ordering::SeqCst), "no second read while the first one runs");
+        // Once it returns, its answer counts: the next ask reports the new build.
+        release.send(()).unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            let now = launch_recheck_by(&ext, &reads, || Some("/e/llama-server|11|2".into()), shortly()).await;
+            if now != known {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "the slow read never finished");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Why servers are forked on one long-lived thread: the death signal

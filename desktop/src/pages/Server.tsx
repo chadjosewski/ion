@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Decision, type DecisionAction, type PlatformInfo, type ServerConfig } from "../api/tauri";
 import { BindConfirmation, NonLoopbackWarning } from "../components/BindConfirmation";
 import { isBindConfirmation, isLoopbackHost } from "../lib/bindGuard";
-import { DecisionPanel, StopReasonPanel } from "../components/DecisionPanel";
+import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
+import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../components/HerdDefaults";
+import { blankFieldsNote, proposalHints, showsRestartPreview } from "../lib/fieldStates";
 import { checkKey } from "../lib/launchCheck";
 import { applyAction, applyPatches, blocksSave, blocksStart, fieldMarks, isRefused } from "../lib/launchPolicy";
 import { IntField, PORT, useInvalidFields } from "../components/IntField";
@@ -126,6 +128,7 @@ export function Server() {
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const platform = useAppStore((s) => s.platform);
   const isLlama = platform?.engine === "llamacpp";
+  const features = useLaunchPolicyFeatures();
 
   const logsBoxRef = useRef<HTMLDivElement>(null);
   // Follow new output only while the reader is at the bottom of the logs.
@@ -150,8 +153,18 @@ export function Server() {
     setStartResult(decision ? { key: decisionKey, decision } : null);
   };
   const managed = server.phase !== "stopped";
-  const policy = useLaunchCheck(config, { enabled: !managed && !pathsBusy, revision: `${pathsRevision}:${settingsRevision}` });
-  const marks = fieldMarks(startDecision ?? policy.decision);
+  // While Herd runs a server, a provider that checks launches previews what a restart would
+  // choose; nothing stops. Free Herd runs no check then, as before.
+  const policy = useLaunchCheck(config, {
+    enabled: !pathsBusy && (!managed || showsRestartPreview(features)),
+    revision: `${pathsRevision}:${settingsRevision}`,
+    replacingCurrent: managed,
+  });
+  // A restart preview describes no field of the running server and blocks no save: it shows
+  // only in the restart panels.
+  const startCheck = managed ? null : policy.decision;
+  const marks = fieldMarks(startDecision ?? startCheck);
+  const hints = proposalHints(startCheck?.applied);
   const onAction = async (action: DecisionAction) => {
     const current = useAppStore.getState();
     if (current.serverBusy || current.pathsBusy || current.serverConfig !== config) return;
@@ -418,7 +431,10 @@ export function Server() {
           onCancel={() => setConfirmation(null)} />
       )}
 
-      {policy.decision && <DecisionPanel decision={policy.decision} onAction={onAction} onRecheck={policy.recheck} busy={busy || savingPreset} />}
+      {isLlama && <HerdDefaultsNotice />}
+      {managed && <RestartPreview check={policy.decision} running={server.launch} />}
+      {policy.decision && <DecisionPanel decision={policy.decision} onAction={managed ? undefined : onAction} onRecheck={policy.recheck} busy={busy || savingPreset}
+        context={managed ? RESTART_CONTEXT : undefined} />}
       {startDecision && <DecisionPanel decision={startDecision} onAction={onAction} busy={busy || savingPreset} />}
 
       {display === "autostart" && (
@@ -499,7 +515,7 @@ export function Server() {
               )}
             </div>
 
-            {selectedModel && <ServerContextSummary model={selectedModel} config={config} />}
+            {selectedModel && <ServerContextSummary model={selectedModel} config={config} applied={startCheck?.applied} />}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -541,8 +557,9 @@ export function Server() {
                 onChange={setConfig}
                 onValidity={reportValidity}
                 disabled={locked}
-                note="Blank fields use the defaults from Settings. Saved with presets."
+                note={blankFieldsNote("Blank fields use the defaults from Settings. Saved with presets.", features)}
                 marks={marks}
+                hints={hints}
               />
             )}
             {platform?.engine === "mlx" && <MlxOptionsFields options={config} onChange={(patch) => setConfig({ ...config, ...patch })}
@@ -605,7 +622,7 @@ export function Server() {
             {savePresetName === null ? (
               <button
                 onClick={() => setSavePresetName("")}
-                disabled={pathsBusy || savingPreset || !config.model_path || hasInvalid || blocksSave(policy.decision)}
+                disabled={pathsBusy || savingPreset || !config.model_path || hasInvalid || blocksSave(startCheck)}
                 className="w-full px-4 py-2 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700"
               >
                 Save current config as preset
@@ -623,7 +640,7 @@ export function Server() {
                 />
                 <button
                   onClick={() => handleSavePreset()}
-                  disabled={pathsBusy || savingPreset || currentConfirmation !== null || hasInvalid || blocksSave(policy.decision)}
+                  disabled={pathsBusy || savingPreset || currentConfirmation !== null || hasInvalid || blocksSave(startCheck)}
                   className="px-3 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded"
                 >
                   Save

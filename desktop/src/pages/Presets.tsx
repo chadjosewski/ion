@@ -9,6 +9,8 @@ import { ExtensionControls } from "../components/ExtensionControls";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { DecisionPanel } from "../components/DecisionPanel";
 import { useLaunchCheck } from "../components/useLaunchCheck";
+import { useLaunchPolicyFeatures } from "../components/HerdDefaults";
+import { blankFieldsNote, proposalHints } from "../lib/fieldStates";
 import { applyAction, applyPatches, blocksSave, fieldMarks, formConfig, isRefused, presetConfig, presetForm, type PresetForm } from "../lib/launchPolicy";
 import { launchPreset, startPreviousConfig } from "../lib/presetLaunch";
 import { useAppStore } from "../store/appStore";
@@ -39,6 +41,7 @@ export function Presets() {
   const isMlx = useAppStore((s) => s.platform?.engine === "mlx");
   const settingsRevision = useAppStore((s) => s.settingsRevision);
   const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
+  const features = useLaunchPolicyFeatures();
 
   const [form, setForm] = useState<PresetForm | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -426,8 +429,9 @@ export function Presets() {
                 options={form}
                 onChange={(patch) => setForm({ ...form, ...patch })}
                 onValidity={reportValidity}
-                note="Blank fields use the defaults from Settings."
+                note={blankFieldsNote("Blank fields use the defaults from Settings.", features)}
                 marks={formMarks}
+                hints={proposalHints(formCheck.decision?.applied)}
               />
             )}
             {isMlx && <MlxOptionsFields options={form} onChange={(patch) => setForm({ ...form, ...patch })}

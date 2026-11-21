@@ -240,6 +240,8 @@ pub struct AppState {
     pub stop_lock: Mutex<()>,
     /// The launch policy providers Herd runs with.
     pub(crate) extensions: Extensions,
+    /// `launch_recheck`'s engine revision reads, one at a time.
+    pub(crate) engine_reads: Arc<crate::commands::server::EngineReads>,
 }
 
 impl AppState {
@@ -249,6 +251,7 @@ impl AppState {
             path_change_lock: Arc::new(Mutex::new(())),
             stop_lock: Mutex::new(()),
             extensions,
+            engine_reads: Arc::default(),
         }
     }
 }

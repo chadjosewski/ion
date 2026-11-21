@@ -12,11 +12,19 @@ interface Props {
   note: string;
   /** Launch check findings by field name. */
   marks?: Record<string, string>;
+  /** Values a launch policy extension chose for blank fields, with their reasons, by field name. */
+  hints?: Record<string, string>;
+}
+
+/** A value chosen for a blank field, under it: one line, the full text on hover. */
+function Hint({ text }: { text?: string }) {
+  if (!text) return null;
+  return <div className="text-[10px] text-cyan-400 mt-1 truncate" title={text}>{text}</div>;
 }
 
 /** Per-launch llama.cpp options for the Server page and presets. Blank fields
  *  fall back to Settings, whose values show as placeholders. */
-export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note, marks }: Props) {
+export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note, marks, hints }: Props) {
   const [defaults, setDefaults] = useState<Settings | null>(null);
 
   useEffect(() => {
@@ -39,6 +47,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             disabled={disabled}
             mark={marks?.ctx_size}
           />
+          {options.ctx_size == null && <Hint text={hints?.ctx_size} />}
         </div>
         <div>
           <label className="text-[11px] text-zinc-400 block mb-1.5">GPU layers</label>
@@ -52,6 +61,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             disabled={disabled}
             mark={marks?.n_gpu_layers}
           />
+          {options.n_gpu_layers == null && <Hint text={hints?.n_gpu_layers} />}
         </div>
         <div>
           <label className="text-[11px] text-zinc-400 block mb-1.5">Threads</label>
@@ -65,6 +75,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             disabled={disabled}
             mark={marks?.threads}
           />
+          {options.threads == null && <Hint text={hints?.threads} />}
         </div>
       </div>
       <div>

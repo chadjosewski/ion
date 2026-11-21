@@ -283,6 +283,32 @@ pub(crate) async fn invoke_ext(
     }
 }
 
+/// What the registered launch policy providers can do, so the desktop shows
+/// only what applies: with none registered, nothing new appears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LaunchPolicyFeatures {
+    /// A registered advisor declares a surface version whose proposals may
+    /// replace Herd defaults: the desktop then marks them, offers Keep and
+    /// shows the one-time notice.
+    pub replaces_herd_defaults: bool,
+    /// A registered provider checks launches, or one failed registration so
+    /// that every launch is refused: only then does the Server page preview
+    /// what a restart of a running server would choose.
+    pub checks_launches: bool,
+}
+
+pub(crate) fn features_of(ext: &Extensions) -> LaunchPolicyFeatures {
+    LaunchPolicyFeatures {
+        replaces_herd_defaults: ext.replaces_herd_defaults(),
+        checks_launches: ext.wants_grammar() || !ext.problems.is_empty(),
+    }
+}
+
+#[tauri::command]
+pub fn get_launch_policy_features(state: State<'_, AppState>) -> LaunchPolicyFeatures {
+    features_of(&state.extensions)
+}
+
 /// The controls that launch policy extensions add, for a scope.
 #[tauri::command]
 pub async fn list_controls(
@@ -308,6 +334,22 @@ mod tests {
             stopped_at: "2026-11-15T12:00:00Z".into(),
             reason: StopReason::new("Example stop."),
         }
+    }
+    #[test]
+    fn features_show_nothing_new_without_providers_that_check_launches() {
+        use crate::launch_policy::{Admission, LaunchAdvisor, LaunchView, Proposal, Provider};
+        struct At(u32);
+        impl Provider for At { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { self.0 } }
+        impl LaunchAdvisor for At { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { Vec::new() } }
+        impl Admission for At { fn decide(&self, _: &LaunchView) -> crate::launch_policy::Decision { crate::launch_policy::Decision::admit() } }
+        let json = |ext: &Extensions| serde_json::to_value(features_of(ext)).unwrap();
+        assert_eq!(json(&Extensions::none()), json!({"replaces_herd_defaults": false, "checks_launches": false}));
+        assert_eq!(json(&Extensions::none().with_admission(Arc::new(At(2)))), json!({"replaces_herd_defaults": false, "checks_launches": true}));
+        assert_eq!(json(&Extensions::none().with_advisor(Arc::new(At(2)))), json!({"replaces_herd_defaults": false, "checks_launches": true}));
+        assert_eq!(json(&Extensions::none().with_advisor(Arc::new(At(3)))), json!({"replaces_herd_defaults": true, "checks_launches": true}));
+        let rejected = Extensions::none().with_admission(Arc::new(At(999)));
+        assert!(!rejected.problems.is_empty());
+        assert_eq!(json(&rejected), json!({"replaces_herd_defaults": false, "checks_launches": true}), "every launch is refused, so a restart preview says so");
     }
     #[tokio::test]
     async fn stop_status_compares_the_launch_and_retains_old_records() {

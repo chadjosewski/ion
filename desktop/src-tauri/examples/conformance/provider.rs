@@ -66,7 +66,10 @@ impl Admission for Conformance { fn decide(&self, launch: &LaunchView) -> Decisi
         Some(Err(_)) => Decision::refuse("Conformance preview refused a proposal Herd applied."),
         None => Decision::refuse("Conformance advisor was not asked before admission."),
     },
-    _ => Decision::admit() } } }
+    _ => Decision::admit() } }
+    // The desktop polls this while a launch form is open; the launcher never asks. The
+    // version 3 provider answers a fixed token, the version 2 one keeps the default.
+    fn recheck_token(&self) -> Option<u64> { (self.version >= 3).then_some(1) } }
 impl LaunchAdvisor for Conformance { fn propose(&self, launch: &LaunchView) -> Vec<Proposal> {
     if self.mode != "propose" {
         return vec![Proposal::new("--threads", vec!["1".into()], "Conformance help recovery.")];

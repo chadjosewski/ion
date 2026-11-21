@@ -67,12 +67,24 @@ export function estimateContext(model: LocalModel, hardware: HardwareInfo | null
   return { tokens, detail: `One conversation, full model offload, ${precision}; subtracts model files and ${ (reserve / GIB).toFixed(1) } GiB runtime headroom from ${ (free / GIB).toFixed(1) } GiB free. Cache compression or sliding windows may fit more; parallel requests, extra models or higher cache precision may fit less. Not applied to the server or guaranteed.` };
 }
 
+/** How the server context comes about. `chosen` is the value a launch policy extension's applied
+ *  proposal gives the context, which a launch uses in place of a blank field's default;
+ *  `herdDefault` says the Settings value still holds Herd's shipped default, and is set only
+ *  when the page shows Herd-default marks. */
 export function serverContext(config: ServerConfig, settings: Settings | null,
-  platform: PlatformInfo | null): string {
+  platform: PlatformInfo | null, from: { chosen?: string | null; herdDefault?: boolean } = {}): string {
   if (!platform) return "Waiting for engine information";
   if (platform.engine === "mlx") return "Grows with the conversation (MLX)";
+  if (from.chosen) {
+    const tokens = Number(from.chosen);
+    const value = Number.isInteger(tokens) && tokens > 0 ? `${tokens.toLocaleString()} tokens` : from.chosen;
+    return `${value} chosen by a launch policy extension`;
+  }
   if (!settings) return "Waiting for Settings defaults";
   const context = config.ctx_size ?? settings.ctx_size;
+  if (config.ctx_size == null && from.herdDefault && valid(context) && !(settings.extra_args?.trim() || config.extra_args?.trim())) {
+    return `${context.toLocaleString()} tokens requested (Herd default)`;
+  }
   if (config.extra_args?.trim() || settings.extra_args?.trim()) {
     const configured = valid(context) ? `${context.toLocaleString()} tokens configured` : "Engine-selected";
     return `${configured}; extra arguments may override context`;

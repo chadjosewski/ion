@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { api, type HardwareInfo, type LocalModel, type PlatformInfo, type ServerConfig, type Settings } from "../api/tauri";
+import { api, type AppliedProposal, type HardwareInfo, type LocalModel, type PlatformInfo, type ServerConfig, type Settings } from "../api/tauri";
 import { estimateContext, serverContext, weightFitWarning } from "../lib/contextCapacity";
+import { proposedValue, showsHerdDefaults } from "../lib/fieldStates";
+import { useHerdDefaults, useLaunchPolicyFeatures } from "./HerdDefaults";
 import { useAppStore } from "../store/appStore";
 
 /** One snapshot per page, not one hardware probe per model row. */
@@ -34,9 +36,17 @@ interface Props {
   hardware: HardwareInfo | null;
   platform: PlatformInfo | null;
   running: boolean;
+  /** A launch policy extension chose the context, so this estimate does not apply. */
+  chosen?: boolean;
 }
 
 export function MemoryContextEstimate(props: Props) {
+  if (props.chosen) {
+    return <div className="text-[11px] text-zinc-400 mt-1">
+      <span className="text-zinc-300">Estimated memory fit: </span>Not used
+      <div className="text-[10px] text-zinc-500 mt-0.5">A launch policy extension chose the server context above; its reason is shown under the context field.</div>
+    </div>;
+  }
   const estimate = estimateContext(props.model, props.hardware, props.platform, props.running);
   const warning = weightFitWarning(props.model, props.hardware, props.platform);
   return <div className="text-[11px] text-zinc-400 mt-1">
@@ -47,12 +57,18 @@ export function MemoryContextEstimate(props: Props) {
   </div>;
 }
 
-export function ServerContextSummary({ model, config }: { model: LocalModel; config: ServerConfig }) {
+export function ServerContextSummary({ model, config, applied }: { model: LocalModel; config: ServerConfig; applied?: AppliedProposal[] }) {
   const capacity = useContextCapacity();
+  const features = useLaunchPolicyFeatures();
+  const defaults = useHerdDefaults(showsHerdDefaults(features));
+  const herdDefault = showsHerdDefaults(features) && capacity.settings?.ctx_size != null
+    && defaults?.fields.ctx_size === capacity.settings.ctx_size;
+  const chosen = config.ctx_size == null ? proposedValue(applied, "ctx_size") : null;
+  const context = serverContext(config, capacity.settings, capacity.platform, { chosen, herdDefault });
   return <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3 space-y-2">
     <div className="text-[11px] text-zinc-400">Model context: <span className="text-zinc-200">{model.context_length ? `${model.context_length.toLocaleString()} tokens` : "Unknown"}</span></div>
-    <div className="text-[11px] text-zinc-400">Server context: <span className="text-zinc-200">{serverContext(config, capacity.settings, capacity.platform)}</span></div>
-    <MemoryContextEstimate model={model} {...capacity} />
+    <div className="text-[11px] text-zinc-400">Server context: <span className="text-zinc-200">{context}</span></div>
+    <MemoryContextEstimate model={model} {...capacity} chosen={!!chosen} />
     <p className="text-[10px] text-zinc-500">Context includes the prompt and reply. Model context comes from metadata; optional extensions are not included. {capacity.platform?.engine === "mlx" ? "MLX does not reserve a fixed context from free memory. Output-token limits do not set the context window." : "The engine’s final allocation can differ with offload, parallel requests, cache options and available memory."}</p>
   </div>;
 }

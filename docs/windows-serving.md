@@ -19,7 +19,9 @@ or legacy Linux installations. Doctor reads the actual executable's version and
 CUDA devices; a different build produces a warning.
 
 New Windows settings use a 16,384-token context and let a capable engine fit GPU
-layers. Without advertised `--fit` support, unset GPU layers fall back to 999.
+layers. The 16,384 value is a Herd default: a launch policy extension built for surface
+version 3 or later may choose another context for one launch while Settings still holds it
+(see [Herd defaults](settings-and-paths.md#herd-defaults)). Without advertised `--fit` support, unset GPU layers fall back to 999.
 Existing settings and presets retain their selected values. Configurable paths
 and the Roaming bootstrap are preserved; see [settings and paths](settings-and-paths.md).
 
