@@ -23,13 +23,23 @@ pub(crate) use record::fingerprint;
 pub use slots::{
     Admission, ChoiceOption, ControlCatalog, ControlDescriptor, ControlKind, ControlScope,
     EndSignal, ExtCommandSpec, ExtensionCommands, ExtensionValues, Extensions, LaunchAdvisor,
-    LaunchView, MinRole, Proposal, Provider, Purpose, ReplacedServer, RestartLabel, RuntimeWatch,
-    WatchContext, WatchEnd,
+    LaunchView, MinRole, PreviewError, Proposal, Provider, Purpose, ReplacedServer, RestartLabel,
+    RuntimeWatch, WatchContext, WatchEnd,
 };
 pub use stop_record::PolicyStop;
 pub use lifecycle::{EngineProcess, LaunchEnd, LaunchLifecycle, PreparedStart};
 
-pub const SURFACE_VERSION: u32 = 2;
+/// The newest launch policy surface version this Herd supports. Version 3
+/// records a Settings value that still holds Herd's shipped default as
+/// [`Provenance::HerdDefault`] and lets a launch advisor replace it.
+/// Providers that declare an earlier version keep the earlier surface: they
+/// see such a value as Settings, and an advisor's proposal for any option
+/// the launch already sets is refused.
+pub const SURFACE_VERSION: u32 = 3;
+
+/// The first surface version whose providers see Herd defaults, and whose
+/// advisors may replace them.
+pub(crate) const REPLACES_HERD_DEFAULTS: u32 = 3;
 
 /// How long Herd waits for a provider's answer.
 pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -87,6 +97,11 @@ mod tests {
         assert!(bad.problems.len() == 2 && bad.admission.is_empty() && bad.watches.is_empty(), "rejected providers are not registered");
         assert_eq!(Extensions::none().with_watch(Arc::new(Named("herd", 1))).problems.len(), 1, "herd names Herd's own stops");
         assert!(Extensions::none().is_empty() && !Extensions::none().wants_grammar());
+        // Advisors built for the earlier surface still register, each keeping the version it declared.
+        let both = Extensions::none().with_advisor(Arc::new(Named("example.v2", 2))).with_advisor(Arc::new(Named("example.v3", 3)));
+        assert_eq!(SURFACE_VERSION, 3);
+        assert!(both.problems.is_empty());
+        assert_eq!(both.advisors.iter().map(|a| (a.id.as_str(), a.version)).collect::<Vec<_>>(), [("example.v2", 2), ("example.v3", 3)]);
     }
     #[test]
     fn a_watch_context_sees_its_server_end() {

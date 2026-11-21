@@ -69,6 +69,12 @@ assert.deepEqual(applyAction(config, { label: "Both", patch: [{ field: "port", v
   { config: { ...config, port: 9090 }, settings: [{ field: "threads", value: 4 }] });
 assert.equal(stableKey({ b: 1, a: [1, { d: 2, c: 3 }] }), stableKey({ a: [1, { c: 3, d: 2 }], b: 1 }));
 assert.equal(PROVENANCE_LABEL.extra_args_launch, "Extra arguments");
+assert.equal(PROVENANCE_LABEL.herd_default, "Herd default");
+// A finding on a Herd default marks its field and writes its action to Settings, as for Settings.
+const herdDefault = { ...refusal, findings: [{ ...refusal.findings[0], field: "ctx_size", provenance: "herd_default" }],
+  actions: [{ label: "Use 8,192", patch: [{ field: "settings/ctx_size", value: 8192 }] }] };
+assert.deepEqual(fieldMarks(herdDefault), fieldMarks({ ...herdDefault, findings: [{ ...herdDefault.findings[0], provenance: "settings" }] }));
+assert.deepEqual(applyAction(config, herdDefault.actions[0]), { config, settings: [{ field: "ctx_size", value: 8192 }] });
 const { api } = await load("src/api/tauri.ts");
 await api.checkLaunch(config, true);
 assert.equal(calls.at(-1).command, "check_launch");

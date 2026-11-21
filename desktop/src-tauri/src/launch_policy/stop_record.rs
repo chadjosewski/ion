@@ -133,19 +133,24 @@ pub(crate) fn latch(record: Result<Option<PolicyStop>, String>, fingerprint: &st
 
 /// The fingerprint the launcher latches on: what Herd would start, with the
 /// preset's and Settings' extension values (control settings, never keys).
+/// A Herd-default group is hashed as the Settings group it is, so recording
+/// which Settings values hold Herd's defaults, keeping one or restoring one
+/// at the same value leaves the fingerprint, and any recorded stop, as it was.
 pub(crate) fn launch_fingerprint(
     record: &super::LaunchRecord,
     preset: &super::ExtensionValues,
     settings: &super::ExtensionValues,
 ) -> String {
-    super::fingerprint(&(record, preset, settings))
+    let mut record = record.clone();
+    record.herd_defaults_as_settings();
+    super::fingerprint(&(&record, preset, settings))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::TempDir;
-    use crate::launch_policy::{ExtensionValues, LaunchRecord};
+    use crate::launch_policy::{ExtensionValues, LaunchRecord, Provenance};
 
     #[test]
     fn the_latch_fingerprint_covers_extension_values() {
@@ -154,6 +159,28 @@ mod tests {
         assert_eq!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &none, &none));
         assert_ne!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &some, &none));
         assert_ne!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &none, &some));
+    }
+
+    #[test]
+    fn a_herd_default_is_fingerprinted_exactly_as_settings() {
+        use crate::launch_policy::RecordedArgs;
+        let none = ExtensionValues::new();
+        let with = |provenance| {
+            let mut record = LaunchRecord::default();
+            record.args = vec![RecordedArgs::new(Provenance::Herd, vec!["--port".into(), "8080".into()]),
+                RecordedArgs::new(provenance, vec!["--ctx-size".into(), "8192".into()])];
+            record
+        };
+        let settings = launch_fingerprint(&with(Provenance::Settings), &none, &none);
+        // The fingerprint a stop recorded before the marker existed.
+        assert_eq!(settings, crate::launch_policy::fingerprint(&(&with(Provenance::Settings), &none, &none)));
+        assert_eq!(launch_fingerprint(&with(Provenance::HerdDefault), &none, &none), settings);
+        // Every other source still counts.
+        for other in [Provenance::Launch, Provenance::ExtraArgsSettings, Provenance::Extension] {
+            assert_ne!(launch_fingerprint(&with(other), &none, &none), settings, "{other:?}");
+        }
+        let stop = PolicyStop { version: 1, fingerprint: settings, stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        assert!(matches!(latch(Ok(Some(stop)), &launch_fingerprint(&with(Provenance::HerdDefault), &none, &none)), Latch::Stopped(_)));
     }
 
     #[test]

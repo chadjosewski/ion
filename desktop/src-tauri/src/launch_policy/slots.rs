@@ -9,9 +9,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::decision::valid_extension_id;
+use crate::engine::launch::{assemble_with, resolved_from_view, ProposalError, Resolved};
 use super::{
     Decision, LaunchRecord, OptionGrammar, Provenance, ServerConfig, StopReason, PROVIDER_TIMEOUT,
-    SURFACE_VERSION,
+    REPLACES_HERD_DEFAULTS, SURFACE_VERSION,
 };
 
 /// What every provider declares about itself.
@@ -21,11 +22,22 @@ pub trait Provider: Send + Sync + 'static {
     /// or digit. `herd` is reserved for Herd itself.
     fn extension_id(&self) -> &str;
     /// The launch policy surface version the provider was built for, from 1
-    /// to [`SURFACE_VERSION`].
+    /// to [`SURFACE_VERSION`]. Herd applies that version's rules and views
+    /// to the provider. Return the version as a number the provider was
+    /// written and tested against, not [`SURFACE_VERSION`]: that constant
+    /// grows with Herd, so a provider returning it takes on each new
+    /// version's rules when it is rebuilt, without a change of its own.
     fn surface_version(&self) -> u32;
 }
 
 /// Proposes values for options a launch leaves unset.
+///
+/// Herd refuses the launch when a proposal names an option the launch
+/// already sets. An advisor that declares surface version 3 or later may
+/// also propose an option that only [`Provenance::HerdDefault`] groups set:
+/// Herd then drops those groups and notes the replaced words with the
+/// proposal. Every other source, environment variables included, is refused
+/// at every version. [`LaunchView::preview`] shows the result in advance.
 pub trait LaunchAdvisor: Provider {
     /// Return proposals for options the launch has not set. Herd validates them.
     fn propose(&self, launch: &LaunchView) -> Vec<Proposal>;
@@ -86,9 +98,100 @@ pub struct LaunchView {
     pub settings: ExtensionValues,
     /// When Herd stops waiting for this call.
     pub deadline: Instant,
+    /// What Herd assembled `record` from, on the view it gives advisors.
+    assembly: Option<Assembly>,
 }
 
+/// The resolved launch behind a view, so that a preview assembles exactly as
+/// Herd does. It holds the real command words, so it is never shown.
+#[derive(Clone)]
+pub(crate) struct Assembly(pub(crate) Arc<Resolved>);
+
+impl std::fmt::Debug for Assembly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Assembly")
+    }
+}
+
+/// Why Herd would not apply a previewed proposal: what Herd's refusal of the
+/// launch would name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PreviewError {
+    /// The proposed option.
+    pub option: String,
+    /// Why it cannot be applied, as the refusal words it.
+    pub why: String,
+}
+
+impl std::fmt::Display for PreviewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.option, self.why)
+    }
+}
+
+impl std::error::Error for PreviewError {}
+
 impl LaunchView {
+    /// The launch record Herd would assemble if `advisor` answered this view
+    /// with `proposals`, or why Herd would refuse them. It checks the answer
+    /// as Herd checks one advisor's answer (size, form, repeated options) and
+    /// applies it under the rule of the surface version `advisor` declares:
+    /// each proposal joins as its own [`Provenance::Extension`] group before
+    /// the Extra arguments, in order, and from version 3 a proposal for an
+    /// option only Herd defaults set replaces them. It has no side effects,
+    /// calls no provider and does not consider other advisors' proposals.
+    ///
+    /// On the view Herd gives an advisor, and when no other advisor proposes
+    /// anything, this is exactly the record the admission providers then
+    /// see, as a provider at `advisor`'s version is given it (before version
+    /// 3, Herd defaults are described as Settings). On any other view, such
+    /// as one built with [`LaunchView::new`], the launch is taken from
+    /// `record`, `grammar` and `engine`.
+    pub fn preview<P: Provider + ?Sized>(&self, advisor: &P, proposals: &[Proposal]) -> Result<LaunchRecord, PreviewError> {
+        let error = |e: ProposalError| PreviewError { option: e.option, why: e.why.to_string() };
+        let (id, version) = (advisor.extension_id(), advisor.surface_version());
+        let applied = super::pipeline::answer(id, version, proposals.to_vec()).map_err(error)?;
+        let applied = super::pipeline::merged(applied).map_err(error)?;
+        let resolved = match &self.assembly {
+            Some(Assembly(resolved)) => assemble_with(resolved, &applied),
+            None => assemble_with(&resolved_from_view(self), &applied),
+        };
+        let mut record = resolved.map(|launch| launch.record).map_err(error)?;
+        // Described as an advisor at this version is given launch records.
+        if version < REPLACES_HERD_DEFAULTS {
+            record.herd_defaults_as_settings();
+        }
+        Ok(record)
+    }
+
+    /// `view` as Herd gives it to a provider that declares surface
+    /// `version`. Before version 3 a launch record had no
+    /// [`Provenance::HerdDefault`] groups, so for such a provider each one,
+    /// in `record` and in the replaced server's record, is the Settings group
+    /// it is: the provider sees what it saw before Herd recorded defaults.
+    pub(crate) fn for_surface(view: &Arc<LaunchView>, version: u32) -> Arc<LaunchView> {
+        if version >= REPLACES_HERD_DEFAULTS {
+            return Arc::clone(view);
+        }
+        let mut older = LaunchView::clone(view);
+        let in_record = older.record.herd_defaults_as_settings();
+        let replaced = older.replacing.as_mut().and_then(|server| server.record.as_mut());
+        let in_replaced = replaced.is_some_and(LaunchRecord::herd_defaults_as_settings);
+        if in_record || in_replaced {
+            Arc::new(older)
+        } else {
+            Arc::clone(view)
+        }
+    }
+
+    /// This view, previewing proposals on `resolved`, the launch Herd
+    /// assembled its record from.
+    pub(crate) fn with_assembly(mut self, resolved: Arc<Resolved>) -> Self {
+        self.assembly = Some(Assembly(resolved));
+        self
+    }
+
     /// A view with no grammar and nothing replaced, whose deadline is 30
     /// seconds from now. The config's `extra_args`, when present, are rebuilt
     /// from `record`'s redacted launch-specific words. As with any
@@ -121,6 +224,7 @@ impl LaunchView {
             replacing: None,
             settings: ExtensionValues::new(),
             deadline: Instant::now() + PROVIDER_TIMEOUT,
+            assembly: None,
         }
     }
 }
@@ -487,10 +591,12 @@ pub enum MinRole {
 /// Values of extension controls, keyed by extension id.
 pub type ExtensionValues = BTreeMap<String, serde_json::Value>;
 
-/// A provider that passed registration, with the id it gave then.
+/// A provider that passed registration, with the id and surface version it
+/// gave then.
 pub(crate) struct Registered<P: ?Sized> {
     pub(crate) provider: Arc<P>,
     pub(crate) id: String,
+    pub(crate) version: u32,
     /// Done flags for calls whose waiters timed out or were cancelled,
     /// while their blocking work may still be running.
     pub(crate) stuck: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
@@ -502,6 +608,7 @@ impl<P: ?Sized> Clone for Registered<P> {
         Registered {
             provider: Arc::clone(&self.provider),
             id: self.id.clone(),
+            version: self.version,
             stuck: Arc::clone(&self.stuck),
         }
     }
@@ -645,8 +752,9 @@ impl Extensions {
     /// `provider`, registered, or None after recording why it cannot be.
     fn register<P: Provider + ?Sized>(&mut self, provider: Arc<P>) -> Option<Registered<P>> {
         let id = provider.extension_id().to_string();
-        match registration_error(&id, provider.surface_version()) {
-            None => Some(Registered { provider, id, stuck: Arc::default() }),
+        let version = provider.surface_version();
+        match registration_error(&id, version) {
+            None => Some(Registered { provider, id, version, stuck: Arc::default() }),
             Some(why) => {
                 // {id:?} quotes the id and escapes any control character in
                 // it, so the problem stays on one line.
