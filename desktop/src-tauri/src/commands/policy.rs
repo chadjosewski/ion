@@ -360,6 +360,19 @@ mod tests {
         assert_eq!(stop_applicability(&stop, Some(&fingerprint)), StopApplicability::Differs);
     }
     #[test]
+    fn the_autostart_fingerprint_counts_a_herd_default_as_settings() {
+        // The stop was recorded for a Settings context; the same value later
+        // read as a Herd default is the same launch.
+        let stop = stopped_launch();
+        let none = ExtensionValues::new();
+        let mut resolved = crate::engine::launch::test_resolved();
+        assert_eq!(resolved.groups[1].provenance, Provenance::Settings);
+        resolved.groups[1].provenance = Provenance::HerdDefault;
+        assert_eq!(stop_applicability(&stop, resolved_fingerprint(&resolved, &none, false).as_deref()), StopApplicability::Matches);
+        resolved.groups[1].provenance = Provenance::Launch;
+        assert_eq!(stop_applicability(&stop, resolved_fingerprint(&resolved, &none, false).as_deref()), StopApplicability::Differs);
+    }
+    #[test]
     fn failed_required_help_probe_cannot_report_a_stop_as_different() {
         let stop = stopped_launch();
         let mut resolved = crate::engine::launch::test_resolved();

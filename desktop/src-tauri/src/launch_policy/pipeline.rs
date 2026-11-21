@@ -88,6 +88,27 @@ where
     .await
 }
 
+/// `call_each` with each provider given `view` as Herd gives it to a
+/// provider at the surface version that provider declared
+/// (`LaunchView::for_surface`).
+async fn call_each_on<P, T>(
+    providers: &[Registered<P>],
+    deadline: Instant,
+    view: &Arc<LaunchView>,
+    call: fn(&P, &LaunchView) -> T,
+) -> Vec<(String, Call<T>)>
+where
+    P: ?Sized + Send + Sync + 'static,
+    T: Send + 'static,
+{
+    join_all(providers.iter().map(|registered| {
+        let view = LaunchView::for_surface(view, registered.version);
+        let call = move |provider: &P| call(provider, &view);
+        async move { (registered.id.clone(), call_one(registered, deadline, call).await) }
+    }))
+    .await
+}
+
 async fn call_one<P, T, F>(registered: &Registered<P>, deadline: Instant, call: F) -> Call<T>
 where
     P: ?Sized + Send + Sync + 'static,
@@ -229,7 +250,7 @@ pub(crate) async fn decide(
     view: Arc<LaunchView>,
     deadline: Instant,
 ) -> Decision {
-    let answers = call_each(&ext.admission, deadline, move |p| p.decide(&view)).await;
+    let answers = call_each_on(&ext.admission, deadline, &view, |p, view| p.decide(view)).await;
     strictest(answers.into_iter().map(|(id, call)| match call {
         Call::Done(mut decision) => {
             decision.source = Some(id.clone());
@@ -259,19 +280,14 @@ pub(crate) async fn propose(
     view: Arc<LaunchView>,
     deadline: Instant,
 ) -> Result<Vec<AppliedProposal>, Decision> {
-    let answers = call_each(&ext.advisors, deadline, move |p| p.propose(&view)).await;
+    let answers = call_each_on(&ext.advisors, deadline, &view, |p, view| p.propose(view)).await;
     let mut refusals = Vec::new();
     let mut proposed = Vec::new();
-    for (id, call) in answers {
+    for ((id, call), advisor) in answers.into_iter().zip(&ext.advisors) {
         match call {
-            Call::Done(proposals) => match rejected_answer(&id, &proposals) {
-                Some(refusal) => refusals.push(refusal),
-                None => proposed.extend(proposals.into_iter().map(|p| AppliedProposal {
-                    extension_id: id.clone(),
-                    option: p.option,
-                    values: p.values,
-                    reason: p.reason,
-                })),
+            Call::Done(proposals) => match answer(&id, advisor.version, proposals) {
+                Ok(applied) => proposed.extend(applied),
+                Err(error) => refusals.push(proposal_rejected(&error)),
             },
             Call::TimedOut => refusals.push(provider_timed_out(&id)),
             Call::DeadlineElapsed => refusals.push(provider_not_called(&id)),
@@ -283,39 +299,84 @@ pub(crate) async fn propose(
     if !refusals.is_empty() {
         return Err(strictest(refusals));
     }
+    merged(proposed).map_err(|error| match error.why {
+        CONFLICT => proposals_conflict(&error.option),
+        _ => proposal_rejected(&error),
+    })
+}
+
+/// Why `merged` refuses proposals that give one option different values.
+const CONFLICT: &str = "proposed again with a different value";
+/// Why Herd refuses proposals past the 32nd.
+const TOO_MANY: &str = "more than 32 proposals";
+
+/// One advisor's answer as Herd applies it, each proposal with the
+/// advisor's id and declared surface version; or why Herd refuses it: it
+/// holds more than 32 proposals, naming the first past the limit, or a
+/// malformed one, naming the first.
+pub(crate) fn answer(
+    id: &str,
+    version: u32,
+    proposals: Vec<Proposal>,
+) -> Result<Vec<AppliedProposal>, ProposalError> {
+    let error = |option: &str, why| ProposalError { extension_id: id.to_string(), option: option.to_string(), why };
+    if let Some(extra) = proposals.get(MAX_PROPOSALS) {
+        return Err(error(&extra.option, TOO_MANY));
+    }
+    if let Some((proposal, why)) = proposals.iter().find_map(|p| malformed(p).map(|why| (p, why))) {
+        return Err(error(&proposal.option, why));
+    }
+    Ok(proposals
+        .into_iter()
+        .map(|p| AppliedProposal {
+            extension_id: id.to_string(),
+            surface_version: version,
+            option: p.option,
+            values: p.values,
+            reason: p.reason,
+        })
+        .collect())
+}
+
+/// `proposed` in order, with proposals whose options match once `_` counts
+/// as `-` in a `--` word counted once, in the earliest one's place, when
+/// their values are equal; or why Herd refuses them: such values differ
+/// (`CONFLICT`, naming the earlier option), or more than 32 remain. Of
+/// equal proposals the first is kept, except that one from an advisor below
+/// the version that may replace Herd defaults takes the place of an earlier
+/// one from an advisor at or above it. Each advisor's proposal is then held to
+/// its own version's rule whatever order the advisors are registered in, and
+/// advisors that share a rule keep today's first-wins order.
+pub(crate) fn merged(proposed: Vec<AppliedProposal>) -> Result<Vec<AppliedProposal>, ProposalError> {
     let mut applied: Vec<AppliedProposal> = Vec::new();
     for proposal in proposed {
         let key = option_key(&proposal.option);
-        match applied.iter().find(|earlier| option_key(&earlier.option) == key) {
+        match applied.iter_mut().find(|earlier| option_key(&earlier.option) == key) {
             None => applied.push(proposal),
-            Some(earlier) if earlier.values == proposal.values => {}
-            Some(earlier) => return Err(proposals_conflict(&earlier.option)),
+            Some(earlier) if earlier.values == proposal.values => {
+                if proposal.surface_version < super::REPLACES_HERD_DEFAULTS
+                    && earlier.surface_version >= super::REPLACES_HERD_DEFAULTS
+                {
+                    *earlier = proposal;
+                }
+            }
+            Some(earlier) => {
+                return Err(ProposalError {
+                    extension_id: proposal.extension_id,
+                    option: earlier.option.clone(),
+                    why: CONFLICT,
+                })
+            }
         }
     }
     if let Some(extra) = applied.get(MAX_PROPOSALS) {
-        return Err(too_many(&extra.extension_id, &extra.option));
+        return Err(ProposalError {
+            extension_id: extra.extension_id.clone(),
+            option: extra.option.clone(),
+            why: TOO_MANY,
+        });
     }
     Ok(applied)
-}
-
-/// Herd's refusal of an advisor's answer that holds more than 32 proposals
-/// or a malformed one, naming the first proposal past the limit or the first
-/// malformed one.
-fn rejected_answer(id: &str, proposals: &[Proposal]) -> Option<Decision> {
-    if let Some(extra) = proposals.get(MAX_PROPOSALS) {
-        return Some(too_many(id, &extra.option));
-    }
-    let (proposal, why) = proposals.iter().find_map(|p| malformed(p).map(|why| (p, why)))?;
-    let error =
-        ProposalError { extension_id: id.to_string(), option: proposal.option.clone(), why };
-    Some(proposal_rejected(&error))
-}
-
-/// Herd's refusal of proposals past the 32nd, naming the first of them.
-fn too_many(id: &str, option: &str) -> Decision {
-    let why = "more than 32 proposals";
-    let error = ProposalError { extension_id: id.to_string(), option: option.to_string(), why };
-    proposal_rejected(&error)
 }
 
 /// Why `proposal` is malformed, if it is. The option and the reason reach
@@ -514,7 +575,7 @@ pub(crate) async fn check_by(
 /// or, for now, Herd has no option list to check proposals against.
 async fn proposed_launch(
     ext: &Extensions,
-    resolved: &Resolved,
+    resolved: &Arc<Resolved>,
     request: &Request,
     deadline: Instant,
 ) -> Result<(PreparedLaunch, Arc<LaunchView>), Decision> {
@@ -526,7 +587,9 @@ async fn proposed_launch(
     if ext.advisors.is_empty() {
         return Ok((base, base_view));
     }
-    let proposals = propose(ext, base_view, deadline).await?;
+    // Advisors may preview their proposals on exactly this launch.
+    let advised = Arc::new(Arc::unwrap_or_clone(base_view).with_assembly(Arc::clone(resolved)));
+    let proposals = propose(ext, advised, deadline).await?;
     let applied = assemble_with(resolved, &proposals).map_err(|error| {
         // The extension is not to blame for a --help that failed.
         if error.why == NO_OPTION_LIST {
@@ -888,6 +951,164 @@ pub(crate) mod tests {
         resolved
     }
     fn start_request() -> Request { Request { config: LaunchView::for_test().config, purpose: Purpose::Start, replacing: None } }
+
+    /// An advisor and admission provider at a surface version that previews
+    /// its proposals, then records the launch admission sees.
+    struct Previews(u32, Vec<Proposal>, Mutex<Option<Result<LaunchRecord, crate::launch_policy::PreviewError>>>, Mutex<Option<LaunchRecord>>);
+    impl Provider for Previews { fn extension_id(&self) -> &str { "example.preview" } fn surface_version(&self) -> u32 { self.0 } }
+    impl LaunchAdvisor for Previews {
+        fn propose(&self, view: &LaunchView) -> Vec<Proposal> {
+            *self.2.lock().unwrap() = Some(view.preview(self, &self.1));
+            self.1.clone()
+        }
+    }
+    impl Admission for Previews {
+        fn decide(&self, view: &LaunchView) -> Decision { *self.3.lock().unwrap() = Some(view.record.clone()); Decision::admit() }
+    }
+    fn herd_default_context() -> Arc<Resolved> {
+        let mut resolved = with_grammar();
+        resolved.groups[1].provenance = crate::launch_policy::Provenance::HerdDefault;
+        resolved.inherited.retain(|(name, _)| name != "LLAMA_ARG_CTX_SIZE");
+        Arc::new(resolved)
+    }
+
+    #[tokio::test]
+    async fn an_advisors_preview_is_the_launch_admission_then_sees() {
+        let proposals = vec![Proposal::new("--ctx-size", vec!["4096".into()], "example"), Proposal::new("--parallel", vec!["2".into()], "example")];
+        for version in [2, 3] {
+            let provider = Arc::new(Previews(version, proposals.clone(), Mutex::new(None), Mutex::new(None)));
+            let extensions = Extensions::none().without_machine_policy().with_advisor(provider.clone()).with_admission(provider.clone());
+            let decision = check_by(&extensions, herd_default_context(), start_request(), Instant::now() + Duration::from_secs(5)).await;
+            let preview = provider.2.lock().unwrap().take().expect("the advisor previewed");
+            let seen = provider.3.lock().unwrap().take();
+            if version == 2 {
+                let error = preview.unwrap_err();
+                assert_eq!((error.option.as_str(), error.why.as_str()), ("--ctx-size", "already set by this launch"));
+                assert!(decision.is_refusal() && decision.findings[0].text.starts_with("already set by this launch"), "{decision:?}");
+                assert!(seen.is_none(), "a refused proposal reaches no admission provider");
+            } else {
+                assert_eq!(decision.outcome, Outcome::Admit, "{decision:?}");
+                let preview = preview.unwrap();
+                assert_eq!(Some(&preview), seen.as_ref(), "the preview is the launch Herd assembled");
+                assert!(preview.args.iter().all(|group| group.provenance != crate::launch_policy::Provenance::HerdDefault));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_advisors_preview_describes_herd_defaults_as_admission_at_its_version_sees_them() {
+        use crate::launch_policy::Provenance;
+        let proposals = vec![Proposal::new("--parallel", vec!["2".into()], "example")];
+        for (version, context) in [(2, Provenance::Settings), (3, Provenance::HerdDefault)] {
+            let provider = Arc::new(Previews(version, proposals.clone(), Mutex::new(None), Mutex::new(None)));
+            let extensions = Extensions::none().without_machine_policy().with_advisor(provider.clone()).with_admission(provider.clone());
+            let decision = check_by(&extensions, herd_default_context(), start_request(), Instant::now() + Duration::from_secs(5)).await;
+            assert_eq!(decision.outcome, Outcome::Admit, "{decision:?}");
+            let preview = provider.2.lock().unwrap().take().unwrap().unwrap();
+            assert_eq!(Some(&preview), provider.3.lock().unwrap().as_ref(), "version {version}");
+            assert_eq!(preview.args[1].provenance, context, "version {version}");
+        }
+    }
+
+    /// An advisor, admission provider and watch at a surface version that
+    /// records each view it is given.
+    struct SeesAt(u32, Arc<Mutex<Vec<(&'static str, LaunchView)>>>);
+    impl Provider for SeesAt { fn extension_id(&self) -> &str { "example.sees" } fn surface_version(&self) -> u32 { self.0 } }
+    impl LaunchAdvisor for SeesAt {
+        fn propose(&self, view: &LaunchView) -> Vec<Proposal> { self.1.lock().unwrap().push(("advisor", view.clone())); Vec::new() }
+    }
+    impl Admission for SeesAt {
+        fn decide(&self, view: &LaunchView) -> Decision { self.1.lock().unwrap().push(("admission", view.clone())); Decision::admit_watched("Watched start.") }
+    }
+    impl RuntimeWatch for SeesAt {
+        fn watch(&self, ctx: WatchContext) -> WatchEnd {
+            self.1.lock().unwrap().push(("watch", (*ctx.launch).clone()));
+            WatchEnd::Stop(super::super::StopReason::new("Test complete."))
+        }
+    }
+
+    #[tokio::test]
+    async fn providers_before_version_3_see_herd_defaults_as_settings() {
+        use crate::launch_policy::Provenance;
+        let resolved = herd_default_context();
+        let record = assemble(&resolved).record;
+        let mut as_settings = record.clone();
+        assert!(as_settings.herd_defaults_as_settings());
+        let mut request = start_request();
+        request.replacing = Some(ReplacedServer::new(3, Some(9), Some(record.clone())));
+        for (version, expected) in [(1, &as_settings), (2, &as_settings), (3, &record)] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let provider = Arc::new(SeesAt(version, seen.clone()));
+            let extensions = Extensions::none().without_machine_policy()
+                .with_advisor(provider.clone()).with_admission(provider.clone()).with_watch(provider);
+            let Verdict::Admitted(admitted) = admit_by(&extensions, resolved.clone(), request.clone(), Instant::now() + Duration::from_secs(5)).await
+                else { panic!("expected admission") };
+            assert_eq!(admitted.launch().record, record, "Herd keeps the record it assembled");
+            let mut watches = super::super::watch::start_watches(&extensions, 1, None, admitted.launch(), admitted.decision().clone()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), watches.next_stop()).await.unwrap().unwrap();
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.iter().map(|(stage, _)| *stage).collect::<Vec<_>>(), ["advisor", "admission", "watch"]);
+            for (stage, view) in seen.iter() {
+                assert_eq!(&view.record, expected, "{stage} at version {version}");
+                assert_eq!(view.replacing.as_ref().and_then(|server| server.record.as_ref()), Some(expected), "{stage} at version {version}");
+            }
+        }
+        // A view with no Herd default is shared, not copied, at every version.
+        let plain = Arc::new(LaunchView::for_test());
+        for version in [1, 2, 3] {
+            assert!(Arc::ptr_eq(&LaunchView::for_surface(&plain, version), &plain));
+        }
+        assert_eq!(as_settings.args.iter().filter(|group| group.provenance == Provenance::Settings).count(),
+            record.args.iter().filter(|group| matches!(group.provenance, Provenance::Settings | Provenance::HerdDefault)).count());
+    }
+
+    /// An advisor at a surface version that proposes `--ctx-size 4096`.
+    struct ContextAt(&'static str, u32);
+    impl Provider for ContextAt { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { self.1 } }
+    impl LaunchAdvisor for ContextAt {
+        fn propose(&self, _: &LaunchView) -> Vec<Proposal> { vec![Proposal::new("--ctx-size", vec!["4096".into()], "example")] }
+    }
+
+    #[tokio::test]
+    async fn equal_proposals_are_held_to_the_lowest_version_in_any_order() {
+        let check = |advisors: &[(&'static str, u32)]| {
+            let extensions = advisors.iter().fold(Extensions::none().without_machine_policy(), |ext, &(id, version)| ext.with_advisor(Arc::new(ContextAt(id, version))));
+            async move { check_by(&extensions, herd_default_context(), start_request(), Instant::now() + Duration::from_secs(5)).await }
+        };
+        for order in [[("example.new", 3), ("example.old", 2)], [("example.old", 2), ("example.new", 3)]] {
+            let decision = check(&order).await;
+            assert!(decision.is_refusal(), "{order:?}: {decision:?}");
+            assert_eq!(decision.findings[0].text, "already set by this launch (example.old).", "{order:?}");
+        }
+        assert_eq!(check(&[("example.a", 3), ("example.b", 3)]).await.outcome, Outcome::Admit);
+        // Of equal proposals at one version the first is kept, as before.
+        let applied = |id, version| answer(id, version, vec![Proposal::new("--parallel", vec!["2".into()], "example")]).unwrap();
+        // Advisors that share a rule (1 and 2) keep first-wins order.
+        for (versions, kept) in [([3, 3], "example.a"), ([2, 2], "example.a"), ([3, 2], "example.b"), ([2, 3], "example.a"), ([2, 1], "example.a"), ([1, 2], "example.a"), ([3, 1], "example.b")] {
+            let merged = merged([applied("example.a", versions[0]), applied("example.b", versions[1])].concat()).unwrap();
+            assert_eq!(merged.iter().map(|p| p.extension_id.as_str()).collect::<Vec<_>>(), [kept], "{versions:?}");
+        }
+    }
+
+    #[test]
+    fn a_preview_checks_the_answer_as_herd_does_and_changes_nothing() {
+        let resolved = herd_default_context();
+        let mut view = LaunchView::new("llamacpp", Purpose::Check, LaunchView::for_test().config, assemble(&resolved).record);
+        view.grammar = resolved.grammar.clone();
+        let before = view.record.clone();
+        let at = |version| Previews(version, Vec::new(), Mutex::new(None), Mutex::new(None));
+        let why = |version, proposals: &[Proposal]| view.preview(&at(version), proposals).unwrap_err().why;
+        let p = |option: &str, value: &str| Proposal::new(option, vec![value.to_string()], "example");
+        assert_eq!(why(3, &[p("--parallel", "2"), p("--parallel", "4")]), CONFLICT);
+        assert_eq!(why(3, &[Proposal::new("--para\nllel", Vec::new(), "example")]).split(' ').next(), Some("the"));
+        assert_eq!(why(3, &vec![p("--parallel", "2"); 33]), TOO_MANY);
+        assert_eq!(why(2, &[p("--ctx-size", "4096")]), "already set by this launch");
+        let record = view.preview(&at(3), &[p("--ctx-size", "4096"), p("--parallel", "2"), p("--parallel", "2")]).unwrap();
+        let applied = answer("example.preview", 3, vec![p("--ctx-size", "4096"), p("--parallel", "2")]).unwrap();
+        assert_eq!(record, assemble_with(&resolved, &applied).unwrap().record);
+        assert_eq!(view.preview(&at(3), &[]).unwrap(), before, "no proposals: the launch as it is");
+        assert_eq!(view.record, before);
+    }
     #[tokio::test]
     async fn a_missing_option_list_refuses_for_now_without_blaming_the_extension() {
         let advised = || Extensions::none().with_advisor(Arc::new(Advises("example.a", "--parallel", "2"))).without_machine_policy();

@@ -95,6 +95,20 @@ impl ConfigFile {
 }
 
 impl LaunchRecord {
+    /// Describes each Herd-default group as the Settings group it is, as
+    /// launch fingerprints and providers built for a surface version before
+    /// Herd defaults were recorded see it. Returns whether any group changed.
+    pub(crate) fn herd_defaults_as_settings(&mut self) -> bool {
+        let mut changed = false;
+        for group in &mut self.args {
+            if group.provenance == Provenance::HerdDefault {
+                group.provenance = Provenance::Settings;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// The command line as recorded: the program, then every argument in
     /// launch order.
     pub fn argv(&self) -> Vec<String> {

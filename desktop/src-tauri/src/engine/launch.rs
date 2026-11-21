@@ -117,10 +117,11 @@ pub(crate) enum ProposalRule {
 }
 
 /// A launch advisor's proposal as Herd applies it, with the extension that
-/// made it.
+/// made it and the surface version that extension declared.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AppliedProposal {
     pub(crate) extension_id: String,
+    pub(crate) surface_version: u32,
     pub(crate) option: String,
     pub(crate) values: Vec<String>,
     pub(crate) reason: String,
@@ -223,7 +224,9 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
 
 /// `assemble` with each proposal inserted, in order, before the Extra
 /// arguments as its own `Extension` group, noted with its extension and
-/// reason; or why the first proposal that cannot be applied cannot.
+/// reason; or why the first proposal that cannot be applied cannot. A
+/// proposal that replaces Herd defaults (`check_proposal`) removes their
+/// groups, and its note names the words it replaces.
 pub(crate) fn assemble_with(
     resolved: &Resolved,
     proposals: &[AppliedProposal],
@@ -231,18 +234,28 @@ pub(crate) fn assemble_with(
     let mut with = resolved.clone();
     let mut at = with.extra_at.min(with.groups.len());
     for proposal in proposals {
-        if let Err(why) = check_proposal(&with, proposal) {
-            return Err(ProposalError {
-                extension_id: proposal.extension_id.clone(),
-                option: proposal.option.clone(),
-                why,
-            });
+        let replaced = check_proposal(&with, proposal).map_err(|why| ProposalError {
+            extension_id: proposal.extension_id.clone(),
+            option: proposal.option.clone(),
+            why,
+        })?;
+        let mut note = format!("{}: {}", proposal.extension_id, proposal.reason);
+        // Highest first, so the earlier indices stay valid.
+        for index in replaced.into_iter().rev() {
+            let group = with.groups.remove(index);
+            note.push_str(&format!(" (replaces Herd default {})", group.words.join(" ")));
+            if index < at {
+                at -= 1;
+            }
+            if index < with.extra_at {
+                with.extra_at -= 1;
+            }
         }
         let words = std::iter::once(&proposal.option).chain(&proposal.values).cloned().collect();
-        let note = Some(format!("{}: {}", proposal.extension_id, proposal.reason));
-        let group = ArgGroup { provenance: Provenance::Extension, words, shown: None, note };
+        let group = ArgGroup { provenance: Provenance::Extension, words, shown: None, note: Some(note) };
         with.groups.insert(at, group);
         at += 1;
+        with.extra_at += 1;
     }
     Ok(assemble(&with))
 }
@@ -255,19 +268,30 @@ pub(crate) fn assemble_with(
 /// its own, or for a `LLAMA_ARG_<X>` variable also `LLAMA_ARG_NO_<X>`, which
 /// llama.cpp reads as the option turned off; it has the wrong number of
 /// values.
-fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(), &'static str> {
+///
+/// An option the arguments already set is allowed only for an advisor that
+/// declares surface version 3 or later, and only when every group setting it
+/// is a Herd default that holds just that option and its values. Those
+/// groups' indices are the `Ok` value, for `assemble_with` to replace; for
+/// any other proposal it is empty.
+fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<Vec<usize>, &'static str> {
     let option = proposal.option.as_str();
-    let words = flatten(&resolved.groups);
-    let arity = match resolved.rule {
+    // The groups that set the option, given which words set it and its arity.
+    let setting = |sets: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        resolved.groups.iter().enumerate()
+            .filter(|(_, group)| group.words.iter().any(|word| sets(word)))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let (arity, replaced) = match resolved.rule {
         ProposalRule::Grammar => {
             let grammar = resolved.grammar.as_deref().ok_or(NO_OPTION_LIST)?;
             let spec = grammar.lookup(option).ok_or("not an option of this engine")?;
             if spec.names.iter().any(|name| herd_manages(name)) {
                 return Err("managed by Herd");
             }
-            if words.iter().any(|word| grammar.lookup(word) == Some(spec)) {
-                return Err("already set by this launch");
-            }
+            let sets = |word: &str| grammar.lookup(word) == Some(spec);
+            let replaced = replaceable(resolved, proposal, &setting(&sets), &sets, spec.arity)?;
             let inherited = |env: &str| resolved.inherited.iter().any(|(name, _)| name == env);
             let negated = |env: &str| {
                 env.strip_prefix("LLAMA_ARG_").is_some_and(|rest| inherited(&format!("LLAMA_ARG_NO_{rest}")))
@@ -275,26 +299,92 @@ fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<(),
             if spec.env.as_deref().is_some_and(|env| inherited(env) || negated(env)) {
                 return Err("already set by this launch's environment");
             }
-            spec.arity
+            (spec.arity, replaced)
         }
         ProposalRule::Mlx => {
             if herd_manages(option) {
                 return Err("managed by Herd");
             }
             let arity = mlx_options::arity(option).ok_or("not an option of this engine")?;
-            let sets_option = |word: &String| {
+            let sets = |word: &str| {
                 word.strip_prefix(option).is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
             };
-            if words.iter().any(sets_option) {
-                return Err("already set by this launch");
-            }
-            arity
+            (arity, replaceable(resolved, proposal, &setting(&sets), &sets, arity)?)
         }
     };
     if proposal.values.len() != usize::from(arity) {
         return Err("wrong number of values");
     }
-    Ok(())
+    Ok(replaced)
+}
+
+/// `setting`, the groups that set the proposed option, when the proposal may
+/// replace them: none do, or the advisor declares a surface version that
+/// replaces Herd defaults and each is a Herd default holding only the option
+/// (`sets` its first word) and its `arity` values, or one `option=value`
+/// word. Otherwise the option is already set by this launch.
+fn replaceable(
+    resolved: &Resolved,
+    proposal: &AppliedProposal,
+    setting: &[usize],
+    sets: &dyn Fn(&str) -> bool,
+    arity: u8,
+) -> Result<Vec<usize>, &'static str> {
+    let only_the_option = |group: &ArgGroup| {
+        group.provenance == Provenance::HerdDefault
+            && group.words.first().is_some_and(|first| {
+                sets(first) && group.words.len() == if first.contains('=') { 1 } else { 1 + usize::from(arity) }
+            })
+    };
+    if setting.is_empty()
+        || (proposal.surface_version >= crate::launch_policy::REPLACES_HERD_DEFAULTS
+            && setting.iter().all(|&index| only_the_option(&resolved.groups[index])))
+    {
+        Ok(setting.to_vec())
+    } else {
+        Err("already set by this launch")
+    }
+}
+
+/// The launch `view` describes, taken from its record, grammar and engine,
+/// for previewing proposals on a view Herd did not assemble itself: each
+/// recorded argument group as a group (the engine key among them), with the
+/// Extra arguments found by their sources, and the recorded variables.
+pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Resolved {
+    let record = &view.record;
+    let groups: Vec<ArgGroup> = record.args.iter()
+        .map(|group| ArgGroup { provenance: group.provenance, words: group.words.clone(), shown: None, note: group.note.clone() })
+        .collect();
+    let extra = |group: &ArgGroup| matches!(group.provenance, Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch);
+    // Herd's engine key follows every other group, Extra arguments included.
+    let key = |group: &ArgGroup| group.provenance == Provenance::Herd && group.note.as_deref() == Some("engine key");
+    let extra_at = groups.iter().position(extra)
+        .or_else(|| groups.last().filter(|group| key(group)).map(|_| groups.len() - 1))
+        .unwrap_or(groups.len());
+    let mlx = view.engine == "mlx";
+    Resolved {
+        engine: if mlx { "mlx" } else { "llamacpp" },
+        program: PathBuf::from(&record.program),
+        program_source: record.program_source.clone(),
+        groups,
+        extra_at,
+        env: record.env.iter().filter_map(|var| match var.action {
+            EnvAction::Set => Some(EnvChange::Set(var.name.clone(), var.value.clone().unwrap_or_default())),
+            EnvAction::Removed => Some(EnvChange::Remove(var.name.clone())),
+            _ => None,
+        }).collect(),
+        inherited: record.env.iter()
+            .filter(|var| var.action == EnvAction::Inherited)
+            .map(|var| (var.name.clone(), var.value.clone().unwrap_or_default()))
+            .collect(),
+        config_files: record.config_files.iter().map(|file| (PathBuf::from(&file.path), file.present)).collect(),
+        notes: Vec::new(),
+        key: KeyPlan::None,
+        hide_console: false,
+        grammar: view.grammar.clone(),
+        rule: if mlx { ProposalRule::Mlx } else { ProposalRule::Grammar },
+        settings_extensions: view.settings.clone(),
+    }
 }
 
 /// Whether Herd sets `option` itself: the model, host and port
@@ -655,7 +745,7 @@ mod tests {
         for name in ["HF_TOKEN", "LLAMA_API_KEY"] {
             assert!(record.env.iter().any(|v| v.name == name && v.value.as_deref() == Some(REDACTED)));
         }
-        let proposal = AppliedProposal { extension_id: "example.test".into(), option: "--parallel".into(), values: vec!["2".into()], reason: "test".into() };
+        let proposal = AppliedProposal { extension_id: "example.test".into(), surface_version: 2, option: "--parallel".into(), values: vec!["2".into()], reason: "test".into() };
         assert_eq!(check_proposal(&resolved, &proposal), Err("already set by this launch's environment"));
     }
     #[test]
@@ -701,7 +791,7 @@ mod tests {
     fn proposals_go_before_extra_arguments_and_never_replace_a_set_option() {
         let mut r = test_resolved();
         r.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
-        let p = |option: &str, values: &[&str]| AppliedProposal { extension_id: "example.advisor".into(), option: option.into(),
+        let p = |option: &str, values: &[&str]| AppliedProposal { extension_id: "example.advisor".into(), surface_version: 2, option: option.into(),
             values: values.iter().map(|v| v.to_string()).collect(), reason: "example".into() };
         let launch = assemble_with(&r, &[p("--parallel", &["2"])]).unwrap();
         let words = args(&launch.command);
@@ -722,13 +812,105 @@ mod tests {
         assert!(assemble_with(&r, &[p("--parallel", &["2"])]).unwrap_err().why.contains("option list"));
     }
 
+    /// `test_resolved` with an option list, its context group from `provenance`
+    /// and no inherited context variable.
+    fn context_from(provenance: Provenance) -> Resolved {
+        let mut r = test_resolved();
+        r.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
+        r.groups[1] = ArgGroup { provenance, words: vec!["--ctx-size".into(), "8192".into()], shown: None, note: None };
+        r.inherited.retain(|(name, _)| name != "LLAMA_ARG_CTX_SIZE");
+        r
+    }
+
+    fn proposal_at(version: u32, option: &str, values: &[&str]) -> AppliedProposal {
+        AppliedProposal { extension_id: "example.advisor".into(), surface_version: version, option: option.into(),
+            values: values.iter().map(|v| v.to_string()).collect(), reason: "example".into() }
+    }
+
+    #[test]
+    fn from_surface_version_3_a_proposal_replaces_only_herd_defaults() {
+        let r = context_from(Provenance::HerdDefault);
+        // Version 2 keeps the earlier rule: a set option is refused.
+        for version in [1, 2] {
+            assert_eq!(assemble_with(&r, &[proposal_at(version, "--ctx-size", &["4096"])]).unwrap_err().why, "already set by this launch");
+        }
+        for (version, option) in [(3, "--ctx-size"), (3, "-c"), (3, "--ctx_size"), (4, "--ctx-size")] {
+            let launch = assemble_with(&r, &[proposal_at(version, option, &["4096"]), proposal_at(version, "--parallel", &["2"])]).unwrap();
+            let words = args(&launch.command);
+            assert_eq!(words[..10], ["--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080", option, "4096", "--parallel", "2"], "{option}");
+            assert!(!words.iter().any(|w| w == "8192"), "the Herd default is gone");
+            let sources: Vec<_> = launch.record.args.iter().map(|g| g.provenance).collect();
+            assert_eq!(sources, [Provenance::Herd, Provenance::Extension, Provenance::Extension, Provenance::ExtraArgsLaunch, Provenance::Herd]);
+            assert_eq!(launch.record.args[1].note.as_deref(), Some("example.advisor: example (replaces Herd default --ctx-size 8192)"));
+            assert_eq!(launch.record.args[2].note.as_deref(), Some("example.advisor: example"));
+        }
+        // The replacement still has to be a valid proposal.
+        assert_eq!(assemble_with(&r, &[proposal_at(3, "--ctx-size", &[])]).unwrap_err().why, "wrong number of values");
+        // A second proposal for the replaced option meets the first one.
+        let twice = [proposal_at(3, "--ctx-size", &["4096"]), proposal_at(3, "-c", &["2048"])];
+        assert_eq!(assemble_with(&r, &twice).unwrap_err().why, "already set by this launch");
+    }
+
+    #[test]
+    fn every_other_source_of_a_set_option_is_refused_at_every_version() {
+        for provenance in [Provenance::Herd, Provenance::Launch, Provenance::Settings, Provenance::Recommended, Provenance::Extension,
+            Provenance::ExtraArgsSettings, Provenance::ExtraArgsLaunch, Provenance::Environment, Provenance::ConfigIni, Provenance::EngineDefault] {
+            let r = context_from(provenance);
+            for version in [2, 3] {
+                assert_eq!(assemble_with(&r, &[proposal_at(version, "--ctx-size", &["4096"])]).unwrap_err().why,
+                    "already set by this launch", "{provenance:?} at version {version}");
+            }
+        }
+        // A Herd default that another source also sets, or an inherited
+        // variable would set, stays the user's value.
+        let mut also_extra = context_from(Provenance::HerdDefault);
+        also_extra.groups[2].words.extend(["-c".to_string(), "2048".into()]);
+        let mut inherited = context_from(Provenance::HerdDefault);
+        inherited.inherited.push(("LLAMA_ARG_CTX_SIZE".into(), "2048".into()));
+        let mut more_words = context_from(Provenance::HerdDefault);
+        more_words.groups[1].words.extend(["--alias".to_string(), "y".into()]);
+        // (Version 2 stops at the arguments that already set it.)
+        for (r, why) in [(also_extra, "already set by this launch"), (inherited, "already set by this launch's environment"),
+            (more_words, "already set by this launch")] {
+            assert_eq!(assemble_with(&r, &[proposal_at(2, "--ctx-size", &["4096"])]).unwrap_err().why, "already set by this launch");
+            assert_eq!(assemble_with(&r, &[proposal_at(3, "--ctx-size", &["4096"])]).unwrap_err().why, why);
+        }
+        // An option nothing sets is proposed at every version, before the Extra arguments.
+        for version in [2, 3] {
+            let launch = assemble_with(&context_from(Provenance::HerdDefault), &[proposal_at(version, "--parallel", &["2"])]).unwrap();
+            assert_eq!(launch.record.args[1].provenance, Provenance::HerdDefault);
+            assert_eq!(launch.record.args[2].provenance, Provenance::Extension);
+        }
+    }
+
+    #[test]
+    fn a_record_derived_launch_assembles_proposals_as_herd_does() {
+        use crate::launch_policy::{LaunchView, Purpose};
+        let r = context_from(Provenance::HerdDefault);
+        let config = LaunchView::for_test().config;
+        let mut view = LaunchView::new("llamacpp", Purpose::Check, config, assemble(&r).record);
+        view.grammar = r.grammar.clone();
+        let derived = resolved_from_view(&view);
+        assert_eq!(assemble(&derived).record, assemble(&r).record);
+        for proposals in [vec![proposal_at(3, "--ctx-size", &["4096"])], vec![proposal_at(2, "--parallel", &["2"])], Vec::new()] {
+            assert_eq!(assemble_with(&derived, &proposals).unwrap().record, assemble_with(&r, &proposals).unwrap().record);
+        }
+        // With no Extra arguments, proposals still go before the engine key.
+        let mut bare = context_from(Provenance::HerdDefault);
+        bare.groups.truncate(2);
+        bare.extra_at = 2;
+        view.record = assemble(&bare).record;
+        let proposals = [proposal_at(2, "--parallel", &["2"])];
+        assert_eq!(assemble_with(&resolved_from_view(&view), &proposals).unwrap().record, assemble_with(&bare, &proposals).unwrap().record);
+    }
+
     #[test]
     fn assembling_proposals_keeps_the_resolved_launch_and_its_grammar_unchanged() {
         let mut resolved = test_resolved();
         resolved.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
         let groups = resolved.groups.clone();
         let before = assemble(&resolved);
-        let proposal = AppliedProposal { extension_id: "example.advisor".into(), option: "--parallel".into(),
+        let proposal = AppliedProposal { extension_id: "example.advisor".into(), surface_version: 2, option: "--parallel".into(),
             values: vec!["2".into()], reason: "two conversations".into() };
         let mut proposed = assemble_with(&resolved, &[proposal]).unwrap();
         assert!(Arc::ptr_eq(proposed.grammar.as_ref().unwrap(), resolved.grammar.as_ref().unwrap()));
@@ -906,7 +1088,7 @@ mod tests {
         let mut r = test_resolved();
         r.rule = ProposalRule::Mlx;
         r.groups[2].words = ["--temp", "0.7", "--top-p=0.9"].map(String::from).into();
-        let p = |option: &str, values: &[&str]| AppliedProposal { extension_id: "example.advisor".into(), option: option.into(),
+        let p = |option: &str, values: &[&str]| AppliedProposal { extension_id: "example.advisor".into(), surface_version: 2, option: option.into(),
             values: values.iter().map(|v| v.to_string()).collect(), reason: "example".into() };
         let launch = assemble_with(&r, &[p("--max-tokens", &["256"])]).unwrap();
         let words = args(&launch.command);
@@ -926,7 +1108,7 @@ mod tests {
         let mut r = test_resolved();
         r.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
         r.groups[2].words = ["--alias", "x"].map(String::from).into();
-        let p = |option: &str| AppliedProposal { extension_id: "example.advisor".into(), option: option.into(), values: vec!["k".into()], reason: "example".into() };
+        let p = |option: &str| AppliedProposal { extension_id: "example.advisor".into(), surface_version: 2, option: option.into(), values: vec!["k".into()], reason: "example".into() };
         for option in ["--api-key", "--api_key", "--api-key-file"] {
             assert_eq!(assemble_with(&r, &[p(option)]).unwrap_err().why, "managed by Herd", "{option}");
         }

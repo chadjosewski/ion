@@ -235,7 +235,7 @@ impl Guards {
         let mut finished = Vec::new();
         for provider in &ext.lifecycle {
             let on_return = end.clone();
-            let view = launch.clone();
+            let view = LaunchView::for_surface(&launch, provider.version);
             let source = provider.id.clone();
             let busy = provider.stuck.clone();
             let crash = super::crash::capture();

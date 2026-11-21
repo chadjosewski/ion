@@ -111,6 +111,7 @@ export type Provenance =
   | "herd"
   | "launch"
   | "settings"
+  | "herd_default"
   | "recommended"
   | "extension"
   | "extra_args_settings"

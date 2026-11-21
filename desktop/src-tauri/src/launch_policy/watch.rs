@@ -143,7 +143,8 @@ pub(crate) fn start_watches(
     let (tx, events) = mpsc::unbounded_channel();
     let capacity = Arc::new(Semaphore::new(PENDING_WARNINGS));
     for registered in &ext.watches {
-        let ctx = WatchContext::new(server_id, pid, Arc::clone(&launch), admitted.clone(), Arc::clone(&end))
+        let launch = LaunchView::for_surface(&launch, registered.version);
+        let ctx = WatchContext::new(server_id, pid, launch, admitted.clone(), Arc::clone(&end))
             .with_warning_sink(WarningSink { id: registered.id.clone(), sender: tx.downgrade(), capacity: capacity.clone() });
         let (provider, id, sender) = (Arc::clone(&registered.provider), registered.id.clone(), tx.clone());
         let crash = super::crash::capture();

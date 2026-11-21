@@ -37,6 +37,13 @@ pub enum Provenance {
     Launch,
     /// A shared Settings value.
     Settings,
+    /// A shared Settings value that still holds the default Herd ships.
+    /// Herd treats it as [`Provenance::Settings`] in every check, patch and
+    /// launch fingerprint. Surface version 3 introduced it: a provider that
+    /// declares an earlier version is given every launch record with it
+    /// described as Settings, and only a launch advisor at version 3 or
+    /// later may replace it (see [`LaunchAdvisor`](super::LaunchAdvisor)).
+    HerdDefault,
     /// A value added by the recommended-flags resolver.
     Recommended,
     /// A value proposed by a launch policy extension.
@@ -60,6 +67,7 @@ impl Provenance {
             Provenance::Herd => "Herd",
             Provenance::Launch => "this launch",
             Provenance::Settings => "Settings",
+            Provenance::HerdDefault => "Herd default",
             Provenance::Recommended => "Recommended flags",
             Provenance::Extension => "launch policy extension",
             Provenance::ExtraArgsSettings => "Extra arguments in Settings",
@@ -831,6 +839,9 @@ mod tests {
         assert_eq!(strictest(Vec::new()), Decision::admit());
         assert_eq!(Decision::default(), Decision::admit());
         assert_eq!(Provenance::ExtraArgsLaunch.label(), "Extra arguments");
+        assert_eq!(Provenance::HerdDefault.label(), "Herd default");
+        assert_eq!(serde_json::to_string(&Provenance::HerdDefault).unwrap(), r#""herd_default""#);
+        assert_eq!(serde_json::from_str::<Provenance>(r#""herd_default""#).unwrap(), Provenance::HerdDefault);
     }
     #[test]
     fn only_control_format_and_line_separator_characters_are_not_showable() {

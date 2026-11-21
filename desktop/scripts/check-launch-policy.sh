@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exercise saved-preset launch policy in debug and release builds with real fixture processes.
+# Exercise saved-preset launch policy in debug and release builds with real fixture processes,
+# with conformance providers declaring surface version 2 and surface version 3.
 # Linux and macOS; no model downloads. Set HERD_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
 set -euo pipefail
 cd "$(dirname "$0")/../src-tauri"
@@ -11,8 +12,9 @@ for policy_path in /etc/herd/required-extensions.json "/Library/Application Supp
 done
 ulimit -c 0
 if [[ ${HERD_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
-  cargo build --locked --example launch_policy_conformance --example fake_engine
-  cargo build --locked --release --example launch_policy_conformance --example fake_engine
+  examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example fake_engine)
+  cargo build --locked "${examples[@]}"
+  cargo build --locked --release "${examples[@]}"
 fi
 target_dir=$(python3 -c 'import os; print(os.path.abspath(os.environ.get("CARGO_TARGET_DIR", "target")))')
 runner_pid=
@@ -115,7 +117,8 @@ class Case:
                         PYTHONPATH=str(self.task_home / "py"),
                         HERD_FAKE_ENGINE_PID=str(self.pidfile))
         for key in ("HERD_FAKE_ENGINE_EXIT", "HERD_FAKE_HELP_READY", "HERD_FAKE_HELP_CALLS",
-                    "HERD_CONFORMANCE_BLOCK_STOP_PATH"):
+                    "HERD_CONFORMANCE_BLOCK_STOP_PATH", "HERD_FAKE_ENGINE_ARGS",
+                    "HERD_CONFORMANCE_PROPOSAL", "HERD_CONFORMANCE_HERD_DEFAULT", "LLAMA_ARG_CTX_SIZE"):
             self.env.pop(key, None)
         settings = {"recommended_flags": False}
         if MAC:
@@ -173,8 +176,18 @@ class Case:
             print(self.log.read_text(errors="replace")[-4000:], file=sys.stderr)
         self.folder.cleanup()
 
-    def launch(self, mode, *args):
-        command = [str(TARGET / self.profile / "examples/launch_policy_conformance")]
+    def update(self, settings=None, preset=None):
+        """Change the saved settings or the saved preset before a launch."""
+        for path, change, pick in ((self.cfg / "settings.json", settings, lambda d: d),
+                                   (self.cfg / "presets.json", preset, lambda d: d["presets"][0])):
+            if change:
+                document = json.loads(path.read_text())
+                pick(document).update(change)
+                path.write_text(json.dumps(document))
+
+    def launch(self, mode, *args, version=2):
+        # The same providers, declaring surface version 2 or 3.
+        command = [str(TARGET / self.profile / f"examples/launch_policy_conformance_v{version}")]
         self.last_stderr = self.task_home / f"launcher-{len(self.children)}.stderr"
         with self.last_stderr.open("wb") as stderr:
             child = subprocess.Popen(command + list(args or ("--serve-preset", "check")),
@@ -184,8 +197,8 @@ class Case:
         self.children.append(child)
         return child
 
-    def run(self, mode, *args, seconds=20):
-        status = self.launch(mode, *args).wait(timeout=seconds)
+    def run(self, mode, *args, seconds=20, version=2):
+        status = self.launch(mode, *args, version=version).wait(timeout=seconds)
         return 128 - status if status < 0 else status
 
     def observe_engine(self):
@@ -249,10 +262,11 @@ class Case:
 
 
 try:
-    for mode in ("refuse", "malformed", "panic-admission"):
-        with Case("debug") as case:
-            require(case.run(mode) == 6, f"{mode} did not refuse with exit 6")
-            require(not case.pidfile.exists(), f"{mode} started an engine")
+    for version in (2, 3):
+        for mode in ("refuse", "malformed", "panic-admission"):
+            with Case("debug") as case:
+                require(case.run(mode, version=version) == 6, f"v{version} {mode} did not refuse with exit 6")
+                require(not case.pidfile.exists(), f"v{version} {mode} started an engine")
     with Case("debug") as case:
         child = case.launch("slow")
         until(lambda: case.logged("A launch policy extension did not answer in time."), 45,
@@ -318,6 +332,72 @@ try:
                 case.stop(child)
                 case.engine_gone()
                 require(not case.record.exists(), "recovered help probe wrote a stop record")
+            # The proposal rule. The case's settings leave the context at Herd's
+            # shipped default: only a version-3 advisor may replace it.
+            for version in (2, 3):
+                with Case(profile) as case:
+                    case.env["HERD_CONFORMANCE_PROPOSAL"] = "--ctx-size 4096"
+                    engine_args = case.task_home / "engine-args"
+                    case.env["HERD_FAKE_ENGINE_ARGS"] = str(engine_args)
+                    if version == 2:
+                        require(case.run("propose", version=2) == 6, "a version-2 advisor replaced a Herd default")
+                        require(not case.pidfile.exists(), "a refused proposal started an engine")
+                        require(case.logged("already set by this launch (conformance.check)."),
+                                "the version-2 refusal does not name the set option")
+                        continue
+                    child = case.launch("propose", version=3)
+                    case.wait_engine(child)
+                    words = engine_args.read_text().splitlines()
+                    require(words.count("--ctx-size") == 1 and words[words.index("--ctx-size") + 1] == "4096",
+                            f"the version-3 proposal did not replace the Herd default: {words}")
+                    require(case.logged("Arguments from launch policy extension: --ctx-size 4096")
+                            and case.logged("(replaces Herd default --ctx-size "),
+                            "the launch record does not show the replaced Herd default")
+                    require(not case.logged("Arguments from Herd default: --ctx-size"),
+                            "the replaced Herd default is still in the launch record")
+                    case.stop(child)
+                    case.engine_gone()
+                    require(not case.record.exists(), "an admitted proposal wrote a stop record")
+            # A proposal for an unset option is applied at both versions. Only a
+            # version-3 provider is given the context as a Herd default; an
+            # earlier one is given it as Settings, as before Herd defaults.
+            for version, seen in ((2, "unseen"), (3, "seen")):
+                with Case(profile) as case:
+                    case.env.update(HERD_CONFORMANCE_PROPOSAL="--threads 1", HERD_CONFORMANCE_HERD_DEFAULT=seen)
+                    engine_args = case.task_home / "engine-args"
+                    case.env["HERD_FAKE_ENGINE_ARGS"] = str(engine_args)
+                    child = case.launch("propose", version=version)
+                    case.wait_engine(child)
+                    words = engine_args.read_text().splitlines()
+                    require("--threads" in words and "--ctx-size" in words,
+                            f"the version-{version} proposal for an unset option was not applied: {words}")
+                    require(case.logged("Arguments from Herd default: --ctx-size"),
+                            "the launch record does not show the context as a Herd default")
+                    case.stop(child)
+                    case.engine_gone()
+                    require(not case.record.exists(), "an admitted proposal wrote a stop record")
+            # Every other source of a set option is refused at both versions.
+            set_option = "already set by this launch (conformance.check)."
+            sources = [
+                ("this launch", "--ctx-size 4096", {}, {"ctx_size": 8192}, {}, set_option, set_option),
+                ("Settings", "--ctx-size 4096", {"ctx_size": 12345, "herd_defaults": {}}, {}, {}, set_option, set_option),
+                ("Extra arguments in Settings", "--ctx-size 4096", {"extra_args": "-c 2048"}, {}, {}, set_option, set_option),
+                ("Extra arguments", "--ctx-size 4096", {}, {"extra_args": "-c 2048"}, {}, set_option, set_option),
+                ("environment", "--ctx-size 4096", {}, {}, {"LLAMA_ARG_CTX_SIZE": "2048"}, set_option,
+                 "already set by this launch's environment (conformance.check)."),
+                ("Recommended flags", "--log-prefix", {"recommended_flags": True}, {}, {}, set_option, set_option),
+                ("Herd", "--port 1", {}, {}, {}, "managed by Herd (conformance.check).",
+                 "managed by Herd (conformance.check)."),
+            ]
+            for source, proposal, settings, preset, env, why_v2, why_v3 in sources:
+                for version, why in ((2, why_v2), (3, why_v3)):
+                    with Case(profile) as case:
+                        case.update(settings=settings, preset=preset)
+                        case.env.update(env, HERD_CONFORMANCE_PROPOSAL=proposal)
+                        require(case.run("propose", version=version) == 6,
+                                f"a version-{version} advisor replaced a value from {source}")
+                        require(not case.pidfile.exists(), f"a refused proposal over {source} started an engine")
+                        require(case.logged(why), f"the version-{version} refusal over {source} does not say: {why}")
     if not MAC:  # macOS intentionally retries engine failure at 60-second intervals.
         with Case("debug") as case:
             case.env["HERD_FAKE_ENGINE_EXIT"] = "23"
@@ -345,7 +425,7 @@ try:
         require("conformance: stop destination" not in stderr, "provider panic payload leaked")
         require(case.run("panic-record-failure") == 6, "unreadable stop destination did not refuse")
         require(not case.pidfile.exists(), "unreadable stop destination allowed an engine to start")
-    print("launch policy conformance passed (debug and release)")
+    print("launch policy conformance passed (debug and release, surface versions 2 and 3)")
 except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
     print(f"FAIL: {error}", file=sys.stderr)
     sys.exit(1)

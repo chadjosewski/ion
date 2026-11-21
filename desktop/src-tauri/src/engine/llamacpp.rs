@@ -488,6 +488,13 @@ fn launch_args(
     flatten(&launch_groups(config, settings, added, extra, Vec::new()))
 }
 
+/// `launch_groups` with no added flags and no Extra arguments, for tests
+/// outside this module.
+#[cfg(test)]
+pub(crate) fn plain_launch_groups(config: &ServerConfig, settings: &Settings) -> Vec<ArgGroup> {
+    launch_groups(config, settings, &HelpFlags::default(), Vec::new(), Vec::new())
+}
+
 /// Arguments after the program, grouped by source. llama.cpp lets a later
 /// flag override an earlier one, so they go from general to specific: Herd's
 /// own (model, host, port), then context, GPU layers and threads (each from
@@ -532,10 +539,10 @@ fn launch_groups_for(
             config.port.to_string(),
         ],
     )];
-    if let Some(ctx) = sourced(config.ctx_size, settings.ctx_size) {
+    if let Some(ctx) = sourced(config.ctx_size, settings.ctx_size, settings.holds_herd_default("ctx_size")) {
         groups.push(option("--ctx-size", ctx));
     }
-    match sourced(config.n_gpu_layers, settings.n_gpu_layers) {
+    match sourced(config.n_gpu_layers, settings.n_gpu_layers, settings.holds_herd_default("n_gpu_layers")) {
         Some(ngl) => groups.push(option("--n-gpu-layers", ngl)),
         // Older builds (or a disabled/failed help probe) cannot fit layers
         // automatically. Preserve full offload as the Windows fallback.
@@ -548,7 +555,7 @@ fn launch_groups_for(
         }),
         None => {}
     }
-    if let Some(threads) = sourced(config.threads, settings.threads) {
+    if let Some(threads) = sourced(config.threads, settings.threads, settings.holds_herd_default("threads")) {
         groups.push(option("--threads", threads));
     }
     let mut recommended = Vec::new();
@@ -569,10 +576,13 @@ fn launch_groups_for(
 }
 
 /// The value this launch sets, else the default Settings supply, with where
-/// it came from.
-fn sourced<T: ToString>(launch: Option<T>, settings: Option<T>) -> Option<(Provenance, String)> {
+/// it came from: a Settings value that still holds Herd's shipped default
+/// (`held`) is a Herd default. Only the provenance differs; the words are
+/// the same.
+fn sourced<T: ToString>(launch: Option<T>, settings: Option<T>, held: bool) -> Option<(Provenance, String)> {
     match (launch, settings) {
         (Some(value), _) => Some((Provenance::Launch, value.to_string())),
+        (None, Some(value)) if held => Some((Provenance::HerdDefault, value.to_string())),
         (None, Some(value)) => Some((Provenance::Settings, value.to_string())),
         (None, None) => None,
     }
@@ -1790,6 +1800,27 @@ mod tests {
             assert_eq!(groups.iter().map(|g| g.provenance).collect::<Vec<_>>(), expected, "ctx {ctx}, ngl {ngl}");
             assert_eq!(flatten(&groups), launch_args(&config, &settings, &added, [se, le].concat()));
         }
+    }
+
+    #[test]
+    fn a_settings_value_that_holds_herd_default_is_recorded_as_one_with_the_same_words() {
+        let mut config = server_config(None);
+        (config.ctx_size, config.n_gpu_layers, config.threads) = (None, None, None);
+        let plain = Settings { ctx_size: Some(32768), n_gpu_layers: Some(999), threads: Some(4), ..Settings::default() };
+        let mut held = plain.clone();
+        held.held_defaults = ["ctx_size", "n_gpu_layers", "threads"].map(String::from).into();
+        let flags = HelpFlags { fit: true, ..HelpFlags::default() };
+        let source = |config: &ServerConfig, settings: &Settings, flag: &str| launch_groups(config, settings, &flags, vec![], vec![]).into_iter()
+            .find(|group| group.words.first().is_some_and(|word| word == flag)).map(|group| group.provenance);
+        for flag in ["--ctx-size", "--n-gpu-layers", "--threads"] {
+            assert_eq!(source(&config, &plain, flag), Some(Provenance::Settings), "{flag}");
+            assert_eq!(source(&config, &held, flag), Some(Provenance::HerdDefault), "{flag}");
+        }
+        assert_eq!(flatten(&launch_groups(&config, &held, &flags, vec![], vec![])),
+            flatten(&launch_groups(&config, &plain, &flags, vec![], vec![])), "only the provenance differs");
+        // A value this launch sets is the launch's, whatever Settings hold.
+        config.ctx_size = Some(4096);
+        assert_eq!(source(&config, &held, "--ctx-size"), Some(Provenance::Launch));
     }
 
     #[test]

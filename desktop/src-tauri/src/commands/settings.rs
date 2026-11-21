@@ -34,6 +34,11 @@ pub struct Settings {
     /// Launch policy extension values, keyed by extension id.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
+    /// The launch defaults that still hold Herd's shipped value (see
+    /// `HERD_DEFAULTS`), worked out from the file each time it is loaded.
+    /// Never stored and never sent to the desktop.
+    #[serde(skip)]
+    pub(crate) held_defaults: std::collections::BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -48,6 +53,7 @@ impl Default for Settings {
             extra_args: None,
             recommended_flags: true,
             extensions: Default::default(),
+            held_defaults: Default::default(),
         }
     }
 }
@@ -78,6 +84,13 @@ impl Settings {
             "n_gpu_layers" => self.n_gpu_layers.map(Into::into),
             _ => None,
         }
+    }
+
+    /// Whether `field` still holds Herd's shipped default in the loaded file.
+    /// A launch then records its value as `Provenance::HerdDefault`.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX takes no launch default from Settings
+    pub(crate) fn holds_herd_default(&self, field: &str) -> bool {
+        self.held_defaults.contains(field)
     }
 }
 
@@ -440,9 +453,16 @@ fn parse_settings(text: Option<&str>) -> HerdResult<Settings> {
     }
 }
 
-/// Read-only for every caller, the sign-in launcher included.
+/// Read-only for every caller, the sign-in launcher included. The fields
+/// that hold Herd defaults are worked out in memory by the rule the
+/// desktop's record follows (`Previous::marks`), so the launcher gets the
+/// same answer without writing.
 fn load_settings_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Settings> {
-    let mut settings = parse_settings(read_settings_text(path, configured.is_some())?.as_deref())?;
+    let text = read_settings_text(path, configured.is_some())?;
+    let mut settings = parse_settings(text.as_deref())?;
+    settings.held_defaults = Previous::read(text.as_deref())
+        .map(|previous| previous.marks().into_keys().collect())
+        .unwrap_or_default();
     if let Some(configured) = configured {
         settings.llama_server_path = configured.llama_server_path.clone();
     }
@@ -1836,6 +1856,46 @@ mod tests {
         super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
         assert_eq!(std::fs::read(dir.file()).unwrap(), bytes);
         assert_eq!(dir.names(), vec!["settings.json"]);
+    }
+
+    #[cfg(not(target_os = "macos"))] // MLX takes no launch default from Settings
+    #[test]
+    fn a_stop_recorded_before_the_record_existed_still_applies_after_it_keep_and_restore() {
+        use crate::launch_policy::{fingerprint, stop_record::launch_fingerprint, ExtensionValues, Provenance};
+        let dir = Dir::new();
+        let config: crate::commands::server::ServerConfig = serde_json::from_value(
+            serde_json::json!({"model_path": "/m/x.gguf", "host": "127.0.0.1", "port": 8080})).unwrap();
+        let none = ExtensionValues::new();
+        // The launch record and fingerprint for these Settings, and the context's source.
+        let launch = |settings: &super::Settings| {
+            let mut resolved = crate::engine::launch::test_resolved();
+            resolved.groups = crate::engine::llamacpp::plain_launch_groups(&config, settings);
+            resolved.extra_at = resolved.groups.len();
+            let record = crate::engine::launch::assemble(&resolved).record;
+            let source = record.args.iter().find(|g| g.words.first().is_some_and(|w| w == "--ctx-size")).map(|g| g.provenance);
+            (record, source)
+        };
+        std::fs::write(dir.file(), format!(r#"{{"default_port":8123,"ctx_size":{}}}"#, shipped("ctx_size"))).unwrap();
+        // A build before Herd defaults read every Settings value as Settings
+        // and hashed the record as it stood.
+        let mut before_marker = super::load_settings_at(&dir.file(), None).unwrap();
+        before_marker.held_defaults.clear();
+        let (old_record, old_source) = launch(&before_marker);
+        assert_eq!(old_source, Some(Provenance::Settings));
+        let stopped = fingerprint(&(&old_record, &none, &none));
+        let now = |expected| {
+            let (record, source) = launch(&super::load_settings_at(&dir.file(), None).unwrap());
+            assert_eq!(source, Some(expected));
+            assert_eq!(record.argv(), old_record.argv(), "the command never changes");
+            assert_eq!(launch_fingerprint(&record, &none, &none), stopped, "the stop still applies");
+        };
+        now(Provenance::HerdDefault); // read before the one-time record
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        now(Provenance::HerdDefault);
+        super::rewrite_markers_at(&dir.file(), false, |t| super::kept_document(t, "ctx_size")).unwrap();
+        now(Provenance::Settings);
+        super::rewrite_markers_at(&dir.file(), false, |t| super::restored_document(t, "ctx_size")).unwrap();
+        now(Provenance::HerdDefault);
     }
 
     #[test]
