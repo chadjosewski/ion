@@ -412,9 +412,13 @@ impl Admitted {
     /// A token for `command`, as if a launch with no providers had been
     /// admitted.
     pub(crate) fn for_test(command: Command) -> Admitted {
+        Self::for_test_with_view(command, LaunchView::for_test())
+    }
+
+    pub(crate) fn for_test_with_view(command: Command, view: LaunchView) -> Admitted {
         Admitted {
             command,
-            launch: Arc::new(LaunchView::for_test()),
+            launch: Arc::new(view),
             decision: Decision::admit(),
             prepared: None,
         }
