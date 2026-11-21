@@ -445,7 +445,7 @@ export const api = {
 
   acknowledgePolicyStop: () => invoke<void>("acknowledge_policy_stop"),
 
-  stopServer: () => invoke<void>("stop_server"),
+  stopServer: (serverId?: number) => invoke<void>("stop_server", { serverId }),
 
   /** Models that can be loaded (for pickers). */
   listModels: () =>

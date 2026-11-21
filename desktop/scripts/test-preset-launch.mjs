@@ -42,36 +42,46 @@ const refuse = { ...admit, outcome: "refuse", headline: "Refused by policy: exam
 function fake({ check = admit, start = { status: "started" } } = {}) {
   const order = [];
   return { order, api: { async checkLaunch(c, replacing) { order.push(["check", replacing]); return check; },
-    async stopServer() { order.push(["stop"]); }, async startServer(c, confirmed) { order.push(["start", confirmed]); return start; } } };
+    async stopServer(id) { order.push(["stop", id]); }, async startServer(c, confirmed) { order.push(["start", confirmed]); return start; } } };
 }
 const config = presetConfig({ id: "p1", name: "P", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, created_at: 1 });
 const previous = { model_path: "/old.gguf", host: "127.0.0.1", port: 8080 };
 { const { api, order } = fake();
-  api.stopServer = async () => { order.push(["stop"]); throw new Error("stop failed"); };
-  const out = await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous });
+  api.stopServer = async (id) => { order.push(["stop", id]); throw new Error("stop failed"); };
+  const out = await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous });
   assert.equal(out.kind, "stop_failed");
   assert.match(out.error, /stop failed/);
-  assert.deepEqual(order, [["check", true], ["stop"]], "a failed stop starts nothing"); }
+  assert.deepEqual(order, [["check", true], ["stop", 7]], "a failed stop starts nothing"); }
 { const { api, order } = fake();
   api.checkLaunch = async () => { order.push(["check"]); throw new Error("check failed"); };
-  assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous })).kind, "started");
-  assert.deepEqual(order, [["check"], ["stop"], ["start", false]], "Start remains authoritative after a failed check"); }
+  const out = await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous });
+  assert.deepEqual(out, { kind: "check_failed", error: "check failed" });
+  assert.deepEqual(order, [["check"]], "a failed replacement check preserves the running engine"); }
+{ const { api, order } = fake({ check: null });
+  const out = await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous });
+  assert.equal(out.kind, "check_failed");
+  assert.deepEqual(order, [["check", true]]); }
+{ const decision = { ...refuse, transient: true };
+  const { api, order } = fake({ check: decision });
+  const out = await launchPreset(api, config, { confirmed: true, loopback: false, runningId: 7, previous });
+  assert.deepEqual(out, { kind: "refused", decision, previous: null });
+  assert.deepEqual(order, [["check", true]], "a temporary refusal preserves the running engine"); }
 { const { api, order } = fake({ start: { status: "refused", decision: refuse } });
-  const out = await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, running: true, previous });
+  const out = await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, runningId: 7, previous });
   assert.deepEqual(out, { kind: "refused", decision: refuse, previous: null });
   assert.deepEqual(order, [["start", undefined]], "a refused remote preview stops nothing"); }
 { const { api, order } = fake({ check: refuse });
-  assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous })).kind, "refused");
+  assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous })).kind, "refused");
   assert.deepEqual(order, [["check", true]], "a refusal stops nothing"); }
 { const { api, order } = fake({ start: { status: "refused", decision: refuse } });
-  const out = await launchPreset(api, config, { confirmed: false, loopback: true, running: true, previous });
-  assert.deepEqual(order, [["check", true], ["stop"], ["start", false]]);
+  const out = await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous });
+  assert.deepEqual(order, [["check", true], ["stop", 7], ["start", false]]);
   assert.deepEqual(out.previous, previous, "a late refusal offers the previous configuration back"); }
 { const { api, order } = fake();
-  assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, running: false, previous: null })).kind, "started");
-  assert.deepEqual(order, [["stop"], ["start", false]], "nothing running: no replacement check"); }
+  assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, runningId: null, previous: null })).kind, "started");
+  assert.deepEqual(order, [["start", false]], "an idle snapshot never stops a newly launched server"); }
 { const { api } = fake({ start: { status: "confirm_nonloopback" } });
-  assert.equal((await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, running: true, previous })).kind, "confirm"); }
+  assert.equal((await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, runningId: 7, previous })).kind, "confirm"); }
 { const { api, order } = fake({ start: { status: "confirm_nonloopback" } });
   const lan = { ...previous, host: "0.0.0.0" };
   assert.equal((await startPreviousConfig(api, lan, false)).kind, "confirm", "a non-loopback previous asks first");

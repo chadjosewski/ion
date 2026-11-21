@@ -11,6 +11,7 @@ pub(crate) mod slots;
 pub(crate) mod stop_record;
 pub(crate) mod crash;
 pub(crate) mod watch;
+pub(crate) mod lifecycle;
 
 pub use crate::commands::server::ServerConfig;
 pub use crate::engine::option_grammar::{OptionGrammar, OptionSpec};
@@ -26,8 +27,9 @@ pub use slots::{
     WatchContext, WatchEnd,
 };
 pub use stop_record::PolicyStop;
+pub use lifecycle::{EngineProcess, LaunchEnd, LaunchLifecycle, PreparedStart};
 
-pub const SURFACE_VERSION: u32 = 1;
+pub const SURFACE_VERSION: u32 = 2;
 
 /// How long Herd waits for a provider's answer.
 pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);

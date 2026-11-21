@@ -7,6 +7,21 @@ acceptance remain pending. The complete Windows port is not yet accepted.
 
 ## Engine ownership
 
+Preset replacement checks the proposed launch while the current engine is running.
+The check receives the current generation, PID and available Windows creation time
+from the owned child handle. A replacement Stop accepts only that generation.
+Once the exit watcher reaps the child, Start checks the new launch again. If this
+check refuses, Presets offers to start the previous configuration on request.
+
+An attached launch extension can request a readiness notification on Windows.
+For desktop and sign-in launches, Herd sends an unauthenticated `GET /health`
+on a loopback connection whose server-side TCP owner matches the live
+llama.cpp child. Herd checks the PID and creation time against the original
+child handle. A successful response lets Herd notify that launch's extension.
+It can retry an unacknowledged notification after another successful response,
+for up to 30 minutes after attachment. A missing or unverifiable endpoint
+leaves readiness unknown.
+
 `desktop/src-tauri/src/process.rs` creates one unnamed, non-inheritable Windows
 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The process keeps its handle
 for its lifetime. Only inference engines join it; Herd itself, diagnostic tools

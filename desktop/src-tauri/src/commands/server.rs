@@ -13,7 +13,9 @@ use tokio::sync::{oneshot, watch, Mutex};
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
-use crate::launch_policy::pipeline::{self, Admitted, Request, Verdict};
+use crate::launch_policy::pipeline::{self, Request, Verdict};
+#[cfg(all(test, unix))]
+use crate::launch_policy::pipeline::Admitted;
 use crate::launch_policy::watch::{start_watches, WatchSet};
 use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
 use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode};
@@ -25,6 +27,8 @@ pub(crate) mod linux_probe;
 mod pinned_http;
 #[cfg(windows)]
 mod windows_probe;
+#[cfg(windows)]
+pub(crate) use windows_probe::owned_windows_health;
 
 const MODEL_LIST_LIMIT: usize = 64 * 1024;
 
@@ -501,9 +505,12 @@ pub async fn start_server(
     admitted.set_stdio(None, Stdio::piped(), Stdio::piped());
     let launch = admitted.launch();
     let decision = admitted.decision().clone();
-    let mut child = spawn_server_process(admitted)
-        .await
-        .map_err(|e| HerdError::Server(format!("spawn failed: {e}")))?;
+    use crate::launch_policy::lifecycle::{self, StartError};
+    let mut child = match lifecycle::start(&state.extensions, admitted).await {
+        Ok(child) => child,
+        Err(StartError::Refused(decision)) => return Ok(StartStatus::Refused { decision }),
+        Err(StartError::Process(error)) => return Err(HerdError::Server(format!("spawn failed: {error}"))),
+    };
 
     // Capture streams for background readers.
     let stdout = child
@@ -516,6 +523,7 @@ pub async fn start_server(
         .ok_or_else(|| HerdError::Server("failed to capture stderr".into()))?;
     let id = slot.next_id();
     let pid = child.id();
+    let windows_creation_time = child.windows_creation_time();
     #[cfg(target_os = "linux")]
     let process_pin = pid.and_then(linux_probe::ProcessPin::open).map(Arc::new);
     // Each watch runs from here until the exit watcher signals the end.
@@ -535,6 +543,7 @@ pub async fn start_server(
     slot.current = Some(ServerHandle {
         id,
         pid,
+        windows_creation_time,
         #[cfg(target_os = "linux")]
         process_pin,
         config: config.clone(),
@@ -562,7 +571,10 @@ pub async fn start_server(
 /// makes because one of them failed. Waiting holds no lock.
 fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
     tokio::spawn(async move {
-        let Some(reason) = watches.next_stop().await else {
+        let stop = watches
+            .next_stop_with_warnings(|message| emit_server_log(&app, id, "stderr", message))
+            .await;
+        let Some(reason) = stop.map(|event| event.reason) else {
             return;
         };
         let state = app.state::<AppState>();
@@ -659,8 +671,12 @@ pub async fn check_launch(
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
 /// is running under our control. `server://exited` is emitted by the watcher.
 #[tauri::command]
-pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
-    stop_with(&app, &state, StopRequest::User).await
+pub async fn stop_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: Option<u64>,
+) -> HerdResult<()> {
+    stop_with(&app, &state, StopRequest::User { server_id }).await
 }
 
 /// Stop the managed server while Herd exits (RunEvent::Exit). tao ends the
@@ -668,7 +684,12 @@ pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResu
 /// server would keep the port and the model's memory.
 pub async fn stop_on_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
-    match tokio::time::timeout(EXIT_STOP_BUDGET, stop_with(app, &state, StopRequest::User)).await {
+    match tokio::time::timeout(
+        EXIT_STOP_BUDGET,
+        stop_with(app, &state, StopRequest::User { server_id: None }),
+    )
+    .await
+    {
         Ok(Ok(())) => {}
         Ok(Err(e)) => eprintln!("herd: {e}"),
         Err(_) => eprintln!(
@@ -680,8 +701,8 @@ pub async fn stop_on_exit(app: &AppHandle) {
 
 /// Which server a stop is for, and why.
 pub(crate) enum StopRequest {
-    /// The user's Stop, or Herd's exit: the current server.
-    User,
+    /// Preset replacement pins the generation it checked. Ordinary Stop and exit target the current server.
+    User { server_id: Option<u64> },
     /// A launch policy's stop of server `id`, for `reason`.
     Policy { id: u64, reason: StopReason },
 }
@@ -699,7 +720,12 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
     let ticket = {
         let mut slot = state.server.lock().await;
         let ticket = match request {
-            StopRequest::User => slot.begin_stop(),
+            StopRequest::User { server_id } => {
+                if server_id.is_some_and(|id| slot.current.as_ref().map(|h| h.id) != Some(id)) {
+                    return Err(HerdError::Server("The server changed during the replacement check. Review the current server and try again.".into()));
+                }
+                slot.begin_stop()
+            }
             StopRequest::Policy { id, reason } => slot.begin_policy_stop(id, reason),
         };
         let Some(ticket) = ticket else {
@@ -759,7 +785,7 @@ fn spawn_exit_watcher(
     app: AppHandle,
     slot: Arc<Mutex<ServerSlot>>,
     id: u64,
-    mut child: Child,
+    mut child: crate::launch_policy::lifecycle::Engine,
     kill_rx: oneshot::Receiver<StopMode>,
     exited_tx: watch::Sender<bool>,
     end: Option<Arc<EndSignal>>,
@@ -778,6 +804,7 @@ fn spawn_exit_watcher(
         };
         let code = status.and_then(|s| s.code());
         let signal = status.and_then(|s| exit_signal(&s));
+        child.finish().await;
 
         // Empty the slot before announcing the exit, so a stop that sees it
         // can start the next server at once. The lock also keeps a new
@@ -952,22 +979,23 @@ fn spawn_readiness_probe(
     });
 }
 
+fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
+    let _ = app.emit(
+        "server://log",
+        LogEvent {
+            id: Some(id),
+            stream: stream.to_owned(),
+            message,
+        },
+    );
+}
+
 fn spawn_log_reader<R>(app: AppHandle, id: u64, stream: &'static str, reader: R)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        read_lines(reader, |message| {
-            let _ = app.emit(
-                "server://log",
-                LogEvent {
-                    id: Some(id),
-                    stream: stream.to_string(),
-                    message,
-                },
-            );
-        })
-        .await;
+        read_lines(reader, |message| emit_server_log(&app, id, stream, message)).await;
     });
 }
 
@@ -1182,9 +1210,6 @@ fn signal_name(signal: i32) -> Option<&'static str> {
     })
 }
 
-async fn spawn_server_process(admitted: Admitted) -> io::Result<Child> {
-    crate::process::spawn_engine(admitted).await
-}
 
 /// Test-only. A forked child holds a copy of every socket the test process
 /// has open until it execs, which closes them (they are CLOEXEC), so a socket
@@ -1822,7 +1847,7 @@ mod tests {
         let _forking = FORKS.read().await;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo $PPID"]).stdout(Stdio::piped());
-        let out = spawn_server_process(Admitted::for_test(cmd))
+        let out = crate::process::spawn_engine(Admitted::for_test(cmd))
             .await
             .unwrap()
             .wait_with_output()

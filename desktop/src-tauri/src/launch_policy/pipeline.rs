@@ -94,6 +94,33 @@ where
     T: Send + 'static,
     F: FnOnce(&P) -> T + Send + 'static,
 {
+    call_registered(registered, deadline, call, false).await
+}
+
+pub(crate) async fn call_detached<P, T, F>(
+    registered: &Registered<P>,
+    deadline: Instant,
+    call: F,
+) -> Call<T>
+where
+    P: ?Sized + Send + Sync + 'static,
+    T: Send + 'static,
+    F: FnOnce(&P) -> T + Send + 'static,
+{
+    call_registered(registered, deadline, call, true).await
+}
+
+async fn call_registered<P, T, F>(
+    registered: &Registered<P>,
+    deadline: Instant,
+    call: F,
+    detached: bool,
+) -> Call<T>
+where
+    P: ?Sized + Send + Sync + 'static,
+    T: Send + 'static,
+    F: FnOnce(&P) -> T + Send + 'static,
+{
     // An earlier step of the same admission may have used up the deadline;
     // a call that started now would only time out and leave the provider
     // busy.
@@ -108,10 +135,32 @@ where
     let returned = SetOnDrop(Arc::clone(&done));
     let crash = super::crash::capture();
     let source = registered.id.clone();
-    let task = tokio::task::spawn_blocking(move || {
+    let invoke = move || {
         let _returned = returned;
         super::crash::scope(crash, source, || call(&*provider))
-    });
+    };
+    if detached {
+        // Lifecycle callbacks may outlive cancelled starts. The runtime must
+        // be able to shut down without joining an extension's blocked thread.
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let thread = std::thread::Builder::new()
+            .name("herd-launch-callback".into())
+            .spawn(move || {
+                let _ = sent.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    invoke,
+                )));
+            });
+        if thread.is_err() {
+            return Call::Cancelled;
+        }
+        return match tokio::time::timeout_at(deadline, received).await {
+            Ok(Ok(Ok(value))) => Call::Done(value),
+            Ok(Ok(Err(_))) => Call::Panicked,
+            Ok(Err(_)) => Call::Cancelled,
+            Err(_) => Call::TimedOut,
+        };
+    }
+    let task = tokio::task::spawn_blocking(invoke);
     match tokio::time::timeout_at(deadline, task).await {
         Ok(answer) => joined(answer),
         Err(_) => Call::TimedOut,
@@ -326,6 +375,7 @@ pub(crate) enum Verdict {
 /// `process::spawn_engine` takes nothing else, so every engine start passes
 /// admission.
 pub(crate) struct Admitted {
+    pub(crate) prepared: Option<super::lifecycle::Guards>,
     command: Command,
     launch: Arc<LaunchView>,
     decision: Decision,
@@ -362,7 +412,16 @@ impl Admitted {
     /// A token for `command`, as if a launch with no providers had been
     /// admitted.
     pub(crate) fn for_test(command: Command) -> Admitted {
-        Admitted { command, launch: Arc::new(LaunchView::for_test()), decision: Decision::admit() }
+        Self::for_test_with_view(command, LaunchView::for_test())
+    }
+
+    pub(crate) fn for_test_with_view(command: Command, view: LaunchView) -> Admitted {
+        Admitted {
+            command,
+            launch: Arc::new(view),
+            decision: Decision::admit(),
+            prepared: None,
+        }
     }
 }
 
@@ -419,7 +478,12 @@ pub(crate) async fn admit_by(
     if decision.is_refusal() {
         return Verdict::Refused(decision);
     }
-    Verdict::Admitted(Admitted { command, launch, decision })
+    Verdict::Admitted(Admitted {
+        command,
+        launch,
+        decision,
+        prepared: None,
+    })
 }
 
 /// `check_by`, waiting for providers up to `PROVIDER_TIMEOUT` from now.
@@ -813,7 +877,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn checks_never_build_a_token_and_tell_providers_why() {
         let seen = Arc::new(std::sync::Mutex::new(None));
-        let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: Some(ReplacedServer { server_id: 3, pid: Some(9), record: None }) };
+        let request = Request { config: LaunchView::for_test().config, purpose: Purpose::Check, replacing: Some(ReplacedServer::new(3, Some(9), None)) };
         let d = check_by(&ext(Recorder(seen.clone())), Arc::new(crate::engine::launch::test_resolved()), request, Instant::now() + Duration::from_secs(5)).await;
         assert_eq!((d.outcome, *seen.lock().unwrap()), (Outcome::Admit, Some((Purpose::Check, Some(3)))));
     }

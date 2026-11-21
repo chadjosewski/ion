@@ -210,7 +210,7 @@ export function Presets() {
       const outcome = await launchPreset(api, config, {
         confirmed,
         loopback: isLoopbackHost(p.host),
-        running: server.phase !== "stopped", // starting and stopping returned above
+        runningId: server.phase === "stopped" ? null : server.id,
         previous: server.config,
       });
       if (outcome.kind === "confirm") {
@@ -220,6 +220,10 @@ export function Presets() {
       if (outcome.kind === "refused") {
         setConfirmation(null);
         setLaunchDecision({ decision: outcome.decision, previous: outcome.previous });
+        return;
+      }
+      if (outcome.kind === "check_failed") {
+        setError(["Could not check the replacement preset. Herd did not request a stop.", outcome.error].filter(Boolean).join(" "));
         return;
       }
       if (outcome.kind === "stop_failed") {
@@ -253,7 +257,7 @@ export function Presets() {
       }
       setConfirmation(null);
       if (outcome.kind === "refused") {
-        setLaunchDecision({ decision: outcome.decision, previous: null });
+        setLaunchDecision({ decision: outcome.decision, previous });
         return;
       }
       setLaunchDecision(null);
@@ -302,14 +306,17 @@ export function Presets() {
       {launchDecision && (
         <div className="mb-4">
           <DecisionPanel decision={launchDecision.decision} />
-          {launchDecision.previous && (
-            <button
-              onClick={() => startPrevious(launchDecision.previous as ServerConfig)}
-              disabled={serverBusy}
-              className="mt-2 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded border border-zinc-700"
-            >
-              Start the previous configuration
-            </button>
+          {launchDecision.previous && serverPhase === "stopped" && (
+            <div className="mt-2">
+              <p className="text-xs text-zinc-400">The previous server stopped. You can start its configuration again.</p>
+              <button
+                onClick={() => startPrevious(launchDecision.previous as ServerConfig)}
+                disabled={serverBusy}
+                className="mt-2 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded border border-zinc-700"
+              >
+                Start the previous configuration
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -478,7 +485,7 @@ export function Presets() {
                       )}
                     </div>
                     <div className="text-xs text-zinc-400 truncate">
-                      {modelName(p.model_path)} · {p.host}:{p.port}
+                      {modelName(p.model_path)} Â· {p.host}:{p.port}
                     </div>
                     <div className="text-[10px] text-zinc-600 mono truncate mt-0.5">
                       {p.model_path}
