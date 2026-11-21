@@ -148,6 +148,36 @@ pub(crate) struct PreparedLaunch {
     /// The program's option grammar from `Resolved`, for checking the
     /// command's arguments (`net::validate_prepared_command`).
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
+    /// For each proposal `assemble_with` applied, in order, the Herd-default
+    /// words it replaced, redacted as the record shows them; empty for a
+    /// proposal that replaced nothing, and for `assemble`.
+    pub(crate) replaced: Vec<Vec<String>>,
+}
+
+/// The launch fields whose value a llama-server option sets, each with the
+/// option's long name.
+const OPTION_FIELDS: [(&str, &str); 3] = [
+    ("ctx_size", "--ctx-size"),
+    ("n_gpu_layers", "--n-gpu-layers"),
+    ("threads", "--threads"),
+];
+
+/// The launch field (`ctx_size`, `n_gpu_layers` or `threads`) that `option`
+/// sets in `resolved`'s engine, under any of the option's names when Herd
+/// read the engine's option grammar, else by its long name alone. MLX takes
+/// these fields from no option.
+pub(crate) fn option_field(resolved: &Resolved, option: &str) -> Option<&'static str> {
+    if !matches!(resolved.rule, ProposalRule::Grammar) {
+        return None;
+    }
+    let grammar = resolved.grammar.as_deref();
+    OPTION_FIELDS.into_iter().find_map(|(field, long)| {
+        let same = match grammar.and_then(|grammar| grammar.lookup(long).map(|spec| (grammar, spec))) {
+            Some((grammar, spec)) => grammar.lookup(option) == Some(spec),
+            None => as_read(option) == long,
+        };
+        same.then_some(field)
+    })
 }
 
 /// Every word of `groups`, in launch order.
@@ -219,7 +249,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
             .map(|(path, present)| ConfigFile::new(path.display().to_string(), *present))
             .collect(),
     };
-    PreparedLaunch { command, record, grammar: resolved.grammar.clone() }
+    PreparedLaunch { command, record, grammar: resolved.grammar.clone(), replaced: Vec::new() }
 }
 
 /// `assemble` with each proposal inserted, in order, before the Extra
@@ -233,6 +263,7 @@ pub(crate) fn assemble_with(
 ) -> Result<PreparedLaunch, ProposalError> {
     let mut with = resolved.clone();
     let mut at = with.extra_at.min(with.groups.len());
+    let mut replaced_words = Vec::with_capacity(proposals.len());
     for proposal in proposals {
         let replaced = check_proposal(&with, proposal).map_err(|why| ProposalError {
             extension_id: proposal.extension_id.clone(),
@@ -240,9 +271,11 @@ pub(crate) fn assemble_with(
             why,
         })?;
         let mut note = format!("{}: {}", proposal.extension_id, proposal.reason);
+        let mut replaces = Vec::new();
         // Highest first, so the earlier indices stay valid.
         for index in replaced.into_iter().rev() {
             let group = with.groups.remove(index);
+            replaces.splice(0..0, group.words.iter().map(|word| redacted_word(word)));
             note.push_str(&format!(" (replaces Herd default {})", group.words.join(" ")));
             if index < at {
                 at -= 1;
@@ -256,8 +289,11 @@ pub(crate) fn assemble_with(
         with.groups.insert(at, group);
         at += 1;
         with.extra_at += 1;
+        replaced_words.push(replaces);
     }
-    Ok(assemble(&with))
+    let mut prepared = assemble(&with);
+    prepared.replaced = replaced_words;
+    Ok(prepared)
 }
 
 /// Why `proposal` cannot join `resolved`'s arguments, checked in this order:
@@ -714,6 +750,19 @@ mod tests {
         assert_eq!(names("mlx"), ["HF_HOME", "MLX_Y"]);
         assert_eq!(router_child_notes(|n| (n == "LLAMA_SERVER_CHILD_ROLE").then(|| OsString::from("measure"))),
             ["Removed LLAMA_SERVER_CHILD_ROLE from the engine environment; llama-server reads it as a router child's role."]);
+    }
+    #[test]
+    fn a_proposals_launch_field_is_found_under_any_of_its_names() {
+        let mut resolved = test_resolved();
+        assert_eq!(option_field(&resolved, "--ctx-size"), Some("ctx_size"), "without a grammar, the long name");
+        assert_eq!(option_field(&resolved, "-c"), None);
+        resolved.grammar = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).map(Arc::new);
+        for (option, field) in [("-c", Some("ctx_size")), ("--ctx-size", Some("ctx_size")), ("-ngl", Some("n_gpu_layers")),
+            ("--gpu-layers", Some("n_gpu_layers")), ("--threads", Some("threads")), ("--parallel", None), ("--n-gpu-layers-draft", None)] {
+            assert_eq!(option_field(&resolved, option), field, "{option}");
+        }
+        resolved.rule = ProposalRule::Mlx;
+        assert_eq!(option_field(&resolved, "--ctx-size"), None, "MLX takes no such field from an option");
     }
     #[test]
     fn windows_environment_names_are_canonical_but_unix_names_remain_case_sensitive() {

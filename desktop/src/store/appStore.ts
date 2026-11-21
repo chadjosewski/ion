@@ -3,6 +3,7 @@ import { emptyServingDiagnostics, updateServingDiagnostics, type ServingDiagnost
 import type {
   CatalogEntry,
   ExitEvent,
+  HerdDefaults,
   LocalModel,
   PlatformInfo,
   Preset,
@@ -111,6 +112,12 @@ interface AppState {
   // A Settings save can change a launch decision, so it keys the Server page's check.
   settingsRevision: number;
   bumpSettingsRevision: () => void;
+  // Which Settings launch defaults hold Herd's shipped value, shared by the pages that show it.
+  herdDefaults: HerdDefaults | null;
+  setHerdDefaults: (defaults: HerdDefaults | null) => void;
+  /** A Keep or Use Herd default action is in flight; Settings saves wait for it. */
+  herdDefaultBusy: boolean;
+  setHerdDefaultBusy: (busy: boolean) => void;
 
   // Catalog + HF auth
   catalog: CatalogEntry[];
@@ -189,6 +196,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   pathsRevision: 0,
   settingsRevision: 0,
   bumpSettingsRevision: () => set((s) => ({ settingsRevision: s.settingsRevision + 1 })),
+  herdDefaults: null,
+  setHerdDefaults: (herdDefaults) => set({ herdDefaults }),
+  herdDefaultBusy: false,
+  setHerdDefaultBusy: (herdDefaultBusy) => set({ herdDefaultBusy }),
   pathsBusy: false,
   setPathsBusy: (pathsBusy) => set({ pathsBusy }),
   invalidatePathData: () => {

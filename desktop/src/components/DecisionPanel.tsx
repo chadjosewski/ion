@@ -1,5 +1,6 @@
 import type { JSX } from "react";
-import type { Decision, DecisionAction, DecisionFinding, StopReason, WorkingTable } from "../api/tauri";
+import type { Decision, DecisionAction, DecisionFinding, LaunchCheck, LaunchRecord, StopReason, WorkingTable } from "../api/tauri";
+import { proposalText, restartDiff } from "../lib/fieldStates";
 import { PROVENANCE_LABEL, showsDecision } from "../lib/launchPolicy";
 
 const BASE = "text-xs rounded-lg p-3 mb-4";
@@ -50,14 +51,17 @@ export function DecisionPanel(props: {
   onAction?: (a: DecisionAction) => void;
   onRecheck?: () => void;
   busy?: boolean;
+  /** What the decision is about, shown above its headline, such as a restart preview. */
+  context?: string;
 }): JSX.Element | null {
-  const { decision, onAction, onRecheck, busy } = props;
+  const { decision, onAction, onRecheck, busy, context } = props;
   if (!showsDecision(decision)) return null;
   const refusal = decision.outcome === "refuse";
   const alert = refusal && !decision.transient;
   const tone = alert ? ROSE : refusal || decision.outcome === "admit_watched" ? ORANGE : CYAN;
   return (
     <div className={`${BASE} ${tone}`} role={alert ? "alert" : "status"}>
+      {context && <div className="text-[10px] uppercase tracking-wider opacity-80 mb-1">{context}</div>}
       <div className="font-semibold">{decision.headline}</div>
       <Findings findings={decision.findings} />
       <Tables tables={decision.working} />
@@ -78,6 +82,37 @@ export function DecisionPanel(props: {
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The framing of everything a check shows while Herd runs a server: it is about a restart. */
+export const RESTART_CONTEXT = "If you restart the server now";
+
+/** While Herd runs a server: what a restart would start, beside what runs now. Shown only
+ *  when a launch policy provider checked the launch; the running server is not touched. */
+export function RestartPreview(props: { check: LaunchCheck | null; running: LaunchRecord | null | undefined }): JSX.Element | null {
+  const { check, running } = props;
+  const diff = restartDiff(running, check?.launch);
+  if (!check || !diff) return null;
+  const chosen = (check.applied ?? []).map(proposalText);
+  return (
+    <div className={`${BASE} ${CYAN}`} role="status">
+      <div className="font-semibold">{RESTART_CONTEXT}</div>
+      {diff.same ? (
+        <div className="mt-1">A restart would start the same launch as the running server.</div>
+      ) : (
+        <ul className="mt-1 space-y-0.5 mono">
+          {diff.removed.map((line, i) => <li key={`r${i}`} className="text-zinc-400">− {line}</li>)}
+          {diff.added.map((line, i) => <li key={`a${i}`}>+ {line}</li>)}
+        </ul>
+      )}
+      {chosen.length > 0 && (
+        <ul className="mt-2 space-y-0.5">
+          {chosen.map((text, i) => <li key={i}>{text}</li>)}
+        </ul>
+      )}
+      <div className="mt-1 text-[10px] text-zinc-400">The running server keeps its settings until it is restarted.</div>
     </div>
   );
 }

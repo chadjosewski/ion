@@ -150,6 +150,44 @@ export interface Decision {
   source?: string;
 }
 
+/** A launch advisor's proposal Herd applied to a checked launch; Herd fills it, not a provider. */
+export interface AppliedProposal {
+  extension_id: string;
+  /** The option, as the launch record shows it. */
+  option: string;
+  /** The words after the option, redacted as the launch record shows them. */
+  values: string[];
+  /** Why the advisor proposed it: one line of at most 300 characters. */
+  reason: string;
+  /** The Herd-default words it replaces; empty when it replaces none. */
+  replaces: string[];
+  /** The launch field the option sets, when it sets one. */
+  field: "ctx_size" | "n_gpu_layers" | "threads" | null;
+}
+
+/** check_launch's answer: the decision, then what Herd applied to reach it. */
+export interface LaunchCheck extends Decision {
+  /** The proposals Herd applied, in launch order. Older builds leave it out. */
+  applied?: AppliedProposal[];
+  /** The launch the providers decided on, secrets redacted; absent with no providers. */
+  launch?: LaunchRecord;
+}
+
+/** launch_recheck's answer: check an unchanged launch again when `key` changes. */
+export interface LaunchRecheck {
+  key: string;
+  /** Whether asking again can change the key. */
+  poll: boolean;
+}
+
+/** What the registered launch policy providers can do (get_launch_policy_features). */
+export interface LaunchPolicyFeatures {
+  /** A registered advisor may replace Herd defaults: mark them and offer Keep. */
+  replaces_herd_defaults: boolean;
+  /** A registered provider checks launches: the Server page then previews a restart. */
+  checks_launches: boolean;
+}
+
 /** Why a launch policy stopped a running server. */
 export interface StopReason {
   headline: string;
@@ -445,9 +483,15 @@ export const api = {
   startServer: (config: ServerConfig, confirmed = false) =>
     invoke<StartStatus>("start_server", { config, confirmed }),
 
-  /** What a launch policy says about starting this config; changes nothing. */
+  /** What a launch policy says about starting this config; changes nothing. With
+   *  replacingCurrent, what a restart of the running server would choose. */
   checkLaunch: (config: ServerConfig, replacingCurrent = false) =>
-    invoke<Decision>("check_launch", { config, replacingCurrent }),
+    invoke<LaunchCheck>("check_launch", { config, replacingCurrent }),
+
+  /** Whether to check an unchanged launch again; changes nothing. */
+  launchRecheck: () => invoke<LaunchRecheck>("launch_recheck"),
+
+  getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 
   listControls: (scope: ControlScope) =>
     invoke<ControlGroup[]>("list_controls", { scope }),

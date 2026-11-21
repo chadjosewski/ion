@@ -43,6 +43,8 @@ pub fn run_with(extensions: Extensions) {
             commands::server::start_server,
             commands::server::stop_server,
             commands::server::check_launch,
+            commands::server::launch_recheck,
+            commands::policy::get_launch_policy_features,
             commands::models::list_models,
             commands::models::delete_model,
             commands::models::model_usage,

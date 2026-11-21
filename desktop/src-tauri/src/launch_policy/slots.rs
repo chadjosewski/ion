@@ -44,9 +44,37 @@ pub trait LaunchAdvisor: Provider {
 }
 
 /// Returns a decision for a fully resolved launch.
+///
+/// The desktop also calls [`LaunchAdvisor::propose`] and [`Admission::decide`]
+/// to check launches that start nothing, also while Herd runs a server: a
+/// check with [`LaunchView`]'s `replacing` set previews a restart. In a
+/// release build a panic aborts Herd, and the running server ends with it.
 pub trait Admission: Provider {
     /// Return the admission outcome; Herd validates it and combines refusals.
     fn decide(&self, launch: &LaunchView) -> Decision;
+
+    /// An opaque value that changes when a check of an unchanged launch
+    /// could reach a different decision, such as when free memory moves; or
+    /// None, the default, when the provider offers none. It takes no launch:
+    /// it describes the machine, not one configuration.
+    ///
+    /// While a launch form is open, the desktop asks every few seconds and
+    /// checks the launch again only when a provider's value changes. It
+    /// stops asking once every admission provider answers None, and asks
+    /// once more when the Herd window regains focus. Herd waits at most two
+    /// seconds, on its own calls: a slow answer counts as no change and
+    /// never makes the provider busy for [`Admission::decide`], though Herd
+    /// does not ask again until that call returns. Answer quickly and
+    /// without side effects. Available at every surface version, because
+    /// the default changes nothing.
+    ///
+    /// The desktop asks while Herd runs a server, as it checks launches then
+    /// (a preset form, and the Server page's preview of a restart). Release
+    /// builds abort on a panic, which ends Herd and the server it runs, so
+    /// neither this nor any other provider method may panic.
+    fn recheck_token(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Runs for one server from its spawn until it ends, and may ask Herd to
@@ -600,6 +628,19 @@ pub(crate) struct Registered<P: ?Sized> {
     /// Done flags for calls whose waiters timed out or were cancelled,
     /// while their blocking work may still be running.
     pub(crate) stuck: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+    /// Herd's side calls to the provider, kept apart from `stuck` so that a
+    /// slow one never makes the provider busy for launches.
+    pub(crate) side: Arc<SideCalls>,
+}
+
+/// The state of Herd's recheck-token calls to one provider.
+#[derive(Default)]
+pub(crate) struct SideCalls {
+    /// Done flags of side calls whose waiters timed out.
+    pub(crate) stuck: Mutex<Vec<Arc<AtomicBool>>>,
+    /// The provider's last recheck token answer: None before its first,
+    /// `Some(None)` when it offers no token.
+    pub(crate) last_token: Mutex<Option<Option<u64>>>,
 }
 
 // By hand: a derive would require `P: Clone`, which no trait object is.
@@ -610,6 +651,7 @@ impl<P: ?Sized> Clone for Registered<P> {
             id: self.id.clone(),
             version: self.version,
             stuck: Arc::clone(&self.stuck),
+            side: Arc::clone(&self.side),
         }
     }
 }
@@ -735,6 +777,12 @@ impl Extensions {
             && self.problems.is_empty()
     }
 
+    /// Whether a registered advisor declares a surface version whose
+    /// proposals may replace Herd defaults.
+    pub(crate) fn replaces_herd_defaults(&self) -> bool {
+        self.advisors.iter().any(|advisor| advisor.version >= REPLACES_HERD_DEFAULTS)
+    }
+
     /// Whether launches need the llama-server's option grammar: advisors and
     /// admission providers see it.
     pub(crate) fn wants_grammar(&self) -> bool {
@@ -754,7 +802,7 @@ impl Extensions {
         let id = provider.extension_id().to_string();
         let version = provider.surface_version();
         match registration_error(&id, version) {
-            None => Some(Registered { provider, id, version, stuck: Arc::default() }),
+            None => Some(Registered { provider, id, version, stuck: Arc::default(), side: Arc::default() }),
             Some(why) => {
                 // {id:?} quotes the id and escapes any control character in
                 // it, so the problem stays on one line.

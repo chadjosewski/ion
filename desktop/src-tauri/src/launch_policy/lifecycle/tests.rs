@@ -257,7 +257,7 @@ async fn cancelled_attach_finishes_after_the_callback_and_real_child_exit() {
 #[tokio::test]
 async fn replacement_preview_and_save_do_not_prepare_a_start() {
     use crate::launch_policy::{
-        pipeline::{check, Request},
+        pipeline::{check_detailed, Request},
         Purpose, ReplacedServer,
     };
     let (p, mut events) = probe("example.preview");
@@ -270,12 +270,13 @@ async fn replacement_preview_and_save_do_not_prepare_a_start() {
             purpose,
             replacing: Some(ReplacedServer::new(4, Some(10), None)),
         };
-        let decision = check(
+        let decision = check_detailed(
             &ext,
             Arc::new(crate::engine::launch::test_resolved()),
             request,
         )
-        .await;
+        .await
+        .decision;
         assert!(!decision.is_refusal());
     }
     assert!(events.try_recv().is_err());

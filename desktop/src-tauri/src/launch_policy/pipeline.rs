@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::future::join_all;
+use serde::Serialize;
 use tokio::process::Command;
 use tokio::time::Instant;
 
@@ -142,20 +143,38 @@ where
     T: Send + 'static,
     F: FnOnce(&P) -> T + Send + 'static,
 {
+    call_tracked(&registered.provider, &registered.id, &registered.stuck, deadline, call, detached).await
+}
+
+/// One call to `provider`, whose unfinished calls `stuck` tracks: while one
+/// that timed out still runs, the provider is `Busy` for calls tracked there.
+async fn call_tracked<P, T, F>(
+    provider: &Arc<P>,
+    id: &str,
+    stuck: &Mutex<Vec<Arc<AtomicBool>>>,
+    deadline: Instant,
+    call: F,
+    detached: bool,
+) -> Call<T>
+where
+    P: ?Sized + Send + Sync + 'static,
+    T: Send + 'static,
+    F: FnOnce(&P) -> T + Send + 'static,
+{
     // An earlier step of the same admission may have used up the deadline;
     // a call that started now would only time out and leave the provider
     // busy.
     if deadline <= Instant::now() {
         return Call::DeadlineElapsed;
     }
-    let Some(done) = start(registered) else {
+    let Some(done) = start(stuck) else {
         return Call::Busy;
     };
-    let _pending = PendingCall { stuck: &registered.stuck, done: Arc::clone(&done) };
-    let provider = Arc::clone(&registered.provider);
+    let _pending = PendingCall { stuck, done: Arc::clone(&done) };
+    let provider = Arc::clone(provider);
     let returned = SetOnDrop(Arc::clone(&done));
     let crash = super::crash::capture();
-    let source = registered.id.clone();
+    let source = id.to_string();
     let invoke = move || {
         let _returned = returned;
         super::crash::scope(crash, source, || call(&*provider))
@@ -197,10 +216,10 @@ fn joined<T>(answer: Result<T, tokio::task::JoinError>) -> Call<T> {
     }
 }
 
-/// The done flag for a new call to `registered`, or None while a call that
-/// timed out is still running.
-fn start<P: ?Sized>(registered: &Registered<P>) -> Option<Arc<AtomicBool>> {
-    let mut stuck = lock(&registered.stuck);
+/// The done flag for a new call tracked in `stuck`, or None while a call
+/// that timed out is still running.
+fn start(stuck: &Mutex<Vec<Arc<AtomicBool>>>) -> Option<Arc<AtomicBool>> {
+    let mut stuck = lock(stuck);
     stuck.retain(|done| !done.load(Ordering::Acquire));
     if !stuck.is_empty() {
         return None;
@@ -267,6 +286,50 @@ pub(crate) async fn decide(
         Call::Cancelled => provider_cancelled(&id),
         Call::Busy => provider_busy(&id),
     }))
+}
+
+/// How long Herd waits for each admission provider's recheck token.
+pub(crate) const TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the admission providers' recheck tokens say now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Recheck {
+    /// Each provider's last token answer, in registration order. It changes
+    /// only when an answer does: a call that is slow, still running from an
+    /// earlier ask, or panicked keeps the provider's last answer.
+    pub(crate) key: String,
+    /// Whether asking again can change `key`: some provider answered a
+    /// token, or has not answered yet. False once every provider answered
+    /// None, and with no admission providers.
+    pub(crate) poll: bool,
+}
+
+/// Asks every admission provider for its recheck token, each until
+/// `deadline` at the latest, on calls of its own: such a call never makes
+/// the provider `Busy` for `decide`, and while one that timed out still
+/// runs, Herd does not ask that provider again.
+pub(crate) async fn recheck(ext: &Extensions, deadline: Instant) -> Recheck {
+    let answers = join_all(ext.admission.iter().map(|registered| async move {
+        let call = call_tracked(&registered.provider, &registered.id, &registered.side.stuck,
+            deadline, |provider| super::Admission::recheck_token(provider), true).await;
+        let mut last = lock(&registered.side.last_token);
+        if let Call::Done(token) = call {
+            *last = Some(token);
+        }
+        (registered.id.clone(), *last)
+    }))
+    .await;
+    let poll = answers.iter().any(|(_, last)| *last != Some(None));
+    let key = answers
+        .iter()
+        .map(|(id, last)| match last {
+            Some(Some(token)) => format!("{id}={token}"),
+            Some(None) => format!("{id}=-"),
+            None => format!("{id}=?"),
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    Recheck { key, poll }
 }
 
 /// The advisors' proposals for `view`, in their order. Proposals whose
@@ -513,7 +576,7 @@ pub(crate) async fn admit_by(
     if let Some(refusal) = machine_policy::refusal(ext).await {
         return Verdict::Refused(refusal);
     }
-    let (prepared, launch) = match proposed_launch(ext, &resolved, &request, deadline).await {
+    let Proposed { prepared, view: launch, .. } = match proposed_launch(ext, &resolved, &request, deadline).await {
         Ok(proposed) => proposed,
         Err(refusal) => return Verdict::Refused(refusal),
     };
@@ -547,26 +610,105 @@ pub(crate) async fn admit_by(
     })
 }
 
-/// `check_by`, waiting for providers up to `PROVIDER_TIMEOUT` from now.
-pub(crate) async fn check(ext: &Extensions, resolved: Arc<Resolved>, request: Request) -> Decision {
-    check_by(ext, resolved, request, Instant::now() + PROVIDER_TIMEOUT).await
-}
-
 /// What `admit_by` would decide for `request`, without starting anything:
 /// the same registration, proposal and admission steps, but no key check, no
 /// token and no side effects, so the UI can check a launch while it is
 /// edited. Providers see `request.purpose` and are waited for until
 /// `deadline`, which their views carry.
+#[cfg(test)]
 pub(crate) async fn check_by(
     ext: &Extensions,
     resolved: Arc<Resolved>,
     request: Request,
     deadline: Instant,
 ) -> Decision {
-    match proposed_launch(ext, &resolved, &request, deadline).await {
-        Ok((_, launch)) => decide(ext, launch, deadline).await,
-        Err(refusal) => refusal,
+    check_detailed_by(ext, resolved, request, deadline).await.decision
+}
+
+/// A proposal Herd applied to a checked launch, as the desktop shows it.
+/// Herd fills it from what it applied, so no provider can add to it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ShownProposal {
+    /// The extension whose advisor proposed it.
+    pub(crate) extension_id: String,
+    /// The option, as the launch record shows it.
+    pub(crate) option: String,
+    /// The words that follow the option, redacted as the record shows them.
+    pub(crate) values: Vec<String>,
+    /// Why the advisor proposed it: one line of at most 300 characters.
+    pub(crate) reason: String,
+    /// The Herd-default words it replaces; empty when it replaces none.
+    pub(crate) replaces: Vec<String>,
+    /// The launch field the option sets (`ctx_size`, `n_gpu_layers` or
+    /// `threads`), when it sets one.
+    pub(crate) field: Option<&'static str>,
+}
+
+/// What a check found: the decision, the proposals Herd applied and the
+/// launch the admission providers decided on, when Herd got that far.
+#[derive(Debug, Clone)]
+pub(crate) struct Checked {
+    pub(crate) decision: Decision,
+    pub(crate) applied: Vec<ShownProposal>,
+    pub(crate) record: Option<LaunchRecord>,
+}
+
+impl Checked {
+    /// A check that ended with `decision` before any launch was assembled.
+    pub(crate) fn only(decision: Decision) -> Self {
+        Checked { decision, applied: Vec::new(), record: None }
     }
+}
+
+/// `check_by`, also returning the applied proposals and the launch record.
+/// Like `check_by`, it has no side effects: it starts and stops nothing.
+pub(crate) async fn check_detailed_by(
+    ext: &Extensions,
+    resolved: Arc<Resolved>,
+    request: Request,
+    deadline: Instant,
+) -> Checked {
+    match proposed_launch(ext, &resolved, &request, deadline).await {
+        Ok(Proposed { view, shown, .. }) => {
+            let record = view.record.clone();
+            Checked { decision: decide(ext, view, deadline).await, applied: shown, record: Some(record) }
+        }
+        Err(refusal) => Checked::only(refusal),
+    }
+}
+
+/// `check_detailed_by`, waiting for providers up to `PROVIDER_TIMEOUT` from now.
+pub(crate) async fn check_detailed(ext: &Extensions, resolved: Arc<Resolved>, request: Request) -> Checked {
+    check_detailed_by(ext, resolved, request, Instant::now() + PROVIDER_TIMEOUT).await
+}
+
+/// A launch with the advisors' proposals applied.
+struct Proposed {
+    prepared: PreparedLaunch,
+    /// What the admission providers decide on.
+    view: Arc<LaunchView>,
+    /// The applied proposals, as the desktop shows them.
+    shown: Vec<ShownProposal>,
+}
+
+/// `proposals` as `prepared`, the launch `assemble_with` made of them, shows
+/// them: the i-th `Extension` group is the i-th proposal, since an engine
+/// resolves no such group itself.
+fn shown_proposals(resolved: &Resolved, proposals: &[AppliedProposal], prepared: &PreparedLaunch) -> Vec<ShownProposal> {
+    let groups = prepared.record.args.iter().filter(|group| group.provenance == super::Provenance::Extension);
+    proposals
+        .iter()
+        .zip(groups)
+        .enumerate()
+        .map(|(index, (proposal, group))| ShownProposal {
+            extension_id: proposal.extension_id.clone(),
+            option: group.words.first().cloned().unwrap_or_default(),
+            values: group.words.iter().skip(1).cloned().collect(),
+            reason: proposal.reason.clone(),
+            replaces: prepared.replaced.get(index).cloned().unwrap_or_default(),
+            field: crate::engine::launch::option_field(resolved, &proposal.option),
+        })
+        .collect()
 }
 
 /// `request`'s launch with the advisors' proposals applied, and the view of
@@ -578,14 +720,14 @@ async fn proposed_launch(
     resolved: &Arc<Resolved>,
     request: &Request,
     deadline: Instant,
-) -> Result<(PreparedLaunch, Arc<LaunchView>), Decision> {
+) -> Result<Proposed, Decision> {
     if let Some(problem) = ext.problems.first() {
         return Err(registration_problem(problem));
     }
     let base = assemble(resolved);
     let base_view = launch_view(resolved, request, base.record.clone(), deadline);
     if ext.advisors.is_empty() {
-        return Ok((base, base_view));
+        return Ok(Proposed { prepared: base, view: base_view, shown: Vec::new() });
     }
     // Advisors may preview their proposals on exactly this launch.
     let advised = Arc::new(Arc::unwrap_or_clone(base_view).with_assembly(Arc::clone(resolved)));
@@ -599,7 +741,8 @@ async fn proposed_launch(
         }
     })?;
     let view = launch_view(resolved, request, applied.record.clone(), deadline);
-    Ok((applied, view))
+    let shown = shown_proposals(resolved, &proposals, &applied);
+    Ok(Proposed { prepared: applied, view, shown })
 }
 
 /// What providers see of `request`'s launch when Herd would start `record`.
@@ -1193,4 +1336,143 @@ pub(crate) mod tests {
             assert!(d.is_refusal() && d.headline.contains("cannot read") && d.source.as_deref() == Some("example.bad"), "{d:?}");
         }
     }
+
+    /// An admission provider whose recheck token is `token`; while `gate`
+    /// holds a receiver, each token call waits for a message on it first.
+    struct Tokens { id: &'static str, token: Arc<Mutex<Option<u64>>>, gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>, calls: Arc<std::sync::atomic::AtomicUsize> }
+    impl Tokens {
+        fn new(id: &'static str, token: Option<u64>) -> Self {
+            Tokens { id, token: Arc::new(Mutex::new(token)), gate: Mutex::new(None), calls: Arc::default() }
+        }
+    }
+    impl Provider for Tokens { fn extension_id(&self) -> &str { self.id } fn surface_version(&self) -> u32 { 3 } }
+    impl Admission for Tokens {
+        fn decide(&self, _: &LaunchView) -> Decision { Decision::admit() }
+        fn recheck_token(&self) -> Option<u64> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = self.gate.lock().unwrap().as_ref() {
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+            }
+            *self.token.lock().unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn polling_stops_only_when_every_admission_provider_answers_no_token() {
+        let soon = || Instant::now() + TOKEN_TIMEOUT;
+        assert_eq!(recheck(&Extensions::none(), soon()).await, Recheck { key: String::new(), poll: false });
+        // The default answers None: free of tokens, the desktop asks once.
+        let plain = ext(Fixed("example.plain", Decision::admit()));
+        assert!(!recheck(&plain, soon()).await.poll);
+        let one = Tokens::new("example.tokens", Some(1));
+        let token = one.token.clone();
+        let mixed = plain.with_admission(Arc::new(one));
+        assert!(recheck(&mixed, soon()).await.poll, "one provider with a token keeps the poll going");
+        *token.lock().unwrap() = None;
+        assert!(!recheck(&mixed, soon()).await.poll, "it stops once every answer is None");
+    }
+
+    #[tokio::test]
+    async fn the_recheck_key_moves_only_when_a_token_changes() {
+        let provider = Tokens::new("example.tokens", Some(41));
+        let token = provider.token.clone();
+        let ext = ext(provider);
+        let key = || async { recheck(&ext, Instant::now() + TOKEN_TIMEOUT).await.key };
+        let first = key().await;
+        assert_eq!(first, "example.tokens=41");
+        assert_eq!(key().await, first, "the same token keeps the key");
+        *token.lock().unwrap() = Some(42);
+        let moved = key().await;
+        assert_ne!(moved, first, "a new token moves the key");
+        assert_eq!(key().await, moved);
+    }
+
+    #[tokio::test]
+    async fn a_slow_recheck_token_never_makes_admission_busy() {
+        let provider = Tokens::new("example.tokens", Some(5));
+        let (token, calls) = (provider.token.clone(), provider.calls.clone());
+        let (release, gate) = std::sync::mpsc::channel();
+        let provider = Arc::new(provider);
+        let ext = Extensions::none().without_machine_policy().with_admission(provider.clone());
+        let view = Arc::new(LaunchView::for_test());
+        let known = recheck(&ext, Instant::now() + TOKEN_TIMEOUT).await;
+        assert_eq!(known.key, "example.tokens=5");
+        // The next answer is slow, with a new token behind it.
+        *provider.gate.lock().unwrap() = Some(gate);
+        *token.lock().unwrap() = Some(6);
+        let late = recheck(&ext, Instant::now() + Duration::from_millis(50)).await;
+        assert_eq!(late, known, "a late answer keeps the last key and the poll");
+        assert_eq!(decide(&ext, view.clone(), Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::Admit, "checks and starts are not refused as busy");
+        let Verdict::Admitted(_) = admit_by(&ext, Arc::new(crate::engine::launch::test_resolved()), start_request(), Instant::now() + Duration::from_secs(5)).await
+            else { panic!("a start must not wait for a token call") };
+        // While that call runs Herd does not call again, so polls pile up no threads.
+        assert_eq!(recheck(&ext, Instant::now() + TOKEN_TIMEOUT).await, known);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // The waiting call holds the gate, so release it before taking it away.
+        release.send(()).unwrap();
+        *provider.gate.lock().unwrap() = None;
+        let started = Instant::now();
+        loop {
+            let now = recheck(&ext, Instant::now() + TOKEN_TIMEOUT).await;
+            if now.key == "example.tokens=6" { break; }
+            assert!(started.elapsed() < Duration::from_secs(5), "the token call never returned");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(decide(&ext, view, Instant::now() + Duration::from_secs(5)).await.outcome, Outcome::Admit);
+    }
+
+    #[tokio::test]
+    async fn a_check_shows_the_applied_proposals_and_the_launch_herd_filled() {
+        let proposals = vec![
+            Proposal::new("--ctx-size", vec!["4096".into()], "example: fits the example budget"),
+            Proposal::new("--parallel", vec!["2".into()], "example"),
+            Proposal::new("--hf-token", vec!["hf_example_secret".into()], "example"),
+        ];
+        let ext = Extensions::none().without_machine_policy().with_advisor(Arc::new(Answers3("example.advisor", proposals)));
+        // No inherited token, so the token option is the launch's to take.
+        let mut resolved = Resolved::clone(&herd_default_context());
+        resolved.inherited.retain(|(name, _)| name != "HF_TOKEN");
+        let checked = check_detailed_by(&ext, Arc::new(resolved), start_request(), Instant::now() + Duration::from_secs(5)).await;
+        assert_eq!(checked.decision, Decision::admit());
+        let json = serde_json::to_value(&checked.applied).unwrap();
+        assert_eq!(json, serde_json::json!([
+            {"extension_id": "example.advisor", "option": "--ctx-size", "values": ["4096"], "reason": "example: fits the example budget", "replaces": ["--ctx-size", "32768"], "field": "ctx_size"},
+            {"extension_id": "example.advisor", "option": "--parallel", "values": ["2"], "reason": "example", "replaces": [], "field": null},
+            {"extension_id": "example.advisor", "option": "--hf-token", "values": ["[redacted]"], "reason": "example", "replaces": [], "field": null},
+        ]));
+        let record = checked.record.expect("the launch admission decided on");
+        assert!(!serde_json::to_string(&record).unwrap().contains("hf_example_secret"));
+        assert_eq!(record.args.iter().filter(|group| group.provenance == crate::launch_policy::Provenance::Extension).count(), 3);
+        // A refused check shows no applied proposal and no launch.
+        let refused = check_detailed_by(&Extensions::none().with_advisor(Arc::new(Answers("example.old", vec![Proposal::new("--ctx-size", vec!["4096".into()], "example")]))),
+            herd_default_context(), start_request(), Instant::now() + Duration::from_secs(5)).await;
+        assert!(refused.decision.is_refusal() && refused.applied.is_empty() && refused.record.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_restart_preview_applies_proposals_beside_the_running_launch_without_touching_it() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(SeesAt(3, seen.clone()));
+        let advisor = Arc::new(Answers3("example.advisor", vec![Proposal::new("--ctx-size", vec!["4096".into()], "example")]));
+        let ext = Extensions::none().without_machine_policy().with_advisor(advisor).with_admission(provider.clone()).with_watch(provider);
+        let running = assemble(&herd_default_context()).record;
+        let mut request = start_request();
+        request.purpose = Purpose::Check;
+        request.replacing = Some(ReplacedServer::new(7, Some(4242), Some(running.clone())));
+        let checked = check_detailed_by(&ext, herd_default_context(), request, Instant::now() + Duration::from_secs(5)).await;
+        assert_eq!(checked.decision.outcome, Outcome::AdmitWatched);
+        assert_eq!(checked.applied.iter().map(|p| p.field).collect::<Vec<_>>(), [Some("ctx_size")]);
+        let record = checked.record.unwrap();
+        assert_ne!(record, running, "the preview shows what a restart would choose");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().map(|(stage, _)| *stage).collect::<Vec<_>>(), ["admission"], "no watch runs: nothing started");
+        let (_, view) = &seen[0];
+        assert_eq!(view.purpose, Purpose::Check);
+        assert_eq!(view.replacing.as_ref().and_then(|server| server.record.as_ref()), Some(&running), "the running launch is passed as it is");
+    }
+
+    /// `Answers` at surface version 3.
+    struct Answers3(&'static str, Vec<Proposal>);
+    impl Provider for Answers3 { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 3 } }
+    impl LaunchAdvisor for Answers3 { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { self.1.clone() } }
 }

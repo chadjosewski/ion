@@ -134,13 +134,43 @@ const saveHandler = section("const handleSavePreset", "const selectedModel");
 }
 const actionHandler = section("const onAction", "useEffect(() => { setConfirmation");
 const { applyAction, applyPatches, fieldMarks } = await load("src/lib/launchPolicy.ts");
-const actualMarks = vm.runInNewContext(compile(`${section("const managed", "const onAction")}\nmarks;`), {
-  server: { phase: "stopped" }, config: pinned, pathsBusy: false, pathsRevision: 0, settingsRevision: 0,
+const { proposalHints, showsRestartPreview } = await load("src/lib/fieldStates.ts");
+const managedSection = section("const managed", "const onAction");
+const chosen = { extension_id: "example.advisor", option: "--ctx-size", values: ["4096"], reason: "example reason", replaces: [], field: "ctx_size" };
+const checks = { replaces_herd_defaults: false, checks_launches: true };
+const free = { replaces_herd_defaults: false, checks_launches: false };
+const managedScope = (extra) => ({ config: pinned, pathsBusy: false, pathsRevision: 0, settingsRevision: 0, fieldMarks, proposalHints, showsRestartPreview, ...extra });
+const actualMarks = vm.runInNewContext(compile(`${managedSection}\n({ marks, hints });`), managedScope({
+  server: { phase: "stopped" }, features: checks,
   startDecision: { ...refusal("Start"), findings: [{ field: "ctx_size", text: "Start finding" }] },
-  useLaunchCheck: () => ({ decision: { ...refusal("Preview"), findings: [{ field: "ctx_size", text: "Preview finding" }] } }),
-  fieldMarks,
-});
-assert.equal(actualMarks.ctx_size, "Start finding", "actual Server field marks prefer the authoritative Start refusal");
+  useLaunchCheck: () => ({ decision: { ...refusal("Preview"), findings: [{ field: "ctx_size", text: "Preview finding" }], applied: [chosen] } }),
+}));
+assert.equal(actualMarks.marks.ctx_size, "Start finding", "actual Server field marks prefer the authoritative Start refusal");
+assert.match(actualMarks.hints.ctx_size, /^Chosen by a launch policy extension: 4096 — example reason$/, "a chosen value is shown with its reason");
+// While Herd runs a server a provider that checks launches previews a restart; free Herd checks
+// nothing then, as before; with no server it checks a start.
+for (const [phase, features, enabled] of [["stopped", free, true], ["stopped", checks, true], ["ready", checks, true], ["ready", free, false], ["ready", null, false]]) {
+  const seen = [];
+  vm.runInNewContext(compile(`${managedSection}\n0;`), managedScope({
+    server: { phase }, features, startDecision: null,
+    useLaunchCheck: (_config, opts) => { seen.push(opts); return { decision: null }; },
+  }));
+  assert.deepEqual([seen[0].enabled, seen[0].replacingCurrent], [enabled, phase !== "stopped"], `the check while ${phase} with ${JSON.stringify(features)}`);
+}
+// A restart preview marks no field of the running server, adds no chosen value under it, and
+// blocks no save: the backend's save check counts no running server as replaced.
+const preview = vm.runInNewContext(compile(`${managedSection}\n({ marks, hints, startCheck });`), managedScope({
+  server: { phase: "ready" }, features: checks, startDecision: null,
+  useLaunchCheck: () => ({ decision: { ...refusal("Restart"), blocks_save: true, findings: [{ field: "ctx_size", text: "Restart finding" }], applied: [chosen] } }),
+}));
+assert.deepEqual([preview.marks, preview.hints, preview.startCheck], [{}, {}, null]);
+assert.match(page, /blocksSave\(startCheck\)\}[\s\S]*blocksSave\(startCheck\)\}/, "both preset saves ignore a restart preview");
+assert.doesNotMatch(page, /blocksSave\(policy\.decision\)/);
+assert.match(page, /<ServerContextSummary model=\{selectedModel\} config=\{config\} applied=\{startCheck\?\.applied\} \/>/,
+  "the context summary describes no restart preview as the running server's context");
+assert.match(page, /managed && <RestartPreview check=\{policy\.decision\} running=\{server\.launch\} \/>/, "the restart preview is shown beside the running launch");
+assert.match(page, /onAction=\{managed \? undefined : onAction\}/, "a restart preview offers no field patches while the server runs");
+assert.match(page, /context=\{managed \? RESTART_CONTEXT : undefined\}/, "a refused restart says that it concerns a restart");
 const action = { label: "Apply", patch: [{ field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }] };
 for (const mode of ["success", "failure", "newer-edit"]) {
   const order = [], errors = [], changes = [];
