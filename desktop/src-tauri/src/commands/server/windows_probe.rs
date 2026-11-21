@@ -569,7 +569,9 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut data = Vec::new();
             // Deliberately never reply. A cancelled probe must close its end.
-            stream.read_to_end(&mut data).await.unwrap();
+            if let Err(error) = stream.read_to_end(&mut data).await {
+                assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+            }
             data
         });
         let started = Instant::now();
