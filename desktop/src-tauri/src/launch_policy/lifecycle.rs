@@ -258,7 +258,10 @@ impl Engine {
     /// Identity of the retained child for a later replacement check.
     pub(crate) fn windows_creation_time(&self) -> Option<u64> {
         #[cfg(windows)]
-        return self.identity.or_else(|| EngineProcess::read(self).ok())?.windows_creation_time;
+        return self
+            .identity
+            .or_else(|| EngineProcess::read(self).ok())?
+            .windows_creation_time;
         #[cfg(not(windows))]
         None
     }

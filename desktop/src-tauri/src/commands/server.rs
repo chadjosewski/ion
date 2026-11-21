@@ -669,7 +669,11 @@ pub async fn check_launch(
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
 /// is running under our control. `server://exited` is emitted by the watcher.
 #[tauri::command]
-pub async fn stop_server(app: AppHandle, state: State<'_, AppState>, server_id: Option<u64>) -> HerdResult<()> {
+pub async fn stop_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: Option<u64>,
+) -> HerdResult<()> {
     stop_with(&app, &state, StopRequest::User { server_id }).await
 }
 
@@ -678,7 +682,12 @@ pub async fn stop_server(app: AppHandle, state: State<'_, AppState>, server_id: 
 /// server would keep the port and the model's memory.
 pub async fn stop_on_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
-    match tokio::time::timeout(EXIT_STOP_BUDGET, stop_with(app, &state, StopRequest::User { server_id: None })).await {
+    match tokio::time::timeout(
+        EXIT_STOP_BUDGET,
+        stop_with(app, &state, StopRequest::User { server_id: None }),
+    )
+    .await
+    {
         Ok(Ok(())) => {}
         Ok(Err(e)) => eprintln!("herd: {e}"),
         Err(_) => eprintln!(

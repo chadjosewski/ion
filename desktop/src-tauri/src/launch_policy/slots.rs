@@ -167,7 +167,12 @@ pub struct ReplacedServer {
 impl ReplacedServer {
     /// A snapshot of a server that a new launch would replace.
     pub fn new(server_id: u64, pid: Option<u32>, record: Option<LaunchRecord>) -> Self {
-        ReplacedServer { server_id, pid, record, windows_creation_time: None }
+        ReplacedServer {
+            server_id,
+            pid,
+            record,
+            windows_creation_time: None,
+        }
     }
 }
 
