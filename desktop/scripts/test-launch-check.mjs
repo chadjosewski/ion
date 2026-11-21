@@ -152,8 +152,9 @@ for (const mode of ["success", "failure", "newer-edit"]) {
     bumpSettingsRevision: () => order.push("revision"),
     api: {
       async getSettings() { return { ctx_size: 8192 }; },
-      async updateSettings(value) {
+      async updateSettings(value, dropMarkers) {
         assert.equal(value.ctx_size, 4096);
+        assert.deepEqual(dropMarkers, ["ctx_size"], "an action's Settings patch drops its fields' Herd-default record");
         order.push("settings");
         if (mode === "failure") throw new Error("write failed");
         if (mode === "newer-edit") state.serverConfig = { ...pinned, port: 9000 };

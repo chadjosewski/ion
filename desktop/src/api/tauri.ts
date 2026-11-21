@@ -335,6 +335,16 @@ export interface Settings {
   extensions?: ExtensionValues;
 }
 
+/** Which launch defaults in Settings still hold the value Herd ships (get_herd_defaults). */
+export interface HerdDefaults {
+  /** The fields holding Herd's shipped default, with their values. */
+  fields: Record<string, number>;
+  /** Each field Use Herd default can restore on this platform, with its shipped value. */
+  shipped: Record<string, number>;
+  /** Herd recorded its defaults in an existing settings file and has not yet said so. */
+  notice: boolean;
+}
+
 /** How Start reads an extra-arguments value (check_extra_args). */
 export interface ExtraArgsCheck {
   /** Why Start would refuse it, phrased to follow "These arguments", e.g. "have an unclosed
@@ -522,7 +532,17 @@ export const api = {
   setDefaultPreset: (id: string | null) => invoke<void>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
-  updateSettings: (settings: Settings) => invoke<Settings>("update_settings", { settings }),
+  /** A Save drops the Herd-default record of each field whose value it changes; `dropMarkers`
+   *  names fields whose record it drops even at an unchanged value, as a decision action's
+   *  Settings patch does. */
+  updateSettings: (settings: Settings, dropMarkers?: string[]) =>
+    invoke<Settings>("update_settings", dropMarkers ? { settings, dropMarkers } : { settings }),
+  getHerdDefaults: () => invoke<HerdDefaults>("get_herd_defaults"),
+  /** The field's current value becomes the user's; the value does not change. */
+  keepSettingValue: (field: string) => invoke<HerdDefaults>("keep_setting_value", { field }),
+  /** The field gets this platform's shipped value back, as a Herd default (use_herd_default). */
+  restoreHerdDefault: (field: string) => invoke<HerdDefaults>("use_herd_default", { field }),
+  dismissDefaultsNotice: () => invoke<HerdDefaults>("dismiss_defaults_notice"),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
   getPaths: () => invoke<PathSettings>("get_paths"),
   updatePaths: (paths: PathSettings, confirmMigration = false) =>

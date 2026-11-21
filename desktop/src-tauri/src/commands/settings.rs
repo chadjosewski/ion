@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
+use std::path::Path;
 use tauri::State;
 
 use crate::commands::presets;
@@ -49,6 +50,293 @@ impl Default for Settings {
             extensions: Default::default(),
         }
     }
+}
+
+// ========================================================================
+// Herd defaults
+// ========================================================================
+
+/// `settings.json` key recording, field by field, the shipped value a launch
+/// default still holds. A field is a Herd default while its key is absent,
+/// which takes the shipped value, or while its stored value equals the
+/// recorded one. An older build or a hand edit that changes the value makes
+/// it the user's value without touching the record.
+const HERD_DEFAULTS: &str = "herd_defaults";
+/// `settings.json` key set when the desktop first recorded Herd defaults in an
+/// existing file, so the app can say so once.
+const DEFAULTS_NOTICE: &str = "defaults_notice";
+
+/// The launch-default fields that can hold Herd's shipped value on this platform.
+pub fn herd_default_fields() -> &'static [&'static str] {
+    if cfg!(windows) { &["ctx_size"] } else { &["ctx_size", "n_gpu_layers"] }
+}
+
+impl Settings {
+    fn field_value(&self, field: &str) -> Option<serde_json::Value> {
+        match field {
+            "ctx_size" => self.ctx_size.map(Into::into),
+            "n_gpu_layers" => self.n_gpu_layers.map(Into::into),
+            _ => None,
+        }
+    }
+}
+
+type Marks = std::collections::BTreeMap<String, serde_json::Value>;
+
+/// Which launch defaults hold Herd's shipped value, for the desktop.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct HerdDefaults {
+    /// The fields holding Herd's shipped default, with their values.
+    pub fields: Marks,
+    /// Each field Use Herd default can restore on this platform, with its shipped value.
+    pub shipped: Marks,
+    /// Herd recorded its defaults in an existing file and has not yet said so.
+    pub notice: bool,
+}
+
+fn shipped_values() -> Marks {
+    let shipped = Settings::default();
+    herd_default_fields().iter()
+        .filter_map(|&field| Some((field.to_string(), shipped.field_value(field)?)))
+        .collect()
+}
+
+fn known_default_field(field: &str) -> HerdResult<()> {
+    if herd_default_fields().contains(&field) {
+        Ok(())
+    } else {
+        Err(HerdError::System(format!("{field} has no Herd default on this platform.")))
+    }
+}
+
+/// A settings object as written: its top-level keys in file order, each
+/// value's text verbatim, duplicates included. A marker write changes only
+/// the entries it sets, so other keys keep their order and their values keep
+/// their text (large or exponent numbers too); only the spacing between
+/// entries is rewritten.
+struct RawDocument(Vec<(String, Box<serde_json::value::RawValue>)>);
+
+impl<'de> Deserialize<'de> for RawDocument {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = RawDocument;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<RawDocument, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(RawDocument(entries))
+            }
+        }
+        deserializer.deserialize_map(Entries)
+    }
+}
+
+impl RawDocument {
+    fn parse(text: &str) -> HerdResult<Self> {
+        serde_json::from_str(text).map_err(|e| HerdError::System(format!("settings parse error: {e}")))
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| k == key)
+    }
+
+    /// The parsed value of `key`; the last one wins, as for any JSON reader.
+    fn value(&self, key: &str) -> Option<serde_json::Value> {
+        self.0.iter().rev().find(|(k, _)| k == key)
+            .and_then(|(_, raw)| serde_json::from_str(raw.get()).ok())
+    }
+
+    /// Sets `key` in place of its first entry, or adds it at the end, and
+    /// drops any later duplicate. An entry that already parses to `value`
+    /// keeps its text.
+    fn set(&mut self, key: &str, value: &serde_json::Value) -> HerdResult<()> {
+        if self.value(key).as_ref() == Some(value) && self.0.iter().filter(|(k, _)| k == key).count() == 1 {
+            return Ok(());
+        }
+        let raw = serde_json::value::to_raw_value(value)
+            .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
+        match self.0.iter().position(|(k, _)| k == key) {
+            Some(first) => {
+                self.0[first].1 = raw;
+                let mut seen = false;
+                self.0.retain(|(k, _)| k != key || !std::mem::replace(&mut seen, true));
+            }
+            None => self.0.push((key.to_string(), raw)),
+        }
+        Ok(())
+    }
+
+    fn to_bytes(&self) -> HerdResult<Vec<u8>> {
+        if self.0.is_empty() {
+            return Ok(b"{}".to_vec());
+        }
+        let mut entries = Vec::with_capacity(self.0.len());
+        for (key, raw) in &self.0 {
+            let key = serde_json::to_string(key)
+                .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
+            entries.push(format!("  {key}: {}", raw.get()));
+        }
+        Ok(format!("{{\n{}\n}}", entries.join(",\n")).into_bytes())
+    }
+}
+
+/// The settings file as it stands before a marker write.
+struct Previous {
+    typed: Settings,
+    document: RawDocument,
+    existed: bool,
+}
+
+impl Previous {
+    fn read(text: Option<&str>) -> HerdResult<Self> {
+        let typed = parse_settings(text)?;
+        let document = match text {
+            None => RawDocument(Vec::new()),
+            Some(text) => RawDocument::parse(text)?,
+        };
+        Ok(Self { typed, document, existed: text.is_some() })
+    }
+
+    /// The fields holding Herd's shipped default, with their values. An
+    /// absent key takes the shipped value, so it is a Herd default whatever
+    /// the record says. A stored value counts while it equals its record
+    /// entry; with no record (a missing or older file), while it equals this
+    /// platform's shipped value, the rule the desktop's one-time record
+    /// applies. Computed from the file alone, so any reader gets the same
+    /// answer without writing.
+    fn marks(&self) -> Marks {
+        let shipped = Settings::default();
+        let record = self.document.value(HERD_DEFAULTS);
+        herd_default_fields().iter().filter_map(|&field| {
+            let value = self.typed.field_value(field)?;
+            let marked = !self.document.contains_key(field) || match &record {
+                None => shipped.field_value(field).as_ref() == Some(&value),
+                Some(serde_json::Value::Object(record)) => record.get(field) == Some(&value),
+                Some(_) => false,
+            };
+            marked.then(|| (field.to_string(), value))
+        }).collect()
+    }
+
+    /// The notice a write keeps: as stored, or for an older file, set when it
+    /// holds Herd defaults, as the one-time record would have set it.
+    fn notice(&self, marks: &Marks) -> bool {
+        match self.document.value(DEFAULTS_NOTICE) {
+            Some(serde_json::Value::Bool(notice)) => notice,
+            _ => self.existed && !self.document.contains_key(HERD_DEFAULTS) && !marks.is_empty(),
+        }
+    }
+
+    /// The record to write: the stored one, with only this platform's fields
+    /// replaced by `marks`. Entries for fields this build or platform does not
+    /// know stay, so a settings file shared with another platform or build
+    /// keeps them.
+    fn record(&self, marks: &Marks) -> serde_json::Value {
+        let mut record = match self.document.value(HERD_DEFAULTS) {
+            Some(serde_json::Value::Object(record)) => record,
+            _ => serde_json::Map::new(),
+        };
+        for &field in herd_default_fields() {
+            match marks.get(field) {
+                Some(value) => record.insert(field.to_string(), value.clone()),
+                None => record.remove(field),
+            };
+        }
+        serde_json::Value::Object(record)
+    }
+}
+
+/// `document` with only the two marker keys set.
+fn with_markers(mut document: RawDocument, record: serde_json::Value, notice: bool) -> HerdResult<Vec<u8>> {
+    document.set(HERD_DEFAULTS, &record)?;
+    document.set(DEFAULTS_NOTICE, &serde_json::Value::Bool(notice))?;
+    document.to_bytes()
+}
+
+/// The one-time record for a file written before it existed, or None when
+/// nothing is written: a blank file, one that does not load, or one that
+/// already has a record. Only the marker keys are added; no value changes.
+fn migrated_document(contents: &str) -> Option<Vec<u8>> {
+    if contents.trim().is_empty() {
+        return None;
+    }
+    let previous = Previous::read(Some(contents)).ok()?;
+    if previous.document.contains_key(HERD_DEFAULTS) {
+        return None;
+    }
+    let marks = previous.marks();
+    let record = previous.record(&marks);
+    with_markers(previous.document, record, !marks.is_empty()).ok()
+}
+
+/// A Save: the merged settings, with the record kept only for fields whose
+/// value this save leaves unchanged and that `drop` does not name.
+fn saved_document(text: Option<&str>, settings: &Settings, drop: &[String]) -> HerdResult<Vec<u8>> {
+    let previous = Previous::read(text)?;
+    let mut marks = previous.marks();
+    let notice = previous.notice(&marks);
+    marks.retain(|field, _| !drop.iter().any(|d| d == field)
+        && previous.typed.field_value(field) == settings.field_value(field));
+    let merged = merge_settings(text, settings)?;
+    let document = RawDocument::parse(std::str::from_utf8(&merged)
+        .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?)?;
+    with_markers(document, previous.record(&marks), notice)
+}
+
+/// Keep: `field` becomes the user's value. An absent key is written out, so
+/// a later change to the shipped value cannot change it. None: nothing to do.
+fn kept_document(text: Option<&str>, field: &str) -> HerdResult<Option<Vec<u8>>> {
+    known_default_field(field)?;
+    let previous = Previous::read(text)?;
+    let mut marks = previous.marks();
+    let notice = previous.notice(&marks);
+    if marks.remove(field).is_none() {
+        return Ok(None);
+    }
+    let record = previous.record(&marks);
+    let mut document = previous.document;
+    if !document.contains_key(field) {
+        if let Some(value) = previous.typed.field_value(field) {
+            document.set(field, &value)?;
+        }
+    }
+    with_markers(document, record, notice).map(Some)
+}
+
+/// Use Herd default: `field` gets the shipped value back, recorded as Herd's.
+fn restored_document(text: Option<&str>, field: &str) -> HerdResult<Option<Vec<u8>>> {
+    known_default_field(field)?;
+    let shipped = Settings::default().field_value(field)
+        .ok_or_else(|| HerdError::System(format!("{field} has no Herd default on this platform.")))?;
+    let previous = Previous::read(text)?;
+    let mut marks = previous.marks();
+    let notice = previous.notice(&marks);
+    let recorded = matches!(previous.document.value(HERD_DEFAULTS),
+        Some(serde_json::Value::Object(record)) if record.get(field) == Some(&shipped));
+    if text.is_none() || (marks.get(field) == Some(&shipped) && recorded) {
+        return Ok(None);
+    }
+    marks.insert(field.into(), shipped.clone());
+    let record = previous.record(&marks);
+    let mut document = previous.document;
+    document.set(field, &shipped)?;
+    with_markers(document, record, notice).map(Some)
+}
+
+/// The notice has been shown. None: nothing to do.
+fn dismissed_document(text: Option<&str>) -> HerdResult<Option<Vec<u8>>> {
+    let previous = Previous::read(text)?;
+    let marks = previous.marks();
+    if !previous.notice(&marks) {
+        return Ok(None);
+    }
+    let record = previous.record(&marks);
+    with_markers(previous.document, record, false).map(Some)
 }
 
 /// Login auto-start state: LaunchAgent, systemd user unit or Windows scheduled task.
@@ -133,37 +421,118 @@ pub struct EnvironmentInfo {
 // Storage helpers
 // ========================================================================
 
-fn load_settings_internal() -> HerdResult<Settings> {
-    let configured = paths::configured()?;
-    let path = paths::settings_path()?;
-    let mut settings = match fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && configured.is_none() => Settings::default(),
-        Err(e) => return Err(HerdError::System(format!("Cannot read settings at {}: {e}", path.display()))),
-        Ok(contents) if contents.trim().is_empty() && configured.is_none() => Settings::default(),
-        Ok(contents) => serde_json::from_str(&contents)
-            .map_err(|e| HerdError::System(format!("settings parse error: {e}")))?,
-    };
+/// The file's text; None when an unconfigured (original) file is missing or
+/// blank, which reads as defaults. A configured file must exist and load.
+fn read_settings_text(path: &Path, configured: bool) -> HerdResult<Option<String>> {
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !configured => Ok(None),
+        Err(e) => Err(HerdError::System(format!("Cannot read settings at {}: {e}", path.display()))),
+        Ok(contents) if contents.trim().is_empty() && !configured => Ok(None),
+        Ok(contents) => Ok(Some(contents)),
+    }
+}
+
+fn parse_settings(text: Option<&str>) -> HerdResult<Settings> {
+    match text {
+        None => Ok(Settings::default()),
+        Some(text) => serde_json::from_str(text)
+            .map_err(|e| HerdError::System(format!("settings parse error: {e}"))),
+    }
+}
+
+/// Read-only for every caller, the sign-in launcher included.
+fn load_settings_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Settings> {
+    let mut settings = parse_settings(read_settings_text(path, configured.is_some())?.as_deref())?;
     if let Some(configured) = configured {
-        settings.llama_server_path = configured.llama_server_path;
+        settings.llama_server_path = configured.llama_server_path.clone();
     }
     Ok(settings)
 }
 
-fn save_settings_internal(s: &Settings) -> HerdResult<()> {
+fn load_settings_internal() -> HerdResult<Settings> {
     let configured = paths::configured()?;
-    if s.llama_server_path != load_settings_internal()?.llama_server_path {
-        return Err(HerdError::System("The engine path changed. Reload Settings and use Save paths to change it.".into()));
-    }
+    load_settings_at(&paths::settings_path()?, configured.as_ref())
+}
+
+fn save_settings_internal(s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
+    let configured = paths::configured()?;
     if configured.is_none() {
         fs::create_dir_all(paths::default_config_dir()?)?;
     }
-    let path = paths::settings_path()?;
-    let previous = match fs::read_to_string(&path) {
-        Ok(contents) => Some(contents),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && configured.is_none() => None,
-        Err(e) => return Err(e.into()),
-    };
-    paths::atomic_write(&path, &merge_settings(previous.as_deref(), s)?)
+    save_settings_at(&paths::settings_path()?, configured.as_ref(), s, drop_markers)
+}
+
+fn save_settings_at(path: &Path, configured: Option<&PathSettings>, s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
+    if s.llama_server_path != load_settings_at(path, configured)?.llama_server_path {
+        return Err(HerdError::System("The engine path changed. Reload Settings and use Save paths to change it.".into()));
+    }
+    let previous = read_settings_text(path, configured.is_some())?;
+    paths::atomic_write(path, &saved_document(previous.as_deref(), s, drop_markers)?)
+}
+
+/// The desktop's one-time record of Herd defaults in an existing file. A
+/// missing, blank, unloadable, read-only or already recorded file is left as
+/// it is. Returns whether it wrote. Never called on the sign-in launcher's path.
+///
+/// Loading writes nothing the user asked for, so it must not overwrite a
+/// change made by another program in the meantime, nor a file the user made
+/// read-only: the file is re-read just before it is replaced, the record is
+/// skipped if anything changed, and the original permissions are restored.
+fn record_herd_defaults_at(path: &Path) -> HerdResult<bool> {
+    let Ok(metadata) = fs::metadata(path) else { return Ok(false) };
+    let permissions = metadata.permissions();
+    if permissions.readonly() {
+        return Ok(false);
+    }
+    let Ok(contents) = fs::read_to_string(path) else { return Ok(false) };
+    let Some(bytes) = migrated_document(&contents) else { return Ok(false) };
+    if fs::read_to_string(path).ok().as_deref() != Some(contents.as_str()) {
+        return Ok(false);
+    }
+    paths::atomic_write(path, &bytes)?;
+    let _ = fs::set_permissions(path, permissions);
+    Ok(true)
+}
+
+/// Desktop only: a failed record leaves the in-memory answer unchanged, so
+/// loading continues.
+fn record_herd_defaults() {
+    if let Err(e) = paths::settings_path().and_then(|path| record_herd_defaults_at(&path)) {
+        eprintln!("[herd] Could not record Herd defaults in settings: {e}");
+    }
+}
+
+/// Read-only: the Herd-default answer for the file as it stands.
+fn herd_defaults_at(path: &Path, configured: bool) -> HerdResult<HerdDefaults> {
+    let text = read_settings_text(path, configured)?;
+    let previous = Previous::read(text.as_deref())?;
+    let fields = previous.marks();
+    let notice = matches!(previous.document.value(DEFAULTS_NOTICE), Some(serde_json::Value::Bool(true)));
+    Ok(HerdDefaults { fields, shipped: shipped_values(), notice })
+}
+
+/// A marker write: `rewrite` gets the current text and returns the new file,
+/// or None to leave it as it is.
+fn rewrite_markers_at(
+    path: &Path,
+    configured: bool,
+    rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>,
+) -> HerdResult<HerdDefaults> {
+    let text = read_settings_text(path, configured)?;
+    if let Some(bytes) = rewrite(text.as_deref())? {
+        paths::atomic_write(path, &bytes)?;
+    }
+    herd_defaults_at(path, configured)
+}
+
+fn rewrite_markers(rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>) -> HerdResult<HerdDefaults> {
+    let _storage = paths::storage_mutex().lock()
+        .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+    let configured = paths::configured()?;
+    if configured.is_none() {
+        fs::create_dir_all(paths::default_config_dir()?)?;
+    }
+    rewrite_markers_at(&paths::settings_path()?, configured.is_some(), rewrite)
 }
 
 fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec<u8>> {
@@ -225,19 +594,56 @@ pub fn get_settings_sync() -> HerdResult<Settings> {
     load_settings_internal()
 }
 
+/// The desktop's settings load: records Herd defaults once, then reads.
 #[tauri::command]
 pub async fn get_settings() -> HerdResult<Settings> {
-    blocking(get_settings_sync).await
+    blocking(|| {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        record_herd_defaults();
+        load_settings_internal()
+    }).await
 }
 
+/// A Save drops the Herd-default record of each field whose value it changes.
+/// `drop_markers` names fields whose record it drops even at an unchanged
+/// value, as for a decision action's Settings patch.
 #[tauri::command]
-pub async fn update_settings(settings: Settings) -> HerdResult<Settings> {
+pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>) -> HerdResult<Settings> {
     blocking(move || {
         let _storage = paths::storage_mutex().lock()
             .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
-        save_settings_internal(&settings)?;
+        save_settings_internal(&settings, drop_markers.as_deref().unwrap_or_default())?;
         Ok(settings)
     }).await
+}
+
+#[tauri::command]
+pub async fn get_herd_defaults() -> HerdResult<HerdDefaults> {
+    blocking(|| {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        record_herd_defaults();
+        let configured = paths::configured()?;
+        herd_defaults_at(&paths::settings_path()?, configured.is_some())
+    }).await
+}
+
+/// Keep: the field's current value becomes the user's; its value is unchanged.
+#[tauri::command]
+pub async fn keep_setting_value(field: String) -> HerdResult<HerdDefaults> {
+    blocking(move || rewrite_markers(|text| kept_document(text, &field))).await
+}
+
+/// Use Herd default: the field gets this platform's shipped value back.
+#[tauri::command]
+pub async fn use_herd_default(field: String) -> HerdResult<HerdDefaults> {
+    blocking(move || rewrite_markers(|text| restored_document(text, &field))).await
+}
+
+#[tauri::command]
+pub async fn dismiss_defaults_notice() -> HerdResult<HerdDefaults> {
+    blocking(|| rewrite_markers(dismissed_document)).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> HerdResult<T> + Send + 'static) -> HerdResult<T> {
@@ -1046,6 +1452,428 @@ mod tests {
         ).unwrap();
         assert_eq!(saved.ctx_size, Some(32768));
         assert_eq!(saved.n_gpu_layers, Some(999));
+
+        // Only this platform's launch defaults can be Herd defaults, and a
+        // saved value counts only while it equals the shipped one.
+        let fields: Vec<&str> = super::herd_default_fields().to_vec();
+        assert_eq!(fields, if cfg!(windows) { vec!["ctx_size"] } else { vec!["ctx_size", "n_gpu_layers"] });
+        assert_eq!(marks("{}").keys().map(String::as_str).collect::<Vec<_>>(), fields);
+        let marked: Vec<String> = marks(r#"{"ctx_size":32768,"n_gpu_layers":999}"#).into_keys().collect();
+        assert_eq!(marked, if cfg!(windows) { Vec::<String>::new() } else { vec!["ctx_size".to_string(), "n_gpu_layers".to_string()] });
+        // With a record, the record decides: an empty one marks no stored value.
+        let recorded = r#"{"ctx_size":32768,"n_gpu_layers":999,"herd_defaults":{}}"#;
+        assert!(marks(recorded).is_empty());
+        let recorded: super::Settings = serde_json::from_str(recorded).unwrap();
+        assert_eq!((recorded.ctx_size, recorded.n_gpu_layers), (Some(32768), Some(999)));
+        // The record is no Settings field: a Save never writes it from the struct.
+        assert!(serde_json::to_value(&recorded).unwrap().get("herd_defaults").is_none());
+    }
+
+    fn marks(text: &str) -> super::Marks {
+        super::Previous::read(Some(text)).unwrap().marks()
+    }
+
+    fn marks_of(bytes: &[u8]) -> super::Marks {
+        marks(std::str::from_utf8(bytes).unwrap())
+    }
+
+    struct Dir(std::path::PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!("herd-settings-test-{}-{}-{}", std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn file(&self) -> std::path::PathBuf {
+            self.0.join("settings.json")
+        }
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.0).unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn shipped(field: &str) -> serde_json::Value {
+        super::Settings::default().field_value(field).unwrap()
+    }
+
+    fn parsed(bytes: &[u8]) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_slice::<serde_json::Value>(bytes).unwrap().as_object().unwrap().clone()
+    }
+
+    /// Asserts `after` keeps every key of `before` at the same parsed value
+    /// and adds only the two marker keys; returns the record it added.
+    fn only_markers_added(before: &str, after: &[u8]) -> (serde_json::Value, bool) {
+        let before = parsed(before.as_bytes());
+        let mut after = parsed(after);
+        let record = after.remove("herd_defaults").expect("record added");
+        let notice = after.remove("defaults_notice").and_then(|v| v.as_bool()).expect("notice flag added");
+        assert_eq!(after, before, "no pre-existing key changes and nothing else is added");
+        (record, notice)
+    }
+
+    #[test]
+    fn the_one_time_record_marks_only_values_equal_to_this_platforms_shipped_defaults() {
+        let ctx = shipped("ctx_size");
+        let other_ctx = if cfg!(windows) { serde_json::json!(32768) } else { serde_json::json!(16384) };
+        // Each shape, with the fields it records on Windows and elsewhere.
+        let rows: Vec<(String, Vec<&str>, Vec<&str>)> = vec![
+            ("{}".into(), vec!["ctx_size"], vec!["ctx_size", "n_gpu_layers"]),
+            (r#"{"ctx_size":null}"#.into(), vec![], vec!["n_gpu_layers"]),
+            (format!(r#"{{"ctx_size":{ctx}}}"#), vec!["ctx_size"], vec!["ctx_size", "n_gpu_layers"]),
+            (format!(r#"{{"ctx_size":{other_ctx}}}"#), vec![], vec!["n_gpu_layers"]),
+            (r#"{"ctx_size":12345,"n_gpu_layers":null}"#.into(), vec![], vec![]),
+            (r#"{"ctx_size":12345,"n_gpu_layers":999}"#.into(), vec![], vec!["n_gpu_layers"]),
+            (r#"{"ctx_size":12345,"n_gpu_layers":12}"#.into(), vec![], vec![]),
+            (r#"{"threads":4,"extra_args":"--example","recommended_flags":false}"#.into(), vec!["ctx_size"], vec!["ctx_size", "n_gpu_layers"]),
+            (r#"{"future_option":{"enabled":true},"extensions":{"example.policy":{"v":1}}}"#.into(), vec!["ctx_size"], vec!["ctx_size", "n_gpu_layers"]),
+            // Written before recommended_flags existed: every launch key, nulls included.
+            (r#"{"default_host":"127.0.0.1","default_port":8080,"llama_server_path":null,"ctx_size":32768,"n_gpu_layers":999,"threads":null,"extra_args":null}"#.into(),
+                vec![], vec!["ctx_size", "n_gpu_layers"]),
+            // Written before the launch fields existed: host and port only.
+            (r#"{"default_host":"127.0.0.1","default_port":8123}"#.into(), vec!["ctx_size"], vec!["ctx_size", "n_gpu_layers"]),
+            // A notice flag without a record does not stop the record.
+            (r#"{"defaults_notice":false}"#.into(), vec!["ctx_size"], vec!["ctx_size", "n_gpu_layers"]),
+        ];
+        for (before, windows, others) in rows {
+            let expected = if cfg!(windows) { windows } else { others };
+            let after = super::migrated_document(&before).unwrap_or_else(|| panic!("{before} is recorded"));
+            let mut before_keys = parsed(before.as_bytes());
+            before_keys.remove("defaults_notice");
+            let (record, notice) = only_markers_added(&serde_json::Value::Object(before_keys).to_string(), &after);
+            let record = record.as_object().unwrap().clone();
+            assert_eq!(record.keys().map(String::as_str).collect::<Vec<_>>(), expected, "{before}");
+            for (field, value) in &record {
+                assert_eq!(value, &shipped(field), "{before}: {field} records the shipped value");
+            }
+            assert_eq!(notice, !expected.is_empty(), "{before}");
+            // The record changes no value any reader sees, and reads back as recorded.
+            let old: super::Settings = serde_json::from_str(&before).unwrap();
+            let new: super::Settings = serde_json::from_slice(&after).unwrap();
+            assert_eq!(serde_json::to_value(&old).unwrap(), serde_json::to_value(&new).unwrap(), "{before}");
+            assert_eq!(marks(&before), marks_of(&after), "{before}: in memory = recorded");
+            // An absent key stays absent.
+            for field in super::herd_default_fields() {
+                assert_eq!(parsed(before.as_bytes()).contains_key(*field), parsed(&after).contains_key(*field));
+            }
+            assert!(super::migrated_document(std::str::from_utf8(&after).unwrap()).is_none(), "{before}: once only");
+        }
+        // Nothing is written for a blank file, one that does not load, or one already recorded.
+        for unchanged in ["", "  \n", "[]", "broken json", r#"{"extensions":null}"#, r#"{"extensions":[]}"#,
+            r#"{"extensions":"x"}"#, r#"{"extensions":42}"#, r#"{"ctx_size":"16384"}"#, r#"{"ctx_size":16384.0}"#,
+            r#"{"ctx_size":-1}"#, r#"{"ctx_size":1,"ctx_size":2}"#, r#"{"herd_defaults":{}}"#, r#"{"herd_defaults":null}"#,
+            r#"{"herd_defaults":{},"herd_defaults":{}}"#] {
+            assert!(super::migrated_document(unchanged).is_none(), "{unchanged:?} is not written");
+        }
+    }
+
+    #[test]
+    fn the_one_time_record_leaves_other_keys_as_written() {
+        // Key order, duplicate keys and number text a parse-and-reserialize would change.
+        let before = "{\"zeta\": 1e3, \"future_option\": 18446744073709551616, \"alpha\": [1, 2.50],\n\
+                      \"dup\": 1, \"dup\": 2, \"nested\": {\"b\": 1, \"a\": 2}, \"default_port\": 8123}";
+        let after = String::from_utf8(super::migrated_document(before).unwrap()).unwrap();
+        let entries = [r#""zeta": 1e3"#, r#""future_option": 18446744073709551616"#, r#""alpha": [1, 2.50]"#,
+            r#""dup": 1"#, r#""dup": 2"#, r#""nested": {"b": 1, "a": 2}"#, r#""default_port": 8123"#, r#""herd_defaults": "#,
+            r#""defaults_notice": true"#];
+        let mut at = 0;
+        for entry in entries {
+            let found = after[at..].find(entry).unwrap_or_else(|| panic!("{entry} follows in order in {after}"));
+            at += found + entry.len();
+        }
+        // Marker writes after it keep that text too.
+        let dismissed = String::from_utf8(super::dismissed_document(Some(&after)).unwrap().unwrap()).unwrap();
+        assert_eq!(dismissed, after.replace(r#""defaults_notice": true"#, r#""defaults_notice": false"#));
+        let kept = String::from_utf8(super::kept_document(Some(&dismissed), "ctx_size").unwrap().unwrap()).unwrap();
+        assert!(kept.starts_with("{\n  \"zeta\": 1e3,\n  \"future_option\": 18446744073709551616,"), "{kept}");
+        assert!(kept.contains(&format!("\"ctx_size\": {}", shipped("ctx_size"))), "{kept}");
+    }
+
+    #[test]
+    fn a_recorded_field_stays_a_herd_default_only_while_its_value_equals_the_record() {
+        let ctx = shipped("ctx_size");
+        // n_gpu_layers is stored as null throughout: an absent key would be a Herd default.
+        let marked = |json: String| -> Vec<String> { marks(&json).into_keys().collect() };
+        assert_eq!(marked(format!(r#"{{"ctx_size":{ctx},"n_gpu_layers":null,"herd_defaults":{{"ctx_size":{ctx}}}}}"#)), vec!["ctx_size"]);
+        // A hand edit or an older build's save makes the field the user's.
+        assert!(marked(format!(r#"{{"ctx_size":12345,"n_gpu_layers":null,"herd_defaults":{{"ctx_size":{ctx}}}}}"#)).is_empty());
+        // A record no longer naming the field leaves it the user's, also at the shipped value.
+        assert!(marked(format!(r#"{{"ctx_size":{ctx},"n_gpu_layers":null,"herd_defaults":{{}}}}"#)).is_empty());
+        // A malformed record marks nothing stored; it does not stop the load.
+        for record in ["null", "[]", "\"x\"", "7"] {
+            assert!(marked(format!(r#"{{"ctx_size":{ctx},"n_gpu_layers":12,"herd_defaults":{record}}}"#)).is_empty(), "{record}");
+        }
+        // Fields outside this platform's set are never Herd defaults.
+        assert!(marked(r#"{"ctx_size":null,"n_gpu_layers":null,"threads":4,"herd_defaults":{"threads":4,"recommended_flags":true}}"#.into()).is_empty());
+    }
+
+    #[test]
+    fn an_absent_key_is_a_herd_default_whatever_the_record_says() {
+        // The key takes the shipped value, which another platform or a later
+        // build may ship differently than the value recorded for it.
+        for record in [r#"{"ctx_size":12345}"#, "{}", "null"] {
+            let text = format!(r#"{{"default_port":8123,"herd_defaults":{record}}}"#);
+            let marked = marks(&text);
+            assert_eq!(marked.get("ctx_size"), Some(&shipped("ctx_size")), "{record}");
+            let loaded: super::Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(loaded.field_value("ctx_size"), Some(shipped("ctx_size")));
+            // Use Herd default writes it out with its record; Keep makes it the user's.
+            let restored = super::restored_document(Some(&text), "ctx_size").unwrap().expect("pinned with its record");
+            assert_eq!(marks_of(&restored).get("ctx_size"), Some(&shipped("ctx_size")));
+            assert_eq!(parsed(&restored)["herd_defaults"]["ctx_size"], shipped("ctx_size"));
+            let kept = super::kept_document(Some(&text), "ctx_size").unwrap().unwrap();
+            assert_eq!(parsed(&kept)["ctx_size"], shipped("ctx_size"));
+            assert!(!marks_of(&kept).contains_key("ctx_size"));
+        }
+        // With the shipped value recorded, Use Herd default has nothing to do.
+        let current = format!(r#"{{"herd_defaults":{{"ctx_size":{}}}}}"#, shipped("ctx_size"));
+        assert!(super::restored_document(Some(&current), "ctx_size").unwrap().is_none());
+    }
+
+    #[test]
+    fn marker_writes_keep_record_entries_this_platform_does_not_use() {
+        // Fields from another platform or a later build stay in the record.
+        let foreign: Vec<&str> = ["n_gpu_layers", "example_field"].into_iter()
+            .filter(|f| !super::herd_default_fields().contains(f)).collect();
+        let ctx = shipped("ctx_size");
+        let text = format!(r#"{{"ctx_size":{ctx},"n_gpu_layers":999,"herd_defaults":{{"ctx_size":{ctx},"n_gpu_layers":999,"example_field":7}},"defaults_notice":true}}"#);
+        let loaded: super::Settings = serde_json::from_str(&text).unwrap();
+        let writes: Vec<(&str, Vec<u8>)> = vec![
+            ("save", super::saved_document(Some(&text), &super::Settings { ctx_size: Some(12345), ..loaded.clone() }, &[]).unwrap()),
+            ("patch", super::saved_document(Some(&text), &loaded, &["ctx_size".into()]).unwrap()),
+            ("keep", super::kept_document(Some(&text), "ctx_size").unwrap().unwrap()),
+            ("dismiss", super::dismissed_document(Some(&text)).unwrap().unwrap()),
+        ];
+        for (write, bytes) in writes {
+            let record = parsed(&bytes)["herd_defaults"].as_object().unwrap().clone();
+            for field in &foreign {
+                assert_eq!(record.get(*field), parsed(text.as_bytes())["herd_defaults"].get(*field), "{write} keeps {field}");
+            }
+            if write != "dismiss" {
+                assert!(!record.contains_key("ctx_size"), "{write} drops ctx_size");
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_load_writes_nothing() {
+        let dir = Dir::new();
+        let before = r#"{"default_port":8123,"future_option":true}"#;
+        std::fs::write(dir.file(), before).unwrap();
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        let first = std::fs::read(dir.file()).unwrap();
+        only_markers_added(before, &first);
+        let modified = std::fs::metadata(dir.file()).unwrap().modified().unwrap();
+        assert!(!super::record_herd_defaults_at(&dir.file()).unwrap());
+        assert_eq!(std::fs::read(dir.file()).unwrap(), first);
+        assert_eq!(std::fs::metadata(dir.file()).unwrap().modified().unwrap(), modified);
+        assert_eq!(dir.names(), vec!["settings.json"], "no temporary file is left");
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_recorded_and_keeps_its_permissions() {
+        let dir = Dir::new();
+        let before = r#"{"default_port":8123}"#;
+        std::fs::write(dir.file(), before).unwrap();
+        let mut read_only = std::fs::metadata(dir.file()).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(dir.file(), read_only).unwrap();
+        assert!(!super::record_herd_defaults_at(&dir.file()).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.file()).unwrap(), before);
+        assert!(std::fs::metadata(dir.file()).unwrap().permissions().readonly());
+        let mut writable = std::fs::metadata(dir.file()).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        std::fs::set_permissions(dir.file(), writable).unwrap();
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        assert!(!std::fs::metadata(dir.file()).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn a_missing_file_creates_nothing_and_reads_as_all_herd_defaults() {
+        let dir = Dir::new();
+        assert!(!super::record_herd_defaults_at(&dir.file()).unwrap());
+        let state = super::herd_defaults_at(&dir.file(), false).unwrap();
+        assert_eq!(super::Previous::read(None).unwrap().marks(), super::shipped_values());
+        assert_eq!(state, super::HerdDefaults { fields: super::shipped_values(), shipped: super::shipped_values(), notice: false });
+        std::fs::write(dir.file(), " \n").unwrap();
+        assert!(!super::record_herd_defaults_at(&dir.file()).unwrap());
+        assert_eq!(std::fs::read(dir.file()).unwrap(), b" \n");
+        std::fs::remove_file(dir.file()).unwrap();
+        // Keep or dismiss with nothing to change writes nothing either.
+        super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
+        super::rewrite_markers_at(&dir.file(), false, |t| super::restored_document(t, "ctx_size")).unwrap();
+        assert!(dir.names().is_empty());
+        // A configured file must exist; it is never created by a load.
+        assert!(super::load_settings_at(&dir.file(), Some(&crate::paths::PathSettings {
+            models_dir: String::new(), venv_path: None, llama_server_path: None, presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() })).is_err());
+        assert!(dir.names().is_empty());
+    }
+
+    #[test]
+    fn the_launcher_path_never_writes_settings() {
+        let dir = Dir::new();
+        let before = r#"{"default_port":8123,"threads":4}"#;
+        std::fs::write(dir.file(), before).unwrap();
+        let modified = std::fs::metadata(dir.file()).unwrap().modified().unwrap();
+        // The launcher reads through load_settings_at (get_settings_sync); the
+        // Herd-default answer is computed from the file without writing it.
+        let settings = super::load_settings_at(&dir.file(), None).unwrap();
+        assert_eq!(settings.default_port, 8123);
+        assert_eq!(super::herd_defaults_at(&dir.file(), false).unwrap().fields, super::shipped_values());
+        assert_eq!(std::fs::read(dir.file()).unwrap(), before.as_bytes());
+        assert_eq!(std::fs::metadata(dir.file()).unwrap().modified().unwrap(), modified);
+        assert_eq!(dir.names(), vec!["settings.json"]);
+        // The launcher reaches settings only through the read-only loader.
+        let launcher = include_str!("../launcher.rs");
+        assert!(launcher.contains("get_settings_sync"));
+        for writer in ["record_herd_defaults", "migrated_document", "update_settings", "save_settings", "rewrite_markers",
+            "keep_setting_value", "use_herd_default", "dismiss_defaults_notice", "get_herd_defaults", "atomic_write",
+            "settings::get_settings()"] {
+            assert!(!launcher.contains(writer), "the launcher must not call {writer}");
+        }
+    }
+
+    #[test]
+    fn a_save_drops_the_record_of_fields_it_changes_or_names() {
+        let ctx = shipped("ctx_size");
+        let before = format!(r#"{{"default_port":8123,"future_option":true,"ctx_size":{ctx}}}"#);
+        let migrated = super::migrated_document(&before).unwrap();
+        let text = String::from_utf8(migrated).unwrap();
+        let loaded: super::Settings = serde_json::from_str(&text).unwrap();
+
+        // Untouched fields keep their record.
+        let unchanged = super::saved_document(Some(&text), &super::Settings { default_port: 9000, ..loaded.clone() }, &[]).unwrap();
+        assert_eq!(marks_of(&unchanged), super::shipped_values());
+        assert_eq!(parsed(&unchanged)["defaults_notice"], true, "a save keeps the notice");
+        assert_eq!(parsed(&unchanged)["future_option"], true);
+
+        // An edited field becomes the user's, also when edited back later.
+        let edited = super::saved_document(Some(&text), &super::Settings { ctx_size: Some(12345), ..loaded.clone() }, &[]).unwrap();
+        let mut expected = super::shipped_values();
+        expected.remove("ctx_size");
+        assert_eq!(marks_of(&edited), expected);
+        let edited = String::from_utf8(edited).unwrap();
+        let back = super::saved_document(Some(&edited), &loaded, &[]).unwrap();
+        assert_eq!(parsed(&back)["ctx_size"], ctx);
+        assert_eq!(marks_of(&back), expected);
+
+        // A decision action's patch names its fields, so an equal value drops the record too.
+        let patched = super::saved_document(Some(&text), &loaded, &["ctx_size".into(), "extensions/example.policy/v".into()]).unwrap();
+        assert_eq!(marks_of(&patched), expected);
+
+        // A save to a missing file records the defaults it leaves alone.
+        let fresh = super::saved_document(None, &super::Settings { ctx_size: Some(12345), ..super::Settings::default() }, &[]).unwrap();
+        assert_eq!(marks_of(&fresh), expected);
+        assert_eq!(parsed(&fresh)["defaults_notice"], false);
+        // A save to an older file records it as the one-time record would.
+        let older = super::saved_document(Some(&before), &loaded, &[]).unwrap();
+        assert_eq!(marks_of(&older), super::shipped_values());
+        assert_eq!(parsed(&older)["defaults_notice"], true);
+    }
+
+    #[test]
+    fn keep_and_use_herd_default_change_only_the_record_and_that_field() {
+        let dir = Dir::new();
+        let before = r#"{"default_port":8123,"future_option":true}"#;
+        std::fs::write(dir.file(), before).unwrap();
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        let field = "ctx_size";
+
+        let kept = super::rewrite_markers_at(&dir.file(), false, |t| super::kept_document(t, field)).unwrap();
+        assert!(!kept.fields.contains_key(field));
+        let file = parsed(&std::fs::read(dir.file()).unwrap());
+        assert_eq!(file[field], shipped(field), "Keep writes an absent value out unchanged");
+        let settings = super::load_settings_at(&dir.file(), None).unwrap();
+        assert_eq!(settings.field_value(field), Some(shipped(field)));
+        assert!(!marks_of(&std::fs::read(dir.file()).unwrap()).contains_key(field));
+        // Keeping again changes nothing.
+        let bytes = std::fs::read(dir.file()).unwrap();
+        super::rewrite_markers_at(&dir.file(), false, |t| super::kept_document(t, field)).unwrap();
+        assert_eq!(std::fs::read(dir.file()).unwrap(), bytes);
+
+        // Use Herd default after a user edit restores the value and its record.
+        let edited = super::saved_document(Some(std::str::from_utf8(&bytes).unwrap()),
+            &super::Settings { ctx_size: Some(12345), ..settings.clone() }, &[]).unwrap();
+        std::fs::write(dir.file(), &edited).unwrap();
+        let restored = super::rewrite_markers_at(&dir.file(), false, |t| super::restored_document(t, field)).unwrap();
+        assert_eq!(restored.fields.get(field), Some(&shipped(field)));
+        let mut file = parsed(&std::fs::read(dir.file()).unwrap());
+        assert_eq!(file[field], shipped(field));
+        let mut previous = parsed(&edited);
+        for key in [field, "herd_defaults", "defaults_notice"] {
+            file.remove(key);
+            previous.remove(key);
+        }
+        assert_eq!(file, previous, "nothing else changes");
+
+        // Only this platform's launch defaults can be kept or restored.
+        for other in ["threads", "recommended_flags", "default_port", "unknown"] {
+            assert!(super::kept_document(None, other).is_err(), "{other}");
+            assert!(super::restored_document(None, other).is_err(), "{other}");
+        }
+        if cfg!(windows) {
+            assert!(super::restored_document(None, "n_gpu_layers").is_err());
+        }
+
+        // The notice is shown once.
+        assert!(restored.notice);
+        let dismissed = super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
+        assert!(!dismissed.notice);
+        assert_eq!(dismissed.fields, restored.fields);
+        let bytes = std::fs::read(dir.file()).unwrap();
+        super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
+        assert_eq!(std::fs::read(dir.file()).unwrap(), bytes);
+        assert_eq!(dir.names(), vec!["settings.json"]);
+    }
+
+    #[test]
+    fn a_desktop_save_and_a_concurrent_launcher_load_lose_no_update() {
+        let dir = std::sync::Arc::new(Dir::new());
+        std::fs::write(dir.file(), r#"{"default_port":8123,"future_option":true}"#).unwrap();
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (dir, done) = (dir.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut loads = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) || loads == 0 {
+                    // Another process: it holds no in-process lock, and every load is whole.
+                    let settings = super::load_settings_at(&dir.file(), None).expect("a load never sees a partial file");
+                    assert!(settings.default_port >= 8123);
+                    loads += 1;
+                }
+                loads
+            })
+        };
+        let mut last = None;
+        for port in 9000..9040u16 {
+            let text = std::fs::read_to_string(dir.file()).unwrap();
+            let current: super::Settings = serde_json::from_str(&text).unwrap();
+            let next = super::Settings { default_port: port, ..current };
+            if super::save_settings_at(&dir.file(), None, &next, &[]).is_ok() {
+                last = Some(port);
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
+        let bytes = std::fs::read(dir.file()).unwrap();
+        let file = parsed(&bytes);
+        assert_eq!(file["default_port"], last.expect("saves succeed") as u64, "the last save is the file");
+        assert_eq!(file["future_option"], true);
+        assert_eq!(marks_of(&bytes), super::shipped_values(), "untouched fields keep their record");
+        assert_eq!(last, Some(9039), "no save is lost");
     }
 
     #[test]
