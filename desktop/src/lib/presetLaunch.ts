@@ -4,7 +4,7 @@ import { isRefused } from "./launchPolicy";
 
 export interface PresetLaunchApi {
   checkLaunch(config: ServerConfig, replacingCurrent: boolean): Promise<Decision>;
-  stopServer(): Promise<void>;
+  stopServer(serverId: number): Promise<void>;
   startServer(config: ServerConfig, confirmed?: boolean): Promise<StartStatus>;
 }
 
@@ -19,7 +19,7 @@ export type PresetLaunchOutcome =
 export async function launchPreset(
   api: PresetLaunchApi,
   config: ServerConfig,
-  opts: { confirmed: boolean; loopback: boolean; running: boolean; previous: ServerConfig | null },
+  opts: { confirmed: boolean; loopback: boolean; runningId: number | null; previous: ServerConfig | null },
 ): Promise<PresetLaunchOutcome> {
   // Ask before stopping an existing model. The backend's unconfirmed
   // remote-bind path has no process or server-state side effects.
@@ -29,7 +29,7 @@ export async function launchPreset(
     if (isRefused(preview)) return { kind: "refused", decision: preview.decision, previous: null };
     return { kind: "started" };
   }
-  if (opts.running) {
+  if (opts.runningId != null) {
     try {
       const decision = await api.checkLaunch(config, true);
       if (decision?.outcome === "refuse") return { kind: "refused", decision, previous: null };
@@ -40,16 +40,16 @@ export async function launchPreset(
       const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
       return { kind: "check_failed", error: detail };
     }
-  }
-  try {
-    await api.stopServer();
-  } catch (e) {
-    return { kind: "stop_failed", error: String(e) };
+    try {
+      await api.stopServer(opts.runningId);
+    } catch (e) {
+      return { kind: "stop_failed", error: String(e) };
+    }
   }
   const outcome = await api.startServer(config, opts.confirmed);
   if (isBindConfirmation(outcome)) return { kind: "confirm" };
   if (isRefused(outcome)) {
-    return { kind: "refused", decision: outcome.decision, previous: opts.running ? opts.previous : null };
+    return { kind: "refused", decision: outcome.decision, previous: opts.runningId != null ? opts.previous : null };
   }
   return { kind: "started" };
 }

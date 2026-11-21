@@ -158,6 +158,8 @@ pub struct ReplacedServer {
     pub server_id: u64,
     /// Its process id, when known.
     pub pid: Option<u32>,
+    /// Windows creation time in FILETIME ticks from the owned child's handle, when available.
+    pub windows_creation_time: Option<u64>,
     /// What Herd started for it, when known.
     pub record: Option<LaunchRecord>,
 }
@@ -165,7 +167,12 @@ pub struct ReplacedServer {
 impl ReplacedServer {
     /// A snapshot of a server that a new launch would replace.
     pub fn new(server_id: u64, pid: Option<u32>, record: Option<LaunchRecord>) -> Self {
-        ReplacedServer { server_id, pid, record }
+        ReplacedServer {
+            server_id,
+            pid,
+            record,
+            windows_creation_time: None,
+        }
     }
 }
 

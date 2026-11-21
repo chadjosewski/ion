@@ -521,6 +521,7 @@ pub async fn start_server(
         .ok_or_else(|| HerdError::Server("failed to capture stderr".into()))?;
     let id = slot.next_id();
     let pid = child.id();
+    let windows_creation_time = child.windows_creation_time();
     #[cfg(target_os = "linux")]
     let process_pin = pid.and_then(linux_probe::ProcessPin::open).map(Arc::new);
     // Each watch runs from here until the exit watcher signals the end.
@@ -540,6 +541,7 @@ pub async fn start_server(
     slot.current = Some(ServerHandle {
         id,
         pid,
+        windows_creation_time,
         #[cfg(target_os = "linux")]
         process_pin,
         config: config.clone(),
@@ -667,8 +669,12 @@ pub async fn check_launch(
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
 /// is running under our control. `server://exited` is emitted by the watcher.
 #[tauri::command]
-pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
-    stop_with(&app, &state, StopRequest::User).await
+pub async fn stop_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_id: Option<u64>,
+) -> HerdResult<()> {
+    stop_with(&app, &state, StopRequest::User { server_id }).await
 }
 
 /// Stop the managed server while Herd exits (RunEvent::Exit). tao ends the
@@ -676,7 +682,12 @@ pub async fn stop_server(app: AppHandle, state: State<'_, AppState>) -> HerdResu
 /// server would keep the port and the model's memory.
 pub async fn stop_on_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
-    match tokio::time::timeout(EXIT_STOP_BUDGET, stop_with(app, &state, StopRequest::User)).await {
+    match tokio::time::timeout(
+        EXIT_STOP_BUDGET,
+        stop_with(app, &state, StopRequest::User { server_id: None }),
+    )
+    .await
+    {
         Ok(Ok(())) => {}
         Ok(Err(e)) => eprintln!("herd: {e}"),
         Err(_) => eprintln!(
@@ -688,8 +699,8 @@ pub async fn stop_on_exit(app: &AppHandle) {
 
 /// Which server a stop is for, and why.
 pub(crate) enum StopRequest {
-    /// The user's Stop, or Herd's exit: the current server.
-    User,
+    /// Preset replacement pins the generation it checked. Ordinary Stop and exit target the current server.
+    User { server_id: Option<u64> },
     /// A launch policy's stop of server `id`, for `reason`.
     Policy { id: u64, reason: StopReason },
 }
@@ -707,7 +718,12 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
     let ticket = {
         let mut slot = state.server.lock().await;
         let ticket = match request {
-            StopRequest::User => slot.begin_stop(),
+            StopRequest::User { server_id } => {
+                if server_id.is_some_and(|id| slot.current.as_ref().map(|h| h.id) != Some(id)) {
+                    return Err(HerdError::Server("The server changed during the replacement check. Review the current server and try again.".into()));
+                }
+                slot.begin_stop()
+            }
             StopRequest::Policy { id, reason } => slot.begin_policy_stop(id, reason),
         };
         let Some(ticket) = ticket else {
