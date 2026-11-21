@@ -148,7 +148,16 @@ async fn probe_with_key_source(
 async fn owned_stream(host: &str, port: u16, pid: u32) -> Option<TcpStream> {
     let mut connected = None;
     for address in loopback_addresses(host, port) {
-        if let Ok(stream) = TcpStream::connect(address).await {
+        // TcpSocket creates a non-inheritable Windows handle before connecting.
+        // Starting another child cannot keep a cancelled probe's socket open.
+        let socket = match address {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+        };
+        let Ok(socket) = socket else {
+            continue;
+        };
+        if let Ok(stream) = socket.connect(address).await {
             connected = Some(stream);
             break;
         }
@@ -396,6 +405,26 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn an_owned_probe_socket_is_private_to_herd() {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (client, accepted) = tokio::join!(
+            owned_stream("127.0.0.1", port, std::process::id()),
+            listener.accept()
+        );
+        let _peer = accepted.unwrap();
+        let client = client.unwrap();
+        let mut flags = 0;
+        assert_ne!(
+            unsafe { GetHandleInformation(client.as_raw_socket() as _, &mut flags) },
+            0
+        );
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
     }
 
     #[tokio::test]
