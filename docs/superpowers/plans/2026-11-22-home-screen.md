@@ -38,11 +38,13 @@
 ### Task 1: Core limit names on launch policy decisions
 
 **Files:**
+
 - Modify: `desktop/src-tauri/src/launch_policy/decision.rs` (constructors at the "provider_*", `watched_without_watch`, `registration_problem`, `missing_extension`, `untrusted_policy` functions; tests module)
 - Modify: `desktop/src-tauri/src/launch_policy/mod.rs` (re-export the constants)
 - Modify: `docs/sdd/SDD-02-herd-release-hardening.md` (FR-34 text)
 
 **Interfaces:**
+
 - Produces (Rust, public to providers): `pub const LIMIT_UNMEASURED: &str = "unmeasured"`, `pub const LIMIT_REDUCED_CONTEXT: &str = "reduced_context"`, `pub const LIMIT_PROVIDER_FAILURE: &str = "provider_failure"`, `pub const LIMIT_SETUP: &str = "setup"`, re-exported from `crate::launch_policy`.
 - Produces (JSON): refusals from `provider_failed`, `provider_unreadable`, `provider_cancelled`, `watched_without_watch` carry a finding with `"limit":"provider_failure"`; refusals from `registration_problem`, `missing_extension`, `untrusted_policy` carry `"limit":"setup"`. `watched_without_watch` gains a finding (field `engine`) so it has somewhere to carry the limit. Transient constructors (`provider_timed_out`, `provider_not_called`, `provider_busy`, `option_list_unavailable`) are unchanged.
 
@@ -89,11 +91,13 @@ git commit -m "Mark core launch refusals with finding limit names"
 ### Task 2: `last_used` record in the preset store
 
 **Files:**
+
 - Modify: `desktop/src-tauri/src/commands/presets.rs` (`PresetStore`, new `record_last_used`, tests)
 - Modify: `desktop/src-tauri/src/commands/server.rs` (`start_server` signature and its `Ok(StartStatus::Started)` path)
 - Modify: `desktop/src/api/tauri.ts` (`PresetStore`, `LastUsed`, `startServer`)
 
 **Interfaces:**
+
 - Produces (Rust):
   - `#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)] pub struct LaunchOptions { ctx_size: Option<u32>, n_gpu_layers: Option<i32>, threads: Option<u32>, extra_args: Option<String>, extensions: ExtensionValues }` (same serde attributes as `ServerConfig`'s fields).
   - `pub struct LastUsed { pub config: ServerConfig, pub preset_id: Option<String>, pub per_model: BTreeMap<String, LaunchOptions> }` keyed by `model_path`.
@@ -151,10 +155,12 @@ git commit -m "Record the last started configuration in the preset store"
 ### Task 3: Row state mapping
 
 **Files:**
+
 - Create: `desktop/src/lib/rowState.ts`
 - Test: `desktop/scripts/test-row-state.mjs` (same esbuild `load()` pattern as `test-launch-check.mjs`)
 
 **Interfaces:**
+
 - Consumes: `LaunchCheck` from `src/api/tauri.ts`.
 - Produces:
   - `export const TRANSIENT_GIVE_UP_MS = 30000;`
@@ -222,10 +228,12 @@ git commit -m "Map launch check answers to Home row states"
 ### Task 4: Background check queue
 
 **Files:**
+
 - Create: `desktop/src/lib/checkQueue.ts`
 - Test: `desktop/scripts/test-check-queue.mjs`
 
 **Interfaces:**
+
 - Consumes: `CheckAnswer` from Task 3; `checkKey` from `src/lib/launchCheck.ts` (its form part only: call `checkKey(config, "", replacingCurrent)`).
 - Produces:
   - `export interface QueueApi { check(config: ServerConfig, replacingCurrent: boolean): Promise<LaunchCheck> }`
@@ -264,10 +272,12 @@ git commit -m "Check Home rows one launch at a time with kept answers"
 ### Task 5: Rows and the top card
 
 **Files:**
+
 - Create: `desktop/src/lib/homeModel.ts`
 - Test: `desktop/scripts/test-home-model.mjs`
 
 **Interfaces:**
+
 - Consumes: `LocalModel`, `Preset`, `PresetStore`, `LastUsed`, `ServerConfig`, `ServerState` from `src/api/tauri.ts`; `presetConfig` from `src/lib/launchPolicy.ts`.
 - Produces:
   - `export interface HomeRow { id: string; kind: "model" | "setup"; model: LocalModel; preset: Preset | null; config: ServerConfig; isDefault: boolean }` with ids `model:<path>` and `setup:<preset id>`.
@@ -304,12 +314,14 @@ git commit -m "Build Home rows and choose the top card"
 ### Task 6: Download panel and hardware line as components
 
 **Files:**
+
 - Create: `desktop/src/components/DownloadPanel.tsx` (moved from `pages/Models.tsx`: the download form, quant picker, custom repo, progress, result and dismiss)
 - Create: `desktop/src/components/HardwareLine.tsx`
 - Modify: `desktop/scripts/test-download-feedback.mjs` (import the moved component)
 - Test: `desktop/scripts/test-hardware-line.mjs`
 
 **Interfaces:**
+
 - Produces: `export function DownloadPanel(props: { onClose: () => void }): JSX.Element` (reads and writes the download state in the store exactly as Models does today); `export function hardwareLine(hw: HardwareInfo | null): string` and `export function HardwareLine(): JSX.Element` (polls like Dashboard, `HARDWARE_POLL_MS`).
 - `hardwareLine` format: per GPU with known memory `GPU <index> <free>/<total> GB free`, joined by ` · `, then `RAM <free>/<total> GB free`; numbers with one decimal from bytes / 1024³ for GPUs and the `*_gb` fields for RAM; null hardware → `"Reading hardware…"`.
 
@@ -324,16 +336,74 @@ git add desktop/src/components/DownloadPanel.tsx desktop/src/components/Hardware
 git commit -m "Extract the download panel and add the hardware line"
 ```
 
-### Task 7: Top card
+### Task 7: Server log buffer, panel and pop-out window
 
 **Files:**
+
+- Create: `desktop/src-tauri/src/commands/server_log.rs` (buffer, commands, window)
+- Modify: `desktop/src-tauri/src/commands/server.rs` (both `server://log` emit sites go through `server_log::push`)
+- Modify: `desktop/src-tauri/src/state.rs` (`AppState.log: Arc<server_log::LogBuffer>`), `desktop/src-tauri/src/lib.rs` (register commands)
+- Modify: `desktop/src-tauri/capabilities/default.json` (`"windows": ["main", "log"]`)
+- Modify: `desktop/src/api/tauri.ts`, `desktop/src/store/appStore.ts` (load the backlog at startup; `clearLogs` calls the backend; listen for `server://log-cleared`)
+- Create: `desktop/src/components/LogPanel.tsx`, `desktop/src/pages/LogWindow.tsx`
+- Modify: `desktop/src/main.tsx` (render `LogWindow` when `location.search` has `view=log`)
+- Test: Rust tests in `server_log.rs`; `desktop/scripts/test-log-panel.mjs`
+
+**Interfaces:**
+
+- Produces (Rust):
+  - `pub const LOG_CAPACITY: usize = 500;`
+  - `pub struct LogBuffer` (a `std::sync::Mutex<VecDeque<LogEvent>>`) with `pub fn push(&self, e: LogEvent)`, `pub fn snapshot(&self) -> Vec<LogEvent>`, `pub fn clear(&self)`.
+  - `pub(crate) fn push(app: &AppHandle, e: LogEvent)`: records in `AppState.log`, then emits `server://log`, replacing the direct emits.
+  - Commands: `server_log() -> Vec<LogEvent>`; `clear_server_log()` clears and emits `server://log-cleared` (no payload); `open_log_window()` focuses the window labelled `log` if it exists, else builds it with `WebviewWindowBuilder` at `index.html?view=log`, title "Herd — Server log", 900×600, min 480×320, native decorations.
+- Produces (TS): `api.serverLog(): Promise<LogEvent[]>`, `api.clearServerLog(): Promise<void>`, `api.openLogWindow(): Promise<void>`, `api.onLogCleared(handler): Promise<UnlistenFn>`; `export function LogPanel(props: { collapsed: boolean; onToggle(): void; onPopOut?: () => void }): JSX.Element` (reads `logs` from the store; follows the bottom unless scrolled up); `export function LogWindow(): JSX.Element` (full-window `LogPanel` without the pop-out button); `export function panelOpen(server: ServerState, lines: number, userCollapsed: boolean | null): boolean` (a user toggle wins; otherwise open while starting or running, or when lines exist after a stop or failure; closed with no lines).
+
+- [ ] **Step 1: Write the failing Rust test** in `server_log.rs`:
+
+```rust
+#[test]
+fn buffer_keeps_the_last_500_lines() {
+    let b = LogBuffer::default();
+    for i in 0..(LOG_CAPACITY + 5) {
+        b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: i.to_string() });
+    }
+    let s = b.snapshot();
+    assert_eq!(s.len(), LOG_CAPACITY);
+    assert_eq!(s[0].message, "5");
+    b.clear();
+    assert!(b.snapshot().is_empty());
+}
+```
+
+- [ ] **Step 2: Run it to verify it fails.** `cargo test --locked buffer_keeps_the_last_500_lines` gives FAIL (module missing).
+- [ ] **Step 3: Implement `server_log.rs` and route both emit sites through `push`.** `grep -n '"server://log"' src-tauri/src/commands/server.rs` must then find no direct `app.emit`.
+- [ ] **Step 4: Write the failing frontend test** `test-log-panel.mjs`:
+  - `panelOpen` is open while starting or running, open after a stop with lines, closed with no lines, and a user collapse wins.
+  - The store loads `server_log` lines at startup (fixture invoke returns two lines, and `logs.length` is 2).
+  - A `server://log-cleared` event empties `logs`.
+  - The `LogPanel` markup has "Server log", "Clear" and "Pop out", and `LogWindow` has no "Pop out".
+- [ ] **Step 5: Run it to verify it fails.** `node scripts/test-log-panel.mjs` fails.
+- [ ] **Step 6: Implement the API wrappers, store changes, `LogPanel`, `LogWindow` and the `main.tsx` switch.** Keep content-based classification as the current Server page log does.
+- [ ] **Step 7: Run** `cargo test --locked`, `npm test` and `npm run build`. All pass.
+- [ ] **Step 8: Commit**
+
+```bash
+git add desktop/src-tauri desktop/src desktop/scripts/test-log-panel.mjs
+git commit -m "Keep recent server log lines and add the log panel and pop-out window"
+```
+
+### Task 8: Top card
+
+**Files:**
+
 - Create: `desktop/src/components/home/TopCard.tsx`
 - Create: `desktop/src/components/home/StartProgress.tsx`
 - Test: `desktop/scripts/test-top-card.mjs` (static render with `renderToStaticMarkup`)
 
 **Interfaces:**
+
 - Consumes: `TopCard` (Task 5), `rowState`/`startEnabled`/`contextOf` (Task 3), the Home `CheckQueue` (Task 4) whose priority entry id `"top"` is the top card's configuration (so its answer carries the revision `startEnabled` needs), `api.startServer(config, confirmed, presetId)` (Task 2), existing `LlamaOptionsFields`, `ExtensionControls`, `HerdDefaults`, `DecisionPanel`, `BindConfirmation`, `OpenChatButton`, `MlxChatConnection`, `PolicyStopNotice`, `ServingDiagnostics`.
-- Produces: `export function TopCardView(props: { card: TopCard; check: CheckAnswer | null; view: RowView; canStart: boolean; options: ReactNode; onStart(): void; onSaveSetup(name: string): void }): JSX.Element` (pure, for tests) and `export function TopCardContainer(props: { card: TopCard; queue: CheckQueue; onConfigChange(config: ServerConfig): void; onSaved(): void }): JSX.Element` (wires state, ported from `pages/Server.tsx`: handleStart with the bind confirmation and refused status, save as setup, logs). Option edits call `onConfigChange` after `CHECK_DELAY_MS` (400 ms, from `launchCheck.ts`) without further edits; Home then updates the queue's `"top"` entry.
+- Produces: `export function TopCardView(props: { card: TopCard; check: CheckAnswer | null; view: RowView; canStart: boolean; options: ReactNode; onStart(): void; onSaveSetup(name: string): void }): JSX.Element` (pure, for tests) and `export function TopCardContainer(props: { card: TopCard; queue: CheckQueue; onConfigChange(config: ServerConfig): void; onSaved(): void }): JSX.Element` (wires state, ported from `pages/Server.tsx`: handleStart with the bind confirmation and refused status, save as setup). The log is not in the card; Home lays out `LogPanel` (Task 7) below the model list. Option edits call `onConfigChange` after `CHECK_DELAY_MS` (400 ms, from `launchCheck.ts`) without further edits; Home then updates the queue's `"top"` entry.
 - `StartProgress` steps, in order, from the server state and lifecycle events: "Checking fit", "Starting engine", "Loading model", "Ready". Failures keep the card with the reason and the log open.
 
 Copy fixed by the spec: "Last used" / "Sign-in default" / "Selected" label; "✓ Fits · context N chosen automatically" when a context proposal was applied, else "✓ Fits · context N"; "◐ Tight · context N"; Start button label "Start server", disabled label "Checking…" while checking; "Save as setup"; Options folded by default with the summary "Options (context, GPU layers, extra arguments)".
@@ -349,18 +419,20 @@ git add desktop/src/components/home/TopCard.tsx desktop/src/components/home/Star
 git commit -m "Add the Home top card with start progress"
 ```
 
-### Task 8: Model list, setups and the Measure panel
+### Task 9: Model list, setups and the Measure panel
 
 **Files:**
+
 - Create: `desktop/src/components/home/ModelList.tsx`
 - Create: `desktop/src/components/home/MeasurePanel.tsx`
 - Test: `desktop/scripts/test-model-list.mjs`
 
 **Interfaces:**
+
 - Consumes: `HomeRow[]` (Task 5), `CheckQueue` (Task 4), `rowState` (Task 3), `DownloadPanel` (Task 6), existing preset API calls (`setDefaultPreset`, `deletePreset` with its inline confirmation, edit through the top card's Options).
 - Produces: `export function ModelListView(props: { rows: HomeRow[]; views: Record<string, RowView>; selected: string | null; runningRowId: string | null; onSelect(id: string): void; onMeasure(id: string): void; setupBanner: string | null }): JSX.Element` (pure) and `export function ModelList(props: { rows: HomeRow[]; queue: CheckQueue; selected: string | null; onSelect(id: string): void }): JSX.Element`.
 - `setupBanner`: when every checked row is `setup` with the same text, the list shows that text once above the rows, with a link to Settings, and each row shows "—".
-- Row text: "✓ fits · context N", "◐ tight · context N", "✕ doesn't fit", "○ not measured yet", "Couldn't check: <headline>" with **Try again** (calls `queue.recheck(id)`), "checking fit…"; a rechecking row adds a small "rechecking" mark. While a server runs, the row whose config matches it (`runningRowId`) shows "Running", and every other fits or tight row ends with "if you switch". Sizes in GB with one decimal.
+- Row text: "✓ fits · context N", "◐ tight · context N", "✕ doesn't fit", "○ not measured yet", "Couldn't check: the headline" with **Try again** (calls `queue.recheck(id)`), "checking fit…"; a rechecking row adds a small "rechecking" mark. While a server runs, the row whose config matches it (`runningRowId`) shows "Running", and every other fits or tight row ends with "if you switch". Sizes in GB with one decimal.
 - `MeasurePanel` fixed text: "Herd can only promise a fit for models your launch policy provider has measured. This model hasn't been measured yet." Below it, the `unmeasured` finding's text.
 - Setup rows have a menu: **Set as sign-in default**, **Edit** (selects it into the top card with Options open), **Delete** with the existing two-step inline confirmation.
 
@@ -375,9 +447,10 @@ git add desktop/src/components/home/ModelList.tsx desktop/src/components/home/Me
 git commit -m "Add the Home model list with setups and the Measure panel"
 ```
 
-### Task 9: Home page, navigation, and removing the old pages
+### Task 10: Home page, navigation, and removing the old pages
 
 **Files:**
+
 - Create: `desktop/src/pages/Home.tsx`
 - Modify: `desktop/src/store/appStore.ts` (`Page = "home" | "doctor" | "settings"`, initial `"home"`, a `setPage` that maps any other value to `"home"`)
 - Modify: `desktop/src/components/Sidebar.tsx` (three items)
@@ -390,8 +463,9 @@ git commit -m "Add the Home model list with setups and the Measure panel"
 - Test: `desktop/scripts/test-home-page.mjs`
 
 **Interfaces:**
+
 - Consumes: everything above. `Home` creates one `CheckQueue` with `api.checkLaunch` and priority `"top"`. It always feeds it the `"top"` entry (the top card's config, when the card is a config). It adds the `homeRows(...)` entries only when `features.checks_launches`. And it calls `setRevision(useRecheckRevision(true), serverRunning)` so rows are checked with `replacing_current` while a server runs. It reloads models and presets on `download://*` completion and after a start, a save or a delete.
-- Produces: `export function Home(): JSX.Element`.
+- Produces: `export function Home(): JSX.Element`, laid out top to bottom: `HardwareLine`, the top card, the model list (scrolling) and `LogPanel` with `panelOpen(...)` and `onPopOut={api.openLogWindow}`.
 
 - [ ] **Step 1: Write the failing test** `test-home-page.mjs`: `setPage("models")` leaves the store on `"home"`; the sidebar markup contains exactly "Home", "Doctor", "Settings"; with `checks_launches` false, the queue receives only the `"top"` entry, so the only `check_launch` call is for the top card's config; the Doctor markup contains "System" and the CPU name.
 - [ ] **Step 2: Run** `node scripts/test-home-page.mjs` → FAIL.
@@ -409,11 +483,13 @@ git add -A desktop/src desktop/scripts CLAUDE.md docs/ui-ux-follow-ups.md
 git commit -m "Replace Dashboard, Models, Server and Presets with Home"
 ```
 
-## Native acceptance (after Task 9, on the Windows workstation)
+## Native acceptance (after Task 10, on the Windows workstation)
 
 Not automated; recorded in `docs/ui-ux-follow-ups.md`:
+
 - Open Herd: the last started model is on top; **Start server** starts it, and the progress steps appear in order.
 - Pick another model: it moves to the top, its row's state matches the top card's fresh check, and Start starts it.
 - An unmeasured model shows "not measured yet" and **Measure**, never the red banner from the SP8 checkpoint.
 - With the sign-in task's server running, Home opens on the Running card and rows read "if you switch".
+- The log panel opens when a start begins. **Pop out** opens one log window with the recent history, a second click focuses it, and **Clear** in either window clears both.
 - No raw byte counts anywhere; "Chosen automatically" is not rose.

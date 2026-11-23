@@ -20,6 +20,7 @@ What the owner wants, in their words: open Herd, see the previously selected mod
 3. Every row says, before you click, whether the model fits now and what Herd would choose, using the row states below.
 4. Every click gives visible feedback on the same screen: checking, starting (with its steps), running, stopped, refused (in words, with the next thing to do).
 5. Saved setups (today's presets) appear under their model, not on their own tab.
+6. The server log is always available for monitoring: a panel on Home and a pop-out window.
 
 ## Non-goals
 
@@ -151,7 +152,13 @@ Home does not ship with a fallback mode that checks only the top card.
 ### Starting, running, stopping
 
 - **Start server** on the top card starts it. The card turns into a progress card on the same screen: checking fit ✓ → starting engine → loading model → ready, driven by the existing lifecycle events and health probe. Failures stay on the card with the reason and the log open.
-- **Running:** the card shows model, endpoint, context, **Open chat** (llama.cpp) or **Connect a chat client** (MLX), and **Stop**. **Log** folds the live log under the card.
+- **Running:** the card shows model, endpoint, context, **Open chat** (llama.cpp) or **Connect a chat client** (MLX), and **Stop**.
+
+### Server log (owner decision 2026-11-22: panel and pop-out)
+
+- **Panel on Home.** A **Server log** panel fills the lower part of Home. It opens by itself when a start begins and stays open while the server starts, runs, and after it stops or fails, so the last lines stay readable. It has **Clear**, a collapse toggle and **Pop out**. It follows new lines unless you've scrolled up, and resumes following when you scroll back to the bottom. The model list scrolls above it. With no server and no lines, the panel is collapsed to its title bar.
+- **Pop-out window.** **Pop out** opens the log in its own window (native title bar, resizable, remembered size), which you can put beside Herd or on another monitor. A second click focuses the existing window instead of opening another. The panel on Home stays available; both show the same lines, and **Clear** in either clears both.
+- **History.** Herd's backend keeps the last 500 log lines (the limit the desktop uses today), so a window opened mid-run, or reopened, shows recent history instead of starting empty. Classification stays content-based (`[herd]` lifecycle lines, errors, warnings), as today.
 - **Save as setup** on the top card replaces "Save current config as preset". **Set as sign-in default**, **Edit** and inline-confirmed **Delete** move to a setup row's menu.
 
 ### Navigation and removed pages
@@ -166,6 +173,7 @@ Home does not ship with a fallback mode that checks only the top card.
 - Row states as listed, including **Measure this model** for unmeasured models (2026-11-22).
 - Redesign first; Measure this model is a later, separate project (2026-11-22).
 - Approach 2, background checks for every row, with the weaker file proof (2026-11-22).
+- A server log panel on Home, open while a server starts or runs, plus a pop-out log window (2026-11-22).
 - Build after the SP8 checkpoint; models move to a local drive after SP8 (2026-11-22).
 - SP8 Phase 4's UI is built once, as part of Home: card control in Home's Options, the kind of each setup (preset kind, server kind), and the checkpoint UI findings (progress during checks, "Chosen automatically" in neutral styling, no raw byte counts, refusals with a next step). Phase 4's engine-side work stays in SP8, and SP8 closes when Home ships (2026-11-22).
 
