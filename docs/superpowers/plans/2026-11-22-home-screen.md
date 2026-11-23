@@ -30,7 +30,7 @@
 1. **The model list changes while checks run** (a download finishes, a model is deleted): queued checks for removed rows are dropped and new rows are queued, with no answer shown under the wrong row. Pinned in Task 4 (`setConfigs drops removed and queues added`).
 2. **A server is already running when Home opens** (sign-in task or an earlier session): the top card shows it as Running and rows are checked with `replacing_current`. Pinned in Task 5 (`running server owns the top card`).
 3. **`last_used` names a model file that no longer exists:** the top card falls back to the default preset, then the first model, never an empty card or a crash. Pinned in Task 5 (`missing last-used model falls back`).
-4. **The engine cannot be prepared at all** (missing llama-server): every check rejects with the same error; Home shows one Setup banner, not one error per row. Pinned in Task 3 (`check errors are a setup problem`) and Task 8 (`one setup banner`).
+4. **The engine cannot be prepared at all** (missing llama-server): every check rejects with the same error; Home shows one Setup banner, not one error per row. Pinned in Task 3 (`check errors are a setup problem`) and Task 9 (`one setup banner`).
 5. **Start clicked while the top card shows a kept, rechecking answer:** Start stays disabled until a fresh answer for the current trigger revision arrives. Pinned in Task 3 (`kept answer never enables Start`).
 
 ---
