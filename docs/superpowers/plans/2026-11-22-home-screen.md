@@ -459,7 +459,7 @@ git commit -m "Add the Home model list with setups and the Measure panel"
 - Modify: `desktop/src/pages/Doctor.tsx` (links that named removed pages; a System section with CPU, OS, memory and carve-out, ported from the Dashboard's system panel)
 - Delete: `desktop/src/pages/Dashboard.tsx`, `Models.tsx`, `Server.tsx`, `Presets.tsx` and components only they used (check each with `grep -rn` before deleting)
 - Modify: existing `scripts/test-*.mjs` that import deleted pages (point them at the moved logic or remove assertions that only covered removed layout)
-- Modify: `CLAUDE.md` (project structure: "Routes 3 pages", pages list) and `docs/ui-ux-follow-ups.md` (a new IMPLEMENTED entry for the Home screen, with acceptance checks still open)
+- Modify: `CLAUDE.md` wherever it names the desktop pages (`grep -n "Dashboard\|Presets\|pages/" CLAUDE.md`: the intro's page list and the `App.tsx` and `pages/` lines of the desktop tree become Home, Doctor and Settings) and `docs/ui-ux-follow-ups.md` (a new IMPLEMENTED entry for the Home screen, with acceptance checks still open)
 - Test: `desktop/scripts/test-home-page.mjs`
 
 **Interfaces:**
