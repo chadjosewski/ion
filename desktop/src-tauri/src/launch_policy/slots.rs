@@ -444,6 +444,10 @@ pub enum ControlScope {
     Settings,
 }
 
+/// The most characters an option label of a badge control may hold
+/// ([`ControlDescriptor::badge`]).
+pub const MAX_BADGE_LABEL: usize = 24;
+
 /// One extra control.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -462,6 +466,16 @@ pub struct ControlDescriptor {
     pub restart: RestartLabel,
     /// Where the value comes from, when the extension knows.
     pub provenance: Option<Provenance>,
+    /// Whether the desktop shows the chosen option's label, or its default's
+    /// when unset, as a badge on saved setups and on the configuration Start
+    /// will launch. Only a `ControlKind::Choice` may set it, and each option
+    /// label is then 1 to `MAX_BADGE_LABEL` printable ASCII characters with no
+    /// space at either end. Herd reads it only on Launch-scope controls and
+    /// shows at most one badge: the first such control in registration and
+    /// catalog order. Available at every surface version, because the
+    /// default changes nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub badge: bool,
 }
 
 impl ControlDescriptor {
@@ -476,7 +490,14 @@ impl ControlDescriptor {
             default: None,
             restart: RestartLabel::NeedsRestart,
             provenance: None,
+            badge: false,
         }
+    }
+
+    /// Mark this control as the setup badge ([`ControlDescriptor::badge`]).
+    pub fn as_badge(mut self) -> Self {
+        self.badge = true;
+        self
     }
 
     /// Whether Herd can show the control: why not, when it cannot.
@@ -494,6 +515,22 @@ impl ControlDescriptor {
         }
         if !self.label.chars().chain(self.help.chars()).all(super::decision::showable) {
             return Err("the label and help must not contain control or formatting characters".into());
+        }
+        if self.badge {
+            let ControlKind::Choice { options } = &self.kind else {
+                return Err("only a choice can be a badge".into());
+            };
+            let shown = |label: &str| {
+                (1..=MAX_BADGE_LABEL).contains(&label.len())
+                    && label.bytes().all(|b| (b' '..=b'~').contains(&b))
+                    && !label.starts_with(' ')
+                    && !label.ends_with(' ')
+            };
+            if !options.iter().all(|option| shown(&option.label)) {
+                return Err(format!(
+                    "a badge's option labels must be 1 to {MAX_BADGE_LABEL} printable ASCII characters, with no space at either end"
+                ));
+            }
         }
         match &self.kind {
             ControlKind::Integer { min, max } if min > max => {
@@ -835,5 +872,40 @@ fn registration_error(id: &str, surface_version: u32) -> Option<String> {
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(labels: &[&str]) -> ControlKind {
+        ControlKind::Choice { options: labels.iter().enumerate().map(|(i, l)| ChoiceOption::new(format!("v{i}"), *l)).collect() }
+    }
+
+    #[test]
+    fn a_badge_is_a_choice_with_short_ascii_labels() {
+        let badge = |kind| ControlDescriptor::new("flavor", "Flavor", kind).as_badge().validate();
+        assert_eq!(MAX_BADGE_LABEL, 24, "SDD-02 FR-34 states 24");
+        assert!(badge(choice(&["Plain", "Bold", &"x".repeat(MAX_BADGE_LABEL)])).is_ok());
+        for bad in ["", " Plain", "Plain ", "Caf\u{e9}", "a\tb", &"x".repeat(MAX_BADGE_LABEL + 1)] {
+            assert!(badge(choice(&["Plain", bad])).is_err(), "{bad:?}");
+        }
+        let not_a_choice = badge(ControlKind::Integer { min: 0, max: 3 }).unwrap_err();
+        assert!(not_a_choice.contains("badge"), "the group's problem names the badge: {not_a_choice}");
+        assert!(badge(ControlKind::Toggle).is_err());
+        assert!(badge(ControlKind::Text { max_len: 8 }).is_err());
+        // Without the flag the same labels are an ordinary choice.
+        assert!(ControlDescriptor::new("flavor", "Flavor", choice(&["Caf\u{e9}", &"x".repeat(40)])).validate().is_ok());
+    }
+
+    #[test]
+    fn only_a_badge_control_serializes_its_flag() {
+        let plain = ControlDescriptor::new("flavor", "Flavor", choice(&["Plain"]));
+        assert!(!plain.badge, "new leaves the flag off");
+        assert_eq!(serde_json::to_string(&plain).unwrap(),
+            r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null}"#);
+        assert_eq!(serde_json::to_string(&plain.as_badge()).unwrap(),
+            r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null,"badge":true}"#);
     }
 }

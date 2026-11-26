@@ -117,6 +117,31 @@ impl Finding {
     }
 }
 
+/// A reserved, optional finding limit name a provider may set
+/// ([`Finding::with_limit`]) so the desktop can tell states apart; it reads
+/// states from these names, never from text. On a refusal: no measured
+/// profile covers this model and shape.
+pub const LIMIT_UNMEASURED: &str = "unmeasured";
+/// A reserved, optional finding limit name a provider may set
+/// ([`Finding::with_limit`]) so the desktop can tell states apart. On an
+/// admission: the advisor chose a smaller context than it would with more
+/// free memory.
+pub const LIMIT_REDUCED_CONTEXT: &str = "reduced_context";
+/// A reserved, optional finding limit name a provider may set
+/// ([`Finding::with_limit`]) so the desktop can tell states apart. On a
+/// transient refusal: a model file is still being verified, and the desktop
+/// keeps the launch Checking, showing the headline, for as long as each
+/// re-check returns it.
+pub const LIMIT_CHECKING_FILES: &str = "checking_files";
+/// A reserved finding limit name set only by Herd's core, never by a
+/// provider: a provider failed, was cancelled, returned a decision Herd
+/// cannot read, or asked for a watched start without a registered watch.
+pub const LIMIT_PROVIDER_FAILURE: &str = "provider_failure";
+/// A reserved finding limit name set only by Herd's core, never by a
+/// provider: a provider is registered incorrectly, or this computer's launch
+/// policy cannot be met.
+pub const LIMIT_SETUP: &str = "setup";
+
 /// One replacement value applied by an action; field paths use `/` separators.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -394,21 +419,21 @@ pub(crate) fn provider_not_called(id: &str) -> Decision {
 pub(crate) fn provider_cancelled(id: &str) -> Decision {
     let headline = "Launch policy checking was interrupted, so Herd did not start the launch.";
     let text = format!("The task for extension \"{id}\" was cancelled before its check ran.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text)), id)
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
 }
 
 /// The provider `id` panicked.
 pub(crate) fn provider_failed(id: &str) -> Decision {
     let headline = "A launch policy extension failed while checking this launch, so Herd did not start it.";
     let text = format!("Extension \"{id}\" stopped with an internal error.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text)), id)
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
 }
 
 /// The provider `id` returned a decision that breaks the rule `why`.
 pub(crate) fn provider_unreadable(id: &str, why: &str) -> Decision {
     let headline = "A launch policy extension returned a decision Herd cannot read, so Herd did not start the launch.";
     let text = format!("Extension \"{id}\": {why}.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text)), id)
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
 }
 
 /// The provider `id` has not returned from an earlier call that ran out of
@@ -536,7 +561,8 @@ pub(crate) fn showable(c: char) -> bool {
 /// Extension `id` requested a watched start without registering its own watch.
 pub(crate) fn watched_without_watch(id: &str) -> Decision {
     let headline = "A launch policy extension asked for a watched start, but no watch from that extension is registered, so Herd did not start the launch.";
-    Decision { source: Some(id.to_string()), ..Decision::refuse(headline) }
+    let text = format!("Extension \"{id}\" asked for a watched start without registering a watch.");
+    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
 }
 
 /// Herd's stop because of the watch `id`, which it names as `source`.
@@ -565,7 +591,7 @@ pub(crate) fn stop_unreadable(id: &str) -> StopReason {
 /// A provider that failed registration (`Extensions::problems`).
 pub(crate) fn registration_problem(problem: &str) -> Decision {
     let headline = "A launch policy extension is registered incorrectly, so Herd starts no server.";
-    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, problem))
+    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, problem).with_limit(LIMIT_SETUP))
 }
 
 /// This computer's launch policy requires the extension `id`, which this
@@ -575,7 +601,7 @@ pub(crate) fn missing_extension(id: &str) -> Decision {
         "This computer's launch policy requires the extension \"{id}\", which this build of Herd does not include."
     );
     let text = "Ask your administrator for a build of Herd that includes it.";
-    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text))
+    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_SETUP))
 }
 
 /// This computer's launch policy file, at `path`, cannot be used, for the
@@ -583,7 +609,7 @@ pub(crate) fn missing_extension(id: &str) -> Decision {
 pub(crate) fn untrusted_policy(path: &str, why: &str) -> Decision {
     let headline = "This computer's launch policy file cannot be used, so Herd starts no server.";
     let text = format!("{why}. Ask an administrator to fix or remove the file.");
-    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_value(path))
+    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_value(path).with_limit(LIMIT_SETUP))
 }
 
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`
@@ -852,6 +878,27 @@ mod tests {
         assert_eq!(Provenance::HerdDefault.label(), "Herd default");
         assert_eq!(serde_json::to_string(&Provenance::HerdDefault).unwrap(), r#""herd_default""#);
         assert_eq!(serde_json::from_str::<Provenance>(r#""herd_default""#).unwrap(), Provenance::HerdDefault);
+    }
+    #[test]
+    fn core_failures_carry_limit_names() {
+        let limit = |d: &Decision| d.findings.iter().find_map(|f| f.limit.clone());
+        for d in [provider_failed("x"), provider_unreadable("x", "why"), provider_cancelled("x"), watched_without_watch("x")] {
+            assert_eq!(limit(&d).as_deref(), Some(LIMIT_PROVIDER_FAILURE), "{}", d.headline);
+            assert!(d.validate().is_ok());
+        }
+        for d in [registration_problem("p"), missing_extension("x"), untrusted_policy("/p", "why")] {
+            assert_eq!(limit(&d).as_deref(), Some(LIMIT_SETUP), "{}", d.headline);
+        }
+        for d in [provider_timed_out("x"), provider_not_called("x"), provider_busy("x"), option_list_unavailable()] {
+            assert!(d.transient && limit(&d).is_none(), "{}", d.headline);
+        }
+    }
+    #[test]
+    fn the_limit_names_are_fixed() {
+        assert_eq!(
+            [LIMIT_UNMEASURED, LIMIT_REDUCED_CONTEXT, LIMIT_CHECKING_FILES, LIMIT_PROVIDER_FAILURE, LIMIT_SETUP],
+            ["unmeasured", "reduced_context", "checking_files", "provider_failure", "setup"],
+        );
     }
     #[test]
     fn only_control_format_and_line_separator_characters_are_not_showable() {
