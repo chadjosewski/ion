@@ -11,9 +11,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Every push to main
+# runs to completion, so each main commit gets its own result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -51,9 +53,12 @@ jobs:
         with:
           toolchain: 1.88.0
 
+      # Only main saves the cache; pull requests restore it without writing
+      # their own, which would crowd main's out of the repository cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # No engines field or .nvmrc; Node 24 is the current LTS and the
       # recorded development baseline.
@@ -81,9 +86,18 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --locked
 
+      # The conformance script needs Python 3.11 or later: older
+      # datetime.fromisoformat rejects the nanosecond timestamps the launcher
+      # writes, and ubuntu-22.04's python3 is 3.10. macOS keeps its image's
+      # python3, which the script also uses as the stand-in MLX interpreter.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.12'
+
       # Builds the conformance examples in debug and release, then runs the
-      # auto-start launcher end to end. Needs bash, python3 and no machine
-      # launch policy file; takes several minutes.
+      # auto-start launcher end to end. Needs bash, python3 (3.11 or later) and
+      # no machine launch policy file; takes several minutes.
       - name: Launch policy conformance
         if: runner.os != 'Windows'
         run: bash desktop/scripts/check-launch-policy.sh
