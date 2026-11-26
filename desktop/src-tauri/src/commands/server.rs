@@ -782,15 +782,25 @@ pub(crate) async fn sign_in_server_in(
 /// free. Refused while Herd's own server is in its slot.
 #[tauri::command]
 pub async fn stop_sign_in_server(state: State<'_, AppState>) -> HerdResult<()> {
-    stop_sign_in_server_in(&state.server, &state.sign_in).await
+    stop_sign_in_server_in(&state.server, &state.sign_in, sign_in::stop).await
 }
 
-/// `stop_sign_in_server` for `slot` and `sign_in`.
-pub(crate) async fn stop_sign_in_server_in(slot: &Mutex<ServerSlot>, sign_in: &sign_in::SignIn) -> HerdResult<()> {
+/// `stop_sign_in_server` for `slot` and `sign_in`, ending the task with
+/// `stop` (`sign_in::stop` in the command), so a test never reaches Task
+/// Scheduler.
+pub(crate) async fn stop_sign_in_server_in<'a, Stop, Stopped>(
+    slot: &Mutex<ServerSlot>,
+    sign_in: &'a sign_in::SignIn,
+    stop: Stop,
+) -> HerdResult<()>
+where
+    Stop: FnOnce(&'a sign_in::SignIn) -> Stopped,
+    Stopped: std::future::Future<Output = HerdResult<()>>,
+{
     if slot.lock().await.current.is_some() {
         return Err(HerdError::Server("Herd's own server is running. Stop it with Stop instead.".into()));
     }
-    sign_in::stop(sign_in).await
+    stop(sign_in).await
 }
 
 /// What tells the desktop to check an unchanged launch again: a key that
@@ -2309,10 +2319,21 @@ mod tests {
         assert!(sign_in_server_in(&empty, &sign_in::SignIn::unreadable()).await.is_err(), "an unread sign-in server is an error, never null");
         let (own, _kill, _exited) = running_slot();
         assert_eq!(sign_in_server_in(&own, &signed_in(8080)).await.unwrap(), None, "always null while Herd's own server is in its slot");
-        // Only with Herd's own server in the slot, which refuses before any
-        // task is touched: with an empty slot this would end the real task.
-        let refused = stop_sign_in_server_in(&own, &signed_in(8080)).await.unwrap_err();
+        let refused = stop_sign_in_server_in(&own, &signed_in(8080), no_stop).await.unwrap_err();
         assert_eq!(refused.detail(), "Herd's own server is running. Stop it with Stop instead.");
+        let stopped = std::cell::Cell::new(false);
+        stop_sign_in_server_in(&empty, &signed_in(8080), |_| {
+            stopped.set(true);
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert!(stopped.get(), "with an empty slot the stop ends the task");
+    }
+
+    /// A stop no test may reach: the real one ends this computer's task.
+    async fn no_stop(_: &sign_in::SignIn) -> HerdResult<()> {
+        panic!("a refused stop never ends the sign-in task")
     }
 
     #[tokio::test]
