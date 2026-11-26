@@ -481,6 +481,65 @@ mod tests {
     }
 
     #[test]
+    fn an_event_that_differs_in_one_part_of_its_descriptor_is_refused() {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{CreateEventExW, CREATE_EVENT_MANUAL_RESET};
+        let sid = crate::engine_key::CurrentUser::get()
+            .unwrap()
+            .sid_text()
+            .unwrap();
+        // Each descriptor has this user as owner and differs from the launcher's in one part.
+        for (part, sddl) in [
+            ("trustee", format!("O:{sid}D:P(A;;0x120002;;;WD)")),
+            ("mask", format!("O:{sid}D:P(A;;0x1F0003;;;{sid})")),
+            (
+                "entry count",
+                format!("O:{sid}D:P(A;;0x120002;;;{sid})(A;;0x120002;;;WD)"),
+            ),
+            ("protection", format!("O:{sid}D:(A;;0x120002;;;{sid})")),
+            ("ACE flags", format!("O:{sid}D:P(A;CI;0x120002;;;{sid})")),
+        ] {
+            let name = test_event_name();
+            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+            let descriptor = crate::engine_key::Descriptor::from_sddl(&sddl).unwrap();
+            let raw = unsafe {
+                CreateEventExW(
+                    &descriptor.attributes(),
+                    wide.as_ptr(),
+                    CREATE_EVENT_MANUAL_RESET,
+                    0x001F_0003,
+                )
+            };
+            assert!(!raw.is_null(), "{part}");
+            let _squatter = unsafe { OwnedHandle::from_raw_handle(raw) };
+            assert!(StopEvent::create(&name).is_err(), "create: {part}");
+            assert!(signal(&name).is_err(), "signal: {part}");
+        }
+    }
+
+    #[test]
+    fn an_event_still_signalled_after_the_retry_wait_is_refused() {
+        use windows_sys::Win32::{
+            Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
+        };
+        let name = test_event_name();
+        // A launcher that has not yet dropped its handle keeps the signalled object alive.
+        let held = StopEvent::create(&name).unwrap();
+        assert_eq!(signal(&name).unwrap(), Signalled::Sent);
+        let started = std::time::Instant::now();
+        assert!(StopEvent::create(&name).is_err());
+        assert!(started.elapsed() >= SIGNALLED_RETRY_WAIT);
+        // The holder lets go during the retry wait: the second attempt creates a new object.
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        let again = StopEvent::create(&name).unwrap();
+        holder.join().unwrap();
+        assert_eq!(unsafe { WaitForSingleObject(again.raw(), 0) }, WAIT_TIMEOUT);
+    }
+
+    #[test]
     fn an_event_created_after_a_completed_stop_is_unsignalled() {
         use windows_sys::Win32::{
             Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject,
