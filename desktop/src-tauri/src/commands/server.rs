@@ -759,10 +759,18 @@ pub struct SignInServer {
 /// Herd's own server is in its slot, and on Linux and macOS.
 #[tauri::command]
 pub async fn sign_in_server(state: State<'_, AppState>) -> HerdResult<Option<SignInServer>> {
-    if state.server.lock().await.current.is_some() {
+    sign_in_server_in(&state.server, &state.sign_in).await
+}
+
+/// `sign_in_server` for `slot` and `sign_in`.
+pub(crate) async fn sign_in_server_in(
+    slot: &Mutex<ServerSlot>,
+    sign_in: &sign_in::SignIn,
+) -> HerdResult<Option<SignInServer>> {
+    if slot.lock().await.current.is_some() {
         return Ok(None);
     }
-    Ok(state.sign_in.current().await?.map(|engine| SignInServer {
+    Ok(sign_in.current().await?.map(|engine| SignInServer {
         endpoint: host_port(&engine.host, engine.port),
         preset_id: engine.preset_id,
         since: engine.windows_creation_time.map(|ticks| ticks.to_string()).unwrap_or_default(),
@@ -774,10 +782,15 @@ pub async fn sign_in_server(state: State<'_, AppState>) -> HerdResult<Option<Sig
 /// free. Refused while Herd's own server is in its slot.
 #[tauri::command]
 pub async fn stop_sign_in_server(state: State<'_, AppState>) -> HerdResult<()> {
-    if state.server.lock().await.current.is_some() {
+    stop_sign_in_server_in(&state.server, &state.sign_in).await
+}
+
+/// `stop_sign_in_server` for `slot` and `sign_in`.
+pub(crate) async fn stop_sign_in_server_in(slot: &Mutex<ServerSlot>, sign_in: &sign_in::SignIn) -> HerdResult<()> {
+    if slot.lock().await.current.is_some() {
         return Err(HerdError::Server("Herd's own server is running. Stop it with Stop instead.".into()));
     }
-    sign_in::stop(&state.sign_in).await
+    sign_in::stop(sign_in).await
 }
 
 /// What tells the desktop to check an unchanged launch again: a key that
@@ -2234,6 +2247,14 @@ mod tests {
         assert!(check_launch_in(&ext, &slot, &unsplittable, &no_sign_in(), config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");
         let remote = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("0.0.0.0", free_port()), false).await.unwrap();
         assert_eq!(remote.decision.is_refusal(), cfg!(target_os = "macos"), "MLX serves only on loopback");
+        // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it. On macOS
+        // the loopback-only rule refuses it first, on the same field.
+        let away = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("192.0.2.1", free_port()), false).await.unwrap();
+        assert_eq!(setup_limit(&away), Some(crate::launch_policy::LIMIT_SETUP));
+        let finding = &away.decision.findings[0];
+        assert_eq!((finding.field.as_str(), finding.value.as_deref()), ("host", Some("192.0.2.1")));
+        #[cfg(not(target_os = "macos"))]
+        assert!(finding.text.starts_with("192.0.2.1:") && finding.text.contains("is not an address of this computer"), "{}", finding.text);
     }
 
     fn signed_in(port: u16) -> sign_in::SignIn {
@@ -2262,6 +2283,10 @@ mod tests {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let elsewhere = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", taken.local_addr().unwrap().port()), true).await.unwrap();
         assert_eq!(setup_limit(&elsewhere), Some(limit), "another program's port still is");
+        // Herd's own server is on 8080: a switch stops that server, not the sign-in engine.
+        let (own, _kill, _exited) = running_slot();
+        let beside_own = check_launch_in(&ext, &own, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&beside_own), Some(limit), "with Herd's own server in its slot, the sign-in engine's port stays a setup problem");
         // 127.0.0.2 is a loopback address on Windows and Linux; macOS has only 127.0.0.1 unless configured.
         #[cfg(not(target_os = "macos"))]
         {
@@ -2270,6 +2295,24 @@ mod tests {
             assert_eq!(setup_limit(&other_address), Some(limit), "the same port on another address is not the sign-in engine's");
             drop(beside);
         }
+    }
+
+    #[tokio::test]
+    async fn home_sees_and_stops_the_sign_in_server_only_while_herds_own_slot_is_empty() {
+        let empty = Mutex::new(ServerSlot::default());
+        assert_eq!(
+            sign_in_server_in(&empty, &signed_in(8080)).await.unwrap(),
+            Some(SignInServer { endpoint: "127.0.0.1:8080".into(), preset_id: "p1".into(), since: "7".into() }),
+            "the endpoint, the bound preset and the creation time in decimal ticks; no process id",
+        );
+        assert_eq!(sign_in_server_in(&empty, &no_sign_in()).await.unwrap(), None);
+        assert!(sign_in_server_in(&empty, &sign_in::SignIn::unreadable()).await.is_err(), "an unread sign-in server is an error, never null");
+        let (own, _kill, _exited) = running_slot();
+        assert_eq!(sign_in_server_in(&own, &signed_in(8080)).await.unwrap(), None, "always null while Herd's own server is in its slot");
+        // Only with Herd's own server in the slot, which refuses before any
+        // task is touched: with an empty slot this would end the real task.
+        let refused = stop_sign_in_server_in(&own, &signed_in(8080)).await.unwrap_err();
+        assert_eq!(refused.detail(), "Herd's own server is running. Stop it with Stop instead.");
     }
 
     #[tokio::test]
