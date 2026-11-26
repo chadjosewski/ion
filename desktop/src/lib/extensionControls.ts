@@ -10,6 +10,22 @@ export function controlValue(values: ExtensionValues | undefined, extensionId: s
   return entry(values, extensionId)[key];
 }
 
+/** The setup badge for `values`: the label of the chosen option of the first control flagged
+ *  as the badge, in group order and then catalog order, or of its default when the value is
+ *  unset. Null when no control is flagged, the flagged control is not a choice, or no option
+ *  matches; a stored value no option has never shows, nor falls back to the default. */
+export function badgeLabel(groups: ControlGroup[], values: ExtensionValues | undefined): string | null {
+  for (const group of groups) {
+    const control = group.controls.find((c) => c.badge === true);
+    if (!control) continue;
+    if (control.kind.type !== "choice") return null;
+    const stored = controlValue(values, group.extension_id, control.key);
+    const wanted = stored !== undefined && stored !== null ? stored : typeof control.default === "string" ? control.default : null;
+    return control.kind.options.find((o) => o.value === wanted)?.label ?? null;
+  }
+  return null;
+}
+
 /** A copy of `values` with one control set; null removes the key. */
 export function withControlValue(
   values: ExtensionValues | undefined,

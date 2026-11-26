@@ -245,6 +245,8 @@ export interface ControlDescriptor {
   default: unknown | null;
   restart: "needs_restart" | "next_request";
   provenance: Provenance | null;
+  /** A choice whose chosen option's label is the setup badge; absent means false. */
+  badge?: boolean;
 }
 
 export interface ControlGroup {

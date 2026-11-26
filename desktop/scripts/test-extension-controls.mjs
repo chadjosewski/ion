@@ -35,7 +35,7 @@ async function load(entry) {
 import { readFileSync } from "node:fs";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
-const { controlValue, withControlValue, numberError, numberInputError, loadControls } = await load("src/lib/extensionControls.ts");
+const { controlValue, withControlValue, numberError, numberInputError, loadControls, badgeLabel } = await load("src/lib/extensionControls.ts");
 const values = { "example.policy": { level: 2 }, other: { keep: true } };
 assert.equal(controlValue(values, "example.policy", "level"), 2);
 assert.equal(controlValue(undefined, "example.policy", "level"), undefined);
@@ -112,6 +112,22 @@ assert.equal(numberInputError("", false, 0, 1), null);
 assert.equal(numberInputError("2", false, 0, 1), "At most 1");
 assert.match(read("../src/components/ExtensionControls.tsx"), /function NumberControl[\s\S]*?onInput=\{\(e\) => \{[^}]*validity\.badInput/,
   "the Number control reads validity.badInput as it takes input");
+
+// The setup badge: the chosen option's label, from the first control flagged as the badge.
+const flavor = (extra = {}) => ({ key: "flavor", label: "Flavor", help: "", kind: { type: "choice", options: [{ value: "plain", label: "Plain" }, { value: "bold", label: "Bold" }] }, default: null, restart: "needs_restart", provenance: null, ...extra });
+const badgeGroups = (extra) => [{ extension_id: "example.policy", problem: null, controls: [flavor(extra)] }];
+const bold = { "example.policy": { flavor: "bold" } };
+assert.equal(badgeLabel([], bold), null, "free Herd shows no badge");
+assert.equal(badgeLabel(badgeGroups({}), bold), null, "a choice without the flag is no badge");
+assert.equal(badgeLabel(badgeGroups({ badge: true }), bold), "Bold");
+assert.equal(badgeLabel(badgeGroups({ badge: true, default: "plain" }), {}), "Plain", "unset shows the default's label");
+assert.equal(badgeLabel(badgeGroups({ badge: true }), {}), null, "no value and no default: no badge");
+assert.equal(badgeLabel(badgeGroups({ badge: true, default: "plain" }), { "example.policy": { flavor: "gone" } }), null, "an unknown stored value shows nothing");
+const two = [...badgeGroups({ badge: true }), { extension_id: "example.other", problem: null, controls: [flavor({ badge: true, default: "plain" })] }];
+assert.equal(badgeLabel(two, { ...bold, "example.other": {} }), "Bold", "the first badge control wins");
+const notChoice = [{ extension_id: "example.policy", problem: null, controls: [{ ...flavor({ badge: true }), kind: { type: "toggle" } }, flavor({ badge: true, default: "plain" })] }];
+assert.equal(badgeLabel(notChoice, {}), null, "a flagged control that is not a choice is no badge, and no later control stands in");
+assert.equal(badgeLabel(badgeGroups({ badge: true, default: "plain" }), undefined), "Plain", "no values at all reads as unset");
 
 // The loader asks once per scope and returns none on a failure.
 const before = calls.length;
