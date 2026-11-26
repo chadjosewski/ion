@@ -17,6 +17,8 @@ pub use crate::commands::server::ServerConfig;
 pub use crate::engine::option_grammar::{OptionGrammar, OptionSpec};
 pub use decision::{
     Action, Decision, Finding, Outcome, Patch, Provenance, StopReason, WorkingRow, WorkingTable,
+    LIMIT_CHECKING_FILES, LIMIT_PROVIDER_FAILURE, LIMIT_REDUCED_CONTEXT, LIMIT_SETUP,
+    LIMIT_UNMEASURED,
 };
 pub use record::{ConfigFile, EnvAction, LaunchRecord, RecordedArgs, RecordedEnv};
 pub(crate) use record::fingerprint;
@@ -24,7 +26,7 @@ pub use slots::{
     Admission, ChoiceOption, ControlCatalog, ControlDescriptor, ControlKind, ControlScope,
     EndSignal, ExtCommandSpec, ExtensionCommands, ExtensionValues, Extensions, LaunchAdvisor,
     LaunchView, MinRole, PreviewError, Proposal, Provider, Purpose, ReplacedServer, RestartLabel,
-    RuntimeWatch, WatchContext, WatchEnd,
+    RuntimeWatch, WatchContext, WatchEnd, MAX_BADGE_LABEL,
 };
 pub use stop_record::PolicyStop;
 pub use lifecycle::{EngineProcess, LaunchEnd, LaunchLifecycle, PreparedStart};

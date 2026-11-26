@@ -17,7 +17,6 @@ function Findings({ findings }: { findings: DecisionFinding[] }): JSX.Element | 
           <span className="mono">{f.field}</span>
           {f.value !== null && ` ${f.value}`}
           {f.provenance !== null && ` (${PROVENANCE_LABEL[f.provenance]})`}
-          {f.limit !== null && ` · ${f.limit}`}
           {`: ${f.text}`}
         </li>
       ))}
