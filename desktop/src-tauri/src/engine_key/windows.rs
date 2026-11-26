@@ -170,7 +170,7 @@ impl Descriptor {
         Ok(Self(LocalAllocation(raw)))
     }
 
-    fn owner_only(user: &CurrentUser) -> HerdResult<Self> {
+    pub(crate) fn owner_only(user: &CurrentUser) -> HerdResult<Self> {
         let sid = user.sid_text()?;
         // Explicit owner matters when an elevated token's default owner is a group.
         Self::from_sddl(&format!("O:{sid}D:P(A;;FA;;;{sid})"))

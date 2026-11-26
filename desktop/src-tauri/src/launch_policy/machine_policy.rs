@@ -539,9 +539,23 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_policy_files_owned_by_a_user_are_untrusted() {
+        use crate::engine_key::{CurrentUser, Descriptor};
+        use std::io::Write;
+        use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE};
         let dir = TempDir::new("machine-policy-win");
         let file = dir.path().join(POLICY_FILE);
-        fs::write(&file, br#"{"version":1,"required":["example.policy"]}"#).unwrap();
-        assert!(read_policy_windows(&file).unwrap_err().contains("owner"));
+        // An explicit user owner: an elevated token's default owner is the Administrators group, which Herd trusts.
+        let descriptor = Descriptor::owner_only(&CurrentUser::get().unwrap()).unwrap();
+        let attributes = descriptor.attributes();
+        let name: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();
+        let raw = unsafe { CreateFileW(name.as_ptr(), FILE_GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut()) };
+        assert_ne!(raw, INVALID_HANDLE_VALUE, "creating the user-owned policy file");
+        let mut out = unsafe { fs::File::from_raw_handle(raw) };
+        out.write_all(br#"{"version":1,"required":["example.policy"]}"#).unwrap();
+        drop(out);
+        let error = read_policy_windows(&file).unwrap_err();
+        assert!(error.contains("owner"), "{error}");
     }
 }
