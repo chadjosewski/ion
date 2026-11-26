@@ -1,0 +1,103 @@
+name: CI
+
+# The desktop checks from CLAUDE.md "Testing Strategy", on hosted Windows, Linux
+# and macOS runners. No secrets are used and the token is read-only.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run. Every push to main
+# runs to completion, so each main commit gets its own result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Tauri 2 Linux prerequisites (tauri.app/start/prerequisites), plus
+      # pkg-config for openssl-sys.
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config file \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      # The crate's rust-version; preserved until a toolchain change is verified.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.88.0
+
+      # Only main saves the cache; pull requests restore it without writing
+      # their own, which would crowd main's out of the repository cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # No engines field or .nvmrc; Node 24 is the current LTS and the
+      # recorded development baseline.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: npm ci
+        working-directory: desktop
+        run: npm ci
+
+      # Before any cargo step: tauri.conf.json's frontendDist (../dist) must exist
+      # for the crate to compile.
+      - name: npm run build
+        working-directory: desktop
+        run: npm run build
+
+      - name: npm test
+        working-directory: desktop
+        run: npm test
+
+      - name: cargo test --locked
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+
+      # The conformance script needs Python 3.11 or later: older
+      # datetime.fromisoformat rejects the nanosecond timestamps the launcher
+      # writes, and ubuntu-22.04's python3 is 3.10. macOS keeps its image's
+      # python3, which the script also uses as the stand-in MLX interpreter.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.12'
+
+      # Builds the conformance examples in debug and release, then runs the
+      # auto-start launcher end to end. Needs bash, python3 (3.11 or later) and
+      # no machine launch policy file; takes several minutes.
+      - name: Launch policy conformance
+        if: runner.os != 'Windows'
+        run: bash desktop/scripts/check-launch-policy.sh
