@@ -623,9 +623,12 @@ fn setup_refusal(headline: &str, field: &str, value: Option<&str>, text: &str) -
     Decision::refuse(headline).with_finding(finding)
 }
 
-/// `text` on one line (`shown_inline`), cut to a finding's 500 characters with `…`.
+/// `text` as a finding shows it: each line break, control or format
+/// character (each one `showable` rejects) becomes a space, backslashes stay
+/// as written, so a Windows path reads as it does in Settings, and the text
+/// is cut to a finding's 500 characters with `…`.
 fn setup_text(text: &str) -> String {
-    let shown = shown_inline(text);
+    let shown: String = text.chars().map(|c| if showable(c) { c } else { ' ' }).collect();
     if shown.chars().count() <= 500 {
         return shown;
     }
@@ -949,8 +952,14 @@ mod tests {
             assert!(d.validate().is_ok(), "{}: {:?}", d.headline, d.validate());
         }
         let cut = setup_engine_unavailable("engine", &long);
-        assert!(cut.findings[0].text.chars().count() <= 500 && cut.findings[0].text.ends_with('…'));
+        assert!(cut.findings[0].text.chars().count() == 500 && cut.findings[0].text.ends_with('…'));
         assert!(!cut.findings[0].text.contains('\n'), "one line");
+        assert_eq!(
+            setup_engine_unavailable("settings/llama_server_path", "llama-server not found at D:\\e\\llama-server.exe (set in Settings).").findings[0].text,
+            "llama-server not found at D:\\e\\llama-server.exe (set in Settings).",
+            "a Windows path reads as it does in Settings, with single backslashes",
+        );
+        assert_eq!(setup_engine_unavailable("engine", "a\r\nb\u{202e}c").findings[0].text, "a  b c", "line breaks and format characters become spaces");
         let port = setup_port_taken("127.0.0.1:8080", "t");
         assert_eq!((port.findings[0].field.as_str(), port.findings[0].value.as_deref()), ("port", Some("127.0.0.1:8080")));
         assert_eq!(setup_bind_unavailable("192.0.2.1", "t").findings[0].field, "host");

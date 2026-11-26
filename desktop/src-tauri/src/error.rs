@@ -39,3 +39,17 @@ impl Serialize for HerdError {
         serializer.serialize_str(&self.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_is_the_message_without_the_prefix_display_adds() {
+        assert_eq!(HerdError::System("a".into()).detail(), "a");
+        assert_eq!(HerdError::System("a".into()).to_string(), "system detection failed: a");
+        assert_eq!(HerdError::Server("b".into()).detail(), "b");
+        assert_eq!(HerdError::Server("b".into()).to_string(), "server request failed: b");
+        assert_eq!(HerdError::Cancelled.detail(), "download cancelled", "a variant with no message of its own keeps its text");
+    }
+}

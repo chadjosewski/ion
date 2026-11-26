@@ -749,6 +749,7 @@ mod tests {
         {
             let problem = remote_key_problem(&remote, None).unwrap().expect("an unreadable key file is a problem");
             assert!(problem.contains("verifiable engine API key"), "{problem}");
+            assert!(problem.starts_with("Non-loopback"), "the text carries no error prefix: {problem}");
             assert!(!problem.contains(key.to_str().unwrap()), "the text names no path");
             std::fs::write(&key, "synthetic-only\n").unwrap();
             assert_eq!(remote_key_problem(&remote, None).unwrap(), None);
