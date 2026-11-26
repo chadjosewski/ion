@@ -10,7 +10,8 @@ export const RESERVED_LIMITS = ["unmeasured", "reduced_context", "checking_files
 export type RowKind = "checking" | "fits" | "tight" | "doesnt_fit" | "not_measured" | "cant_check" | "setup" | "no_info";
 
 /** A configuration's last check: its answer or its error, the trigger revision it was made for,
- *  when its run of transient refusals began (null when it is not transient), and when it arrived. */
+ *  when its 30 s give-up clock started (null while none runs: not transient, or checking files),
+ *  and when it arrived. */
 export interface CheckAnswer {
   check: LaunchCheck | null;
   error: string | null;
