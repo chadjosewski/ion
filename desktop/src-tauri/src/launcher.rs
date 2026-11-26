@@ -238,7 +238,8 @@ async fn run_launcher(id: String, log: &mut File, ext: &Extensions) -> i32 {
     // Runs on the thread that blocks on this launcher, before any task exists,
     // so the event's short retry wait holds up no runtime worker.
     #[cfg(windows)]
-    let _stop_request = windows_stop_request(crate::launcher_stop::current_event_name(), &stop_tx, log);
+    let _stop_request =
+        windows_stop_request(crate::launcher_stop::current_event_name(), &stop_tx, log);
     #[cfg(not(unix))]
     let _keep_stop_channel = stop_tx;
 
@@ -273,7 +274,10 @@ async fn run_launcher(id: String, log: &mut File, ext: &Extensions) -> i32 {
     #[cfg(unix)]
     signals.abort();
     if *stop.borrow() {
-        let _ = writeln!(log, "[herd] Stop requested; launcher exiting with code {code}.");
+        let _ = writeln!(
+            log,
+            "[herd] Stop requested; launcher exiting with code {code}."
+        );
     }
     code
 }
@@ -1216,8 +1220,13 @@ mod tests {
         let (tx, mut stop) = tokio::sync::watch::channel(false);
         let watch = windows_stop_request(Ok(name.clone()), &tx, &mut log);
         assert!(watch.is_some());
-        assert_eq!(crate::launcher_stop::signal(&name).unwrap(), crate::launcher_stop::Signalled::Sent);
-        tokio::time::timeout(Duration::from_secs(2), cancelled(&mut stop)).await.unwrap();
+        assert_eq!(
+            crate::launcher_stop::signal(&name).unwrap(),
+            crate::launcher_stop::Signalled::Sent
+        );
+        tokio::time::timeout(Duration::from_secs(2), cancelled(&mut stop))
+            .await
+            .unwrap();
         assert!(*stop.borrow());
         assert_eq!(fs::read_to_string(dir.path().join("log")).unwrap(), "");
     }
@@ -1229,9 +1238,15 @@ mod tests {
         let (tx, mut stop) = tokio::sync::watch::channel(false);
         let watch = windows_stop_request(Err(crate::HerdError::System("no".into())), &tx, &mut log);
         assert!(watch.is_none());
-        assert!(tokio::time::timeout(Duration::from_millis(300), cancelled(&mut stop)).await.is_err()); // not stopped
-        assert_eq!(fs::read_to_string(dir.path().join("log")).unwrap(),
-            "[herd] Graceful stop unavailable; Stop task will end the launcher.\n");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), cancelled(&mut stop))
+                .await
+                .is_err()
+        ); // not stopped
+        assert_eq!(
+            fs::read_to_string(dir.path().join("log")).unwrap(),
+            "[herd] Graceful stop unavailable; Stop task will end the launcher.\n"
+        );
         drop(tx);
     }
     #[cfg(windows)]
@@ -1243,12 +1258,27 @@ mod tests {
         let name = crate::launcher_stop::test_event_name();
         let (tx, mut stop) = tokio::sync::watch::channel(false);
         let _watch = windows_stop_request(Ok(name.clone()), &tx, &mut log).unwrap();
-        let signaller = tokio::task::spawn_blocking(move || { std::thread::sleep(Duration::from_millis(200)); crate::launcher_stop::signal(&name) });
-        let outcome = tokio::time::timeout(Duration::from_secs(5), admit_with_recheck(
-            &mut stop, &mut log, Duration::from_secs(60), Duration::from_millis(50),
-            |_| std::future::pending::<Verdict>())).await.unwrap();
+        let signaller = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            crate::launcher_stop::signal(&name)
+        });
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            admit_with_recheck(
+                &mut stop,
+                &mut log,
+                Duration::from_secs(60),
+                Duration::from_millis(50),
+                |_| std::future::pending::<Verdict>(),
+            ),
+        )
+        .await
+        .unwrap();
         assert!(outcome.is_none());
-        assert_eq!(signaller.await.unwrap().unwrap(), crate::launcher_stop::Signalled::Sent);
+        assert_eq!(
+            signaller.await.unwrap().unwrap(),
+            crate::launcher_stop::Signalled::Sent
+        );
     }
     #[cfg(windows)]
     #[tokio::test]
@@ -1260,17 +1290,34 @@ mod tests {
         let (tx, mut stop) = tokio::sync::watch::channel(false);
         let _watch = windows_stop_request(Ok(name.clone()), &tx, &mut log).unwrap();
         // Same real child as a_watch_stop_kills_the_engine_and_exits_seven.
-        let cmd = { let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
-            c.args(["--exact", "launcher::tests::wait_fixture", "--nocapture"]).env("HERD_LAUNCHER_TEST_ROLE", "wait").stdout(std::process::Stdio::null());
-            crate::process::hide_console(c.as_std_mut()); c };
-        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd)).await.unwrap();
-        let signaller = tokio::task::spawn_blocking(move || { std::thread::sleep(Duration::from_millis(200)); crate::launcher_stop::signal(&name) });
-        let (code, reason) = tokio::time::timeout(Duration::from_secs(10),
-            wait_for_engine(&mut child, &mut stop, &mut log, None)).await.unwrap();
+        let cmd = {
+            let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "launcher::tests::wait_fixture", "--nocapture"])
+                .env("HERD_LAUNCHER_TEST_ROLE", "wait")
+                .stdout(std::process::Stdio::null());
+            crate::process::hide_console(c.as_std_mut());
+            c
+        };
+        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd))
+            .await
+            .unwrap();
+        let signaller = tokio::task::spawn_blocking(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            crate::launcher_stop::signal(&name)
+        });
+        let (code, reason) = tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_engine(&mut child, &mut stop, &mut log, None),
+        )
+        .await
+        .unwrap();
         assert_eq!(code, 0);
         assert!(reason.is_none());
         assert!(child.try_wait().unwrap().is_some());
-        assert_eq!(signaller.await.unwrap().unwrap(), crate::launcher_stop::Signalled::Sent);
+        assert_eq!(
+            signaller.await.unwrap().unwrap(),
+            crate::launcher_stop::Signalled::Sent
+        );
     }
     #[tokio::test]
     async fn a_watch_stop_kills_the_engine_and_exits_seven() {
