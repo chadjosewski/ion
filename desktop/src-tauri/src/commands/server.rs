@@ -56,6 +56,9 @@ const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
 // Allow the 15-second help probe to finish and report its own outcome,
 // with bounded headroom for path resolution and command preparation.
 pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a Start whose server has started waits for its `last_used`
+/// record, so a presets file on a path that hangs cannot hold the Start.
+const LAST_USED_DEADLINE: Duration = Duration::from_secs(2);
 
 const PREPARE_TIMED_OUT: &str =
     "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
@@ -568,15 +571,25 @@ pub async fn start_server(
     }
     spawn_readiness_probe(app.clone(), state.server.clone(), id, config.clone());
     // The server has started, so a record that cannot be written costs only Home's memory of it.
-    let recorded = tokio::task::spawn_blocking(move || crate::commands::presets::record_last_used(&config, preset_id))
-        .await
-        .map_err(|e| HerdError::System(format!("last-used record stopped: {e}")))
-        .and_then(|result| result);
-    if let Err(e) = recorded {
-        let detail = crate::launch_policy::decision::shown_inline(&e.detail());
-        emit_server_log(&app, id, "stderr", format!("[herd] Could not record the last started configuration: {detail}"));
+    let record = move || crate::commands::presets::record_last_used(&config, preset_id);
+    if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
+        emit_server_log(&app, id, "stderr", line);
     }
     Ok(StartStatus::Started)
+}
+
+/// Runs `record` on a blocking thread for at most `limit`, and gives the
+/// `[herd]` log line for a record that failed or did not finish in time. A
+/// late record still finishes in the background.
+async fn last_used_failure(limit: Duration, record: impl FnOnce() -> HerdResult<()> + Send + 'static) -> Option<String> {
+    let detail = match tokio::time::timeout(limit, tokio::task::spawn_blocking(record)).await {
+        Ok(Ok(Ok(()))) => return None,
+        Ok(Ok(Err(e))) => e.detail(),
+        Ok(Err(e)) => format!("last-used record stopped: {e}"),
+        Err(_) => format!("the presets file did not answer within {limit:?}."),
+    };
+    let detail = crate::launch_policy::decision::shown_inline(&detail);
+    Some(format!("[herd] Could not record the last started configuration: {detail}"))
 }
 
 /// Stops server `id` for the first stop its watches ask for, or that Herd
@@ -2120,6 +2133,27 @@ mod tests {
         assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Free);
         // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it.
         assert_eq!(bind_probe("192.0.2.1", port).await, BindProbe::NotHere);
+    }
+
+    #[tokio::test]
+    async fn a_last_used_record_that_hangs_is_logged_at_its_deadline() {
+        assert_eq!(LAST_USED_DEADLINE, Duration::from_secs(2));
+        const PREFIX: &str = "[herd] Could not record the last started configuration: ";
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let asked = std::time::Instant::now();
+        let line = last_used_failure(Duration::from_millis(100), move || {
+            let _ = parked.recv();
+            Ok(())
+        })
+        .await;
+        assert!(asked.elapsed() < Duration::from_secs(2), "the deadline returns: {:?}", asked.elapsed());
+        // The runtime waits for its blocking threads when the test ends.
+        release.send(()).unwrap();
+        let line = line.expect("a timed-out record is logged");
+        assert!(line.starts_with(PREFIX) && line.contains("did not answer"), "{line}");
+        assert_eq!(last_used_failure(LAST_USED_DEADLINE, || Ok(())).await, None, "a written record logs nothing");
+        let failed = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System("cannot write\nforged".into()))).await.unwrap();
+        assert!(failed.starts_with(&format!("{PREFIX}cannot write")) && !failed.contains('\n'), "{failed}");
     }
 
     #[tokio::test]
