@@ -82,14 +82,14 @@ impl Drop for LocalAllocation {
     }
 }
 
-struct CurrentUser {
+pub(crate) struct CurrentUser {
     // TOKEN_USER and its SID remain in this aligned allocation.
     _storage: Vec<usize>,
     sid: PSID,
 }
 
 impl CurrentUser {
-    fn get() -> HerdResult<Self> {
+    pub(crate) fn get() -> HerdResult<Self> {
         let mut raw = null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
             return Err(last_error("opening the current-user token"));
@@ -129,7 +129,7 @@ impl CurrentUser {
         })
     }
 
-    fn sid_text(&self) -> HerdResult<String> {
+    pub(crate) fn sid_text(&self) -> HerdResult<String> {
         let mut raw = null_mut();
         if unsafe { ConvertSidToStringSidW(self.sid, &mut raw) } == 0 {
             return Err(last_error("encoding the current-user SID"));
@@ -145,11 +145,15 @@ impl CurrentUser {
         String::from_utf16(unsafe { std::slice::from_raw_parts(raw, length) })
             .map_err(|_| problem("current-user SID encoding is invalid"))
     }
+
+    pub(crate) fn sid(&self) -> PSID {
+        self.sid
+    }
 }
 
-struct Descriptor(LocalAllocation);
+pub(crate) struct Descriptor(LocalAllocation);
 impl Descriptor {
-    fn from_sddl(sddl: &str) -> HerdResult<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> HerdResult<Self> {
         let value: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut raw = null_mut();
         if unsafe {
@@ -172,7 +176,7 @@ impl Descriptor {
         Self::from_sddl(&format!("O:{sid}D:P(A;;FA;;;{sid})"))
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0 .0,

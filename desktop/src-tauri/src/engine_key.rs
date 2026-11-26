@@ -8,3 +8,5 @@ mod windows;
 pub(crate) use unix::{ensure_key, inspect_key, read_existing_key};
 #[cfg(windows)]
 pub(crate) use windows::{ensure_key, inspect_key, read_existing_key};
+#[cfg(windows)]
+pub(crate) use windows::{CurrentUser, Descriptor};
