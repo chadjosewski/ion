@@ -13,14 +13,15 @@ interface PendingAll {
   bytes: number;
 }
 
-/** The download form (catalog, quant, custom repo, the whole-repo confirmation) and the
- *  download's progress and result. The download itself lives in the store. */
+/** The download form: catalog, quant, custom repo and the whole-repo confirmation. The
+ *  download itself lives in the store, and `DownloadStatus` shows its progress and result. */
 export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element {
   const catalog = useAppStore((s) => s.catalog);
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const pathsBusy = useAppStore((s) => s.pathsBusy);
+  const hfAuthed = useAppStore((s) => s.hfAuthed);
 
   // Unset when the platform could not be detected: labels stay neutral then.
   const engine = useAppStore((s) => s.platform?.engine);
@@ -33,10 +34,8 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
   const [customQuant, setCustomQuant] = useState("Q4_K_M");
   const [error, setError] = useState<string | null>(null);
   const [pendingAll, setPendingAll] = useState<PendingAll | null>(null);
-  const [cancelling, setCancelling] = useState(false);
   const downloadRequest = useRef<string | null>(null);
   const confirmationRevision = useRef(0);
-  const downloadFeedbackRef = useRef<HTMLDivElement>(null);
 
   // The catalog can arrive after the panel opens: select its first entry then.
   useEffect(() => {
@@ -47,19 +46,11 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog]);
 
-  useEffect(() => {
-    if (download?.status !== "downloading") setCancelling(false);
-  }, [download?.status]);
-
   // A changed selection or destination needs a fresh whole-repo size check.
   useEffect(() => {
     confirmationRevision.current += 1;
     setPendingAll(null);
   }, [customRepo, customQuant, selectedRepo, selectedQuant, pathsRevision, pathsBusy]);
-
-  useEffect(() => {
-    if (download) downloadFeedbackRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [download?.request_id, download?.status]);
 
   const selectedEntry = catalog.find((c) => c.repo_id === selectedRepo);
 
@@ -79,7 +70,6 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
     const confirmation = confirmationRevision.current;
     downloadRequest.current = requestId;
     setError(null);
-    setCancelling(false);
     const confirmed = quant === null && pendingAll?.repo === repo;
     setPendingAll(null);
     const pendingDownload: DownloadState = {
@@ -123,98 +113,6 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
     }
   };
 
-  const handleCancelDownload = async () => {
-    const current = useAppStore.getState().download;
-    if (cancelling || current?.status !== "downloading") return;
-    const requestId = current.request_id;
-    setCancelling(true);
-    useAppStore.getState().patchDownload(requestId, { error: undefined });
-    try {
-      // Admission registers in a blocking worker. A click during preparation
-      // may arrive first, so retry only this request until it is acknowledged.
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const active = useAppStore.getState().download;
-        if (active?.request_id !== requestId || active.status !== "downloading") return;
-        if (await api.cancelDownload(requestId)) return;
-        if (attempt < 19) await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-      throw new Error("The download is still preparing. Try Cancel download again.");
-    } catch (e) {
-      if (useAppStore.getState().download?.request_id === requestId) {
-        useAppStore.getState().patchDownload(requestId, { error: `Could not cancel the download. ${errorText(e, "Try Cancel download again.")}` });
-        setCancelling(false);
-      }
-    }
-  };
-
-  const downloadPct = download
-    ? download.overall_bytes_total > 0
-      ? Math.round((download.overall_bytes_done / download.overall_bytes_total) * 100)
-      : 0
-    : 0;
-
-  const downloadFeedback = download && (
-    <div ref={downloadFeedbackRef} role={download.status === "error" ? "alert" : "status"}
-      aria-live="polite" className="bg-zinc-900/60 border border-zinc-700 rounded-lg p-4 mt-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs mono break-all text-zinc-400">{download.repo_id}</div>
-          <div className={`text-sm font-medium mt-1 ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}>
-            {download.status === "finished"
-              ? download.already_present
-                ? "Already downloaded — checked against repository file sizes."
-                : "Download complete."
-              : download.status === "error"
-              ? "Download failed."
-              : download.status === "cancelled"
-              ? "Download cancelled."
-              : download.stage === "preparing"
-              ? "Preparing download — checking repository files and available space…"
-              : "Downloading model files…"}
-          </div>
-        </div>
-        {download.status === "downloading" ? (
-          <button onClick={handleCancelDownload} disabled={cancelling}
-            className="shrink-0 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
-            {cancelling ? "Cancelling..." : "Cancel download"}
-          </button>
-        ) : (
-          <button onClick={() => setDownload(null)} aria-label="Dismiss download result"
-            className="shrink-0 text-xs text-zinc-400 hover:text-zinc-200">Dismiss</button>
-        )}
-      </div>
-      {download.status === "downloading" && download.stage === "transferring" && (
-        <>
-          <div className="text-[11px] text-zinc-400 mt-3">
-            File {download.file_index} of {download.total_files}
-            {download.current_file && <span className="mono break-all"> · {download.current_file}</span>}
-            <span className="block mt-1 mono">{formatBytes(download.overall_bytes_done)} / {formatBytes(download.overall_bytes_total)} ({downloadPct}%)</span>
-          </div>
-          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden mt-2">
-            <div className="h-full bg-sky-500 transition-all" style={{ width: `${downloadPct}%` }} />
-          </div>
-        </>
-      )}
-      {download.error && <div className="text-xs text-rose-400 mt-2">{download.error}</div>}
-      {download.status === "finished" && (
-        <div className="text-xs text-zinc-400 mt-2">
-          {download.already_present && "No files needed downloading. "}
-          Select the installed model under Your models, then click Start server.
-        </div>
-      )}
-      {download.status === "error" && (
-        <div className="text-xs text-zinc-400 mt-2">Resolve the issue above, then use Start download to retry.</div>
-      )}
-      {download.status === "cancelled" && (
-        <div className="text-xs text-zinc-400 mt-2">
-          {isLlama
-            ? "Completed files are kept. Start download again to resume retained partial files."
-            : "Completed files are kept. Start download again; incomplete MLX files restart from the beginning."}
-        </div>
-      )}
-    </div>
-  );
-
   return (
     <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
       <div className="flex items-center justify-between mb-4">
@@ -227,6 +125,12 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
       {error && (
         <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
           {error}
+        </div>
+      )}
+
+      {!hfAuthed && (
+        <div className="bg-zinc-800/40 border border-zinc-700 text-zinc-400 text-xs rounded-lg p-3 mb-4">
+          Public models can be downloaded without a token. For gated or private models, save an access token in Settings.
         </div>
       )}
 
@@ -347,8 +251,120 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
             </button>
           )}
         </div>
-        {downloadFeedback}
       </div>
     </div>
   );
+}
+
+/** The download's preparation, progress, Cancel download, result and error, read from the
+ *  store. It renders whether or not the download form is open, and nothing while no download
+ *  is shown. */
+export function DownloadStatus(): JSX.Element | null {
+  const download = useAppStore((s) => s.download);
+  const setDownload = useAppStore((s) => s.setDownload);
+  const isLlama = useAppStore((s) => s.platform?.engine) === "llamacpp";
+  const [cancelling, setCancelling] = useState(false);
+  const downloadFeedbackRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (download?.status !== "downloading") setCancelling(false);
+  }, [download?.status]);
+
+  useEffect(() => {
+    if (download) downloadFeedbackRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [download?.request_id, download?.status]);
+
+  const handleCancelDownload = async () => {
+    const current = useAppStore.getState().download;
+    if (cancelling || current?.status !== "downloading") return;
+    const requestId = current.request_id;
+    setCancelling(true);
+    useAppStore.getState().patchDownload(requestId, { error: undefined });
+    try {
+      // Admission registers in a blocking worker. A click during preparation
+      // may arrive first, so retry only this request until it is acknowledged.
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const active = useAppStore.getState().download;
+        if (active?.request_id !== requestId || active.status !== "downloading") return;
+        if (await api.cancelDownload(requestId)) return;
+        if (attempt < 19) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      throw new Error("The download is still preparing. Try Cancel download again.");
+    } catch (e) {
+      if (useAppStore.getState().download?.request_id === requestId) {
+        useAppStore.getState().patchDownload(requestId, { error: `Could not cancel the download. ${errorText(e, "Try Cancel download again.")}` });
+        setCancelling(false);
+      }
+    }
+  };
+
+  const downloadPct = download
+    ? download.overall_bytes_total > 0
+      ? Math.round((download.overall_bytes_done / download.overall_bytes_total) * 100)
+      : 0
+    : 0;
+
+  const downloadFeedback = download && (
+    <div ref={downloadFeedbackRef} role={download.status === "error" ? "alert" : "status"}
+      aria-live="polite" className="bg-zinc-900/60 border border-zinc-700 rounded-lg p-4 mb-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-xs mono break-all text-zinc-400">{download.repo_id}</div>
+          <div className={`text-sm font-medium mt-1 ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}>
+            {download.status === "finished"
+              ? download.already_present
+                ? "Already downloaded — checked against repository file sizes."
+                : "Download complete."
+              : download.status === "error"
+              ? "Download failed."
+              : download.status === "cancelled"
+              ? "Download cancelled."
+              : download.stage === "preparing"
+              ? "Preparing download — checking repository files and available space…"
+              : "Downloading model files…"}
+          </div>
+        </div>
+        {download.status === "downloading" ? (
+          <button onClick={handleCancelDownload} disabled={cancelling}
+            className="shrink-0 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
+            {cancelling ? "Cancelling..." : "Cancel download"}
+          </button>
+        ) : (
+          <button onClick={() => setDownload(null)} aria-label="Dismiss download result"
+            className="shrink-0 text-xs text-zinc-400 hover:text-zinc-200">Dismiss</button>
+        )}
+      </div>
+      {download.status === "downloading" && download.stage === "transferring" && (
+        <>
+          <div className="text-[11px] text-zinc-400 mt-3">
+            File {download.file_index} of {download.total_files}
+            {download.current_file && <span className="mono break-all"> · {download.current_file}</span>}
+            <span className="block mt-1 mono">{formatBytes(download.overall_bytes_done)} / {formatBytes(download.overall_bytes_total)} ({downloadPct}%)</span>
+          </div>
+          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden mt-2">
+            <div className="h-full bg-sky-500 transition-all" style={{ width: `${downloadPct}%` }} />
+          </div>
+        </>
+      )}
+      {download.error && <div className="text-xs text-rose-400 mt-2">{download.error}</div>}
+      {download.status === "finished" && (
+        <div className="text-xs text-zinc-400 mt-2">
+          {download.already_present && "No files needed downloading. "}
+          Select the installed model under Your models, then click Start server.
+        </div>
+      )}
+      {download.status === "error" && (
+        <div className="text-xs text-zinc-400 mt-2">Resolve the issue above, then use Start download to retry.</div>
+      )}
+      {download.status === "cancelled" && (
+        <div className="text-xs text-zinc-400 mt-2">
+          {isLlama
+            ? "Completed files are kept. Start download again to resume retained partial files."
+            : "Completed files are kept. Start download again; incomplete MLX files restart from the beginning."}
+        </div>
+      )}
+    </div>
+  );
+
+  return downloadFeedback || null;
 }

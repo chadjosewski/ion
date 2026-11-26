@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MemoryContextEstimate, useContextCapacity } from "../components/ContextCapacity";
-import { DownloadPanel } from "../components/DownloadPanel";
+import { DownloadPanel, DownloadStatus } from "../components/DownloadPanel";
 import { api, type LocalModel } from "../api/tauri";
 import { formatBytes } from "../lib/format";
 import { useAppStore } from "../store/appStore";
@@ -10,7 +10,6 @@ export function Models() {
   const models = useAppStore((s) => s.models);
   const setModels = useAppStore((s) => s.setModels);
   const setCatalog = useAppStore((s) => s.setCatalog);
-  const hfAuthed = useAppStore((s) => s.hfAuthed);
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
   const download = useAppStore((s) => s.download);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
@@ -179,12 +178,8 @@ export function Models() {
         </div>
       )}
 
-      {!hfAuthed && (
-        <div className="bg-zinc-800/40 border border-zinc-700 text-zinc-400 text-xs rounded-lg p-3 mb-4">
-          Public models can be downloaded without a token. For gated or private models, save an access token in Settings.
-        </div>
-      )}
       {showDownload && <DownloadPanel onClose={() => setShowDownload(false)} />}
+      <DownloadStatus />
 
       <p className="text-xs text-zinc-500 mb-3">
         Model context comes from model configuration; optional context extensions are not included. Usable context depends on server settings and available memory.
