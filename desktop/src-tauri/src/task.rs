@@ -178,7 +178,7 @@ pub(crate) mod windows {
     use std::time::{Duration, Instant};
 
     static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    static IDENTITY: OnceLock<Result<Identity, String>> = OnceLock::new();
+    static IDENTITY: OnceLock<Identity> = OnceLock::new();
 
     #[derive(Clone, Deserialize)]
     struct Identity {
@@ -236,6 +236,7 @@ pub(crate) mod windows {
             .ok_or_else(|| invalid("System32 helper timed out; check Task Scheduler service"))
     }
 
+    #[cfg(test)]
     fn powershell(script: &str) -> HerdResult<Vec<u8>> {
         powershell_timed(script, TOOL_TIMEOUT)
     }
@@ -261,14 +262,35 @@ pub(crate) mod windows {
     }
 
     fn identity() -> HerdResult<Identity> {
-        IDENTITY.get_or_init(|| {
+        identity_within(TOOL_TIMEOUT)
+    }
+
+    /// The current user's name and SID, read within `timeout`. Only a read
+    /// that succeeds is kept, so one that failed or timed out is made again
+    /// next time.
+    fn identity_within(timeout: Duration) -> HerdResult<Identity> {
+        kept_identity(&IDENTITY, || {
             let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $i=[Security.Principal.WindowsIdentity]::GetCurrent(); @{username=$env:USERNAME;sid=$i.User.Value}|ConvertTo-Json -Compress";
-            let identity: Identity = serde_json::from_slice(&powershell(script).map_err(|e| e.to_string())?)
+            let identity: Identity = serde_json::from_slice(&powershell_timed(script, timeout).map_err(|e| e.to_string())?)
                 .map_err(|_| "invalid current-user identity response".to_owned())?;
             task_name(&identity.username).map_err(|e| e.to_string())?;
             if !identity.sid.starts_with("S-1-") { return Err("invalid current-user SID".into()); }
             Ok(identity)
-        }).clone().map_err(|message| invalid(&message))
+        })
+        .map_err(|message| invalid(&message))
+    }
+
+    /// The identity kept in `cell`, or `read`'s, which is kept only when it
+    /// succeeds.
+    fn kept_identity(
+        cell: &OnceLock<Identity>,
+        read: impl FnOnce() -> Result<Identity, String>,
+    ) -> Result<Identity, String> {
+        if let Some(identity) = cell.get() {
+            return Ok(identity.clone());
+        }
+        let identity = read()?;
+        Ok(cell.get_or_init(|| identity).clone())
     }
 
     fn query(name: &str) -> HerdResult<TaskInfo> {
@@ -366,12 +388,17 @@ $state=[int]$task.State; $enginePids=$null;
         }
     }
 
-    /// `task_engine` for the registered task, read within `timeout`.
-    /// Changes nothing.
+    /// `task_engine` for the registered task, read within `timeout`, which
+    /// bounds the identity read and the scheduler's together. Changes nothing.
     pub(crate) fn owned_task_engine(timeout: Duration) -> HerdResult<Option<u32>> {
-        let identity = identity()?;
+        let deadline = Instant::now() + timeout;
+        let identity = identity_within(timeout)?;
         let name = task_name(&identity.username)?;
-        let info = query_with(&name, timeout, true)?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(invalid("cannot read the task's running instance"));
+        }
+        let info = query_with(&name, left, true)?;
         let binding = read_binding()?;
         task_engine(&info, binding.as_ref(), &identity)
     }
@@ -829,6 +856,42 @@ $badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} c
             assert_eq!(absent.engine_pids, None, "a reading without instances, or a task that does not exist, has none read");
             let one: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":[30]}"#).unwrap();
             assert_eq!(one.engine_pids, Some(vec![30]));
+        }
+
+        #[test]
+        fn the_instance_fragment_reads_what_windows_powershell_emits() {
+            // Runs the production fragment against a stand-in `$task` whose
+            // GetInstances returns `instances`; no scheduled task is read.
+            let read = |state: u32, instances: &str| -> TaskInfo {
+                let script = format!(
+                    r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+$task=New-Object psobject; $task|Add-Member ScriptMethod GetInstances {{ param($flags) {instances} }};
+$state={state}; $enginePids=$null;
+{INSTANCES_SCRIPT}
+@{{exists=$true;state=$state;engine_pids=$enginePids}}|ConvertTo-Json -Compress
+"#
+                );
+                serde_json::from_slice(&powershell(&script).expect("native instance fixture failed"))
+                    .expect("invalid native instance fixture response")
+            };
+            let one = "@([pscustomobject]@{EnginePID=30})";
+            assert_eq!(read(4, one).engine_pids, Some(vec![30]), "one instance is a list of one, never a bare number");
+            assert_eq!(read(4, "@([pscustomobject]@{EnginePID=30},[pscustomobject]@{EnginePID=31})").engine_pids, Some(vec![30, 31]));
+            assert_eq!(read(4, "@()").engine_pids, Some(Vec::new()), "no instance is an empty list, never null");
+            assert_eq!(read(4, "@($null)").engine_pids, Some(Vec::new()), "a null instance is skipped");
+            assert_eq!(read(4, "throw 'unreadable'").engine_pids, None, "a failed read is unread, never an empty list");
+            assert_eq!(read(3, one).engine_pids, Some(Vec::new()), "a task that is not running has no instance read");
+        }
+
+        #[test]
+        fn only_an_identity_that_was_read_is_kept() {
+            let cell = OnceLock::new();
+            assert_eq!(kept_identity(&cell, || Err("timed out".into())).err().as_deref(), Some("timed out"));
+            assert!(cell.get().is_none(), "a failed read is not kept, so the next call reads again");
+            let fixture = || Ok(Identity { username: "Fixture".into(), sid: "S-1-5-21-1-2-3-1001".into() });
+            assert_eq!(kept_identity(&cell, fixture).unwrap().sid, "S-1-5-21-1-2-3-1001");
+            let unread = || -> Result<Identity, String> { panic!("a kept identity is not read again") };
+            assert_eq!(kept_identity(&cell, unread).unwrap().username, "Fixture");
         }
     }
 }
