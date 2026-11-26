@@ -629,13 +629,28 @@ pub async fn get_settings() -> HerdResult<Settings> {
 /// `drop_markers` names fields whose record it drops even at an unchanged
 /// value, as for a decision action's Settings patch.
 #[tauri::command]
-pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>) -> HerdResult<Settings> {
-    blocking(move || {
+pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: State<'_, AppState>) -> HerdResult<Settings> {
+    let saved = blocking(move || {
         let _storage = paths::storage_mutex().lock()
             .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
         save_settings_internal(&settings, drop_markers.as_deref().unwrap_or_default())?;
         Ok(settings)
-    }).await
+    }).await;
+    forget_sign_in_after(saved, |_| true, &state.sign_in)
+}
+
+/// `update`, after which the kept sign-in answer is dropped when `saved`
+/// says it saved, so the sign-in task's server is recognised again against
+/// the engine program the saved Settings resolve to.
+fn forget_sign_in_after<T>(
+    update: HerdResult<T>,
+    saved: impl FnOnce(&T) -> bool,
+    sign_in: &crate::commands::server::sign_in::SignIn,
+) -> HerdResult<T> {
+    if update.as_ref().is_ok_and(saved) {
+        sign_in.forget();
+    }
+    update
 }
 
 #[tauri::command]
@@ -711,7 +726,7 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: S
     if state.server.lock().await.start_blocker().is_some() {
         return Err(HerdError::System("Stop the server before changing paths.".into()));
     }
-    blocking(move || {
+    let update = blocking(move || {
         // Keep admission locked even if the invoking window disappears during I/O.
         let _admission = admission;
         let _storage = crate::paths::storage_mutex().lock()
@@ -724,7 +739,8 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: S
             return Ok(PathsUpdate::ConfirmMigration { paths });
         }
         Ok(PathsUpdate::Saved { paths: crate::paths::save_paths(paths)? })
-    }).await
+    }).await;
+    forget_sign_in_after(update, |update| matches!(update, PathsUpdate::Saved { .. }), &state.sign_in)
 }
 
 #[tauri::command]
@@ -1763,6 +1779,35 @@ mod tests {
             "settings::get_settings()"] {
             assert!(!launcher.contains(writer), "the launcher must not call {writer}");
         }
+    }
+
+    #[test]
+    fn a_save_drops_the_kept_sign_in_answer_and_a_refused_one_keeps_it() {
+        use crate::commands::server::sign_in::{Proof, SignIn};
+        fn kept_after<T>(update: crate::HerdResult<T>, saved: impl FnOnce(&T) -> bool, answer: Option<Proof>) -> Option<Proof> {
+            let sign_in = SignIn::System { proof: std::sync::Mutex::new(answer), asking: tokio::sync::Mutex::new(()) };
+            let _ = super::forget_sign_in_after(update, saved, &sign_in);
+            match &sign_in {
+                SignIn::System { proof, .. } => *proof.lock().unwrap(),
+                _ => unreachable!(),
+            }
+        }
+        let answer = Some(Proof { pid: 40, birth: 7, sign_in: Some(false), asked: std::time::Instant::now() });
+        let dir = Dir::new();
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        let saved = super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]);
+        assert!(saved.is_ok());
+        assert_eq!(kept_after(saved, |_| true, answer), None, "a Settings save drops the kept answer");
+        let refused = super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: Some(r"D:\e\llama-server.exe".into()), ..loaded }, &[]);
+        assert!(refused.is_err(), "Settings refuse an engine path change");
+        assert_eq!(kept_after(refused, |_| true, answer), answer, "a refused save keeps it");
+        let paths = crate::paths::PathSettings { models_dir: String::new(), venv_path: None, llama_server_path: Some(r"D:\e\llama-server.exe".into()),
+            presets_path: String::new(), settings_path: String::new() };
+        let saved_paths = |update: &super::PathsUpdate| matches!(update, super::PathsUpdate::Saved { .. });
+        assert_eq!(kept_after(Ok(super::PathsUpdate::Saved { paths: paths.clone() }), saved_paths, answer), None, "Save paths, which changes the engine path, drops it");
+        assert_eq!(kept_after(Ok(super::PathsUpdate::ConfirmMigration { paths }), saved_paths, answer), answer, "a migration still to confirm saved nothing");
+        assert_eq!(kept_after::<super::PathsUpdate>(Err(crate::HerdError::System("no".into())), saved_paths, answer), answer);
     }
 
     #[test]
