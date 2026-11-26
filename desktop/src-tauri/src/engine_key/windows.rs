@@ -129,7 +129,7 @@ impl CurrentUser {
         })
     }
 
-    fn sid_text(&self) -> HerdResult<String> {
+    pub(crate) fn sid_text(&self) -> HerdResult<String> {
         let mut raw = null_mut();
         if unsafe { ConvertSidToStringSidW(self.sid, &mut raw) } == 0 {
             return Err(last_error("encoding the current-user SID"));
@@ -145,11 +145,15 @@ impl CurrentUser {
         String::from_utf16(unsafe { std::slice::from_raw_parts(raw, length) })
             .map_err(|_| problem("current-user SID encoding is invalid"))
     }
+
+    pub(crate) fn sid(&self) -> PSID {
+        self.sid
+    }
 }
 
 pub(crate) struct Descriptor(LocalAllocation);
 impl Descriptor {
-    fn from_sddl(sddl: &str) -> HerdResult<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> HerdResult<Self> {
         let value: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut raw = null_mut();
         if unsafe {

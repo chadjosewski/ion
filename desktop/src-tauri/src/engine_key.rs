@@ -8,6 +8,7 @@ mod windows;
 pub(crate) use unix::{ensure_key, inspect_key, read_existing_key};
 #[cfg(windows)]
 pub(crate) use windows::{ensure_key, inspect_key, read_existing_key};
-/// For tests elsewhere that need a file with an explicit, owner-only descriptor.
-#[cfg(all(windows, test))]
+/// Used by the launcher's stop event, and by tests elsewhere that need a file
+/// with an explicit, owner-only descriptor.
+#[cfg(windows)]
 pub(crate) use windows::{CurrentUser, Descriptor};

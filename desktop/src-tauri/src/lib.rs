@@ -6,6 +6,8 @@ mod error;
 mod hf_auth;
 pub mod launch_policy;
 mod launcher;
+#[cfg(windows)]
+mod launcher_stop;
 mod net;
 mod model_context;
 mod paths;

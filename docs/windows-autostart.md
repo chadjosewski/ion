@@ -50,8 +50,11 @@ available. Preset-store loading has its own bounded read. Network paths must
 be accessible to the signed-in account; Herd does not establish NAS credentials
 or mount a share. Missing files produce a logged failure. Task XML requests up
 to three restarts at one-minute intervals, but actual automatic recovery at
-sign-in remains unverified. There is no execution time limit for a serving
-task, and duplicate task starts use `IgnoreNew`.
+sign-in remains unverified. A launcher stopped through **Stop task** normally
+exits 0. If it exits with another code (5, or the code of a launch that had
+already ended), whether the task's restart-on-failure setting applies has not
+been verified. There is no execution time limit for a serving task, and
+duplicate task starts use `IgnoreNew`.
 
 Engine preparation uses the existing Windows API-key behavior and Job Object
 containment. An occupied endpoint refuses launch. A non-loopback preset whose
@@ -68,19 +71,43 @@ from `loaded`: Windows keeps `loaded` false because scheduler state cannot
 prove that an HTTP listener belongs to this launcher or is ready. An endpoint
 response alone is not proof of task ownership.
 
-**Stop task** ends the owned scheduled task while retaining its registration
-for the next sign-in. It is available even when endpoint readiness is unknown,
-so a launcher waiting for files can be stopped. **Remove** stops an active task,
-unregisters it, and removes Herd's task binding and saved XML. These operations
-verify the recorded executable, arguments and current-user identity before
-changing an existing task. A mismatch produces an error for inspection in
-Task Scheduler; Herd does not take over an unrelated task with the same name.
+**Stop task** first asks the task's launcher to stop. Each launcher creates a
+stop event in the signed-in session's namespace, named for the user's SID. Its
+access list grants only that user the right to signal it. Herd signals it and
+waits about 12 seconds; a status check that starts just before the 12 seconds
+are up may take up to 3 seconds more. A launcher stopped this way ends its
+engine, lets launch policy extensions finish their end-of-launch work, logs
+`[herd] Stop requested; launcher exiting with code N.` and exits with that
+code. The code is 0, unless the engine's cleanup cannot be confirmed within
+five seconds (code 5) or the launch had already ended when the stop arrived
+(the code it would have exited with anyway, such as 1 after an engine
+failure). Every other `--serve-preset` launcher that the same user runs in
+that session shares the event and stops too. Herd ends the task through Task
+Scheduler (`schtasks /end`) and waits about five seconds for it to stop, with
+the same allowance of up to 3 seconds for a last status check, when:
 
-Stopping the scheduled task ends its launcher. The launcher's engine belongs
-to Herd's Windows Job Object; release acceptance must still establish the
-engine, listener and GPU-memory outcomes for the packaged build. The desktop
-window is a separate process and is not the lifetime owner of a task-launched
-engine.
+- no stop event exists (a launcher still starting, one in another session, or
+  one from an older build);
+- the signal fails;
+- the launcher is still running when the 12 seconds are up.
+
+If the task is still running when that wait is up, Herd reports an error
+and keeps the task binding. A launcher that cannot set up its stop event logs
+`[herd] Graceful stop unavailable; Stop task will end the launcher.` at start;
+Stop task then ends it through Task Scheduler. An ended launcher writes no
+exit line, and its extensions get no end-of-launch call. The task stays
+registered for the next sign-in. Stop task is available even when endpoint
+readiness is unknown, so a launcher waiting for files can be stopped.
+**Remove** stops an active task the same way, unregisters it, and removes
+Herd's task binding and saved XML. These operations verify the recorded
+executable, arguments and current-user identity before changing an existing
+task. A mismatch produces an error for inspection in Task Scheduler; Herd does
+not take over an unrelated task with the same name.
+
+However the launcher stops, its engine belongs to Herd's Windows Job Object.
+Release acceptance must still establish the engine, listener and GPU-memory
+outcomes for the packaged build. The desktop window is a separate process and
+is not the lifetime owner of a task-launched engine.
 
 ## Logs and data locations
 
