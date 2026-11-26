@@ -40,6 +40,11 @@ export function blocksStart(d: Decision | null | undefined): boolean {
   return d?.outcome === "refuse" && !d.transient;
 }
 
+/** How a decision's marks are styled: rose ("error") only for a refusal that is not transient. */
+export function markTone(d: Decision | null | undefined): "error" | "note" {
+  return blocksStart(d) ? "error" : "note";
+}
+
 export function blocksSave(d: Decision | null | undefined): boolean {
   return d?.outcome === "refuse" && d.blocks_save;
 }
