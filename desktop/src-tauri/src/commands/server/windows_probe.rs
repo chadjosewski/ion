@@ -1,24 +1,34 @@
 //! Authenticated Windows probes use the exact TCP connection whose peer PID
 //! was verified. Reconnecting after checking a listener would disclose the
 //! key if another process acquired that port in between.
+use std::ffi::OsString;
 use std::future::Future;
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
-    MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, TCP_TABLE_CLASS,
+    TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 
 use crate::state::ServerSlot;
@@ -49,10 +59,12 @@ fn identity(slot: &ServerSlot, host: &str, port: u16) -> Option<Identity> {
     })
 }
 
-struct ProcessPin(OwnedHandle);
+/// An open handle to one process: while Herd holds it, that process's id is
+/// not given to another process.
+pub(super) struct ProcessPin(OwnedHandle);
 
 impl ProcessPin {
-    fn open(pid: u32) -> Option<Self> {
+    pub(super) fn open(pid: u32) -> Option<Self> {
         // Keep the original process object for exit checks; never reopen a PID
         // after connecting and mistake a replacement process for that object.
         let handle = unsafe {
@@ -69,12 +81,13 @@ impl ProcessPin {
         Some(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
 
-    fn running(&self) -> bool {
+    pub(super) fn running(&self) -> bool {
         // SAFETY: the owned handle is live and was opened for synchronization.
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_TIMEOUT }
     }
 
-    fn birth(&self) -> Option<u64> {
+    /// The process's creation time, in FILETIME ticks.
+    pub(super) fn birth(&self) -> Option<u64> {
         use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
         let [mut birth, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
         let ok = unsafe {
@@ -87,6 +100,99 @@ impl ProcessPin {
             )
         };
         (ok != 0).then(|| (u64::from(birth.dwHighDateTime) << 32) | u64::from(birth.dwLowDateTime))
+    }
+
+    /// The process's program, as a Win32 path.
+    pub(super) fn image(&self) -> Option<PathBuf> {
+        let mut buffer = vec![0u16; 32_768];
+        let mut size = buffer.len() as u32;
+        // SAFETY: the owned handle is live and was opened for limited queries;
+        // the buffer holds `size` UTF-16 units.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                self.0.as_raw_handle(),
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        let name = buffer.get(..size as usize).filter(|_| ok != 0)?;
+        Some(PathBuf::from(OsString::from_wide(name)))
+    }
+}
+
+/// The process listening on `host`'s address at `port`: the owner of the
+/// first LISTEN row whose port matches and whose address is one `host` names
+/// or that family's unspecified address. `localhost` names 127.0.0.1 and ::1,
+/// an IP literal names itself, and any other name names none, with no lookup.
+pub(super) fn listener_owner(host: &str, port: u16) -> io::Result<Option<u32>> {
+    let host = super::bare_host(host);
+    let addresses: Vec<IpAddr> = if host.eq_ignore_ascii_case("localhost") {
+        vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]
+    } else {
+        match host.parse::<IpAddr>() {
+            Ok(ip) => vec![ip],
+            Err(_) => return Ok(None),
+        }
+    };
+    let named = |ip: IpAddr| ip.is_unspecified() || addresses.contains(&ip);
+    if addresses.iter().any(IpAddr::is_ipv4) {
+        let table = tcp_table(AF_INET as u32, TCP_TABLE_OWNER_PID_LISTENER)?;
+        let row = table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?
+            .into_iter()
+            .find(|row| {
+                row.dwState == MIB_TCP_STATE_LISTEN as u32
+                    && u16::from_be(row.dwLocalPort as u16) == port
+                    && named(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into())
+            });
+        if let Some(row) = row {
+            return Ok(Some(row.dwOwningPid));
+        }
+    }
+    if addresses.iter().any(IpAddr::is_ipv6) {
+        let table = tcp_table(AF_INET6 as u32, TCP_TABLE_OWNER_PID_LISTENER)?;
+        let row = table_rows::<MIB_TCP6ROW_OWNER_PID>(&table, offset_of!(MIB_TCP6TABLE_OWNER_PID, table))?
+            .into_iter()
+            .find(|row| {
+                row.dwState == MIB_TCP_STATE_LISTEN as u32
+                    && u16::from_be(row.dwLocalPort as u16) == port
+                    && named(Ipv6Addr::from(row.ucLocalAddr).into())
+            });
+        if let Some(row) = row {
+            return Ok(Some(row.dwOwningPid));
+        }
+    }
+    Ok(None)
+}
+
+/// The id of the process that started `pid`, from a process snapshot; `None`
+/// when no process in the snapshot has that id.
+pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
+    // SAFETY: a process snapshot takes no pointers.
+    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateToolhelp32Snapshot returned a new owned handle.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the snapshot handle is live and `entry` carries its own size.
+    let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    while found != 0 {
+        if entry.th32ProcessID == pid {
+            return Ok(Some(entry.th32ParentProcessID));
+        }
+        // SAFETY: as above.
+        found = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+        Ok(None)
+    } else {
+        Err(error)
     }
 }
 
@@ -210,7 +316,7 @@ pub(crate) async fn owned_windows_health(
 fn connection_owner(local: SocketAddr, peer: SocketAddr) -> io::Result<Option<u32>> {
     match (local, peer) {
         (SocketAddr::V4(local), SocketAddr::V4(peer)) => {
-            let table = tcp_table(AF_INET as u32)?;
+            let table = tcp_table(AF_INET as u32, TCP_TABLE_OWNER_PID_CONNECTIONS)?;
             Ok(table_rows::<MIB_TCPROW_OWNER_PID>(
                 &table,
                 offset_of!(MIB_TCPTABLE_OWNER_PID, table),
@@ -226,7 +332,7 @@ fn connection_owner(local: SocketAddr, peer: SocketAddr) -> io::Result<Option<u3
             .map(|row| row.dwOwningPid))
         }
         (SocketAddr::V6(local), SocketAddr::V6(peer)) => {
-            let table = tcp_table(AF_INET6 as u32)?;
+            let table = tcp_table(AF_INET6 as u32, TCP_TABLE_OWNER_PID_CONNECTIONS)?;
             Ok(table_rows::<MIB_TCP6ROW_OWNER_PID>(
                 &table,
                 offset_of!(MIB_TCP6TABLE_OWNER_PID, table),
@@ -247,7 +353,7 @@ fn connection_owner(local: SocketAddr, peer: SocketAddr) -> io::Result<Option<u3
     }
 }
 
-fn tcp_table(family: u32) -> io::Result<Vec<u8>> {
+fn tcp_table(family: u32, class: TCP_TABLE_CLASS) -> io::Result<Vec<u8>> {
     let mut required = 0u32;
     // SAFETY: a null buffer requests the native byte count.
     let mut result = unsafe {
@@ -256,7 +362,7 @@ fn tcp_table(family: u32) -> io::Result<Vec<u8>> {
             &mut required,
             0,
             family,
-            TCP_TABLE_OWNER_PID_CONNECTIONS,
+            class,
             0,
         )
     };
@@ -279,7 +385,7 @@ fn tcp_table(family: u32) -> io::Result<Vec<u8>> {
                 &mut used,
                 0,
                 family,
-                TCP_TABLE_OWNER_PID_CONNECTIONS,
+                class,
                 0,
             )
         };
@@ -633,5 +739,52 @@ mod tests {
         );
         assert!(loopback_addresses("example.com", 8080).is_empty());
         assert!(loopback_addresses("192.0.2.1", 8080).is_empty());
+    }
+
+    #[test]
+    fn the_listener_table_and_the_process_pin_name_this_test_process() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(listener_owner("127.0.0.1", port).unwrap(), Some(std::process::id()));
+        assert_eq!(listener_owner("localhost", port).unwrap(), Some(std::process::id()));
+        assert_eq!(listener_owner("example.invalid", port).unwrap(), None, "no DNS");
+        let pin = ProcessPin::open(std::process::id()).unwrap();
+        assert!(pin.birth().is_some());
+        assert_eq!(
+            std::fs::canonicalize(pin.image().unwrap()).unwrap(),
+            std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+        );
+        let parent = parent_pid(std::process::id()).unwrap().expect("the test runner has a parent");
+        assert_ne!(parent, std::process::id());
+        drop(listener);
+        assert_eq!(listener_owner("127.0.0.1", port).unwrap(), None);
+        let every = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = every.local_addr().unwrap().port();
+        assert_eq!(listener_owner("0.0.0.0", port).unwrap(), Some(std::process::id()), "a preset on every address");
+        assert_eq!(listener_owner("127.0.0.1", port).unwrap(), Some(std::process::id()), "every address covers loopback");
+        // The IPv6 table, for a computer with IPv6 loopback.
+        if let Ok(six) = std::net::TcpListener::bind("[::1]:0") {
+            let port = six.local_addr().unwrap().port();
+            for host in ["::1", "[::1]", "localhost"] {
+                assert_eq!(listener_owner(host, port).unwrap(), Some(std::process::id()), "{host}");
+            }
+            assert_eq!(listener_owner("127.0.0.1", port).unwrap(), None, "an IPv6 loopback listener is not on 127.0.0.1");
+        }
+    }
+
+    #[test]
+    fn the_parent_of_a_child_is_this_process() {
+        let _forks = crate::commands::server::FORKS.blocking_read();
+        // `set /p` waits on its standard input, so the child runs until it closes.
+        let mut child = std::process::Command::new(crate::process::system32("cmd.exe").unwrap())
+            .args(["/D", "/C", "set /p _="])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let parent = parent_pid(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(parent.unwrap(), Some(std::process::id()), "a child names this process as its parent");
     }
 }

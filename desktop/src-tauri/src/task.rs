@@ -178,7 +178,7 @@ pub(crate) mod windows {
     use std::time::{Duration, Instant};
 
     static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    static IDENTITY: OnceLock<Result<Identity, String>> = OnceLock::new();
+    static IDENTITY: OnceLock<Identity> = OnceLock::new();
 
     #[derive(Clone, Deserialize)]
     struct Identity {
@@ -208,6 +208,10 @@ pub(crate) mod windows {
         user_id: String,
         #[serde(default)]
         action_count: u32,
+        /// The process of each running instance, read only on request
+        /// (`query_with(.., true)`); None when not read or unreadable.
+        #[serde(default)]
+        engine_pids: Option<Vec<u32>>,
         #[serde(default)]
         xml: String,
     }
@@ -232,6 +236,7 @@ pub(crate) mod windows {
             .ok_or_else(|| invalid("System32 helper timed out; check Task Scheduler service"))
     }
 
+    #[cfg(test)]
     fn powershell(script: &str) -> HerdResult<Vec<u8>> {
         powershell_timed(script, TOOL_TIMEOUT)
     }
@@ -257,14 +262,35 @@ pub(crate) mod windows {
     }
 
     fn identity() -> HerdResult<Identity> {
-        IDENTITY.get_or_init(|| {
+        identity_within(TOOL_TIMEOUT)
+    }
+
+    /// The current user's name and SID, read within `timeout`. Only a read
+    /// that succeeds is kept, so one that failed or timed out is made again
+    /// next time.
+    fn identity_within(timeout: Duration) -> HerdResult<Identity> {
+        kept_identity(&IDENTITY, || {
             let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $i=[Security.Principal.WindowsIdentity]::GetCurrent(); @{username=$env:USERNAME;sid=$i.User.Value}|ConvertTo-Json -Compress";
-            let identity: Identity = serde_json::from_slice(&powershell(script).map_err(|e| e.to_string())?)
+            let identity: Identity = serde_json::from_slice(&powershell_timed(script, timeout).map_err(|e| e.to_string())?)
                 .map_err(|_| "invalid current-user identity response".to_owned())?;
             task_name(&identity.username).map_err(|e| e.to_string())?;
             if !identity.sid.starts_with("S-1-") { return Err("invalid current-user SID".into()); }
             Ok(identity)
-        }).clone().map_err(|message| invalid(&message))
+        })
+        .map_err(|message| invalid(&message))
+    }
+
+    /// The identity kept in `cell`, or `read`'s, which is kept only when it
+    /// succeeds.
+    fn kept_identity(
+        cell: &OnceLock<Identity>,
+        read: impl FnOnce() -> Result<Identity, String>,
+    ) -> Result<Identity, String> {
+        if let Some(identity) = cell.get() {
+            return Ok(identity.clone());
+        }
+        let identity = read()?;
+        Ok(cell.get_or_init(|| identity).clone())
     }
 
     fn query(name: &str) -> HerdResult<TaskInfo> {
@@ -284,7 +310,19 @@ function Resolve-HerdPrincipalSid([string]$userId) {
 }
 "#;
 
+    // The running instances' processes, for a task in state 4: an instance
+    // with no process is skipped, and a failed read is null (unread), never an
+    // empty list. Inserted as a format argument, so its braces are single.
+    const INSTANCES_SCRIPT: &str = r#"if ($state -eq 4) { try { $enginePids=@($task.GetInstances(0) | ForEach-Object { if ($null -ne $_) { [int]$_.EnginePID } }) } catch { $enginePids=$null } } else { $enginePids=@() }"#;
+
     fn query_timed(name: &str, timeout: Duration) -> HerdResult<TaskInfo> {
+        query_with(name, timeout, false)
+    }
+
+    /// Reads the task; with `instances`, also its running instances'
+    /// processes (`engine_pids`). Only `owned_task_engine` asks for them.
+    fn query_with(name: &str, timeout: Duration, instances: bool) -> HerdResult<TaskInfo> {
+        let instances = if instances { INSTANCES_SCRIPT } else { "" };
         // Name is data quoted for a PowerShell single-quoted literal, never
         // appended as executable script syntax.
         let name = name.replace('\'', "''");
@@ -300,7 +338,9 @@ try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
 $definition=$task.Definition; $actions=$definition.Actions;
 $command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
 $principalSid=Resolve-HerdPrincipalSid $definition.Principal.UserId;
-@{{exists=$true;state=[int]$task.State;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;xml=$task.Xml}}|ConvertTo-Json -Compress
+$state=[int]$task.State; $enginePids=$null;
+{instances}
+@{{exists=$true;state=$state;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;engine_pids=$enginePids;xml=$task.Xml}}|ConvertTo-Json -Compress
 "#
         );
         serde_json::from_slice(&powershell_timed(&script, timeout)?)
@@ -325,6 +365,42 @@ $principalSid=Resolve-HerdPrincipalSid $definition.Principal.UserId;
     /// Advisory model-use lookup; never performs a Task Scheduler mutation.
     pub(crate) fn bound_preset_id() -> HerdResult<Option<String>> {
         Ok(read_binding()?.map(|binding| binding.preset_id))
+    }
+
+    /// The bound preset's id and the launcher program the task runs, from
+    /// the binding file. Asks no scheduler and changes nothing.
+    pub(crate) fn bound_launcher() -> HerdResult<Option<(String, String)>> {
+        Ok(read_binding()?.map(|binding| (binding.preset_id, binding.exe_path)))
+    }
+
+    /// The process of the one running instance of Herd's own task: the
+    /// task's launcher, not its engine. `Ok(None)` when the task is not
+    /// running, is not the one its binding records, or has no instance or
+    /// more than one; an error when its instances could not be read.
+    fn task_engine(info: &TaskInfo, binding: Option<&Binding>, identity: &Identity) -> HerdResult<Option<u32>> {
+        if info.state != 4 || !binding.is_some_and(|binding| owned(info, binding, identity)) {
+            return Ok(None);
+        }
+        match info.engine_pids.as_deref() {
+            None => Err(invalid("cannot read the task's running instance")),
+            Some([pid]) if *pid != 0 => Ok(Some(*pid)),
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// `task_engine` for the registered task, read within `timeout`, which
+    /// bounds the identity read and the scheduler's together. Changes nothing.
+    pub(crate) fn owned_task_engine(timeout: Duration) -> HerdResult<Option<u32>> {
+        let deadline = Instant::now() + timeout;
+        let identity = identity_within(timeout)?;
+        let name = task_name(&identity.username)?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(invalid("cannot read the task's running instance"));
+        }
+        let info = query_with(&name, left, true)?;
+        let binding = read_binding()?;
+        task_engine(&info, binding.as_ref(), &identity)
     }
 
     fn owned(info: &TaskInfo, binding: &Binding, identity: &Identity) -> bool {
@@ -696,6 +772,7 @@ $badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} c
                 arguments: launcher_arguments("p1").unwrap(),
                 user_id: resolved.account_sid,
                 action_count: 1,
+                engine_pids: None,
                 xml: String::new(),
             };
             assert!(owned(&info, &binding, &identity));
@@ -723,6 +800,7 @@ $badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} c
                 arguments: launcher_arguments("p1").unwrap(),
                 user_id: identity.sid.clone(),
                 action_count: 1,
+                engine_pids: None,
                 xml: String::new(),
             };
             assert!(owned(&info, &binding, &identity));
@@ -734,6 +812,86 @@ $badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} c
             info.command = binding.exe_path.clone();
             info.user_id = "S-1-5-18".into();
             assert!(!owned(&info, &binding, &identity));
+        }
+
+        #[test]
+        fn the_task_engine_is_the_single_running_instance_of_herds_own_task() {
+            let identity = Identity { username: "Fixture".into(), sid: "S-1-5-21-1-2-3-1001".into() };
+            let binding = Binding {
+                task_name: task_name(&identity.username).unwrap(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Apps\Herd\herd.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let running = |engine_pids: Option<Vec<u32>>| TaskInfo {
+                exists: true,
+                state: 4,
+                command: binding.exe_path.clone(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: identity.sid.clone(),
+                action_count: 1,
+                engine_pids,
+                ..TaskInfo::default()
+            };
+            assert_eq!(task_engine(&running(Some(vec![30])), Some(&binding), &identity).ok(), Some(Some(30)), "the one running instance's process");
+            assert_eq!(task_engine(&running(Some(vec![30, 31])), Some(&binding), &identity).ok(), Some(None), "more than one instance");
+            assert_eq!(task_engine(&running(Some(Vec::new())), Some(&binding), &identity).ok(), Some(None), "no instance");
+            assert_eq!(task_engine(&running(Some(vec![0])), Some(&binding), &identity).ok(), Some(None), "an instance with no process id");
+            assert!(task_engine(&running(None), Some(&binding), &identity).is_err(), "a running task whose instances could not be read is unread, never not running");
+            assert_eq!(task_engine(&TaskInfo { state: 3, ..running(Some(vec![30])) }, Some(&binding), &identity).ok(), Some(None), "ready, not running");
+            let mut changed = running(Some(vec![30]));
+            changed.arguments.push_str(" --unexpected");
+            assert_eq!(task_engine(&changed, Some(&binding), &identity).ok(), Some(None), "a task whose action Herd did not register");
+            assert_eq!(task_engine(&running(Some(vec![30])), None, &identity).ok(), Some(None), "no binding");
+        }
+
+        #[test]
+        fn a_task_reading_lists_its_instances_and_defaults_to_none() {
+            let none: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":3,"engine_pids":[]}"#).unwrap();
+            assert_eq!(none.engine_pids, Some(Vec::new()), "a task with no running instance reads an empty list");
+            let unread: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":null}"#).unwrap();
+            assert_eq!(unread.engine_pids, None, "instances that could not be read stay unread, never empty");
+            let absent: TaskInfo = serde_json::from_str(r#"{"exists":false}"#).unwrap();
+            assert_eq!(absent.engine_pids, None, "a reading without instances, or a task that does not exist, has none read");
+            let one: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":[30]}"#).unwrap();
+            assert_eq!(one.engine_pids, Some(vec![30]));
+        }
+
+        #[test]
+        fn the_instance_fragment_reads_what_windows_powershell_emits() {
+            // Runs the production fragment against a stand-in `$task` whose
+            // GetInstances returns `instances`; no scheduled task is read.
+            let read = |state: u32, instances: &str| -> TaskInfo {
+                let script = format!(
+                    r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+$task=New-Object psobject; $task|Add-Member ScriptMethod GetInstances {{ param($flags) {instances} }};
+$state={state}; $enginePids=$null;
+{INSTANCES_SCRIPT}
+@{{exists=$true;state=$state;engine_pids=$enginePids}}|ConvertTo-Json -Compress
+"#
+                );
+                serde_json::from_slice(&powershell(&script).expect("native instance fixture failed"))
+                    .expect("invalid native instance fixture response")
+            };
+            let one = "@([pscustomobject]@{EnginePID=30})";
+            assert_eq!(read(4, one).engine_pids, Some(vec![30]), "one instance is a list of one, never a bare number");
+            assert_eq!(read(4, "@([pscustomobject]@{EnginePID=30},[pscustomobject]@{EnginePID=31})").engine_pids, Some(vec![30, 31]));
+            assert_eq!(read(4, "@()").engine_pids, Some(Vec::new()), "no instance is an empty list, never null");
+            assert_eq!(read(4, "@($null)").engine_pids, Some(Vec::new()), "a null instance is skipped");
+            assert_eq!(read(4, "throw 'unreadable'").engine_pids, None, "a failed read is unread, never an empty list");
+            assert_eq!(read(3, one).engine_pids, Some(Vec::new()), "a task that is not running has no instance read");
+        }
+
+        #[test]
+        fn only_an_identity_that_was_read_is_kept() {
+            let cell = OnceLock::new();
+            assert_eq!(kept_identity(&cell, || Err("timed out".into())).err().as_deref(), Some("timed out"));
+            assert!(cell.get().is_none(), "a failed read is not kept, so the next call reads again");
+            let fixture = || Ok(Identity { username: "Fixture".into(), sid: "S-1-5-21-1-2-3-1001".into() });
+            assert_eq!(kept_identity(&cell, fixture).unwrap().sid, "S-1-5-21-1-2-3-1001");
+            let unread = || -> Result<Identity, String> { panic!("a kept identity is not read again") };
+            assert_eq!(kept_identity(&cell, unread).unwrap().username, "Fixture");
         }
     }
 }

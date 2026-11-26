@@ -25,6 +25,8 @@ use crate::{HerdError, HerdResult};
 pub(crate) mod linux_probe;
 #[cfg(any(windows, target_os = "linux"))]
 mod pinned_http;
+pub(crate) mod setup;
+pub(crate) mod sign_in;
 #[cfg(windows)]
 mod windows_probe;
 #[cfg(windows)]
@@ -684,30 +686,121 @@ impl From<pipeline::Checked> for LaunchCheck {
     }
 }
 
-/// `check_launch` on `slot`'s server: with `replacing_current` set, the
-/// running server counts as the one the launch replaces, which is what a
-/// restart would decide. It only reads the slot; nothing starts or stops.
+/// The server a switch replaces: Herd's own slot server first, then the
+/// sign-in task's engine Herd recognises.
+pub(crate) fn replacement(
+    own: Option<ReplacedServer>,
+    signed_in: Option<&sign_in::SignInEngine>,
+) -> Option<ReplacedServer> {
+    own.or_else(|| signed_in.map(sign_in::SignInEngine::replaced))
+}
+
+/// `check_launch` on `slot`'s server: Herd's setup checks first, whose
+/// refusal ends the check before any provider is asked. With
+/// `replacing_current` set, the running server counts as the one the launch
+/// replaces, which is what a restart would decide: Herd's own server, or,
+/// with an empty slot, the sign-in task's server when Herd recognises it,
+/// whose address the setup checks then skip. A sign-in server Herd cannot
+/// read is no switch target. It only reads; nothing starts or stops.
 pub(crate) async fn check_launch_in(
     ext: &crate::launch_policy::Extensions,
     slot: &Mutex<ServerSlot>,
+    setup: &setup::Setup,
+    sign_in: &sign_in::SignIn,
     config: ServerConfig,
     replacing_current: bool,
 ) -> HerdResult<LaunchCheck> {
-    let replacing = if replacing_current { slot.lock().await.replaced() } else { None };
+    let own = if replacing_current { slot.lock().await.replaced() } else { None };
+    let signed_in = if replacing_current && own.is_none() {
+        sign_in.current().await.unwrap_or(None)
+    } else {
+        None
+    };
+    if let Some(refusal) = setup.refusal(&config, slot, signed_in.as_ref()).await? {
+        return Ok(pipeline::Checked::only(refusal).into());
+    }
+    let replacing = replacement(own, signed_in.as_ref());
     Ok(check_config_detailed(ext, config, Purpose::Check, replacing).await?.into())
 }
 
 /// What starting `config` would decide, for the UI to show while the user
 /// edits it. With `replacing_current` set, the running server counts as the
-/// one the launch replaces: a preview of what a restart would choose. Changes
-/// nothing.
+/// one the launch replaces: a preview of what a restart or a switch would
+/// choose. Changes nothing.
 #[tauri::command]
 pub async fn check_launch(
     state: State<'_, AppState>,
     config: ServerConfig,
     replacing_current: Option<bool>,
 ) -> HerdResult<LaunchCheck> {
-    check_launch_in(&state.extensions, &state.server, config, replacing_current == Some(true)).await
+    check_launch_in(
+        &state.extensions,
+        &state.server,
+        &state.setup,
+        &state.sign_in,
+        config,
+        replacing_current == Some(true),
+    )
+    .await
+}
+
+/// The sign-in task's server as Home shows it. `since` is the engine's
+/// creation time in decimal FILETIME ticks, an opaque generation that tells
+/// a restarted sign-in server on the same endpoint apart; no process id
+/// crosses IPC.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SignInServer {
+    pub endpoint: String,
+    pub preset_id: String,
+    pub since: String,
+}
+
+/// The sign-in task's server Herd recognises, or null: always null while
+/// Herd's own server is in its slot, and on Linux and macOS.
+#[tauri::command]
+pub async fn sign_in_server(state: State<'_, AppState>) -> HerdResult<Option<SignInServer>> {
+    sign_in_server_in(&state.server, &state.sign_in).await
+}
+
+/// `sign_in_server` for `slot` and `sign_in`.
+pub(crate) async fn sign_in_server_in(
+    slot: &Mutex<ServerSlot>,
+    sign_in: &sign_in::SignIn,
+) -> HerdResult<Option<SignInServer>> {
+    if slot.lock().await.current.is_some() {
+        return Ok(None);
+    }
+    Ok(sign_in.current().await?.map(|engine| SignInServer {
+        endpoint: host_port(&engine.host, engine.port),
+        preset_id: engine.preset_id,
+        since: engine.windows_creation_time.map(|ticks| ticks.to_string()).unwrap_or_default(),
+    }))
+}
+
+/// Stops the sign-in task's server: ends the task by the existing Stop task
+/// path, then waits up to 10 s for its engine to exit and its port to be
+/// free. Refused while Herd's own server is in its slot.
+#[tauri::command]
+pub async fn stop_sign_in_server(state: State<'_, AppState>) -> HerdResult<()> {
+    stop_sign_in_server_in(&state.server, &state.sign_in, sign_in::stop).await
+}
+
+/// `stop_sign_in_server` for `slot` and `sign_in`, ending the task with
+/// `stop` (`sign_in::stop` in the command), so a test never reaches Task
+/// Scheduler.
+pub(crate) async fn stop_sign_in_server_in<'a, Stop, Stopped>(
+    slot: &Mutex<ServerSlot>,
+    sign_in: &'a sign_in::SignIn,
+    stop: Stop,
+) -> HerdResult<()>
+where
+    Stop: FnOnce(&'a sign_in::SignIn) -> Stopped,
+    Stopped: std::future::Future<Output = HerdResult<()>>,
+{
+    if slot.lock().await.current.is_some() {
+        return Err(HerdError::Server("Herd's own server is running. Stop it with Stop instead.".into()));
+    }
+    stop(sign_in).await
 }
 
 /// What tells the desktop to check an unchanged launch again: a key that
@@ -1213,23 +1306,49 @@ pub(crate) async fn port_in_use(host: &str, port: u16) -> bool {
     accepts || bind_in_use(host, port).await
 }
 
-/// Whether binding host:port fails with AddrInUse, as a listener bind would
-/// report it (for every address `host` resolves to, the last error counts).
+/// Whether binding host:port fails with AddrInUse (`bind_probe`).
+async fn bind_in_use(host: &str, port: u16) -> bool {
+    bind_probe(host, port).await == BindProbe::InUse
+}
+
+/// What binding host:port shows, as a listener bind would report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindProbe {
+    /// An address `host` resolves to can be bound.
+    Free,
+    /// Something already owns the port (AddrInUse).
+    InUse,
+    /// `host` is not an address of this computer (AddrNotAvailable), or it
+    /// cannot be looked up.
+    NotHere,
+    /// The lookup timed out, or the bind failed for another reason.
+    Unknown,
+}
+
+/// Bind host:port for every address `host` resolves to: the first that binds
+/// is `Free`, otherwise the last error counts. A lookup error, or a lookup
+/// with no address, is `NotHere`; a lookup timeout is `Unknown`.
 /// The socket is bound but never listens: a listening socket on a LAN address
 /// can make the macOS firewall ask whether Herd may accept connections.
-async fn bind_in_use(host: &str, port: u16) -> bool {
+pub(crate) async fn bind_probe(host: &str, port: u16) -> BindProbe {
     let lookup = tokio::net::lookup_host((bare_host(host), port));
-    let Ok(Ok(addrs)) = tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await else {
-        return false;
+    let addrs = match tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(_)) => return BindProbe::NotHere,
+        Err(_) => return BindProbe::Unknown,
     };
-    let mut in_use = false;
+    let mut probe = BindProbe::NotHere;
     for addr in addrs {
-        match bind_only(addr) {
-            Ok(()) => return false,
-            Err(e) => in_use = e.kind() == io::ErrorKind::AddrInUse,
-        }
+        probe = match bind_only(addr) {
+            Ok(()) => return BindProbe::Free,
+            Err(e) => match e.kind() {
+                io::ErrorKind::AddrInUse => BindProbe::InUse,
+                io::ErrorKind::AddrNotAvailable => BindProbe::NotHere,
+                _ => BindProbe::Unknown,
+            },
+        };
     }
-    in_use
+    probe
 }
 
 fn bind_only(addr: SocketAddr) -> io::Result<()> {
@@ -1981,6 +2100,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_bind_probe_tells_a_taken_port_from_an_address_not_on_this_computer() {
+        // A child another test forked meanwhile would keep `listener` bound after the drop.
+        let _no_forks = FORKS.write().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::InUse);
+        drop(listener);
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Free);
+        // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it.
+        assert_eq!(bind_probe("192.0.2.1", port).await, BindProbe::NotHere);
+    }
+
+    #[tokio::test]
     async fn port_check_accepts_a_free_port() {
         let _no_forks = FORKS.write().await;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -2017,7 +2149,8 @@ mod tests {
         let config = slot.lock().await.current.as_ref().unwrap().config.clone();
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         for replacing in [true, false] {
-            let check = check_launch_in(&ext, &slot, config.clone(), replacing).await.unwrap();
+            // Herd's own server holds 8080, so the port is not probed.
+            let check = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config.clone(), replacing).await.unwrap();
             // With no provider nothing is resolved: free Herd shows nothing new.
             assert_eq!(serde_json::to_value(&check).unwrap(),
                 serde_json::json!({"outcome": "admit", "transient": false, "blocks_save": false, "headline": "", "findings": [], "actions": [], "working": [], "applied": []}));
@@ -2028,6 +2161,192 @@ mod tests {
         assert!(handle.kill_tx.is_some() && handle.phase == ServerPhase::Ready);
         assert!(matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)), "no stop was requested");
         assert_eq!(guard.replaced().map(|server| server.server_id), Some(7), "a restart would replace the running server");
+    }
+
+    fn fine_setup() -> setup::Setup { setup::Setup::new(setup::SetupReads::fine()) }
+    fn config_on(host: &str, port: u16) -> ServerConfig {
+        serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": host, "port": port})).unwrap()
+    }
+    fn setup_limit(check: &LaunchCheck) -> Option<&str> {
+        check.decision.findings.first().and_then(|f| f.limit.as_deref())
+    }
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn free_herd_checks_the_setup_and_admits_a_clean_one() {
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let port = free_port();
+        let clean = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(clean.decision, Decision::admit());
+        let missing = setup::Setup::new(setup::SetupReads {
+            engine: |_| Ok(Some(setup::Problem::Engine { field: "engine", text: "llama-server not found.".into() })),
+            ..setup::SetupReads::fine()
+        });
+        let check = check_launch_in(&ext, &slot, &missing, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert!(check.decision.is_refusal() && !check.decision.transient && !check.decision.blocks_save);
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
+        assert_eq!(check.decision.findings[0].text, "llama-server not found.");
+        assert!(check.applied.is_empty() && check.launch.is_none());
+    }
+
+    struct Counts(Arc<std::sync::atomic::AtomicUsize>);
+    impl crate::launch_policy::Provider for Counts { fn extension_id(&self) -> &str { "example.counts" } fn surface_version(&self) -> u32 { 3 } }
+    impl crate::launch_policy::Admission for Counts {
+        fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Decision::admit()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_setup_problem_refuses_before_any_provider_is_asked() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy().with_admission(Arc::new(Counts(calls.clone())));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let check = check_launch_in(&ext, &Mutex::new(ServerSlot::default()), &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(check.decision.findings[0].field, "port");
+        assert_eq!(check.decision.findings[0].value.as_deref(), Some(format!("127.0.0.1:{port}").as_str()));
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no provider is asked about a launch that cannot start");
+    }
+
+    #[tokio::test]
+    async fn the_port_of_herds_own_server_is_never_a_setup_problem() {
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let (slot, _kill, _exited) = running_slot();
+        slot.lock().await.current.as_mut().unwrap().config.port = port;
+        for replacing in [true, false] {
+            let check = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), replacing).await.unwrap();
+            assert_eq!(check.decision, Decision::admit(), "replacing {replacing}");
+        }
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let check = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP), "another program's port still is");
+    }
+
+    #[tokio::test]
+    async fn setup_checks_report_the_first_problem_a_start_would_meet() {
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let key: fn(&ServerConfig) -> HerdResult<Option<setup::Problem>> = |_| Ok(Some(setup::Problem::Key { field: "extra_args", text: "key".into() }));
+        let engine: fn(&ServerConfig) -> HerdResult<Option<setup::Problem>> = |_| Ok(Some(setup::Problem::Engine { field: "engine", text: "engine".into() }));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let text = |check: LaunchCheck| check.decision.findings[0].text.clone();
+        let both = setup::Setup::new(setup::SetupReads { remote_key: key, engine });
+        assert_eq!(text(check_launch_in(&ext, &slot, &both, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "key");
+        let engine_only = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
+        let check = check_launch_in(&ext, &slot, &engine_only, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(check.decision.findings[0].field, "port", "the port comes before the engine");
+        drop(taken);
+        let after = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
+        assert_eq!(text(check_launch_in(&ext, &slot, &after, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "engine");
+        let unsplittable = setup::Setup::new(setup::SetupReads {
+            engine: |_| Err(HerdError::Server("Extra arguments in Settings have an unclosed quote.".into())),
+            ..setup::SetupReads::fine()
+        });
+        assert!(check_launch_in(&ext, &slot, &unsplittable, &no_sign_in(), config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");
+        let remote = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("0.0.0.0", free_port()), false).await.unwrap();
+        assert_eq!(remote.decision.is_refusal(), cfg!(target_os = "macos"), "MLX serves only on loopback");
+        // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it. On macOS
+        // the loopback-only rule refuses it first, on the same field.
+        let away = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("192.0.2.1", free_port()), false).await.unwrap();
+        assert_eq!(setup_limit(&away), Some(crate::launch_policy::LIMIT_SETUP));
+        let finding = &away.decision.findings[0];
+        assert_eq!((finding.field.as_str(), finding.value.as_deref()), ("host", Some("192.0.2.1")));
+        #[cfg(not(target_os = "macos"))]
+        assert!(finding.text.starts_with("192.0.2.1:") && finding.text.contains("is not an address of this computer"), "{}", finding.text);
+    }
+
+    fn signed_in(port: u16) -> sign_in::SignIn {
+        sign_in::SignIn::known(Some(sign_in::SignInEngine { host: "127.0.0.1".into(), port, pid: 40, windows_creation_time: Some(7), preset_id: "p1".into() }))
+    }
+    fn no_sign_in() -> sign_in::SignIn { sign_in::SignIn::known(None) }
+
+    // Free Herd admits once the setup checks pass and resolves no engine, so these
+    // checks read no Settings and need no engine program on the test machine.
+    #[tokio::test]
+    async fn a_replacing_check_with_an_empty_slot_skips_only_the_sign_in_engines_address() {
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let limit = crate::launch_policy::LIMIT_SETUP;
+        let switch = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(switch.decision, Decision::admit(), "the sign-in engine's port is no setup problem for a switch");
+        let plain = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(setup_limit(&plain), Some(limit), "a plain Start there would fail");
+        let unknown = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&unknown), Some(limit), "a holder Herd does not recognise stays a setup problem");
+        let unreadable = check_launch_in(&ext, &slot, &fine_setup(), &sign_in::SignIn::unreadable(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&unreadable), Some(limit), "a sign-in server Herd cannot read is no switch target");
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let elsewhere = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", taken.local_addr().unwrap().port()), true).await.unwrap();
+        assert_eq!(setup_limit(&elsewhere), Some(limit), "another program's port still is");
+        // Herd's own server is on 8080: a switch stops that server, not the sign-in engine.
+        let (own, _kill, _exited) = running_slot();
+        let beside_own = check_launch_in(&ext, &own, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&beside_own), Some(limit), "with Herd's own server in its slot, the sign-in engine's port stays a setup problem");
+        // 127.0.0.2 is a loopback address on Windows and Linux; macOS has only 127.0.0.1 unless configured.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let beside = std::net::TcpListener::bind(("127.0.0.2", port)).unwrap();
+            let other_address = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.2", port), true).await.unwrap();
+            assert_eq!(setup_limit(&other_address), Some(limit), "the same port on another address is not the sign-in engine's");
+            drop(beside);
+        }
+    }
+
+    #[tokio::test]
+    async fn home_sees_and_stops_the_sign_in_server_only_while_herds_own_slot_is_empty() {
+        let empty = Mutex::new(ServerSlot::default());
+        assert_eq!(
+            sign_in_server_in(&empty, &signed_in(8080)).await.unwrap(),
+            Some(SignInServer { endpoint: "127.0.0.1:8080".into(), preset_id: "p1".into(), since: "7".into() }),
+            "the endpoint, the bound preset and the creation time in decimal ticks; no process id",
+        );
+        assert_eq!(sign_in_server_in(&empty, &no_sign_in()).await.unwrap(), None);
+        assert!(sign_in_server_in(&empty, &sign_in::SignIn::unreadable()).await.is_err(), "an unread sign-in server is an error, never null");
+        let (own, _kill, _exited) = running_slot();
+        assert_eq!(sign_in_server_in(&own, &signed_in(8080)).await.unwrap(), None, "always null while Herd's own server is in its slot");
+        let refused = stop_sign_in_server_in(&own, &signed_in(8080), no_stop).await.unwrap_err();
+        assert_eq!(refused.detail(), "Herd's own server is running. Stop it with Stop instead.");
+        let stopped = std::cell::Cell::new(false);
+        stop_sign_in_server_in(&empty, &signed_in(8080), |_| {
+            stopped.set(true);
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert!(stopped.get(), "with an empty slot the stop ends the task");
+    }
+
+    /// A stop no test may reach: the real one ends this computer's task.
+    async fn no_stop(_: &sign_in::SignIn) -> HerdResult<()> {
+        panic!("a refused stop never ends the sign-in task")
+    }
+
+    #[tokio::test]
+    async fn a_switch_replaces_herds_own_server_first_then_the_sign_in_engine() {
+        let engine = sign_in::SignInEngine { host: "127.0.0.1".into(), port: 8080, pid: 40, windows_creation_time: Some(7), preset_id: "p1".into() };
+        let ids = |r: Option<ReplacedServer>| r.map(|r| (r.server_id, r.pid, r.windows_creation_time));
+        let to_sign_in = replacement(None, Some(&engine));
+        assert!(to_sign_in.as_ref().is_some_and(|r| r.record.is_none()), "no launch record for the sign-in engine");
+        assert_eq!(ids(to_sign_in), Some((sign_in::SIGN_IN_SERVER_ID, Some(40), Some(7))));
+        assert_eq!(ids(replacement(None, None)), None, "with neither, a replacing check is a plain live check");
+        let (slot, _kill, _exited) = running_slot();
+        let own = slot.lock().await.replaced();
+        assert_eq!(ids(replacement(own, Some(&engine))), Some((7, Some(4242), None)), "Herd's own slot server is the one a switch replaces");
     }
 
     #[tokio::test]

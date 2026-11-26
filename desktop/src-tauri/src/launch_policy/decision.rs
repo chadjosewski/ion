@@ -612,6 +612,47 @@ pub(crate) fn untrusted_policy(path: &str, why: &str) -> Decision {
     Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_value(path).with_limit(LIMIT_SETUP))
 }
 
+/// Herd's refusal of a launch for a problem with this computer's setup, or
+/// with this launch's own address, port or key option: one finding on `field`, carrying `LIMIT_SETUP`.
+/// Not transient, and it never blocks a save.
+fn setup_refusal(headline: &str, field: &str, value: Option<&str>, text: &str) -> Decision {
+    let mut finding = Finding::new(field, setup_text(text)).with_limit(LIMIT_SETUP);
+    if let Some(value) = value {
+        finding = finding.with_value(shown_text(value));
+    }
+    Decision::refuse(headline).with_finding(finding)
+}
+
+/// `text` as a finding shows it: each line break, control or format
+/// character (each one `showable` rejects) becomes a space, backslashes stay
+/// as written, so a Windows path reads as it does in Settings, and the text
+/// is cut to a finding's 500 characters with `…`.
+fn setup_text(text: &str) -> String {
+    let shown: String = text.chars().map(|c| if showable(c) { c } else { ' ' }).collect();
+    if shown.chars().count() <= 500 {
+        return shown;
+    }
+    let (cut, _) = shown.char_indices().nth(499).expect("more than 500 characters");
+    format!("{}…", &shown[..cut])
+}
+
+/// The engine program cannot be found or trusted. `field` is `settings/llama_server_path` for a Settings path, else `engine`.
+pub(crate) fn setup_engine_unavailable(field: &str, text: &str) -> Decision {
+    setup_refusal("Herd cannot find an engine program it can run, so it starts no server.", field, None, text)
+}
+/// Herd never serves on `host`, or `host` is not an address of this computer.
+pub(crate) fn setup_bind_unavailable(host: &str, text: &str) -> Decision {
+    setup_refusal("Herd cannot serve on this address, so it does not start this launch.", "host", Some(host), text)
+}
+/// Herd's key check fails: on `extra_args` for the launch's own key option, on `engine` for Herd's key file.
+pub(crate) fn setup_key_unverified(field: &str, text: &str) -> Decision {
+    setup_refusal("Herd cannot verify the engine API key for this launch, so it does not start it.", field, None, text)
+}
+/// Something already owns `endpoint` (`host:port`).
+pub(crate) fn setup_port_taken(endpoint: &str, text: &str) -> Decision {
+    setup_refusal("Something else already uses this port, so Herd cannot start a server on it.", "port", Some(endpoint), text)
+}
+
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`
 pub(crate) fn valid_extension_id(id: &str) -> bool {
     let mut chars = id.chars();
@@ -892,6 +933,36 @@ mod tests {
         for d in [provider_timed_out("x"), provider_not_called("x"), provider_busy("x"), option_list_unavailable()] {
             assert!(d.transient && limit(&d).is_none(), "{}", d.headline);
         }
+    }
+    #[test]
+    fn setup_refusals_carry_the_setup_limit_and_pass_validation() {
+        let long = format!("{}\nend", "x".repeat(900));
+        for d in [
+            setup_engine_unavailable("settings/llama_server_path", "llama-server not found at D:\\e\\llama-server.exe (set in Settings)."),
+            setup_engine_unavailable("engine", &long),
+            setup_bind_unavailable("192.0.2.1", "192.0.2.1:8080 is not an address of this computer."),
+            setup_key_unverified("extra_args", "Non-loopback serving requires a verifiable engine API key."),
+            setup_key_unverified("engine", "Engine key: existing file must have the current user as owner"),
+            setup_port_taken("127.0.0.1:8080", "127.0.0.1:8080 is already in use, probably by another app."),
+        ] {
+            assert!(d.is_refusal() && !d.transient && !d.blocks_save, "{}", d.headline);
+            assert_eq!(d.source, None, "Herd's core, not a provider");
+            assert_eq!(d.findings.len(), 1, "{}", d.headline);
+            assert_eq!(d.findings[0].limit.as_deref(), Some(LIMIT_SETUP), "{}", d.headline);
+            assert!(d.validate().is_ok(), "{}: {:?}", d.headline, d.validate());
+        }
+        let cut = setup_engine_unavailable("engine", &long);
+        assert!(cut.findings[0].text.chars().count() == 500 && cut.findings[0].text.ends_with('…'));
+        assert!(!cut.findings[0].text.contains('\n'), "one line");
+        assert_eq!(
+            setup_engine_unavailable("settings/llama_server_path", "llama-server not found at D:\\e\\llama-server.exe (set in Settings).").findings[0].text,
+            "llama-server not found at D:\\e\\llama-server.exe (set in Settings).",
+            "a Windows path reads as it does in Settings, with single backslashes",
+        );
+        assert_eq!(setup_engine_unavailable("engine", "a\r\nb\u{202e}c").findings[0].text, "a  b c", "line breaks and format characters become spaces");
+        let port = setup_port_taken("127.0.0.1:8080", "t");
+        assert_eq!((port.findings[0].field.as_str(), port.findings[0].value.as_deref()), ("port", Some("127.0.0.1:8080")));
+        assert_eq!(setup_bind_unavailable("192.0.2.1", "t").findings[0].field, "host");
     }
     #[test]
     fn the_limit_names_are_fixed() {

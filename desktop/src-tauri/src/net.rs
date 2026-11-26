@@ -54,26 +54,66 @@ pub(crate) fn validate_launch(config: &ServerConfig, confirmed: bool) -> HerdRes
     #[cfg(not(target_os = "macos"))]
     {
         let settings = crate::commands::settings::get_settings_sync()?;
-        let mut args = crate::engine::llamacpp::parse_extra_args(
-            settings.extra_args.as_deref().unwrap_or(""),
-            "Settings",
-        )?;
-        args.extend(crate::engine::llamacpp::parse_extra_args(
-            config.extra_args.as_deref().unwrap_or(""),
-            "the Server page or preset",
-        )?);
-        // llama.cpp injects a protected canonical file if the explicit arguments
-        // are absent or ambiguous. The prepared command is checked again before
-        // spawn, after that injection and after any intervening Settings edit,
-        // with the binary's option grammar when Herd read one. This check runs
-        // before any --help, so Herd's built-in option table applies.
-        #[cfg(any(windows, target_os = "linux"))]
-        if !has_key_argument(&args) {
-            return Ok(GuardDecision::Allowed);
+        if let Some(args) = explicit_key_args(config, settings.extra_args.as_deref())? {
+            require_key(&args, None)?;
         }
-        require_key(&args, None)?;
     }
     Ok(GuardDecision::Allowed)
+}
+
+/// The words a remote launch's key check reads: `settings_extra`, Settings'
+/// extra arguments, then the launch's own. `None` when the check has nothing
+/// to verify: on Windows and Linux, words without a key option.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn explicit_key_args(
+    config: &ServerConfig,
+    settings_extra: Option<&str>,
+) -> HerdResult<Option<Vec<String>>> {
+    let mut args =
+        crate::engine::llamacpp::parse_extra_args(settings_extra.unwrap_or(""), "Settings")?;
+    args.extend(crate::engine::llamacpp::parse_extra_args(
+        config.extra_args.as_deref().unwrap_or(""),
+        "the Server page or preset",
+    )?);
+    // llama.cpp injects a protected canonical file if the explicit arguments
+    // are absent or ambiguous. The prepared command is checked again before
+    // spawn, after that injection and after any intervening Settings edit,
+    // with the binary's option grammar when Herd read one. This check runs
+    // before any --help, so Herd's built-in option table applies.
+    #[cfg(any(windows, target_os = "linux"))]
+    if !has_key_argument(&args) {
+        return Ok(None);
+    }
+    Ok(Some(args))
+}
+
+/// Why Herd never serves on `host`, if it does not: MLX serves on loopback
+/// only, so on macOS every other address is a problem.
+pub(crate) fn bind_problem(host: &str) -> Option<String> {
+    admission(host, true, cfg!(target_os = "macos"))
+        .err()
+        .map(|e| e.detail())
+}
+
+/// Why the launch's own key option fails the key check a remote start makes
+/// (`validate_launch`), with `settings_extra` as Settings' extra arguments.
+/// `Ok(None)` on loopback, on macOS (`bind_problem` covers it), and on
+/// Windows and Linux when the arguments carry no key option, since Herd then
+/// adds its own key file. Arguments that cannot be split stay an error.
+pub(crate) fn remote_key_problem(
+    config: &ServerConfig,
+    settings_extra: Option<&str>,
+) -> HerdResult<Option<String>> {
+    if is_loopback(&config.host) {
+        return Ok(None);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Some(args) = explicit_key_args(config, settings_extra)? {
+        return Ok(require_key(&args, None).err().map(|e| e.detail()));
+    }
+    #[cfg(target_os = "macos")]
+    let _ = settings_extra;
+    Ok(None)
 }
 
 /// The final command, rather than a previous Settings snapshot, must carry
@@ -691,5 +731,37 @@ mod tests {
         preset.nonloopback_confirmed_host = Some(preset.host.clone());
         preset.nonloopback_confirmed_at = Some("not-a-timestamp".into());
         assert!(!preset_confirmation_matches(&preset));
+    }
+
+    #[test]
+    fn only_mlx_has_an_address_it_never_serves_on() {
+        assert_eq!(bind_problem("127.0.0.1"), None);
+        assert_eq!(bind_problem("0.0.0.0").is_some(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_remote_key_the_check_cannot_verify_is_a_problem_and_bad_quoting_an_error() {
+        let dir = TempDir::new("setup-key");
+        let key = dir.path().join("remote.key");
+        let mut remote = config("192.0.2.15");
+        remote.extra_args = Some(format!("--api-key-file \"{}\"", key.display()));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let problem = remote_key_problem(&remote, None).unwrap().expect("an unreadable key file is a problem");
+            assert!(problem.contains("verifiable engine API key"), "{problem}");
+            assert!(problem.starts_with("Non-loopback"), "the text carries no error prefix: {problem}");
+            assert!(!problem.contains(key.to_str().unwrap()), "the text names no path");
+            std::fs::write(&key, "synthetic-only\n").unwrap();
+            assert_eq!(remote_key_problem(&remote, None).unwrap(), None);
+            remote.extra_args = Some("--api-key \"unclosed".into());
+            assert!(remote_key_problem(&remote, None).is_err(), "a split error is no setup problem");
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(remote_key_problem(&remote, None).unwrap(), None, "bind_problem covers macOS");
+        let mut local = config("127.0.0.1");
+        local.extra_args = Some(format!("--api-key-file \"{}\"", dir.path().join("none").display()));
+        assert_eq!(remote_key_problem(&local, None).unwrap(), None, "loopback needs no key check");
+        #[cfg(any(windows, target_os = "linux"))]
+        assert_eq!(remote_key_problem(&config("192.0.2.15"), None).unwrap(), None, "Herd adds its own key");
     }
 }

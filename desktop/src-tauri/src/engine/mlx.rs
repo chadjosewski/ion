@@ -16,6 +16,22 @@ pub fn try_venv_dir() -> HerdResult<Option<PathBuf>> {
     resolve_venv_dir(configured.map(PathBuf::from), dirs::home_dir())
 }
 
+/// The Python environment's `bin/python`, which must exist.
+#[cfg(target_os = "macos")]
+pub(crate) fn venv_python() -> HerdResult<PathBuf> {
+    let venv_python = try_venv_dir()?
+        .ok_or_else(|| HerdError::System("no home directory".into()))?
+        .join("bin/python");
+
+    if !venv_python.exists() {
+        return Err(HerdError::Server(format!(
+            "venv python not found at {}. Run setup first.",
+            venv_python.display()
+        )));
+    }
+    Ok(venv_python)
+}
+
 fn resolve_venv_dir(
     configured: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -86,16 +102,7 @@ impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
     fn resolve_launch(config: &ServerConfig, _options: ResolveOptions) -> HerdResult<Resolved> {
-        let venv_python = try_venv_dir()?
-            .ok_or_else(|| HerdError::System("no home directory".into()))?
-            .join("bin/python");
-
-        if !venv_python.exists() {
-            return Err(HerdError::Server(format!(
-                "venv python not found at {}. Run setup first.",
-                venv_python.display()
-            )));
-        }
+        let venv_python = venv_python()?;
 
         let settings = crate::commands::settings::get_settings_sync()?;
         let (settings_extra, launch_extra) = super::mlx_options::split(
