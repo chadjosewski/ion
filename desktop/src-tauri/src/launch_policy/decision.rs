@@ -117,26 +117,29 @@ impl Finding {
     }
 }
 
-// Reserved finding limit names. Each is optional: a provider may set one on a
-// finding (`Finding::with_limit`) so the desktop can tell states apart, which
-// it reads from these names, never from text. `provider_failure` and `setup`
-// are set only by Herd's core.
-
-/// On a refusal: no measured profile covers this model and shape.
+/// A reserved, optional finding limit name a provider may set
+/// ([`Finding::with_limit`]) so the desktop can tell states apart; it reads
+/// states from these names, never from text. On a refusal: no measured
+/// profile covers this model and shape.
 pub const LIMIT_UNMEASURED: &str = "unmeasured";
-/// On an admission: the advisor chose a smaller context than it would with
-/// more free memory.
+/// A reserved, optional finding limit name a provider may set
+/// ([`Finding::with_limit`]) so the desktop can tell states apart. On an
+/// admission: the advisor chose a smaller context than it would with more
+/// free memory.
 pub const LIMIT_REDUCED_CONTEXT: &str = "reduced_context";
-/// On a transient refusal: a model file is still being verified. The desktop
+/// A reserved, optional finding limit name a provider may set
+/// ([`Finding::with_limit`]) so the desktop can tell states apart. On a
+/// transient refusal: a model file is still being verified, and the desktop
 /// keeps the launch Checking, showing the headline, for as long as each
 /// re-check returns it.
 pub const LIMIT_CHECKING_FILES: &str = "checking_files";
-/// Set only by Herd's core: a provider failed, was cancelled, returned a
-/// decision Herd cannot read, or asked for a watched start without a
-/// registered watch.
+/// A reserved finding limit name set only by Herd's core, never by a
+/// provider: a provider failed, was cancelled, returned a decision Herd
+/// cannot read, or asked for a watched start without a registered watch.
 pub const LIMIT_PROVIDER_FAILURE: &str = "provider_failure";
-/// Set only by Herd's core: a provider is registered incorrectly, or this
-/// computer's launch policy cannot be met.
+/// A reserved finding limit name set only by Herd's core, never by a
+/// provider: a provider is registered incorrectly, or this computer's launch
+/// policy cannot be met.
 pub const LIMIT_SETUP: &str = "setup";
 
 /// One replacement value applied by an action; field paths use `/` separators.
