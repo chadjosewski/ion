@@ -793,6 +793,8 @@ pub(crate) mod tests {
 
     pub(crate) fn ext(p: impl Admission) -> Extensions { Extensions::none().with_admission(Arc::new(p)).without_machine_policy() }
     fn soon() -> Instant { Instant::now() + Duration::from_millis(200) }
+    /// A deadline a slow runner cannot reach, for calls that must not time out.
+    fn ample() -> Instant { Instant::now() + Duration::from_secs(5) }
     struct Answers(&'static str, Vec<Proposal>);
     impl Provider for Answers { fn extension_id(&self) -> &str { self.0 } fn surface_version(&self) -> u32 { 1 } }
     impl LaunchAdvisor for Answers { fn propose(&self, _: &LaunchView) -> Vec<Proposal> { self.1.clone() } }
@@ -803,13 +805,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn failing_admission_providers_refuse_and_name_themselves() {
         let view = Arc::new(LaunchView::for_test());
-        let deny = decide(&ext(Fixed("example.deny", Decision::refuse("No."))), view.clone(), soon()).await;
+        let deny = decide(&ext(Fixed("example.deny", Decision::refuse("No."))), view.clone(), ample()).await;
         assert_eq!((deny.outcome, deny.source.as_deref()), (Outcome::Refuse, Some("example.deny")));
         assert!(decide(&ext(Slow(Duration::from_secs(2))), view.clone(), soon()).await.transient);
-        let panicked = decide(&ext(Panics), view.clone(), soon()).await;
+        let panicked = decide(&ext(Panics), view.clone(), ample()).await;
         assert!(panicked.is_refusal() && !panicked.transient);
-        assert!(decide(&ext(Fixed("example.bad", Decision::refuse(""))), view.clone(), soon()).await.headline.contains("cannot read"));
-        assert_eq!(decide(&Extensions::none(), view, soon()).await, Decision::admit());
+        assert!(decide(&ext(Fixed("example.bad", Decision::refuse(""))), view.clone(), ample()).await.headline.contains("cannot read"));
+        assert_eq!(decide(&Extensions::none(), view, ample()).await, Decision::admit());
     }
     #[tokio::test]
     async fn a_provider_that_timed_out_is_busy_until_its_call_returns() {
@@ -1313,7 +1315,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_advisor_that_fails_refuses_and_names_itself() {
         let view = Arc::new(LaunchView::for_test());
-        let failed = propose(&Extensions::none().with_advisor(Arc::new(Panics)), view.clone(), soon()).await.unwrap_err();
+        let failed = propose(&Extensions::none().with_advisor(Arc::new(Panics)), view.clone(), ample()).await.unwrap_err();
         assert_eq!((failed.headline.as_str(), failed.source.as_deref()), (provider_failed("example.panics").headline.as_str(), Some("example.panics")));
         assert!(!failed.transient);
         let (release, blocked) = std::sync::mpsc::channel();
