@@ -74,22 +74,24 @@ response alone is not proof of task ownership.
 **Stop task** first asks the task's launcher to stop. Each launcher creates a
 stop event in the signed-in session's namespace, named for the user's SID. Its
 access list grants only that user the right to signal it. Herd signals it and
-waits up to 12 seconds. A launcher stopped this way ends its engine, lets
-launch policy extensions finish their end-of-launch work, logs
+waits about 12 seconds; a status check that starts just before the 12 seconds
+are up may take up to 3 seconds more. A launcher stopped this way ends its
+engine, lets launch policy extensions finish their end-of-launch work, logs
 `[herd] Stop requested; launcher exiting with code N.` and exits with that
 code. The code is 0, unless the engine's cleanup cannot be confirmed within
 five seconds (code 5) or the launch had already ended when the stop arrived
 (the code it would have exited with anyway, such as 1 after an engine
 failure). Every other `--serve-preset` launcher that the same user runs in
 that session shares the event and stops too. Herd ends the task through Task
-Scheduler (`schtasks /end`) and waits up to five seconds for it to stop when:
+Scheduler (`schtasks /end`) and waits about five seconds for it to stop, with
+the same allowance of up to 3 seconds for a last status check, when:
 
 - no stop event exists (a launcher still starting, one in another session, or
   one from an older build);
 - the signal fails;
-- the launcher is still running after 12 seconds.
+- the launcher is still running when the 12 seconds are up.
 
-If the task is still running after those five seconds, Herd reports an error
+If the task is still running when that wait is up, Herd reports an error
 and keeps the task binding. A launcher that cannot set up its stop event logs
 `[herd] Graceful stop unavailable; Stop task will end the launcher.` at start;
 Stop task then ends it through Task Scheduler. An ended launcher writes no
