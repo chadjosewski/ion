@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
+use super::sign_in::SignInEngine;
 use super::{
-    bind_probe, host_port, port_in_use_message, probe_host, BindProbe, ServerConfig,
+    bare_host, bind_probe, host_port, port_in_use_message, probe_host, BindProbe, ServerConfig,
     BIND_GUARD_TIMEOUT, PORT_PROBE_TIMEOUT,
 };
 use crate::launch_policy::decision::{
@@ -81,12 +82,14 @@ impl Setup {
 
     /// The first setup problem a start of `config` would meet, as a refusal:
     /// the bind address, the launch's own key option, the port (unless the
-    /// server in `slot` holds that port number), then the engine program and
-    /// Herd's own key file. `None` when there is none.
+    /// server in `slot` holds that port number, or `sign_in`, the sign-in
+    /// engine a switch replaces, holds `config`'s own address), then the
+    /// engine program and Herd's own key file. `None` when there is none.
     pub(crate) async fn refusal(
         &self,
         config: &ServerConfig,
         slot: &Mutex<ServerSlot>,
+        sign_in: Option<&SignInEngine>,
     ) -> HerdResult<Option<Decision>> {
         if let Some(text) = crate::net::bind_problem(&config.host) {
             return Ok(Some(setup_bind_unavailable(&config.host, &text)));
@@ -94,7 +97,7 @@ impl Setup {
         if let Some(problem) = blocking_read(self.reads.remote_key, config).await? {
             return Ok(Some(problem.refusal()));
         }
-        if let Some(refusal) = self.port_refusal(config, slot).await {
+        if let Some(refusal) = self.port_refusal(config, slot, sign_in).await {
             return Ok(Some(refusal));
         }
         Ok(blocking_read(self.reads.engine, config).await?.map(Problem::refusal))
@@ -103,11 +106,17 @@ impl Setup {
     /// The port step. Herd's own server, in any phase, holds its port: a
     /// switch stops it first, and a plain Start is refused while it runs. A
     /// server Herd's app did not start is not in the slot, so its port is a
-    /// setup problem.
-    async fn port_refusal(&self, config: &ServerConfig, slot: &Mutex<ServerSlot>) -> Option<Decision> {
+    /// setup problem, unless it is the sign-in engine a switch replaces and
+    /// it holds this address.
+    async fn port_refusal(
+        &self,
+        config: &ServerConfig,
+        slot: &Mutex<ServerSlot>,
+        sign_in: Option<&SignInEngine>,
+    ) -> Option<Decision> {
         let (host, port) = (config.host.as_str(), config.port);
         let held = slot.lock().await.current.as_ref().is_some_and(|h| h.config.port == port);
-        if held {
+        if held || sign_in.is_some_and(|engine| holds_address(engine, host, port)) {
             return None;
         }
         let endpoint = host_port(host, port);
@@ -176,6 +185,14 @@ impl Setup {
         // The map holds only timestamps, so a panic elsewhere leaves it usable.
         self.free_ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Whether `engine` holds `host:port`: the same port, and the same host or
+/// one of the two serving on every address.
+fn holds_address(engine: &SignInEngine, host: &str, port: u16) -> bool {
+    let every = |host: &str| matches!(host, "0.0.0.0" | "::");
+    let (theirs, ours) = (bare_host(&engine.host), bare_host(host));
+    engine.port == port && (theirs.eq_ignore_ascii_case(ours) || every(theirs) || every(ours))
 }
 
 /// Runs `read` on a blocking thread, bounded by `BIND_GUARD_TIMEOUT`.
@@ -249,5 +266,17 @@ mod tests {
         assert!(!setup.free_at("127.0.0.1", 8080, now + FREE_PORT_REUSE));
         setup.forget_free();
         assert!(!setup.free_at("127.0.0.1", 8080, now));
+    }
+
+    #[test]
+    fn the_sign_in_engine_holds_its_own_address_and_every_address() {
+        let engine = |host: &str| SignInEngine { host: host.into(), port: 8080, pid: 40, windows_creation_time: Some(7), preset_id: "p1".into() };
+        assert!(holds_address(&engine("127.0.0.1"), "127.0.0.1", 8080));
+        assert!(holds_address(&engine("LOCALHOST"), "localhost", 8080), "hosts compare without ASCII case");
+        assert!(holds_address(&engine("[::1]"), "::1", 8080), "brackets are not part of the host");
+        assert!(holds_address(&engine("0.0.0.0"), "127.0.0.1", 8080), "an engine on every address holds this one");
+        assert!(holds_address(&engine("127.0.0.1"), "::", 8080), "a launch on every address meets the engine");
+        assert!(!holds_address(&engine("127.0.0.1"), "127.0.0.2", 8080), "another address on the same port");
+        assert!(!holds_address(&engine("127.0.0.1"), "127.0.0.1", 8081), "another port");
     }
 }

@@ -173,6 +173,15 @@ export interface LaunchCheck extends Decision {
   launch?: LaunchRecord;
 }
 
+/** The sign-in task's server Herd recognises (Windows only). No process id
+ *  crosses IPC: `since` is the engine's creation time, an opaque generation
+ *  that changes when the sign-in server restarts on the same endpoint. */
+export interface SignInServer {
+  endpoint: string;
+  preset_id: string;
+  since: string;
+}
+
 /** launch_recheck's answer: check an unchanged launch again when `key` changes. */
 export interface LaunchRecheck {
   key: string;
@@ -490,6 +499,12 @@ export const api = {
 
   /** Whether to check an unchanged launch again; changes nothing. */
   launchRecheck: () => invoke<LaunchRecheck>("launch_recheck"),
+
+  /** The sign-in task's server Herd recognises, or null; changes nothing. */
+  signInServer: () => invoke<SignInServer | null>("sign_in_server"),
+
+  /** Ends the sign-in task by the Stop task path and waits for its port to be free. */
+  stopSignInServer: () => invoke<void>("stop_sign_in_server"),
 
   getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 
