@@ -18,8 +18,8 @@ export interface CheckQueue {
   recheck(id: string): void;
   /** While held, no new check starts; the check in flight finishes. */
   hold(held: boolean): void;
-  /** Resolves once no `api.check` call is in flight and the queue starts none (held, or nothing
-   *  queued), at once when none is. A call for an entry since removed still counts. */
+  /** Resolves once no `api.check` call is in flight, at once when none is. A call for an entry
+   *  since removed still counts. After `hold(true)`, no other call starts. */
   idle(): Promise<void>;
   answer(id: string): CheckAnswer | null;
   pending(id: string): boolean;
@@ -113,16 +113,10 @@ export function createCheckQueue(
   };
 
   const pump = () => {
-    if (stopped || held || inFlight !== null) {
-      if (inFlight === null) wake();
-      return;
-    }
+    if (stopped || held || inFlight !== null) return;
     let id: string | undefined;
     while ((id = queue.shift()) !== undefined && !entries.has(id));
-    if (id === undefined) {
-      wake();
-      return;
-    }
+    if (id === undefined) return;
     const checked = id;
     const { config, formKey } = entries.get(checked)!;
     const revision = currentRevision;
@@ -136,6 +130,7 @@ export function createCheckQueue(
     }
     const settle = (check: LaunchCheck | null, error: string | null) => {
       inFlight = null;
+      wake();
       try {
         // An answer for a removed entry, or for the configuration it had when the check started, is dropped.
         if (!stopped && entries.get(checked)?.formKey === formKey) {

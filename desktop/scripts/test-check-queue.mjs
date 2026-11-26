@@ -145,6 +145,13 @@ const entries = (...ids) => ids.map((id) => ({ id, config: cfg(`/m/${id}.gguf`) 
 // a recheck goes ahead of the queued entries
 { const h = harness(); h.q.setConfigs(entries("A", "B", "C")); h.q.recheck("C");
   h.calls[0].resolve(base); await h.settle(); assert.equal(h.calls[1].config.model_path, "/m/C.gguf"); }
+// a transient retry waits while the queue is held
+{ const h = harness(); h.q.setConfigs(entries("A")); const tr = { ...base, outcome: "refuse", transient: true, headline: "h" };
+  h.calls[0].resolve(tr); await h.settle(); h.q.hold(true); h.fire(); assert.equal(h.calls.length, 1);
+  h.q.hold(false); assert.equal(h.calls.length, 2); }
+// unheld, idle resolves when the call in flight returns, even with entries still queued
+{ const h = harness(); h.q.setConfigs(entries("A", "B")); const done = h.q.idle();
+  h.calls[0].resolve(base); await done; assert.equal(h.calls.length, 2); }
 // stop starts nothing more and drops the answer in flight
 { const h = harness(); h.q.setConfigs(entries("A", "B")); h.q.stop();
   h.calls[0].resolve(base); await h.settle(); assert.equal(h.calls.length, 1); assert.equal(h.q.answer("A"), null); }
