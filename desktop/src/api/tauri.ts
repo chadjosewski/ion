@@ -367,6 +367,19 @@ export interface Preset extends LlamaOptions {
 export interface PresetStore {
   presets: Preset[];
   default_id: string | null;
+  /** What the desktop app last started; absent before its first start. */
+  last_used?: LastUsed | null;
+}
+
+/** The launch options last started with one model. */
+export interface LaunchOptions extends LlamaOptions {}
+
+export interface LastUsed {
+  config: ServerConfig;
+  /** The saved setup that was started; it may name one deleted since. */
+  preset_id: string | null;
+  /** Keyed by model_path. */
+  per_model: Record<string, LaunchOptions>;
 }
 
 export interface Settings {
@@ -489,8 +502,9 @@ export const api = {
 
   getServerState: () => invoke<ServerState>("get_server_state"),
 
-  startServer: (config: ServerConfig, confirmed = false) =>
-    invoke<StartStatus>("start_server", { config, confirmed }),
+  /** A start records `config`, and `presetId` when a saved setup is started, as the last used. */
+  startServer: (config: ServerConfig, confirmed = false, presetId: string | null = null) =>
+    invoke<StartStatus>("start_server", { config, confirmed, presetId }),
 
   /** What a launch policy says about starting this config; changes nothing. With
    *  replacingCurrent, what a restart of the running server would choose. */

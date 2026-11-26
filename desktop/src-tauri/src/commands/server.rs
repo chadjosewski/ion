@@ -444,6 +444,7 @@ pub async fn start_server(
     state: State<'_, AppState>,
     config: ServerConfig,
     confirmed: Option<bool>,
+    preset_id: Option<String>,
 ) -> HerdResult<StartStatus> {
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
@@ -565,7 +566,16 @@ pub async fn start_server(
     if let Some(watches) = watches {
         spawn_watch_stop(app.clone(), id, watches);
     }
-    spawn_readiness_probe(app, state.server.clone(), id, config);
+    spawn_readiness_probe(app.clone(), state.server.clone(), id, config.clone());
+    // The server has started, so a record that cannot be written costs only Home's memory of it.
+    let recorded = tokio::task::spawn_blocking(move || crate::commands::presets::record_last_used(&config, preset_id))
+        .await
+        .map_err(|e| HerdError::System(format!("last-used record stopped: {e}")))
+        .and_then(|result| result);
+    if let Err(e) = recorded {
+        let detail = crate::launch_policy::decision::shown_inline(&e.detail());
+        emit_server_log(&app, id, "stderr", format!("[herd] Could not record the last started configuration: {detail}"));
+    }
     Ok(StartStatus::Started)
 }
 

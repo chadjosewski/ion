@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Decision, ExtensionValues};
 use crate::{HerdError, HerdResult};
 
@@ -156,9 +158,59 @@ fn update_preset_at(
 pub struct PresetStore {
     pub presets: Vec<Preset>,
     pub default_id: Option<String>,
+    /// What the desktop app last started. A record this version cannot read
+    /// loads as `None`, so it never fails the store's load.
+    #[serde(default, deserialize_with = "lenient_last_used", skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<LastUsed>,
     /// Fields this version does not recognize, kept through every write.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The launch options of a `ServerConfig`, without its model and address.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct LaunchOptions {
+    #[serde(default)]
+    pub ctx_size: Option<u32>,
+    #[serde(default)]
+    pub n_gpu_layers: Option<i32>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
+    /// Launch policy extension values, keyed by extension id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: ExtensionValues,
+}
+
+impl LaunchOptions {
+    fn of(config: &ServerConfig) -> Self {
+        Self {
+            ctx_size: config.ctx_size,
+            n_gpu_layers: config.n_gpu_layers,
+            threads: config.threads,
+            extra_args: config.extra_args.clone(),
+            extensions: config.extensions.clone(),
+        }
+    }
+}
+
+/// The last configuration the desktop app started, and the options last
+/// started with each model. The sign-in launcher never writes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LastUsed {
+    pub config: ServerConfig,
+    /// The saved setup that was started, if any; it may name a deleted one.
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    /// Keyed by `model_path`.
+    #[serde(default)]
+    pub per_model: BTreeMap<String, LaunchOptions>,
+}
+
+fn lenient_last_used<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<LastUsed>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 // ========================================================================
@@ -223,10 +275,40 @@ fn mutate_store<T>(
 
 /// Settings uses this on a blocking worker; it owns the same lock as preset CRUD.
 pub(crate) fn clear_store() -> HerdResult<()> {
-    mutate_store(store_location, |store| {
-        *store = PresetStore::default();
+    clear_store_at(store_location)
+}
+
+/// "Clear all presets": the presets and the default go, and `last_used`
+/// stays without the setup it named.
+fn clear_store_at(location: impl FnOnce() -> HerdResult<(PathBuf, bool)>) -> HerdResult<()> {
+    mutate_store(location, |store| {
+        let last_used = store.last_used.take().map(|last| LastUsed { preset_id: None, ..last });
+        *store = PresetStore { last_used, ..PresetStore::default() };
         Ok(())
     })
+}
+
+/// Records `config` as the last started configuration, and its options as
+/// the ones last started with its model. Only the desktop app's start calls it.
+pub(crate) fn record_last_used(config: &ServerConfig, preset_id: Option<String>) -> HerdResult<()> {
+    mutate_store(store_location, |store| {
+        set_last_used(store, config, preset_id);
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+fn record_last_used_at(path: &Path, config: &ServerConfig, preset_id: Option<String>) -> HerdResult<()> {
+    mutate_store(|| Ok((path.to_path_buf(), true)), |store| {
+        set_last_used(store, config, preset_id);
+        Ok(())
+    })
+}
+
+fn set_last_used(store: &mut PresetStore, config: &ServerConfig, preset_id: Option<String>) {
+    let mut per_model = store.last_used.take().map(|last| last.per_model).unwrap_or_default();
+    per_model.insert(config.model_path.clone(), LaunchOptions::of(config));
+    store.last_used = Some(LastUsed { config: config.clone(), preset_id, per_model });
 }
 
 fn new_id() -> String {
@@ -440,6 +522,72 @@ mod tests {
         let replaced: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "fancy"}))].into();
         update_preset_at(loc, "a".into(), "A2".into(), config, Some(replaced), false, |_| Ok(None)).unwrap();
         assert_eq!(read()["presets"][0]["extensions"]["example.policy"]["flavor"], "fancy");
+    }
+
+    fn config_for(model: &str, extra: serde_json::Value) -> ServerConfig {
+        let mut value = serde_json::json!({"model_path": model, "host": "127.0.0.1", "port": 8080});
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn last_used_records_config_and_per_model_options() {
+        let dir = TempDir::new("last-used");
+        let path = dir.path().join("presets.json");
+        let a = config_for("a.gguf", serde_json::json!({"ctx_size": 8192}));
+        let b = config_for("b.gguf", serde_json::json!({"threads": 4}));
+        record_last_used_at(&path, &a, None).unwrap();
+        record_last_used_at(&path, &b, Some("p1".into())).unwrap();
+        let last = load_store_at(&path, true).unwrap().last_used.unwrap();
+        assert_eq!(last.config.model_path, "b.gguf");
+        assert_eq!(last.preset_id.as_deref(), Some("p1"));
+        assert_eq!(last.per_model["a.gguf"].ctx_size, Some(8192));
+        assert_eq!(last.per_model["b.gguf"].threads, Some(4));
+    }
+
+    #[test]
+    fn last_used_survives_preset_writes_clears_and_old_files() {
+        let dir = TempDir::new("last-used-keep");
+        let path = dir.path().join("presets.json");
+        std::fs::write(&path, r#"{"presets":[],"default_id":null}"#).unwrap();
+        assert!(load_store_at(&path, false).unwrap().last_used.is_none(), "an old file loads");
+        record_last_used_at(&path, &config_for("a.gguf", serde_json::json!({})), Some("fixture".into())).unwrap();
+        create_preset_at(|| Ok((path.clone(), true)), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        assert!(load_store_at(&path, false).unwrap().last_used.is_some(), "a preset create keeps it");
+        clear_store_at(|| Ok((path.clone(), true))).unwrap();
+        let store = load_store_at(&path, false).unwrap();
+        assert!(store.presets.is_empty());
+        let last = store.last_used.expect("Clear all presets keeps the record");
+        assert_eq!(last.preset_id, None, "but forgets the cleared setup");
+    }
+
+    #[test]
+    fn a_malformed_last_used_record_reads_as_none_and_the_store_still_loads() {
+        let dir = TempDir::new("last-used-malformed");
+        let path = dir.path().join("presets.json");
+        let preset = r#"{"id":"a","name":"A","model_path":"/m/a.gguf","host":"127.0.0.1","port":8080,"created_at":1}"#;
+        for bad in [
+            r#""not a record""#,
+            r#"{"preset_id":null,"per_model":{}}"#,
+            r#"{"config":{"model_path":"/m/a.gguf","host":"127.0.0.1","port":8080},"preset_id":null,"per_model":{"/m/a.gguf":{"ctx_size":"big"}}}"#,
+            r#"{"config":{"model_path":"/m/a.gguf","host":"127.0.0.1","port":"x"},"preset_id":null,"per_model":{}}"#,
+            "null",
+        ] {
+            fs::write(&path, format!(r#"{{"presets":[{preset}],"default_id":"a","last_used":{bad}}}"#)).unwrap();
+            let store = load_store_at(&path, false).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert!(store.last_used.is_none(), "{bad}");
+            assert_eq!((store.presets.len(), store.default_id.as_deref()), (1, Some("a")), "{bad}");
+            assert!(!store.other.contains_key("last_used"), "{bad}: not kept as an unknown field");
+        }
+        // The next write replaces the bad record.
+        record_last_used_at(&path, &config_for("/m/a.gguf", serde_json::json!({})), None).unwrap();
+        assert_eq!(load_store_at(&path, false).unwrap().last_used.unwrap().config.model_path, "/m/a.gguf");
+    }
+
+    #[test]
+    fn a_store_without_last_used_serializes_as_before() {
+        let store: PresetStore = serde_json::from_str(r#"{"presets":[],"default_id":null}"#).unwrap();
+        assert_eq!(serde_json::to_value(&store).unwrap(), serde_json::json!({"presets":[],"default_id":null}));
     }
 
     #[test]
