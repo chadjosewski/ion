@@ -53,7 +53,11 @@ const entries = (...ids) => ids.map((id) => ({ id, config: cfg(`/m/${id}.gguf`) 
 { const h = harness(); h.q.setConfigs(entries("B")); const seen = []; h.q.subscribe(() => seen.push(h.q.answer("B")));
   h.q.setConfigs(entries("D")); h.calls[0].resolve(base); await h.settle();
   assert.equal(h.q.answer("B"), null); assert.ok(seen.every((a) => a === null));
-  assert.equal(h.calls.at(-1).config.model_path, "/m/D.gguf"); }
+  assert.equal(h.calls.at(-1).config.model_path, "/m/D.gguf");
+  assert.equal(seen.length, 0, "B's dropped answer notifies nobody"); assert.equal(h.q.answer("D"), null, "D is not answered yet");
+  h.calls[1].resolve(base); await h.settle();
+  assert.equal(seen.length, 1, "D's answer notifies"); assert.equal(seen[0], null, "never an answer under B");
+  assert.equal(h.q.answer("D").check.outcome, "admit"); }
 // revision keeps answers
 { const h = harness(); h.q.setRevision("r1", false); h.q.setConfigs(entries("A")); h.calls[0].resolve(base); await h.settle();
   h.q.setRevision("r2", false); assert.equal(h.q.answer("A").revision, "r1");
@@ -123,6 +127,16 @@ const entries = (...ids) => ids.map((id) => ({ id, config: cfg(`/m/${id}.gguf`) 
   let notes = 0; h.q.subscribe(() => { notes += 1; });
   h.q.setRevision("r1", false); h.q.setConfigs(entries("A")); await h.settle();
   assert.equal(h.calls.length, 1); assert.equal(notes, 0); }
+// a subscriber is notified when an answer arrives, on recheck and on setRevision, and sees the new state
+{ const h = harness(); h.q.setRevision("r1", false); h.q.setConfigs(entries("A"));
+  const seen = []; h.q.subscribe(() => seen.push({ answer: h.q.answer("A"), pending: h.q.pending("A") }));
+  h.at(10); h.calls[0].resolve(base); await h.settle();
+  assert.equal(seen.length, 1, "an answer notifies"); assert.equal(seen[0].answer.checkedAt, 10);
+  h.q.recheck("A"); assert.equal(seen.length, 2, "a recheck notifies"); assert.equal(seen[1].pending, true);
+  h.at(20); h.calls[1].resolve(base); await h.settle();
+  assert.equal(seen.length, 3); assert.equal(seen[2].pending, false); assert.equal(seen[2].answer.checkedAt, 20);
+  h.q.setRevision("r2", false); assert.equal(seen.length, 4, "a new revision notifies"); assert.equal(seen[3].answer.revision, "r1");
+  h.q.setRevision("r2", true); assert.equal(seen.length, 5, "a change of replacingCurrent notifies"); assert.equal(seen[4].answer, null); }
 // a changed configuration loses its answer and is checked again
 { const h = harness(); h.q.setConfigs(entries("A")); h.calls[0].resolve(base); await h.settle();
   h.q.setConfigs([{ id: "A", config: cfg("/m/other.gguf") }]); assert.equal(h.q.answer("A"), null);
