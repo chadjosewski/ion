@@ -81,6 +81,9 @@ as universal defaults. Desktop-aware automatic margins remain later work.
 From `desktop/`, run `npm run build` and `npm run tauri build`. From
 `desktop/src-tauri/`, run `cargo test --locked`. Keep lockfiles and the declared
 Rust version; toolchain changes need separate release-hardening verification.
+Hosted CI (`.github/workflows/ci.yml`) runs `npm run build`, `npm test` and
+`cargo test --locked` on Windows, Linux and macOS for every pull request and push
+to `main`, and `desktop/scripts/check-launch-policy.sh` on Linux and macOS.
 Console behavior must be observed on a release build. Raw process, account,
 model and GPU evidence belongs outside this repository.
 
