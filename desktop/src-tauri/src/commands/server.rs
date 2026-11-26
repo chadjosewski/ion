@@ -25,6 +25,7 @@ use crate::{HerdError, HerdResult};
 pub(crate) mod linux_probe;
 #[cfg(any(windows, target_os = "linux"))]
 mod pinned_http;
+pub(crate) mod setup;
 #[cfg(windows)]
 mod windows_probe;
 #[cfg(windows)]
@@ -684,15 +685,21 @@ impl From<pipeline::Checked> for LaunchCheck {
     }
 }
 
-/// `check_launch` on `slot`'s server: with `replacing_current` set, the
-/// running server counts as the one the launch replaces, which is what a
-/// restart would decide. It only reads the slot; nothing starts or stops.
+/// `check_launch` on `slot`'s server: Herd's setup checks first, whose
+/// refusal ends the check before any provider is asked. With
+/// `replacing_current` set, the running server counts as the one the launch
+/// replaces, which is what a restart would decide. It only reads the slot;
+/// nothing starts or stops.
 pub(crate) async fn check_launch_in(
     ext: &crate::launch_policy::Extensions,
     slot: &Mutex<ServerSlot>,
+    setup: &setup::Setup,
     config: ServerConfig,
     replacing_current: bool,
 ) -> HerdResult<LaunchCheck> {
+    if let Some(refusal) = setup.refusal(&config, slot).await? {
+        return Ok(pipeline::Checked::only(refusal).into());
+    }
     let replacing = if replacing_current { slot.lock().await.replaced() } else { None };
     Ok(check_config_detailed(ext, config, Purpose::Check, replacing).await?.into())
 }
@@ -707,7 +714,7 @@ pub async fn check_launch(
     config: ServerConfig,
     replacing_current: Option<bool>,
 ) -> HerdResult<LaunchCheck> {
-    check_launch_in(&state.extensions, &state.server, config, replacing_current == Some(true)).await
+    check_launch_in(&state.extensions, &state.server, &state.setup, config, replacing_current == Some(true)).await
 }
 
 /// What tells the desktop to check an unchanged launch again: a key that
@@ -2056,7 +2063,8 @@ mod tests {
         let config = slot.lock().await.current.as_ref().unwrap().config.clone();
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         for replacing in [true, false] {
-            let check = check_launch_in(&ext, &slot, config.clone(), replacing).await.unwrap();
+            // Herd's own server holds 8080, so the port is not probed.
+            let check = check_launch_in(&ext, &slot, &fine_setup(), config.clone(), replacing).await.unwrap();
             // With no provider nothing is resolved: free Herd shows nothing new.
             assert_eq!(serde_json::to_value(&check).unwrap(),
                 serde_json::json!({"outcome": "admit", "transient": false, "blocks_save": false, "headline": "", "findings": [], "actions": [], "working": [], "applied": []}));
@@ -2067,6 +2075,102 @@ mod tests {
         assert!(handle.kill_tx.is_some() && handle.phase == ServerPhase::Ready);
         assert!(matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)), "no stop was requested");
         assert_eq!(guard.replaced().map(|server| server.server_id), Some(7), "a restart would replace the running server");
+    }
+
+    fn fine_setup() -> setup::Setup { setup::Setup::new(setup::SetupReads::fine()) }
+    fn config_on(host: &str, port: u16) -> ServerConfig {
+        serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": host, "port": port})).unwrap()
+    }
+    fn setup_limit(check: &LaunchCheck) -> Option<&str> {
+        check.decision.findings.first().and_then(|f| f.limit.as_deref())
+    }
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn free_herd_checks_the_setup_and_admits_a_clean_one() {
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let port = free_port();
+        let clean = check_launch_in(&ext, &slot, &fine_setup(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(clean.decision, Decision::admit());
+        let missing = setup::Setup::new(setup::SetupReads {
+            engine: |_| Ok(Some(setup::Problem::Engine { field: "engine", text: "llama-server not found.".into() })),
+            ..setup::SetupReads::fine()
+        });
+        let check = check_launch_in(&ext, &slot, &missing, config_on("127.0.0.1", port), false).await.unwrap();
+        assert!(check.decision.is_refusal() && !check.decision.transient && !check.decision.blocks_save);
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
+        assert_eq!(check.decision.findings[0].text, "llama-server not found.");
+        assert!(check.applied.is_empty() && check.launch.is_none());
+    }
+
+    struct Counts(Arc<std::sync::atomic::AtomicUsize>);
+    impl crate::launch_policy::Provider for Counts { fn extension_id(&self) -> &str { "example.counts" } fn surface_version(&self) -> u32 { 3 } }
+    impl crate::launch_policy::Admission for Counts {
+        fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Decision::admit()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_setup_problem_refuses_before_any_provider_is_asked() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy().with_admission(Arc::new(Counts(calls.clone())));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let check = check_launch_in(&ext, &Mutex::new(ServerSlot::default()), &fine_setup(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(check.decision.findings[0].field, "port");
+        assert_eq!(check.decision.findings[0].value.as_deref(), Some(format!("127.0.0.1:{port}").as_str()));
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no provider is asked about a launch that cannot start");
+    }
+
+    #[tokio::test]
+    async fn the_port_of_herds_own_server_is_never_a_setup_problem() {
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let (slot, _kill, _exited) = running_slot();
+        slot.lock().await.current.as_mut().unwrap().config.port = port;
+        for replacing in [true, false] {
+            let check = check_launch_in(&ext, &slot, &fine_setup(), config_on("127.0.0.1", port), replacing).await.unwrap();
+            assert_eq!(check.decision, Decision::admit(), "replacing {replacing}");
+        }
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let check = check_launch_in(&ext, &slot, &fine_setup(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP), "another program's port still is");
+    }
+
+    #[tokio::test]
+    async fn setup_checks_report_the_first_problem_a_start_would_meet() {
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let key: fn(&ServerConfig) -> HerdResult<Option<setup::Problem>> = |_| Ok(Some(setup::Problem::Key { field: "extra_args", text: "key".into() }));
+        let engine: fn(&ServerConfig) -> HerdResult<Option<setup::Problem>> = |_| Ok(Some(setup::Problem::Engine { field: "engine", text: "engine".into() }));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let text = |check: LaunchCheck| check.decision.findings[0].text.clone();
+        let both = setup::Setup::new(setup::SetupReads { remote_key: key, engine });
+        assert_eq!(text(check_launch_in(&ext, &slot, &both, config_on("127.0.0.1", port), false).await.unwrap()), "key");
+        let engine_only = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
+        let check = check_launch_in(&ext, &slot, &engine_only, config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(check.decision.findings[0].field, "port", "the port comes before the engine");
+        drop(taken);
+        let after = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
+        assert_eq!(text(check_launch_in(&ext, &slot, &after, config_on("127.0.0.1", port), false).await.unwrap()), "engine");
+        let unsplittable = setup::Setup::new(setup::SetupReads {
+            engine: |_| Err(HerdError::Server("Extra arguments in Settings have an unclosed quote.".into())),
+            ..setup::SetupReads::fine()
+        });
+        assert!(check_launch_in(&ext, &slot, &unsplittable, config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");
+        let remote = check_launch_in(&ext, &slot, &fine_setup(), config_on("0.0.0.0", free_port()), false).await.unwrap();
+        assert_eq!(remote.decision.is_refusal(), cfg!(target_os = "macos"), "MLX serves only on loopback");
     }
 
     #[tokio::test]

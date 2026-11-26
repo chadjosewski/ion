@@ -21,7 +21,6 @@ pub enum HerdError {
 
 impl HerdError {
     /// The message without the variant prefix that `Display` adds.
-    #[allow(dead_code)] // Called by check_launch's setup checks.
     pub(crate) fn detail(&self) -> String {
         match self {
             HerdError::System(m) | HerdError::Server(m) => m.clone(),

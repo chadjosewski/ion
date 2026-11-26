@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use tokio::sync::{oneshot, watch, Mutex};
 
+use crate::commands::server::setup::{Setup, SetupReads};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer, StopReason};
 
@@ -242,6 +243,8 @@ pub struct AppState {
     pub(crate) extensions: Extensions,
     /// `launch_recheck`'s engine revision reads, one at a time.
     pub(crate) engine_reads: Arc<crate::commands::server::EngineReads>,
+    /// The setup checks `check_launch` runs before any provider.
+    pub(crate) setup: Setup,
 }
 
 impl AppState {
@@ -252,6 +255,7 @@ impl AppState {
             stop_lock: Mutex::new(()),
             extensions,
             engine_reads: Arc::default(),
+            setup: Setup::new(SetupReads::system()),
         }
     }
 }

@@ -65,7 +65,7 @@ pub(crate) fn validate_launch(config: &ServerConfig, confirmed: bool) -> HerdRes
 /// extra arguments, then the launch's own. `None` when the check has nothing
 /// to verify: on Windows and Linux, words without a key option.
 #[cfg(not(target_os = "macos"))]
-fn explicit_key_args(
+pub(crate) fn explicit_key_args(
     config: &ServerConfig,
     settings_extra: Option<&str>,
 ) -> HerdResult<Option<Vec<String>>> {
@@ -89,7 +89,6 @@ fn explicit_key_args(
 
 /// Why Herd never serves on `host`, if it does not: MLX serves on loopback
 /// only, so on macOS every other address is a problem.
-#[allow(dead_code)] // Called by check_launch's setup checks.
 pub(crate) fn bind_problem(host: &str) -> Option<String> {
     admission(host, true, cfg!(target_os = "macos"))
         .err()
@@ -101,7 +100,6 @@ pub(crate) fn bind_problem(host: &str) -> Option<String> {
 /// `Ok(None)` on loopback, on macOS (`bind_problem` covers it), and on
 /// Windows and Linux when the arguments carry no key option, since Herd then
 /// adds its own key file. Arguments that cannot be split stay an error.
-#[allow(dead_code)] // Called by check_launch's setup checks.
 pub(crate) fn remote_key_problem(
     config: &ServerConfig,
     settings_extra: Option<&str>,

@@ -634,22 +634,18 @@ fn setup_text(text: &str) -> String {
 }
 
 /// The engine program cannot be found or trusted. `field` is `settings/llama_server_path` for a Settings path, else `engine`.
-#[allow(dead_code)] // Called by check_launch's setup checks.
 pub(crate) fn setup_engine_unavailable(field: &str, text: &str) -> Decision {
     setup_refusal("Herd cannot find an engine program it can run, so it starts no server.", field, None, text)
 }
 /// Herd never serves on `host`, or `host` is not an address of this computer.
-#[allow(dead_code)] // Called by check_launch's setup checks.
 pub(crate) fn setup_bind_unavailable(host: &str, text: &str) -> Decision {
     setup_refusal("Herd cannot serve on this address, so it does not start this launch.", "host", Some(host), text)
 }
 /// Herd's key check fails: on `extra_args` for the launch's own key option, on `engine` for Herd's key file.
-#[allow(dead_code)] // Called by check_launch's setup checks.
 pub(crate) fn setup_key_unverified(field: &str, text: &str) -> Decision {
     setup_refusal("Herd cannot verify the engine API key for this launch, so it does not start it.", field, None, text)
 }
 /// Something already owns `endpoint` (`host:port`).
-#[allow(dead_code)] // Called by check_launch's setup checks.
 pub(crate) fn setup_port_taken(endpoint: &str, text: &str) -> Decision {
     setup_refusal("Something else already uses this port, so Herd cannot start a server on it.", "port", Some(endpoint), text)
 }
