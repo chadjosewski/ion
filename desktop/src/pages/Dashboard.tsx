@@ -2,9 +2,8 @@ import { useEffect, useState } from "react";
 import { api, type HardwareInfo } from "../api/tauri";
 import { serverDisplay, useAppStore } from "../store/appStore";
 import { HardwareCard } from "../components/HardwareCard";
+import { HARDWARE_POLL_MS } from "../components/HardwareLine";
 import { StatusHero } from "../components/StatusHero";
-
-const HARDWARE_POLL_MS = 5000;
 
 export function Dashboard() {
   const status = useAppStore((s) => s.serverStatus);
