@@ -222,6 +222,13 @@ impl Drop for SecurityDescriptor {
 
 /// True only for the exact descriptor `create` gives: owner the user, DACL protected,
 /// one ACCESS_ALLOWED ACE (flags 0) for the user with mask LAUNCHER_ACCESS.
+//
+// These checks, and the `SecurityDescriptor` guard above, repeat `validate_acl`
+// and `LocalAllocation` in `engine_key/windows.rs`. The two differ on purpose:
+// this one reads a kernel object, requires the exact mask and answers with a
+// bool; that one reads a file, tests the read bit and names the failed stage.
+// A correction to the descriptor or ACE bounds checks in one belongs in the
+// other.
 fn trusted_event(handle: HANDLE, user: &CurrentUser) -> HerdResult<bool> {
     let mut owner = null_mut();
     let mut dacl: *mut ACL = null_mut();
