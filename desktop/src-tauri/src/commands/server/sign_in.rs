@@ -435,6 +435,7 @@ mod tests {
         assert_eq!(recognise(&engine, &expected, now, || Some(None), unalive), proof(Some(false)), "the task is not running, or has not exactly one instance: kept as not the sign-in engine");
         assert_eq!(recognise(&engine, &expected, now, || None, unalive), proof(None), "an unreadable scheduler is kept as unread, for the back-off");
         assert_eq!(recognise(&engine, &expected, now, || Some(Some(30)), || false), proof(Some(false)), "the launcher exited during the scheduler call");
+        assert_eq!(recognise(&listener(r"C:\engines\llama-server.exe", Some(Parent { birth: Some(7), ..launcher.clone() })), &expected, now, || Some(Some(30)), alive), proof(Some(true)), "a parent created at the engine's own tick is no later than it");
         let asked = std::cell::Cell::new(false);
         assert_eq!(recognise(&engine, &expected, now, || { asked.set(true); Some(Some(30)) }, || { assert!(asked.get(), "liveness is read after the scheduler answers"); true }), proof(Some(true)));
         let unasked = || -> Option<Option<u32>> { panic!("a process that is not the task's engine asks no scheduler") };

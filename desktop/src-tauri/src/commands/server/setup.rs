@@ -225,13 +225,7 @@ fn system_engine(config: &ServerConfig) -> HerdResult<Option<Problem>> {
     let settings = crate::commands::settings::get_settings_sync()?;
     let configured = settings.llama_server_path.as_deref();
     if let Err(e) = crate::engine::llamacpp::resolve_llama_server(configured) {
-        // A blank Settings path is not set: the search found nothing.
-        let field = if configured.is_some_and(|p| !p.trim().is_empty()) {
-            "settings/llama_server_path"
-        } else {
-            "engine"
-        };
-        return Ok(Some(Problem::Engine { field, text: e.detail() }));
+        return Ok(Some(Problem::Engine { field: engine_field(configured), text: e.detail() }));
     }
     #[cfg(any(windows, target_os = "linux"))]
     if crate::net::explicit_key_args(config, settings.extra_args.as_deref())?.is_none() {
@@ -242,6 +236,17 @@ fn system_engine(config: &ServerConfig) -> HerdResult<Option<Problem>> {
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = config;
     Ok(None)
+}
+
+/// The field an engine problem marks: the Settings path when one is set,
+/// else `engine`. A blank Settings path is not set: the search found nothing.
+#[cfg(not(target_os = "macos"))]
+fn engine_field(configured: Option<&str>) -> &'static str {
+    if configured.is_some_and(|p| !p.trim().is_empty()) {
+        "settings/llama_server_path"
+    } else {
+        "engine"
+    }
 }
 
 /// MLX's Python environment.
@@ -278,5 +283,30 @@ mod tests {
         assert!(holds_address(&engine("127.0.0.1"), "::", 8080), "a launch on every address meets the engine");
         assert!(!holds_address(&engine("127.0.0.1"), "127.0.0.2", 8080), "another address on the same port");
         assert!(!holds_address(&engine("127.0.0.1"), "127.0.0.1", 8081), "another port");
+    }
+
+    #[tokio::test]
+    async fn a_check_remembers_a_port_as_free_only_when_it_accepted_nothing() {
+        // A child another test forked meanwhile would keep `held` bound after the drop.
+        let _no_forks = super::super::FORKS.write().await;
+        let setup = Setup::new(SetupReads::fine());
+        let slot = Mutex::new(ServerSlot::default());
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
+        assert!(setup.refusal(&config, &slot, None).await.unwrap().is_some(), "a taken port is a setup problem");
+        assert!(!setup.free_at("127.0.0.1", port, Instant::now()), "a taken port is not remembered as free");
+        drop(held);
+        assert!(setup.refusal(&config, &slot, None).await.unwrap().is_none());
+        assert!(setup.free_at("127.0.0.1", port, Instant::now()), "a port that accepted nothing is remembered, briefly");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_engine_problem_marks_the_settings_path_only_when_one_is_set() {
+        for blank in [None, Some(""), Some("  ")] {
+            assert_eq!(engine_field(blank), "engine", "{blank:?}");
+        }
+        assert_eq!(engine_field(Some("C:\\e\\llama-server.exe")), "settings/llama_server_path");
     }
 }

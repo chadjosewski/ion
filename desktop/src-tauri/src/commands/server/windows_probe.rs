@@ -762,5 +762,29 @@ mod tests {
         let port = every.local_addr().unwrap().port();
         assert_eq!(listener_owner("0.0.0.0", port).unwrap(), Some(std::process::id()), "a preset on every address");
         assert_eq!(listener_owner("127.0.0.1", port).unwrap(), Some(std::process::id()), "every address covers loopback");
+        // The IPv6 table, for a computer with IPv6 loopback.
+        if let Ok(six) = std::net::TcpListener::bind("[::1]:0") {
+            let port = six.local_addr().unwrap().port();
+            for host in ["::1", "[::1]", "localhost"] {
+                assert_eq!(listener_owner(host, port).unwrap(), Some(std::process::id()), "{host}");
+            }
+            assert_eq!(listener_owner("127.0.0.1", port).unwrap(), None, "an IPv6 loopback listener is not on 127.0.0.1");
+        }
+    }
+
+    #[test]
+    fn the_parent_of_a_child_is_this_process() {
+        let _forks = crate::commands::server::FORKS.blocking_read();
+        // `set /p` waits on its standard input, so the child runs until it closes.
+        let mut child = std::process::Command::new(crate::process::system32("cmd.exe").unwrap())
+            .args(["/D", "/C", "set /p _="])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let parent = parent_pid(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(parent.unwrap(), Some(std::process::id()), "a child names this process as its parent");
     }
 }
