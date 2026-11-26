@@ -101,6 +101,32 @@ fn utf16_file(text: &str) -> Vec<u8> {
         .collect()
 }
 
+pub(crate) const GRACEFUL_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+pub(crate) const END_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopPath {
+    Graceful,
+    Ended,
+}
+
+/// Asks the launcher to stop and waits for the task to leave Queued or
+/// Running; ends the task when no launcher was signalled or it did not stop.
+pub(crate) fn stop_in_order(
+    signal: impl FnOnce() -> HerdResult<bool>,
+    mut stopped_within: impl FnMut(std::time::Duration) -> HerdResult<bool>,
+    end: impl FnOnce() -> HerdResult<()>,
+) -> HerdResult<StopPath> {
+    if matches!(signal(), Ok(true)) && stopped_within(GRACEFUL_STOP_WAIT)? {
+        return Ok(StopPath::Graceful);
+    }
+    end()?;
+    if stopped_within(END_WAIT)? {
+        return Ok(StopPath::Ended);
+    }
+    Err(invalid("the task has not stopped within five seconds; its binding was retained. Refresh status before retrying"))
+}
+
 #[cfg(windows)]
 pub(crate) mod windows {
     use super::*;
@@ -478,22 +504,39 @@ $principalSid=Resolve-HerdPrincipalSid $definition.Principal.UserId;
     }
 
     fn end_and_wait(name: &str, binding: &Binding, identity: &Identity) -> HerdResult<()> {
-        task_ok(&["/end", "/tn", name])?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        stop_in_order(
+            || {
+                crate::launcher_stop::current_event_name()
+                    .and_then(|event| crate::launcher_stop::signal(&event))
+                    .map(|sent| sent == crate::launcher_stop::Signalled::Sent)
+            },
+            |within| stopped_within(name, binding, identity, within),
+            || task_ok(&["/end", "/tn", name]),
+        )
+        .map(|_| ())
+    }
+
+    fn stopped_within(
+        name: &str,
+        binding: &Binding,
+        identity: &Identity,
+        within: Duration,
+    ) -> HerdResult<bool> {
+        let deadline = Instant::now() + within;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(invalid("the task has not stopped within five seconds; its binding was retained. Refresh status before retrying"));
+                return Ok(false);
             }
             let info = query_timed(name, remaining)?;
             if !info.exists {
-                return Ok(());
+                return Ok(true);
             }
             if !owned(&info, binding, identity) {
                 return Err(invalid("the task ownership changed while stopping; inspect Task Scheduler before retrying"));
             }
             if !matches!(info.state, 2 | 4) {
-                return Ok(());
+                return Ok(true);
             }
             std::thread::sleep(
                 Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
@@ -721,5 +764,83 @@ mod tests {
         assert!(text.contains("p&lt;&amp;\\&quot;x"));
         assert!(xml("C:\\herd.exe\n", "p1", "S-1-5-21-1").is_err());
         assert!(xml("C:\\herd.exe", "p1", "bad-sid").is_err());
+    }
+    fn stop_with(
+        signal: HerdResult<bool>,
+        stops: &[bool],
+        end: HerdResult<()>,
+    ) -> (HerdResult<StopPath>, Vec<std::time::Duration>, bool) {
+        let (mut waits, mut ended, mut answers) = (Vec::new(), false, stops.iter().copied());
+        let path = stop_in_order(
+            || signal,
+            |d| {
+                waits.push(d);
+                Ok(answers.next().unwrap_or(false))
+            },
+            || {
+                ended = true;
+                end
+            },
+        );
+        (path, waits, ended)
+    }
+    const S12: std::time::Duration = std::time::Duration::from_secs(12);
+    const S5: std::time::Duration = std::time::Duration::from_secs(5);
+    #[test]
+    fn stop_asks_the_launcher_first_and_never_ends_a_task_that_stopped() {
+        assert_eq!((GRACEFUL_STOP_WAIT, END_WAIT), (S12, S5));
+        let (path, waits, ended) = stop_with(Ok(true), &[true], Ok(()));
+        assert_eq!(path.unwrap(), StopPath::Graceful);
+        assert_eq!(waits, [S12]);
+        assert!(!ended);
+    }
+    #[test]
+    fn a_launcher_that_does_not_stop_in_twelve_seconds_is_ended() {
+        let (path, waits, ended) = stop_with(Ok(true), &[false, true], Ok(()));
+        assert_eq!(path.unwrap(), StopPath::Ended);
+        assert_eq!(waits, [S12, S5]);
+        assert!(ended);
+    }
+    #[test]
+    fn no_event_or_a_failed_signal_ends_the_task_at_once() {
+        for signal in [Ok(false), Err(invalid("x"))] {
+            let (path, waits, ended) = stop_with(signal, &[true], Ok(()));
+            assert_eq!(path.unwrap(), StopPath::Ended);
+            assert_eq!(waits, [S5]);
+            assert!(ended);
+        }
+    }
+    #[test]
+    fn an_ownership_change_while_waiting_is_an_error_and_ends_nothing() {
+        let mut ended = false;
+        let path = stop_in_order(
+            || Ok(true),
+            |_| {
+                Err(invalid("the task ownership changed while stopping; inspect Task Scheduler before retrying"))
+            },
+            || {
+                ended = true;
+                Ok(())
+            },
+        );
+        assert!(path.unwrap_err().to_string().contains("ownership changed"));
+        assert!(!ended);
+    }
+    #[test]
+    fn a_failed_end_or_a_task_that_never_stops_keeps_todays_errors() {
+        let (path, waits, _) = stop_with(
+            Ok(true),
+            &[false],
+            Err(invalid("schtasks failed with exit code Some(1)")),
+        );
+        assert!(path.unwrap_err().to_string().contains("schtasks failed"));
+        assert_eq!(waits, [S12]);
+        let (path, waits, ended) = stop_with(Ok(false), &[false], Ok(()));
+        assert!(path
+            .unwrap_err()
+            .to_string()
+            .contains("has not stopped within five seconds; its binding was retained"));
+        assert_eq!(waits, [S5]);
+        assert!(ended);
     }
 }
