@@ -1213,23 +1213,49 @@ pub(crate) async fn port_in_use(host: &str, port: u16) -> bool {
     accepts || bind_in_use(host, port).await
 }
 
-/// Whether binding host:port fails with AddrInUse, as a listener bind would
-/// report it (for every address `host` resolves to, the last error counts).
+/// Whether binding host:port fails with AddrInUse (`bind_probe`).
+async fn bind_in_use(host: &str, port: u16) -> bool {
+    bind_probe(host, port).await == BindProbe::InUse
+}
+
+/// What binding host:port shows, as a listener bind would report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindProbe {
+    /// An address `host` resolves to can be bound.
+    Free,
+    /// Something already owns the port (AddrInUse).
+    InUse,
+    /// `host` is not an address of this computer (AddrNotAvailable), or it
+    /// cannot be looked up.
+    NotHere,
+    /// The lookup timed out, or the bind failed for another reason.
+    Unknown,
+}
+
+/// Bind host:port for every address `host` resolves to: the first that binds
+/// is `Free`, otherwise the last error counts. A lookup error, or a lookup
+/// with no address, is `NotHere`; a lookup timeout is `Unknown`.
 /// The socket is bound but never listens: a listening socket on a LAN address
 /// can make the macOS firewall ask whether Herd may accept connections.
-async fn bind_in_use(host: &str, port: u16) -> bool {
+pub(crate) async fn bind_probe(host: &str, port: u16) -> BindProbe {
     let lookup = tokio::net::lookup_host((bare_host(host), port));
-    let Ok(Ok(addrs)) = tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await else {
-        return false;
+    let addrs = match tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(_)) => return BindProbe::NotHere,
+        Err(_) => return BindProbe::Unknown,
     };
-    let mut in_use = false;
+    let mut probe = BindProbe::NotHere;
     for addr in addrs {
-        match bind_only(addr) {
-            Ok(()) => return false,
-            Err(e) => in_use = e.kind() == io::ErrorKind::AddrInUse,
-        }
+        probe = match bind_only(addr) {
+            Ok(()) => return BindProbe::Free,
+            Err(e) => match e.kind() {
+                io::ErrorKind::AddrInUse => BindProbe::InUse,
+                io::ErrorKind::AddrNotAvailable => BindProbe::NotHere,
+                _ => BindProbe::Unknown,
+            },
+        };
     }
-    in_use
+    probe
 }
 
 fn bind_only(addr: SocketAddr) -> io::Result<()> {
@@ -1978,6 +2004,19 @@ mod tests {
         assert!(port_in_use("127.0.0.1", port).await);
         drop(holder);
         assert!(!port_in_use("127.0.0.1", port).await);
+    }
+
+    #[tokio::test]
+    async fn the_bind_probe_tells_a_taken_port_from_an_address_not_on_this_computer() {
+        // A child another test forked meanwhile would keep `listener` bound after the drop.
+        let _no_forks = FORKS.write().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::InUse);
+        drop(listener);
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Free);
+        // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it.
+        assert_eq!(bind_probe("192.0.2.1", port).await, BindProbe::NotHere);
     }
 
     #[tokio::test]

@@ -19,6 +19,17 @@ pub enum HerdError {
     Cancelled,
 }
 
+impl HerdError {
+    /// The message without the variant prefix that `Display` adds.
+    #[allow(dead_code)] // Called by check_launch's setup checks.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            HerdError::System(m) | HerdError::Server(m) => m.clone(),
+            _ => self.to_string(),
+        }
+    }
+}
+
 pub type HerdResult<T> = Result<T, HerdError>;
 
 impl Serialize for HerdError {
