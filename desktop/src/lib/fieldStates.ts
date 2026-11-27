@@ -80,8 +80,9 @@ export function blankFieldsNote(base: string, features: LaunchPolicyFeatures | n
     : base;
 }
 
-/** Whether a launch form checks a restart while Herd runs a server: only when a registered
- *  provider checks launches. Free Herd runs no check then, as before. */
+/** Whether a launch form shows the restart preview while Herd runs a server: only when a
+ *  registered provider checks launches. Home does not call it: its top card is checked as a
+ *  replacement in free Herd too. */
 export function showsRestartPreview(features: LaunchPolicyFeatures | null | undefined): boolean {
   return features?.checks_launches === true;
 }

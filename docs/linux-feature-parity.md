@@ -14,7 +14,7 @@ Model deletion uses inline confirmation. If a preset, the default preset or an i
 
 Active use is a stronger restriction: the backend refuses deletion when Herd is starting, serving or stopping that model, when a recognized external inference server is serving it, or while any model download is active. Split GGUF shards are treated as one model. External process detection depends on the operating system exposing its command line; an advisory usage check cannot prevent another process from starting afterward. The backend repeats the active-use check at deletion time.
 
-## Dashboard and chat
+## Server controls and chat
 
 The server controls now perform their displayed actions; they are on Home's top card, which has since replaced the Dashboard. Home's hardware line refreshes its memory readings every five seconds while Home is open and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
 

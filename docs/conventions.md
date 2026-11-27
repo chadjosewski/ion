@@ -57,9 +57,9 @@ The existing Roaming `paths.json` bootstrap and user-selected settings/preset
 locations remain authoritative. Never remove that bootstrap as a migration
 shortcut. Models can remain on UNC storage; mapped drive letters may be absent
 at sign-in. Engine keys never travel through IPC, URLs or literal process
-arguments. The one exception is **Copy API key**: on the user's click the
-backend puts Herd's own engine key on the system clipboard and returns only a
-status; clipboard history tools may keep it. Managed credential probes verify
+arguments. **Copy API key** is the only way a key leaves Herd's files: on the
+user's click the backend puts Herd's own engine key on the system clipboard
+and returns only a status; clipboard history tools may keep it. Managed credential probes verify
 the same connected engine socket.
 
 The application identifier is `io.github.cjosewski.herd` and publisher is
