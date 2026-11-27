@@ -110,6 +110,8 @@ await work;
 assert.equal(failure.state().status, "error");
 assert.match(failure.render(), /repository access denied/);
 assert.match(failure.render(), /Start download to retry/);
+// The status stays shown with the form closed, so it names + Download, the control that opens it.
+assert.match(failure.render(), /open \+ Download and use Start download to retry/);
 const failedId = failure.state().request_id;
 work = failure.start();
 assert.notEqual(failure.state().request_id, failedId);
@@ -128,6 +130,7 @@ for (const llama of [false, true]) {
   await pending;
   assert.equal(f.state().status, "cancelled");
   assert.match(f.render(), llama ? /resume retained partial files/ : /incomplete MLX files restart/);
+  assert.match(f.render(), /Open \+ Download and start the download again/);
 }
 const unregistered = fixture();
 work = unregistered.start();

@@ -354,13 +354,13 @@ export function DownloadStatus(): JSX.Element | null {
         </div>
       )}
       {download.status === "error" && (
-        <div className="text-xs text-zinc-400 mt-2">Resolve the issue above, then use Start download to retry.</div>
+        <div className="text-xs text-zinc-400 mt-2">Resolve the issue above, then open + Download and use Start download to retry.</div>
       )}
       {download.status === "cancelled" && (
         <div className="text-xs text-zinc-400 mt-2">
           {isLlama
-            ? "Completed files are kept. Start download again to resume retained partial files."
-            : "Completed files are kept. Start download again; incomplete MLX files restart from the beginning."}
+            ? "Completed files are kept. Open + Download and start the download again to resume retained partial files."
+            : "Completed files are kept. Open + Download and start the download again; incomplete MLX files restart from the beginning."}
         </div>
       )}
     </div>
