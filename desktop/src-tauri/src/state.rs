@@ -5,6 +5,7 @@ use tokio::sync::{oneshot, watch, Mutex};
 use crate::commands::server::setup::{Setup, SetupReads};
 use crate::commands::server::sign_in::SignIn;
 use crate::commands::server::ServerConfig;
+use crate::commands::server_log::LogBuffer;
 use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer, StopReason};
 
 /// How a stop ends the server.
@@ -248,6 +249,10 @@ pub struct AppState {
     pub(crate) setup: Setup,
     /// The sign-in task's server, as a switch from it recognises it.
     pub(crate) sign_in: SignIn,
+    /// The last server log lines, for a window that opens mid-run.
+    pub(crate) log: Arc<LogBuffer>,
+    /// The pop-out log window's logical size when it was last closed in this run.
+    pub(crate) log_window_size: std::sync::Mutex<Option<(f64, f64)>>,
 }
 
 impl AppState {
@@ -260,6 +265,8 @@ impl AppState {
             engine_reads: Arc::default(),
             setup: Setup::new(SetupReads::system()),
             sign_in: SignIn::system(),
+            log: Arc::default(),
+            log_window_size: std::sync::Mutex::new(None),
         }
     }
 }

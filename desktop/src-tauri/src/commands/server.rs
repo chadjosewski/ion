@@ -10,6 +10,7 @@ use tokio::net::TcpSocket;
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch, Mutex};
 
+use crate::commands::server_log;
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
@@ -499,8 +500,8 @@ pub async fn start_server(
     }
 
     for note in &resolved.notes {
-        let _ = app.emit(
-            "server://log",
+        server_log::push(
+            &app,
             LogEvent {
                 id: None,
                 stream: "stdout".into(),
@@ -561,6 +562,7 @@ pub async fn start_server(
         exited,
     });
     let _ = app.emit("server://started", slot.snapshot());
+    server_log::push(&app, server_log::herd_event(Some(id), "server process started"));
     // Publish lifecycle ownership before output can arrive at the frontend.
     spawn_log_reader(app.clone(), id, "stdout", stdout);
     spawn_log_reader(app.clone(), id, "stderr", stderr);
@@ -1015,7 +1017,7 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
         let Some(ticket) = ticket else {
             return Ok(());
         };
-        let _ = app.emit("server://stopping", slot.snapshot());
+        emit_stopping(app, &slot);
         ticket
     };
     let mut exited = ticket.exited;
@@ -1050,8 +1052,17 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
     if !slot.fail_stop(ticket.id, message.clone()) {
         return Ok(());
     }
-    let _ = app.emit("server://stopping", slot.snapshot());
+    emit_stopping(app, &slot);
     Err(HerdError::Server(message))
+}
+
+/// Sends `server://stopping` with the slot's state, then Herd's log line: the
+/// stop's error once it has given up, else "stopping server".
+fn emit_stopping(app: &AppHandle, slot: &ServerSlot) {
+    let state = slot.snapshot();
+    let _ = app.emit("server://stopping", &state);
+    let message = state.stop_error.as_deref().unwrap_or("stopping server");
+    server_log::push(app, server_log::herd_event(Some(state.id), message));
 }
 
 async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> bool {
@@ -1099,17 +1110,31 @@ fn spawn_exit_watcher(
             end.signal();
         }
         let _ = exited_tx.send(true);
-        let _ = app.emit(
-            "server://exited",
-            ExitEvent {
-                id,
-                code,
-                signal,
-                message: describe_exit(code, signal, stop_requested, force_killed),
-                stop_reason: slot.last_stop_reason(id),
-            },
-        );
+        let exit = ExitEvent {
+            id,
+            code,
+            signal,
+            message: describe_exit(code, signal, stop_requested, force_killed),
+            stop_reason: slot.last_stop_reason(id),
+        };
+        let _ = app.emit("server://exited", &exit);
+        for line in exit_lines(&exit) {
+            server_log::push(&app, server_log::herd_event(Some(id), &line));
+        }
     });
+}
+
+/// Herd's log lines for an exit: how it ended, then who stopped it when a stop reason is recorded.
+fn exit_lines(exit: &ExitEvent) -> Vec<String> {
+    let mut lines = vec![format!("server process {}", exit.message)];
+    if let Some(reason) = &exit.stop_reason {
+        lines.push(if reason.source.as_deref() == Some("herd") {
+            format!("stopped by Herd: {}", reason.headline)
+        } else {
+            format!("stopped by a launch policy extension: {}", reason.headline)
+        });
+    }
+    lines
 }
 
 /// Stops the owned child and reaps it. A graceful stop on Unix sends SIGTERM
@@ -1252,6 +1277,7 @@ fn spawn_readiness_probe(
                 let mut slot = slot.lock().await;
                 if slot.mark_ready(id) {
                     let _ = app.emit("server://ready", slot.snapshot());
+                    server_log::push(&app, server_log::herd_event(Some(id), "server ready"));
                 }
             }
             ReadyEnd::Failed => {
@@ -1264,8 +1290,8 @@ fn spawn_readiness_probe(
 }
 
 fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
-    let _ = app.emit(
-        "server://log",
+    server_log::push(
+        app,
         LogEvent {
             id: Some(id),
             stream: stream.to_owned(),
@@ -2040,6 +2066,16 @@ mod tests {
         let mut lines = Vec::new();
         read_lines(input, |line| lines.push(line)).await;
         assert_eq!(lines, ["first", "\u{FFFD}\u{FFFD} bad", "last"]);
+    }
+
+    #[test]
+    fn an_exit_logs_how_it_ended_and_who_stopped_it() {
+        let exit = |stop_reason| ExitEvent { id: 1, code: Some(0), signal: None, message: "exited with code 0".into(), stop_reason };
+        assert_eq!(exit_lines(&exit(None)), ["server process exited with code 0"]);
+        let herd = StopReason { source: Some("herd".into()), ..StopReason::new("The engine cannot serve.") };
+        assert_eq!(exit_lines(&exit(Some(herd))), ["server process exited with code 0", "stopped by Herd: The engine cannot serve."]);
+        let provider = StopReason { source: Some("example.watch".into()), ..StopReason::new("Example stop.") };
+        assert_eq!(exit_lines(&exit(Some(provider)))[1], "stopped by a launch policy extension: Example stop.");
     }
 
     #[test]

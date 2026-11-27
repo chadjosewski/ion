@@ -637,11 +637,20 @@ export const api = {
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),
   /** The last lines of the auto-start launcher's log, engine output included. */
   readAutostartLog: () => invoke<string[]>("read_autostart_log"),
+  /** The last 500 server log lines Herd's backend keeps, Herd's own lifecycle lines included, oldest first. */
+  serverLog: () => invoke<LogEvent[]>("server_log"),
+  /** Empties the kept server log; every window then receives `server://log-cleared`. */
+  clearServerLog: () => invoke<void>("clear_server_log"),
+  /** Opens the pop-out log window, or focuses it when it is already open. */
+  openLogWindow: () => invoke<void>("open_log_window"),
 };
 
 export const events = {
   onLog: (handler: (evt: LogEvent) => void): Promise<UnlistenFn> =>
     listen<LogEvent>("server://log", (e) => handler(e.payload)),
+
+  onLogCleared: (handler: () => void): Promise<UnlistenFn> =>
+    listen("server://log-cleared", () => handler()),
 
   onStarted: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
     listen<ServerState>("server://started", (e) => handler(e.payload)),
