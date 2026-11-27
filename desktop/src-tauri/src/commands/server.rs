@@ -594,7 +594,7 @@ async fn last_used_failure(limit: Duration, record: impl FnOnce() -> HerdResult<
         Ok(Err(e)) => format!("last-used record stopped: {e}"),
         Err(_) => format!("the presets file did not answer within {limit:?}."),
     };
-    let detail = crate::launch_policy::decision::shown_inline(&detail);
+    let detail = crate::launch_policy::decision::plain_inline(&detail);
     Some(format!("[herd] Could not record the last started configuration: {detail}"))
 }
 
@@ -2195,6 +2195,9 @@ mod tests {
         assert_eq!(last_used_failure(LAST_USED_DEADLINE, || Ok(())).await, None, "a written record logs nothing");
         let failed = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System("cannot write\nforged".into()))).await.unwrap();
         assert!(failed.starts_with(&format!("{PREFIX}cannot write")) && !failed.contains('\n'), "{failed}");
+        // The log line is read by a person: a Windows path keeps its single backslashes.
+        let path = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System(r"cannot write D:\h\presets.json".into()))).await.unwrap();
+        assert_eq!(path, format!(r"{PREFIX}cannot write D:\h\presets.json"));
     }
 
     #[tokio::test]
