@@ -82,7 +82,7 @@ await loading;
 assert.deepEqual(messages(), ["a", "b", "c", "d"], "the overlapping line shows once, after the older history");
 live.log(ev("e"));
 assert.deepEqual(messages(), ["a", "b", "c", "d", "e"], "once the backlog is in, live lines append as they arrive");
-assert.deepEqual(shown.map((l) => l.ts), [103, 100, 101, 102, 104], "held lines keep their arrival time");
+assert.deepEqual(shown.map((l) => l.ts), [100, 100, 101, 102, 103], "held lines keep their arrival time, and older lines are no later");
 // held lines the backlog already ends with add nothing, also when more were held than the backlog keeps
 shown = [];
 live = holdLiveLog(record, tick);

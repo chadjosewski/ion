@@ -33,7 +33,8 @@ export interface LiveLog {
   /** A `server://log-cleared` event during the hold: the lines held so far, and the backlog read
    *  for them, are dropped; the lines held after it are the whole log. */
   cleared(): void;
-  /** Ends the hold: appends the backlog's lines that were not held, then the held lines, and from
+  /** Ends the hold: appends the backlog's lines that were not held, stamped with the first held
+   *  line's time (else the load time), then the held lines with their arrival times, and from
    *  then on appends live events directly. Later calls do nothing. */
   release(backlog: LogEvent[]): void;
 }
@@ -58,7 +59,8 @@ export function holdLiveLog(append: (line: LogLine) => void, now: () => number =
       const older = clearedWhileHeld
         ? []
         : backlog.slice(0, backlog.length - backlogOverlap(backlog, lines.map((l) => l.evt)));
-      const ts = now();
+      // Older lines are stamped no later than the first held line, so times never run backwards.
+      const ts = lines.length ? lines[0].ts : now();
       for (const evt of older) append(logLine(evt, ts));
       for (const { evt, ts: arrived } of lines) append(logLine(evt, arrived));
     },
