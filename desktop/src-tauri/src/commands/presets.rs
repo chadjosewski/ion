@@ -313,15 +313,33 @@ fn record_last_used_at(
     })
 }
 
-/// `extra` without `--api-key` and the word after it, or `--api-key=<key>`;
-/// every other argument keeps its text, quotes included, and its order. Text
-/// without a key is returned as it is, and nothing left is `None`. Text the
-/// launch parser refuses is `None` too, since it might hide a key.
+/// How `word` carries the engine API key, in every spelling llama.cpp reads
+/// (`_` counts as `-` in a word that starts with `--`): `Some(true)` for the
+/// option alone, `--api-key` or `--api_key`, whose value is the next word;
+/// `Some(false)` for a word that holds the key itself, `--api-key=<key>` or a
+/// key glued on, as in `--api-key<key>`; `None` for any other word.
+/// `--api-key-file` and `--api_key_file`, alone or with `=<path>`, are `None`:
+/// they name a file, not a key.
+fn api_key_word(word: &str) -> Option<bool> {
+    let read = word.strip_prefix("--")?.replace('_', "-");
+    let name = read.split_once('=').map_or(read.as_str(), |(name, _)| name);
+    if name == "api-key-file" {
+        return None;
+    }
+    let rest = read.strip_prefix("api-key")?;
+    Some(rest.is_empty())
+}
+
+/// `extra` without the engine API key: each word `api_key_word` names, and
+/// the word after the option alone. Every other argument keeps its text,
+/// quotes included, and its order. Text without a key is returned as it is,
+/// and nothing left is `None`. Text the launch parser refuses is `None` too,
+/// since it might hide a key.
 fn without_api_key(extra: Option<String>) -> Option<String> {
     use crate::engine::arguments::{parse_extra_args, split_words};
     let text = extra?;
     let words = parse_extra_args(&text, "the last started configuration").ok()?;
-    if !words.iter().any(|word| word == "--api-key" || word.starts_with("--api-key=")) {
+    if !words.iter().any(|word| api_key_word(word).is_some()) {
         return Some(text);
     }
     // Each argument's own text: it ends at the first whitespace where the
@@ -348,10 +366,12 @@ fn without_api_key(extra: Option<String>) -> Option<String> {
     let mut kept = Vec::new();
     let mut pieces = pieces.into_iter();
     while let Some((piece, word)) = pieces.next() {
-        if word == "--api-key" {
-            pieces.next();
-        } else if !word.starts_with("--api-key=") {
-            kept.push(piece);
+        match api_key_word(&word) {
+            Some(true) => {
+                pieces.next();
+            }
+            Some(false) => {}
+            None => kept.push(piece),
         }
     }
     Some(kept.join(" ")).filter(|kept| !kept.is_empty())
@@ -640,10 +660,25 @@ mod tests {
             ("-c 4 --api-key".to_string(), Some("-c 4".to_string())),
             ("--api-key sk-four".to_string(), None),
             ("--api-key=sk-five --api-key sk-six".to_string(), None),
+            // Every other spelling llama.cpp reads: the underscore, `=` and a glued value.
+            ("--alias x --api_key sk-seven -c 4".to_string(), Some("--alias x -c 4".to_string())),
+            ("--api_key=sk-eight -c 4".to_string(), Some("-c 4".to_string())),
+            ("-c 4 --api-keysk-nine".to_string(), Some("-c 4".to_string())),
+            ("--api_keysk-ten -c 4".to_string(), Some("-c 4".to_string())),
+            ("--api-keysk=eleven".to_string(), None),
+            // The key file options hold a path, not a key, in every spelling.
+            ("--api_key_file /k --api_key sk-twelve".to_string(), Some("--api_key_file /k".to_string())),
+            ("--api-key-file=/k --api-key=sk-thirteen".to_string(), Some("--api-key-file=/k".to_string())),
+            ("--api_key_file=/k --api-keysk-fourteen".to_string(), Some("--api_key_file=/k".to_string())),
         ] {
             assert_eq!(without_api_key(Some(extra.clone())), recorded, "{extra}");
         }
-        for unchanged in [None, Some(String::new()), Some(format!("  --alias  'a b'   {kept} "))] {
+        for unchanged in [
+            None,
+            Some(String::new()),
+            Some(format!("  --alias  'a b'   {kept} ")),
+            Some("--api_key_file /k  --api-key-file=/j".to_string()),
+        ] {
             assert_eq!(without_api_key(unchanged.clone()), unchanged, "a config without a key is unchanged");
         }
 
