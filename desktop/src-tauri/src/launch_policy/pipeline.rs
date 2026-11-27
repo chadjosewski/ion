@@ -311,7 +311,7 @@ pub(crate) struct Recheck {
 pub(crate) async fn recheck(ext: &Extensions, deadline: Instant) -> Recheck {
     let answers = join_all(ext.admission.iter().map(|registered| async move {
         let call = call_tracked(&registered.provider, &registered.id, &registered.side.stuck,
-            deadline, |provider| super::Admission::recheck_token(provider), true).await;
+            deadline, super::Admission::recheck_token, true).await;
         let mut last = lock(&registered.side.last_token);
         if let Call::Done(token) = call {
             *last = Some(token);
@@ -1079,7 +1079,8 @@ pub(crate) mod tests {
         assert_eq!(*seen.lock().unwrap(), ["advisor"]);
     }
 
-    struct Recorder(Arc<std::sync::Mutex<Option<(Purpose, Option<u64>)>>>);
+    type Seen = Arc<std::sync::Mutex<Option<(Purpose, Option<u64>)>>>;
+    struct Recorder(Seen);
     impl Provider for Recorder { fn extension_id(&self) -> &str { "example.recorder" } fn surface_version(&self) -> u32 { 1 } }
     impl Admission for Recorder { fn decide(&self, v: &LaunchView) -> Decision { *self.0.lock().unwrap() = Some((v.purpose, v.replacing.as_ref().map(|r| r.server_id))); Decision::admit() } }
     #[tokio::test]

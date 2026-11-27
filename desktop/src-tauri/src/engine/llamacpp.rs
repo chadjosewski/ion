@@ -734,7 +734,7 @@ const FAILED_PROBE_LIFETIME: Duration = Duration::from_secs(30);
 /// `--help` always, one whose `--help` failed at `failed_at` only for
 /// `FAILED_PROBE_LIFETIME`.
 fn probe_fresh(failed_at: Option<Instant>, now: Instant) -> bool {
-    failed_at.map_or(true, |at| now.saturating_duration_since(at) < FAILED_PROBE_LIFETIME)
+    failed_at.is_none_or(|at| now.saturating_duration_since(at) < FAILED_PROBE_LIFETIME)
 }
 
 /// What `bin`'s `--help` offers, read once per binary and again only when
@@ -1141,7 +1141,7 @@ impl InferenceEngine for LlamaCpp {
                 .map(|(_, size)| size)
                 .sum();
             let missing: Vec<u32> = (1..=total)
-                .filter(|i| !shards.get(i).is_some_and(|s| s.done.is_some()))
+                .filter(|i| shards.get(i).is_none_or(|s| s.done.is_none()))
                 .collect();
             let downloading = shards
                 .values()

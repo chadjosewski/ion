@@ -368,8 +368,7 @@ fn tcp_table(family: u32, class: TCP_TABLE_CLASS) -> io::Result<Vec<u8>> {
     };
     for _ in 0..4 {
         if result != ERROR_INSUFFICIENT_BUFFER || required as usize > MAX_TABLE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
+            return Err(io::Error::other(
                 "Cannot obtain bounded TCP ownership table",
             ));
         }
@@ -404,14 +403,15 @@ fn tcp_table(family: u32, class: TCP_TABLE_CLASS) -> io::Result<Vec<u8>> {
         }
         required = used;
     }
-    Err(io::Error::new(
-        io::ErrorKind::Other,
+    Err(io::Error::other(
         "TCP ownership table changed repeatedly",
     ))
 }
 
-// SAFETY: implementors are native ABI records for which every bit pattern is
-// valid. No references, bools or enums may be added to these records.
+/// # Safety
+///
+/// Implementors are native ABI records for which every bit pattern is
+/// valid. No references, bools or enums may be added to these records.
 unsafe trait TcpRow: Copy {}
 unsafe impl TcpRow for MIB_TCPROW_OWNER_PID {}
 unsafe impl TcpRow for MIB_TCP6ROW_OWNER_PID {}

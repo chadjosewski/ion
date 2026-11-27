@@ -778,7 +778,7 @@ async fn wait_for_engine(
         }
         Ended::Exited(Err(_)) => {
             let _ = writeln!(log, "[herd] Could not read the engine's exit status; confirming cleanup.");
-            let reason = watches.as_deref_mut().and_then(|watch| watch.try_requested_stop(|line| { let _ = writeln!(log, "{line}"); }));
+            let reason = watches.and_then(|watch| watch.try_requested_stop(|line| { let _ = writeln!(log, "{line}"); }));
             if let Some(reason) = &reason { log_policy_stop(log, reason); }
             (if reason.is_some() { EXIT_POLICY_STOP } else { 1 }, reason)
         }

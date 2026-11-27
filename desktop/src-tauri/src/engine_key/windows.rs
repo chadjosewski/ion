@@ -105,8 +105,7 @@ impl CurrentUser {
         if bytes < size_of::<TOKEN_USER>() as u32 || bytes > 64 * 1024 {
             return Err(problem("unexpected current-user token size"));
         }
-        let mut storage =
-            vec![0usize; (bytes as usize + size_of::<usize>() - 1) / size_of::<usize>()];
+        let mut storage = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
         if unsafe {
             GetTokenInformation(
                 token.as_raw_handle(),
@@ -904,8 +903,7 @@ mod tests {
             );
             assert!(read_at(&temp.0).is_err());
             let error = ensure_at(&temp.0)
-                .err()
-                .expect("malformed key must fail")
+                .expect_err("malformed key must fail")
                 .to_string();
             assert!(!error.contains("synthetic-invalid"));
             assert!(fs::read(temp.0.join(KEY_FILE)).unwrap() == bad);

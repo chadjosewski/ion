@@ -204,7 +204,7 @@ pub(crate) async fn probe_server(
         }
     }
     #[cfg(target_os = "macos")]
-    return probe_mlx_server(host, port, find_autostart, managed).await;
+    { probe_mlx_server(host, port, find_autostart, managed).await }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = managed;
     // A failed ownership proof never falls back to a reconnect carrying a key.

@@ -132,11 +132,11 @@ pub fn parse_csv(text: &str) -> Result<Vec<GpuInfo>, String> {
         let memory_total_bytes = reported_total.filter(|total| *total > 0);
         let memory_used_bytes = memory_bytes(&fields[6])
             .map_err(|_| invalid("invalid used memory"))?
-            .filter(|used| reported_total.map_or(true, |total| total > 0 && *used <= total));
+            .filter(|used| reported_total.is_none_or(|total| total > 0 && *used <= total));
         let memory_free_bytes = match fields.get(8) {
             Some(field) => memory_bytes(field)
                 .map_err(|_| invalid("invalid free memory"))?
-                .filter(|free| reported_total.map_or(true, |total| total > 0 && *free <= total)),
+                .filter(|free| reported_total.is_none_or(|total| total > 0 && *free <= total)),
             None => None,
         };
         gpus.push(GpuInfo {

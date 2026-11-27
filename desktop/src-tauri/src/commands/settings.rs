@@ -983,9 +983,9 @@ async fn stop_autostart_impl() -> HerdResult<()> {
 /// Read-only advisory reference lookup; no service-manager calls or side effects.
 pub(crate) fn autostart_bound_preset_id() -> HerdResult<Option<String>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    { return crate::unix_autostart::bound_preset_id(); }
+    { crate::unix_autostart::bound_preset_id() }
     #[cfg(windows)]
-    { return crate::task::windows::bound_preset_id(); }
+    { crate::task::windows::bound_preset_id() }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Ok(None)
 }
@@ -994,7 +994,7 @@ pub(crate) fn autostart_bound_preset_id() -> HerdResult<Option<String>> {
 /// bound preset ID, which callers resolve through autostart_bound_preset_id.
 pub(crate) fn autostart_text() -> Option<String> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    { return crate::unix_autostart::legacy_text(); }
+    { crate::unix_autostart::legacy_text() }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
@@ -1177,7 +1177,7 @@ pub(crate) mod unit {
     /// %-specifiers in it, never $VARS, and refuses quotes, backslashes and
     /// control characters there however they are escaped (from v261 also
     /// * ? [). Whitespace is refused as well, so the word is never quoted and
-    /// `%` → `%%` is its only escape.
+    ///   `%` → `%%` is its only escape.
     pub fn exec_program(path: &str) -> HerdResult<String> {
         let refused = path.chars().find_map(|c| match c {
             '"' | '\'' => Some("quotes"),
@@ -1983,8 +1983,7 @@ mod tests {
 
     #[test]
     fn saving_defaults_preserves_unknown_settings_after_migration() {
-        let mut settings = super::Settings::default();
-        settings.default_port = 9090;
+        let settings = super::Settings { default_port: 9090, ..Default::default() };
         let bytes = super::merge_settings(Some(r#"{"default_port":8080,"future_option":{"enabled":true}}"#), &settings).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved["default_port"], 9090);

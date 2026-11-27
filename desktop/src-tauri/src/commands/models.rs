@@ -422,11 +422,11 @@ fn matches_quant(path: &str, quant: &str) -> bool {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     hay.match_indices(&needle).any(|(i, _)| {
         let before = &hay[..i];
-        let before_ok = before.chars().next_back().map_or(true, |c| !is_word(c));
+        let before_ok = before.chars().next_back().is_none_or(|c| !is_word(c));
         let after_ok = hay[i + needle.len()..]
             .chars()
             .next()
-            .map_or(true, |c| !is_word(c));
+            .is_none_or(|c| !is_word(c));
         before_ok && after_ok && !ends_with_ud_prefix(before)
     })
 }

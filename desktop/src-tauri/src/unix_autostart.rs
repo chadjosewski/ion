@@ -234,9 +234,9 @@ mod runtime {
     fn service_path() -> HerdResult<PathBuf> {
         #[cfg(target_os = "linux")]
         {
-            return Ok(dirs::config_dir()
+            Ok(dirs::config_dir()
                 .ok_or_else(|| problem("config directory unavailable"))?
-                .join("systemd/user/herd-server.service"));
+                .join("systemd/user/herd-server.service"))
         }
         #[cfg(target_os = "macos")]
         {
@@ -337,7 +337,7 @@ mod runtime {
         {
             let mut all = vec!["--user", "--no-pager"];
             all.extend_from_slice(args);
-            return run("/usr/bin/systemctl", &all).await;
+            run("/usr/bin/systemctl", &all).await
         }
         #[cfg(target_os = "macos")]
         {

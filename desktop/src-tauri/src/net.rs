@@ -434,9 +434,7 @@ fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
                     index += 1;
                     value
                 } else {
-                    let Some(value) = args.get(index + 1) else {
-                        return None;
-                    };
+                    let value = args.get(index + 1)?;
                     index += 2;
                     value.as_str()
                 };

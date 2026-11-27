@@ -170,8 +170,8 @@ fn skip_value(r: &mut impl Read, kind: u32) -> io::Result<()> {
     match kind {
         0 | 1 | 7 => skip_bytes(r, 1),
         2 | 3 => skip_bytes(r, 2),
-        4 | 5 | 6 => skip_bytes(r, 4),
-        10 | 11 | 12 => skip_bytes(r, 8),
+        4..=6 => skip_bytes(r, 4),
+        10..=12 => skip_bytes(r, 8),
         8 => {
             let len = u64_value(r)?;
             skip_bytes(r, len)

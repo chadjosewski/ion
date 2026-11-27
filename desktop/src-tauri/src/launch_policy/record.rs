@@ -177,6 +177,19 @@ fn shown_word(word: &str) -> String {
     quoted
 }
 
+/// A short, stable digest of `value`'s JSON: FNV-1a 64-bit, as 16 lowercase
+/// hex digits.
+pub(crate) fn fingerprint(value: &impl Serialize) -> String {
+    // Herd's records serialize without fail: every map key is a string.
+    let serialized = serde_json::to_vec(value);
+    debug_assert!(serialized.is_ok(), "launch fingerprint must serialize");
+    let bytes = serialized.unwrap_or_default();
+    let hash = bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    format!("{hash:016x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::shown_word;
@@ -202,17 +215,4 @@ mod tests {
         assert_eq!(shown_inline(r"a\nb"), r"a\\nb");
         assert_ne!(shown_inline("a\nb"), shown_inline(r"a\nb"));
     }
-}
-
-/// A short, stable digest of `value`'s JSON: FNV-1a 64-bit, as 16 lowercase
-/// hex digits.
-pub(crate) fn fingerprint(value: &impl Serialize) -> String {
-    // Herd's records serialize without fail: every map key is a string.
-    let serialized = serde_json::to_vec(value);
-    debug_assert!(serialized.is_ok(), "launch fingerprint must serialize");
-    let bytes = serialized.unwrap_or_default();
-    let hash = bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-    });
-    format!("{hash:016x}")
 }
