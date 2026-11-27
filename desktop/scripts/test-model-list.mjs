@@ -99,7 +99,7 @@ assert.match(all, /40\.0 GB total/);
 assert.doesNotMatch(all, /Estimated memory fit|bytes/);
 assert.match(read("../src/components/home/ModelList.tsx"), /api\.modelUsage\(/, "deleting a model still asks about setups that name it");
 
-// ---- Beyond the brief's literal checks: the Measure panel, the row actions and deletion ----
+// ---- The Measure panel, the row actions and deletion ----
 // One bundle per load: the container renders this bundle's ModelListView.
 const { ModelList, ModelListView: ContainerView, deleteStep, NO_DELETE } = await load("src/components/home/ModelList.tsx");
 const source = read("../src/components/home/ModelList.tsx");
@@ -133,7 +133,7 @@ function click(element, label) {
   return stopped;
 }
 
-// PH-C7: Measure opens the row's panel with the fixed public text, then the unmeasured finding's text.
+// Measure panel: Measure opens the row's panel with the fixed public text, then the unmeasured finding's text.
 const calls = [];
 const record = { onSelect: (id) => calls.push(["select", id]), onMeasure: (id) => calls.push(["measure", id]), onRecheck: (id) => calls.push(["recheck", id]),
   onRecheckSetup: () => calls.push(["recheck setup"]), onSetDefault: (id) => calls.push(["default", id]), onEdit: (id) => calls.push(["edit", id]),
@@ -161,7 +161,7 @@ bannerButton.props.onClick({ stopPropagation() {} });
 assert.deepEqual(calls.splice(0), [["recheck setup"]]);
 assert.doesNotMatch(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Try again/, "a pending recheck reads Checking again…");
 
-// PH-C8: a setup row's menu.
+// A setup row's menu.
 assert.match(rowHtml(all, "setup:p1"), /Set as sign-in default[\s\S]*Edit[\s\S]*Delete/);
 assert.doesNotMatch(rowHtml(all, "model:/m/a.gguf").split('data-row-id')[0], /Set as sign-in default/);
 assert.equal(click(rowTree(record, "setup:p1"), "Set as sign-in default"), true);
@@ -172,7 +172,7 @@ const defaultRows = rows.map((r) => (r.id === "setup:p1" ? { ...r, isDefault: tr
 assert.doesNotMatch(rowHtml(html({ rows: defaultRows }), "setup:p1"), /Set as sign-in default/, "the default setup says so instead");
 assert.match(rowHtml(html({ rows: defaultRows }), "setup:p1"), /Sign-in default/);
 
-// PH-C8: the setup's two-step inline Delete. The first click only arms it; the second deletes.
+// The setup's two-step inline Delete. The first click only arms it; the second deletes.
 assert.equal(deleteStep(NO_DELETE, "setup:p1"), "arm");
 assert.equal(deleteStep({ ...NO_DELETE, armed: "setup:p1" }, "setup:p1"), "delete");
 assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "setup:p1"), "arm", "another row's Delete arms that row");
@@ -183,7 +183,7 @@ assert.equal(click(rowTree({ ...record, confirming: { ...NO_DELETE, armed: "setu
 assert.deepEqual(calls.splice(0), [["cancel"]]);
 assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are inline, never window.confirm");
 
-// PH-C8: the model deletion's DeleteControls. The first click asks what names the model; a model
+// The model deletion's DeleteControls. The first click asks what names the model; a model
 // that setups name takes one more click, which names them.
 assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
 const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", uses: ["Long context"] };
