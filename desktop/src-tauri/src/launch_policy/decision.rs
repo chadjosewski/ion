@@ -500,11 +500,6 @@ pub(crate) fn shown_text(text: &str) -> String {
     }
 }
 
-/// `text` as a log line or message shows it within a sentence: in full and
-/// unquoted, with each character that is not `showable` escaped as
-/// `char::escape_default` writes it (`\n`, `\u{202e}`), so it stays on one
-/// line and nothing in it reorders or hides what the line shows. Literal
-/// backslashes are doubled to distinguish them from these escapes.
 /// `text` on one line as a person reads it: line breaks, control and format
 /// characters become spaces, and backslashes stay single, so a Windows path
 /// reads as written.
@@ -512,6 +507,11 @@ pub(crate) fn plain_inline(text: &str) -> String {
     text.chars().map(|c| if showable(c) { c } else { ' ' }).collect()
 }
 
+/// `text` as a log line or message shows it within a sentence: in full and
+/// unquoted, with each character that is not `showable` escaped as
+/// `char::escape_default` writes it (`\n`, `\u{202e}`), so it stays on one
+/// line and nothing in it reorders or hides what the line shows. Literal
+/// backslashes are doubled to distinguish them from these escapes.
 pub(crate) fn shown_inline(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
