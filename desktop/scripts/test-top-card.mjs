@@ -406,7 +406,12 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.equal(outcomeAfterSelect(noOutcome, "model:/m/b.gguf"), noOutcome);
   const homeSource = read("../src/pages/Home.tsx");
   assert.match(homeSource, /const onSelect = \(id: string\) => \{\s*selectRowOutcome\(id\);/);
-  assert.match(homeSource, /const onClearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/); }
+  assert.match(homeSource, /const onClearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/);
+  // the offer a refused switch leaves names the Start's row, so selecting that row again keeps it
+  const offerOnly = { ...noOutcome, rowId: "setup:p1", previous: { config: cfg, presetId: null, decision: null } };
+  assert.equal(outcomeAfterSelect(offerOnly, "setup:p1"), offerOnly);
+  assert.deepEqual(outcomeAfterSelect({ ...offerOnly, rowId: null }, "setup:p1"), noOutcome, "an offer with no row would go on any click");
+  assert.match(cardSource, /if \(outcome\.previous\) patchOutcome\(\{ rowId: row, previous: offered\(outcome\.previous\) \}\);/); }
 resetStore();
 globalThis.fixtureInvoke = async () => null;
 console.log("top card: ok");

@@ -743,7 +743,7 @@ export function TopCardContainer(props: {
           }
           // The kept answer that enabled the click is no longer the newest: check "top" again.
           recheckTop = true;
-          if (outcome.previous) patchOutcome({ previous: offered(outcome.previous) });
+          if (outcome.previous) patchOutcome({ rowId: row, previous: offered(outcome.previous) });
           break;
         }
         case "check_failed":
