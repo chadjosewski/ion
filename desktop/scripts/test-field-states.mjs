@@ -40,7 +40,7 @@ globalThis.fixtureInvoke = async (command, args) => { calls.push({ command, args
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 const fields = await load("src/lib/fieldStates.ts");
-const { reasonLine, proposalText, proposalHints, proposedValue, showsHerdDefaults, showsDefaultsNotice, herdDefaultState,
+const { reasonLine, proposalText, proposalHints, showsHerdDefaults, showsDefaultsNotice, herdDefaultState,
   blankFieldsNote, restartDiff, HERD_DEFAULT_LABEL, CHOSEN_LABEL, ENGINE_SELECTED } = fields;
 const { serverContext } = await load("src/lib/contextCapacity.ts");
 const { PROVENANCE_LABEL } = await load("src/lib/launchPolicy.ts");
@@ -65,8 +65,6 @@ assert.equal(reasonLine("y".repeat(300)), "y".repeat(300), "a reason at the limi
 const other = { ...chosen, option: "--parallel", values: ["2"], field: null };
 assert.deepEqual(proposalHints([chosen, other, { ...chosen, values: ["2048"] }]), { ctx_size: proposalText(chosen) });
 assert.deepEqual(proposalHints(undefined), {});
-assert.equal(proposedValue([other, chosen], "ctx_size"), "4096");
-assert.equal(proposedValue([other], "ctx_size"), null);
 
 // Gating: free Herd (no advisor that may replace defaults) shows nothing new.
 const defaults = { fields: { ctx_size: 8192 }, shipped: { ctx_size: 8192, n_gpu_layers: 99 }, notice: true };
@@ -134,10 +132,6 @@ const refused = { ...admit, outcome: "refuse", headline: "Example refusal." };
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: refused, context: RESTART_CONTEXT })),
   /If you restart the server now<\/div><div class="font-semibold">Example refusal\./);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refused })), /restart/);
-const { showsRestartPreview } = fields;
-assert.equal(showsRestartPreview(null), false);
-assert.equal(showsRestartPreview({ replaces_herd_defaults: false, checks_launches: false }), false, "free Herd checks nothing while a server runs");
-assert.equal(showsRestartPreview({ replaces_herd_defaults: false, checks_launches: true }), true);
 const { LlamaOptionsFields } = await load("src/components/LlamaOptionsFields.tsx");
 const fieldsHtml = (options) => renderToStaticMarkup(createElement(LlamaOptionsFields, { options, onChange() {}, onValidity() {}, note: "Note.", hints: proposalHints([chosen]) }));
 assert.match(fieldsHtml({}), /Chosen by a launch policy extension: 4096 — fits the example budget/);

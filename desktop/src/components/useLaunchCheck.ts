@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type LaunchCheck, type ServerConfig } from "../api/tauri";
-import { BROWSER_TIMERS, checkKey, createLaunchChecker, type LaunchChecker } from "../lib/launchCheck";
+import { useEffect, useState } from "react";
+import { api } from "../api/tauri";
+import { BROWSER_TIMERS } from "../lib/launchCheck";
 import { createHardwareWatch, createRecheckPoller, RECHECK_INTERVAL_MS, serverRevision } from "../lib/recheck";
 import { useAppStore } from "../store/appStore";
 
@@ -44,55 +44,4 @@ export function useRecheckRevision(active: boolean): string {
   }, [active]);
 
   return `${server}|${hardware}|${recheck}`;
-}
-
-/** The launch check of `config`, rerun a moment after it changes or after a recheck trigger
- *  fires (`useRecheckRevision`). The check shows only while it answers the current config. */
-export function useLaunchCheck(
-  config: ServerConfig | null,
-  opts: { enabled: boolean; revision: string; replacingCurrent?: boolean },
-): { decision: LaunchCheck | null; recheck: () => void } {
-  const [result, setResult] = useState<{ key: string; decision: LaunchCheck | null } | null>(null);
-  // Which form each request answers, so that a check rerun by a trigger alone keeps showing
-  // the last answer for the same form until its new answer arrives.
-  const forms = useRef(new Map<string, string>());
-  const checker = useRef<LaunchChecker<LaunchCheck> | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    const made = createLaunchChecker<LaunchCheck>((key, decision) => setResult({ key, decision }));
-    checker.current = made;
-    return () => {
-      made.cancel();
-      checker.current = null;
-    };
-  }, []);
-
-  const { enabled, revision, replacingCurrent } = opts;
-  const active = enabled && !!config && !!config.model_path;
-  const triggers = useRecheckRevision(active);
-  const form = config && active ? checkKey(config, revision, replacingCurrent) : null;
-  const key = config && active ? checkKey(config, `${revision}|${triggers}`, replacingCurrent) : null;
-
-  useEffect(() => {
-    if (!config || key === null) {
-      checker.current?.cancel();
-      return;
-    }
-    if (forms.current.size > 64) {
-      // Keep the entry for the answer on screen, so it stays shown until the new one arrives.
-      const shown = result !== null ? forms.current.get(result.key) : undefined;
-      forms.current.clear();
-      if (result !== null && shown !== undefined) forms.current.set(result.key, shown);
-    }
-    forms.current.set(key, form ?? "");
-    checker.current?.request(key, () => api.checkLaunch(config, !!replacingCurrent));
-    // The key stands for config, revision, the recheck triggers and replacingCurrent.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, attempt]);
-
-  const recheck = useCallback(() => setAttempt((n) => n + 1), []);
-  const answers = result !== null && key !== null
-    && (result.key === key || (form !== null && forms.current.get(result.key) === form));
-  return { decision: answers ? result.decision : null, recheck };
 }

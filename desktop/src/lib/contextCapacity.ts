@@ -1,3 +1,5 @@
+// Only tests use this file: Home shows no memory-fit estimate, so nothing in the app imports it.
+// It is kept for the memory estimate a later change may bring back.
 import type { HardwareInfo, LocalModel, PlatformInfo, ServerConfig, Settings } from "../api/tauri";
 
 const GIB = 1024 ** 3;

@@ -35,39 +35,10 @@ async function load(entry) {
 import { readFileSync } from "node:fs";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
-const { createLaunchChecker, checkKey, CHECK_DELAY_MS } = await load("src/lib/launchCheck.ts");
-function fakeTimers() { let queue = []; const delays = []; return { delays, set(run, ms) { delays.push(ms); const h = {}; queue.push([h, run]); return h; },
-  clear(h) { queue = queue.filter(([x]) => x !== h); }, flush() { const due = queue; queue = []; for (const [, run] of due) run(); } }; }
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+const { checkKey, CHECK_DELAY_MS } = await load("src/lib/launchCheck.ts");
 const refusal = (headline) => ({ outcome: "refuse", transient: false, blocks_save: false, headline, findings: [], actions: [], working: [] });
-{
-  const timers = fakeTimers(); const runs = []; const results = [];
-  const checker = createLaunchChecker((key, d) => results.push([key, d?.headline ?? null]), 400, timers);
-  for (const n of [1, 2, 3]) checker.request(`k${n}`, async () => { runs.push(n); return refusal(`r${n}`); });
-  timers.flush(); await settle();
-  assert.deepEqual(runs, [3], "rapid edits run one check, for the latest config");
-  let release; checker.request("k4", () => new Promise((r) => { release = () => r(refusal("r4")); })); timers.flush();
-  checker.request("k5", async () => { runs.push(5); return refusal("r5"); }); timers.flush(); await settle();
-  assert.deepEqual(runs, [3], "one check in flight at a time");
-  release(); await settle(); await settle();
-  assert.deepEqual(results.map(([k]) => k), ["k3", "k4", "k5"]);
-  checker.request("k6", async () => refusal("r6")); checker.cancel(); timers.flush(); await settle();
-  assert.equal(results.length, 3, "cancel drops pending work");
-  checker.request("k7", async () => { throw new Error("check failed"); }); timers.flush(); await settle();
-  assert.deepEqual(results.at(-1), ["k7", null], "a failed check reports no decision");
-  let finishCancelled;
-  checker.request("cancelled", () => new Promise((resolve) => { finishCancelled = resolve; }));
-  timers.flush(); checker.cancel();
-  finishCancelled(refusal("must not appear")); await settle();
-  assert.deepEqual(results.at(-1), ["k7", null], "cancel ignores a response already in flight");
-}
-{ // The app's checker, built without a delay, waits 400 ms after each edit.
-  const timers = fakeTimers();
-  const checker = createLaunchChecker(() => {}, undefined, timers);
-  for (const n of [1, 2]) checker.request(`k${n}`, async () => refusal(`r${n}`));
-  assert.equal(CHECK_DELAY_MS, 400);
-  assert.deepEqual(timers.delays, [400, 400], "each request waits CHECK_DELAY_MS");
-}
+// An Options edit reaches the queue once no edit follows for 400 ms.
+assert.equal(CHECK_DELAY_MS, 400);
 assert.notEqual(checkKey({ model_path: "/m", host: "h", port: 1 }, "0:0"), checkKey({ model_path: "/m", host: "h", port: 1 }, "0:0", true));
 const { IntField, PORT } = await load("src/components/IntField.tsx");
 assert.match(renderToStaticMarkup(createElement(IntField, { name: "port", bounds: PORT, value: 8080, onChange() {}, onValidity() {}, mark: "Example finding." })),

@@ -36,12 +36,6 @@ export function proposalHints(applied: AppliedProposal[] | undefined): Record<st
   return hints;
 }
 
-/** The value an applied proposal gives `field`, when one does. */
-export function proposedValue(applied: AppliedProposal[] | undefined, field: string): string | null {
-  const proposal = (applied ?? []).find((p) => p.field === field);
-  return proposal ? proposal.values.join(" ") : null;
-}
-
 /** Herd-default marks, Keep and the notice appear only when a registered advisor may replace
  *  Herd defaults. Without one, Herd keeps its record silently: launches are unchanged. */
 export function showsHerdDefaults(features: LaunchPolicyFeatures | null | undefined): boolean {
@@ -78,13 +72,6 @@ export function blankFieldsNote(base: string, features: LaunchPolicyFeatures | n
   return showsHerdDefaults(features)
     ? `${base} A launch policy extension may choose a value in place of a Herd default.`
     : base;
-}
-
-/** Whether a launch form shows the restart preview while Herd runs a server: only when a
- *  registered provider checks launches. Home does not call it: its top card is checked as a
- *  replacement in free Herd too. */
-export function showsRestartPreview(features: LaunchPolicyFeatures | null | undefined): boolean {
-  return features?.checks_launches === true;
 }
 
 /** What a restart would change: the argument groups whose words differ between the running

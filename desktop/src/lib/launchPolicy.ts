@@ -1,6 +1,5 @@
 import type {
   Decision,
-  LlamaOptions,
   Preset,
   DecisionAction,
   ExtensionValues,
@@ -121,15 +120,6 @@ export function stableKey(value: unknown): string {
       : v);
 }
 
-/** The preset form's fields. */
-export interface PresetForm extends LlamaOptions {
-  id: string | null; // null = create, otherwise edit
-  name: string;
-  model_path: string;
-  host: string;
-  port: number;
-}
-
 /** The launch config a stored preset stands for. */
 export function presetConfig(p: Preset): ServerConfig {
   return {
@@ -142,28 +132,6 @@ export function presetConfig(p: Preset): ServerConfig {
     extra_args: p.extra_args ?? null,
     extensions: p.extensions ?? {},
   };
-}
-
-/** The form fields for editing a stored preset; extension values included. */
-export function presetForm(p: Preset): PresetForm {
-  return {
-    id: p.id,
-    name: p.name,
-    model_path: p.model_path,
-    host: p.host,
-    port: p.port,
-    ctx_size: p.ctx_size,
-    n_gpu_layers: p.n_gpu_layers,
-    threads: p.threads,
-    extra_args: p.extra_args,
-    extensions: p.extensions,
-  };
-}
-
-/** The launch config the form describes (no id or name). */
-export function formConfig(form: PresetForm): ServerConfig {
-  const { id: _id, name: _name, ...config } = form;
-  return config;
 }
 
 const REFUSED_PREFIX = "[herd] Refused before start: ";

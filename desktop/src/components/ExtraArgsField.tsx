@@ -89,23 +89,6 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
   );
 }
 
-/** A preset's saved extra arguments on its card, when Start would refuse them
- *  or now splits them into other words than at whitespace alone. */
-export function PresetExtraArgsNotice({ value }: { value: string }) {
-  const check = useExtraArgsCheck(value);
-  if (check?.problem) {
-    return (
-      <div className="text-[10px] text-rose-400 mt-1.5">
-        Start refuses this preset's extra arguments: they {check.problem}
-      </div>
-    );
-  }
-  if (check?.resplit) {
-    return <ResplitWarning subject="this preset's extra arguments" resplit={check.resplit} />;
-  }
-  return null;
-}
-
 /** Both splits of a value Start reads otherwise than Herd used to. */
 function ResplitWarning({ subject, resplit }: { subject: string; resplit: Resplit }) {
   return (

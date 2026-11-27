@@ -36,7 +36,7 @@ import { readFileSync } from "node:fs";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 const { launchPreset, startPreviousConfig } = await load("src/lib/presetLaunch.ts");
-const { presetForm, formConfig, presetConfig } = await load("src/lib/launchPolicy.ts");
+const { presetConfig } = await load("src/lib/launchPolicy.ts");
 const { api } = await load("src/api/tauri.ts");
 const refuse = { ...admit, outcome: "refuse", headline: "Refused by policy: example." };
 function fake({ check = admit, start = { status: "started" } } = {}) {
@@ -198,8 +198,8 @@ const topCard = read("../src/components/home/TopCard.tsx");
 assert.match(topCard, /const decisionKey = checkKey\([^\n]*settingsRevision/, "a refused Start or save shows only until a Settings save");
 
 const stored = { id: "p1", name: "P", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, created_at: 1, extensions: { "example.policy": { flavor: "plain" } } };
-assert.deepEqual(formConfig(presetForm(stored)).extensions, stored.extensions);
-await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, presetForm(stored));
+assert.deepEqual(presetConfig(stored).extensions, stored.extensions);
+await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, presetConfig(stored));
 assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends the stored values back");
 // A setup row's Edit opens that setup, as saved, in the top card's Options.
 assert.match(read("../src/lib/homeModel.ts"), /kind: "setup", model, preset: p, config: presetConfig\(p\)/);
