@@ -228,4 +228,14 @@ assert.match(settingsPage, /<HerdDefaultControl field="ctx_size"/);
 assert.match(settingsPage, /<HerdDefaultControl field="n_gpu_layers"/);
 assert.match(settingsPage, /<HerdDefaultsNotice \/>/);
 assert.match(read("../src/pages/Presets.tsx"), /hints=\{proposalHints\(formCheck\.decision\?\.applied\)\}/);
+
+// Settings placeholders reload, and a mark of an admitted decision is a neutral note.
+assert.match(read("../src/components/LlamaOptionsFields.tsx"), /useEffect\([\s\S]*?getSettings[\s\S]*?settingsRevision/, "placeholders reload after a Settings change");
+const { IntField } = await load("src/components/IntField.tsx");
+const note = renderToStaticMarkup(createElement(IntField, { name: "ctx_size", bounds: { min: 0, max: 1048576 }, value: null, onChange() {}, onValidity() {}, mark: "Chosen automatically.", tone: "note" }));
+assert.match(note, /Chosen automatically\./);
+assert.doesNotMatch(note, /rose-/);
+assert.match(note, /aria-invalid="false"/);
+const error = renderToStaticMarkup(createElement(IntField, { name: "ctx_size", bounds: { min: 0, max: 1048576 }, value: null, onChange() {}, onValidity() {}, mark: "Too large." }));
+assert.match(error, /rose-/);
 console.log("field state checks passed");

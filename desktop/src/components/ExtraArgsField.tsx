@@ -41,6 +41,8 @@ interface Props {
   disabled?: boolean;
   /** A launch check finding on this field; shown when the field has no problem of its own. */
   mark?: string | null;
+  /** How `mark` is drawn: "error" (the default) in rose, "note" as neutral text (IntField). */
+  tone?: "error" | "note";
 }
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
@@ -49,12 +51,13 @@ interface Props {
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error" }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
   const check = useExtraArgsCheck(text);
   const problem = check?.problem ?? null;
+  const markedError = !!mark && tone === "error";
 
   useEffect(() => {
     if (problem === null) return;
@@ -70,15 +73,15 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value || null)}
         disabled={disabled}
-        aria-invalid={problem !== null || !!mark}
+        aria-invalid={problem !== null || markedError}
         className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
-          problem || mark ? "border-rose-500/50" : "border-zinc-800"
+          problem || markedError ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
       <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
         {problem ? `These arguments ${problem}` : QUOTING_HINT}
       </div>
-      {!problem && mark && <div className="text-[10px] text-rose-400 mt-1">{mark}</div>}
+      {!problem && mark && <div className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{mark}</div>}
       {!problem && text === saved && check?.resplit && (
         <ResplitWarning subject="this saved value" resplit={check.resplit} />
       )}

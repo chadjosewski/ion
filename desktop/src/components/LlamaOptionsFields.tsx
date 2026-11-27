@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type LlamaOptions, type Settings } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "./ExtraArgsField";
 import { CTX_SIZE, GPU_LAYERS, IntField, THREADS } from "./IntField";
 
@@ -14,6 +15,8 @@ interface Props {
   marks?: Record<string, string>;
   /** Values a launch policy extension chose for blank fields, with their reasons, by field name. */
   hints?: Record<string, string>;
+  /** How the marks are drawn (IntField). */
+  tone?: "error" | "note";
 }
 
 /** A value chosen for a blank field, under it: one line, the full text on hover. */
@@ -22,14 +25,19 @@ function Hint({ text }: { text?: string }) {
   return <div className="text-[10px] text-cyan-400 mt-1 truncate" title={text}>{text}</div>;
 }
 
-/** Per-launch llama.cpp options for the Server page and presets. Blank fields
- *  fall back to Settings, whose values show as placeholders. */
-export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note, marks, hints }: Props) {
+/** Per-launch llama.cpp options for the Server page, presets and Home. Blank fields
+ *  fall back to Settings, whose values show as placeholders; they are read again after a
+ *  Settings or paths save, such as a refusal's action that patched Settings. */
+export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note, marks, hints, tone }: Props) {
   const [defaults, setDefaults] = useState<Settings | null>(null);
+  const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
 
   useEffect(() => {
-    api.getSettings().then(setDefaults).catch(() => {});
-  }, []);
+    let current = true;
+    api.getSettings().then((settings) => { if (current) setDefaults(settings); }).catch(() => {});
+    return () => { current = false; };
+  }, [settingsRevision, pathsRevision]);
 
   return (
     <div className="pt-3 border-t border-zinc-800/60 space-y-3">
@@ -46,6 +54,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             onValidity={onValidity}
             disabled={disabled}
             mark={marks?.ctx_size}
+            tone={tone}
           />
           {options.ctx_size == null && <Hint text={hints?.ctx_size} />}
         </div>
@@ -60,6 +69,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             onValidity={onValidity}
             disabled={disabled}
             mark={marks?.n_gpu_layers}
+            tone={tone}
           />
           {options.n_gpu_layers == null && <Hint text={hints?.n_gpu_layers} />}
         </div>
@@ -74,6 +84,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
             onValidity={onValidity}
             disabled={disabled}
             mark={marks?.threads}
+            tone={tone}
           />
           {options.threads == null && <Hint text={hints?.threads} />}
         </div>
@@ -89,6 +100,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
           onValidity={onValidity}
           disabled={disabled}
           mark={marks?.extra_args}
+          tone={tone}
         />
       </div>
       <div className="text-[10px] text-zinc-600">{note}</div>

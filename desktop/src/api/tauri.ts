@@ -182,6 +182,10 @@ export interface SignInServer {
   since: string;
 }
 
+/** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts Herd's own
+ *  engine key on the system clipboard and returns only this. */
+export type CopyKeyStatus = { status: "copied" | "own_key" | "no_key" };
+
 /** launch_recheck's answer: check an unchanged launch again when `key` changes. */
 export interface LaunchRecheck {
   key: string;
@@ -524,6 +528,10 @@ export const api = {
 
   /** Ends the sign-in task by the Stop task path and waits for its port to be free. */
   stopSignInServer: () => invoke<void>("stop_sign_in_server"),
+
+  /** Puts Herd's own engine key on the system clipboard for the chat page's key prompt, unless
+   *  the running launch passes its own key option or Herd has no key file yet. */
+  copyEngineKey: () => invoke<CopyKeyStatus>("copy_engine_key"),
 
   getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 

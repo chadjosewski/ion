@@ -36,6 +36,7 @@ pub fn run_with(extensions: Extensions) {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new(extensions))
         .invoke_handler(tauri::generate_handler![
             commands::system::get_platform_info,
@@ -48,6 +49,7 @@ pub fn run_with(extensions: Extensions) {
             commands::server::launch_recheck,
             commands::server::sign_in_server,
             commands::server::stop_sign_in_server,
+            commands::chat_key::copy_engine_key,
             commands::server_log::server_log,
             commands::server_log::clear_server_log,
             commands::server_log::open_log_window,

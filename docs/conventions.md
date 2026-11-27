@@ -57,7 +57,10 @@ The existing Roaming `paths.json` bootstrap and user-selected settings/preset
 locations remain authoritative. Never remove that bootstrap as a migration
 shortcut. Models can remain on UNC storage; mapped drive letters may be absent
 at sign-in. Engine keys never travel through IPC, URLs or literal process
-arguments. Managed credential probes verify the same connected engine socket.
+arguments. The one exception is **Copy API key**: on the user's click the
+backend puts Herd's own engine key on the system clipboard and returns only a
+status; clipboard history tools may keep it. Managed credential probes verify
+the same connected engine socket.
 
 The application identifier is `io.github.cjosewski.herd` and publisher is
 `Chad Josewski`. Windows packages use NSIS `currentUser` scope. Keeping package

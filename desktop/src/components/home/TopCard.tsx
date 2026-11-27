@@ -1,0 +1,866 @@
+import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import {
+  api,
+  events,
+  type ControlGroup,
+  type CopyKeyStatus,
+  type Decision,
+  type DecisionAction,
+  type LaunchCheck,
+  type ServerConfig,
+  type SignInServer,
+} from "../../api/tauri";
+import { BindConfirmation, NonLoopbackWarning } from "../BindConfirmation";
+import { DecisionPanel, RestartPreview, StopReasonPanel } from "../DecisionPanel";
+import { ExtensionControlsView } from "../ExtensionControls";
+import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../HerdDefaults";
+import { IntField, PORT, useInvalidFields } from "../IntField";
+import { LlamaOptionsFields } from "../LlamaOptionsFields";
+import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
+import { MlxOptionsFields } from "../MlxOptionsFields";
+import { OpenChatButton } from "../OpenChatButton";
+import { ServingDiagnostics } from "../ServingDiagnostics";
+import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
+import type { CheckQueue } from "../../lib/checkQueue";
+import { errorText } from "../../lib/errorText";
+import { badgeLabel, loadControls } from "../../lib/extensionControls";
+import { blankFieldsNote, proposalHints } from "../../lib/fieldStates";
+import { switchTarget, type TopCard } from "../../lib/homeModel";
+import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
+import { applyAction, applyPatches, blocksSave, fieldMarks, isRefused, markTone, stableKey } from "../../lib/launchPolicy";
+import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
+import { launchContext, rowState, startEnabled, type RowView } from "../../lib/rowState";
+import { formatEndpoint, serverDisplay, useAppStore } from "../../store/appStore";
+import { MeasurePanel } from "./MeasurePanel";
+import { exitView, StartProgress, startStage } from "./StartProgress";
+
+/** The server the top card shows as running, on the Running card or above a switch candidate. */
+export interface RunningServer {
+  owner: "managed" | "sign_in" | "autostart" | "external";
+  model: string;
+  endpoint: string;
+  /** From the running server's launch record; null when the desktop can read none. */
+  context: number | null;
+  engine: "mlx" | "llamacpp";
+  /** What the last Copy API key did. */
+  keyStatus: CopyKeyStatus | null;
+}
+
+export interface TopCardViewProps {
+  card: TopCard;
+  view: RowView;
+  decision: LaunchCheck | null;
+  canStart: boolean;
+  format: "GGUF" | "MLX";
+  badge: string | null;
+  options: ReactNode;
+  optionsOpen: boolean;
+  running: RunningServer | null;
+  switchCheck: { headline: string } | null;
+  stopping: string | null;
+  previous: ServerConfig | null;
+  onStart(): void;
+  onStop(): void;
+  onRecheck(): void;
+  onAction(action: DecisionAction): void;
+  onStartPrevious(): void;
+  onSaveSetup(name: string): void;
+  onCopyKey(): void;
+  onClearSelection(): void;
+  /** Opens the Measure panel (the container renders it below the check line). */
+  onMeasure?(): void;
+  /** Whether Save setup and Save as setup may run (no invalid field, no refusal that blocks a save). */
+  canSave?: boolean;
+  /** A start, stop or save is under way: Stop, actions and saves wait. */
+  busy?: boolean;
+  /** Shown inside the card below its check: progress, errors, confirmations, panels. */
+  children?: ReactNode;
+}
+
+const KEY_TEXT: Record<CopyKeyStatus["status"], string> = {
+  copied: "Key copied. Paste it into the chat page's key prompt.",
+  own_key: "This launch passes its own API key option.",
+  no_key: "Herd has no engine key file yet.",
+};
+
+const OWNER_TEXT: Record<RunningServer["owner"], string> = {
+  managed: "Started by Herd",
+  sign_in: "Started by Herd's sign-in task",
+  autostart: "Started at sign-in by Herd's auto-start job",
+  external: "A server Herd does not manage. Herd cannot stop it: stop it where it was started, or choose another port.",
+};
+
+const STOP_BUTTON =
+  "px-3 py-1.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
+const SECONDARY_BUTTON =
+  "px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
+const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
+
+/** A token count as the card shows it: 32,768. */
+function tokens(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+/** HH:MM:SS in 24-hour local time. */
+function clockTime(ts: number): string {
+  const d = new Date(ts);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+/** The last part of a model path, on either separator. */
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+/** The saved setup a row stands for, or null for a model row. */
+function setupId(rowId: string): string | null {
+  return rowId.startsWith("setup:") ? rowId.slice("setup:".length) : null;
+}
+
+/** While an Options edit has not yet reached the queue (`editPending`), the card is Checking and
+ *  Start is disabled, so the answer for the previous configuration never enables Start. */
+export function cardGate(view: RowView, canStart: boolean, editPending: boolean): { view: RowView; canStart: boolean } {
+  if (!editPending) return { view, canStart };
+  return { view: { ...view, kind: "checking", text: "", context: null, rechecking: false, checkedAt: null }, canStart: false };
+}
+
+/** The check line: the state, "if you switch" when a Start would switch, and the reason under it. */
+function CheckLine(props: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
+  const state = <CheckState {...props} />;
+  // A kept answer while its recheck runs.
+  if (props.view.rechecking && props.view.kind !== "checking" && props.switchCheck === null) {
+    return <>{state}<span className="text-[10px] text-zinc-500">rechecking</span></>;
+  }
+  return state;
+}
+
+function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
+  const suffix = ifSwitch ? " if you switch" : "";
+  const context = view.context !== null ? ` · context ${tokens(view.context)}` : "";
+  if (switchCheck) {
+    return <span className="flex items-center gap-1.5 text-orange-300"><Spinner />{switchCheck.headline || "checking fit…"}</span>;
+  }
+  switch (view.kind) {
+    case "checking":
+      return <span className="flex items-center gap-1.5 text-orange-300"><Spinner />{view.text || "checking fit…"}</span>;
+    case "fits":
+      return <span className="text-cyan-300">{`✓ Fits${context}${suffix}`}</span>;
+    case "tight":
+      return <span className="text-cyan-300">{`◐ Tight${context}${suffix}`}</span>;
+    case "doesnt_fit":
+      return <span className="text-rose-300">{refusalShown || !view.text ? "✕ Doesn't fit" : `✕ Doesn't fit: ${view.text}`}</span>;
+    case "not_measured":
+      return <span className="text-zinc-300">○ Not measured yet</span>;
+    case "cant_check":
+      return <span className="text-orange-300">{`Couldn't check: ${view.text}`}</span>;
+    case "setup":
+      return <span className="text-rose-300">{`Setup problem: ${view.text}`}</span>;
+    case "no_info":
+      return null;
+  }
+}
+
+function Spinner() {
+  return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
+}
+
+/** Save setup (when the card holds a saved setup) and Save as setup, with its name field. */
+function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | null; canSave: boolean; onSaveSetup(name: string): void }) {
+  const [name, setName] = useState<string | null>(null);
+  if (name === null) {
+    return (
+      <div className="flex flex-wrap gap-2">
+        {setupName !== null && (
+          <button type="button" onClick={() => onSaveSetup(setupName)} disabled={!canSave} className={SECONDARY_BUTTON}>
+            Save setup
+          </button>
+        )}
+        <button type="button" onClick={() => setName("")} disabled={!canSave} className={SECONDARY_BUTTON}>
+          Save as setup
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex gap-2">
+      <input type="text" placeholder="Setup name" value={name} onChange={(e) => setName(e.target.value)} autoFocus
+        className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs" />
+      <button type="button" disabled={!canSave || name.trim() === ""}
+        onClick={() => { onSaveSetup(name.trim()); setName(null); }}
+        className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded">
+        Save
+      </button>
+      <button type="button" onClick={() => setName(null)} className={SECONDARY_BUTTON}>Cancel</button>
+    </div>
+  );
+}
+
+/** The chat controls of a running server: Open chat and Copy API key on llama.cpp, the chat
+ *  client connection on MLX. */
+function ChatControls({ running, onCopyKey, busy }: { running: RunningServer; onCopyKey(): void; busy: boolean }) {
+  if (running.engine === "mlx") return <MlxChatConnection />;
+  const copies = running.owner !== "external";
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-start gap-2">
+        <OpenChatButton endpoint={running.endpoint} engine={running.engine}
+          className="px-3 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
+        {copies && <button type="button" onClick={onCopyKey} disabled={busy} className={SECONDARY_BUTTON}>Copy API key</button>}
+      </div>
+      {copies && running.keyStatus && <p role="status" className="text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>}
+    </div>
+  );
+}
+
+/** Home's top card, pure: the configuration Start will launch, or the running server. */
+export function TopCardView(props: TopCardViewProps): JSX.Element {
+  const { card, view, decision, canStart, format, badge, options, optionsOpen, running, switchCheck, stopping, previous,
+    onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
+    canSave = true, busy = false, children } = props;
+
+  if (card.kind === "empty") {
+    return (
+      <section className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 text-xs text-zinc-400">
+        No model to start yet. Download one below, or check the models folder in{" "}
+        <button type="button" onClick={() => useAppStore.getState().setPage("settings")} className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Settings</button>.
+        {children}
+      </section>
+    );
+  }
+
+  if (card.kind === "running") {
+    const owner = running?.owner ?? card.owner;
+    return (
+      <section aria-label="Running server" className="rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-4 space-y-3">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-cyan-400 font-semibold">
+              <span className="pulse-dot" />Running
+            </div>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-sm font-semibold truncate">{running?.model ?? ""}</span>
+              <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+            </div>
+            {running && (
+              <div className="text-[11px] text-zinc-400 mt-0.5 mono">
+                {running.context !== null ? `${running.endpoint} · context ${tokens(running.context)}` : running.endpoint}
+              </div>
+            )}
+            <div className="text-[11px] text-zinc-500 mt-0.5">{OWNER_TEXT[owner]}</div>
+          </div>
+          {owner !== "external" && (
+            <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
+          )}
+        </div>
+        {running && <ChatControls running={running} onCopyKey={onCopyKey} busy={busy} />}
+        {children}
+      </section>
+    );
+  }
+
+  const ifSwitch = running?.owner === "managed" || running?.owner === "sign_in";
+  const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
+  const startLabel = stopping ? "Switching…" : switchCheck || view.kind === "checking" ? "Checking…" : "Start server";
+  const startDisabled = !canStart || stopping !== null || switchCheck !== null || busy;
+  const showsRecheck = switchCheck === null && (view.pending || (view.kind !== "checking" && view.kind !== "no_info"));
+  const recheckLabel = view.pending ? "Checking again…" : view.kind === "cant_check" ? "Try again" : "Check again";
+  const optionsSummary = format === "MLX" ? "Options (extra arguments, host and port)" : "Options (context, GPU layers, threads, extra arguments, host and port)";
+
+  return (
+    <section aria-label="Top card" className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 space-y-3">
+      {running && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-2 text-xs">
+          <span className="text-cyan-300 min-w-0 truncate">{`Running: ${running.model} · ${running.endpoint}`}</span>
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={onClearSelection} className={LINK_BUTTON}>Back to the running server</button>
+            {running.owner !== "external" && (
+              <button type="button" onClick={onStop} disabled={busy || stopping !== null} className={STOP_BUTTON}>Stop</button>
+            )}
+          </div>
+        </div>
+      )}
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-[10px] uppercase tracking-wider text-zinc-500">{card.label}</div>
+          <div className="flex items-center gap-2 mt-0.5">
+            <span className="text-sm font-semibold truncate" title={card.config.model_path}>{fileName(card.config.model_path)}</span>
+            <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+          </div>
+          {(card.setupName !== null || badge !== null) && (
+            <div className="text-xs text-zinc-300 mt-0.5">
+              {card.setupName}
+              {badge !== null && <span data-badge className="ml-2 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badge}</span>}
+            </div>
+          )}
+        </div>
+        <div className="shrink-0">
+          {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
+            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
+              Measure this model
+            </button>
+          ) : (
+            <button type="button" onClick={onStart} disabled={startDisabled}
+              className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <CheckLine view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown} />
+        {showsRecheck && (
+          <button type="button" onClick={onRecheck} disabled={view.pending} className={LINK_BUTTON}>{recheckLabel}</button>
+        )}
+        {view.checkedAt !== null && view.kind !== "checking" && switchCheck === null && (
+          <span className="text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
+        )}
+      </div>
+      {view.kind === "tight" && view.text && switchCheck === null && <p className="text-xs text-zinc-400">{view.text}</p>}
+      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} />}
+      {stopping && <p role="status" className="text-xs text-orange-300">{stopping}</p>}
+      {previous && (
+        <button type="button" onClick={onStartPrevious} disabled={busy} className={SECONDARY_BUTTON}>Start the previous configuration</button>
+      )}
+      {children}
+      <details open={optionsOpen} className="border-t border-zinc-800/60 pt-3">
+        <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-300">{optionsSummary}</summary>
+        <div className="pt-3">{options}</div>
+      </details>
+      <SaveSetup setupName={setupId(card.rowId) !== null ? card.setupName : null} canSave={canSave && !busy} onSaveSetup={onSaveSetup} />
+    </section>
+  );
+}
+
+/** How often the card's view is computed again without a queue change, so a transient answer
+ *  turns into Can't check on time. */
+const VIEW_TICK_MS = 5000;
+
+const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
+
+type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; name: string | null; revision: number };
+
+/** The top card with its state, ported from the Server page: Start (a switch while a server Home
+ *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
+ *  Save as setup. The card's check is the queue's `"top"` entry. An Options edit is passed to
+ *  `onConfigChange` once no edit follows for `CHECK_DELAY_MS`; Home updates the queue's `"top"`
+ *  entry there, before it renders the edited configuration back as `card.config`, and until it
+ *  does the card shows Checking. `onSaved` means the preset store changed (a save, or a start
+ *  that recorded the last used): Home reloads it. */
+export function TopCardContainer(props: {
+  card: TopCard;
+  queue: CheckQueue;
+  signIn: SignInServer | null;
+  signInConfig: ServerConfig | null;
+  onConfigChange(config: ServerConfig): void;
+  onSaved(): void;
+  onClearSelection(): void;
+  onServersChanged(): void;
+  /** Opens Options, as a setup row's Edit does. */
+  optionsOpen?: boolean;
+}): JSX.Element {
+  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, optionsOpen = false } = props;
+  const server = useAppStore((s) => s.server);
+  const status = useAppStore((s) => s.serverStatus);
+  const platform = useAppStore((s) => s.platform);
+  const models = useAppStore((s) => s.models);
+  const pathsBusy = useAppStore((s) => s.pathsBusy);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const serverBusy = useAppStore((s) => s.serverBusy);
+  const setServerBusy = useAppStore((s) => s.setServerBusy);
+  const bumpSettingsRevision = useAppStore((s) => s.bumpSettingsRevision);
+  const clearServerStatus = useAppStore((s) => s.clearServerStatus);
+  const features = useLaunchPolicyFeatures();
+  const checksLaunches = features?.checks_launches === true;
+  const engine = platform?.engine === "mlx" ? "mlx" : "llamacpp";
+
+  // The queue's answers, read again on each of its changes and every few seconds.
+  const [, setTick] = useState(0);
+  useEffect(() => queue.subscribe(() => setTick((n) => n + 1)), [queue]);
+  useEffect(() => {
+    const id = setInterval(() => setTick((n) => n + 1), VIEW_TICK_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  const [groups, setGroups] = useState<ControlGroup[]>([]);
+  useEffect(() => {
+    let current = true;
+    loadControls("launch").then((next) => { if (current) setGroups(next); });
+    return () => { current = false; };
+  }, []);
+
+  // An Options edit applies while the card shows the row it was made on, and the configuration it
+  // was made from or the one last passed to onConfigChange.
+  const cardConfig = card.kind === "config" ? card.config : null;
+  const cardKey = cardConfig ? stableKey(cardConfig) : "";
+  const rowId = card.kind === "config" ? card.rowId : null;
+  const [edit, setEdit] = useState<{ rowId: string; from: string; config: ServerConfig } | null>(null);
+  const sent = useRef<string | null>(null);
+  const editApplies = edit !== null && edit.rowId === rowId && (edit.from === cardKey || sent.current === cardKey);
+  const current = editApplies ? edit.config : cardConfig;
+  const currentKey = current ? stableKey(current) : "";
+  const editPending = current !== null && currentKey !== cardKey;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  const rowRef = useRef(rowId);
+  rowRef.current = rowId;
+  const editTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => { if (edit !== null && !editApplies) setEdit(null); }, [edit, editApplies]);
+  useEffect(() => () => { if (editTimer.current !== null) clearTimeout(editTimer.current); }, []);
+  useEffect(() => {
+    if (editTimer.current !== null) clearTimeout(editTimer.current);
+    editTimer.current = null;
+  }, [rowId]);
+
+  const editConfig = (patch: Partial<ServerConfig>) => {
+    const base = currentRef.current;
+    const at = rowRef.current;
+    if (base === null || at === null) return;
+    const next = { ...base, ...patch };
+    setEdit({ rowId: at, from: cardKey, config: next });
+    currentRef.current = next;
+    if (editTimer.current !== null) clearTimeout(editTimer.current);
+    editTimer.current = setTimeout(() => {
+      editTimer.current = null;
+      if (rowRef.current !== at) return;
+      sent.current = stableKey(next);
+      onConfigChange(next);
+    }, CHECK_DELAY_MS);
+  };
+
+  const [hasInvalid, reportValidity] = useInvalidFields();
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const inFlight = useRef(false);
+  const [switchCheck, setSwitchCheck] = useState<{ headline: string } | null>(null);
+  const [stopping, setStopping] = useState<string | null>(null);
+  const [request, setRequest] = useState<"checking" | "starting" | null>(null);
+  const [previous, setPrevious] = useState<{ config: ServerConfig; presetId: string | null } | null>(null);
+  const [measureOpen, setMeasureOpen] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  // A switch that gave up on a transient refusal: shown until the next answer for "top" arrives.
+  const [giveUp, setGiveUp] = useState<{ headline: string; checkingFiles: boolean; after: number | null } | null>(null);
+
+  const revision = queue.revision();
+  const answer = card.kind === "config" ? queue.answer("top") : null;
+  const pending = queue.pending("top");
+  const now = Date.now();
+  // A Start's or a save's refusal shows while the configuration, paths and Settings are those it
+  // answered; a server stopping (a switch's stop) does not hide it.
+  const decisionKey = checkKey(current ?? { model_path: "", host: "", port: 0 }, `${pathsRevision}:${settingsRevision}`);
+  const [startResult, setStartResult] = useState<{ key: string; decision: Decision } | null>(null);
+  const startDecision = startResult?.key === decisionKey ? startResult.decision : null;
+  const setStartDecision = (decision: Decision | null) => setStartResult(decision ? { key: decisionKey, decision } : null);
+
+  const giveUpApplies = giveUp !== null && card.kind === "config" && !editPending && (answer?.checkedAt ?? null) === giveUp.after;
+  useEffect(() => { if (giveUp !== null && !giveUpApplies) setGiveUp(null); }, [giveUp, giveUpApplies]);
+  useEffect(() => { setMeasureOpen(false); }, [currentKey]);
+  useEffect(() => { setConfirmation(null); }, [currentKey, pathsRevision, pathsBusy]);
+  useEffect(() => { if (server.phase !== "stopped") { setRequest(null); setPrevious(null); } }, [server.phase]);
+
+  // The exit of the server Herd last stopped, or started, as the card shows it.
+  const stopRequested = useRef<number | null>(null);
+  const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    events.onExited((evt) => {
+      setRequest(null);
+      setExit({ id: evt.id, view: exitView(evt, stopRequested.current === evt.id) });
+    }).then((un) => { if (disposed) un(); else unlisten = un; }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
+
+  const base = card.kind === "config" ? rowState(answer, { checksLaunches, revision, now, pending }) : NO_VIEW;
+  const enabled = card.kind === "config" && startEnabled(answer, { checksLaunches, revision, now });
+  let { view, canStart } = cardGate(base, enabled, editPending);
+  if (giveUpApplies && giveUp) {
+    view = { ...view, kind: giveUp.checkingFiles ? "checking" : "cant_check", text: giveUp.headline, rechecking: false, checkedAt: null };
+    canStart = false;
+  }
+  // While an edit waits for its check, the answer for the previous configuration shows nothing.
+  const check = answer?.error === null && !editPending ? answer.check : null;
+  const decision: LaunchCheck | null = startDecision ?? check;
+  const marks = fieldMarks(decision);
+  const tone = markTone(decision);
+  const hints = proposalHints(check?.applied);
+
+  const currentConfirmation = confirmation && !pathsBusy && confirmation.revision === pathsRevision
+    && (confirmation.action === "previous"
+      ? previous !== null && stableKey(confirmation.config) === stableKey(previous.config)
+      : !hasInvalid && stableKey(confirmation.config) === currentKey)
+    ? confirmation : null;
+  const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
+  const target = switchTarget(server, signIn);
+  const display = serverDisplay(server, status);
+  const owner: RunningServer["owner"] | null = card.kind === "running" ? card.owner
+    : target ?? (display === "autostart" ? "autostart" : display === "external" ? "external" : null);
+
+  const running: RunningServer | null = (() => {
+    if (owner === null) return null;
+    let model = "";
+    let endpoint = status?.endpoint ?? "";
+    let context: number | null = null;
+    if (owner === "managed" && server.config) {
+      model = fileName(server.config.model_path);
+      endpoint = formatEndpoint(server.config.host, server.config.port);
+      context = launchContext(server.launch);
+    } else if (owner === "sign_in" && signIn) {
+      model = signInConfig ? fileName(signInConfig.model_path) : "";
+      endpoint = signIn.endpoint;
+    } else if (owner === "autostart") {
+      model = status?.autostart?.preset_name ?? status?.model_id ?? "Herd's auto-start preset";
+    } else if (owner === "external") {
+      model = status?.model_id ?? "A server Herd does not manage";
+    }
+    return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null };
+  })();
+
+  /** After a start: the selection clears so the card shows Running, and the preset store, which
+   *  the start wrote the last used into, is read again. */
+  const onStarted = () => {
+    setPrevious(null);
+    setConfirmation(null);
+    onSaved();
+    onClearSelection();
+    onServersChanged();
+  };
+
+  const startable = canStart && !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path;
+
+  const handleStart = async (confirmed = false) => {
+    if (card.kind !== "config" || current === null) return;
+    const st = useAppStore.getState();
+    // A server that is stopping is no switch target yet, and not stopped either.
+    if (st.serverBusy || st.pathsBusy || inFlight.current || st.server.phase === "stopping") return;
+    if (confirmed ? currentConfirmation?.action !== "start" : !startable) return;
+    const config = current;
+    const presetId = setupId(card.rowId);
+    const switching = switchTarget(st.server, signIn);
+    const runningId = switching === "managed" ? st.server.id : null;
+    inFlight.current = true;
+    let started = false;
+    let recheckTop = false;
+    setError(null);
+    setStartDecision(null);
+    setPrevious(null);
+    setGiveUp(null);
+    setExit(null);
+    setServerBusy(true);
+    setRequest(switching ? "checking" : "starting");
+    queue.hold(true);
+    try {
+      await queue.idle();
+      const proceeds = confirmed || isLoopbackHost(config.host);
+      if (proceeds && !switching) await api.clearServerLog().catch(() => {});
+      const outcome: PresetLaunchOutcome = await launchPreset(api, config, {
+        confirmed,
+        loopback: isLoopbackHost(config.host),
+        runningId,
+        signIn: switching === "sign_in",
+        previous: switching === "managed" ? st.server.config : switching === "sign_in" ? signInConfig : null,
+        presetId,
+        onChecking: (headline) => {
+          setStopping(null);
+          setSwitchCheck({ headline });
+        },
+        onStopping: () => {
+          setSwitchCheck(null);
+          setStopping(switching === "sign_in" ? "Stopping the sign-in server…" : "Stopping the running server…");
+          setRequest("starting");
+          if (runningId !== null) stopRequested.current = runningId;
+          api.clearServerLog().catch(() => {});
+        },
+      });
+      setSwitchCheck(null);
+      setStopping(null);
+      if (switching) onServersChanged();
+      const previousId = switching === "sign_in" && signIn ? signIn.preset_id : null;
+      switch (outcome.kind) {
+        case "confirm":
+          setConfirmation({ action: "start", config: { ...config }, name: null, revision: st.pathsRevision });
+          break;
+        case "started":
+          started = true;
+          onStarted();
+          break;
+        case "refused":
+          setConfirmation(null);
+          if (switching && outcome.decision.transient) {
+            // A switch that gave up: the card shows the configuration's own check state again.
+            setGiveUp({
+              headline: outcome.decision.headline,
+              checkingFiles: outcome.decision.findings.some((f) => f.limit === "checking_files"),
+              after: queue.answer("top")?.checkedAt ?? null,
+            });
+            recheckTop = true;
+          } else {
+            setStartDecision(outcome.decision);
+          }
+          if (outcome.previous) setPrevious({ config: outcome.previous, presetId: previousId });
+          break;
+        case "check_failed":
+          setError(["Herd could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" "));
+          break;
+        case "stop_failed":
+          setError(`Herd could not stop the running server, so nothing was started: ${outcome.error}`);
+          break;
+        case "start_failed":
+          setError(outcome.error);
+          if (outcome.previous) setPrevious({ config: outcome.previous, presetId: previousId });
+          break;
+      }
+    } catch (e) {
+      setError(errorText(e, "The server could not be started."));
+    } finally {
+      queue.hold(false);
+      if (recheckTop) queue.recheck("top");
+      setSwitchCheck(null);
+      setStopping(null);
+      if (!started) setRequest(null);
+      setServerBusy(false);
+      inFlight.current = false;
+    }
+  };
+
+  const startPrevious = async (confirmed = false) => {
+    const st = useAppStore.getState();
+    if (previous === null || st.serverBusy || st.pathsBusy || inFlight.current) return;
+    if (confirmed && currentConfirmation?.action !== "previous") return;
+    const { config, presetId } = previous;
+    inFlight.current = true;
+    let started = false;
+    setError(null);
+    setStartDecision(null);
+    setExit(null);
+    setServerBusy(true);
+    setRequest("starting");
+    queue.hold(true);
+    try {
+      await queue.idle();
+      if (confirmed || isLoopbackHost(config.host)) await api.clearServerLog().catch(() => {});
+      const outcome = await startPreviousConfig(api, config, confirmed, presetId);
+      if (outcome.kind === "confirm") {
+        setConfirmation({ action: "previous", config: { ...config }, name: null, revision: st.pathsRevision });
+      } else if (outcome.kind === "refused") {
+        setConfirmation(null);
+        setStartDecision(outcome.decision);
+      } else {
+        started = true;
+        onStarted();
+      }
+    } catch (e) {
+      setError(errorText(e, "The previous configuration could not be started."));
+    } finally {
+      queue.hold(false);
+      if (!started) setRequest(null);
+      setServerBusy(false);
+      inFlight.current = false;
+    }
+  };
+
+  // Stop ends the running server: the sign-in task's through Stop task, Herd's own through its
+  // Stop, the auto-start job through its service manager. A server Herd does not manage has none.
+  const handleStop = async () => {
+    const st = useAppStore.getState();
+    if (st.serverBusy || running === null) return;
+    if (running.owner === "managed") {
+      const canStop = st.server.phase === "starting" || st.server.phase === "ready" || st.server.stop_error !== null;
+      if (!canStop) return;
+    }
+    if (running.owner === "external") return;
+    setError(null);
+    setServerBusy(true);
+    try {
+      if (running.owner === "sign_in") {
+        await api.stopSignInServer();
+      } else if (running.owner === "managed") {
+        stopRequested.current = st.server.id;
+        await api.stopServer(st.server.id);
+      } else {
+        await api.stopAutostartServer();
+        clearServerStatus();
+      }
+    } catch (e) {
+      setError(errorText(e, "Herd could not stop the server."));
+    } finally {
+      setServerBusy(false);
+      onServersChanged();
+    }
+  };
+
+  const handleCopyKey = async () => {
+    if (running === null) return;
+    const endpoint = running.endpoint;
+    setError(null);
+    try {
+      setKeyStatus({ endpoint, status: await api.copyEngineKey() });
+    } catch (e) {
+      setError(errorText(e, "Herd could not copy the API key."));
+    }
+  };
+
+  // A decision action patches the configuration and, through Settings, the defaults it falls back to.
+  const handleAction = async (action: DecisionAction) => {
+    const st = useAppStore.getState();
+    if (st.serverBusy || st.pathsBusy || current === null) return;
+    const from = current;
+    const revisionAtStart = st.pathsRevision;
+    const applied = applyAction(from, action);
+    setServerBusy(true);
+    setError(null);
+    try {
+      if (applied.settings.length > 0) {
+        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings), applied.settings.map((p) => p.field));
+        bumpSettingsRevision();
+      }
+      // A failed Settings write must not partially apply the local patches;
+      // a newer edit made while saving must not be overwritten either.
+      const latest = useAppStore.getState();
+      if (!latest.pathsBusy && latest.pathsRevision === revisionAtStart && currentRef.current !== null
+        && stableKey(currentRef.current) === stableKey(from)) {
+        editConfig(applied.config);
+        setStartResult(null);
+      }
+    } catch (e) {
+      setError(errorText(e, "Herd could not apply this change."));
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
+  const handleSave = async (name: string, confirmed = false) => {
+    if (card.kind !== "config" || current === null) return;
+    const st = useAppStore.getState();
+    if (st.pathsBusy || savingRef.current) return;
+    if (confirmed && currentConfirmation?.action !== "save") return;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError("A setup needs a name.");
+      return;
+    }
+    const config = current;
+    const id = setupId(card.rowId);
+    const update = id !== null && trimmed === card.setupName;
+    savingRef.current = true;
+    setSaving(true);
+    setStartDecision(null);
+    setError(null);
+    try {
+      const outcome = update && id !== null
+        ? await api.updatePreset(id, trimmed, config.model_path, config.host, config.port, config, confirmed)
+        : await api.createPreset(trimmed, config.model_path, config.host, config.port, config, confirmed);
+      if (isBindConfirmation(outcome)) {
+        setConfirmation({ action: "save", config: { ...config }, name: trimmed, revision: st.pathsRevision });
+        return;
+      }
+      if (isRefused(outcome)) {
+        setStartDecision(outcome.decision);
+        setConfirmation(null);
+        return;
+      }
+      setConfirmation(null);
+      onSaved();
+    } catch (e) {
+      setError(errorText(e, "Herd could not save this setup."));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleRecheck = () => queue.recheck("top");
+
+  const isMlx = platform?.engine === "mlx";
+  const isLlama = platform?.engine === "llamacpp";
+  const hostMarked = !!marks.host && tone === "error";
+  const options = current === null ? null : (
+    <div className="space-y-4">
+      {isLlama && <HerdDefaultsNotice />}
+      {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}>{marks.model_path}</div>}
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor="top-card-host" className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
+          <input id="top-card-host" type="text" value={current.host} onChange={(e) => editConfig({ host: e.target.value })}
+            disabled={locked} aria-invalid={hostMarked}
+            className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${hostMarked ? "border-rose-500/50" : "border-zinc-800"}`} />
+          {marks.host && <div className={`text-[10px] mt-1 ${hostMarked ? "text-rose-400" : "text-zinc-400"}`}>{marks.host}</div>}
+        </div>
+        <div>
+          <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
+          <IntField name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
+            onValidity={reportValidity} disabled={locked} mark={marks.port} tone={tone} />
+        </div>
+      </div>
+      <NonLoopbackWarning host={current.host} isMlx={isMlx} />
+      {isMlx && <MlxAccessNotice />}
+      {isLlama && (
+        <LlamaOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked}
+          note={blankFieldsNote("Blank fields use the defaults from Settings. Saved with setups.", features)}
+          marks={marks} hints={hints} tone={tone} />
+      )}
+      {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />}
+      <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
+        onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
+    </div>
+  );
+
+  const stage = startStage(server.phase, request);
+  const model = current ? models.find((m) => m.path === current.model_path) : undefined;
+  const exitShown = exit !== null && exit.id === server.id && server.phase === "stopped" ? exit.view : null;
+  const shownError = error ?? server.stop_error;
+
+  return (
+    <TopCardView
+      card={card}
+      view={view}
+      decision={decision}
+      canStart={startable}
+      format={engine === "mlx" ? "MLX" : "GGUF"}
+      badge={current ? badgeLabel(groups, current.extensions) : null}
+      options={options}
+      optionsOpen={optionsOpen}
+      running={running}
+      switchCheck={switchCheck}
+      stopping={stopping}
+      previous={previous?.config ?? null}
+      onStart={() => void handleStart()}
+      onStop={() => void handleStop()}
+      onRecheck={handleRecheck}
+      onAction={(action) => void handleAction(action)}
+      onStartPrevious={() => void startPrevious()}
+      onSaveSetup={(name) => void handleSave(name)}
+      onCopyKey={() => void handleCopyKey()}
+      onClearSelection={onClearSelection}
+      onMeasure={() => setMeasureOpen((open) => !open)}
+      canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !blocksSave(check)}
+      busy={serverBusy || saving}
+    >
+      {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
+      {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
+      {exitShown?.kind === "failed" && (
+        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
+          {`The server stopped: ${exitShown.reason}. The server log below has its last lines.`}
+        </div>
+      )}
+      {exitShown?.kind === "stopped" && <p className="text-xs text-zinc-400">Stopped.</p>}
+      {exitShown?.kind === "policy_stop" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
+      {currentConfirmation && (
+        <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
+          action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}
+          onConfirm={() => {
+            if (currentConfirmation.action === "start") void handleStart(true);
+            else if (currentConfirmation.action === "previous") void startPrevious(true);
+            else void handleSave(currentConfirmation.name ?? "", true);
+          }}
+          onCancel={() => setConfirmation(null)} />
+      )}
+      {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
+      {view.kind === "no_info" && card.kind === "config" && model?.context_length != null && (
+        <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
+      )}
+      {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
+      {card.kind === "running" && owner === "managed" && <ServingDiagnostics />}
+    </TopCardView>
+  );
+}

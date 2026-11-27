@@ -50,8 +50,8 @@ that same socket; it cannot reconnect with the credential to a replacement
 listener. Public probes never carry the key.
 
 **Open chat** opens llama.cpp's browser interface. A browser origin with no saved
-engine API key shows an authentication prompt; copy the key locally from its file
-into that prompt.
+engine API key shows an authentication prompt; click **Copy API key** on Home's
+running card and paste the key into that prompt.
 This is separate from the Hugging Face token. The upstream browser interface
 stores the submitted key in that browser origin's local storage. Herd does not
 place the key in a URL or automatically populate browser authentication.

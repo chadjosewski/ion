@@ -233,6 +233,12 @@ export function Presets() {
         setError(`Could not stop the running server: ${outcome.error}`);
         return;
       }
+      // A start that fails after the stop leaves the preset on the Server page, ready to fix, as before.
+      if (outcome.kind === "start_failed") {
+        setServerConfig(config);
+        setError(outcome.error);
+        return;
+      }
       setConfirmation(null);
       setLaunchDecision(null);
       setServerConfig(config);

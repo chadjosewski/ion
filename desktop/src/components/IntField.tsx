@@ -49,6 +49,9 @@ interface Props {
   disabled?: boolean;
   /** A launch check finding on this field; shown when the field has no error of its own. */
   mark?: string | null;
+  /** How `mark` is drawn: "error" (the default) in rose and marking the field invalid, "note" as
+   *  neutral text, for a finding of a decision that does not refuse for good (`markTone`). */
+  tone?: "error" | "note";
   /** The input's id, for a label's htmlFor. */
   id?: string;
   /** Id of the element that describes the input. */
@@ -58,7 +61,7 @@ interface Props {
 /** A whole-number input. It keeps what was typed, passes on only values within
  *  its bounds and says under the field why anything else is refused, so a
  *  negative or fractional number never reaches the backend as a serde error. */
-export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark, id, describedBy }: Props) {
+export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark, tone = "error", id, describedBy }: Props) {
   const [text, setText] = useState(() => format(value));
   const [error, setError] = useState(() => boundsError(value, bounds));
   const [shown, setShown] = useState(value);
@@ -90,6 +93,8 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
   };
 
   const message = error ?? (mark || null);
+  // The field's own error always reads as one; a mark only in the error tone.
+  const invalid = error !== null || (!!mark && tone === "error");
   // With an id, the message under the field also describes the input.
   const messageId = id && message !== null ? `${id}-message` : undefined;
   const described = [describedBy, messageId].filter(Boolean).join(" ") || undefined;
@@ -107,13 +112,13 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
         placeholder={placeholder}
         onInput={handleInput}
         disabled={disabled}
-        aria-invalid={error !== null || !!mark}
+        aria-invalid={invalid}
         className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
-          error || mark ? "border-rose-500/50" : "border-zinc-800"
+          invalid ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
       {message !== null && (
-        <div id={messageId} className="text-[10px] text-rose-400 mt-1">
+        <div id={messageId} className={`text-[10px] mt-1 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
           {message}
         </div>
       )}
