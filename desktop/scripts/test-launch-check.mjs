@@ -121,6 +121,38 @@ const saveHandler = section("const handleSave", "const handleRecheck");
 }
 // While Herd's own server runs, the switch candidate's check is shown beside the running launch.
 assert.match(card, /card\.kind === "config" && target === "managed" && <RestartPreview check=\{check\} running=\{server\.launch\} \/>/);
+// While a server Home can switch from runs, the top card's check is a replacing check: a preview
+// of a switch. It marks no Options field as an error and blocks no save, because a save's own check
+// counts no server as replaced; its findings still show, in the neutral tone. A Start's or a save's
+// own refusal is no preview and still marks the fields as errors.
+const { optionsGate, fieldMarks } = await load("src/lib/launchPolicy.ts");
+const switchRefusal = { ...refusal("Switch"), blocks_save: true, findings: [{ field: "ctx_size", text: "Switch finding" }] };
+assert.deepEqual(optionsGate(null, switchRefusal, true), { tone: "note", blocksSave: false }, "a refused preview marks no field as an error and blocks no save");
+assert.deepEqual(optionsGate(null, switchRefusal, false), { tone: "error", blocksSave: true }, "the same refusal of a plain start marks the fields and blocks a save");
+assert.deepEqual(optionsGate(refusal("Start"), switchRefusal, true), { tone: "error", blocksSave: false }, "a Start's own refusal outranks the preview");
+assert.deepEqual(optionsGate(null, { ...switchRefusal, transient: true }, false), { tone: "note", blocksSave: true });
+assert.deepEqual(optionsGate(null, null, false), { tone: "note", blocksSave: false });
+// The top card's own selection, executed: Herd's own server or the recognised sign-in server is
+// a switch target; any other running server, or none, is not, so its refusal marks and blocks.
+const gateSection = section("const target = switchTarget", "const currentConfirmation");
+for (const [owner, startDecision, expected] of [
+  ["managed", null, { tone: "note", saveBlocked: false, preview: true }],
+  ["sign_in", null, { tone: "note", saveBlocked: false, preview: true }],
+  [null, null, { tone: "error", saveBlocked: true, preview: false }],
+  ["managed", refusal("Start"), { tone: "error", saveBlocked: false, preview: true }],
+]) {
+  const result = vm.runInNewContext(compile(`${gateSection}\n({ marks, tone, saveBlocked: gate.blocksSave, preview });`), {
+    server: { phase: owner === "managed" ? "ready" : "stopped" }, signIn: null, switchTarget: () => owner,
+    card: { kind: "config" }, answer: { error: null, check: switchRefusal }, editPending: false, startDecision,
+    fieldMarks, optionsGate, proposalHints: () => ({}),
+  });
+  assert.deepEqual({ tone: result.tone, saveBlocked: result.saveBlocked, preview: result.preview }, expected,
+    `the top card's gate with ${owner} and ${startDecision ? "a Start refusal" : "no Start refusal"}`);
+  assert.equal(result.marks.ctx_size, startDecision ? undefined : "Switch finding", "the preview's findings still show");
+}
+assert.match(card, /canSave=\{[^\n]*!gate\.blocksSave\}/, "the save buttons follow the gate, not the preview");
+assert.doesNotMatch(card, /blocksSave\(check\)/, "no preview blocks a save");
+assert.match(card, /context=\{preview && startDecision === null \? RESTART_CONTEXT : undefined\}/, "a refused preview says that it concerns a restart");
 const actionHandler = section("const handleAction", "const handleSave");
 const { applyAction, applyPatches, stableKey } = await load("src/lib/launchPolicy.ts");
 const action = { label: "Apply", patch: [{ field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }] };

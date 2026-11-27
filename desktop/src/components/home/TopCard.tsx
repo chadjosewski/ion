@@ -11,7 +11,7 @@ import {
   type SignInServer,
 } from "../../api/tauri";
 import { BindConfirmation, NonLoopbackWarning } from "../BindConfirmation";
-import { DecisionPanel, RestartPreview, StopReasonPanel } from "../DecisionPanel";
+import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../HerdDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
@@ -27,7 +27,7 @@ import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints } from "../../lib/fieldStates";
 import { switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
-import { applyAction, applyPatches, blocksSave, fieldMarks, isRefused, markTone, stableKey } from "../../lib/launchPolicy";
+import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, stableKey } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { launchContext, rowState, startEnabled, type RowView } from "../../lib/rowState";
 import { formatEndpoint, serverDisplay, useAppStore } from "../../store/appStore";
@@ -73,6 +73,8 @@ export interface TopCardViewProps {
   canSave?: boolean;
   /** A start, stop or save is under way: Stop, actions and saves wait. */
   busy?: boolean;
+  /** The framing of a refusal shown below the check line, as for a refused switch preview. */
+  context?: string;
   /** Shown inside the card below its check: progress, errors, confirmations, panels. */
   children?: ReactNode;
 }
@@ -235,7 +237,7 @@ function ChatControls({ running, onCopyKey, busy }: { running: RunningServer; on
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, view, decision, canStart, format, badge, options, optionsOpen, running, switchCheck, stopping, previous,
     onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, children } = props;
+    canSave = true, busy = false, context, children } = props;
 
   if (card.kind === "empty") {
     return (
@@ -333,7 +335,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         )}
       </div>
       {view.kind === "tight" && view.text && switchCheck === null && <p className="text-xs text-zinc-400">{view.text}</p>}
-      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} />}
+      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
       {stopping && <p role="status" className="text-xs text-orange-300">{stopping}</p>}
       {previous && (
         <button type="button" onClick={onStartPrevious} disabled={busy} className={SECONDARY_BUTTON}>Start the previous configuration</button>
@@ -504,11 +506,16 @@ export function TopCardContainer(props: {
   const unanswered = card.kind === "config" && answer === null;
   const gated = cardGate(base, enabled && !unanswered, editPending || unanswered);
   const { view, canStart } = withGiveUp(gated.view, gated.canStart, giveUpApplies ? giveUp : null);
+  // While a server Home can switch from runs, the card's check is a replacing one: a preview of
+  // the switch, which marks no Options field as an error and blocks no save.
+  const target = switchTarget(server, signIn);
+  const preview = card.kind === "config" && target !== null;
   // While an edit waits for its check, the answer for the previous configuration shows nothing.
   const check = answer?.error === null && !editPending ? answer.check : null;
   const decision: LaunchCheck | null = startDecision ?? check;
   const marks = fieldMarks(decision);
-  const tone = markTone(decision);
+  const gate = optionsGate(startDecision, check, preview);
+  const tone = gate.tone;
   const hints = proposalHints(check?.applied);
 
   const currentConfirmation = confirmation && !pathsBusy && confirmation.revision === pathsRevision
@@ -517,7 +524,6 @@ export function TopCardContainer(props: {
       : !hasInvalid && stableKey(confirmation.config) === currentKey)
     ? confirmation : null;
   const locked = serverBusy || pathsBusy || saving || switchCheck !== null || stopping !== null;
-  const target = switchTarget(server, signIn);
   const display = serverDisplay(server, status);
   const owner: RunningServer["owner"] | null = card.kind === "running" ? card.owner
     : target ?? (display === "autostart" ? "autostart" : display === "external" ? "external" : null);
@@ -875,8 +881,9 @@ export function TopCardContainer(props: {
       onCopyKey={() => void handleCopyKey()}
       onClearSelection={onClearSelection}
       onMeasure={() => setMeasureOpen((open) => !open)}
-      canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !blocksSave(check)}
+      canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave}
       busy={serverBusy || saving}
+      context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
     >
       {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
       {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}

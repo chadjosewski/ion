@@ -49,6 +49,17 @@ export function blocksSave(d: Decision | null | undefined): boolean {
   return d?.outcome === "refuse" && d.blocks_save;
 }
 
+/** How the top card's Options show its decision. `startDecision` is a Start's or a save's own
+ *  refusal; `check` is the card's live check, which is a preview of a switch when `replacing`.
+ *  A preview marks no field as an error and blocks no save, because a save's own check counts no
+ *  server as replaced; a Start's or a save's own refusal still marks the fields. */
+export function optionsGate(startDecision: Decision | null, check: Decision | null, replacing: boolean): { tone: "error" | "note"; blocksSave: boolean } {
+  return {
+    tone: markTone(startDecision ?? (replacing ? null : check)),
+    blocksSave: !replacing && blocksSave(check),
+  };
+}
+
 export function showsDecision(d: Decision | null | undefined): boolean {
   return !!d && !(d.outcome === "admit" && d.headline === "" && d.findings.length === 0);
 }

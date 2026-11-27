@@ -83,6 +83,10 @@ assert.match(html({ running: { ...running, owner: "sign_in" } }), /if you switch
 // while a switch stops the running server, the card says so and Start waits
 assert.match(html({ running: { ...running, owner: "sign_in" }, stopping: "Stopping the sign-in server…" }), /Stopping the sign-in server…/);
 assert.match(startButton(html({ running: { ...running, owner: "sign_in" }, stopping: "Stopping the sign-in server…" })), / disabled=""[^>]*>Switching…/);
+// a refused switch preview says that it concerns a restart; a plain refusal carries no such label
+const { RESTART_CONTEXT } = await load("src/components/DecisionPanel.tsx");
+assert.match(html({ running, view: view("doesnt_fit"), decision: refusal, canStart: false, context: RESTART_CONTEXT }), new RegExp(`${RESTART_CONTEXT}[\\s\\S]*Needs more memory\\.`));
+assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), new RegExp(RESTART_CONTEXT));
 const signInCard = { kind: "running", owner: "sign_in", rowId: "setup:p1" };
 const signInRunning = { ...running, owner: "sign_in", context: null };
 assert.match(html({ card: signInCard, running: signInRunning }), /Started by Herd(?:'|&#x27;)s sign-in task/, "the owner line names Herd's sign-in task");
