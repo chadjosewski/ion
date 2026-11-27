@@ -83,8 +83,9 @@ and `npm run build` in `desktop/`. `npm test` in `desktop/` runs every
 `desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
 with conformance launch policy providers, in debug and release builds; run it
 after changing the launcher or launch policy code (it takes several minutes).
-Hosted CI (`.github/workflows/ci.yml`) runs these checks on every pull request
-and push to `main`, on Windows, Linux and macOS runners; the launch policy script
+Hosted CI (`.github/workflows/ci.yml`) runs these checks, plus
+`cargo clippy --locked --all-targets -- -D warnings`, on every pull request and
+push to `main`, on Windows, Linux and macOS runners; the launch policy script
 runs on Linux and macOS only. Hardware, process-lifecycle and model-serving
 acceptance also require native evidence; see [Windows serving](docs/windows-serving.md)
 and [Windows process lifecycle](docs/windows-process-lifecycle.md).
