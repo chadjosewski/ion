@@ -64,11 +64,17 @@ pub async fn run_doctor_checks(
         system::refresh_vulkan_probe();
         #[cfg(windows)]
         system::nvidia::cached(true);
-        (
-            check_hardware(),
-            check_dependencies(&blocking_settings),
-            check_models(),
-        )
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
+        let mut dependencies = check_dependencies(&blocking_settings);
+        // The settings were read above; a read failure now only skips the line.
+        #[cfg(not(target_os = "macos"))]
+        if let Ok(Some(stored)) = settings::unused_engine_path() {
+            dependencies.push(unused_engine_path_check(
+                &stored,
+                blocking_settings.llama_server_path.as_deref(),
+            ));
+        }
+        (check_hardware(), dependencies, check_models())
     })
     .await
     .map_err(|e| HerdError::System(format!("doctor checks stopped: {e}")))?;
@@ -486,6 +492,26 @@ fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
         app_settings,
         &resolve_server(app_settings),
     )]
+}
+
+/// settings.json holds an engine path that paths.json overrides with
+/// `in_effect`, so Start does not use it. Settings → Paths can adopt it.
+#[cfg(not(target_os = "macos"))]
+fn unused_engine_path_check(stored: &str, in_effect: Option<&str>) -> CheckResult {
+    let instead = match in_effect {
+        Some(path) => format!("sets {path}"),
+        None => "sets no engine path, so Herd detects one".into(),
+    };
+    CheckResult {
+        id: "engine_path_unused".into(),
+        label: "Stored engine path".into(),
+        status: CheckStatus::Warn,
+        detail: format!("Not in use: {stored}"),
+        hint: Some(format!(
+            "The settings file holds this path, but the paths file {instead}. \
+             To use it, choose Use this path in Settings → Paths."
+        )),
+    }
 }
 
 /// How long `llama-server --version` and `--list-devices` may run; both load
@@ -1893,5 +1919,20 @@ mod tests {
             );
             assert_eq!(version_line(" \n"), None);
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_engine_path_the_paths_file_overrides_warns_and_names_save_paths() {
+        let stored = r"D:\e\llama-server.exe";
+        let in_effect = r"D:\f\llama-server.exe";
+        let other = unused_engine_path_check(stored, Some(in_effect));
+        assert_eq!((other.id.as_str(), other.status), ("engine_path_unused", CheckStatus::Warn));
+        assert!(other.detail.contains(stored));
+        let hint = other.hint.unwrap();
+        assert!(hint.contains(in_effect) && hint.contains("Use this path"), "{hint}");
+        let none = unused_engine_path_check(stored, None);
+        assert_eq!(none.status, CheckStatus::Warn);
+        assert!(none.hint.unwrap().contains("no engine path"));
     }
 }

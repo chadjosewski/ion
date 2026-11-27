@@ -716,6 +716,31 @@ pub async fn get_paths() -> HerdResult<PathSettings> {
     }).await
 }
 
+/// The engine path settings.json holds where paths.json sets another, or none,
+/// so it is not in use. None without paths.json, where the stored path is in
+/// effect, and when the file holds no path. Read-only.
+fn unused_engine_path_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Option<String>> {
+    let Some(configured) = configured else { return Ok(None) };
+    let stored = parse_settings(read_settings_text(path, true)?.as_deref())?.llama_server_path;
+    Ok(stored.filter(|stored| !stored.trim().is_empty() && configured.llama_server_path.as_ref() != Some(stored)))
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))] // Doctor reads it for llama.cpp.
+pub(crate) fn unused_engine_path() -> HerdResult<Option<String>> {
+    let configured = paths::configured()?;
+    unused_engine_path_at(&paths::settings_path()?, configured.as_ref())
+}
+
+/// What `unused_engine_path` finds; Settings offers Save paths to adopt it.
+#[tauri::command]
+pub async fn get_unused_engine_path() -> HerdResult<Option<String>> {
+    blocking(|| {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        unused_engine_path()
+    }).await
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PathsUpdate {
@@ -1853,6 +1878,36 @@ mod tests {
         super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]).unwrap();
         assert!(!parsed(&std::fs::read(dir.file()).unwrap()).contains_key("llama_server_path"));
         assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: Some(engine.into()), ..loaded }, &[]).is_err());
+    }
+
+    #[test]
+    fn the_unused_engine_path_is_the_stored_one_paths_json_overrides() {
+        let dir = Dir::new();
+        let engine = r"D:\e\llama-server.exe";
+        let write = |value: &str| std::fs::write(dir.file(), format!(r#"{{"default_port":8123,"llama_server_path":{value}}}"#)).unwrap();
+        write(&serde_json::to_string(engine).unwrap());
+        let paths = |engine: Option<&str>| crate::paths::PathSettings { models_dir: String::new(), venv_path: None,
+            llama_server_path: engine.map(String::from), presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() };
+        let unused = |configured: Option<&crate::paths::PathSettings>| super::unused_engine_path_at(&dir.file(), configured).unwrap();
+        // paths.json sets another path, or none: the stored path is not in use.
+        assert_eq!(unused(Some(&paths(Some(r"D:\f\llama-server.exe")))).as_deref(), Some(engine));
+        assert_eq!(unused(Some(&paths(None))).as_deref(), Some(engine));
+        // paths.json sets the same path: nothing to show.
+        assert_eq!(unused(Some(&paths(Some(engine)))), None);
+        // Without paths.json the stored path is the one in effect.
+        assert_eq!(unused(None), None);
+        // A stored none, a blank path or an absent key is no path to adopt.
+        for stored in ["null", r#""""#, r#""  ""#] {
+            write(stored);
+            assert_eq!(unused(Some(&paths(None))), None, "stored {stored}");
+        }
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        assert_eq!(unused(Some(&paths(None))), None);
+        // Reading writes nothing.
+        let before = std::fs::read(dir.file()).unwrap();
+        unused(Some(&paths(None)));
+        assert_eq!(std::fs::read(dir.file()).unwrap(), before);
     }
 
     #[test]

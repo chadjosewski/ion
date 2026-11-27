@@ -632,6 +632,8 @@ export const api = {
   dismissDefaultsNotice: () => invoke<HerdDefaults>("dismiss_defaults_notice"),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
   getPaths: () => invoke<PathSettings>("get_paths"),
+  /** The engine path settings.json holds where paths.json sets another or none; null otherwise. */
+  getUnusedEnginePath: () => invoke<string | null>("get_unused_engine_path"),
   updatePaths: (paths: PathSettings, confirmMigration = false) =>
     invoke<PathsUpdate>("update_paths", { paths, confirmMigration }),
   getHfAuthStatus: () => invoke<HfAuthStatus>("get_hf_auth_status"),
