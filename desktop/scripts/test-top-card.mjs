@@ -142,7 +142,10 @@ for (const [press, command] of [[(p) => p.onStart(), "start_server"], [(p) => p.
   for (let i = 0; i < 50 && !steps.some(([s]) => s === "recheck"); i++) await tick();
   assert.ok(steps.some(([s]) => s === command), `${command} ran`);
   assert.deepEqual(steps.filter(([s]) => s === "recheck"), [["recheck", "top"]], `a transient ${command} refusal rechecks the top card`);
-  if (command === "start_server") assert.deepEqual(steps.filter(([s]) => s === "hold").at(-1), ["hold", false], "the hold is released before the recheck");
+  if (command === "start_server") {
+    const released = steps.findLastIndex(([s, on]) => s === "hold" && on === false);
+    assert.ok(released >= 0 && released < steps.findIndex(([s]) => s === "recheck"), "the hold is released before the recheck");
+  }
 }
 globalThis.fixtureInvoke = async () => null;
 assert.deepEqual(giveUpOf(later, 4), { headline: "Still checking.", checkingFiles: false, after: 4 });
