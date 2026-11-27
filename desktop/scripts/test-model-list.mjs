@@ -100,7 +100,8 @@ assert.doesNotMatch(all, /Estimated memory fit|bytes/);
 assert.match(read("../src/components/home/ModelList.tsx"), /api\.modelUsage\(/, "deleting a model still asks about setups that name it");
 
 // ---- Beyond the brief's literal checks: the Measure panel, the row actions and deletion ----
-const { ModelList, deleteStep, NO_DELETE } = await load("src/components/home/ModelList.tsx");
+// One bundle per load: the container renders this bundle's ModelListView.
+const { ModelList, ModelListView: ContainerView, deleteStep, NO_DELETE } = await load("src/components/home/ModelList.tsx");
 const source = read("../src/components/home/ModelList.tsx");
 
 /** Every element the view renders, with function components expanded (the view is hook-free). */
@@ -245,4 +246,71 @@ const free = renderToStaticMarkup(createElement(ModelList, listProps({ checksLau
 assert.doesNotMatch(free, /fits|checking fit|llama-server not found/, "free Herd rows show size and format only");
 assert.equal(free.split("port taken").length - 1, 1, "free Herd shows the top card's setup problem once");
 assert.match(source, /\n\s*<DownloadStatus \/>\n/, "the download status is always mounted, with + Download closed or open");
+// The banner's Check again reads Checking again… while the top card it came from rechecks.
+const topPending = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup, queue: { ...queue, pending: (id) => id === "top" } })));
+assert.match(topPending, /Checking again…/);
+assert.doesNotMatch(free, /Checking again…/);
+
+// The container's handlers, called from the tree it renders, with every IPC call recorded.
+const ipc = [];
+let usage = [];
+globalThis.fixtureInvoke = async (command, args) => {
+  ipc.push({ command, args });
+  return command === "model_usage" ? usage : null;
+};
+/** The ModelListView element the container renders, found without rendering components. */
+function listView(node) {
+  if (Array.isArray(node)) return node.map(listView).find(Boolean);
+  if (!node || typeof node !== "object") return undefined;
+  if (node.type === ContainerView) return node.props;
+  return listView(node.props?.children);
+}
+let changed = 0;
+let listTree = null;
+function Probe(extra) {
+  listTree = ModelList(listProps({ onChanged: () => { changed += 1; }, ...extra }));
+  return listTree;
+}
+renderToStaticMarkup(createElement(Probe, {}));
+const viewProps = listView(listTree);
+// A model that setups name: the first click asks what names it, the second only acknowledges, the third deletes.
+usage = ["Long context"];
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [], "the additional confirmation for setups that name the model");
+assert.equal(changed, 0);
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/a.gguf" } }]);
+assert.equal(changed, 1, "Home reloads after a delete");
+// A model nothing names takes two clicks.
+usage = [];
+await viewProps.onDelete("model:/m/c.gguf");
+await viewProps.onDelete("model:/m/c.gguf");
+assert.deepEqual(ipc.splice(0).map((c) => c.command), ["model_usage", "delete_model"]);
+assert.equal(changed, 2);
+// A setup's first click only arms the inline confirmation; the second deletes it.
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0), [], "the first click shows the inline confirmation");
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0), [{ command: "delete_preset", args: { id: "p1" } }]);
+assert.equal(changed, 3);
+// Set as sign-in default.
+await viewProps.onSetDefault("setup:p1");
+assert.deepEqual(ipc.splice(0), [{ command: "set_default_preset", args: { id: "p1" } }]);
+assert.equal(changed, 4, "Home reloads after a default change");
+// A failed delete reloads nothing.
+globalThis.fixtureInvoke = async (command) => { ipc.push({ command }); throw "the preset store is locked"; };
+await viewProps.onDelete("setup:p1");
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0).map((c) => c.command), ["delete_preset"]);
+assert.equal(changed, 4);
+// Rechecks go to the queue: a row, and every setup problem with the top card's.
+const rechecked = [];
+const recheckQueue = { ...queue, recheck: (id) => rechecked.push(id) };
+renderToStaticMarkup(createElement(Probe, { queue: recheckQueue, topView: v("setup", { text: "llama-server not found" }) }));
+const recheckProps = listView(listTree);
+recheckProps.onRecheck("model:/m/d.gguf");
+recheckProps.onRecheckSetup();
+assert.deepEqual(rechecked, ["model:/m/d.gguf", "setup:p1", "top"]);
 console.log("model list: ok");

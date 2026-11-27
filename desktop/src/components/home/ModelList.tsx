@@ -66,6 +66,8 @@ export interface ModelListViewProps {
   confirming?: DeleteState;
   /** A paths operation runs: deletes and default changes wait. */
   pathsBusy?: boolean;
+  /** A recheck the banner's Check again asked for is pending; by default, any setup row's. */
+  bannerPending?: boolean;
   onSetDefault?(id: string): void;
   onEdit?(id: string): void;
   /** A Delete click on a setup row (its id) or a model (`model:<path>`). */
@@ -234,7 +236,7 @@ function DeleteControls(props: {
 export function ModelListView(props: ModelListViewProps): JSX.Element {
   const { rows, views, selected, runningRowId, switching, engine, badges, setupBanner: banner, incomplete, totalBytes,
     onSelect, onMeasure, onRecheck, onRecheckSetup, measuring = null, confirming = NO_DELETE, pathsBusy = false,
-    onSetDefault = () => {}, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
+    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), onSetDefault = () => {}, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
   const format = engine === "mlx" ? "MLX" : "GGUF";
   const deleteLocked = (model: LocalModel) => model.downloading === true || pathsBusy || confirming.checking !== null;
   const modelDelete = (model: LocalModel) => {
@@ -252,8 +254,6 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
       />
     );
   };
-  const bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending);
-
   return (
     <div className="space-y-2">
       {banner !== null && (
@@ -432,6 +432,8 @@ export function ModelList(props: {
       : NO_INFO;
   }
   const banner = setupBanner(Object.values(views), topView, checksLaunches);
+  const bannerPending = rows.some((r) => views[r.id].kind === "setup" && views[r.id].pending)
+    || (topView?.kind === "setup" && queue.pending("top"));
 
   const recheckSetup = () => {
     for (const row of rows) if (views[row.id].kind === "setup") queue.recheck(row.id);
@@ -476,7 +478,6 @@ export function ModelList(props: {
   };
 
   const performDelete = async (key: string) => {
-    const revision = useAppStore.getState().pathsRevision;
     setConfirming({ ...NO_DELETE, deleting: key });
     try {
       if (key.startsWith("setup:")) {
@@ -484,7 +485,7 @@ export function ModelList(props: {
       } else {
         await api.deleteModel(key.slice("model:".length));
       }
-      if (revision === useAppStore.getState().pathsRevision) onChanged();
+      onChanged();
     } catch (e) {
       setError(key.startsWith("setup:")
         ? `Could not delete the setup. ${errorText(e, "Try Delete again.")}`
@@ -537,6 +538,7 @@ export function ModelList(props: {
         measuring={measuring}
         confirming={confirming}
         pathsBusy={pathsBusy}
+        bannerPending={bannerPending}
         onSetDefault={handleSetDefault}
         onEdit={onEdit}
         onDelete={handleDelete}
