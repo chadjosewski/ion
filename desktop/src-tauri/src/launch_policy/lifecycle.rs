@@ -63,6 +63,9 @@ pub enum LaunchEnd {
 
 /// Prepares state only for a real start, after admission. Implementations that
 /// fail or panic before returning their guard own cleanup of partial work.
+// Decision is the public refusal type providers return; boxing it would change
+// the provider API.
+#[allow(clippy::result_large_err)]
 pub trait LaunchLifecycle: Provider {
     fn prepare(
         &self,
@@ -78,6 +81,9 @@ pub trait LaunchLifecycle: Provider {
 /// provider busy while a timed-out callback or finalizer is outstanding.
 /// If the host process is terminated, callbacks may never finish. Durable
 /// external state must have its own recovery path.
+// Decision is the public refusal type providers return; boxing it would change
+// the provider API.
+#[allow(clippy::result_large_err)]
 pub trait PreparedStart: Send + Sync + 'static {
     /// Request an owned-engine readiness notification. Windows supports a successful
     /// llama.cpp health response on a verified local connection.
@@ -136,6 +142,9 @@ fn checked_refusal(id: &str, mut reason: Decision) -> Decision {
     }
 }
 
+// Decision is the public refusal type providers return; boxing it would change
+// the provider API.
+#[allow(clippy::result_large_err)]
 fn checked_call<T>(id: &str, result: Call<Result<T, Decision>>) -> Result<T, Decision> {
     match result {
         Call::Done(Ok(value)) => Ok(value),

@@ -1725,6 +1725,8 @@ fn whole_file(resp: reqwest::Response, repo_path: &str, authenticated: bool) -> 
 
 /// MLX: fetch one file straight to its final name, as Herd always has. A file
 /// whose size already matches the repo tree is skipped.
+// The download loop's state, passed as is; a struct would only rename it.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_direct(
     client: &reqwest::Client,
     token: Option<&str>,

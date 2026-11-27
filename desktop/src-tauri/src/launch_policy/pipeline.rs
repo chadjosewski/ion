@@ -483,6 +483,8 @@ pub(crate) struct Request {
 }
 
 /// How an admission ended.
+// Built once per launch and matched at once; boxing would only add a hop.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Verdict {
     /// Every check passed; the token is what `process::spawn_engine` takes.
     Admitted(Admitted),
