@@ -31,7 +31,7 @@ async function load(entry) {
   return module.exports;
 }
 
-// The download status, the form and the page share one store, so they come from one bundle,
+// The download status, the form and the model list share one store, so they come from one bundle,
 // built from an entry written here; otherwise as `load`.
 async function loadTogether(source) {
   const result = await build({
@@ -59,8 +59,8 @@ globalThis.fixtureInvoke = async (command, args) => {
   return command === "cancel_download" ? true : null;
 };
 
-const { Models, DownloadPanel, DownloadStatus, useAppStore } = await loadTogether([
-  'export { Models } from "./src/pages/Models.tsx";',
+const { ModelList, DownloadPanel, DownloadStatus, useAppStore } = await loadTogether([
+  'export { ModelList } from "./src/components/home/ModelList.tsx";',
   'export { DownloadPanel, DownloadStatus } from "./src/components/DownloadPanel.tsx";',
   'export { useAppStore } from "./src/store/appStore.ts";',
 ].join("\n"));
@@ -76,10 +76,12 @@ const transferring = {
 Object.assign(useAppStore.getInitialState(), { download: transferring, hfAuthed: false });
 assert.equal(useAppStore.getState().download, transferring);
 
-// The page with its download form closed still shows the download's progress and Cancel download.
-const page = renderToStaticMarkup(createElement(Models));
+// Home's model list with its download form closed still shows the download's progress and Cancel download.
+const queue = { subscribe: () => () => {}, revision: () => "", pending: () => false, recheck() {}, answer: () => null };
+const page = renderToStaticMarkup(createElement(ModelList, { rows: [], queue, checksLaunches: false, selected: null, badges: {},
+  topView: null, runningRowId: null, switching: false, incomplete: [], totalBytes: 0, onSelect() {}, onEdit() {}, onChanged() {} }));
 assert.doesNotMatch(page, /Download a new model/, "the download form is closed");
-assert.match(page, />Download model</, "the page offers to open the form");
+assert.match(page, />\+ Download</, "the list offers to open the form");
 assert.match(page, /Downloading model files…/);
 assert.match(page, /File 1 of 2/);
 assert.match(page, /5\.0 GB \/ 10\.0 GB \(50%\)/);
@@ -121,5 +123,5 @@ useAppStore.setState({ download: null });
 Object.assign(useAppStore.getInitialState(), { download: null });
 assert.equal(renderToStaticMarkup(createElement(DownloadStatus)), "");
 
-assert.match(read("../src/pages/Models.tsx"), /\n\s*<DownloadStatus \/>\n/, "the page renders the status outside the form's condition");
+assert.match(read("../src/components/home/ModelList.tsx"), /\n\s*<DownloadStatus \/>\n/, "the list renders the status outside the form's condition");
 console.log("download status: ok");

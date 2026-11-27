@@ -17,8 +17,9 @@ records the absolute path of the executable that creates it, so installing a
 task from a development build binds it to that development executable.
 
 1. Configure accessible model and engine locations in **Settings → Paths**.
-   Run Doctor and verify the intended preset works from the Server page.
-2. Save the preset and mark it as the default in **Presets**. A non-loopback
+   Run Doctor and verify the intended saved setup starts from Home.
+2. Save it with **Save as setup** on Home's top card and choose **Set as
+   sign-in default** from its row's menu. A non-loopback
    host needs explicit confirmation for its current value and engine
    authentication before it can be used by autostart.
 3. In **Settings → Auto-start on login**, choose **Install**. Herd registers
@@ -96,8 +97,11 @@ and keeps the task binding. A launcher that cannot set up its stop event logs
 `[herd] Graceful stop unavailable; Stop task will end the launcher.` at start;
 Stop task then ends it through Task Scheduler. An ended launcher writes no
 exit line, and its extensions get no end-of-launch call. The task stays
-registered for the next sign-in. Stop task is available even when endpoint
-readiness is unknown, so a launcher waiting for files can be stopped.
+registered for the next sign-in. Starting another model or setup on Home
+while the task's server runs ends the task by Stop task first, once that
+launch's check admits it. The task then stays stopped until the next sign-in.
+Stop task is available even when endpoint readiness is unknown, so a launcher
+waiting for files can be stopped.
 **Remove** stops an active task the same way, unregisters it, and removes
 Herd's task binding and saved XML. These operations verify the recorded
 executable, arguments and current-user identity before changing an existing

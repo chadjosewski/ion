@@ -1,0 +1,97 @@
+// Home: the store's pages, the sidebar, what Home queues and when it checks again, the selection
+// after a start, and Doctor's System section.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { build } from "esbuild";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const require = createRequire(import.meta.url);
+const root = fileURLToPath(new URL("../", import.meta.url));
+const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
+async function load(entry) {
+  const result = await build({
+    absWorkingDir: root, entryPoints: [entry], bundle: true, write: false,
+    platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+    plugins: [{
+      name: "stub-tauri-ipc",
+      setup(builder) {
+        builder.onResolve({ filter: /^@tauri-apps\// }, ({ path }) => ({ path, namespace: "fixture" }));
+        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          contents: "export const invoke = (command, args) => globalThis.fixtureInvoke(command, args); export const listen = async () => () => {}; export const open = async () => {};",
+        }));
+      },
+    }],
+  });
+  const module = { exports: {} };
+  const run = vm.runInThisContext(`(function (module, exports, require) {${result.outputFiles[0].text}\n})`, { filename: entry });
+  globalThis.fixtureInvoke ??= async () => null;
+  run(module, module.exports, require);
+  return module.exports;
+}
+
+const { useAppStore } = await load("src/store/appStore.ts");
+useAppStore.getState().setPage("models");
+assert.equal(useAppStore.getState().page, "home");
+const { Sidebar } = await load("src/components/Sidebar.tsx");
+const side = renderToStaticMarkup(createElement(Sidebar));
+assert.deepEqual([...side.matchAll(/>(Home|Doctor|Settings|Dashboard|Models|Server|Presets)</g)].map((m) => m[1]), ["Home", "Doctor", "Settings"]);
+const { queueEntries, homeRevision, serverKey, selectionAfter } = await load("src/pages/Home.tsx");
+const cfg = (model) => ({ model_path: model, host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
+const rows = [{ id: "model:/m/a.gguf", kind: "model", config: cfg("/m/a.gguf") }, { id: "setup:p1", kind: "setup", config: cfg("/m/a.gguf") }];
+const card = { kind: "config", rowId: "model:/m/a.gguf", config: cfg("/m/a.gguf"), label: "Selected", setupName: null };
+assert.deepEqual(queueEntries(card, rows, false).map((e) => e.id), ["top"], "free Herd checks only the top card");
+assert.deepEqual(queueEntries(card, rows, true).map((e) => e.id), ["top", "model:/m/a.gguf", "setup:p1"]);
+assert.deepEqual(queueEntries({ kind: "running", owner: "managed", rowId: null }, rows, false), []);
+// a switch candidate is a config card, so it has its "top" entry; whether it is checked as a replacement is the queue's revision flag
+assert.deepEqual(queueEntries({ ...card, rowId: "setup:p1" }, rows, true).map((e) => e.id), ["top", "model:/m/a.gguf", "setup:p1"]);
+const stopped = { id: 0, phase: "stopped", config: null, pid: null };
+assert.equal(selectionAfter(stopped, { ...stopped, id: 4, phase: "starting" }, "setup:p1"), null, "a start clears the selection");
+assert.equal(selectionAfter({ ...stopped, id: 4, phase: "ready" }, { ...stopped, id: 4, phase: "ready" }, "setup:p1"), "setup:p1", "a selection while a server runs stays");
+assert.notEqual(homeRevision("k", 1, 1, "s"), homeRevision("k", 1, 2, "s"), "a Settings save checks again");
+assert.notEqual(homeRevision("k", 1, 1, "s"), homeRevision("k", 2, 1, "s"), "a paths save checks again");
+// a sign-in server change checks again
+const signIn = { endpoint: "127.0.0.1:8080", preset_id: "p1", since: "7" };
+const external = { running: true, endpoint: "127.0.0.1:8080", model_id: null, autostart: null };
+assert.notEqual(serverKey(stopped, external, signIn), serverKey(stopped, external, null), "the sign-in server is recognised, or stops being");
+assert.notEqual(serverKey(stopped, external, signIn), serverKey(stopped, external, { ...signIn, since: "8" }), "a restarted sign-in server checks again");
+assert.notEqual(serverKey(stopped, external, null), serverKey(stopped, null, null), "a server Home does not manage starts or stops");
+assert.notEqual(serverKey(stopped, null, null), serverKey({ ...stopped, id: 4, phase: "starting" }, null, null), "Herd's own server starts");
+assert.notEqual(homeRevision("k", 1, 1, serverKey(stopped, external, signIn)), homeRevision("k", 1, 1, serverKey(stopped, null, null)));
+const { SystemSection } = await load("src/pages/Doctor.tsx");
+const hardware = { gpus: [], cpu_name: "Example CPU", platform_family: "windows", os_name: "Example OS", os_version: "1.0", memory_bandwidth: null, gpu_name: null, gpu_memory_bytes: null, gpu_gtt_bytes: null, gpu_integrated: null,
+  total_memory_gb: 80, used_memory_gb: 20, free_memory_gb: 60, system_memory_gb: 64, gpu_carveout_gb: 16, memory_pressure: "normal" };
+const system = renderToStaticMarkup(createElement(SystemSection, { hardware, engine: "llamacpp" }));
+assert.match(system, />System</);
+assert.match(system, /Example CPU/);
+assert.match(system, /Example OS/);
+assert.match(system, /16 GB GPU carve-out/);
+assert.match(system, /64 GB system RAM \+ 16 GB GPU carve-out/);
+assert.doesNotMatch(renderToStaticMarkup(createElement(SystemSection, { hardware: { ...hardware, gpu_carveout_gb: null }, engine: "llamacpp" })), /carve-out/,
+  "no carve-out line where the system reserves none");
+
+// Home's wiring: what it reads, how often, and what it hands its parts.
+const { SIGN_IN_POLL_MS } = await load("src/pages/Home.tsx");
+assert.equal(SIGN_IN_POLL_MS, 3000);
+const home = read("../src/pages/Home.tsx");
+assert.doesNotMatch(home, /setInterval/, "the sign-in poll waits for each answer before it asks again");
+assert.match(home, /await readSignIn\(\);\s*if \(!cancelled\) timer = setTimeout\(\(\) => void poll\(\), SIGN_IN_POLL_MS\);/);
+assert.match(home, /if \(request !== signInRequest\.current\) return;/, "an overtaken sign-in answer is dropped");
+assert.equal(home.match(/loadControls\(/g)?.length, 1, "the controls are listed once");
+assert.match(home, /<TopCardContainer[\s\S]*?groups=\{groups\}/, "the top card gets Home's controls, so it lists none itself");
+assert.match(home, /badges=\{setupBadges\(rows, groups\)\}/);
+assert.match(home, /api\.listAllModels\(\)/, "incomplete models are read too");
+assert.match(home, /Promise\.allSettled\(\[api\.listModelCatalog\(\), api\.checkHfAuth\(\)\]\)[\s\S]*?\}, \[settingsRevision/, "the catalog and token state load on open and after a Settings save");
+assert.match(home, /onSaved=\{\(\) => void reload\(\)\}/, "a start or a save reads the setups and the last used again");
+assert.match(home, /onChanged=\{\(\) => void reload\(\)\}/);
+assert.match(home, /useLayoutEffect\(\(\) => \{\s*queue\?\.setConfigs\(entriesRef\.current\);/, "the top entry changes before the new card is painted");
+assert.match(home, /onPopOut=\{api\.openLogWindow\}/);
+assert.match(home, /const autostart = serverDisplay\(server, status\) === "autostart" \|\| signIn !== null;/);
+assert.match(home, /if \(topViewRef\.current\?\.kind === "setup"\) queue\.recheck\("top"\);/, "a setup problem is checked again when the window regains focus");
+const app = read("../src/App.tsx");
+assert.match(app, /page === "home" && <Home \/>/);
+assert.doesNotMatch(app, /Dashboard|Models|Presets|<Server/);
+console.log("home page: ok");

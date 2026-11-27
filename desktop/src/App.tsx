@@ -1,10 +1,7 @@
 import { useEffect } from "react";
 import { Sidebar } from "./components/Sidebar";
-import { Dashboard } from "./pages/Dashboard";
-import { Server } from "./pages/Server";
-import { Models } from "./pages/Models";
+import { Home } from "./pages/Home";
 import { Doctor } from "./pages/Doctor";
-import { Presets } from "./pages/Presets";
 import { Settings } from "./pages/Settings";
 import { formatEndpoint, useAppStore, type LogLine } from "./store/appStore";
 import { api, events } from "./api/tauri";
@@ -203,10 +200,7 @@ export default function App() {
               </div>
             </div>
           )}
-          {page === "dashboard" && <Dashboard />}
-          {page === "models" && <Models />}
-          {page === "server" && <Server />}
-          {page === "presets" && <Presets />}
+          {page === "home" && <Home />}
           {page === "doctor" && <Doctor />}
           {page === "settings" && <Settings />}
         </div>

@@ -17,6 +17,100 @@ AI Accelerator handoff, see [Mac capstone handoff](mac-capstone-handoff.md).
 The November 7 results below do not validate that later feature or the full
 November 8 working tree.
 
+## IMPLEMENTED — native checks open: Home screen — 2026-11-26
+
+**Observed:** Starting a model took three tabs: **Select** on Models quietly set
+the server's model, and **Launch** on Presets jumped to Server by another route.
+Between clicks it was unclear what was happening, a refused launch check looked
+like a frozen page, and budgets were shown as raw byte counts.
+
+**Implementation:** One **Home** screen replaces Dashboard, Models, Server and
+Presets; the sidebar has Home, Doctor and Settings, and an old page value opens
+Home. Home shows a hardware line, the top card with what **Start server**
+launches (the last started configuration, or the server that runs) and its
+**Options**, the model list with saved setups under their model, and the server
+log panel with **Pop out**. With a launch policy provider, every row is checked
+in the background, one check at a time, and shows Checking, Fits, Tight,
+Doesn't fit, Not measured, Can't check or Setup problem; free Herd checks only
+the top card. While Herd's own server, or the sign-in task's server Herd
+recognises, runs, rows read "if you switch" and Start on another row checks,
+stops, then starts. Doctor gains a System section with the processor,
+operating system, memory and GPU carve-out. Closing the main window also closes
+the log window, so the managed server stops as Herd exits.
+
+Native acceptance, still open, on the Windows workstation:
+
+- Open Herd: the last started model is on top; **Start server** starts it, and
+  the progress steps appear in order.
+- Pick another model: it moves to the top, its row's state matches the top
+  card's fresh check, and Start starts it.
+- An unmeasured model with no proven shortfall shows "not measured yet" and
+  **Measure**, never a red banner with no way out.
+- A model whose file is verified for the first time shows Checking with the
+  provider's progress for as long as the verification runs, and then its real
+  state.
+- With Herd's own server running, rows read "if you switch"; selecting another
+  row puts it in the top card with the running server still shown, and Start
+  there checks, stops, then starts it, and the card shows the values the Start
+  chose. A switch whose Start is refused after the stop offers **Start the
+  previous configuration**, and nothing restarts by itself.
+- With the sign-in task's server running, Home opens on the Running card, owned
+  by Herd's sign-in task, and rows read "if you switch", those on its port
+  included. Start on another row checks, shows "Stopping the sign-in server…",
+  ends the task, waits for the port, then starts the row and shows the values
+  the Start chose; the Running card then shows Herd's own server, and the task
+  stays stopped until the next sign-in or until it is run from Task Scheduler.
+  **Stop** on the sign-in server's Running card ends the task. A switch whose
+  replacing check refuses leaves the sign-in server running. This check waits
+  for the launch policy provider side that releases a stopped launch's
+  reservations in its end-of-launch work: until it has landed, the Start after
+  Stop task can be refused because the stopped launch still holds its
+  reservation, and the switch then ends with **Start the previous
+  configuration**, which will probably be refused for the same reason.
+- With a server on the bound preset's port that Herd does not recognise as the
+  sign-in task's (for example a llama-server started by hand, from another
+  folder or from the same engine program), rows on that port show the one Setup
+  banner naming the port, rows on other ports show their fit, and no row reads
+  "if you switch".
+- With the sign-in task's server running, read Herd's real task from the
+  desktop user's standard (not elevated) token: its principal uses
+  `InteractiveToken` and `LeastPrivilege`, `GetInstances(0)` returns exactly one
+  instance, and that instance's `EnginePID` is the launcher's process id, the
+  parent of the engine listening on the bound preset's address, running the
+  binding's `exe_path` with `--serve-preset "<bound id>"`. Record the Windows
+  build number, and whether a task with a raised run level is hidden from that
+  token.
+- While Herd's task runs but its launcher does not hold the bound preset's port,
+  Herd's launcher program started by hand with `--serve-preset` for another
+  saved setup on that address leaves rows on that port the one Setup banner
+  naming the port, no row reads "if you switch", and the task is not stopped.
+- With another program on Herd's port, the top card and the banner show one
+  Setup problem with the program's port, and **Check again** clears it once the
+  port is free.
+- **Open chat** on a running llama.cpp server, then **Copy API key**: the key
+  pasted into the chat page's prompt is accepted.
+- The log panel opens when a start begins. **Pop out** opens one log window
+  with the recent history, a second click focuses it, **Clear** in either
+  window clears both, and **Stop** shows Stopped, not a failure.
+- With the log window open, closing the main window closes the log window too,
+  Herd exits, and the managed server stops.
+- No raw byte counts anywhere; "Chosen automatically" and the marks inside
+  Options are not rose.
+- A missing engine program, and an unverifiable key on a non-loopback launch,
+  each show as one Setup problem with its fix, before Start is clicked.
+- **Check again** or **Try again** shows "Checking again…" until the answer
+  arrives, and the top card shows the time of its answer.
+- Every model row and saved setup shows its GGUF or MLX tag.
+- After a refusal's action changes a Settings value, the Options fields'
+  placeholders show the new Settings value without reopening Home.
+- With a provider that marks a badge control, saved setups and the top card
+  show the chosen option's label as a neutral badge, under every row state;
+  free Herd shows none. No provider marks a badge control yet, so this stays
+  open until one does.
+- Background checks for every row do not make the app laggy; how long a full
+  pass takes is recorded.
+- macOS and Linux: Home's native checks have not been run.
+
 ## IMPLEMENTED — native checks partial: Download status and action clarity — 2026-11-07
 
 **Observed:** The user reported that **Start download** for Nemotron Super

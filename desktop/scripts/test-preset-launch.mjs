@@ -184,39 +184,18 @@ const later = { ...refuse, transient: true, headline: "Still checking." };
 { const { api } = fake({ start: { status: "refused", decision: refuse } });
   assert.equal((await startPreviousConfig(api, previous, false)).kind, "refused"); }
 assert.deepEqual(config, { model_path: "/m.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
-assert.match(read("../src/pages/Presets.tsx"), /useLaunchCheck\([\s\S]*?settingsRevision/, "the preset form keys its check on Settings saves");
+const topCard = read("../src/components/home/TopCard.tsx");
+assert.match(topCard, /const decisionKey = checkKey\([^\n]*settingsRevision/, "a refused Start or save shows only until a Settings save");
 
 const stored = { id: "p1", name: "P", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, created_at: 1, extensions: { "example.policy": { flavor: "plain" } } };
 assert.deepEqual(formConfig(presetForm(stored)).extensions, stored.extensions);
 await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, presetForm(stored));
 assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends the stored values back");
-assert.match(read("../src/pages/Presets.tsx"), /setForm\(presetForm\(/);
-assert.match(read("../src/pages/Presets.tsx"), /saveDecision \?\? formCheck\.decision/, "a refused save outranks the live check");
-// As before launch policy checks, a start that fails leaves the preset on the Server page, ready to fix; a refusal does not.
-const presetsPage = read("../src/pages/Presets.tsx");
-const handleLaunch = presetsPage.slice(presetsPage.indexOf("const handleLaunch"), presetsPage.indexOf("const startPrevious"));
-assert.match(handleLaunch, /const config = presetConfig\(p\);\s*try \{/, "the config is built before the try");
-const { isLoopbackHost } = await load("src/lib/bindGuard.ts");
-const ts = require("typescript");
-for (const [host, confirmed, shouldLoad] of [["0.0.0.0", false, false], ["0.0.0.0", true, true], ["127.0.0.1", false, true]]) {
-  const loaded = [], errors = [], busy = [];
-  const p = { ...stored, host };
-  const context = {
-    useAppStore: { getState: () => ({ serverBusy: false, pathsBusy: false, server: { phase: "stopped" } }) },
-    currentConfirmation: { action: "start", preset: p },
-    setServerBusy: value => busy.push(value), setError: value => errors.push(value),
-    setServerConfig: value => loaded.push(value), presetConfig, isLoopbackHost, api: {},
-    launchPreset: async () => { throw new Error("preview or start failed"); }, p, confirmed,
-  };
-  const script = ts.transpileModule(`${handleLaunch}\nhandleLaunch(p, confirmed);`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  await vm.runInNewContext(script, context);
-  assert.equal(loaded.length, shouldLoad ? 1 : 0, `${host}, confirmed=${confirmed}: failed preview requires approval`);
-  if (shouldLoad) assert.deepEqual(loaded[0], presetConfig(p));
-  assert.match(errors.at(-1), /preview or start failed/);
-  assert.deepEqual(busy, [true, false]);
-}
-const refusedBranch = handleLaunch.slice(handleLaunch.indexOf('outcome.kind === "refused"'), handleLaunch.indexOf('outcome.kind === "stop_failed"'));
-assert.ok(refusedBranch.length > 0 && !/setServerConfig/.test(refusedBranch), "a refused launch loads nothing");
+// A setup row's Edit opens that setup, as saved, in the top card's Options.
+assert.match(read("../src/lib/homeModel.ts"), /kind: "setup", model, preset: p, config: presetConfig\(p\)/);
+assert.match(read("../src/pages/Home.tsx"), /const onEdit = \(id: string\) => \{\s*onSelect\(id\);\s*setOptionsFor\(id\);/);
+assert.match(topCard, /const decision: LaunchCheck \| null = startDecision \?\? check;/, "a refused Start or save outranks the live check");
+// A Start that fails stays on the card with its reason; a refusal is shown as a decision.
+assert.match(topCard, /case "start_failed":\s*setError\(outcome\.error\);/);
+assert.match(topCard, /\} catch \(e\) \{\s*setError\(errorText\(e, "The server could not be started\."\)\);/);
 console.log("preset launch checks passed");

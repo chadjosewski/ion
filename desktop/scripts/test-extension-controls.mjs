@@ -92,12 +92,13 @@ for (const key of ["ratio", "enabled", "note", "flavor"]) {
 }
 // Each pin stays inside one element: nothing between the tag and the prop closes it.
 const inside = (tag, prop) => new RegExp(`<${tag}(?:(?!/>)[\\s\\S])*?${prop}`);
-assert.match(read("../src/pages/Server.tsx"), inside("ExtensionControls", "marks=\\{marks\\}"), "the Server page marks extension controls");
-assert.match(read("../src/pages/Server.tsx"), /<select(?:(?!<\/select>)[\s\S])*?aria-invalid=\{!!marks\.model_path\}/, "the Server page marks the model");
-assert.match(read("../src/pages/Presets.tsx"), /const formMarks = fieldMarks\(saveDecision \?\? formCheck\.decision\)/, "the preset form computes its marks");
-for (const field of [inside("IntField", "mark=\\{formMarks\\.port\\}"), inside("LlamaOptionsFields", "marks=\\{formMarks\\}"),
-  inside("MlxOptionsFields", "marks=\\{formMarks\\}"), inside("ExtensionControls", "marks=\\{formMarks\\}"), /aria-invalid=\{!!formMarks\.host\}/]) {
-  assert.match(read("../src/pages/Presets.tsx"), field, "the preset form passes its marks on");
+const topCard = read("../src/components/home/TopCard.tsx");
+assert.match(topCard, /const decision: LaunchCheck \| null = startDecision \?\? check;\s*const marks = fieldMarks\(decision\)/,
+  "the top card's marks come from a refused Start or save first, then from its check");
+assert.match(topCard, /\{marks\.model_path && <div/, "the top card marks the model");
+for (const field of [inside("IntField", "mark=\\{marks\\.port\\}"), inside("LlamaOptionsFields", "marks=\\{marks\\}"),
+  inside("MlxOptionsFields", "marks=\\{marks\\}"), inside("ExtensionControlsView", "marks=\\{marks\\}"), /aria-invalid=\{hostMarked\}/]) {
+  assert.match(topCard, field, "the top card passes its marks on");
 }
 
 // What the Number control accepts.

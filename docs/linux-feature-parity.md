@@ -16,13 +16,13 @@ Active use is a stronger restriction: the backend refuses deletion when Herd is 
 
 ## Dashboard and chat
 
-The Dashboard's server controls and quick actions now perform their displayed actions. Memory readings refresh every five seconds while the page is open and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
+The server controls now perform their displayed actions; they are on Home's top card, which has since replaced the Dashboard. Home's hardware line refreshes its memory readings every five seconds while Home is open and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
 
-**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. The control appears on the Dashboard and Server page for llama.cpp. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
+**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. The control appears on Home's running card for llama.cpp. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
 
 Traveller AI has been removed from the Herd desktop UI, Doctor and launch commands. Historical Traveller entries in the legacy shell TUIs remain outside this transfer.
 
-On Linux and macOS, Herd can recognize its own autostart server and stop it through the platform service manager. It does not take ownership of an unrelated server. Stopping an autostart service from the Dashboard does not uninstall it; it can run at the next login. Linux also clears a failed systemd unit before reporting the current autostart state. These are platform-specific implementations, not Windows Task Scheduler support.
+On Linux and macOS, Herd can recognize its own autostart server and stop it through the platform service manager. It does not take ownership of an unrelated server. Stopping an autostart service from Home does not uninstall it; it can run at the next login. Linux also clears a failed systemd unit before reporting the current autostart state. These are platform-specific implementations, not Windows Task Scheduler support.
 
 ## Scope and remaining work
 

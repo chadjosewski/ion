@@ -1,0 +1,371 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
+import {
+  api,
+  type ControlGroup,
+  type LocalModel,
+  type PresetStore,
+  type ServerConfig,
+  type ServerState,
+  type ServerStatus,
+  type SignInServer,
+} from "../api/tauri";
+import { HardwareLine } from "../components/HardwareLine";
+import { useLaunchPolicyFeatures } from "../components/HerdDefaults";
+import { LogPanel, panelOpen } from "../components/LogPanel";
+import { useRecheckRevision } from "../components/useLaunchCheck";
+import { ModelList } from "../components/home/ModelList";
+import { TopCardContainer } from "../components/home/TopCard";
+import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
+import { errorText } from "../lib/errorText";
+import { loadControls } from "../lib/extensionControls";
+import { homeRows, setupBadges, slotHasServer, switchTarget, topCard, type HomeRow, type TopCard } from "../lib/homeModel";
+import { presetConfig, stableKey } from "../lib/launchPolicy";
+import { serverRevision } from "../lib/recheck";
+import { rowState, type RowView } from "../lib/rowState";
+import { serverDisplay, useAppStore } from "../store/appStore";
+
+/** How often Home asks whether the sign-in task's server is the one running, while Herd's own
+ *  server slot is empty: the status poll's period. */
+export const SIGN_IN_POLL_MS = 3000;
+
+/** Where new launches listen until Settings has been read, or when it cannot be. */
+const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };
+
+const EMPTY_STORE: PresetStore = { presets: [], default_id: null, last_used: null };
+
+/** What Home's queue checks: the top card's configuration first, as `"top"`, then, when a launch
+ *  policy provider checks launches, every row. A running card has no configuration to check. */
+export function queueEntries(card: TopCard, rows: HomeRow[], checksLaunches: boolean): { id: string; config: ServerConfig }[] {
+  const entries: { id: string; config: ServerConfig }[] = card.kind === "config" ? [{ id: "top", config: card.config }] : [];
+  if (checksLaunches) for (const row of rows) entries.push({ id: row.id, config: row.config });
+  return entries;
+}
+
+/** The trigger revision of Home's checks: the providers' recheck key, the hardware and Herd's own
+ *  server (`recheck`), a paths save, a Settings save and the running server Home sees. */
+export function homeRevision(recheck: string, pathsRevision: number, settingsRevision: number, server: string): string {
+  return JSON.stringify([recheck, pathsRevision, settingsRevision, server]);
+}
+
+/** The running server as Home sees it: Herd's own, the auto-start job's or another one on the
+ *  polled port, and the sign-in task's server Herd recognises, with its creation time, so one that
+ *  restarts on the same endpoint counts as a change. */
+export function serverKey(server: ServerState, status: ServerStatus | null, signIn: SignInServer | null): string {
+  return JSON.stringify([serverDisplay(server, status), signIn ? [signIn.endpoint, signIn.since] : null]);
+}
+
+/** The selection once Herd's server state moves from `prev` to `next`: cleared when a new server
+ *  is under way, so the card shows it running; kept otherwise. */
+export function selectionAfter(prev: ServerState, next: ServerState, selected: string | null): string | null {
+  return next.id !== prev.id && next.phase !== "stopped" ? null : selected;
+}
+
+/** The view the model list's setup banner compares with: the top card's check, when it holds a
+ *  configuration. */
+function topViewOf(card: TopCard, queue: CheckQueue, checksLaunches: boolean): RowView | null {
+  if (card.kind !== "config") return null;
+  return rowState(queue.answer("top"), { checksLaunches, revision: queue.revision(), now: Date.now(), pending: queue.pending("top") });
+}
+
+/** Home: the hardware line, the top card with what Start launches (or what runs), the model list
+ *  with its setups and the server log. Every row is checked in the background, one launch at a
+ *  time, through one check queue. */
+export function Home(): JSX.Element {
+  const server = useAppStore((s) => s.server);
+  const status = useAppStore((s) => s.serverStatus);
+  const models = useAppStore((s) => s.models);
+  const logs = useAppStore((s) => s.logs);
+  const download = useAppStore((s) => s.download);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const pathsBusy = useAppStore((s) => s.pathsBusy);
+  const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const setModels = useAppStore((s) => s.setModels);
+  const setPresetStore = useAppStore((s) => s.setPresetStore);
+  const setServerConfig = useAppStore((s) => s.setServerConfig);
+  const setCatalog = useAppStore((s) => s.setCatalog);
+  const setHfAuthed = useAppStore((s) => s.setHfAuthed);
+  const features = useLaunchPolicyFeatures();
+  const checksLaunches = features?.checks_launches === true;
+
+  // One queue for Home's whole life. A queue cannot be restarted once stopped, so it is made in
+  // the effect that stops it.
+  const [queue, setQueue] = useState<CheckQueue | null>(null);
+  useEffect(() => {
+    const made = createCheckQueue({ check: (config, replacing) => api.checkLaunch(config, replacing) }, Date.now, "top");
+    setQueue(made);
+    return () => made.stop();
+  }, []);
+  // The banner and the focus recheck read the top card's answer: render again on each change.
+  const [, setTick] = useState(0);
+  useEffect(() => (queue ? queue.subscribe(() => setTick((n) => n + 1)) : undefined), [queue]);
+
+  // Models, saved setups and the Settings defaults new launches listen on.
+  const [store, setStore] = useState<PresetStore>(EMPTY_STORE);
+  const [incomplete, setIncomplete] = useState<LocalModel[]>([]);
+  const [defaults, setDefaults] = useState<{ host: string; port: number } | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const loadRequest = useRef(0);
+
+  /** Reads the models and the preset store again. An answer for older paths, or overtaken by a
+   *  newer read, is dropped. */
+  const reload = useCallback(async () => {
+    const st = useAppStore.getState();
+    if (st.pathsBusy) return;
+    const revision = st.pathsRevision;
+    const request = ++loadRequest.current;
+    const [all, presets] = await Promise.allSettled([api.listAllModels(), api.listPresets()]);
+    const latest = useAppStore.getState();
+    if (request !== loadRequest.current || revision !== latest.pathsRevision || latest.pathsBusy) return;
+    const errors: string[] = [];
+    if (all.status === "fulfilled") {
+      // The store keeps loadable models only; incomplete ones are listed so they can be deleted.
+      if (setModels(all.value.filter((m) => !m.incomplete), revision)) setIncomplete(all.value.filter((m) => m.incomplete));
+    } else {
+      errors.push(`Herd could not list the models. ${errorText(all.reason, "Check the models folder in Settings.")}`);
+    }
+    if (presets.status === "fulfilled") {
+      const next = { ...presets.value, last_used: presets.value.last_used ?? null };
+      if (setPresetStore(next.presets, next.default_id, revision)) setStore(next);
+    } else {
+      errors.push(`Herd could not read the saved setups. ${errorText(presets.reason, "Check the presets file in Settings.")}`);
+    }
+    setLoadError(errors.length > 0 ? errors.join(" ") : null);
+    setLoaded(true);
+  }, [setModels, setPresetStore]);
+
+  // A paths save empties what was read from the old locations; Home reads them again once the
+  // paths operation is over.
+  useEffect(() => {
+    setStore(EMPTY_STORE);
+    setIncomplete([]);
+  }, [pathsRevision]);
+  useEffect(() => {
+    void reload();
+    return () => { loadRequest.current += 1; };
+  }, [pathsRevision, pathsBusy, reload]);
+
+  // A finished, failed or cancelled download can leave a new or incomplete model.
+  useEffect(() => {
+    if (download?.status === "finished" || download?.status === "error" || download?.status === "cancelled") void reload();
+  }, [download?.status, reload]);
+
+  // Settings give the host and port a model row launches on.
+  useEffect(() => {
+    let current = true;
+    api.getSettings()
+      .then((settings) => { if (current) setDefaults({ host: settings.default_host, port: settings.default_port }); })
+      .catch(() => { if (current) setDefaults((known) => known ?? FALLBACK_DEFAULTS); });
+    return () => { current = false; };
+  }, [settingsRevision, pathsRevision]);
+
+  // The download form's recommended models and token state, read again after a Settings save.
+  useEffect(() => {
+    let current = true;
+    Promise.allSettled([api.listModelCatalog(), api.checkHfAuth()]).then(([catalog, authed]) => {
+      if (!current) return;
+      const errors: string[] = [];
+      if (catalog.status === "fulfilled") setCatalog(catalog.value);
+      else errors.push(`Herd could not load the model catalog. ${errorText(catalog.reason, "Try again later.")}`);
+      if (authed.status === "fulfilled") setHfAuthed(authed.value);
+      else errors.push(`Hugging Face token status could not be read. ${errorText(authed.reason, "Check the token in Settings.")}`);
+      setCatalogError(errors.length > 0 ? errors.join(" ") : null);
+    });
+    return () => { current = false; };
+  }, [settingsRevision, setCatalog, setHfAuthed]);
+
+  // The launch policy providers' controls, listed once: the Options fields and the setup badges.
+  const [groups, setGroups] = useState<ControlGroup[]>([]);
+  useEffect(() => {
+    let current = true;
+    loadControls("launch").then((next) => { if (current) setGroups(next); });
+    return () => { current = false; };
+  }, []);
+
+  // The sign-in task's server Herd recognises: read when Home opens, every SIGN_IN_POLL_MS while
+  // Herd's own slot is empty, after a server starts or stops, and when the top card asks. The next
+  // poll waits for the previous answer, so a slow scheduler never stacks reads; an answer
+  // overtaken by a newer read is dropped.
+  const [signIn, setSignIn] = useState<SignInServer | null>(null);
+  const signInRequest = useRef(0);
+  const readSignIn = useCallback(async () => {
+    const request = ++signInRequest.current;
+    let answer: SignInServer | null = null;
+    try {
+      answer = await api.signInServer();
+    } catch {
+      answer = null;
+    }
+    if (request !== signInRequest.current) return;
+    setSignIn(slotHasServer(useAppStore.getState().server) ? null : answer);
+  }, []);
+  const slotBusy = slotHasServer(server);
+  const ownServer = serverRevision(server);
+  useEffect(() => {
+    if (slotBusy) {
+      signInRequest.current += 1;
+      setSignIn(null);
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      await readSignIn();
+      if (!cancelled) timer = setTimeout(() => void poll(), SIGN_IN_POLL_MS);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [slotBusy, ownServer, readSignIn]);
+
+  // The selection, and an Options edit the top card passed on for the row it holds.
+  const [selected, setSelected] = useState<string | null>(null);
+  const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
+  const [optionsFor, setOptionsFor] = useState<string | null>(null);
+  const previousServer = useRef(server);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  useLayoutEffect(() => {
+    const prev = previousServer.current;
+    previousServer.current = server;
+    const next = selectionAfter(prev, server, selectedRef.current);
+    if (next !== selectedRef.current) {
+      setSelected(next);
+      setEdited(null);
+    }
+  }, [server]);
+  useEffect(() => {
+    setSelected(null);
+    setEdited(null);
+    setOptionsFor(null);
+  }, [pathsRevision]);
+
+  const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
+  const shown = topCard(rows, store, server, status, selected, signIn);
+  const card: TopCard = shown.kind === "config" && edited?.rowId === shown.rowId ? { ...shown, config: edited.config } : shown;
+  const target = switchTarget(server, signIn);
+  const signInPreset = signIn ? store.presets.find((p) => p.id === signIn.preset_id) : undefined;
+  const signInConfig = signInPreset ? presetConfig(signInPreset) : null;
+  // The running server's row: the running card's, or, under a switch candidate, the one the
+  // running card would show.
+  const running = card.kind === "running" ? card : topCard(rows, store, server, status, null, signIn);
+  const runningRowId = running.kind === "running" ? running.rowId : null;
+
+  // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
+  // server Home can switch from runs. The revision goes first, so the first checks use it.
+  const recheck = useRecheckRevision(true);
+  const revision = homeRevision(recheck, pathsRevision, settingsRevision, serverKey(server, status, signIn));
+  const replacing = target !== null;
+  useLayoutEffect(() => {
+    queue?.setRevision(revision, replacing);
+  }, [queue, revision, replacing]);
+
+  // The top card's entry changes before the screen shows the new card, so no answer for the
+  // previous configuration is ever painted beside it.
+  const entries = queueEntries(card, rows, checksLaunches);
+  const entriesKey = stableKey(entries);
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  useLayoutEffect(() => {
+    queue?.setConfigs(entriesRef.current);
+  }, [queue, entriesKey]);
+
+  // App's port poll follows the configuration Start would launch, as it followed the launch form.
+  const cardConfigKey = card.kind === "config" ? stableKey(card.config) : "";
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  useEffect(() => {
+    const current = cardRef.current;
+    if (current.kind === "config") setServerConfig(current.config);
+  }, [cardConfigKey, setServerConfig]);
+
+  const topView = queue ? topViewOf(card, queue, checksLaunches) : null;
+  const topViewRef = useRef(topView);
+  topViewRef.current = topView;
+  // A setup problem, such as a port another program holds, can clear while the window is away.
+  useEffect(() => {
+    if (!queue) return;
+    const onFocus = () => {
+      if (topViewRef.current?.kind === "setup") queue.recheck("top");
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [queue]);
+
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const onConfigChange = (config: ServerConfig) => {
+    const current = cardRef.current;
+    if (current.kind !== "config" || queue === null) return;
+    queue.setConfigs(queueEntries({ ...current, config }, rowsRef.current, checksLaunches));
+    setEdited({ rowId: current.rowId, config });
+  };
+  const onSelect = (id: string) => {
+    if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) setEdited(null);
+    setSelected(id);
+  };
+  const onClearSelection = () => {
+    setSelected(null);
+    setEdited(null);
+  };
+  const onEdit = (id: string) => {
+    onSelect(id);
+    setOptionsFor(id);
+  };
+
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const logOpen = panelOpen(server, logs.length, userOpen);
+  const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
+  const totalBytes = [...models, ...incomplete].reduce((sum, m) => sum + m.size_bytes, 0);
+  const shownError = [loadError, catalogError].filter(Boolean).join(" ");
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-4 px-8 py-6">
+      <HardwareLine />
+      {shownError && (
+        <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>
+      )}
+      {queue === null || !loaded || defaults === null ? (
+        <p className="shrink-0 text-xs text-zinc-500">Loading…</p>
+      ) : (
+        <>
+          <div className="shrink-0 max-h-[60%] overflow-y-auto">
+            <TopCardContainer
+              card={card}
+              queue={queue}
+              groups={groups}
+              signIn={signIn}
+              signInConfig={signInConfig}
+              onConfigChange={onConfigChange}
+              onSaved={() => void reload()}
+              onClearSelection={onClearSelection}
+              onServersChanged={() => void readSignIn()}
+              optionsOpen={card.kind === "config" && optionsFor === card.rowId}
+            />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <ModelList
+              rows={rows}
+              queue={queue}
+              checksLaunches={checksLaunches}
+              selected={card.kind === "config" ? card.rowId : null}
+              badges={setupBadges(rows, groups)}
+              topView={topView}
+              runningRowId={runningRowId}
+              switching={target !== null}
+              incomplete={incomplete}
+              totalBytes={totalBytes}
+              onSelect={onSelect}
+              onEdit={onEdit}
+              onChanged={() => void reload()}
+            />
+          </div>
+        </>
+      )}
+      <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+    </div>
+  );
+}

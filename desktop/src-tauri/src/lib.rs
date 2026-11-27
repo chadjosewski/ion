@@ -38,6 +38,7 @@ pub fn run_with(extensions: Extensions) {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new(extensions))
+        .on_window_event(commands::server_log::close_log_window_with_main)
         .invoke_handler(tauri::generate_handler![
             commands::system::get_platform_info,
             commands::system::get_hardware_info,

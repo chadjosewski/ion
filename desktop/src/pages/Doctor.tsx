@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { api, type CheckStatus, type DoctorReport } from "../api/tauri";
+import { useEffect, useState, type JSX } from "react";
+import { api, type CheckStatus, type DoctorReport, type HardwareInfo } from "../api/tauri";
+import { errorText } from "../lib/errorText";
 import { useAppStore } from "../store/appStore";
 
 function StatusIcon({ status }: { status: CheckStatus }) {
@@ -51,6 +52,33 @@ function StatusIcon({ status }: { status: CheckStatus }) {
   );
 }
 
+/** This computer's processor, GPU, operating system and memory, with the GPU carve-out where the
+ *  system reserves one. */
+export function SystemSection(props: { hardware: HardwareInfo | null; engine?: "mlx" | "llamacpp" }): JSX.Element {
+  const { hardware, engine } = props;
+  return (
+    <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl mt-4">
+      <div className="px-5 py-3 border-b border-zinc-800 text-xs uppercase tracking-wider text-zinc-500">System</div>
+      <div className="px-5 py-4 text-xs text-zinc-400 space-y-1 mono">
+        {hardware ? (
+          <>
+            <div>{`${engine === "mlx" ? "Chip" : "CPU"}: ${hardware.cpu_name}`}</div>
+            {engine === "llamacpp" && <div>{`GPU: ${hardware.gpu_name ?? "not detected"}`}</div>}
+            <div>{`${hardware.os_name}: ${hardware.os_version}`}</div>
+            <div>
+              {`Memory: ${hardware.used_memory_gb} used / ${hardware.free_memory_gb} free / ${hardware.total_memory_gb} total (GB)`}
+              {hardware.gpu_carveout_gb !== null
+                && ` · ${hardware.system_memory_gb} GB system RAM + ${hardware.gpu_carveout_gb} GB GPU carve-out`}
+            </div>
+          </>
+        ) : (
+          <div className="text-zinc-600">Loading...</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Doctor() {
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -59,6 +87,19 @@ export function Doctor() {
   // The Linux checks' long details (paths, grubby commands) wrap at the
   // right; macOS keeps its one-line details as they were.
   const wrapDetails = useAppStore((s) => s.platform?.os !== "macos");
+  const engine = useAppStore((s) => s.platform?.engine);
+  const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [hardwareError, setHardwareError] = useState<string | null>(null);
+
+  const readHardware = () => {
+    api
+      .getHardwareInfo()
+      .then((info) => {
+        setHardware(info);
+        setHardwareError(null);
+      })
+      .catch((e) => setHardwareError(errorText(e, "Herd could not read this computer's hardware.")));
+  };
 
   const runChecks = async () => {
     setLoading(true);
@@ -76,6 +117,7 @@ export function Doctor() {
 
   useEffect(() => {
     runChecks();
+    readHardware();
   }, []);
 
   const overallStatus: CheckStatus | null = report
@@ -117,7 +159,10 @@ export function Doctor() {
           </p>
         </div>
         <button
-          onClick={runChecks}
+          onClick={() => {
+            void runChecks();
+            readHardware();
+          }}
           disabled={loading}
           className="px-4 py-2 text-sm bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded-lg border border-zinc-700 flex items-center gap-2"
         >
@@ -139,6 +184,12 @@ export function Doctor() {
       {error && (
         <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
           {error}
+        </div>
+      )}
+
+      {hardwareError && (
+        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
+          {`Hardware detection failed: ${hardwareError}`}
         </div>
       )}
 
@@ -219,6 +270,8 @@ export function Doctor() {
           ))}
         </div>
       )}
+
+      <SystemSection hardware={hardware} engine={engine} />
     </div>
   );
 }

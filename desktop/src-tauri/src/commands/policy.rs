@@ -292,8 +292,8 @@ pub struct LaunchPolicyFeatures {
     /// shows the one-time notice.
     pub replaces_herd_defaults: bool,
     /// A registered provider checks launches, or one failed registration so
-    /// that every launch is refused: only then does the Server page preview
-    /// what a restart of a running server would choose.
+    /// that every launch is refused: only then does Home check every row and
+    /// preview what a switch from a running server would choose.
     pub checks_launches: bool,
 }
 

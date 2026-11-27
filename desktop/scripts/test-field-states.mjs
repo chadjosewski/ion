@@ -220,14 +220,15 @@ const herd = read("../src/components/HerdDefaults.tsx");
 for (const call of ["api.keepSettingValue(field)", "api.restoreHerdDefault(field)", "api.dismissDefaultsNotice()"]) {
   assert.ok(herd.includes(call), `${call} is wired`);
 }
-for (const file of ["../src/components/HerdDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/Server.tsx", "../src/pages/Presets.tsx"]) {
+for (const file of ["../src/components/HerdDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/Home.tsx", "../src/components/home/TopCard.tsx", "../src/components/home/ModelList.tsx"]) {
   assert.doesNotMatch(read(file), /window\.confirm|\bconfirm\(/, `${file} confirms inline`);
 }
 const settingsPage = read("../src/pages/Settings.tsx");
 assert.match(settingsPage, /<HerdDefaultControl field="ctx_size"/);
 assert.match(settingsPage, /<HerdDefaultControl field="n_gpu_layers"/);
 assert.match(settingsPage, /<HerdDefaultsNotice \/>/);
-assert.match(read("../src/pages/Presets.tsx"), /hints=\{proposalHints\(formCheck\.decision\?\.applied\)\}/);
+assert.match(read("../src/components/home/TopCard.tsx"), /const hints = proposalHints\(check\?\.applied\);[\s\S]*<LlamaOptionsFields[^>]*hints=\{hints\}/,
+  "the top card shows each value its check chose");
 
 // Settings placeholders reload, and a mark of an admitted decision is a neutral note.
 assert.match(read("../src/components/LlamaOptionsFields.tsx"), /useEffect\([\s\S]*?getSettings[\s\S]*?settingsRevision/, "placeholders reload after a Settings change");

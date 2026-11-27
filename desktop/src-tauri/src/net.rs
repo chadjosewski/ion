@@ -73,7 +73,7 @@ pub(crate) fn explicit_key_args(
         crate::engine::llamacpp::parse_extra_args(settings_extra.unwrap_or(""), "Settings")?;
     args.extend(crate::engine::llamacpp::parse_extra_args(
         config.extra_args.as_deref().unwrap_or(""),
-        "the Server page or preset",
+        "Home's Options or a saved setup",
     )?);
     // llama.cpp injects a protected canonical file if the explicit arguments
     // are absent or ambiguous. The prepared command is checked again before

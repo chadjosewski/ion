@@ -77,7 +77,7 @@ export function MlxChatConnection({ className = "" }: { className?: string }) {
   const modelMessage = !currentProbe
     ? "Checking the server’s model ID…"
     : currentProbe.error || !currentProbe.status?.running
-      ? "The endpoint is not answering. Check the Server page, then refresh these details."
+      ? "The endpoint is not answering. Check the running server on Home, then refresh these details."
       : "The model ID is unavailable. Check the model used to start this server; a list of cached models does not identify it.";
   return (
     <div className={`min-w-0 ${className}`}>

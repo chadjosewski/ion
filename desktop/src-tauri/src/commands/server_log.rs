@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 use super::server::LogEvent;
 use crate::{AppState, HerdResult};
@@ -14,6 +14,8 @@ pub const LOG_CAPACITY: usize = 500;
 
 /// The pop-out log window's label; the capabilities file names it too.
 const LOG_WINDOW: &str = "log";
+/// The main window's label: Tauri's default for the window the config declares.
+const MAIN_WINDOW: &str = "main";
 const LOG_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
 const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
 
@@ -134,9 +136,34 @@ fn remembered_size<'a>(state: &'a AppState) -> std::sync::MutexGuard<'a, Option<
     state.log_window_size.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Closing the main window closes the pop-out log window too, so the last
+/// window closes, `RunEvent::Exit` fires and the managed server stops, as it
+/// does with no log window open.
+pub fn close_log_window_with_main<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    if !closes_log_window(window.label(), matches!(event, WindowEvent::CloseRequested { .. })) {
+        return;
+    }
+    if let Some(log) = window.app_handle().get_webview_window(LOG_WINDOW) {
+        let _ = log.close();
+    }
+}
+
+/// Whether a close request on the window labelled `label` also closes the
+/// log window: only the main window's does.
+fn closes_log_window(label: &str, close_requested: bool) -> bool {
+    close_requested && label == MAIN_WINDOW
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_closing_the_main_window_closes_the_log_window() {
+        assert!(closes_log_window("main", true));
+        assert!(!closes_log_window("main", false), "only a close request");
+        assert!(!closes_log_window(LOG_WINDOW, true), "the log window closes alone");
+    }
 
     #[test]
     fn buffer_keeps_the_last_500_lines() {

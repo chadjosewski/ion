@@ -7,11 +7,11 @@ acceptance remain pending. The complete Windows port is not yet accepted.
 
 ## Engine ownership
 
-Preset replacement checks the proposed launch while the current engine is running.
+A switch on Home checks the proposed launch while the current engine is running.
 The check receives the current generation, PID and available Windows creation time
 from the owned child handle. A replacement Stop accepts only that generation.
 Once the exit watcher reaps the child, Start checks the new launch again. If this
-check refuses, Presets offers to start the previous configuration on request.
+check refuses, Home's top card offers to start the previous configuration on request.
 
 An attached launch extension can request a readiness notification on Windows.
 For desktop and sign-in launches, Herd sends an unauthenticated `GET /health`

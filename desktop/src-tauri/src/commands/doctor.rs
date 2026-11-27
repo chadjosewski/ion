@@ -675,7 +675,7 @@ fn check_models() -> Vec<CheckResult> {
                     label: "Model inventory".into(),
                     status: CheckStatus::Warn,
                     detail: format!("No models found in {}", models_dir.display()),
-                    hint: Some("Open the Models page and click Download model.".into()),
+                    hint: Some("Open Home and click + Download.".into()),
                 });
             } else {
                 checks.push(CheckResult {
@@ -766,7 +766,7 @@ async fn check_server(
                 label: "Server endpoint".into(),
                 status: CheckStatus::Warn,
                 detail,
-                hint: Some("Open the Server page and click Start server.".into()),
+                hint: Some("Open Home and click Start server.".into()),
             });
         }
     }

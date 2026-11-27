@@ -3,7 +3,7 @@
 A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Model size, context capacity and offload settings depend on the machine's RAM and GPU memory; the Linux unified-memory tuning is not a Windows hardware assumption.
 
 **Current development surface:**
-- **Herd** — the primary Tauri 2 desktop app at `desktop/`, with Dashboard, Models, Server, Presets, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are carried onto the Windows branch; see [Linux feature parity](docs/linux-feature-parity.md) for scope, source history, user workflows and remaining work.
+- **Herd** — the primary Tauri 2 desktop app at `desktop/`, with Home, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are carried onto the Windows branch; see [Linux feature parity](docs/linux-feature-parity.md) for scope, source history, user workflows and remaining work.
 - **Legacy shell TUIs** in `mac/`, `Linux-AMD/`, `Windows-Nvidia/` — historical reference, described in [Legacy shell TUIs](docs/legacy-shell-tuis.md). macOS and Linux retain their own workflows; the Windows batch implementation has known dispatch failures and is not the Windows desktop implementation.
 
 When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
@@ -36,12 +36,12 @@ aia-herd/
 │   ├── wireframes.html           # Clickable HTML wireframes from design phase
 │   ├── src/                      # React frontend
 │   │   ├── main.tsx
-│   │   ├── App.tsx               # Routes 6 pages, subscribes to Tauri events
+│   │   ├── App.tsx               # Routes Home, Doctor and Settings, subscribes to Tauri events
 │   │   ├── index.css             # Tailwind imports + pulse-dot animation
 │   │   ├── api/tauri.ts          # Typed invoke wrappers and event helpers
 │   │   ├── store/appStore.ts     # Zustand store (all app state)
-│   │   ├── components/           # Sidebar, HardwareCard, StatusHero
-│   │   └── pages/                # Dashboard, Models, Server, Presets, Doctor, Settings
+│   │   ├── components/           # Sidebar, HardwareLine, LogPanel, home/ (TopCard, ModelList)
+│   │   └── pages/                # Home, Doctor, Settings, LogWindow (pop-out log)
 │   └── src-tauri/                # Rust backend
 │       ├── Cargo.toml            # tauri, tokio, reqwest, sysinfo, dirs, futures-util
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
@@ -92,7 +92,7 @@ Legacy shell checks are in [Legacy shell TUIs](docs/legacy-shell-tuis.md#testing
 
 ## Chat and API clients
 
-Herd exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat**, on the Dashboard and Server page, opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not a Herd desktop dependency; its history is in [Legacy shell TUIs](docs/legacy-shell-tuis.md#traveller-ai-history).
+Herd exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat**, on Home's running card, opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not a Herd desktop dependency; its history is in [Legacy shell TUIs](docs/legacy-shell-tuis.md#traveller-ai-history).
 
 The optional [MCP image patch](patches/llama.cpp/mcp-images.patch) is a separate engine source artifact. It requires a compatible engine, a vision model and matching projector; the chat button does not enable those capabilities. See the qualification boundary in [Linux feature parity](docs/linux-feature-parity.md#optional-mcp-image-patch).
 

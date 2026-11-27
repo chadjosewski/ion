@@ -434,14 +434,14 @@ pub(crate) use super::arguments::{extra_args_words, parse_extra_args, resplit};
 #[cfg(test)]
 use super::arguments::{split_posix, split_windows};
 
-/// The Extra arguments in Settings and those of this launch (the Server page
-/// or preset), each parsed on its own, so an error names where it was set.
+/// The Extra arguments in Settings and those of this launch (Home's Options
+/// or a saved setup), each parsed on its own, so an error names where it was set.
 fn extra_lists(settings: &Settings, config: &ServerConfig) -> HerdResult<(Vec<String>, Vec<String>)> {
     Ok((
         parse_extra_args(settings.extra_args.as_deref().unwrap_or(""), "Settings")?,
         parse_extra_args(
             config.extra_args.as_deref().unwrap_or(""),
-            "the Server page or preset",
+            "Home's Options or a saved setup",
         )?,
     ))
 }
@@ -636,7 +636,7 @@ fn check_split_complete(model: &Path) -> HerdResult<()> {
         return Ok(());
     }
     Err(HerdError::Server(format!(
-        "{} is incomplete ({}). Finish its download on the Models page, or delete it there.",
+        "{} is incomplete ({}). Finish its download, or delete it under Your models on Home.",
         shard.base,
         describe_missing(&missing, shard.total)
     )))
@@ -1547,7 +1547,7 @@ mod tests {
         // whitespace only; splitting now would strip its double quotes. The
         // message names no part of the JSON, which may hold a key, a URL's
         // user information or a character a message cannot show.
-        let refused = "server request failed: Extra arguments in the Server page or preset have JSON outside \
+        let refused = "server request failed: Extra arguments in Home's Options or a saved setup have JSON outside \
              single quotes, so its double quotes would be removed. Wrap it in single quotes, e.g. \
              '{\"enable_thinking\":false}'.";
         let wrong: Vec<String> = [
@@ -1559,7 +1559,7 @@ mod tests {
             "--x {\"a\u{202e}b\":1}",
         ]
         .into_iter()
-        .map(|args| (args, parse_extra_args(args, "the Server page or preset").unwrap_err().to_string()))
+        .map(|args| (args, parse_extra_args(args, "Home's Options or a saved setup").unwrap_err().to_string()))
         .filter(|(_, e)| e != refused)
         .map(|(args, e)| format!("{args:?} gives {e:?}"))
         .collect();
@@ -1774,7 +1774,7 @@ mod tests {
         let err = extra_args(&settings, &server_config(Some("--port 1")))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("the Server page or preset"), "{err}");
+        assert!(err.contains("Home's Options or a saved setup"), "{err}");
     }
 
     #[test]

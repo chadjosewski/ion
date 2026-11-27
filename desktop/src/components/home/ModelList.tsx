@@ -182,7 +182,7 @@ function RowStatus(props: {
   );
 }
 
-/** The two-click inline delete, ported from the Models page: the first click arms it, the second
+/** The two-click inline delete: the first click arms it, the second
  *  deletes. A model something `uses` takes a third click once those are named. `locked` while
  *  a download writes to the model or a paths operation runs. */
 function DeleteControls(props: {

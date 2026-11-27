@@ -197,7 +197,7 @@ export interface LaunchRecheck {
 export interface LaunchPolicyFeatures {
   /** A registered advisor may replace Herd defaults: mark them and offer Keep. */
   replaces_herd_defaults: boolean;
-  /** A registered provider checks launches: the Server page then previews a restart. */
+  /** A registered provider checks launches: Home then checks every row and previews a switch. */
   checks_launches: boolean;
 }
 
@@ -548,7 +548,7 @@ export const api = {
   listModels: () =>
     invoke<LocalModel[]>("list_models").then((all) => all.filter((m) => !m.incomplete)),
 
-  /** Every model on disk, incomplete split sets included (Models page). */
+  /** Every model on disk, incomplete split sets included (Home's model list). */
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
   deleteModel: (path: string) => invoke<void>("delete_model", { path }),

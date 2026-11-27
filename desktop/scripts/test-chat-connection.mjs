@@ -37,7 +37,12 @@ const ready = { ...stopped, phase: "ready", config, pid: 10 };
 const response = { running: true, endpoint: "127.0.0.1:8080", model_id: "/models/current", autostart: null };
 const target = mlxConnectionTarget(response.endpoint);
 assert.equal(mlxConnectionState(stopped, null).target, null);
-assert.match(mlxConnectionState(stopped, null).message, /start the server/);
+assert.match(mlxConnectionState(stopped, null).message, /Choose a model on Home and start the server\./);
+assert.match(mlxConnectionState({ ...ready, config: null }, response).message, /Check the host and port in Home(?:'|’)s Options\./);
+for (const file of ["../src/lib/chatConnection.ts", "../src/components/MlxChatConnection.tsx"]) {
+  assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /Server page|Models page|Presets page|Dashboard/, `${file} names only pages Herd has`);
+}
+assert.match(readFileSync(new URL("../src/components/MlxChatConnection.tsx", import.meta.url), "utf8"), /Check the running server on Home, then refresh these details\./);
 assert.equal(mlxConnectionState({ ...stopped, config }, { ...response, running: false }).target, null, "old config and failed poll are not an active connection");
 assert.match(mlxConnectionState({ ...ready, phase: "starting" }, response).message, /model is loading/);
 assert.match(mlxConnectionState({ ...ready, phase: "stopping" }, response).message, /server is stopping/);

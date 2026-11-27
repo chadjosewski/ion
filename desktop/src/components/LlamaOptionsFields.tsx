@@ -25,7 +25,7 @@ function Hint({ text }: { text?: string }) {
   return <div className="text-[10px] text-cyan-400 mt-1 truncate" title={text}>{text}</div>;
 }
 
-/** Per-launch llama.cpp options for the Server page, presets and Home. Blank fields
+/** Per-launch llama.cpp options for Home's Options. Blank fields
  *  fall back to Settings, whose values show as placeholders; they are read again after a
  *  Settings or paths save, such as a refusal's action that patched Settings. */
 export function LlamaOptionsFields({ options, onChange, onValidity, disabled, note, marks, hints, tone }: Props) {

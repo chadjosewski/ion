@@ -80,7 +80,7 @@ export function blankFieldsNote(base: string, features: LaunchPolicyFeatures | n
     : base;
 }
 
-/** Whether the Server page checks a restart while Herd runs a server: only when a registered
+/** Whether a launch form checks a restart while Herd runs a server: only when a registered
  *  provider checks launches. Free Herd runs no check then, as before. */
 export function showsRestartPreview(features: LaunchPolicyFeatures | null | undefined): boolean {
   return features?.checks_launches === true;

@@ -13,7 +13,9 @@ import type {
   ServerStatus,
 } from "../api/tauri";
 
-export type Page = "dashboard" | "models" | "server" | "presets" | "doctor" | "settings";
+export type Page = "home" | "doctor" | "settings";
+
+const PAGES: readonly string[] = ["home", "doctor", "settings"];
 
 export interface LogLine {
   server_id?: number;
@@ -100,7 +102,7 @@ interface AppState {
   setPlatform: (platform: PlatformInfo) => void;
   setPlatformError: (error: string) => void;
 
-  // Navigation
+  // Navigation. A page this build no longer has opens Home.
   page: Page;
   setPage: (page: Page) => void;
 
@@ -129,7 +131,7 @@ interface AppState {
   pathsBusy: boolean;
   setPathsBusy: (busy: boolean) => void;
   invalidatePathData: () => number;
-  // A Settings save can change a launch decision, so it keys the Server page's check.
+  // A Settings save can change a launch decision, so it keys Home's checks.
   settingsRevision: number;
   bumpSettingsRevision: () => void;
   // Which Settings launch defaults hold Herd's shipped value, shared by the pages that show it.
@@ -174,8 +176,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setPlatform: (platform) => set({ platform, platformError: null }),
   setPlatformError: (platformError) => set({ platformError }),
 
-  page: "dashboard",
-  setPage: (page) => set({ page }),
+  page: "home",
+  setPage: (page) => set({ page: PAGES.includes(page) ? page : "home" }),
 
   serverStatus: null,
   setServerStatus: (serverStatus) => set({ serverStatus }),

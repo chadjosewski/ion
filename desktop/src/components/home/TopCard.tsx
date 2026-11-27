@@ -356,7 +356,7 @@ const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking:
 
 type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; name: string | null; revision: number };
 
-/** The top card with its state, ported from the Server page: Start (a switch while a server Home
+/** The top card with its state: Start (a switch while a server Home
  *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
  *  Save as setup. The card's check is the queue's `"top"` entry. An Options edit is passed to
  *  `onConfigChange` once no edit follows for `CHECK_DELAY_MS`; Home updates the queue's `"top"`
@@ -374,8 +374,10 @@ export function TopCardContainer(props: {
   onServersChanged(): void;
   /** Opens Options, as a setup row's Edit does. */
   optionsOpen?: boolean;
+  /** The launch-scope controls, when the caller has listed them already; else the card lists them. */
+  groups?: ControlGroup[];
 }): JSX.Element {
-  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, optionsOpen = false } = props;
+  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, optionsOpen = false, groups: givenGroups } = props;
   const server = useAppStore((s) => s.server);
   const status = useAppStore((s) => s.serverStatus);
   const platform = useAppStore((s) => s.platform);
@@ -399,12 +401,15 @@ export function TopCardContainer(props: {
     return () => clearInterval(id);
   }, []);
 
-  const [groups, setGroups] = useState<ControlGroup[]>([]);
+  const [ownGroups, setOwnGroups] = useState<ControlGroup[]>([]);
+  const listsGroups = givenGroups === undefined;
   useEffect(() => {
+    if (!listsGroups) return;
     let current = true;
-    loadControls("launch").then((next) => { if (current) setGroups(next); });
+    loadControls("launch").then((next) => { if (current) setOwnGroups(next); });
     return () => { current = false; };
-  }, []);
+  }, [listsGroups]);
+  const groups = givenGroups ?? ownGroups;
 
   // An Options edit applies while the card shows the row it was made on, and the configuration it
   // was made from or the one last passed to onConfigChange.
