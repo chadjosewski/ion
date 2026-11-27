@@ -230,6 +230,14 @@ assert.equal(startStage("ready", "checking"), "ready");
 assert.equal(startStage("ready", "checking", true), "checking", "the replacing check shows while the old server still runs");
 assert.equal(startStage("stopping", "starting", true), "starting");
 assert.equal(startStage("starting", "starting"), "loading", "the new server reports itself");
+// the container's half: the replaced server's id is passed to the stage, only a new server under way
+// ends the Start's steps, the replaced server's exit does not, and the steps move on after the stop
+const cardSource = read("../src/components/home/TopCard.tsx");
+assert.match(cardSource, /replacedId\.current = runningId;/);
+assert.match(cardSource, /startStage\(server\.phase, request, replacedId\.current !== null && replacedId\.current === server\.id\)/);
+assert.match(cardSource, /if \(server\.phase === "stopped" \|\| server\.id === seenServer\.current\) return;\s*seenServer\.current = server\.id;\s*setRequest\(null\);/);
+assert.match(cardSource, /if \(!inFlight\.current\) setRequest\(null\);/);
+assert.match(cardSource, /onStarting: \(\) => \{\s*setStopping\(null\);\s*setRequest\("starting"\);/);
 // no second memory estimate, no bytes
 assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), /Estimated memory fit/);
 for (const k of ["fits", "tight", "checking", "doesnt_fit", "setup"]) assert.doesNotMatch(html({ view: view(k) }), /bytes/);
