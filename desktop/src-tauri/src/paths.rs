@@ -585,6 +585,37 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn save_paths_clears_the_engine_path_only_when_asked_and_never_rewrites_settings() {
+        let f = Fixture::new();
+        f.originals();
+        let mut request = f.request();
+        let engine = f.0.join("test-engine");
+        fs::write(&engine, b"fixture").unwrap();
+        request.llama_server_path = Some(engine.to_string_lossy().into_owned());
+        save_paths_at(&f.0, request.clone(), atomic_write).unwrap();
+        assert_eq!(
+            configured_at(&f.0).unwrap().unwrap().llama_server_path,
+            request.llama_server_path
+        );
+        let settings = fs::read(&request.settings_path).unwrap();
+        // A save that names the same engine keeps it.
+        save_paths_at(&f.0, request.clone(), atomic_write).unwrap();
+        assert_eq!(
+            configured_at(&f.0).unwrap().unwrap().llama_server_path,
+            request.llama_server_path
+        );
+        // Blanking the field and saving paths is the explicit clear.
+        request.llama_server_path = None;
+        save_paths_at(&f.0, request.clone(), atomic_write).unwrap();
+        assert_eq!(
+            configured_at(&f.0).unwrap().unwrap().llama_server_path,
+            None
+        );
+        assert_eq!(fs::read(&request.settings_path).unwrap(), settings);
+    }
+
     #[test]
     fn absent_legacy_files_get_typed_defaults_without_creating_source_files() {
         let f = Fixture::new();

@@ -567,6 +567,9 @@ fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec
         .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
     if let Some(updates) = updates.as_object() {
         let mut updates = updates.clone();
+        // The engine path changes only through Save paths, so a Save keeps
+        // the file's entry as written, also where paths.json overrides it.
+        updates.remove("llama_server_path");
         // Replace only the extension ids this save sends; others stay.
         if let Some(sent) = updates.remove("extensions").and_then(|v| match v {
             serde_json::Value::Object(map) => Some(map),
@@ -1808,6 +1811,48 @@ mod tests {
         assert_eq!(kept_after(Ok(super::PathsUpdate::Saved { paths: paths.clone() }), saved_paths, answer), None, "Save paths, which changes the engine path, drops it");
         assert_eq!(kept_after(Ok(super::PathsUpdate::ConfirmMigration { paths }), saved_paths, answer), answer, "a migration still to confirm saved nothing");
         assert_eq!(kept_after::<super::PathsUpdate>(Err(crate::HerdError::System("no".into())), saved_paths, answer), answer);
+    }
+
+    #[test]
+    fn a_save_never_clears_or_rewrites_the_engine_path_in_settings() {
+        let dir = Dir::new();
+        let engine = r"D:\e\llama-server.exe";
+        std::fs::write(dir.file(), format!(r#"{{"default_port":8123,"llama_server_path":{},"ctx_size":16384}}"#,
+            serde_json::to_string(engine).unwrap())).unwrap();
+        // paths.json overrides the engine path with none: the app loads None.
+        let configured = crate::paths::PathSettings { models_dir: String::new(), venv_path: None, llama_server_path: None,
+            presets_path: String::new(), settings_path: dir.file().to_string_lossy().into_owned() };
+        let loaded = super::load_settings_at(&dir.file(), Some(&configured)).unwrap();
+        assert_eq!(loaded.llama_server_path, None);
+        // A Settings Save and a decision action's patch keep the stored path.
+        let ctx_only = ["ctx_size".to_string()];
+        let drops: [&[String]; 2] = [&[], &ctx_only];
+        for drop in drops {
+            super::save_settings_at(&dir.file(), Some(&configured), &super::Settings { ctx_size: Some(12000), ..loaded.clone() }, drop).unwrap();
+            let file = parsed(&std::fs::read(dir.file()).unwrap());
+            assert_eq!(file["llama_server_path"], engine, "a Save never clears a set engine path");
+            assert_eq!(file["ctx_size"], 12000);
+        }
+        // paths.json with another path: the stored one is not overwritten either.
+        let other = crate::paths::PathSettings { llama_server_path: Some(r"D:\f\llama-server.exe".into()), ..configured };
+        let loaded = super::load_settings_at(&dir.file(), Some(&other)).unwrap();
+        super::save_settings_at(&dir.file(), Some(&other), &loaded, &[]).unwrap();
+        assert_eq!(parsed(&std::fs::read(dir.file()).unwrap())["llama_server_path"], engine);
+        // Without paths.json the stored path is the one in effect, and a Save
+        // that sends none is refused and writes nothing.
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        assert_eq!(loaded.llama_server_path.as_deref(), Some(engine));
+        let before = std::fs::read(dir.file()).unwrap();
+        assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: None, ..loaded.clone() }, &[]).is_err());
+        assert_eq!(std::fs::read(dir.file()).unwrap(), before);
+        super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        assert_eq!(parsed(&std::fs::read(dir.file()).unwrap())["llama_server_path"], engine);
+        // Without paths.json an absent key stays absent, and a change is still refused.
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]).unwrap();
+        assert!(!parsed(&std::fs::read(dir.file()).unwrap()).contains_key("llama_server_path"));
+        assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: Some(engine.into()), ..loaded }, &[]).is_err());
     }
 
     #[test]
