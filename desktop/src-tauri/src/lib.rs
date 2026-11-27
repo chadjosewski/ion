@@ -76,6 +76,7 @@ pub fn run_with(extensions: Extensions) {
             commands::settings::dismiss_defaults_notice,
             commands::settings::get_paths,
             commands::settings::get_unused_engine_path,
+            commands::settings::forget_unused_engine_path,
             commands::settings::update_paths,
             commands::settings::get_hf_auth_status,
             commands::settings::save_hf_token,

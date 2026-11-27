@@ -64,16 +64,14 @@ pub async fn run_doctor_checks(
         system::refresh_vulkan_probe();
         #[cfg(windows)]
         system::nvidia::cached(true);
-        #[cfg_attr(target_os = "macos", allow(unused_mut))]
-        let mut dependencies = check_dependencies(&blocking_settings);
+        let dependencies = check_dependencies(&blocking_settings);
         // The settings were read above; a read failure now only skips the line.
         #[cfg(not(target_os = "macos"))]
-        if let Ok(Some(stored)) = settings::unused_engine_path() {
-            dependencies.push(unused_engine_path_check(
-                &stored,
-                blocking_settings.llama_server_path.as_deref(),
-            ));
-        }
+        let dependencies = with_unused_engine_path(
+            dependencies,
+            settings::unused_engine_path_sync().ok().flatten().as_deref(),
+            blocking_settings.llama_server_path.as_deref(),
+        );
         (check_hardware(), dependencies, check_models())
     })
     .await
@@ -509,9 +507,23 @@ fn unused_engine_path_check(stored: &str, in_effect: Option<&str>) -> CheckResul
         detail: format!("Not in use: {stored}"),
         hint: Some(format!(
             "The settings file holds this path, but the paths file {instead}. \
-             To use it, choose Use this path in Settings → Paths."
+             In Settings → Paths, choose Use this path to use it, or Forget stored path to remove it."
         )),
     }
+}
+
+/// `dependencies` with the Stored engine path warning added when the settings
+/// file holds an engine path (`stored`) that the paths file's `in_effect` overrides.
+#[cfg(not(target_os = "macos"))]
+fn with_unused_engine_path(
+    mut dependencies: Vec<CheckResult>,
+    stored: Option<&str>,
+    in_effect: Option<&str>,
+) -> Vec<CheckResult> {
+    if let Some(stored) = stored {
+        dependencies.push(unused_engine_path_check(stored, in_effect));
+    }
+    dependencies
 }
 
 /// How long `llama-server --version` and `--list-devices` may run; both load
@@ -1923,7 +1935,7 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn an_engine_path_the_paths_file_overrides_warns_and_names_save_paths() {
+    fn an_engine_path_the_paths_file_overrides_warns_and_names_use_and_forget() {
         let stored = r"D:\e\llama-server.exe";
         let in_effect = r"D:\f\llama-server.exe";
         let other = unused_engine_path_check(stored, Some(in_effect));
@@ -1931,8 +1943,30 @@ mod tests {
         assert!(other.detail.contains(stored));
         let hint = other.hint.unwrap();
         assert!(hint.contains(in_effect) && hint.contains("Use this path"), "{hint}");
+        assert!(hint.contains("Forget stored path") && hint.contains("Settings → Paths"), "{hint}");
         let none = unused_engine_path_check(stored, None);
         assert_eq!(none.status, CheckStatus::Warn);
         assert!(none.hint.unwrap().contains("no engine path"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn doctor_adds_the_stored_engine_path_line_only_when_one_is_unused() {
+        let existing = || vec![CheckResult {
+            id: "llama_server".into(),
+            label: "llama-server".into(),
+            status: CheckStatus::Pass,
+            detail: String::new(),
+            hint: None,
+        }];
+        let stored = r"D:\e\llama-server.exe";
+        let in_effect = r"D:\f\llama-server.exe";
+        let with = with_unused_engine_path(existing(), Some(stored), Some(in_effect));
+        let ids: Vec<&str> = with.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["llama_server", "engine_path_unused"]);
+        assert!(with[1].detail.contains(stored) && with[1].hint.as_deref().unwrap().contains(in_effect));
+        let without = with_unused_engine_path(existing(), None, Some(in_effect));
+        let ids: Vec<&str> = without.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["llama_server"]);
     }
 }

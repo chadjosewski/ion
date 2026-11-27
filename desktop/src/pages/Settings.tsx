@@ -20,6 +20,7 @@ import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
 import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
+import { errorText } from "../lib/errorText";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -61,6 +62,10 @@ export function Settings() {
   // The settings file's engine path where the paths file sets another or none.
   const [unusedEngine, setUnusedEngine] = useState<string | null>(null);
   const [engineNote, setEngineNote] = useState<string | null>(null);
+  // Forget stored path: its inline confirmation, the request in flight and a refusal.
+  const [confirmForget, setConfirmForget] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
+  const [forgetError, setForgetError] = useState<string | null>(null);
   const pathOperation = useRef(false);
   const [hfStatus, setHfStatus] = useState<HfAuthStatus | null>(null);
   const [tokenInput, setTokenInput] = useState("");
@@ -257,12 +262,48 @@ export function Settings() {
     const stored = unusedEngine;
     if (!paths || !stored) return;
     const request = { ...paths, llama_server_path: stored };
+    if (invalidPaths(request)) {
+      setPaths(request);
+      setPathError("Fix the marked path before saving paths.");
+      return;
+    }
     setPaths(request);
     setConfirmPaths(null);
     setEngineNote(null);
+    setForgetError(null);
     if (await handleSavePaths(request, false)) {
       setUnusedEngine(null);
       setEngineNote(`Save paths set the engine path to ${stored}.`);
+    }
+  };
+
+  // Forget stored path asks first, inline; only the confirmation sends the request.
+  const handleForgetStoredEnginePath = () => {
+    setForgetError(null);
+    setEngineNote(null);
+    setConfirmForget(true);
+  };
+  const handleCancelForget = () => {
+    setConfirmForget(false);
+    setForgetError(null);
+  };
+  const handleConfirmForget = async () => {
+    const stored = unusedEngine;
+    if (!stored || pathOperation.current || useAppStore.getState().pathsBusy) return;
+    pathOperation.current = true;
+    setForgetting(true);
+    setForgetError(null);
+    try {
+      // The backend re-checks under the storage lock that this path is still unused.
+      await api.forgetUnusedEnginePath(stored);
+      setUnusedEngine(null);
+      setEngineNote(`The stored engine path ${stored} was forgotten; the settings file no longer holds it.`);
+    } catch (e) {
+      setForgetError(errorText(e, "The stored engine path could not be forgotten."));
+    } finally {
+      setConfirmForget(false);
+      setForgetting(false);
+      pathOperation.current = false;
     }
   };
 
@@ -798,8 +839,9 @@ export function Settings() {
                 onChange={changePath} disabled={pathsBusy} error={pathProblem("llama_server_path", paths.llama_server_path)}
                 hint={`Leave blank for auto-detection. Resolved binary: ${env?.llama_server_path ?? "not found"}. Changes take effect on the next start.`} />}
               {isLlama && <UnusedEnginePathNotice stored={unusedEngine} inEffect={savedPaths?.llama_server_path ?? null} note={engineNote}
-                onUse={handleUseStoredEnginePath}
-                disabled={pathsBusy || savingDefaults || busy || pathBlockReason !== null || !engine} />}
+                onUse={handleUseStoredEnginePath} confirmingForget={confirmForget} forgetting={forgetting} forgetError={forgetError}
+                onForget={handleForgetStoredEnginePath} onConfirmForget={handleConfirmForget} onCancelForget={handleCancelForget}
+                disabled={pathsInvalid || pathsBusy || savingDefaults || busy || forgetting || pathBlockReason !== null || !engine} />}
               <PathField name="presets_path" label="Presets file" value={paths.presets_path}
                 onChange={changePath} disabled={pathsBusy} error={pathProblem("presets_path", paths.presets_path)}
                 hint="Full path to the presets JSON file. A changed destination must not already exist." />

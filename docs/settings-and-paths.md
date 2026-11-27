@@ -34,7 +34,12 @@ Herd validates the current JSON files, copies them to the changed destinations a
 
 Copies preserve the existing JSON content, including fields this version does not recognize. Later **Save defaults** operations update known settings fields while preserving unknown keys. Ordinary settings saves neither change nor rewrite the engine path; use **Save paths** for that field. Preset saves keep fields this version does not recognize, on each preset and in the file, together with launch policy extension values in `extensions`.
 
-Once `paths.json` exists, its engine path is the one Herd uses, also when it sets none. An engine path in `settings.json` that differs is not used, and Herd changes neither file on its own. Settings then shows a notice under the llama-server binary field that names both paths, and Doctor shows a **Stored engine path** warning. **Use this path** in the notice fills the field with the stored path and saves paths, under the same conditions as **Save paths**; other unsaved Paths edits are saved with it. Save paths does not rewrite `settings.json`, so the notice returns if you later save another engine path.
+Once `paths.json` exists, its engine path is the one Herd uses, also when it sets none. An engine path in `settings.json` that differs is not used, and Herd changes neither file on its own. Settings then shows a notice under the llama-server binary field that names both paths, and Doctor shows a **Stored engine path** warning that points to the notice's two actions in Settings → Paths. Both are available under the same conditions as **Save paths**:
+
+- **Use this path** fills the field with the stored path and saves the whole Paths form, so other unsaved Paths edits are saved with it.
+- **Forget stored path** asks for confirmation in the notice, naming the path. Confirming removes only the `llama_server_path` entry from `settings.json` and keeps every other entry. It does not change `paths.json` or the presets. Herd first checks again that the stored path is still the one the notice named and that `paths.json` still sets another path or none; otherwise it changes nothing and the notice shows why.
+
+Save paths does not rewrite `settings.json`, so the notice returns if you later save another engine path. Neither Save paths nor a Settings save removes or changes the stored path; only Forget stored path removes it.
 
 Changing the Models folder does not move model files, update model paths inside presets, or move a Python environment. If you move models yourself, update the affected presets and select the intended model before starting the server. Existing settings and preset originals remain as snapshots; subsequent changes go to the selected copies.
 
