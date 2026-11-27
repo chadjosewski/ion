@@ -25,10 +25,10 @@ import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
-import { blankFieldsNote, proposalHints } from "../../lib/fieldStates";
+import { blankFieldsNote, proposalHints, proposalText } from "../../lib/fieldStates";
 import { switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
-import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, stableKey } from "../../lib/launchPolicy";
+import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
@@ -64,6 +64,8 @@ export interface TopCardViewProps {
   previous: ServerConfig | null;
   /** The decision of the last try to start the previous configuration again, shown beside the offer. */
   previousDecision?: Decision | null;
+  /** The refusal of the last Start or switch on this configuration, kept until the user acts. */
+  lastStartRefusal?: Decision | null;
   onStart(): void;
   onStop(): void;
   onRecheck(): void;
@@ -184,6 +186,20 @@ export function withStartRefusal(
 /** What a decision is about when it is the last try to start the previous configuration again. */
 export const PREVIOUS_CONTEXT = "Starting the previous configuration";
 
+/** The neutral heading above a Start's or a switch's refusal the card keeps until the user acts. */
+export const LAST_START_REFUSED = "The last start was refused";
+
+/** The lines under an admitted answer's check line: each applied proposal, with its reason, and each
+ *  finding no Options field shows. Only while the card shows that answer as Fits or Tight, and not
+ *  the Tight text it already shows. */
+export function admittedNotes(view: RowView, decision: LaunchCheck | null, switchCheck: { headline: string } | null): string[] {
+  if (decision === null || decision.outcome === "refuse" || switchCheck !== null) return [];
+  if (view.kind !== "fits" && view.kind !== "tight") return [];
+  const tightShown = view.kind === "tight" ? decision.findings.find((f) => f.limit === "reduced_context") : undefined;
+  const findings = unplacedFindings(decision).filter((f) => f !== tightShown && f.text !== "").map((f) => f.text);
+  return [...(decision.applied ?? []).map(proposalText), ...findings];
+}
+
 /** The check line: the state, "if you switch" when a Start would switch, and the reason under it. */
 function CheckLine(props: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
   const state = <CheckState {...props} />;
@@ -275,7 +291,7 @@ function ChatControls({ running, onCopyKey, busy }: { running: RunningServer; on
 /** Home's top card, pure: the configuration Start will launch, or the running server. */
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, view, decision, canStart, format, badge, options, optionsOpen, running, switchCheck, stopping, previous,
-    previousDecision = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
+    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
     canSave = true, busy = false, context, children } = props;
 
   if (card.kind === "empty") {
@@ -333,6 +349,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   const startDisabled = !canStart || stopping !== null || switchCheck !== null || busy;
   const showsRecheck = switchCheck === null && (view.pending || (view.kind !== "checking" && view.kind !== "no_info"));
   const recheckLabel = view.pending ? "Checking again…" : view.kind === "cant_check" ? "Try again" : "Check again";
+  const notes = admittedNotes(view, decision, switchCheck);
   const optionsSummary = format === "MLX" ? "Options (extra arguments, host and port)" : "Options (context, GPU layers, threads, extra arguments, host and port)";
 
   return (
@@ -374,7 +391,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <CheckLine view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown} />
+        <CheckLine view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown || lastStartRefusal !== null} />
         {showsRecheck && (
           <button type="button" onClick={onRecheck} disabled={view.pending} className={LINK_BUTTON}>{recheckLabel}</button>
         )}
@@ -383,7 +400,18 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         )}
       </div>
       {view.kind === "tight" && view.text && switchCheck === null && <p className="text-xs text-zinc-400">{view.text}</p>}
+      {notes.length > 0 && (
+        <ul data-admitted className="space-y-0.5 text-xs text-zinc-400">
+          {notes.map((text, i) => <li key={i}>{text}</li>)}
+        </ul>
+      )}
       {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
+      {lastStartRefusal && (
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
+          <DecisionPanel decision={lastStartRefusal} onAction={refusalShown ? undefined : onAction} busy={busy} />
+        </div>
+      )}
       {stopping && <p role="status" className="text-xs text-orange-300">{stopping}</p>}
       {previous && (
         <div className="space-y-2">
@@ -492,6 +520,8 @@ export function TopCardContainer(props: {
     const at = rowRef.current;
     if (base === null || at === null) return;
     const next = { ...base, ...patch };
+    // An edit is the user acting on the card: a kept refusal no longer shows.
+    if (useAppStore.getState().startOutcome.refusal !== null) patchOutcome({ refusal: null });
     setEdit({ rowId: at, from: cardKey, config: next });
     currentRef.current = next;
     if (editTimer.current !== null) clearTimeout(editTimer.current);
@@ -534,16 +564,15 @@ export function TopCardContainer(props: {
   const now = Date.now();
   // A Start's or a save's refusal shows while the configuration, paths and Settings are those it
   // answered; a server stopping (a switch's stop) does not hide it. A Start's refusal is the
-  // card's state until a newer answer for "top" arrives; a save's only fills the refusal panel.
+  // card's state until a newer answer for "top" arrives, and stays shown under its own heading
+  // until the user acts (selects another row, edits Options or starts); a save's only fills the
+  // refusal panel.
   const decisionKey = checkKey(current ?? { model_path: "", host: "", port: 0 }, `${pathsRevision}:${settingsRevision}`);
   const refusal = kept.refusal;
   const startRefused = !editPending && refusalApplies(refusal, decisionKey, answer);
   const saveRefused = refusal !== null && !refusal.fromStart && refusal.key === decisionKey;
   const startDecision = startRefused || saveRefused ? refusal!.decision : null;
-  const answeredAt = answer?.checkedAt ?? null;
-  useEffect(() => {
-    if (refusal?.fromStart && answeredAt !== null && answeredAt !== refusal.after) patchOutcome({ refusal: null });
-  }, [refusal, answeredAt, patchOutcome]);
+  const lastStartRefusal = !editPending && refusal !== null && refusal.fromStart && refusal.key === decisionKey ? refusal.decision : null;
 
   const giveUpShown = card.kind === "config" && !editPending && giveUpApplies(giveUp, currentKey, answer);
   useEffect(() => { if (giveUp !== null && !giveUpShown) setGiveUp(null); }, [giveUp, giveUpShown]);
@@ -588,8 +617,9 @@ export function TopCardContainer(props: {
   const preview = card.kind === "config" && target !== null;
   // While an edit waits for its check, the answer for the previous configuration shows nothing.
   const check = answer?.error === null && !editPending ? answer.check : null;
-  const decision: LaunchCheck | null = startDecision ?? check;
-  const marks = fieldMarks(decision);
+  // A Start's refusal shows under its own heading (`lastStartRefusal`), never as the card's check.
+  const decision: LaunchCheck | null = saveRefused ? refusal!.decision : startRefused ? null : check;
+  const marks = fieldMarks(startDecision ?? check);
   const gate = optionsGate(startDecision, check, preview);
   const tone = gate.tone;
   const hints = proposalHints(check?.applied);
@@ -955,6 +985,7 @@ export function TopCardContainer(props: {
       stopping={stopping}
       previous={previous?.config ?? null}
       previousDecision={previous?.decision ?? null}
+      lastStartRefusal={lastStartRefusal}
       onStart={() => void handleStart()}
       onStop={() => void handleStop()}
       onRecheck={handleRecheck}

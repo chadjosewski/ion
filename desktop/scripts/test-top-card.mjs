@@ -218,6 +218,37 @@ assert.doesNotMatch(refusedHtml, /Fits/);
 assert.match(startButton(refusedHtml), disabled);
 assert.deepEqual(withStartRefusal(view("fits"), true, null, { checksLaunches: true, revision: "r1", now: 7 }), { view: view("fits"), canStart: true });
 assert.equal(withStartRefusal(view("fits"), true, startRefusal, { checksLaunches: false, revision: "r1", now: 7 }).view.kind, "doesnt_fit", "free Herd too");
+// a kept Start refusal shows under its neutral heading, with its actions unless the card's own refusal shows them
+const { LAST_START_REFUSED, admittedNotes } = await load("src/components/home/TopCard.tsx");
+const keptHtml = html({ lastStartRefusal: refusal });
+assert.match(keptHtml, new RegExp(`<div class="[^"]*text-zinc-400[^"]*">${LAST_START_REFUSED}</div>[\\s\\S]*Needs more memory\\.`));
+assert.match(keptHtml, /<button[^>]*>Use 8,192 tokens and recheck<\/button>/);
+assert.equal(html({ view: view("doesnt_fit"), decision: refusal, canStart: false, lastStartRefusal: refusal }).match(/Use 8,192 tokens and recheck/g).length, 1, "one set of actions");
+assert.doesNotMatch(html(), new RegExp(LAST_START_REFUSED));
+assert.match(html({ view: view("doesnt_fit", { text: "Needs more memory." }), canStart: false, lastStartRefusal: refusal }), /✕ Doesn(?:'|&#x27;)t fit</, "the check line does not repeat the panel's text");
+// "Chosen automatically": under an admitted answer's check line, each applied proposal with its reason and each finding
+// no Options field shows, in neutral styling
+const proposal = { extension_id: "example.advisor", option: "--ctx-size", values: ["8192"], reason: "fits the example budget", replaces: [], field: "ctx_size" };
+const admitted = { ...base, applied: [proposal], findings: [
+  { field: "", value: null, provenance: null, limit: null, text: "Example note with no field." },
+  { field: "ctx_size", value: null, provenance: null, limit: null, text: "Example field mark." },
+  { field: "extensions/example.policy/flavor", value: null, provenance: null, limit: null, text: "Example extension mark." },
+] };
+const chosenLine = "Chosen by a launch policy extension: 8192 — fits the example budget";
+assert.deepEqual(admittedNotes(view("fits"), admitted, null), [chosenLine, "Example note with no field."], "marks inside Options stay there");
+const tightDecision = { ...admitted, findings: [...admitted.findings, { field: "", value: null, provenance: null, limit: "reduced_context", text: "Example tight text." }] };
+assert.deepEqual(admittedNotes(view("tight", { text: "Example tight text." }), tightDecision, null), [chosenLine, "Example note with no field."], "the Tight text is not repeated");
+assert.deepEqual(admittedNotes(view("doesnt_fit"), { ...admitted, outcome: "refuse" }, null), [], "none under a refusal");
+assert.deepEqual(admittedNotes(view("checking"), admitted, null), [], "none while the card is Checking on a kept admit");
+assert.deepEqual(admittedNotes(view("cant_check"), admitted, null), []);
+assert.deepEqual(admittedNotes(view("fits"), admitted, { headline: "Still checking." }), [], "none during a switch's own check");
+assert.deepEqual(admittedNotes(view("fits"), null, null), []);
+assert.deepEqual(admittedNotes(view("fits"), { ...base, outcome: "admit_watched", applied: [proposal] }, null), [chosenLine]);
+const admittedHtml = html({ decision: admitted });
+assert.match(admittedHtml, /✓ Fits · context 32,768<\/span>[\s\S]*<ul data-admitted="true" class="[^"]*text-zinc-400[^"]*"><li>Chosen by a launch policy extension: 8192 — fits the example budget<\/li><li>Example note with no field\.<\/li><\/ul>/);
+assert.doesNotMatch(admittedHtml, /rose-/, "never error styling");
+assert.doesNotMatch(admittedHtml, /Example field mark/);
+assert.doesNotMatch(html({ decision: admitted, view: view("checking"), canStart: false }), /data-admitted/);
 // the last try to start the previous configuration shows beside the offer, framed as such; a transient one is no error
 const previousRefused = html({ previous: cfg, previousDecision: refusal });
 assert.match(previousRefused, new RegExp(`${PREVIOUS_CONTEXT}[\\s\\S]*Needs more memory\\.[\\s\\S]*Start the previous configuration`));
@@ -306,7 +337,8 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   await until(() => steps.some(([s]) => s === "start_server"));
   assert.deepEqual(names(steps, ["check_launch", "stop_sign_in_server", "start_server"]), ["check_launch", "stop_sign_in_server", "start_server"]);
   assert.equal(steps.find(([s]) => s === "check_launch")[1].replacingCurrent, true, "never a kept row answer"); }
-// a Start refused for good: the refusal is the card's newest answer, the top card is checked again, and Start waits
+// a Start refused for good: the refusal is the card's newest answer, the top card is checked again, and Start waits;
+// once a newer answer arrives the card follows it, and the refusal stays under its own neutral heading
 { resetStore(); const steps = [];
   const q = { ...queue("r1", "r1"), recheck: (id) => steps.push(["recheck", id]) };
   globalThis.fixtureInvoke = async (name) => (name === "start_server" ? { status: "refused", decision: refusal } : null);
@@ -319,9 +351,19 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const refusedMarkup = renderToStaticMarkup(createElement(Container, cardProps(q)));
   assert.doesNotMatch(refusedMarkup, /Fits/, "the kept admit no longer shows");
   assert.match(startButton(refusedMarkup), disabled);
-  assert.match(refusedMarkup, /Needs more memory\./);
+  assert.match(refusedMarkup, new RegExp(`${LAST_START_REFUSED}[\\s\\S]*Needs more memory\\.`));
+  assert.equal(refusedMarkup.match(/Needs more memory\./g).length, 1, "shown once, not also as the card's check");
   const newer = { ...q, answer: (id) => (id === "top" ? { check: base, error: null, revision: "r1", transientSince: null, checkedAt: 9 } : null) };
-  assert.doesNotMatch(renderToStaticMarkup(createElement(Container, cardProps(newer))), /Needs more memory/, "a newer answer replaces it"); }
+  const newerMarkup = renderToStaticMarkup(createElement(Container, cardProps(newer)));
+  assert.doesNotMatch(newerMarkup, /✕ Doesn/, "the check line follows the newer answer (free Herd here: no fit line)");
+  assert.doesNotMatch(startButton(newerMarkup), disabled, "and so does Start");
+  assert.match(newerMarkup, new RegExp(`${LAST_START_REFUSED}[\\s\\S]*Needs more memory\\.`), "the refusal stays until the user acts");
+  assert.match(newerMarkup, new RegExp(`text-zinc-400[^"]*">${LAST_START_REFUSED}<`), "under a neutral heading");
+  const otherConfig = renderToStaticMarkup(createElement(Container, cardProps(newer, { card: { ...card, config: { ...cfg, port: 9090 } } })));
+  assert.doesNotMatch(otherConfig, /Needs more memory/, "only on the configuration it refused");
+  // an Options edit is the user acting: it clears the kept refusal
+  assert.match(cardSource, /const next = \{ \.\.\.base, \.\.\.patch \};\s*\/\/[^\n]*\s*if \(useAppStore\.getState\(\)\.startOutcome\.refusal !== null\) patchOutcome\(\{ refusal: null \}\);/);
+  assert.doesNotMatch(cardSource, /answeredAt !== refusal\.after/, "no newer answer drops it"); }
 // Start the previous configuration: its transient refusal shows beside the offer, never as the card's check
 { resetStore(); const steps = [];
   const previousCfg = { ...cfg, model_path: "/m/old.gguf" };
@@ -339,7 +381,8 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.match(previousMarkup, /Still checking\.[\s\S]*Start the previous configuration/);
   assert.doesNotMatch(startButton(previousMarkup), disabled, "the card keeps its own check, which admits");
   assert.doesNotMatch(previousMarkup, /Couldn(?:'|&#x27;)t check/); }
-// what a Start left survives Home closing and opening again: the offer always, the error on its own row only
+// what a Start left survives Home closing and opening again: the offer on every row the card shows, the error on its
+// own row only; selecting another row in the list clears both (Home's outcomeAfterSelect)
 { resetStore();
   setStore({ startOutcome: { rowId: "setup:p1", error: "127.0.0.1:8080 is already in use.", refusal: null, previous: { config: { ...cfg, model_path: "/m/old.gguf" }, presetId: null, decision: null } } });
   const reopened = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"))));
@@ -351,7 +394,19 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const { restoredSelection } = await load("src/pages/Home.tsx");
   assert.equal(restoredSelection(cardStore.getState().startOutcome), "setup:p1", "Home opened again selects the Start's row");
   assert.equal(restoredSelection(noOutcome), null);
-  assert.equal(restoredSelection({ ...noOutcome, rowId: "running", error: "e" }), null); }
+  assert.equal(restoredSelection({ ...noOutcome, rowId: "running", error: "e" }), null);
+  const { outcomeAfterSelect } = await load("src/pages/Home.tsx");
+  const left = cardStore.getState().startOutcome;
+  assert.equal(outcomeAfterSelect(left, "setup:p1"), left, "selecting the Start's own row keeps what it left");
+  assert.deepEqual(outcomeAfterSelect(left, "model:/m/b.gguf"), noOutcome, "selecting another row clears it");
+  assert.equal(restoredSelection(outcomeAfterSelect(left, "model:/m/b.gguf")), null, "so Home opened again does not select the failed row");
+  assert.deepEqual(outcomeAfterSelect(left, "running"), noOutcome, "Back to the running server is another row too");
+  const refusedOnly = { ...noOutcome, rowId: "setup:p1", refusal: { key: "k", decision: refusal, after: 1, at: 2, fromStart: true } };
+  assert.deepEqual(outcomeAfterSelect(refusedOnly, "model:/m/b.gguf"), noOutcome);
+  assert.equal(outcomeAfterSelect(noOutcome, "model:/m/b.gguf"), noOutcome);
+  const homeSource = read("../src/pages/Home.tsx");
+  assert.match(homeSource, /const onSelect = \(id: string\) => \{\s*selectRowOutcome\(id\);/);
+  assert.match(homeSource, /const onClearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/); }
 resetStore();
 globalThis.fixtureInvoke = async () => null;
 console.log("top card: ok");

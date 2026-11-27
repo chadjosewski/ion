@@ -22,7 +22,7 @@ import { homeRows, setupBadges, slotHasServer, switchTarget, topCard, type HomeR
 import { presetConfig, stableKey } from "../lib/launchPolicy";
 import { serverRevision } from "../lib/recheck";
 import { rowState, type CheckAnswer, type RowView } from "../lib/rowState";
-import { serverDisplay, useAppStore, type StartOutcome } from "../store/appStore";
+import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from "../store/appStore";
 
 /** How often Home asks whether the sign-in task's server is the one running, while Herd's own
  *  server slot is empty: the status poll's period. */
@@ -93,6 +93,21 @@ export function selectionAfter(prev: ServerState, next: ServerState, selected: s
 export function restoredSelection(outcome: StartOutcome): string | null {
   const shows = outcome.error !== null || outcome.refusal !== null || outcome.previous !== null;
   return shows && outcome.rowId !== null && outcome.rowId !== "running" && outcome.rowId !== "empty" ? outcome.rowId : null;
+}
+
+/** What the top card's last Start left once the user selects the row `rowId` (the running card's
+ *  is "running"): selecting another row than the Start's clears it, so the card shows no refusal,
+ *  error or offer from that Start, and Home opened again does not select the Start's row. */
+export function outcomeAfterSelect(outcome: StartOutcome, rowId: string): StartOutcome {
+  const shows = outcome.error !== null || outcome.refusal !== null || outcome.previous !== null;
+  return shows && outcome.rowId !== rowId ? NO_START_OUTCOME : outcome;
+}
+
+/** Clears what the top card's last Start left when `rowId` is another row than the Start's. */
+function selectRowOutcome(rowId: string): void {
+  const st = useAppStore.getState();
+  const next = outcomeAfterSelect(st.startOutcome, rowId);
+  if (next !== st.startOutcome) st.patchStartOutcome(next);
 }
 
 /** The view the model list's setup banner compares with: the top card's check, when it holds a
@@ -359,6 +374,7 @@ export function Home(): JSX.Element {
     setEdited({ rowId: current.rowId, config });
   };
   const onSelect = (id: string) => {
+    selectRowOutcome(id);
     if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) {
       setEdited(null);
       setOptionsFor(null);
@@ -366,6 +382,7 @@ export function Home(): JSX.Element {
     setSelected(id);
   };
   const onClearSelection = () => {
+    selectRowOutcome("running");
     setSelected(null);
     setEdited(null);
     setOptionsFor(null);

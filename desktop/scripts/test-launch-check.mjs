@@ -59,7 +59,7 @@ const section = (start, end) => {
   assert.ok(begin >= 0 && finish > begin, `${start} remains testable`);
   return card.slice(begin, finish);
 };
-const decisionSelection = section("const decisionKey", "const answeredAt");
+const decisionSelection = section("const decisionKey", "const giveUpShown");
 const refusalApplies = vm.runInNewContext(compile(`${section("function refusalApplies", "/** While a Start")}
 refusalApplies;`));
 for (const fromStart of [false, true]) {
@@ -67,11 +67,12 @@ for (const fromStart of [false, true]) {
     [pinned, "0:0", true], [{ ...pinned, port: 9000 }, "0:0", false], [pinned, "0:1", false],
   ]) {
     const [pathsRevision, settingsRevision] = revision.split(":");
-    const result = vm.runInNewContext(compile(`${decisionSelection}\nstartDecision;`), {
+    const result = vm.runInNewContext(compile(`${decisionSelection}\n({ startDecision, lastStartRefusal });`), {
       current: config, pathsRevision, settingsRevision, checkKey, refusalApplies, editPending: false, answer: null,
       kept: { refusal: { key: checkKey(pinned, "0:0"), decision: refusal("old"), after: null, at: 1, fromStart } },
     });
-    assert.equal(result?.headline ?? null, visible ? "old" : null, "stale refusal is hidden before effects run");
+    assert.equal(result.startDecision?.headline ?? null, visible ? "old" : null, "stale refusal is hidden before effects run");
+    assert.equal(result.lastStartRefusal?.headline ?? null, visible && fromStart ? "old" : null, "only a Start's refusal is kept under its heading");
   }
 }
 assert.match(card, /createPreset\([\s\S]*?isRefused\(outcome\)/, "a refused save is shown, not treated as saved");
@@ -120,6 +121,7 @@ for (const [owner, startDecision, expected] of [
   const result = vm.runInNewContext(compile(`${gateSection}\n({ marks, tone, saveBlocked: gate.blocksSave, preview });`), {
     server: { phase: owner === "managed" ? "ready" : "stopped" }, signIn: null, switchTarget: () => owner,
     card: { kind: "config" }, answer: { error: null, check: switchRefusal }, editPending: false, startDecision, kept: { previous: null },
+    saveRefused: false, startRefused: startDecision !== null, refusal: null,
     fieldMarks, optionsGate, proposalHints: () => ({}),
   });
   assert.deepEqual({ tone: result.tone, saveBlocked: result.saveBlocked, preview: result.preview }, expected,

@@ -74,6 +74,12 @@ export function fieldMarks(d: Decision | null | undefined): Record<string, strin
   return marks;
 }
 
+/** The findings `fieldMarks` places in no Options field: those with no field, or a field the
+ *  Options do not show. */
+export function unplacedFindings(d: Decision | null | undefined): Decision["findings"] {
+  return (d?.findings ?? []).filter((f) => !LAUNCH_FIELDS.includes(f.field) && !f.field.startsWith(EXTENSION_PREFIX));
+}
+
 /** A copy of `target` with the patches applied; other fields are ignored. */
 export function applyPatches<T extends { extensions?: ExtensionValues }>(
   target: T,

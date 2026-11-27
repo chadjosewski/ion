@@ -93,7 +93,7 @@ for (const key of ["ratio", "enabled", "note", "flavor"]) {
 // Each pin stays inside one element: nothing between the tag and the prop closes it.
 const inside = (tag, prop) => new RegExp(`<${tag}(?:(?!/>)[\\s\\S])*?${prop}`);
 const topCard = read("../src/components/home/TopCard.tsx");
-assert.match(topCard, /const decision: LaunchCheck \| null = startDecision \?\? check;\s*const marks = fieldMarks\(decision\)/,
+assert.match(topCard, /const decision: LaunchCheck \| null = [^\n]*;\s*const marks = fieldMarks\(startDecision \?\? check\)/,
   "the top card's marks come from a refused Start or save first, then from its check");
 assert.match(topCard, /\{marks\.model_path && <div/, "the top card marks the model");
 for (const field of [inside("IntField", "mark=\\{marks\\.port\\}"), inside("LlamaOptionsFields", "marks=\\{marks\\}"),

@@ -204,7 +204,8 @@ assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends
 // A setup row's Edit opens that setup, as saved, in the top card's Options.
 assert.match(read("../src/lib/homeModel.ts"), /kind: "setup", model, preset: p, config: presetConfig\(p\)/);
 assert.match(read("../src/pages/Home.tsx"), /const onEdit = \(id: string\) => \{\s*onSelect\(id\);\s*setOptionsFor\(id\);/);
-assert.match(topCard, /const decision: LaunchCheck \| null = startDecision \?\? check;/, "a refused Start or save outranks the live check");
+assert.match(topCard, /const decision: LaunchCheck \| null = saveRefused \? refusal!\.decision : startRefused \? null : check;/,
+  "a refused save outranks the live check; a refused Start shows under its own heading, never as the check");
 // A Start that fails stays on the card with its reason; a refusal is shown as a decision.
 assert.match(topCard, /case "start_failed":\s*patchOutcome\(\{ rowId: row, error: outcome\.error, previous: offered\(outcome\.previous\) \}\);/);
 assert.match(topCard, /\} catch \(e\) \{\s*patchOutcome\(\{ rowId: row, error: errorText\(e, "The server could not be started\."\) \}\);/);
