@@ -19,6 +19,8 @@ import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField
 import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
+import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
+import { herdErrorDetail } from "../lib/errorText";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -57,6 +59,13 @@ export function Settings() {
   const [pathNote, setPathNote] = useState<string | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [pathsCommitted, setPathsCommitted] = useState(false);
+  // The settings file's engine path where the paths file sets another or none.
+  const [unusedEngine, setUnusedEngine] = useState<string | null>(null);
+  const [engineNote, setEngineNote] = useState<string | null>(null);
+  // Forget stored path: its inline confirmation, the request in flight and a refusal.
+  const [confirmForget, setConfirmForget] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
+  const [forgetError, setForgetError] = useState<string | null>(null);
   const pathOperation = useRef(false);
   const [hfStatus, setHfStatus] = useState<HfAuthStatus | null>(null);
   const [tokenInput, setTokenInput] = useState("");
@@ -121,6 +130,16 @@ export function Settings() {
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
     }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
+    // Settings and Doctor report read failures; the notice then stays hidden.
+    // A fresh answer also closes a Forget confirmation and its refusal, so the
+    // notice never comes back already asking.
+    const showUnusedEngine = (stored: string | null) => {
+      setUnusedEngine(stored);
+      setConfirmForget(false);
+      setForgetError(null);
+    };
+    api.getUnusedEnginePath().then((stored) => { if (valid()) showUnusedEngine(stored); })
+      .catch(() => { if (valid()) showUnusedEngine(null); });
     return () => { current = false; };
   }, [pathsBusy]);
 
@@ -161,7 +180,8 @@ export function Settings() {
   const pathNames: (keyof PathSettings)[] = ["models_dir", "presets_path", "settings_path"];
   if (isLlama) pathNames.push("llama_server_path");
   if (isMlx) pathNames.push("venv_path");
-  const pathsInvalid = paths !== null && pathNames.some((name) => pathProblem(name, paths[name]));
+  const invalidPaths = (candidate: PathSettings) => pathNames.some((name) => pathProblem(name, candidate[name]));
+  const pathsInvalid = paths !== null && invalidPaths(paths);
   const pathsChanged = paths !== null && JSON.stringify(paths) !== JSON.stringify(savedPaths);
   const pathBlockReason = serverPhase !== "stopped" || serverBusy
     ? "Stop the managed server before saving paths."
@@ -174,6 +194,7 @@ export function Settings() {
     setConfirmPaths(null);
     setPathError(null);
     setPathNote(null);
+    setEngineNote(null);
   };
 
   const refreshPathData = async (revision: number, selectedModel: string, committed = true) => {
@@ -204,23 +225,24 @@ export function Settings() {
     setPathNote(problems.length ? null : `${committed ? "Paths saved. " : ""}Model and preset lists refreshed.`);
   };
 
-  const handleSavePaths = async () => {
+  /** Saves `request` (the form, or the confirmed copy); true once paths are saved. */
+  const handleSavePaths = async (request = confirmPaths ?? paths, confirmMigration = confirmPaths !== null): Promise<boolean> => {
     const store = useAppStore.getState();
-    if (!paths || pathsInvalid || savingDefaults || pathOperation.current || store.pathsBusy) return;
+    if (!request || invalidPaths(request) || savingDefaults || pathOperation.current || store.pathsBusy) return false;
     if (store.server.phase !== "stopped" || store.serverBusy || store.download?.status === "downloading") {
       setPathError("Stop the managed server and wait for downloads before saving paths.");
-      return;
+      return false;
     }
     pathOperation.current = true;
     store.setPathsBusy(true);
     setPathError(null);
     setPathNote(null);
     try {
-      const result = await api.updatePaths(confirmPaths ?? paths, confirmPaths !== null);
+      const result = await api.updatePaths(request, confirmMigration);
       if (result.status === "confirm_migration") {
         setPaths(result.paths);
         setConfirmPaths(result.paths);
-        return;
+        return false;
       }
       const selectedModel = useAppStore.getState().serverConfig.model_path;
       const revision = store.invalidatePathData();
@@ -231,12 +253,66 @@ export function Settings() {
       setEnv(null);
       setSettings((draft) => draft && { ...draft, llama_server_path: result.paths.llama_server_path });
       await refreshPathData(revision, selectedModel);
+      return true;
     } catch (e) {
       setPathError(String(e));
       setConfirmPaths(null);
+      return false;
     } finally {
       pathOperation.current = false;
       useAppStore.getState().setPathsBusy(false);
+    }
+  };
+
+  // The explicit adoption of the stored engine path: fill the field, then Save paths.
+  const handleUseStoredEnginePath = async () => {
+    const stored = unusedEngine;
+    if (!paths || !stored) return;
+    const request = { ...paths, llama_server_path: stored };
+    if (invalidPaths(request)) {
+      setPaths(request);
+      setPathError("Fix the marked path before saving paths.");
+      return;
+    }
+    setPaths(request);
+    setConfirmPaths(null);
+    setEngineNote(null);
+    setForgetError(null);
+    if (await handleSavePaths(request, false)) {
+      setUnusedEngine(null);
+      setEngineNote(`Save paths set the engine path to ${stored}.`);
+    }
+  };
+
+  // Forget stored path asks first, inline; only the confirmation sends the request.
+  const handleForgetStoredEnginePath = () => {
+    setForgetError(null);
+    setEngineNote(null);
+    setConfirmForget(true);
+  };
+  const handleCancelForget = () => {
+    setConfirmForget(false);
+    setForgetError(null);
+  };
+  const handleConfirmForget = async () => {
+    const stored = unusedEngine;
+    if (!stored || pathOperation.current || useAppStore.getState().pathsBusy) return;
+    pathOperation.current = true;
+    setForgetting(true);
+    setForgetError(null);
+    try {
+      // The backend re-checks under the storage lock that this path is still unused.
+      await api.forgetUnusedEnginePath(stored);
+      setUnusedEngine(null);
+      setEngineNote(`The stored engine path ${stored} was forgotten; the settings file no longer holds it.`);
+    } catch (e) {
+      setForgetError(herdErrorDetail(e, "The stored engine path could not be forgotten."));
+      // The notice then names what the settings file holds now: another path, or none.
+      await api.getUnusedEnginePath().then(setUnusedEngine, () => {});
+    } finally {
+      setConfirmForget(false);
+      setForgetting(false);
+      pathOperation.current = false;
     }
   };
 
@@ -771,6 +847,10 @@ export function Settings() {
               {isLlama && <PathField name="llama_server_path" label="llama-server binary" value={paths.llama_server_path ?? ""}
                 onChange={changePath} disabled={pathsBusy} error={pathProblem("llama_server_path", paths.llama_server_path)}
                 hint={`Leave blank for auto-detection. Resolved binary: ${env?.llama_server_path ?? "not found"}. Changes take effect on the next start.`} />}
+              {isLlama && <UnusedEnginePathNotice stored={unusedEngine} inEffect={savedPaths?.llama_server_path ?? null} note={engineNote}
+                onUse={handleUseStoredEnginePath} confirmingForget={confirmForget} forgetting={forgetting} forgetError={forgetError}
+                onForget={handleForgetStoredEnginePath} onConfirmForget={handleConfirmForget} onCancelForget={handleCancelForget}
+                disabled={pathsInvalid || pathsBusy || savingDefaults || busy || forgetting || pathBlockReason !== null || !engine} />}
               <PathField name="presets_path" label="Presets file" value={paths.presets_path}
                 onChange={changePath} disabled={pathsBusy} error={pathProblem("presets_path", paths.presets_path)}
                 hint="Full path to the presets JSON file. A changed destination must not already exist." />
@@ -786,7 +866,7 @@ export function Settings() {
                 Installed autostart can contain saved paths. Remove and reinstall it after changing paths; saving here does not update it.
               </div>}
               <div className="flex items-center gap-3">
-                <button onClick={handleSavePaths}
+                <button onClick={() => void handleSavePaths()}
                   disabled={!pathsChanged || pathsInvalid || pathsBusy || savingDefaults || busy || pathBlockReason !== null || !engine}
                   className={`px-4 py-2 text-xs font-semibold text-zinc-950 rounded-lg disabled:bg-zinc-800 disabled:text-zinc-500 ${confirmPaths ? "bg-orange-500 hover:bg-orange-400" : "bg-sky-500 hover:bg-sky-400"}`}>
                   {pathsBusy ? "Saving…" : confirmPaths ? "Confirm copy and save paths" : "Save paths"}

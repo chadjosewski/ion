@@ -567,6 +567,9 @@ fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec
         .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
     if let Some(updates) = updates.as_object() {
         let mut updates = updates.clone();
+        // The engine path changes only through Save paths, so a Save keeps
+        // the file's entry as written, also where paths.json overrides it.
+        updates.remove("llama_server_path");
         // Replace only the extension ids this save sends; others stay.
         if let Some(sent) = updates.remove("extensions").and_then(|v| match v {
             serde_json::Value::Object(map) => Some(map),
@@ -710,6 +713,71 @@ pub async fn get_paths() -> HerdResult<PathSettings> {
         let _storage = paths::storage_mutex().lock()
             .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
         get_paths_internal()
+    }).await
+}
+
+/// The engine path settings.json holds where paths.json sets another, or none,
+/// so it is not in use. None without paths.json, where the stored path is in
+/// effect, and when the file holds no path. Read-only.
+fn unused_engine_path_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Option<String>> {
+    let Some(configured) = configured else { return Ok(None) };
+    unused_engine_path_in(read_settings_text(path, true)?.as_deref(), configured)
+}
+
+/// `unused_engine_path_at` for settings text already read.
+fn unused_engine_path_in(text: Option<&str>, configured: &PathSettings) -> HerdResult<Option<String>> {
+    let stored = parse_settings(text)?.llama_server_path;
+    Ok(stored.filter(|stored| !stored.trim().is_empty() && configured.llama_server_path.as_ref() != Some(stored)))
+}
+
+/// `unused_engine_path_at` for the files in use, read under the storage lock
+/// like `get_settings_sync`. The caller must not hold the lock.
+pub(crate) fn unused_engine_path_sync() -> HerdResult<Option<String>> {
+    let _storage = paths::storage_mutex().lock()
+        .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+    let configured = paths::configured()?;
+    unused_engine_path_at(&paths::settings_path()?, configured.as_ref())
+}
+
+/// What `unused_engine_path_at` finds; Settings offers Save paths to adopt it.
+#[tauri::command]
+pub async fn get_unused_engine_path() -> HerdResult<Option<String>> {
+    blocking(unused_engine_path_sync).await
+}
+
+/// Removes only the `llama_server_path` entry from settings.json, and only
+/// while it is still `stored`, the path the user confirmed, and still unused:
+/// paths.json exists and sets another path or none. Otherwise it writes
+/// nothing and refuses. The file is read once, so the entry removed is the one
+/// checked. Every other entry keeps its place and its text; paths.json and the
+/// presets are not touched.
+fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, stored: &str) -> HerdResult<()> {
+    let refuse = |why: &str| Err(HerdError::System(format!("{why} Nothing was changed.")));
+    let Some(configured) = configured else {
+        return refuse("Without a paths file the stored engine path is the one in use.");
+    };
+    let text = read_settings_text(path, true)?.unwrap_or_default();
+    match unused_engine_path_in(Some(&text), configured)? {
+        Some(unused) if unused == stored => {}
+        Some(_) => return refuse("The settings file now holds another engine path; the notice now names it."),
+        None if configured.llama_server_path.as_deref() == Some(stored) =>
+            return refuse("The paths file now sets this engine path, so it is in use."),
+        None => return refuse("The settings file holds no unused engine path."),
+    }
+    let mut document = RawDocument::parse(&text)?;
+    document.0.retain(|(key, _)| key != "llama_server_path");
+    paths::atomic_write(path, &document.to_bytes()?)
+}
+
+/// Forget stored path: the explicit removal of the engine path the notice
+/// names. A Save never removes or changes it.
+#[tauri::command]
+pub async fn forget_unused_engine_path(stored: String) -> HerdResult<()> {
+    blocking(move || {
+        let _storage = paths::storage_mutex().lock()
+            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        let configured = paths::configured()?;
+        forget_unused_engine_path_at(&paths::settings_path()?, configured.as_ref(), &stored)
     }).await
 }
 
@@ -1783,7 +1851,7 @@ mod tests {
         assert!(launcher.contains("get_settings_sync"));
         for writer in ["record_herd_defaults", "migrated_document", "update_settings", "save_settings", "rewrite_markers",
             "keep_setting_value", "use_herd_default", "dismiss_defaults_notice", "get_herd_defaults", "atomic_write",
-            "settings::get_settings()"] {
+            "forget_unused_engine_path", "settings::get_settings()"] {
             assert!(!launcher.contains(writer), "the launcher must not call {writer}");
         }
     }
@@ -1815,6 +1883,171 @@ mod tests {
         assert_eq!(kept_after(Ok(super::PathsUpdate::Saved { paths: paths.clone() }), saved_paths, answer), None, "Save paths, which changes the engine path, drops it");
         assert_eq!(kept_after(Ok(super::PathsUpdate::ConfirmMigration { paths }), saved_paths, answer), answer, "a migration still to confirm saved nothing");
         assert_eq!(kept_after::<super::PathsUpdate>(Err(crate::HerdError::System("no".into())), saved_paths, answer), answer);
+    }
+
+    #[test]
+    fn a_save_never_clears_or_rewrites_the_engine_path_in_settings() {
+        let dir = Dir::new();
+        let engine = r"D:\e\llama-server.exe";
+        std::fs::write(dir.file(), format!(r#"{{"default_port":8123,"llama_server_path":{},"ctx_size":16384}}"#,
+            serde_json::to_string(engine).unwrap())).unwrap();
+        // paths.json overrides the engine path with none: the app loads None.
+        let configured = crate::paths::PathSettings { models_dir: String::new(), venv_path: None, llama_server_path: None,
+            presets_path: String::new(), settings_path: dir.file().to_string_lossy().into_owned() };
+        let loaded = super::load_settings_at(&dir.file(), Some(&configured)).unwrap();
+        assert_eq!(loaded.llama_server_path, None);
+        // A Settings Save and a decision action's patch keep the stored path.
+        let ctx_only = ["ctx_size".to_string()];
+        let drops: [&[String]; 2] = [&[], &ctx_only];
+        for drop in drops {
+            super::save_settings_at(&dir.file(), Some(&configured), &super::Settings { ctx_size: Some(12000), ..loaded.clone() }, drop).unwrap();
+            let file = parsed(&std::fs::read(dir.file()).unwrap());
+            assert_eq!(file["llama_server_path"], engine, "a Save never clears a set engine path");
+            assert_eq!(file["ctx_size"], 12000);
+        }
+        // paths.json with another path: the stored one is not overwritten either.
+        let other = crate::paths::PathSettings { llama_server_path: Some(r"D:\f\llama-server.exe".into()), ..configured };
+        let loaded = super::load_settings_at(&dir.file(), Some(&other)).unwrap();
+        super::save_settings_at(&dir.file(), Some(&other), &loaded, &[]).unwrap();
+        assert_eq!(parsed(&std::fs::read(dir.file()).unwrap())["llama_server_path"], engine);
+        // Without paths.json the stored path is the one in effect, and a Save
+        // that sends none is refused and writes nothing.
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        assert_eq!(loaded.llama_server_path.as_deref(), Some(engine));
+        let before = std::fs::read(dir.file()).unwrap();
+        assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: None, ..loaded.clone() }, &[]).is_err());
+        assert_eq!(std::fs::read(dir.file()).unwrap(), before);
+        super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        assert_eq!(parsed(&std::fs::read(dir.file()).unwrap())["llama_server_path"], engine);
+        // Without paths.json an absent key stays absent, and a change is still refused.
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]).unwrap();
+        assert!(!parsed(&std::fs::read(dir.file()).unwrap()).contains_key("llama_server_path"));
+        assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: Some(engine.into()), ..loaded }, &[]).is_err());
+    }
+
+    #[test]
+    fn the_unused_engine_path_is_the_stored_one_paths_json_overrides() {
+        let dir = Dir::new();
+        let engine = r"D:\e\llama-server.exe";
+        let write = |value: &str| std::fs::write(dir.file(), format!(r#"{{"default_port":8123,"llama_server_path":{value}}}"#)).unwrap();
+        write(&serde_json::to_string(engine).unwrap());
+        let paths = |engine: Option<&str>| crate::paths::PathSettings { models_dir: String::new(), venv_path: None,
+            llama_server_path: engine.map(String::from), presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() };
+        let unused = |configured: Option<&crate::paths::PathSettings>| super::unused_engine_path_at(&dir.file(), configured).unwrap();
+        // paths.json sets another path, or none: the stored path is not in use.
+        assert_eq!(unused(Some(&paths(Some(r"D:\f\llama-server.exe")))).as_deref(), Some(engine));
+        assert_eq!(unused(Some(&paths(None))).as_deref(), Some(engine));
+        // paths.json sets the same path: nothing to show.
+        assert_eq!(unused(Some(&paths(Some(engine)))), None);
+        // Without paths.json the stored path is the one in effect.
+        assert_eq!(unused(None), None);
+        // A stored none, a blank path or an absent key is no path to adopt.
+        for stored in ["null", r#""""#, r#""  ""#] {
+            write(stored);
+            assert_eq!(unused(Some(&paths(None))), None, "stored {stored}");
+        }
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        assert_eq!(unused(Some(&paths(None))), None);
+        // Reading writes nothing.
+        let before = std::fs::read(dir.file()).unwrap();
+        unused(Some(&paths(None)));
+        assert_eq!(std::fs::read(dir.file()).unwrap(), before);
+    }
+
+    #[test]
+    fn forget_removes_only_the_unused_engine_path_and_otherwise_changes_nothing() {
+        let dir = Dir::new();
+        let engine = r"D:\e\llama-server.exe";
+        let original = format!(
+            r#"{{"default_port":8123,"llama_server_path":{},"ctx_size":16384,"extra_args":null,"future_option":{{"a":[1,2.50,"x"]}},"extensions":{{"example.a":{{"v":1}}}}}}"#,
+            serde_json::to_string(engine).unwrap());
+        let write = |text: &str| std::fs::write(dir.file(), text).unwrap();
+        // paths.json sits beside settings.json; forget never touches it.
+        let paths_file = dir.0.join("paths.json");
+        std::fs::write(&paths_file, br#"{"fixture":"paths"}"#).unwrap();
+        let paths_bytes = std::fs::read(&paths_file).unwrap();
+        let paths = |engine: Option<&str>| crate::paths::PathSettings { models_dir: String::new(), venv_path: None,
+            llama_server_path: engine.map(String::from), presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() };
+        let forget = |configured: Option<&crate::paths::PathSettings>, stored: &str|
+            super::forget_unused_engine_path_at(&dir.file(), configured, stored);
+
+        // paths.json sets another path, then none: only the one key goes.
+        for in_effect in [Some(r"D:\f\llama-server.exe"), None] {
+            write(&original);
+            forget(Some(&paths(in_effect)), engine).unwrap();
+            let mut expected = parsed(original.as_bytes());
+            expected.remove("llama_server_path");
+            assert_eq!(parsed(&std::fs::read(dir.file()).unwrap()), expected, "paths.json sets {in_effect:?}");
+            // The other entries keep their order and their text, 2.50 included.
+            assert_eq!(std::fs::read_to_string(dir.file()).unwrap(), concat!("{\n",
+                "  \"default_port\": 8123,\n  \"ctx_size\": 16384,\n  \"extra_args\": null,\n",
+                "  \"future_option\": {\"a\":[1,2.50,\"x\"]},\n  \"extensions\": {\"example.a\":{\"v\":1}}\n}"));
+            assert_eq!(super::unused_engine_path_at(&dir.file(), Some(&paths(in_effect))).unwrap(), None);
+        }
+
+        // Each refusal leaves the settings file byte for byte as it was.
+        let refused = |configured: Option<&crate::paths::PathSettings>, stored: &str, why: &str| {
+            let before = std::fs::read(dir.file()).unwrap();
+            let error = forget(configured, stored).unwrap_err().to_string();
+            assert!(error.contains(why) && error.contains("Nothing was changed"), "{error}");
+            assert_eq!(std::fs::read(dir.file()).unwrap(), before);
+        };
+        write(&original);
+        // The paths file sets the same path: it is in use.
+        refused(Some(&paths(Some(engine))), engine, "in use");
+        // Without paths.json the stored path is the one in effect.
+        refused(None, engine, "Without a paths file");
+        // The file now holds another path than the one the user confirmed.
+        refused(Some(&paths(None)), r"D:\g\llama-server.exe", "another engine path");
+        // No stored path: absent, none or blank.
+        for text in [r#"{"default_port":8123}"#, r#"{"llama_server_path":null}"#, r#"{"llama_server_path":"  "}"#] {
+            write(text);
+            refused(Some(&paths(None)), engine, "no unused engine path");
+        }
+
+        assert_eq!(std::fs::read(&paths_file).unwrap(), paths_bytes, "paths.json is untouched");
+        assert_eq!(dir.names(), vec!["paths.json", "settings.json"]);
+    }
+
+    #[test]
+    fn the_engine_path_reader_and_forget_hold_the_storage_lock_and_forget_reads_once_and_writes_atomically() {
+        let source = include_str!("settings.rs");
+        // The body of a top-level function: from its signature to its closing brace at column 0.
+        let body = |signature: &str| {
+            let start = source.find(signature).unwrap_or_else(|| panic!("{signature} is defined"));
+            let end = start + source[start..].find("\n}").expect("the function ends");
+            &source[start..end]
+        };
+        assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
+        assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
+        let forget = body("fn forget_unused_engine_path_at(");
+        assert!(forget.contains("paths::atomic_write("));
+        // One read: the entry removed is the one checked.
+        assert_eq!(forget.matches("read_settings_text(").count(), 1);
+        // Its own name only: no second read through unused_engine_path_at.
+        assert_eq!(forget.matches("unused_engine_path_at(").count(), 1);
+        assert!(!forget.contains("fs::write("));
+    }
+
+    #[test]
+    fn a_save_after_forget_does_not_bring_the_engine_path_back() {
+        let dir = Dir::new();
+        let engine = r"D:\e\llama-server.exe";
+        std::fs::write(dir.file(), format!(r#"{{"default_port":8123,"llama_server_path":{}}}"#,
+            serde_json::to_string(engine).unwrap())).unwrap();
+        let configured = crate::paths::PathSettings { models_dir: String::new(), venv_path: None,
+            llama_server_path: Some(r"D:\f\llama-server.exe".into()), presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() };
+        super::forget_unused_engine_path_at(&dir.file(), Some(&configured), engine).unwrap();
+        let loaded = super::load_settings_at(&dir.file(), Some(&configured)).unwrap();
+        super::save_settings_at(&dir.file(), Some(&configured), &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        let file = parsed(&std::fs::read(dir.file()).unwrap());
+        assert!(!file.contains_key("llama_server_path"), "{file:?}");
+        assert_eq!(file["default_port"], 9000);
     }
 
     #[test]
