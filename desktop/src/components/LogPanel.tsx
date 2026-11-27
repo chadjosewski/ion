@@ -8,11 +8,12 @@ import { useAppStore } from "../store/appStore";
 const AUTOSTART_LOG_POLL_MS = 2000;
 
 /** Whether the log panel is open. `userOpen` is the user's own toggle, which wins; without one
- *  the panel is open while a server starts, runs or stops, and after it has stopped or failed
- *  while lines remain, and collapsed with no server and no lines. */
-export function panelOpen(server: ServerState, lines: number, userOpen: boolean | null): boolean {
+ *  the panel is open while a server starts, runs or stops (Herd's own, or the sign-in or auto-start
+ *  server whose log file it shows, `autostart`), and after it has stopped or failed while lines
+ *  remain, and collapsed with no server and no lines. */
+export function panelOpen(server: ServerState, lines: number, userOpen: boolean | null, autostart = false): boolean {
   if (userOpen !== null) return userOpen;
-  return server.phase !== "stopped" || lines > 0;
+  return server.phase !== "stopped" || lines > 0 || autostart;
 }
 
 function formatTime(ts: number): string {

@@ -278,7 +278,8 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
         const view = views[row.id] ?? NO_INFO;
         const isSelected = selected === row.id;
         const running = runningRowId === row.id;
-        const missing = row.kind === "model" && row.model.incomplete ? row.model.incomplete : null;
+        // A setup on a missing or incomplete model file carries that file's reason too; neither is checked.
+        const missing = row.model.incomplete ? row.model.incomplete : null;
         const armed = confirming.armed === row.id;
         const name = row.kind === "setup" ? row.preset?.name ?? "" : row.model.name;
         return (

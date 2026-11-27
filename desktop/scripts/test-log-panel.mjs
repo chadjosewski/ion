@@ -43,6 +43,12 @@ assert.equal(panelOpen(server("ready"), 0, null), true);
 assert.equal(panelOpen(server("stopped"), 3, null), true);
 assert.equal(panelOpen(server("stopped"), 0, null), false);
 assert.equal(panelOpen(server("ready"), 3, false), false);
+assert.equal(panelOpen(server("stopped"), 0, null, true), true, "open while the sign-in or auto-start server runs");
+assert.equal(panelOpen(server("stopped"), 0, false, true), false, "the user's own toggle still wins");
+const homeSource = read("../src/pages/Home.tsx");
+assert.match(homeSource, /if \(server\.id !== prev\.id && server\.phase !== "stopped"\) setUserOpen\(null\);/,
+  "a new server under way gives the panel back its own opening, after the user collapsed it");
+assert.match(homeSource, /panelOpen\(server, logs\.length, userOpen, autostart\)/);
 // the backlog loads into the store
 useAppStore.getState().clearLogs();
 const append = useAppStore.getState().appendLog;

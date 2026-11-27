@@ -115,4 +115,9 @@ assert.deepEqual(partial.map((r) => r.id), ["model:/m/a.gguf", "model:/m/b.gguf"
 assert.equal(partial[2].model.incomplete, "missing shard 2 of 3");
 assert.equal(rows[4].model.incomplete, "model file not found");
 assert.equal(rows[4].model.name, "/m/x.gguf");
+// the fallbacks never land on a model file that is missing or incomplete
+assert.equal(topCard(rows, { ...lost, default_id: "p3" }, stopped, null, null).rowId, "model:/m/a.gguf", "a sign-in default on a missing file is skipped");
+assert.equal(topCard(partial, { presets: [preset("p4", "Half", "/m/c.gguf")], default_id: "p4" }, stopped, null, null).rowId, "model:/m/a.gguf");
+const onlyMissing = homeRows([], { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, defaults);
+assert.deepEqual(topCard(onlyMissing, { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, stopped, null, null), { kind: "empty" });
 console.log("home model: ok");

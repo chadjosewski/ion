@@ -214,10 +214,12 @@ assert.match(html({ incomplete: [{ ...partial, downloading: true }] }), /It can 
 // A setup whose model file is gone: its model row says so, with no fit and no file Delete.
 const gone = { name: "/m/x.gguf", path: "/m/x.gguf", size_bytes: 0, context_length: null, incomplete: "model file not found" };
 const goneRows = [...rows, row("model:/m/x.gguf", "model", gone), row("setup:p9", "setup", gone)];
-const goneHtml = html({ rows: goneRows, views: { ...views, "model:/m/x.gguf": v("setup", { text: "the model file is missing" }) } });
+const goneHtml = html({ rows: goneRows, views: { ...views, "model:/m/x.gguf": v("setup", { text: "the model file is missing" }), "setup:p9": v("checking") } });
 assert.match(rowHtml(goneHtml, "model:/m/x.gguf"), /model file not found/);
 assert.doesNotMatch(rowHtml(goneHtml, "model:/m/x.gguf"), /Setup problem|>Delete</);
 assert.match(rowHtml(goneHtml, "setup:p9"), /Set as sign-in default/);
+assert.match(rowHtml(goneHtml, "setup:p9"), /model file not found/, "its setups carry the file's reason too, and no check state");
+assert.doesNotMatch(rowHtml(goneHtml, "setup:p9"), /checking fit/);
 // A row without a view yet shows size and format only.
 assert.match(rowHtml(html({ views: {} }), "model:/m/a.gguf"), /GGUF[\s\S]*4\.9 GB/);
 assert.match(html({ rows: [], incomplete: [] }), /No models yet/);

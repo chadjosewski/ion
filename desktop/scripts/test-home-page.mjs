@@ -39,7 +39,7 @@ assert.equal(useAppStore.getState().page, "home");
 const { Sidebar } = await load("src/components/Sidebar.tsx");
 const side = renderToStaticMarkup(createElement(Sidebar));
 assert.deepEqual([...side.matchAll(/>(Home|Doctor|Settings|Dashboard|Models|Server|Presets)</g)].map((m) => m[1]), ["Home", "Doctor", "Settings"]);
-const { queueEntries, homeRevision, serverKey, selectionAfter } = await load("src/pages/Home.tsx");
+const { queueEntries, homeRevision, serverKey, selectionAfter, previewing, signInShown, focusRechecks } = await load("src/pages/Home.tsx");
 const cfg = (model) => ({ model_path: model, host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
 const rows = [{ id: "model:/m/a.gguf", kind: "model", config: cfg("/m/a.gguf") }, { id: "setup:p1", kind: "setup", config: cfg("/m/a.gguf") }];
 const card = { kind: "config", rowId: "model:/m/a.gguf", config: cfg("/m/a.gguf"), label: "Selected", setupName: null };
@@ -48,7 +48,26 @@ assert.deepEqual(queueEntries(card, rows, true).map((e) => e.id), ["top", "model
 assert.deepEqual(queueEntries({ kind: "running", owner: "managed", rowId: null }, rows, false), []);
 // a switch candidate is a config card, so it has its "top" entry; whether it is checked as a replacement is the queue's revision flag
 assert.deepEqual(queueEntries({ ...card, rowId: "setup:p1" }, rows, true).map((e) => e.id), ["top", "model:/m/a.gguf", "setup:p1"]);
+// a row on a missing or incomplete model file is not checked
+const goneModel = { name: "/m/x.gguf", path: "/m/x.gguf", size_bytes: 0, context_length: null, incomplete: "model file not found" };
+const withGone = [...rows, { id: "model:/m/x.gguf", kind: "model", model: goneModel, config: cfg("/m/x.gguf") }, { id: "setup:p9", kind: "setup", model: goneModel, config: cfg("/m/x.gguf") }];
+assert.deepEqual(queueEntries(card, withGone, true).map((e) => e.id), ["top", "model:/m/a.gguf", "setup:p1"]);
 const stopped = { id: 0, phase: "stopped", config: null, pid: null };
+// rows are previews only while a switch target runs; Herd's own slot server hides the sign-in server
+const signInSeen = { endpoint: "127.0.0.1:8080", preset_id: "p1", since: "7" };
+assert.equal(previewing(stopped, null), false, "an external server or an auto-start job is no switch target");
+assert.equal(previewing(stopped, signInSeen), true);
+assert.equal(previewing({ ...stopped, id: 2, phase: "ready" }, null), true);
+assert.equal(signInShown({ ...stopped, id: 2, phase: "starting" }, signInSeen), null, "while Herd's own slot holds a server");
+assert.deepEqual(signInShown(stopped, signInSeen), signInSeen);
+// on focus: the top card and every row showing a setup problem are checked again; rows only with a provider
+const setupAnswer = { check: null, error: "port taken", revision: "r1", transientSince: null, checkedAt: 1 };
+const fitsAnswer = { check: { outcome: "admit", transient: false, blocks_save: false, headline: "", findings: [], actions: [], working: [] }, error: null, revision: "r1", transientSince: null, checkedAt: 1 };
+const answers = { "model:/m/a.gguf": fitsAnswer, "setup:p1": setupAnswer };
+const focusOpts = { checksLaunches: true, revision: "r1", now: 2 };
+assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "setup", focusOpts), ["top", "setup:p1"]);
+assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "fits", focusOpts), ["setup:p1"], "a row's setup problem is checked again on its own");
+assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "setup", { ...focusOpts, checksLaunches: false }), ["top"], "free Herd checks no rows");
 assert.equal(selectionAfter(stopped, { ...stopped, id: 4, phase: "starting" }, "setup:p1"), null, "a start clears the selection");
 assert.equal(selectionAfter({ ...stopped, id: 4, phase: "ready" }, { ...stopped, id: 4, phase: "ready" }, "setup:p1"), "setup:p1", "a selection while a server runs stays");
 assert.notEqual(homeRevision("k", 1, 1, "s"), homeRevision("k", 1, 2, "s"), "a Settings save checks again");
@@ -90,7 +109,7 @@ assert.match(home, /onChanged=\{\(\) => void reload\(\)\}/);
 assert.match(home, /useLayoutEffect\(\(\) => \{\s*queue\?\.setConfigs\(entriesRef\.current\);/, "the top entry changes before the new card is painted");
 assert.match(home, /onPopOut=\{api\.openLogWindow\}/);
 assert.match(home, /const autostart = serverDisplay\(server, status\) === "autostart" \|\| signIn !== null;/);
-assert.match(home, /if \(topViewRef\.current\?\.kind === "setup"\) queue\.recheck\("top"\);/, "a setup problem is checked again when the window regains focus");
+assert.match(home, /for \(const id of ids\) queue\.recheck\(id\);/, "a setup problem is checked again when the window regains focus");
 const app = read("../src/App.tsx");
 assert.match(app, /page === "home" && <Home \/>/);
 assert.doesNotMatch(app, /Dashboard|Models|Presets|<Server/);

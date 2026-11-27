@@ -21,7 +21,7 @@ import { loadControls } from "../lib/extensionControls";
 import { homeRows, setupBadges, slotHasServer, switchTarget, topCard, type HomeRow, type TopCard } from "../lib/homeModel";
 import { presetConfig, stableKey } from "../lib/launchPolicy";
 import { serverRevision } from "../lib/recheck";
-import { rowState, type RowView } from "../lib/rowState";
+import { rowState, type CheckAnswer, type RowView } from "../lib/rowState";
 import { serverDisplay, useAppStore } from "../store/appStore";
 
 /** How often Home asks whether the sign-in task's server is the one running, while Herd's own
@@ -34,11 +34,39 @@ const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };
 const EMPTY_STORE: PresetStore = { presets: [], default_id: null, last_used: null };
 
 /** What Home's queue checks: the top card's configuration first, as `"top"`, then, when a launch
- *  policy provider checks launches, every row. A running card has no configuration to check. */
+ *  policy provider checks launches, every row whose model file is there. A running card has no
+ *  configuration to check; a row on a missing or incomplete file shows that file's reason instead. */
 export function queueEntries(card: TopCard, rows: HomeRow[], checksLaunches: boolean): { id: string; config: ServerConfig }[] {
   const entries: { id: string; config: ServerConfig }[] = card.kind === "config" ? [{ id: "top", config: card.config }] : [];
-  if (checksLaunches) for (const row of rows) entries.push({ id: row.id, config: row.config });
+  if (checksLaunches) for (const row of rows) if (!row.model?.incomplete) entries.push({ id: row.id, config: row.config });
   return entries;
+}
+
+/** Whether Home's checks are previews of a switch: only while a server Home can switch from runs. */
+export function previewing(server: ServerState, signIn: SignInServer | null): boolean {
+  return switchTarget(server, signIn) !== null;
+}
+
+/** The sign-in task's server as Home keeps it: none while Herd's own slot holds a server, which is
+ *  the one a switch replaces. */
+export function signInShown(server: ServerState, answer: SignInServer | null): SignInServer | null {
+  return slotHasServer(server) ? null : answer;
+}
+
+/** The entries checked again when the window regains focus: those showing a setup problem, such
+ *  as a port another program held, which can clear while the window is away. Rows are checked only
+ *  when a provider checks launches. */
+export function focusRechecks(
+  answer: (id: string) => CheckAnswer | null,
+  rows: HomeRow[],
+  topKind: RowView["kind"] | null,
+  opts: { checksLaunches: boolean; revision: string; now: number },
+): string[] {
+  const ids = topKind === "setup" ? ["top"] : [];
+  if (opts.checksLaunches) {
+    for (const row of rows) if (rowState(answer(row.id), opts).kind === "setup") ids.push(row.id);
+  }
+  return ids;
 }
 
 /** The trigger revision of Home's checks: the providers' recheck key, the hardware and Herd's own
@@ -84,6 +112,7 @@ export function Home(): JSX.Element {
   const setServerConfig = useAppStore((s) => s.setServerConfig);
   const setCatalog = useAppStore((s) => s.setCatalog);
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
+  const serverBusy = useAppStore((s) => s.serverBusy);
   const features = useLaunchPolicyFeatures();
   const checksLaunches = features?.checks_launches === true;
 
@@ -198,7 +227,7 @@ export function Home(): JSX.Element {
       answer = null;
     }
     if (request !== signInRequest.current) return;
-    setSignIn(slotHasServer(useAppStore.getState().server) ? null : answer);
+    setSignIn(signInShown(useAppStore.getState().server, answer));
   }, []);
   const slotBusy = slotHasServer(server);
   const ownServer = serverRevision(server);
@@ -225,12 +254,16 @@ export function Home(): JSX.Element {
   const [selected, setSelected] = useState<string | null>(null);
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
   const [optionsFor, setOptionsFor] = useState<string | null>(null);
+  // The log panel's own toggle, given back to the panel when a new server is under way, so the
+  // panel opens by itself as a start begins.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const previousServer = useRef(server);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   useLayoutEffect(() => {
     const prev = previousServer.current;
     previousServer.current = server;
+    if (server.id !== prev.id && server.phase !== "stopped") setUserOpen(null);
     const next = selectionAfter(prev, server, selectedRef.current);
     if (next !== selectedRef.current) {
       setSelected(next);
@@ -258,7 +291,13 @@ export function Home(): JSX.Element {
   // server Home can switch from runs. The revision goes first, so the first checks use it.
   const recheck = useRecheckRevision(true);
   const revision = homeRevision(recheck, pathsRevision, settingsRevision, serverKey(server, status, signIn));
-  const replacing = target !== null;
+  const replacing = previewing(server, signIn);
+  // From a Start click until the server has started or the start has failed (and during a stop),
+  // the queue starts no new check. The flag is the store's, so a Home opened again meanwhile holds
+  // its new queue too.
+  useLayoutEffect(() => {
+    queue?.hold(serverBusy);
+  }, [queue, serverBusy]);
   useLayoutEffect(() => {
     queue?.setRevision(revision, replacing);
   }, [queue, revision, replacing]);
@@ -285,18 +324,22 @@ export function Home(): JSX.Element {
   const topView = queue ? topViewOf(card, queue, checksLaunches) : null;
   const topViewRef = useRef(topView);
   topViewRef.current = topView;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const checksRef = useRef(checksLaunches);
+  checksRef.current = checksLaunches;
   // A setup problem, such as a port another program holds, can clear while the window is away.
   useEffect(() => {
     if (!queue) return;
     const onFocus = () => {
-      if (topViewRef.current?.kind === "setup") queue.recheck("top");
+      const ids = focusRechecks(queue.answer, rowsRef.current, topViewRef.current?.kind ?? null,
+        { checksLaunches: checksRef.current, revision: queue.revision(), now: Date.now() });
+      for (const id of ids) queue.recheck(id);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [queue]);
 
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
   const onConfigChange = (config: ServerConfig) => {
     const current = cardRef.current;
     if (current.kind !== "config" || queue === null) return;
@@ -320,9 +363,8 @@ export function Home(): JSX.Element {
     setOptionsFor(id);
   };
 
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const logOpen = panelOpen(server, logs.length, userOpen);
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
+  const logOpen = panelOpen(server, logs.length, userOpen, autostart);
   const totalBytes = [...models, ...incomplete].reduce((sum, m) => sum + m.size_bytes, 0);
   const shownError = [loadError, catalogError].filter(Boolean).join(" ");
 

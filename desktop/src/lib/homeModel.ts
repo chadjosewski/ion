@@ -125,7 +125,8 @@ function configCard(row: HomeRow, label: "Last used" | "Sign-in default" | "Sele
 
 /** What the top card shows. A selected row comes first unless it is the running server's row
  *  (while a server runs it is the switch candidate), then a running server, then the last
- *  started configuration while its model is listed, the sign-in default, the first model. */
+ *  started configuration while its model is listed, the sign-in default, the first model. The
+ *  fallbacks skip a model file that is missing or incomplete, which no Start can load. */
 export function topCard(
   rows: HomeRow[],
   store: PresetStore,
@@ -146,9 +147,9 @@ export function topCard(
     const c = last.config;
     return configCard(setup ?? lastModel, "Last used", launchConfig(c.model_path, c.host, c.port, c));
   }
-  const defaultRow = store.default_id ? rows.find((r) => r.id === `setup:${store.default_id}`) : undefined;
+  const defaultRow = store.default_id ? rows.find((r) => r.id === `setup:${store.default_id}` && !r.model.incomplete) : undefined;
   if (defaultRow) return configCard(defaultRow, "Sign-in default");
-  const first = rows.find((r) => r.kind === "model");
+  const first = rows.find((r) => r.kind === "model" && !r.model.incomplete);
   return first ? configCard(first, "Selected") : { kind: "empty" };
 }
 
