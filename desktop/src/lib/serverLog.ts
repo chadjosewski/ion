@@ -13,10 +13,10 @@ export interface LiveLog {
   /** A live event: held until `release`, then appended as it arrives; the store places it by
    *  its number and drops one it already shows. */
   log(evt: LogEvent): void;
-  /** A `server://log-cleared` event during the hold: the lines held so far, and the backlog read
-   *  for them, are dropped; the lines held after it are the whole log. After the hold the store's
-   *  own clear resets the shown lines. */
-  cleared(): void;
+  /** A `server://log-cleared` event covering every line numbered up to `through`, during the
+   *  hold: held lines and backlog lines numbered up to it are dropped, those above it were recorded
+   *  after the clear and stay. After the hold the store's own clear does the same. */
+  cleared(through: number): void;
   /** Ends the hold: appends the backlog and the held lines merged by number, each number once.
    *  Held lines keep their arrival times, raised to the line before when they arrived out of
    *  order; a backlog line takes the time of the line before it, or of the first held line (else
@@ -27,24 +27,24 @@ export interface LiveLog {
 
 export function holdLiveLog(append: (line: LogLine) => void, now: () => number = Date.now): LiveLog {
   let held: Array<{ evt: LogEvent; ts: number }> | null = [];
-  let clearedWhileHeld = false;
+  let clearedThrough = 0;
   return {
     log(evt) {
       if (held) held.push({ evt, ts: now() });
       else append(logLine(evt, now()));
     },
-    cleared() {
+    cleared(through) {
       if (!held) return;
-      held = [];
-      clearedWhileHeld = true;
+      held = held.filter((line) => line.evt.seq > through);
+      clearedThrough = Math.max(clearedThrough, through);
     },
     release(backlog) {
       if (!held) return;
       const lines = held;
       held = null;
       const merged = new Map<number, { evt: LogEvent; ts?: number }>();
-      if (!clearedWhileHeld) for (const evt of backlog) merged.set(evt.seq, { evt });
-      for (const line of lines) merged.set(line.evt.seq, line);
+      for (const evt of backlog) if (evt.seq > clearedThrough) merged.set(evt.seq, { evt });
+      for (const line of lines) if (line.evt.seq > clearedThrough) merged.set(line.evt.seq, line);
       // Held lines are in arrival order, so the first is the earliest.
       let ts = lines.length ? lines[0].ts : now();
       for (const line of [...merged.values()].sort((a, b) => a.evt.seq - b.evt.seq)) {

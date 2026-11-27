@@ -58,7 +58,7 @@ assert.equal(useAppStore.getState().logs[0].ts, 7);
 // a cleared log empties the store, and App.tsx wires the event to it
 useAppStore.getState().clearLogs();
 assert.equal(useAppStore.getState().logs.length, 0);
-assert.match(read("../src/App.tsx"), /onLogCleared\(\s*\(\)\s*=>\s*clearLogs\(\)/);
+assert.match(read("../src/App.tsx"), /onLogCleared\(\(through\) => clearLogs\(through\)\)/);
 assert.match(read("../src/App.tsx"), /loadLogBacklog\(/);
 assert.match(read("../src/components/LogPanel.tsx"), /api\.clearServerLog\(/, "Clear clears the backend buffer");
 // markup
@@ -117,19 +117,35 @@ live.log(ev(21, "same"));
 await loadLogBacklog(backlogOf([ev(20, "same"), ev(21, "same")]), storeAppend, tick, live);
 live.log(ev(22, "same"));
 assert.deepEqual(store().logs.map((l) => l.seq), [20, 21, 22]);
-// Clear: during the hold it drops the held lines and that backlog, after it it empties the shown lines
+// Clear: during the hold it drops the held lines and the backlog lines it covers, after it the shown ones
 store().clearLogs();
 live = holdLiveLog(storeAppend, tick);
 live.log(ev(30, "old"));
-live.cleared();
+live.cleared(31);
 live.log(ev(32, "new"));
 await loadLogBacklog(backlogOf([ev(29, "older"), ev(30, "old")]), storeAppend, tick, live);
 assert.deepEqual(shownMessages(), ["new"]);
-store().clearLogs();
-live.cleared();
+store().clearLogs(32);
+live.cleared(32);
 live.log(ev(33, "after clear"));
 live.log(ev(33, "after clear"));
 assert.deepEqual(shownMessages(), ["after clear"], "a clear resets the shown lines, and numbers still dedupe after it");
+// a line recorded before a clear but delivered after it stays cleared
+live.log(ev(32, "late"));
+assert.deepEqual(shownMessages(), ["after clear"], "recorded before the clear: never shown again");
+// a line recorded after a clear whose event arrives first survives the clear
+live.log(ev(35, "recorded after the clear"));
+store().clearLogs(34);
+live.cleared(34);
+assert.deepEqual(shownMessages(), ["recorded after the clear"]);
+// during the hold, a backlog read after the clear keeps its newer lines
+store().clearLogs();
+live = holdLiveLog(storeAppend, tick);
+live.log(ev(50, "before"));
+live.log(ev(52, "held after"));
+live.cleared(51);
+await loadLogBacklog(backlogOf([ev(52, "held after"), ev(53, "read after")]), storeAppend, tick, live);
+assert.deepEqual(shownMessages(), ["held after", "read after"], "both windows keep the same lines whatever the order");
 // a failed backlog read still lets the held lines through, and later lines append directly
 store().clearLogs();
 live = holdLiveLog(storeAppend, tick);
@@ -160,7 +176,7 @@ for (const file of ["../src/App.tsx", "../src/pages/LogWindow.tsx"]) {
   const source = read(file);
   assert.doesNotMatch(source, /onLog\(\s*\(evt\)\s*=>\s*appendLog/, `${file}: live lines wait for the backlog`);
   assert.match(source, /onLog\(\s*\(evt\)\s*=>\s*live\.log\(evt\)\)/, file);
-  assert.match(source, /onLogCleared\(\s*\(\)\s*=>\s*live\.cleared\(\)\)/, file);
+  assert.match(source, /onLogCleared\(\(through\) => live\.cleared\(through\)\)/, file);
   assert.match(source, /loadLogBacklog\(api,[^)]*,\s*live\)/, file);
   assert.match(source, /\.finally\(\(\)\s*=>\s*live\.release\(\[\]\)\)/, file);
 }

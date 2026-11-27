@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
+use serde::Serialize;
+
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 use super::server::LogEvent;
@@ -54,8 +56,13 @@ impl LogBuffer {
         self.lines().kept.iter().cloned().collect()
     }
 
-    pub fn clear(&self) {
-        self.lines().kept.clear();
+    /// Empties the buffer and returns the number of the last line recorded
+    /// before the clear, read under the same lock: every line numbered above
+    /// it was recorded after the clear.
+    pub fn clear(&self) -> u64 {
+        let mut lines = self.lines();
+        lines.kept.clear();
+        lines.last_seq
     }
 
     /// A panic while the lock was held leaves whole lines behind, so the
@@ -87,11 +94,20 @@ pub async fn server_log(state: State<'_, AppState>) -> HerdResult<Vec<LogEvent>>
     Ok(state.log.snapshot())
 }
 
+/// `server://log-cleared`: the clear covers every line numbered up to
+/// `through`. Lines and this event can reach a window in either order, so a
+/// window keeps the lines numbered above it and drops the others, whenever
+/// they arrive.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct LogCleared {
+    pub through: u64,
+}
+
 /// Empties the kept log and tells every window (`server://log-cleared`).
 #[tauri::command]
 pub async fn clear_server_log(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
-    state.log.clear();
-    let _ = app.emit("server://log-cleared", ());
+    let through = state.log.clear();
+    let _ = app.emit("server://log-cleared", LogCleared { through });
     Ok(())
 }
 
@@ -106,12 +122,26 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> Herd
         return Ok(());
     }
     let (width, height) = log_window_size(*remembered_size(&state));
-    let window = WebviewWindowBuilder::new(&app, LOG_WINDOW, WebviewUrl::App("index.html?view=log".into()))
+    let built = WebviewWindowBuilder::new(&app, LOG_WINDOW, WebviewUrl::App("index.html?view=log".into()))
         .title("Herd — Server log")
         .inner_size(width, height)
         .min_inner_size(LOG_WINDOW_MIN.0, LOG_WINDOW_MIN.1)
         .decorations(true)
-        .build()?;
+        .build();
+    let window = match built {
+        Ok(window) => window,
+        // A second quick Pop out passed the lookup before the first window
+        // was registered: the window it lost to is the one to focus.
+        Err(e) => {
+            let Some(window) = app.get_webview_window(LOG_WINDOW) else {
+                return Err(e.into());
+            };
+            let _ = window.unminimize();
+            window.show()?;
+            window.set_focus()?;
+            return Ok(());
+        }
+    };
     let closing = window.clone();
     window.on_window_event(move |event| {
         if !matches!(event, WindowEvent::CloseRequested { .. }) {
@@ -174,8 +204,11 @@ mod tests {
         let s = b.snapshot();
         assert_eq!(s.len(), LOG_CAPACITY);
         assert_eq!(s[0].message, "5");
-        b.clear();
+        assert_eq!(b.clear(), (LOG_CAPACITY + 5) as u64, "a clear names the last line it covers");
         assert!(b.snapshot().is_empty());
+        assert_eq!(b.clear(), (LOG_CAPACITY + 5) as u64, "an empty buffer still names the last number given");
+        let payload = serde_json::to_value(LogCleared { through: 7 }).unwrap();
+        assert_eq!(payload, serde_json::json!({ "through": 7 }), "the event's payload");
     }
 
     #[test]

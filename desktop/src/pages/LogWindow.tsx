@@ -35,8 +35,8 @@ export function LogWindow() {
     const live = holdLiveLog(append);
     const unlisteners = [
       events.onLog((evt) => live.log(evt)),
-      events.onLogCleared(() => clearLogs()),
-      events.onLogCleared(() => live.cleared()),
+      events.onLogCleared((through) => clearLogs(through)),
+      events.onLogCleared((through) => live.cleared(through)),
       events.onStarted((state) => void applyServerState(state)),
       events.onReady((state) => void applyServerState(state)),
       events.onStopping((state) => void applyServerState(state)),

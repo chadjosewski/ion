@@ -186,8 +186,13 @@ interface AppState {
   // Logs (bounded circular buffer)
   logs: LogLine[];
   servingDiagnostics: ServingDiagnostics;
+  /** The highest number a `server://log-cleared` covered: a line numbered up to it that arrives
+   *  after the clear is dropped. */
+  logClearedThrough: number;
   appendLog: (line: LogLine) => void;
-  clearLogs: () => void;
+  /** With `through`, a clear from the backend: lines numbered above it were recorded after the
+   *  clear and stay. Without, every line goes (a reset). */
+  clearLogs: (through?: number) => void;
 
   // Runtime flags. serverBusy: a start, stop or preset launch is in flight.
   serverBusy: boolean;
@@ -299,6 +304,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Readers can drain final errors after exit; retain the current engine's
       // output, but never accept output from a replaced generation.
       if (line.server_id !== undefined && line.server_id !== s.server.id) return s;
+      // Recorded before a clear that reached this window first.
+      if (line.seq !== undefined && line.seq <= s.logClearedThrough) return s;
       const logs = placeLogLine(s.logs, line);
       if (logs === s.logs) return s;
       return { logs, servingDiagnostics:
@@ -306,7 +313,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? updateServingDiagnostics(s.servingDiagnostics, line.message, line.ts)
           : s.servingDiagnostics };
     }),
-  clearLogs: () => set({ logs: [] }),
+  logClearedThrough: 0,
+  clearLogs: (through) =>
+    set((s) => (through === undefined
+      ? { logs: [], logClearedThrough: 0 }
+      : { logs: s.logs.filter((l) => l.seq !== undefined && l.seq > through), logClearedThrough: Math.max(s.logClearedThrough, through) })),
 
   serverBusy: false,
   setServerBusy: (serverBusy) => set({ serverBusy }),

@@ -87,8 +87,8 @@ export default function App() {
 
     unlisteners.push(events.onLog((evt) => live.log(evt)));
     // A Clear in any window clears the backend's log and every window's lines.
-    unlisteners.push(events.onLogCleared(() => clearLogs()));
-    unlisteners.push(events.onLogCleared(() => live.cleared()));
+    unlisteners.push(events.onLogCleared((through) => clearLogs(through)));
+    unlisteners.push(events.onLogCleared((through) => live.cleared(through)));
     unlisteners.push(events.onStarted((state) => void applyServerState(state)));
     unlisteners.push(events.onReady((state) => void applyServerState(state)));
     unlisteners.push(events.onStopping((state) => void applyServerState(state)));

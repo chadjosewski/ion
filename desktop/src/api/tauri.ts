@@ -660,8 +660,10 @@ export const events = {
   onLog: (handler: (evt: LogEvent) => void): Promise<UnlistenFn> =>
     listen<LogEvent>("server://log", (e) => handler(e.payload)),
 
-  onLogCleared: (handler: () => void): Promise<UnlistenFn> =>
-    listen("server://log-cleared", () => handler()),
+  /** `through`: the clear covers every line numbered up to it; a line numbered above it was
+   *  recorded after the clear, whichever reaches the window first. */
+  onLogCleared: (handler: (through: number) => void): Promise<UnlistenFn> =>
+    listen<{ through: number }>("server://log-cleared", (e) => handler(e.payload.through)),
 
   onStarted: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
     listen<ServerState>("server://started", (e) => handler(e.payload)),
