@@ -90,7 +90,8 @@ export function startEnabled(
   return (view.kind === "fits" || view.kind === "tight" || view.kind === "no_info") && !view.rechecking;
 }
 
-/** The context size the launch record's `--ctx-size` words give; the last one wins, as for the engine. */
+/** The context size the launch record's `--ctx-size` words give; the last one wins, as for the engine.
+ *  Null for 0, the engine's "take it from the model", whose figure the record does not hold. */
 export function launchContext(launch: LaunchRecord | undefined): number | null {
   let context: number | null = null;
   for (const { words } of launch?.args ?? []) {
@@ -98,7 +99,7 @@ export function launchContext(launch: LaunchRecord | undefined): number | null {
       if (words[i] === "--ctx-size") context = tokens(words[i + 1]) ?? context;
     }
   }
-  return context;
+  return context === 0 ? null : context;
 }
 
 /** A checked launch's context size: from its launch record, else from an applied `ctx_size` proposal. */
@@ -106,7 +107,8 @@ export function contextOf(check: LaunchCheck): number | null {
   const fromLaunch = launchContext(check.launch);
   if (fromLaunch !== null) return fromLaunch;
   const applied = check.applied?.filter((p) => p.field === "ctx_size").at(-1);
-  return tokens(applied?.values[0]);
+  const proposed = tokens(applied?.values[0]);
+  return proposed === 0 ? null : proposed;
 }
 
 function tokens(word: string | undefined): number | null {

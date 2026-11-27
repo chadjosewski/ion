@@ -31,7 +31,7 @@ async function load(entry) {
   return module.exports;
 }
 
-const { rowState, startEnabled, contextOf, RESERVED_LIMITS, TRANSIENT_GIVE_UP_MS } = await load("src/lib/rowState.ts");
+const { rowState, startEnabled, contextOf, launchContext, RESERVED_LIMITS, TRANSIENT_GIVE_UP_MS } = await load("src/lib/rowState.ts");
 const { markTone } = await load("src/lib/launchPolicy.ts");
 const base = { outcome: "admit", transient: false, blocks_save: false, headline: "", findings: [], actions: [], working: [] };
 const f = (limit, text = "t", field = "engine") => ({ field, value: null, provenance: null, limit, text });
@@ -82,6 +82,12 @@ assert.equal(rowState(ans(base), o).checkedAt, 500);
 // context from the launch record
 assert.equal(contextOf({ ...base, launch: { args: [{ provenance: "settings", words: ["--ctx-size", "32768"], note: null }] } }), 32768);
 assert.equal(contextOf({ ...base, applied: [{ field: "ctx_size", values: ["8192"] }] }), 8192);
+// --ctx-size 0 takes the model's own context, which the record does not hold: no figure is shown
+const ctxArgs = (...values) => ({ args: values.map((v) => ({ provenance: "settings", words: ["--ctx-size", v], note: null })) });
+assert.equal(launchContext(ctxArgs("0")), null);
+assert.equal(launchContext(ctxArgs("4096", "0")), null, "a last 0 wins over an earlier figure");
+assert.equal(contextOf({ ...base, launch: ctxArgs("0") }), null);
+assert.equal(contextOf({ ...base, applied: [{ field: "ctx_size", values: ["0"] }] }), null);
 assert.equal(contextOf({ ...base, launch: { args: [{ provenance: "settings", words: ["--ctx-size", "4096"], note: null }, { provenance: "extra_args", words: ["--ctx-size", "16384"], note: null }] } }), 16384, "the last --ctx-size wins");
 // tone: rose only for a refusal that is not transient
 assert.equal(markTone({ ...base, findings: [f("reduced_context", "t", "ctx_size")] }), "note");
