@@ -297,7 +297,7 @@ mod probe {
         detect: impl FnOnce() -> NvidiaProbe,
     ) -> Arc<NvidiaProbe> {
         // All callers are blocking workers. Serialize refreshes so concurrent
-        // Dashboard/Doctor requests cannot launch several diagnostic children.
+        // Home/Doctor requests cannot launch several diagnostic children.
         let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
         if !force {
             if let Some((_, probe)) = cache

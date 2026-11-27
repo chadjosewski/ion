@@ -104,17 +104,18 @@ assert.equal(changes.note.at(-1), "The service manager could not be reached.");
 assert.deepEqual(changes.error, [null], "status failure does not replace the refusal with a generic error");
 assert.deepEqual(changes.busy, [true, false]);
 assert.equal(operation.current, false);
-const { StatusHero } = await load("src/components/StatusHero.tsx");
+// Home's top card shows a launch policy's stop from the store, so it survives a reload.
 const stoppedServer = { id: 1, phase: "stopped", config: null, pid: null, stop_error: null, stop_reason: reason };
-const hero = renderToStaticMarkup(createElement(StatusHero, { display: "stopped", server: stoppedServer, status: null }));
-assert.match(hero, /Stopped by a launch policy extension[\s\S]*Example stop\./);
-assert.doesNotMatch(hero, /Server not running/, "a policy stop replaces generic offline copy");
-const serverPage = await load("src/pages/Server.tsx");
+const topCard = await load("src/components/home/TopCard.tsx");
 // Zustand's SSR snapshot is isolated to this bundled fixture.
-serverPage.fixtureStore.getInitialState().server = stoppedServer;
-const serverHtml = renderToStaticMarkup(createElement(serverPage.Server));
-assert.match(serverHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./);
-assert.match(serverHtml, /<h1[^>]*>Server<\/h1>/);
+topCard.fixtureStore.getInitialState().server = stoppedServer;
+const config = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} };
+const card = { kind: "config", rowId: "model:/m/a.gguf", config, label: "Last used", setupName: null };
+const queue = { subscribe: () => () => {}, revision: () => "", pending: () => false, hold() {}, idle: async () => {}, recheck() {}, answer: () => null };
+const cardHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card, queue, signIn: null, signInConfig: null,
+  onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
+assert.match(cardHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./);
+assert.match(read("../src/components/home/TopCard.tsx"), /server\.phase === "stopped" && server\.stop_reason && <StopReasonPanel reason=\{server\.stop_reason\} \/>/);
 
 
 // Refresh the refusal tail even if the service remains in the same failing

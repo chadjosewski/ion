@@ -32,9 +32,9 @@ export function mlxConnectionState(server: ServerState, status: ServerStatus | n
   const target = endpoint ? mlxConnectionTarget(endpoint) : null;
   const unavailable = phase !== "stopped" && !target;
   const message = unavailable
-    ? "Connection details are unavailable. Check the host and port on the Server page."
+    ? "Connection details are unavailable. Check the host and port in Home's Options."
     : phase === "stopped"
-      ? "Choose a model and start the server on the Server page. Connection details appear here once it starts."
+      ? "Choose a model on Home and start the server. Connection details appear here once it starts."
       : phase === "starting"
         ? "The model is loading. Wait for the server to be ready before connecting a client."
         : phase === "stopping"

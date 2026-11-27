@@ -1,6 +1,5 @@
 import type {
   Decision,
-  LlamaOptions,
   Preset,
   DecisionAction,
   ExtensionValues,
@@ -40,8 +39,24 @@ export function blocksStart(d: Decision | null | undefined): boolean {
   return d?.outcome === "refuse" && !d.transient;
 }
 
+/** How a decision's marks are styled: rose ("error") only for a refusal that is not transient. */
+export function markTone(d: Decision | null | undefined): "error" | "note" {
+  return blocksStart(d) ? "error" : "note";
+}
+
 export function blocksSave(d: Decision | null | undefined): boolean {
   return d?.outcome === "refuse" && d.blocks_save;
+}
+
+/** How the top card's Options show its decision. `startDecision` is a Start's or a save's own
+ *  refusal; `check` is the card's live check, which is a preview of a switch when `replacing`.
+ *  A preview marks no field as an error and blocks no save, because a save's own check counts no
+ *  server as replaced; a Start's or a save's own refusal still marks the fields. */
+export function optionsGate(startDecision: Decision | null, check: Decision | null, replacing: boolean): { tone: "error" | "note"; blocksSave: boolean } {
+  return {
+    tone: markTone(startDecision ?? (replacing ? null : check)),
+    blocksSave: !replacing && blocksSave(check),
+  };
 }
 
 export function showsDecision(d: Decision | null | undefined): boolean {
@@ -57,6 +72,12 @@ export function fieldMarks(d: Decision | null | undefined): Record<string, strin
     }
   }
   return marks;
+}
+
+/** The findings `fieldMarks` places in no Options field: those with no field, or a field the
+ *  Options do not show. */
+export function unplacedFindings(d: Decision | null | undefined): Decision["findings"] {
+  return (d?.findings ?? []).filter((f) => !LAUNCH_FIELDS.includes(f.field) && !f.field.startsWith(EXTENSION_PREFIX));
 }
 
 /** A copy of `target` with the patches applied; other fields are ignored. */
@@ -105,15 +126,6 @@ export function stableKey(value: unknown): string {
       : v);
 }
 
-/** The preset form's fields. */
-export interface PresetForm extends LlamaOptions {
-  id: string | null; // null = create, otherwise edit
-  name: string;
-  model_path: string;
-  host: string;
-  port: number;
-}
-
 /** The launch config a stored preset stands for. */
 export function presetConfig(p: Preset): ServerConfig {
   return {
@@ -126,28 +138,6 @@ export function presetConfig(p: Preset): ServerConfig {
     extra_args: p.extra_args ?? null,
     extensions: p.extensions ?? {},
   };
-}
-
-/** The form fields for editing a stored preset; extension values included. */
-export function presetForm(p: Preset): PresetForm {
-  return {
-    id: p.id,
-    name: p.name,
-    model_path: p.model_path,
-    host: p.host,
-    port: p.port,
-    ctx_size: p.ctx_size,
-    n_gpu_layers: p.n_gpu_layers,
-    threads: p.threads,
-    extra_args: p.extra_args,
-    extensions: p.extensions,
-  };
-}
-
-/** The launch config the form describes (no id or name). */
-export function formConfig(form: PresetForm): ServerConfig {
-  const { id: _id, name: _name, ...config } = form;
-  return config;
 }
 
 const REFUSED_PREFIX = "[herd] Refused before start: ";

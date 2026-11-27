@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { emptyServingDiagnostics, updateServingDiagnostics, type ServingDiagnostics } from "../lib/servingDiagnostics";
 import type {
   CatalogEntry,
+  Decision,
   ExitEvent,
   HerdDefaults,
   LocalModel,
@@ -13,14 +14,44 @@ import type {
   ServerStatus,
 } from "../api/tauri";
 
-export type Page = "dashboard" | "models" | "server" | "presets" | "doctor" | "settings";
+export type Page = "home" | "doctor" | "settings";
+
+const PAGES: readonly string[] = ["home", "doctor", "settings"];
 
 export interface LogLine {
   server_id?: number;
   ts: number;
   stream: "stdout" | "stderr";
   message: string;
+  /** The backend's number for the line (`LogEvent.seq`): `appendLog` places a line by it and
+   *  drops one it already holds. */
+  seq?: number;
 }
+
+/** A Start's refusal that is not transient, or a save's, as the top card shows it. `key` is the
+ *  configuration, paths and Settings it answered. A Start's refusal (`fromStart`) is the card's
+ *  newest answer until an answer for "top" checked after it arrives: `after` is the `checkedAt`
+ *  of the answer the card held when the refusal came, and `at` when it came. */
+export interface StartRefusal {
+  key: string;
+  decision: Decision;
+  after: number | null;
+  at: number;
+  fromStart: boolean;
+}
+
+/** What the top card's last Start, switch, save, stop or action left to show. It lives in the store,
+ *  so Home opened again after a page change shows it: the error (for the card row `rowId`), the
+ *  refusal, and, once a switch stopped something, the configuration that ran before it, with the
+ *  decision of the last try to start that configuration again. */
+export interface StartOutcome {
+  rowId: string | null;
+  error: string | null;
+  refusal: StartRefusal | null;
+  previous: { config: ServerConfig; presetId: string | null; decision: Decision | null } | null;
+}
+
+export const NO_START_OUTCOME: StartOutcome = { rowId: null, error: null, refusal: null, previous: null };
 
 export interface DownloadState {
   request_id: string;
@@ -56,6 +87,23 @@ export function formatEndpoint(host: string, port: number): string {
 
 const MAX_LOG_LINES = 500;
 
+/** `logs` with `line` placed by its number after the last line numbered below it, keeping the
+ *  last `MAX_LOG_LINES`. Two reader threads can send their lines in another order than the backend
+ *  numbered them. A line without a number goes at the end. `logs` itself comes back when the line
+ *  is already there, or when it is older than every line of a full log. */
+function placeLogLine(logs: LogLine[], line: LogLine): LogLine[] {
+  let at = logs.length;
+  if (line.seq !== undefined) {
+    for (let prev = logs[at - 1]?.seq; prev !== undefined && prev > line.seq; prev = logs[at - 1]?.seq) at--;
+    if (at > 0 && logs[at - 1].seq === line.seq) return logs;
+    if (at === 0 && logs.length >= MAX_LOG_LINES) return logs;
+    // A line placed before later ones takes no later time than theirs, so times never run backwards.
+    if (at < logs.length && line.ts > logs[at].ts) line = { ...line, ts: logs[at].ts };
+  }
+  const next = [...logs.slice(0, at), line, ...logs.slice(at)];
+  return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;
+}
+
 const PHASE_ORDER: Record<ServerPhase, number> = {
   starting: 0,
   ready: 1,
@@ -80,7 +128,7 @@ interface AppState {
   setPlatform: (platform: PlatformInfo) => void;
   setPlatformError: (error: string) => void;
 
-  // Navigation
+  // Navigation. A page this build no longer has opens Home.
   page: Page;
   setPage: (page: Page) => void;
 
@@ -109,7 +157,7 @@ interface AppState {
   pathsBusy: boolean;
   setPathsBusy: (busy: boolean) => void;
   invalidatePathData: () => number;
-  // A Settings save can change a launch decision, so it keys the Server page's check.
+  // A Settings save can change a launch decision, so it keys Home's checks.
   settingsRevision: number;
   bumpSettingsRevision: () => void;
   // Which Settings launch defaults hold Herd's shipped value, shared by the pages that show it.
@@ -138,14 +186,19 @@ interface AppState {
   // Logs (bounded circular buffer)
   logs: LogLine[];
   servingDiagnostics: ServingDiagnostics;
+  /** The highest number a `server://log-cleared` covered: a line numbered up to it that arrives
+   *  after the clear is dropped. */
+  logClearedThrough: number;
   appendLog: (line: LogLine) => void;
-  clearLogs: () => void;
+  /** With `through`, a clear from the backend: lines numbered above it were recorded after the
+   *  clear and stay. Without, every line goes (a reset). */
+  clearLogs: (through?: number) => void;
 
   // Runtime flags. serverBusy: a start, stop or preset launch is in flight.
   serverBusy: boolean;
   setServerBusy: (v: boolean) => void;
-  startError: string | null;
-  setStartError: (v: string | null) => void;
+  startOutcome: StartOutcome;
+  patchStartOutcome: (patch: Partial<StartOutcome>) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -154,8 +207,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   setPlatform: (platform) => set({ platform, platformError: null }),
   setPlatformError: (platformError) => set({ platformError }),
 
-  page: "dashboard",
-  setPage: (page) => set({ page }),
+  page: "home",
+  setPage: (page) => set({ page: PAGES.includes(page) ? page : "home" }),
 
   serverStatus: null,
   setServerStatus: (serverStatus) => set({ serverStatus }),
@@ -209,6 +262,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       presets: [],
       defaultPresetId: null,
       serverConfig: { ...s.serverConfig, model_path: "" },
+      // What the last Start left names configurations on the old paths.
+      startOutcome: NO_START_OUTCOME,
     }));
     return get().pathsRevision;
   },
@@ -249,16 +304,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Readers can drain final errors after exit; retain the current engine's
       // output, but never accept output from a replaced generation.
       if (line.server_id !== undefined && line.server_id !== s.server.id) return s;
-      const next = s.logs.length >= MAX_LOG_LINES ? s.logs.slice(-MAX_LOG_LINES + 1) : s.logs;
-      return { logs: [...next, line], servingDiagnostics:
+      // Recorded before a clear that reached this window first.
+      if (line.seq !== undefined && line.seq <= s.logClearedThrough) return s;
+      const logs = placeLogLine(s.logs, line);
+      if (logs === s.logs) return s;
+      return { logs, servingDiagnostics:
         line.server_id !== undefined && s.server.phase !== "stopped" && s.platform?.engine === "llamacpp"
           ? updateServingDiagnostics(s.servingDiagnostics, line.message, line.ts)
           : s.servingDiagnostics };
     }),
-  clearLogs: () => set({ logs: [] }),
+  logClearedThrough: 0,
+  clearLogs: (through) =>
+    set((s) => (through === undefined
+      ? { logs: [], logClearedThrough: 0 }
+      : { logs: s.logs.filter((l) => l.seq !== undefined && l.seq > through), logClearedThrough: Math.max(s.logClearedThrough, through) })),
 
   serverBusy: false,
   setServerBusy: (serverBusy) => set({ serverBusy }),
-  startError: null,
-  setStartError: (startError) => set({ startError }),
+  startOutcome: NO_START_OUTCOME,
+  patchStartOutcome: (patch) => set((s) => ({ startOutcome: { ...s.startOutcome, ...patch } })),
 }));

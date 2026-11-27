@@ -133,7 +133,7 @@ pub(crate) fn hardware_info() -> HerdResult<HardwareInfo> {
     })
 }
 
-/// Memory as the Dashboard and the doctor count it, in whole GB.
+/// Memory as Home and Doctor count it, in whole GB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MemoryFigures {
     total_gb: u64,
@@ -440,7 +440,7 @@ fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) ->
 #[cfg(target_os = "linux")]
 const VULKANINFO_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long a vulkaninfo result is reused; the Dashboard asks on every visit.
+/// How long a vulkaninfo result is reused; Home's hardware line asks every few seconds.
 #[cfg(target_os = "linux")]
 const VULKAN_CACHE_TTL: Duration = Duration::from_secs(60);
 
@@ -715,7 +715,7 @@ fn classify_pressure(used: u64, total: u64) -> MemoryPressure {
     }
 }
 
-/// Dashboard headline from a CPU brand string: "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+/// The CPU name Doctor shows, from a CPU brand string: "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
 /// becomes "Ryzen AI MAX+ 395". Drops the integrated-graphics suffix, the vendor,
 /// (R)/(TM) marks, "N-Core Processor" and "CPU @ clock", and title-cases shouted words.
 #[cfg_attr(target_os = "macos", allow(dead_code))]

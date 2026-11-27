@@ -78,7 +78,7 @@ pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// The Extra arguments in Settings and those of the Server page or preset,
+/// The Extra arguments in Settings and those of Home's Options or a saved setup,
 /// each checked on its own, so an error names where it was set.
 pub(crate) fn split(
     settings: Option<&str>,
@@ -88,7 +88,7 @@ pub(crate) fn split(
         .map_err(|why| HerdError::Server(format!("Extra arguments in Settings {why}")))?;
     let preset = words(preset.unwrap_or_default()).map_err(|why| {
         HerdError::Server(format!(
-            "Extra arguments in the Server page or preset {why}"
+            "Extra arguments in Home's Options or a saved setup {why}"
         ))
     })?;
     Ok((settings, preset))

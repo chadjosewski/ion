@@ -16,9 +16,11 @@ export function chatUrl(endpoint: string): string {
 }
 
 /** Opens llama-server's built-in chat page in the browser. mlx_lm.server
- *  has none, so nothing renders on MLX. */
-export function OpenChatButton({ endpoint, className }: { endpoint?: string; className: string }) {
-  const engine = useAppStore((s) => s.platform?.engine);
+ *  has none, so nothing renders on MLX. `engine` is the running server's;
+ *  without it the button reads the platform's from the store. */
+export function OpenChatButton({ endpoint, className, engine: given }: { endpoint?: string; className: string; engine?: "mlx" | "llamacpp" }) {
+  const platformEngine = useAppStore((s) => s.platform?.engine);
+  const engine = given ?? platformEngine;
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   if (engine !== "llamacpp" || !endpoint) return null;

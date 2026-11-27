@@ -8,7 +8,7 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 
 | Platform | Engine | State |
 | --- | --- | --- |
-| macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Dashboard, Models, Server, Presets, Doctor, Settings; LaunchAgent autostart |
+| macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Home, Doctor, Settings (Home's native macOS checks are open); LaunchAgent autostart |
 | Linux (AMD, Vulkan) | llama.cpp via `llama-server` | Ported; tested on a 128 GB unified-memory laptop; systemd user-service autostart |
 | Windows (NVIDIA, CUDA) | llama.cpp | Windows Core accepted for the revision recorded in SDD-01; serving, lifecycle, Task Scheduler launcher and per-user NSIS packaging verified within that scope |
 | Linux (NVIDIA) | vLLM | Planned: tensor-parallel serving on multi-GPU nodes |
@@ -38,16 +38,15 @@ for the launcher, task controls and qualification boundaries.
 
 ## What it does
 
-- **Models** — browse a catalog, filter quantizations, cancel downloads and resume retained GGUF partials. Preparing, progress and final results stay visible beside the download action. Deletion names preset and autostart references, and refuses models currently serving or any deletion during a download. Configurable models folder (default `~/models`).
-- **Dashboard** — server controls and quick actions, with memory readings refreshed while the page is open.
-- **Context guidance** — model metadata, server context settings and a conservative pre-load memory-fit estimate are shown separately. Estimates are advisory, can be unavailable, and do not change server configuration.
-- **Server** — start, stop and restart the engine as a supervised subprocess with live log streaming, Starting/Ready/Stopping states, a port check and stop-on-quit. Engine-specific launch options.
-- **Presets** — saved model and server configurations, a default preset, one-click launch.
+- **Home** — one screen: a hardware line, the top card with the configuration **Start server** launches (the last one started, or the server that runs) and its engine-specific launch fields under **Options**, and your models with their saved setups below. With a launch policy provider, every row is checked in the background and says whether it fits before you click; selecting a row while a server runs shows what a switch would start. The engine runs as a supervised subprocess with Starting/Ready/Stopping states, a port check and stop-on-quit. The server log is a panel on Home and a pop-out window.
+- **Models** — **+ Download** on Home browses a catalog, filters quantizations, cancels downloads and resumes retained GGUF partials. Preparing, progress and final results stay visible above the model list. Deletion names saved setup and autostart references, and refuses models currently serving or any deletion during a download. Configurable models folder (default `~/models`).
+- **Context** — without a launch policy provider, the top card shows the model's own context length. With one, the context comes from the launch check's record, so no separate memory estimate can contradict the check.
+- **Saved setups** — saved model and server configurations, listed under their model on Home, with a sign-in default and **Start server** from the top card.
 - **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, organized by the setup journey.
 - **Settings** — edit model, engine, settings and preset locations; save or clear the shared Hugging Face token. See [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for migration and recovery behavior.
 - **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, and a per-user Windows scheduled task. Windows runs a saved preset without a Herd window; Settings can install, inspect, stop and remove its task. Task status does not establish that the model endpoint is ready.
 - **API** — `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect.
-- **Chat access** — **Open chat** opens llama-server's built-in browser chat. On Mac, **Connect a chat client** shows the actual MLX API endpoint and a confirmed model ID for the model used to start the server, with copyable fields and connection guidance. Both actions are available from Dashboard and Server; Herd does not require Traveller AI.
+- **Chat access** — **Open chat** opens llama-server's built-in browser chat. On Mac, **Connect a chat client** shows the actual MLX API endpoint and a confirmed model ID for the model used to start the server, with copyable fields and connection guidance. Both actions are on Home's running card; Herd does not require Traveller AI.
 
 ## Architecture
 

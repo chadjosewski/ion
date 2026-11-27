@@ -3080,7 +3080,7 @@ mod tests {
         use super::super::*;
         use super::listing;
 
-        /// Delete as the Models page does: with the path string discovery
+        /// Delete as Home's model list does: with the path string discovery
         /// listed (paths built here may use other separators on Windows).
         fn delete(models: &Path, path: &Path) -> HerdResult<()> {
             let listed = ActiveEngine::discover_all(models)?;

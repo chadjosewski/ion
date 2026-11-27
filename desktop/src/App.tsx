@@ -1,18 +1,17 @@
 import { useEffect } from "react";
 import { Sidebar } from "./components/Sidebar";
-import { Dashboard } from "./pages/Dashboard";
-import { Server } from "./pages/Server";
-import { Models } from "./pages/Models";
+import { Home } from "./pages/Home";
 import { Doctor } from "./pages/Doctor";
-import { Presets } from "./pages/Presets";
 import { Settings } from "./pages/Settings";
-import { formatEndpoint, useAppStore } from "./store/appStore";
+import { formatEndpoint, useAppStore, type LogLine } from "./store/appStore";
 import { api, events } from "./api/tauri";
+import { holdLiveLog, loadLogBacklog } from "./lib/serverLog";
 
 export default function App() {
   const page = useAppStore((s) => s.page);
   const setServerStatus = useAppStore((s) => s.setServerStatus);
   const appendLog = useAppStore((s) => s.appendLog);
+  const clearLogs = useAppStore((s) => s.clearLogs);
   const config = useAppStore((s) => s.serverConfig);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
   const server = useAppStore((s) => s.server);
@@ -76,66 +75,37 @@ export default function App() {
 
   // Subscribe to server log/lifecycle events from the Rust side. Events from
   // a previous server are stale and ignored, so a late exit cannot mark the
-  // current server dead.
+  // current server dead. Herd's lifecycle lines come from the backend's log.
   useEffect(() => {
     let disposed = false;
-    const herdLog = (message: string) =>
-      appendLog({ ts: Date.now(), stream: "stdout", message: `[herd] ${message}` });
     const unlisteners: Array<Promise<() => void>> = [];
+    const append = (line: LogLine) => {
+      if (!disposed) appendLog(line);
+    };
+    // Live lines wait until the backlog is in, so each line shows once and in order.
+    const live = holdLiveLog(append);
 
-    unlisteners.push(
-      events.onLog((evt) => {
-        appendLog({
-          server_id: evt.id ?? undefined,
-          ts: Date.now(),
-          stream: evt.stream,
-          message: evt.message,
-        });
-      })
-    );
-
-    unlisteners.push(
-      events.onStarted((state) => {
-        if (applyServerState(state)) herdLog("server process started");
-      })
-    );
-
-    unlisteners.push(
-      events.onReady((state) => {
-        if (applyServerState(state)) herdLog("server ready");
-      })
-    );
-
-    unlisteners.push(
-      events.onStopping((state) => {
-        if (applyServerState(state)) herdLog(state.stop_error ?? "stopping server");
-      })
-    );
-
-    unlisteners.push(
-      events.onExited((evt) => {
-        if (applyServerExit(evt)) {
-          herdLog(`server process ${evt.message}`);
-          if (evt.stop_reason) {
-            herdLog(
-              evt.stop_reason.source === "herd"
-                ? `stopped by Herd: ${evt.stop_reason.headline}`
-                : `stopped by a launch policy extension: ${evt.stop_reason.headline}`
-            );
-          }
-        }
-      })
-    );
+    unlisteners.push(events.onLog((evt) => live.log(evt)));
+    // A Clear in any window clears the backend's log and every window's lines.
+    unlisteners.push(events.onLogCleared((through) => clearLogs(through)));
+    unlisteners.push(events.onLogCleared((through) => live.cleared(through)));
+    unlisteners.push(events.onStarted((state) => void applyServerState(state)));
+    unlisteners.push(events.onReady((state) => void applyServerState(state)));
+    unlisteners.push(events.onStopping((state) => void applyServerState(state)));
+    unlisteners.push(events.onExited((evt) => void applyServerExit(evt)));
 
     // Resync once the listeners are in place, so no transition is missed
-    // (e.g. after a webview reload while the server keeps running).
+    // (e.g. after a webview reload while the server keeps running). The
+    // backlog follows the server state, so the current server's lines stay.
     Promise.all(unlisteners)
       .then(() => api.getServerState())
       .then((state) => {
-        if (disposed || !applyServerState(state)) return;
-        if (state.config) setServerConfig(state.config);
+        if (disposed) return;
+        if (applyServerState(state) && state.config) setServerConfig(state.config);
+        return loadLogBacklog(api, append, Date.now, live);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => live.release([]));
 
     return () => {
       disposed = true;
@@ -143,7 +113,7 @@ export default function App() {
         p.then((unlisten) => unlisten()).catch(() => {});
       });
     };
-  }, [appendLog, applyServerState, applyServerExit, setServerConfig]);
+  }, [appendLog, clearLogs, applyServerState, applyServerExit, setServerConfig]);
 
   // Subscribe to download events
   useEffect(() => {
@@ -230,10 +200,7 @@ export default function App() {
               </div>
             </div>
           )}
-          {page === "dashboard" && <Dashboard />}
-          {page === "models" && <Models />}
-          {page === "server" && <Server />}
-          {page === "presets" && <Presets />}
+          {page === "home" && <Home />}
           {page === "doctor" && <Doctor />}
           {page === "settings" && <Settings />}
         </div>

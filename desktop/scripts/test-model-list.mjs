@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { build } from "esbuild";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const require = createRequire(import.meta.url);
+const root = fileURLToPath(new URL("../", import.meta.url));
+const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
+async function load(entry) {
+  const result = await build({
+    absWorkingDir: root, entryPoints: [entry], bundle: true, write: false,
+    platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+    plugins: [{
+      name: "stub-tauri-ipc",
+      setup(builder) {
+        builder.onResolve({ filter: /^@tauri-apps\// }, ({ path }) => ({ path, namespace: "fixture" }));
+        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          contents: "export const invoke = (command, args) => globalThis.fixtureInvoke(command, args); export const listen = async () => () => {}; export const open = async () => {};",
+        }));
+      },
+    }],
+  });
+  const module = { exports: {} };
+  const run = vm.runInThisContext(`(function (module, exports, require) {${result.outputFiles[0].text}\n})`, { filename: entry });
+  globalThis.fixtureInvoke ??= async () => null;
+  run(module, module.exports, require);
+  return module.exports;
+}
+
+const { ModelListView, setupBanner } = await load("src/components/home/ModelList.tsx");
+const gb = 1024 ** 3;
+const model = (name, size = 4.9 * gb) => ({ name, path: `/m/${name}`, size_bytes: size, context_length: 131072, incomplete: null });
+const row = (id, kind, m, extra = {}) => ({ id, kind, model: m, preset: kind === "setup" ? { id: id.slice(6), name: "Long context" } : null, config: {}, isDefault: false, ...extra });
+const a = model("a.gguf"), b = model("b.gguf", 12.1 * gb), c = model("c.gguf"), d = model("d.gguf"), e = model("e.gguf"), g = model("g.gguf");
+const rows = [row("model:/m/a.gguf", "model", a), row("setup:p1", "setup", a), row("model:/m/b.gguf", "model", b), row("model:/m/c.gguf", "model", c), row("model:/m/d.gguf", "model", d), row("model:/m/e.gguf", "model", e), row("model:/m/g.gguf", "model", g)];
+const v = (kind, extra = {}) => ({ kind, text: "", context: 32768, rechecking: false, pending: false, checkedAt: null, ...extra });
+const views = { "model:/m/a.gguf": v("fits"), "setup:p1": v("doesnt_fit", { text: "needs about 6 GB more GPU memory" }), "model:/m/b.gguf": v("not_measured"),
+  "model:/m/c.gguf": v("tight", { context: 8192 }), "model:/m/d.gguf": v("cant_check", { text: "Still checking." }), "model:/m/e.gguf": v("checking"), "model:/m/g.gguf": v("fits", { rechecking: true }) };
+const props = (extra = {}) => ({ rows, views, selected: null, runningRowId: null, switching: false, engine: "llamacpp", badges: {}, setupBanner: null, incomplete: [], totalBytes: 40 * gb, onSelect() {}, onMeasure() {}, onRecheck() {}, onRecheckSetup() {}, ...extra });
+const html = (extra) => renderToStaticMarkup(createElement(ModelListView, props(extra)));
+const rowHtml = (markup, id) => markup.split(`data-row-id="${id}"`)[1].split("data-row-id=")[0];
+const all = html();
+assert.match(rowHtml(all, "model:/m/a.gguf"), /✓ fits · context 32,768/);
+assert.match(rowHtml(all, "model:/m/c.gguf"), /◐ tight · context 8,192/);
+assert.match(rowHtml(all, "setup:p1"), /✕ doesn(?:'|&#x27;)t fit[\s\S]*needs about 6 GB more GPU memory/);
+assert.match(rowHtml(all, "model:/m/b.gguf"), /○ not measured yet[\s\S]*Measure/);
+assert.match(rowHtml(all, "model:/m/d.gguf"), /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Try again/);
+assert.match(rowHtml(all, "model:/m/e.gguf"), /checking fit…/);
+assert.match(rowHtml(all, "model:/m/g.gguf"), /rechecking/);
+assert.match(rowHtml(all, "model:/m/b.gguf"), /12\.1 GB/);
+assert.match(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Checking again…/);
+assert.match(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { text: "Checked 7.4 GB of 18.6 GB so far." }) } }), "model:/m/e.gguf"), /Checked 7\.4 GB of 18\.6 GB so far\./, "a checking row shows the provider's progress");
+assert.match(rowHtml(html({ views: { ...views, "model:/m/a.gguf": v("fits", { checkedAt: Date.UTC(2026, 10, 25, 12, 0, 5) }) } }), "model:/m/a.gguf"), /title="Checked \d\d:\d\d:\d\d"/, "every answer has its time");
+// if you switch only with a switch target
+assert.match(rowHtml(html({ runningRowId: "model:/m/a.gguf", switching: true }), "model:/m/a.gguf"), /Running/);
+assert.match(rowHtml(html({ runningRowId: "model:/m/a.gguf", switching: true }), "model:/m/c.gguf"), /if you switch/);
+assert.doesNotMatch(html({ runningRowId: null, switching: false }), /if you switch/, "no switch target: no preview label");
+// the recognised sign-in server: its bound setup's row runs, and rows on its port fit if you switch
+const recognised = html({ views: { ...views, "model:/m/a.gguf": v("fits") }, runningRowId: "setup:p1", switching: true, setupBanner: null });
+assert.match(rowHtml(recognised, "setup:p1"), /Running/);
+assert.match(rowHtml(recognised, "model:/m/a.gguf"), /✓ fits · context 32,768[\s\S]*if you switch/);
+assert.doesNotMatch(recognised, /already in use/);
+// one setup banner
+const setupViews = Object.fromEntries(rows.map((r) => [r.id, v("setup", { text: "llama-server not found" })]));
+const banner = html({ views: setupViews, setupBanner: "llama-server not found" });
+assert.equal(banner.split("llama-server not found").length - 1, 1);
+assert.equal(banner.split("—").length - 1, rows.length);
+assert.match(banner, /Check again/);
+assert.equal(setupBanner(Object.values(setupViews), null, true), "llama-server not found");
+assert.equal(setupBanner([v("fits"), v("setup", { text: "x" })], null, true), "x", "rows that fit do not hide a shared setup problem");
+assert.equal(setupBanner([v("setup", { text: "a" }), v("setup", { text: "b" })], null, true), null, "different setup problems get no banner");
+assert.equal(setupBanner([v("fits")], null, true), null);
+// a setup row the banner does not cover shows its own text
+const lone = html({ views: { ...views, "setup:p1": v("setup", { text: "port taken" }) }, setupBanner: null });
+assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Check again/);
+// an unrecognised server's port is a setup problem: one banner, no "if you switch"
+const port = "127.0.0.1:8080 is already in use, probably by Herd's sign-in task or another app.";
+const signIn = html({ views: { ...views, "model:/m/a.gguf": v("setup", { text: port }), "setup:p1": v("setup", { text: port }) }, setupBanner: port, runningRowId: null, switching: false });
+assert.equal(signIn.split("already in use").length - 1, 1);
+assert.match(rowHtml(signIn, "model:/m/c.gguf"), /◐ tight · context 8,192/, "rows on other ports show their fit");
+assert.doesNotMatch(signIn, /if you switch/);
+assert.equal(setupBanner([], v("setup", { text: "port taken" }), false), "port taken", "free Herd: the top card's setup problem");
+// format tag
+for (const r of rows) assert.match(rowHtml(all, r.id), /GGUF/);
+assert.match(rowHtml(html({ engine: "mlx" }), "model:/m/a.gguf"), /MLX/);
+// badges: on their setup row only, under any state, neutral
+const badged = html({ badges: { "setup:p1": "Bold" } });
+assert.equal(badged.split("data-badge").length - 1, 1);
+assert.match(rowHtml(badged, "setup:p1"), /<span data-badge[^>]*>Bold<\/span>/);
+assert.doesNotMatch(all, /data-badge/);
+assert.doesNotMatch(badged.match(/<span data-badge[^>]*>/)[0], /rose-|orange-|cyan-/);
+// moved from Models: incomplete downloads, the folder total, deletion with its model reference check
+assert.match(html({ incomplete: [{ ...model("h.gguf"), incomplete: "missing shard 2 of 3" }] }), /missing shard 2 of 3/);
+assert.match(all, /40\.0 GB total/);
+assert.doesNotMatch(all, /Estimated memory fit|bytes/);
+assert.match(read("../src/components/home/ModelList.tsx"), /api\.modelUsage\(/, "deleting a model still asks about setups that name it");
+
+// ---- The Measure panel, the row actions and deletion ----
+// One bundle per load: the container renders this bundle's ModelListView.
+const { ModelList, ModelListView: ContainerView, deleteStep, NO_DELETE } = await load("src/components/home/ModelList.tsx");
+const source = read("../src/components/home/ModelList.tsx");
+
+/** Every element the view renders, with function components expanded (the view is hook-free). */
+function elements(node, found = []) {
+  if (node === null || node === undefined || typeof node !== "object") return found;
+  if (Array.isArray(node)) {
+    for (const child of node) elements(child, found);
+    return found;
+  }
+  if (typeof node.type === "function") return elements(node.type(node.props), found);
+  found.push(node);
+  elements(node.props?.children, found);
+  return found;
+}
+const textOf = (node) => (node === null || node === undefined || typeof node === "boolean" ? "" : typeof node !== "object" ? String(node)
+  : Array.isArray(node) ? node.map(textOf).join("") : typeof node.type === "function" ? textOf(node.type(node.props)) : textOf(node.props?.children));
+/** The tree of the row with this id, and a click on one of its buttons by label. */
+function rowTree(extra, id) {
+  const tree = elements(ModelListView(props(extra)));
+  const element = tree.find((el) => el.props?.["data-row-id"] === id);
+  assert.ok(element, `row ${id} rendered`);
+  return element;
+}
+function click(element, label) {
+  const button = elements(element).find((el) => el.type === "button" && textOf(el) === label);
+  assert.ok(button, `button ${label}`);
+  let stopped = false;
+  button.props.onClick({ stopPropagation() { stopped = true; } });
+  return stopped;
+}
+
+// Measure panel: Measure opens the row's panel with the fixed public text, then the unmeasured finding's text.
+const calls = [];
+const record = { onSelect: (id) => calls.push(["select", id]), onMeasure: (id) => calls.push(["measure", id]), onRecheck: (id) => calls.push(["recheck", id]),
+  onRecheckSetup: () => calls.push(["recheck setup"]), onSetDefault: (id) => calls.push(["default", id]), onEdit: (id) => calls.push(["edit", id]),
+  onDelete: (id) => calls.push(["delete", id]), onCancelDelete: () => calls.push(["cancel"]) };
+assert.equal(click(rowTree(record, "model:/m/b.gguf"), "Measure"), true, "Measure does not also select the row");
+assert.deepEqual(calls.splice(0), [["measure", "model:/m/b.gguf"]]);
+assert.doesNotMatch(all, /Herd can only promise a fit/, "the panel is closed until Measure is clicked");
+const measureViews = { ...views, "model:/m/b.gguf": v("not_measured", { text: "Your provider's documentation says how to measure a model." }) };
+const measured = html({ views: measureViews, measuring: "model:/m/b.gguf" });
+assert.match(rowHtml(measured, "model:/m/b.gguf"),
+  /Herd can only promise a fit for models your launch policy provider has measured\. This model hasn(?:'|&#x27;)t been measured yet\.[\s\S]*Your provider(?:'|&#x27;)s documentation says how to measure a model\./);
+assert.equal(measured.split("Herd can only promise a fit").length - 1, 1, "only the measured row has the panel");
+assert.doesNotMatch(html({ measuring: "model:/m/a.gguf" }), /Herd can only promise a fit/, "a row that fits has no Measure panel");
+assert.match(source, /<MeasurePanel text=\{view\.text\} \/>/, "the panel shows the row's unmeasured finding text");
+
+// Row clicks: selecting the row, Try again, the setup banner's Check again, and a lone setup row's Check again.
+rowTree(record, "model:/m/a.gguf").props.onClick();
+assert.deepEqual(calls.splice(0), [["select", "model:/m/a.gguf"]]);
+assert.equal(click(rowTree(record, "model:/m/d.gguf"), "Try again"), true);
+assert.deepEqual(calls.splice(0), [["recheck", "model:/m/d.gguf"]]);
+assert.equal(click(rowTree({ ...record, views: { ...views, "setup:p1": v("setup", { text: "port taken" }) } }, "setup:p1"), "Check again"), true);
+assert.deepEqual(calls.splice(0), [["recheck", "setup:p1"]]);
+const bannerButton = elements(ModelListView(props({ ...record, views: setupViews, setupBanner: "llama-server not found" }))).find((el) => el.type === "button" && textOf(el) === "Check again");
+bannerButton.props.onClick({ stopPropagation() {} });
+assert.deepEqual(calls.splice(0), [["recheck setup"]]);
+assert.doesNotMatch(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Try again/, "a pending recheck reads Checking again…");
+
+// A setup row's menu.
+assert.match(rowHtml(all, "setup:p1"), /Set as sign-in default[\s\S]*Edit[\s\S]*Delete/);
+assert.doesNotMatch(rowHtml(all, "model:/m/a.gguf").split('data-row-id')[0], /Set as sign-in default/);
+assert.equal(click(rowTree(record, "setup:p1"), "Set as sign-in default"), true);
+assert.equal(click(rowTree(record, "setup:p1"), "Edit"), true);
+assert.equal(click(rowTree(record, "setup:p1"), "Delete"), true);
+assert.deepEqual(calls.splice(0), [["default", "setup:p1"], ["edit", "setup:p1"], ["delete", "setup:p1"]]);
+const defaultRows = rows.map((r) => (r.id === "setup:p1" ? { ...r, isDefault: true } : r));
+assert.doesNotMatch(rowHtml(html({ rows: defaultRows }), "setup:p1"), /Set as sign-in default/, "the default setup says so instead");
+assert.match(rowHtml(html({ rows: defaultRows }), "setup:p1"), /Sign-in default/);
+
+// The setup's two-step inline Delete. The first click only arms it; the second deletes.
+assert.equal(deleteStep(NO_DELETE, "setup:p1"), "arm");
+assert.equal(deleteStep({ ...NO_DELETE, armed: "setup:p1" }, "setup:p1"), "delete");
+assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "setup:p1"), "arm", "another row's Delete arms that row");
+const armedSetup = html({ confirming: { ...NO_DELETE, armed: "setup:p1" } });
+assert.match(rowHtml(armedSetup, "setup:p1"), /Confirm delete[\s\S]*Cancel|Cancel[\s\S]*Confirm delete/);
+assert.doesNotMatch(rowHtml(all, "setup:p1"), /Confirm delete/);
+assert.equal(click(rowTree({ ...record, confirming: { ...NO_DELETE, armed: "setup:p1" } }, "setup:p1"), "Cancel"), true);
+assert.deepEqual(calls.splice(0), [["cancel"]]);
+assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are inline, never window.confirm");
+
+// The model deletion's DeleteControls. The first click asks what names the model; a model
+// that setups name takes one more click, which names them.
+assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
+const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", uses: ["Long context"] };
+assert.equal(deleteStep(armedModel, "model:/m/a.gguf"), "acknowledge");
+assert.equal(deleteStep({ ...armedModel, acknowledged: true }, "model:/m/a.gguf"), "delete");
+assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "model:/m/a.gguf"), "delete", "a model nothing names takes two clicks");
+assert.equal(deleteStep({ ...NO_DELETE, checking: "model:/m/c.gguf" }, "model:/m/a.gguf"), null, "nothing starts while a usage check runs");
+assert.equal(deleteStep({ ...NO_DELETE, deleting: "setup:p1" }, "setup:p1"), null, "nothing starts while a delete runs");
+const modelRow = (confirming) => rowHtml(html({ confirming }), "model:/m/a.gguf").split("data-row-id")[0];
+assert.match(modelRow(NO_DELETE), />Delete</);
+assert.match(modelRow({ ...NO_DELETE, checking: "model:/m/a.gguf" }), /Checking use\.\.\./);
+assert.match(modelRow(armedModel), /In use: Long context\. Deleting breaks it\.[\s\S]*Delete anyway/);
+assert.match(modelRow({ ...armedModel, acknowledged: true }), /Confirm delete/);
+assert.match(modelRow({ ...NO_DELETE, armed: "model:/m/a.gguf" }), /Confirm delete/);
+assert.equal(click(rowTree(record, "model:/m/a.gguf"), "Delete"), true);
+assert.deepEqual(calls.splice(0), [["delete", "model:/m/a.gguf"]]);
+assert.match(source, /api\.deleteModel\(/);
+assert.match(source, /api\.deletePreset\(/);
+assert.match(source, /api\.setDefaultPreset\(/);
+assert.doesNotMatch(source, /String\(e\)/, "catches use errorText");
+// An incomplete model is deleted the same way, under its `model:<path>` key.
+const partial = { ...model("h.gguf"), incomplete: "missing shard 2 of 3" };
+const incompleteTree = elements(ModelListView(props({ ...record, incomplete: [partial] })));
+const incompleteItem = incompleteTree.find((el) => el.props?.["data-incomplete"] === "/m/h.gguf");
+click(incompleteItem, "Delete");
+assert.deepEqual(calls.splice(0), [["delete", "model:/m/h.gguf"]]);
+assert.match(html({ incomplete: [{ ...partial, downloading: true }] }), /It can be loaded or deleted once the download has finished/);
+// A setup whose model file is gone: its model row says so, with no fit and no file Delete.
+const gone = { name: "/m/x.gguf", path: "/m/x.gguf", size_bytes: 0, context_length: null, incomplete: "model file not found" };
+const goneRows = [...rows, row("model:/m/x.gguf", "model", gone), row("setup:p9", "setup", gone)];
+const goneHtml = html({ rows: goneRows, views: { ...views, "model:/m/x.gguf": v("setup", { text: "the model file is missing" }), "setup:p9": v("checking") } });
+assert.match(rowHtml(goneHtml, "model:/m/x.gguf"), /model file not found/);
+assert.doesNotMatch(rowHtml(goneHtml, "model:/m/x.gguf"), /Setup problem|>Delete</);
+assert.match(rowHtml(goneHtml, "setup:p9"), /Set as sign-in default/);
+assert.match(rowHtml(goneHtml, "setup:p9"), /model file not found/, "its setups carry the file's reason too, and no check state");
+assert.doesNotMatch(rowHtml(goneHtml, "setup:p9"), /checking fit/);
+// A row without a view yet shows size and format only.
+assert.match(rowHtml(html({ views: {} }), "model:/m/a.gguf"), /GGUF[\s\S]*4\.9 GB/);
+assert.match(html({ rows: [], incomplete: [] }), /No models yet/);
+
+// ModelList: views from the queue, the banner from them and the top card, and the download status.
+const launch = (ctx) => ({ args: [{ words: ["--ctx-size", String(ctx)] }] });
+const admit = { outcome: "admit", transient: false, blocks_save: false, headline: "", findings: [], actions: [], working: [], launch: launch(16384) };
+const setupRefusal = { ...admit, outcome: "refuse", launch: undefined, headline: "Setup", findings: [{ limit: "setup", text: "llama-server not found" }] };
+const answer = (check) => ({ check, error: null, revision: "r1", transientSince: null, checkedAt: 1 });
+const answers = { "model:/m/a.gguf": answer(admit), "setup:p1": answer(setupRefusal) };
+const queue = {
+  revision: () => "r1", answer: (id) => answers[id] ?? null, pending: () => false, subscribe: () => () => {},
+  recheck() {}, setConfigs() {}, setRevision() {}, hold() {}, idle: async () => {}, stop() {},
+};
+const listProps = (extra = {}) => ({ rows, queue, checksLaunches: true, selected: null, badges: {}, topView: null, runningRowId: null, switching: false,
+  incomplete: [], totalBytes: 40 * gb, onSelect() {}, onEdit() {}, onChanged() {}, ...extra });
+const list = renderToStaticMarkup(createElement(ModelList, listProps()));
+assert.match(rowHtml(list, "model:/m/a.gguf"), /✓ fits · context 16,384/);
+assert.match(rowHtml(list, "model:/m/b.gguf"), /checking fit…/, "a row with no answer yet is Checking");
+assert.equal(list.split("llama-server not found").length - 1, 1, "the one setup problem is the banner");
+assert.match(list, /\+ Download/);
+const topSetup = v("setup", { text: "port taken" });
+const mixed = renderToStaticMarkup(createElement(ModelList, listProps({ topView: topSetup })));
+assert.match(rowHtml(mixed, "setup:p1"), /Setup problem: llama-server not found/, "a top card with another setup problem leaves no banner");
+const free = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup })));
+assert.doesNotMatch(free, /fits|checking fit|llama-server not found/, "free Herd rows show size and format only");
+assert.equal(free.split("port taken").length - 1, 1, "free Herd shows the top card's setup problem once");
+assert.match(source, /\r?\n\s*<DownloadStatus \/>\r?\n/, "the download status is always mounted, with + Download closed or open");
+// The banner's Check again reads Checking again… while the top card it came from rechecks.
+const topPending = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup, queue: { ...queue, pending: (id) => id === "top" } })));
+assert.match(topPending, /Checking again…/);
+assert.doesNotMatch(free, /Checking again…/);
+
+// The container's handlers, called from the tree it renders, with every IPC call recorded.
+const ipc = [];
+let usage = [];
+globalThis.fixtureInvoke = async (command, args) => {
+  ipc.push({ command, args });
+  return command === "model_usage" ? usage : null;
+};
+/** The ModelListView element the container renders, found without rendering components. */
+function listView(node) {
+  if (Array.isArray(node)) return node.map(listView).find(Boolean);
+  if (!node || typeof node !== "object") return undefined;
+  if (node.type === ContainerView) return node.props;
+  return listView(node.props?.children);
+}
+let changed = 0;
+let listTree = null;
+function Probe(extra) {
+  listTree = ModelList(listProps({ onChanged: () => { changed += 1; }, ...extra }));
+  return listTree;
+}
+renderToStaticMarkup(createElement(Probe, {}));
+const viewProps = listView(listTree);
+// A model that setups name: the first click asks what names it, the second only acknowledges, the third deletes.
+usage = ["Long context"];
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [], "the additional confirmation for setups that name the model");
+assert.equal(changed, 0);
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/a.gguf" } }]);
+assert.equal(changed, 1, "Home reloads after a delete");
+// A model nothing names takes two clicks.
+usage = [];
+await viewProps.onDelete("model:/m/c.gguf");
+await viewProps.onDelete("model:/m/c.gguf");
+assert.deepEqual(ipc.splice(0).map((c) => c.command), ["model_usage", "delete_model"]);
+assert.equal(changed, 2);
+// A setup's first click only arms the inline confirmation; the second deletes it.
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0), [], "the first click shows the inline confirmation");
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0), [{ command: "delete_preset", args: { id: "p1" } }]);
+assert.equal(changed, 3);
+// Set as sign-in default.
+await viewProps.onSetDefault("setup:p1");
+assert.deepEqual(ipc.splice(0), [{ command: "set_default_preset", args: { id: "p1" } }]);
+assert.equal(changed, 4, "Home reloads after a default change");
+// A failed delete reloads nothing.
+globalThis.fixtureInvoke = async (command) => { ipc.push({ command }); throw "the preset store is locked"; };
+await viewProps.onDelete("setup:p1");
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0).map((c) => c.command), ["delete_preset"]);
+assert.equal(changed, 4);
+// A late model-usage answer never arms a Delete: not after a paths save, nor during a paths
+// operation. The list and its store come from one bundle.
+{
+  const together = await build({
+    absWorkingDir: root, stdin: { contents: 'export { ModelList, ModelListView } from "./src/components/home/ModelList.tsx"; export { useAppStore } from "./src/store/appStore.ts";', resolveDir: root, loader: "ts" },
+    bundle: true, write: false, platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+    plugins: [{ name: "stub-tauri-ipc", setup(builder) {
+      builder.onResolve({ filter: /^@tauri-apps\// }, ({ path }) => ({ path, namespace: "fixture" }));
+      builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+        contents: "export const invoke = (command, args) => globalThis.fixtureInvoke(command, args); export const listen = async () => () => {}; export const open = async () => {};",
+      }));
+    } }],
+  });
+  const mod = { exports: {} };
+  vm.runInThisContext(`(function (module, exports, require) {${together.outputFiles[0].text}\n})`, { filename: "model-list-entry.ts" })(mod, mod.exports, require);
+  const { ModelList: List, ModelListView: ListView, useAppStore: listStore } = mod.exports;
+  const findView = (node) => {
+    if (Array.isArray(node)) return node.map(findView).find(Boolean);
+    if (!node || typeof node !== "object") return undefined;
+    if (node.type === ListView) return node.props;
+    return findView(node.props?.children);
+  };
+  const pressable = () => {
+    let tree = null;
+    const P = () => { tree = List(listProps({ onChanged() {} })); return tree; };
+    renderToStaticMarkup(createElement(P));
+    return findView(tree);
+  };
+  const seen = [];
+  const pendingUsage = [];
+  globalThis.fixtureInvoke = (command, args) => {
+    seen.push(command);
+    if (command === "model_usage") return new Promise((resolve) => pendingUsage.push({ path: args.path, resolve }));
+    return Promise.resolve(null);
+  };
+  // a paths save while the answer is on its way
+  let viewP = pressable();
+  const first = viewP.onDelete("model:/m/a.gguf");
+  listStore.setState({ pathsRevision: listStore.getState().pathsRevision + 1 });
+  pendingUsage.shift().resolve([]);
+  await first;
+  await viewP.onDelete("model:/m/a.gguf");
+  assert.ok(!seen.includes("delete_model"), "an answer from before the paths save arms nothing");
+  // a paths operation under way when the answer comes
+  seen.length = 0;
+  viewP = pressable();
+  const during = viewP.onDelete("model:/m/c.gguf");
+  listStore.setState({ pathsBusy: true });
+  pendingUsage.shift().resolve([]);
+  await during;
+  listStore.setState({ pathsBusy: false });
+  await viewP.onDelete("model:/m/c.gguf");
+  pendingUsage.splice(0).forEach((p) => p.resolve([]));
+  assert.ok(!seen.includes("delete_model"), "an answer that lands during a paths operation arms nothing");
+  globalThis.fixtureInvoke = async () => null;
+}
+// Rechecks go to the queue: a row, and every setup problem with the top card's.
+const rechecked = [];
+const recheckQueue = { ...queue, recheck: (id) => rechecked.push(id) };
+renderToStaticMarkup(createElement(Probe, { queue: recheckQueue, topView: v("setup", { text: "llama-server not found" }) }));
+const recheckProps = listView(listTree);
+recheckProps.onRecheck("model:/m/d.gguf");
+recheckProps.onRecheckSetup();
+assert.deepEqual(rechecked, ["model:/m/d.gguf", "setup:p1", "top"]);
+console.log("model list: ok");

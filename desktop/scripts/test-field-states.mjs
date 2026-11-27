@@ -40,7 +40,7 @@ globalThis.fixtureInvoke = async (command, args) => { calls.push({ command, args
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 const fields = await load("src/lib/fieldStates.ts");
-const { reasonLine, proposalText, proposalHints, proposedValue, showsHerdDefaults, showsDefaultsNotice, herdDefaultState,
+const { reasonLine, proposalText, proposalHints, showsHerdDefaults, showsDefaultsNotice, herdDefaultState,
   blankFieldsNote, restartDiff, HERD_DEFAULT_LABEL, CHOSEN_LABEL, ENGINE_SELECTED } = fields;
 const { serverContext } = await load("src/lib/contextCapacity.ts");
 const { PROVENANCE_LABEL } = await load("src/lib/launchPolicy.ts");
@@ -65,8 +65,6 @@ assert.equal(reasonLine("y".repeat(300)), "y".repeat(300), "a reason at the limi
 const other = { ...chosen, option: "--parallel", values: ["2"], field: null };
 assert.deepEqual(proposalHints([chosen, other, { ...chosen, values: ["2048"] }]), { ctx_size: proposalText(chosen) });
 assert.deepEqual(proposalHints(undefined), {});
-assert.equal(proposedValue([other, chosen], "ctx_size"), "4096");
-assert.equal(proposedValue([other], "ctx_size"), null);
 
 // Gating: free Herd (no advisor that may replace defaults) shows nothing new.
 const defaults = { fields: { ctx_size: 8192 }, shipped: { ctx_size: 8192, n_gpu_layers: 99 }, notice: true };
@@ -134,10 +132,6 @@ const refused = { ...admit, outcome: "refuse", headline: "Example refusal." };
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: refused, context: RESTART_CONTEXT })),
   /If you restart the server now<\/div><div class="font-semibold">Example refusal\./);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refused })), /restart/);
-const { showsRestartPreview } = fields;
-assert.equal(showsRestartPreview(null), false);
-assert.equal(showsRestartPreview({ replaces_herd_defaults: false, checks_launches: false }), false, "free Herd checks nothing while a server runs");
-assert.equal(showsRestartPreview({ replaces_herd_defaults: false, checks_launches: true }), true);
 const { LlamaOptionsFields } = await load("src/components/LlamaOptionsFields.tsx");
 const fieldsHtml = (options) => renderToStaticMarkup(createElement(LlamaOptionsFields, { options, onChange() {}, onValidity() {}, note: "Note.", hints: proposalHints([chosen]) }));
 assert.match(fieldsHtml({}), /Chosen by a launch policy extension: 4096 — fits the example budget/);
@@ -220,12 +214,23 @@ const herd = read("../src/components/HerdDefaults.tsx");
 for (const call of ["api.keepSettingValue(field)", "api.restoreHerdDefault(field)", "api.dismissDefaultsNotice()"]) {
   assert.ok(herd.includes(call), `${call} is wired`);
 }
-for (const file of ["../src/components/HerdDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/Server.tsx", "../src/pages/Presets.tsx"]) {
+for (const file of ["../src/components/HerdDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/Home.tsx", "../src/components/home/TopCard.tsx", "../src/components/home/ModelList.tsx"]) {
   assert.doesNotMatch(read(file), /window\.confirm|\bconfirm\(/, `${file} confirms inline`);
 }
 const settingsPage = read("../src/pages/Settings.tsx");
 assert.match(settingsPage, /<HerdDefaultControl field="ctx_size"/);
 assert.match(settingsPage, /<HerdDefaultControl field="n_gpu_layers"/);
 assert.match(settingsPage, /<HerdDefaultsNotice \/>/);
-assert.match(read("../src/pages/Presets.tsx"), /hints=\{proposalHints\(formCheck\.decision\?\.applied\)\}/);
+assert.match(read("../src/components/home/TopCard.tsx"), /const hints = proposalHints\(check\?\.applied\);[\s\S]*<LlamaOptionsFields[^>]*hints=\{hints\}/,
+  "the top card shows each value its check chose");
+
+// Settings placeholders reload, and a mark of an admitted decision is a neutral note.
+assert.match(read("../src/components/LlamaOptionsFields.tsx"), /useEffect\([\s\S]*?getSettings[\s\S]*?settingsRevision/, "placeholders reload after a Settings change");
+const { IntField } = await load("src/components/IntField.tsx");
+const note = renderToStaticMarkup(createElement(IntField, { name: "ctx_size", bounds: { min: 0, max: 1048576 }, value: null, onChange() {}, onValidity() {}, mark: "Chosen automatically.", tone: "note" }));
+assert.match(note, /Chosen automatically\./);
+assert.doesNotMatch(note, /rose-/);
+assert.match(note, /aria-invalid="false"/);
+const error = renderToStaticMarkup(createElement(IntField, { name: "ctx_size", bounds: { min: 0, max: 1048576 }, value: null, onChange() {}, onValidity() {}, mark: "Too large." }));
+assert.match(error, /rose-/);
 console.log("field state checks passed");

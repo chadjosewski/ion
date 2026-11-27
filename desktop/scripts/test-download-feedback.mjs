@@ -16,7 +16,8 @@ function loadModule(code, scope = {}, mocks = {}) {
   vm.runInNewContext(compile(code), { ...scope, module, exports: module.exports, require: (id) => mocks[id] ?? require(id) });
   return module.exports;
 }
-const models = ts.createSourceFile("Models.tsx", read("../src/pages/Models.tsx"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const panel = ts.createSourceFile("DownloadPanel.tsx", read("../src/components/DownloadPanel.tsx"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const format = ts.createSourceFile("format.ts", read("../src/lib/format.ts"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const app = ts.createSourceFile("App.tsx", read("../src/App.tsx"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function find(source, predicate) {
   const found = [];
@@ -25,13 +26,14 @@ function find(source, predicate) {
   assert.equal(found.length, 1, "expected one production node");
   return found[0];
 }
-const initializer = (name) => find(models, (node) => ts.isVariableDeclaration(node) && node.name.getText(models) === name).initializer.getText(models);
+const initializer = (name) => find(panel, (node) => ts.isVariableDeclaration(node) && node.name.getText(panel) === name).initializer.getText(panel);
 const handler = (name, context) => vm.runInContext(compile(`(${initializer(name)})`), context);
 const downloadEffect = find(app, (node) => ts.isCallExpression(node) && node.expression.getText(app) === "useEffect" && node.arguments[0]?.getText(app).includes("events.onDownloadStarted"));
-const confirmEffect = find(models, (node) => ts.isCallExpression(node) && node.expression.getText(models) === "useEffect" && node.arguments[0]?.getText(models).includes("confirmationRevision.current += 1"));
-const confirmDependencies = confirmEffect.arguments[1].elements.map((node) => node.getText(models));
+const confirmEffect = find(panel, (node) => ts.isCallExpression(node) && node.expression.getText(panel) === "useEffect" && node.arguments[0]?.getText(panel).includes("confirmationRevision.current += 1"));
+const confirmDependencies = confirmEffect.arguments[1].elements.map((node) => node.getText(panel));
 assert.ok(confirmDependencies.includes("pathsRevision") && confirmDependencies.includes("pathsBusy"));
-const bytesFunction = find(models, (node) => ts.isFunctionDeclaration(node) && node.name?.text === "formatBytes").getText(models);
+const bytesFunction = find(format, (node) => ts.isFunctionDeclaration(node) && node.name?.text === "formatBytes").getText(format);
+assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /Server page/);
 
 function fixture({ llama = false } = {}) {
   const { useAppStore } = loadModule(read("../src/store/appStore.ts"), {}, {
@@ -45,6 +47,8 @@ function fixture({ llama = false } = {}) {
     isLlama: llama, pendingAll: null, cancelling: false, error: null,
     downloadRequest: { current: null }, confirmationRevision: { current: 0 },
     setDownload: useAppStore.getState().setDownload,
+    // One Error class for the fixtures, the handlers and errorText, so `instanceof Error` holds.
+    Error, errorText: loadModule(read("../src/lib/errorText.ts"), { Error }).errorText,
     setError: (value) => { context.error = value; },
     setPendingAll: (value) => { context.pendingAll = value; },
     setCancelling: (value) => { context.cancelling = value; },
@@ -64,7 +68,7 @@ function fixture({ llama = false } = {}) {
   const cleanup = vm.runInContext(compile(`(${downloadEffect.arguments[0].getText(app)})`), context)();
   const start = handler("handleStartDownload", context);
   const cancel = handler("handleCancelDownload", context);
-  const invalidateConfirmation = vm.runInContext(compile(`(${confirmEffect.arguments[0].getText(models)})`), context);
+  const invalidateConfirmation = vm.runInContext(compile(`(${confirmEffect.arguments[0].getText(panel)})`), context);
   const state = () => useAppStore.getState().download;
   function render() {
     const download = state();
@@ -106,6 +110,8 @@ await work;
 assert.equal(failure.state().status, "error");
 assert.match(failure.render(), /repository access denied/);
 assert.match(failure.render(), /Start download to retry/);
+// The status stays shown with the form closed, so it names + Download, the control that opens it.
+assert.match(failure.render(), /open \+ Download and use Start download to retry/);
 const failedId = failure.state().request_id;
 work = failure.start();
 assert.notEqual(failure.state().request_id, failedId);
@@ -124,6 +130,7 @@ for (const llama of [false, true]) {
   await pending;
   assert.equal(f.state().status, "cancelled");
   assert.match(f.render(), llama ? /resume retained partial files/ : /incomplete MLX files restart/);
+  assert.match(f.render(), /Open \+ Download and start the download again/);
 }
 const unregistered = fixture();
 work = unregistered.start();
@@ -132,7 +139,7 @@ await unregistered.cancel();
 assert.equal(unregistered.cancels.length, 20);
 assert.equal(unregistered.context.cancelling, false);
 assert.equal(unregistered.state().status, "downloading");
-assert.match(unregistered.render(), /Try Cancel download again/);
+assert.match(unregistered.render(), /The download is still preparing\. Try Cancel download again/);
 unregistered.requests[0].resolve({ status: "cancelled" });
 await work;
 assert.doesNotMatch(unregistered.render(), /Try Cancel download again/);

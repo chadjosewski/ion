@@ -182,6 +182,10 @@ export interface SignInServer {
   since: string;
 }
 
+/** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts Herd's own
+ *  engine key on the system clipboard and returns only this. */
+export type CopyKeyStatus = { status: "copied" | "own_key" | "no_key" };
+
 /** launch_recheck's answer: check an unchanged launch again when `key` changes. */
 export interface LaunchRecheck {
   key: string;
@@ -193,7 +197,7 @@ export interface LaunchRecheck {
 export interface LaunchPolicyFeatures {
   /** A registered advisor may replace Herd defaults: mark them and offer Keep. */
   replaces_herd_defaults: boolean;
-  /** A registered provider checks launches: the Server page then previews a restart. */
+  /** A registered provider checks launches: Home then checks every row and previews a switch. */
   checks_launches: boolean;
 }
 
@@ -245,6 +249,8 @@ export interface ControlDescriptor {
   default: unknown | null;
   restart: "needs_restart" | "next_request";
   provenance: Provenance | null;
+  /** A choice whose chosen option's label is the setup badge; absent means false. */
+  badge?: boolean;
 }
 
 export interface ControlGroup {
@@ -297,6 +303,9 @@ export interface LogEvent {
   id: number | null;
   stream: "stdout" | "stderr";
   message: string;
+  /** The line's number in Herd's log, from 1, given when the backend records it; windows order
+   *  and deduplicate lines by it. A clear does not reuse numbers. */
+  seq: number;
 }
 
 export interface DownloadProgress {
@@ -367,6 +376,19 @@ export interface Preset extends LlamaOptions {
 export interface PresetStore {
   presets: Preset[];
   default_id: string | null;
+  /** What the desktop app last started; absent before its first start. */
+  last_used?: LastUsed | null;
+}
+
+/** The launch options last started with one model. */
+export interface LaunchOptions extends LlamaOptions {}
+
+export interface LastUsed {
+  config: ServerConfig;
+  /** The saved setup that was started; it may name one deleted since. */
+  preset_id: string | null;
+  /** Keyed by model_path. */
+  per_model: Record<string, LaunchOptions>;
 }
 
 export interface Settings {
@@ -489,8 +511,9 @@ export const api = {
 
   getServerState: () => invoke<ServerState>("get_server_state"),
 
-  startServer: (config: ServerConfig, confirmed = false) =>
-    invoke<StartStatus>("start_server", { config, confirmed }),
+  /** A start records `config`, and `presetId` when a saved setup is started, as the last used. */
+  startServer: (config: ServerConfig, confirmed = false, presetId: string | null = null) =>
+    invoke<StartStatus>("start_server", { config, confirmed, presetId }),
 
   /** What a launch policy says about starting this config; changes nothing. With
    *  replacingCurrent, what a restart of the running server would choose. */
@@ -505,6 +528,10 @@ export const api = {
 
   /** Ends the sign-in task by the Stop task path and waits for its port to be free. */
   stopSignInServer: () => invoke<void>("stop_sign_in_server"),
+
+  /** Puts Herd's own engine key on the system clipboard for the chat page's key prompt, unless
+   *  the running launch passes its own key option or Herd has no key file yet. */
+  copyEngineKey: () => invoke<CopyKeyStatus>("copy_engine_key"),
 
   getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 
@@ -521,7 +548,7 @@ export const api = {
   listModels: () =>
     invoke<LocalModel[]>("list_models").then((all) => all.filter((m) => !m.incomplete)),
 
-  /** Every model on disk, incomplete split sets included (Models page). */
+  /** Every model on disk, incomplete split sets included (Home's model list). */
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
   deleteModel: (path: string) => invoke<void>("delete_model", { path }),
@@ -621,11 +648,22 @@ export const api = {
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),
   /** The last lines of the auto-start launcher's log, engine output included. */
   readAutostartLog: () => invoke<string[]>("read_autostart_log"),
+  /** The last 500 server log lines Herd's backend keeps, Herd's own lifecycle lines included, oldest first. */
+  serverLog: () => invoke<LogEvent[]>("server_log"),
+  /** Empties the kept server log; every window then receives `server://log-cleared`. */
+  clearServerLog: () => invoke<void>("clear_server_log"),
+  /** Opens the pop-out log window, or focuses it when it is already open. */
+  openLogWindow: () => invoke<void>("open_log_window"),
 };
 
 export const events = {
   onLog: (handler: (evt: LogEvent) => void): Promise<UnlistenFn> =>
     listen<LogEvent>("server://log", (e) => handler(e.payload)),
+
+  /** `through`: the clear covers every line numbered up to it; a line numbered above it was
+   *  recorded after the clear, whichever reaches the window first. */
+  onLogCleared: (handler: (through: number) => void): Promise<UnlistenFn> =>
+    listen<{ through: number }>("server://log-cleared", (e) => handler(e.payload.through)),
 
   onStarted: (handler: (state: ServerState) => void): Promise<UnlistenFn> =>
     listen<ServerState>("server://started", (e) => handler(e.payload)),

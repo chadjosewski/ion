@@ -500,6 +500,13 @@ pub(crate) fn shown_text(text: &str) -> String {
     }
 }
 
+/// `text` on one line as a person reads it: line breaks, control and format
+/// characters become spaces, and backslashes stay single, so a Windows path
+/// reads as written.
+pub(crate) fn plain_inline(text: &str) -> String {
+    text.chars().map(|c| if showable(c) { c } else { ' ' }).collect()
+}
+
 /// `text` as a log line or message shows it within a sentence: in full and
 /// unquoted, with each character that is not `showable` escaped as
 /// `char::escape_default` writes it (`\n`, `\u{202e}`), so it stays on one
@@ -628,7 +635,7 @@ fn setup_refusal(headline: &str, field: &str, value: Option<&str>, text: &str) -
 /// as written, so a Windows path reads as it does in Settings, and the text
 /// is cut to a finding's 500 characters with `…`.
 fn setup_text(text: &str) -> String {
-    let shown: String = text.chars().map(|c| if showable(c) { c } else { ' ' }).collect();
+    let shown = plain_inline(text);
     if shown.chars().count() <= 500 {
         return shown;
     }

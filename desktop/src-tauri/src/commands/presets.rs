@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Decision, ExtensionValues};
 use crate::{HerdError, HerdResult};
 
@@ -156,9 +158,59 @@ fn update_preset_at(
 pub struct PresetStore {
     pub presets: Vec<Preset>,
     pub default_id: Option<String>,
+    /// What the desktop app last started. A record this version cannot read
+    /// loads as `None`, so it never fails the store's load.
+    #[serde(default, deserialize_with = "lenient_last_used", skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<LastUsed>,
     /// Fields this version does not recognize, kept through every write.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The launch options of a `ServerConfig`, without its model and address.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct LaunchOptions {
+    #[serde(default)]
+    pub ctx_size: Option<u32>,
+    #[serde(default)]
+    pub n_gpu_layers: Option<i32>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
+    /// Launch policy extension values, keyed by extension id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: ExtensionValues,
+}
+
+impl LaunchOptions {
+    fn of(config: &ServerConfig) -> Self {
+        Self {
+            ctx_size: config.ctx_size,
+            n_gpu_layers: config.n_gpu_layers,
+            threads: config.threads,
+            extra_args: config.extra_args.clone(),
+            extensions: config.extensions.clone(),
+        }
+    }
+}
+
+/// The last configuration the desktop app started, and the options last
+/// started with each model. The sign-in launcher never writes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LastUsed {
+    pub config: ServerConfig,
+    /// The saved setup that was started, if any; it may name a deleted one.
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    /// Keyed by `model_path`.
+    #[serde(default)]
+    pub per_model: BTreeMap<String, LaunchOptions>,
+}
+
+fn lenient_last_used<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<LastUsed>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 // ========================================================================
@@ -223,10 +275,106 @@ fn mutate_store<T>(
 
 /// Settings uses this on a blocking worker; it owns the same lock as preset CRUD.
 pub(crate) fn clear_store() -> HerdResult<()> {
-    mutate_store(store_location, |store| {
-        *store = PresetStore::default();
+    clear_store_at(store_location)
+}
+
+/// "Clear all presets": the presets and the default go, and `last_used`
+/// stays without the setup it named.
+fn clear_store_at(location: impl FnOnce() -> HerdResult<(PathBuf, bool)>) -> HerdResult<()> {
+    mutate_store(location, |store| {
+        let last_used = store.last_used.take().map(|last| LastUsed { preset_id: None, ..last });
+        *store = PresetStore { last_used, ..PresetStore::default() };
         Ok(())
     })
+}
+
+/// Records `config` as the last started configuration, and its options as
+/// the ones last started with its model. Only the desktop app's start calls it.
+pub(crate) fn record_last_used(config: &ServerConfig, preset_id: Option<String>) -> HerdResult<()> {
+    record_last_used_at(store_location, config, preset_id)
+}
+
+/// The record keeps no engine API key: the extra arguments of its config
+/// and of every model's options lose `--api-key` with its value.
+fn record_last_used_at(
+    location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
+    config: &ServerConfig,
+    preset_id: Option<String>,
+) -> HerdResult<()> {
+    mutate_store(location, |store| {
+        let config = ServerConfig { extra_args: without_api_key(config.extra_args.clone()), ..config.clone() };
+        let mut per_model = store.last_used.take().map(|last| last.per_model).unwrap_or_default();
+        for options in per_model.values_mut() {
+            options.extra_args = without_api_key(options.extra_args.take());
+        }
+        per_model.insert(config.model_path.clone(), LaunchOptions::of(&config));
+        store.last_used = Some(LastUsed { config, preset_id, per_model });
+        Ok(())
+    })
+}
+
+/// How `word` carries the engine API key, in every spelling llama.cpp reads
+/// (`_` counts as `-` in a word that starts with `--`): `Some(true)` for the
+/// option alone, `--api-key` or `--api_key`, whose value is the next word;
+/// `Some(false)` for a word that holds the key itself, `--api-key=<key>` or a
+/// key glued on, as in `--api-key<key>`; `None` for any other word.
+/// `--api-key-file` and `--api_key_file`, alone or with `=<path>`, are `None`:
+/// they name a file, not a key.
+fn api_key_word(word: &str) -> Option<bool> {
+    let read = word.strip_prefix("--")?.replace('_', "-");
+    let name = read.split_once('=').map_or(read.as_str(), |(name, _)| name);
+    if name == "api-key-file" {
+        return None;
+    }
+    let rest = read.strip_prefix("api-key")?;
+    Some(rest.is_empty())
+}
+
+/// `extra` without the engine API key: each word `api_key_word` names, and
+/// the word after the option alone. Every other argument keeps its text,
+/// quotes included, and its order. Text without a key is returned as it is,
+/// and nothing left is `None`. Text the launch parser refuses is `None` too,
+/// since it might hide a key.
+fn without_api_key(extra: Option<String>) -> Option<String> {
+    use crate::engine::arguments::{parse_extra_args, split_words};
+    let text = extra?;
+    let words = parse_extra_args(&text, "the last started configuration").ok()?;
+    if !words.iter().any(|word| api_key_word(word).is_some()) {
+        return Some(text);
+    }
+    // Each argument's own text: it ends at the first whitespace where the
+    // text since its start splits, so not inside quotes or after a backslash.
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        if !c.is_whitespace() {
+            continue;
+        }
+        match split_words(&text[start..at]) {
+            Some(split) if split.is_empty() => start = at + c.len_utf8(),
+            Some(split) if split.len() == 1 => {
+                pieces.push((&text[start..at], split.into_iter().next()?));
+                start = at + c.len_utf8();
+            }
+            Some(_) => return None,
+            None => {}
+        }
+    }
+    if start < text.len() || pieces.iter().map(|(_, word)| word).ne(words.iter()) {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut pieces = pieces.into_iter();
+    while let Some((piece, word)) = pieces.next() {
+        match api_key_word(&word) {
+            Some(true) => {
+                pieces.next();
+            }
+            Some(false) => {}
+            None => kept.push(piece),
+        }
+    }
+    Some(kept.join(" ")).filter(|kept| !kept.is_empty())
 }
 
 fn new_id() -> String {
@@ -338,17 +486,20 @@ pub async fn update_preset(
 
 #[tauri::command]
 pub async fn delete_preset(id: String) -> HerdResult<()> {
-    tokio::task::spawn_blocking(move || {
-        mutate_store(store_location, |store| {
-            store.presets.retain(|p| p.id != id);
-            if store.default_id.as_ref() == Some(&id) {
-                store.default_id = store.presets.first().map(|p| p.id.clone());
-            }
-            Ok(())
-        })
+    tokio::task::spawn_blocking(move || delete_preset_at(store_location, &id))
+        .await
+        .map_err(|e| HerdError::System(format!("preset deletion stopped: {e}")))?
+}
+
+/// Deletes preset `id`; `last_used` stays as it is, even when it names `id`.
+fn delete_preset_at(location: impl FnOnce() -> HerdResult<(PathBuf, bool)>, id: &str) -> HerdResult<()> {
+    mutate_store(location, |store| {
+        store.presets.retain(|p| p.id != id);
+        if store.default_id.as_deref() == Some(id) {
+            store.default_id = store.presets.first().map(|p| p.id.clone());
+        }
+        Ok(())
     })
-    .await
-    .map_err(|e| HerdError::System(format!("preset deletion stopped: {e}")))?
 }
 
 #[tauri::command]
@@ -440,6 +591,140 @@ mod tests {
         let replaced: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "fancy"}))].into();
         update_preset_at(loc, "a".into(), "A2".into(), config, Some(replaced), false, |_| Ok(None)).unwrap();
         assert_eq!(read()["presets"][0]["extensions"]["example.policy"]["flavor"], "fancy");
+    }
+
+    fn config_for(model: &str, extra: serde_json::Value) -> ServerConfig {
+        let mut value = serde_json::json!({"model_path": model, "host": "127.0.0.1", "port": 8080});
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// The store at `path`, created when missing.
+    fn at(path: &Path) -> impl FnOnce() -> HerdResult<(PathBuf, bool)> + '_ {
+        move || Ok((path.to_path_buf(), true))
+    }
+
+    #[test]
+    fn last_used_records_config_and_per_model_options() {
+        let dir = TempDir::new("last-used");
+        let path = dir.path().join("presets.json");
+        let a = config_for("a.gguf", serde_json::json!({"ctx_size": 8192}));
+        let b = config_for("b.gguf", serde_json::json!({"threads": 4}));
+        record_last_used_at(at(&path), &a, None).unwrap();
+        record_last_used_at(at(&path), &b, Some("p1".into())).unwrap();
+        let last = load_store_at(&path, true).unwrap().last_used.unwrap();
+        assert_eq!(last.config.model_path, "b.gguf");
+        assert_eq!(last.preset_id.as_deref(), Some("p1"));
+        assert_eq!(last.per_model["a.gguf"].ctx_size, Some(8192));
+        assert_eq!(last.per_model["b.gguf"].threads, Some(4));
+    }
+
+    #[test]
+    fn last_used_survives_preset_writes_clears_and_old_files() {
+        let dir = TempDir::new("last-used-keep");
+        let path = dir.path().join("presets.json");
+        std::fs::write(&path, r#"{"presets":[],"default_id":null}"#).unwrap();
+        assert!(load_store_at(&path, false).unwrap().last_used.is_none(), "an old file loads");
+        record_last_used_at(at(&path), &config_for("a.gguf", serde_json::json!({})), Some("fixture".into())).unwrap();
+        create_preset_at(|| Ok((path.clone(), true)), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        assert!(load_store_at(&path, false).unwrap().last_used.is_some(), "a preset create keeps it");
+        clear_store_at(|| Ok((path.clone(), true))).unwrap();
+        let store = load_store_at(&path, false).unwrap();
+        assert!(store.presets.is_empty());
+        let last = store.last_used.expect("Clear all presets keeps the record");
+        assert_eq!(last.preset_id, None, "but forgets the cleared setup");
+    }
+
+    #[test]
+    fn deleting_one_preset_keeps_last_used() {
+        let dir = TempDir::new("last-used-delete");
+        let path = dir.path().join("presets.json");
+        create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        record_last_used_at(at(&path), &config_for("a.gguf", serde_json::json!({"ctx_size": 4096})), Some("fixture".into())).unwrap();
+        delete_preset_at(at(&path), "fixture").unwrap();
+        let store = load_store_at(&path, false).unwrap();
+        assert!(store.presets.is_empty() && store.default_id.is_none(), "the preset is gone");
+        let last = store.last_used.expect("deleting a preset keeps the record");
+        assert_eq!(last.config.model_path, "a.gguf");
+        assert_eq!(last.preset_id.as_deref(), Some("fixture"), "Home ignores an id that names no preset");
+        assert_eq!(last.per_model["a.gguf"].ctx_size, Some(4096));
+    }
+
+    #[test]
+    fn last_used_drops_the_api_key_and_keeps_every_other_argument() {
+        let kept = r#"--chat-template-kwargs '{"enable_thinking":false}' --api-key-file "/k/engine key""#;
+        for (extra, recorded) in [
+            ("--alias x --api-key sk-one --ctx-shift".to_string(), Some("--alias x --ctx-shift".to_string())),
+            (format!("--api-key=sk-two {kept}"), Some(kept.to_string())),
+            (format!("{kept} --api-key \"sk three\" -c 4"), Some(format!("{kept} -c 4"))),
+            ("-c 4 --api-key".to_string(), Some("-c 4".to_string())),
+            ("--api-key sk-four".to_string(), None),
+            ("--api-key=sk-five --api-key sk-six".to_string(), None),
+            // Every other spelling llama.cpp reads: the underscore, `=` and a glued value.
+            ("--alias x --api_key sk-seven -c 4".to_string(), Some("--alias x -c 4".to_string())),
+            ("--api_key=sk-eight -c 4".to_string(), Some("-c 4".to_string())),
+            ("-c 4 --api-keysk-nine".to_string(), Some("-c 4".to_string())),
+            ("--api_keysk-ten -c 4".to_string(), Some("-c 4".to_string())),
+            ("--api-keysk=eleven".to_string(), None),
+            // The key file options hold a path, not a key, in every spelling.
+            ("--api_key_file /k --api_key sk-twelve".to_string(), Some("--api_key_file /k".to_string())),
+            ("--api-key-file=/k --api-key=sk-thirteen".to_string(), Some("--api-key-file=/k".to_string())),
+            ("--api_key_file=/k --api-keysk-fourteen".to_string(), Some("--api_key_file=/k".to_string())),
+        ] {
+            assert_eq!(without_api_key(Some(extra.clone())), recorded, "{extra}");
+        }
+        for unchanged in [
+            None,
+            Some(String::new()),
+            Some(format!("  --alias  'a b'   {kept} ")),
+            Some("--api_key_file /k  --api-key-file=/j".to_string()),
+        ] {
+            assert_eq!(without_api_key(unchanged.clone()), unchanged, "a config without a key is unchanged");
+        }
+
+        let dir = TempDir::new("last-used-key");
+        let path = dir.path().join("presets.json");
+        // A model's options recorded before keys were dropped.
+        fs::write(&path, r#"{"presets":[],"default_id":null,"last_used":{"config":{"model_path":"old.gguf","host":"127.0.0.1","port":8080,"extra_args":"--api-key sk-old -c 2"},"preset_id":null,"per_model":{"old.gguf":{"extra_args":"--api-key sk-old -c 2"}}}}"#).unwrap();
+        let started = config_for("a.gguf", serde_json::json!({"extra_args": format!("--alias x --api-key=sk-new {kept}")}));
+        record_last_used_at(at(&path), &started, None).unwrap();
+        let last = load_store_at(&path, false).unwrap().last_used.unwrap();
+        let expected = format!("--alias x {kept}");
+        assert_eq!(last.config.extra_args.as_deref(), Some(expected.as_str()));
+        assert_eq!(last.per_model["a.gguf"].extra_args.as_deref(), Some(expected.as_str()));
+        assert_eq!(last.per_model["old.gguf"].extra_args.as_deref(), Some("-c 2"), "every per_model entry");
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(!file.contains("sk-"), "no key reaches the file: {file}");
+        assert_eq!(started.extra_args.as_deref(), Some(format!("--alias x --api-key=sk-new {kept}").as_str()), "the started config is not changed");
+    }
+
+    #[test]
+    fn a_malformed_last_used_record_reads_as_none_and_the_store_still_loads() {
+        let dir = TempDir::new("last-used-malformed");
+        let path = dir.path().join("presets.json");
+        let preset = r#"{"id":"a","name":"A","model_path":"/m/a.gguf","host":"127.0.0.1","port":8080,"created_at":1}"#;
+        for bad in [
+            r#""not a record""#,
+            r#"{"preset_id":null,"per_model":{}}"#,
+            r#"{"config":{"model_path":"/m/a.gguf","host":"127.0.0.1","port":8080},"preset_id":null,"per_model":{"/m/a.gguf":{"ctx_size":"big"}}}"#,
+            r#"{"config":{"model_path":"/m/a.gguf","host":"127.0.0.1","port":"x"},"preset_id":null,"per_model":{}}"#,
+            "null",
+        ] {
+            fs::write(&path, format!(r#"{{"presets":[{preset}],"default_id":"a","last_used":{bad}}}"#)).unwrap();
+            let store = load_store_at(&path, false).unwrap_or_else(|e| panic!("{bad}: {e}"));
+            assert!(store.last_used.is_none(), "{bad}");
+            assert_eq!((store.presets.len(), store.default_id.as_deref()), (1, Some("a")), "{bad}");
+            assert!(!store.other.contains_key("last_used"), "{bad}: not kept as an unknown field");
+        }
+        // The next write replaces the bad record.
+        record_last_used_at(at(&path), &config_for("/m/a.gguf", serde_json::json!({})), None).unwrap();
+        assert_eq!(load_store_at(&path, false).unwrap().last_used.unwrap().config.model_path, "/m/a.gguf");
+    }
+
+    #[test]
+    fn a_store_without_last_used_serializes_as_before() {
+        let store: PresetStore = serde_json::from_str(r#"{"presets":[],"default_id":null}"#).unwrap();
+        assert_eq!(serde_json::to_value(&store).unwrap(), serde_json::json!({"presets":[],"default_id":null}));
     }
 
     #[test]

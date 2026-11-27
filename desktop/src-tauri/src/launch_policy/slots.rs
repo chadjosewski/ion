@@ -69,7 +69,7 @@ pub trait Admission: Provider {
     /// the default changes nothing.
     ///
     /// The desktop asks while Herd runs a server, as it checks launches then
-    /// (a preset form, and the Server page's preview of a restart). Release
+    /// (Home's rows and its preview of a switch). Release
     /// builds abort on a panic, which ends Herd and the server it runs, so
     /// neither this nor any other provider method may panic.
     fn recheck_token(&self) -> Option<u64> {
@@ -438,7 +438,7 @@ impl EndSignal {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ControlScope {
-    /// With a launch: the Server page and presets.
+    /// With a launch: Home's Options, for a model or a saved setup.
     Launch,
     /// In Settings.
     Settings,

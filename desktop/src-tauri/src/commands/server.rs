@@ -10,6 +10,7 @@ use tokio::net::TcpSocket;
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch, Mutex};
 
+use crate::commands::server_log;
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
@@ -56,6 +57,9 @@ const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
 // Allow the 15-second help probe to finish and report its own outcome,
 // with bounded headroom for path resolution and command preparation.
 pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a Start whose server has started waits for its `last_used`
+/// record, so a presets file on a path that hangs cannot hold the Start.
+const LAST_USED_DEADLINE: Duration = Duration::from_secs(2);
 
 const PREPARE_TIMED_OUT: &str =
     "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
@@ -100,6 +104,9 @@ pub struct LogEvent {
     pub id: Option<u64>,
     pub stream: String, // "stdout" | "stderr"
     pub message: String,
+    /// The line's place in Herd's log, from 1: the log buffer numbers each line as it records it,
+    /// so windows order and deduplicate lines by it. A clear does not reuse numbers. 0 until recorded.
+    pub seq: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -444,6 +451,7 @@ pub async fn start_server(
     state: State<'_, AppState>,
     config: ServerConfig,
     confirmed: Option<bool>,
+    preset_id: Option<String>,
 ) -> HerdResult<StartStatus> {
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
@@ -495,12 +503,13 @@ pub async fn start_server(
     }
 
     for note in &resolved.notes {
-        let _ = app.emit(
-            "server://log",
+        server_log::push(
+            &app,
             LogEvent {
                 id: None,
                 stream: "stdout".into(),
                 message: crate::engine::launch::note_line(note),
+                seq: 0,
             },
         );
     }
@@ -557,6 +566,7 @@ pub async fn start_server(
         exited,
     });
     let _ = app.emit("server://started", slot.snapshot());
+    server_log::push(&app, server_log::herd_event(Some(id), "server process started"));
     // Publish lifecycle ownership before output can arrive at the frontend.
     spawn_log_reader(app.clone(), id, "stdout", stdout);
     spawn_log_reader(app.clone(), id, "stderr", stderr);
@@ -565,8 +575,27 @@ pub async fn start_server(
     if let Some(watches) = watches {
         spawn_watch_stop(app.clone(), id, watches);
     }
-    spawn_readiness_probe(app, state.server.clone(), id, config);
+    spawn_readiness_probe(app.clone(), state.server.clone(), id, config.clone());
+    // The server has started, so a record that cannot be written costs only Home's memory of it.
+    let record = move || crate::commands::presets::record_last_used(&config, preset_id);
+    if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
+        emit_server_log(&app, id, "stderr", line);
+    }
     Ok(StartStatus::Started)
+}
+
+/// Runs `record` on a blocking thread for at most `limit`, and gives the
+/// `[herd]` log line for a record that failed or did not finish in time. A
+/// late record still finishes in the background.
+async fn last_used_failure(limit: Duration, record: impl FnOnce() -> HerdResult<()> + Send + 'static) -> Option<String> {
+    let detail = match tokio::time::timeout(limit, tokio::task::spawn_blocking(record)).await {
+        Ok(Ok(Ok(()))) => return None,
+        Ok(Ok(Err(e))) => e.detail(),
+        Ok(Err(e)) => format!("last-used record stopped: {e}"),
+        Err(_) => format!("the presets file did not answer within {limit:?}."),
+    };
+    let detail = crate::launch_policy::decision::plain_inline(&detail);
+    Some(format!("[herd] Could not record the last started configuration: {detail}"))
 }
 
 /// Stops server `id` for the first stop its watches ask for, or that Herd
@@ -992,7 +1021,7 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
         let Some(ticket) = ticket else {
             return Ok(());
         };
-        let _ = app.emit("server://stopping", slot.snapshot());
+        emit_stopping(app, &slot);
         ticket
     };
     let mut exited = ticket.exited;
@@ -1027,8 +1056,17 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
     if !slot.fail_stop(ticket.id, message.clone()) {
         return Ok(());
     }
-    let _ = app.emit("server://stopping", slot.snapshot());
+    emit_stopping(app, &slot);
     Err(HerdError::Server(message))
+}
+
+/// Sends `server://stopping` with the slot's state, then Herd's log line: the
+/// stop's error once it has given up, else "stopping server".
+fn emit_stopping(app: &AppHandle, slot: &ServerSlot) {
+    let state = slot.snapshot();
+    let _ = app.emit("server://stopping", &state);
+    let message = state.stop_error.as_deref().unwrap_or("stopping server");
+    server_log::push(app, server_log::herd_event(Some(state.id), message));
 }
 
 async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> bool {
@@ -1076,17 +1114,31 @@ fn spawn_exit_watcher(
             end.signal();
         }
         let _ = exited_tx.send(true);
-        let _ = app.emit(
-            "server://exited",
-            ExitEvent {
-                id,
-                code,
-                signal,
-                message: describe_exit(code, signal, stop_requested, force_killed),
-                stop_reason: slot.last_stop_reason(id),
-            },
-        );
+        let exit = ExitEvent {
+            id,
+            code,
+            signal,
+            message: describe_exit(code, signal, stop_requested, force_killed),
+            stop_reason: slot.last_stop_reason(id),
+        };
+        let _ = app.emit("server://exited", &exit);
+        for line in exit_lines(&exit) {
+            server_log::push(&app, server_log::herd_event(Some(id), &line));
+        }
     });
+}
+
+/// Herd's log lines for an exit: how it ended, then who stopped it when a stop reason is recorded.
+fn exit_lines(exit: &ExitEvent) -> Vec<String> {
+    let mut lines = vec![format!("server process {}", exit.message)];
+    if let Some(reason) = &exit.stop_reason {
+        lines.push(if reason.source.as_deref() == Some("herd") {
+            format!("stopped by Herd: {}", reason.headline)
+        } else {
+            format!("stopped by a launch policy extension: {}", reason.headline)
+        });
+    }
+    lines
 }
 
 /// Stops the owned child and reaps it. A graceful stop on Unix sends SIGTERM
@@ -1229,6 +1281,7 @@ fn spawn_readiness_probe(
                 let mut slot = slot.lock().await;
                 if slot.mark_ready(id) {
                     let _ = app.emit("server://ready", slot.snapshot());
+                    server_log::push(&app, server_log::herd_event(Some(id), "server ready"));
                 }
             }
             ReadyEnd::Failed => {
@@ -1241,12 +1294,13 @@ fn spawn_readiness_probe(
 }
 
 fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
-    let _ = app.emit(
-        "server://log",
+    server_log::push(
+        app,
         LogEvent {
             id: Some(id),
             stream: stream.to_owned(),
             message,
+            seq: 0,
         },
     );
 }
@@ -2020,6 +2074,16 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_logs_how_it_ended_and_who_stopped_it() {
+        let exit = |stop_reason| ExitEvent { id: 1, code: Some(0), signal: None, message: "exited with code 0".into(), stop_reason };
+        assert_eq!(exit_lines(&exit(None)), ["server process exited with code 0"]);
+        let herd = StopReason { source: Some("herd".into()), ..StopReason::new("The engine cannot serve.") };
+        assert_eq!(exit_lines(&exit(Some(herd))), ["server process exited with code 0", "stopped by Herd: The engine cannot serve."]);
+        let provider = StopReason { source: Some("example.watch".into()), ..StopReason::new("Example stop.") };
+        assert_eq!(exit_lines(&exit(Some(provider)))[1], "stopped by a launch policy extension: Example stop.");
+    }
+
+    #[test]
     fn describe_exit_reports_codes_and_signals() {
         assert_eq!(
             describe_exit(Some(0), None, false, false),
@@ -2110,6 +2174,30 @@ mod tests {
         assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Free);
         // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it.
         assert_eq!(bind_probe("192.0.2.1", port).await, BindProbe::NotHere);
+    }
+
+    #[tokio::test]
+    async fn a_last_used_record_that_hangs_is_logged_at_its_deadline() {
+        assert_eq!(LAST_USED_DEADLINE, Duration::from_secs(2));
+        const PREFIX: &str = "[herd] Could not record the last started configuration: ";
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let asked = std::time::Instant::now();
+        let line = last_used_failure(Duration::from_millis(100), move || {
+            let _ = parked.recv();
+            Ok(())
+        })
+        .await;
+        assert!(asked.elapsed() < Duration::from_secs(2), "the deadline returns: {:?}", asked.elapsed());
+        // The runtime waits for its blocking threads when the test ends.
+        release.send(()).unwrap();
+        let line = line.expect("a timed-out record is logged");
+        assert!(line.starts_with(PREFIX) && line.contains("did not answer"), "{line}");
+        assert_eq!(last_used_failure(LAST_USED_DEADLINE, || Ok(())).await, None, "a written record logs nothing");
+        let failed = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System("cannot write\nforged".into()))).await.unwrap();
+        assert!(failed.starts_with(&format!("{PREFIX}cannot write")) && !failed.contains('\n'), "{failed}");
+        // The log line is read by a person: a Windows path keeps its single backslashes.
+        let path = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System(r"cannot write D:\h\presets.json".into()))).await.unwrap();
+        assert_eq!(path, format!(r"{PREFIX}cannot write D:\h\presets.json"));
     }
 
     #[tokio::test]

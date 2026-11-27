@@ -25,7 +25,7 @@ than qualify the earlier Windows Core revision as evidence for the new work.
 | Workflow | Windows and Linux coverage |
 | --- | --- |
 | Download feedback | Shared request IDs, persistent preparing/progress/final states, failure/retry guidance and cancellation isolation apply through Models, IPC, event handling and the Rust downloader. |
-| Context metadata | Shared GGUF parsing supplies model context and supported cache metadata; Models and Server show model context, configured server context and advisory memory fit separately. |
+| Context metadata | Shared GGUF parsing supplies model context and supported cache metadata; Models and Server show model context, configured server context and advisory memory fit separately. (Home has since replaced both pages and shows no memory-fit estimate.) |
 | Memory guidance | Supported single-discrete-GPU configurations use GPU memory separately from system RAM. Unknown, integrated-GPU and multi-GPU placement remains explicitly unavailable; capacities are not summed to invent an estimate. Active-server states suppress the pre-load estimate. |
 | Chat access | Windows/Linux preserve llama.cpp's **Open chat** action. The MLX connection panel and same-Mac/no-inbound-key guidance apply only to MLX. |
 | Window interaction | Windows/Linux retain native decorations and dragging. The overlay spacers and custom drag regions apply only to macOS. |
