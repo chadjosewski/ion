@@ -69,6 +69,8 @@ function placeLogLine(logs: LogLine[], line: LogLine): LogLine[] {
     for (let prev = logs[at - 1]?.seq; prev !== undefined && prev > line.seq; prev = logs[at - 1]?.seq) at--;
     if (at > 0 && logs[at - 1].seq === line.seq) return logs;
     if (at === 0 && logs.length >= MAX_LOG_LINES) return logs;
+    // A line placed before later ones takes no later time than theirs, so times never run backwards.
+    if (at < logs.length && line.ts > logs[at].ts) line = { ...line, ts: logs[at].ts };
   }
   const next = [...logs.slice(0, at), line, ...logs.slice(at)];
   return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;

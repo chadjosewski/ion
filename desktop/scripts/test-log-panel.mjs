@@ -102,6 +102,8 @@ live.log(ev(18, "r"));
 live.log(ev(17, "q"));
 live.log(ev(16, "p")); // a line shown already
 assert.deepEqual(shownMessages(), ["k", "l", "m", "n", "o", "p", "q", "r"], "a late line is placed by its number, a repeat is dropped");
+const placedTimes = store().logs.map((l) => l.ts);
+assert.ok(placedTimes.every((t, i) => i === 0 || placedTimes[i - 1] <= t), `a placed line takes no later time than the lines after it: ${placedTimes}`);
 // the same text twice is two lines, because each has its own number
 store().clearLogs();
 live = holdLiveLog(storeAppend, tick);
