@@ -22,7 +22,7 @@ Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-li
 | Subprocess mgmt | `tokio::process::Command`, platform process helpers | Supervises MLX or llama.cpp; Windows engines use Job Object containment |
 | HF downloads | `reqwest` streaming + `futures-util` | Shared Settings token, optional auth for public repos, GGUF resume, cancellation and progress events |
 | Hardware detect | `sysinfo`, platform probes, Windows NVIDIA CSV/CIM | CPU/system RAM and separate discrete GPU capacity; bounded cached NVIDIA probe, names-only CIM fallback |
-| IPC events | Tauri `emit()` | `server://log`, `server://started`, `server://exited`, `download://*` |
+| IPC events | Tauri `emit()` | `server://log`, `server://log-cleared { through }`, `server://started`, `server://exited`, `download://*` |
 
 ## Project Structure
 
@@ -43,7 +43,7 @@ aia-herd/
 │   │   ├── components/           # Sidebar, HardwareLine, LogPanel, home/ (TopCard, ModelList)
 │   │   └── pages/                # Home, Doctor, Settings, LogWindow (pop-out log)
 │   └── src-tauri/                # Rust backend
-│       ├── Cargo.toml            # tauri, tokio, reqwest, sysinfo, dirs, futures-util
+│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, tokio, reqwest, sysinfo, dirs, futures-util
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer
 │       ├── capabilities/default.json
@@ -53,7 +53,7 @@ aia-herd/
 │           ├── launch_policy/    # Launch policy extension surface: slots, decisions, admission
 │           ├── launcher.rs       # Shared --serve-preset dispatch before Tauri
 │           ├── task.rs           # Per-user Windows Task Scheduler ownership and controls
-│           └── commands/         # system, server, models, doctor, presets, settings
+│           └── commands/         # system, server, server_log, models, doctor, presets, settings, chat_key, policy
 │
 ├── docs/                         # Desktop contracts, SDDs (sdd/), history.md (timeline, known issues)
 ├── mac/                          # Legacy Apple Silicon / MLX shell TUI (docs/legacy-shell-tuis.md)
