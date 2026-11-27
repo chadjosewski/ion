@@ -20,6 +20,9 @@ export interface LogLine {
   ts: number;
   stream: "stdout" | "stderr";
   message: string;
+  /** The backend's number for the line (`LogEvent.seq`): `appendLog` places a line by it and
+   *  drops one it already holds. */
+  seq?: number;
 }
 
 export interface DownloadState {
@@ -55,6 +58,21 @@ export function formatEndpoint(host: string, port: number): string {
 }
 
 const MAX_LOG_LINES = 500;
+
+/** `logs` with `line` placed by its number after the last line numbered below it, keeping the
+ *  last `MAX_LOG_LINES`. Two reader threads can send their lines in another order than the backend
+ *  numbered them. A line without a number goes at the end. `logs` itself comes back when the line
+ *  is already there, or when it is older than every line of a full log. */
+function placeLogLine(logs: LogLine[], line: LogLine): LogLine[] {
+  let at = logs.length;
+  if (line.seq !== undefined) {
+    for (let prev = logs[at - 1]?.seq; prev !== undefined && prev > line.seq; prev = logs[at - 1]?.seq) at--;
+    if (at > 0 && logs[at - 1].seq === line.seq) return logs;
+    if (at === 0 && logs.length >= MAX_LOG_LINES) return logs;
+  }
+  const next = [...logs.slice(0, at), line, ...logs.slice(at)];
+  return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;
+}
 
 const PHASE_ORDER: Record<ServerPhase, number> = {
   starting: 0,
@@ -249,8 +267,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Readers can drain final errors after exit; retain the current engine's
       // output, but never accept output from a replaced generation.
       if (line.server_id !== undefined && line.server_id !== s.server.id) return s;
-      const next = s.logs.length >= MAX_LOG_LINES ? s.logs.slice(-MAX_LOG_LINES + 1) : s.logs;
-      return { logs: [...next, line], servingDiagnostics:
+      const logs = placeLogLine(s.logs, line);
+      if (logs === s.logs) return s;
+      return { logs, servingDiagnostics:
         line.server_id !== undefined && s.server.phase !== "stopped" && s.platform?.engine === "llamacpp"
           ? updateServingDiagnostics(s.servingDiagnostics, line.message, line.ts)
           : s.servingDiagnostics };

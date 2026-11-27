@@ -3,39 +3,25 @@ import type { LogLine } from "../store/appStore";
 
 /** A `server://log` event as a store line, stamped `ts`. */
 export function logLine(evt: LogEvent, ts: number): LogLine {
-  return { server_id: evt.id ?? undefined, ts, stream: evt.stream, message: evt.message };
-}
-
-function sameEvent(a: LogEvent, b: LogEvent): boolean {
-  return a.id === b.id && a.stream === b.stream && a.message === b.message;
-}
-
-/** How many lines at the end of `backlog` are among the first lines in `held`. A window
- *  subscribes before it reads the backlog, so the lines both have are the backlog's last and the
- *  held lines' first; the longest such match is taken. */
-export function backlogOverlap(backlog: LogEvent[], held: LogEvent[]): number {
-  for (let s = held.length; s > 0; s--) {
-    const n = Math.min(s, backlog.length);
-    if (n === 0) return 0;
-    let same = true;
-    for (let j = 1; j <= n && same; j++) same = sameEvent(held[s - j], backlog[backlog.length - j]);
-    if (same) return n;
-  }
-  return 0;
+  return { server_id: evt.id ?? undefined, ts, stream: evt.stream, message: evt.message, seq: evt.seq };
 }
 
 /** Live `server://log` events held while a window reads the backlog. Without the hold, lines
- *  that arrive during the read would land above the older history, and those that reached the
- *  backend before its snapshot would show twice. */
+ *  that arrive during the read would land above the older history. Lines are told apart and
+ *  ordered by their backend number (`seq`), never by their text. */
 export interface LiveLog {
-  /** A live event: held until `release`, then appended as it arrives. */
+  /** A live event: held until `release`, then appended as it arrives; the store places it by
+   *  its number and drops one it already shows. */
   log(evt: LogEvent): void;
   /** A `server://log-cleared` event during the hold: the lines held so far, and the backlog read
-   *  for them, are dropped; the lines held after it are the whole log. */
+   *  for them, are dropped; the lines held after it are the whole log. After the hold the store's
+   *  own clear resets the shown lines. */
   cleared(): void;
-  /** Ends the hold: appends the backlog's lines that were not held, stamped with the first held
-   *  line's time (else the load time), then the held lines with their arrival times, and from
-   *  then on appends live events directly. Later calls do nothing. */
+  /** Ends the hold: appends the backlog and the held lines merged by number, each number once.
+   *  Held lines keep their arrival times, raised to the line before when they arrived out of
+   *  order; a backlog line takes the time of the line before it, or of the first held line (else
+   *  the load time), so times never run backwards. From then
+   *  on live events are appended directly. Later calls do nothing. */
   release(backlog: LogEvent[]): void;
 }
 
@@ -56,13 +42,15 @@ export function holdLiveLog(append: (line: LogLine) => void, now: () => number =
       if (!held) return;
       const lines = held;
       held = null;
-      const older = clearedWhileHeld
-        ? []
-        : backlog.slice(0, backlog.length - backlogOverlap(backlog, lines.map((l) => l.evt)));
-      // Older lines are stamped no later than the first held line, so times never run backwards.
-      const ts = lines.length ? lines[0].ts : now();
-      for (const evt of older) append(logLine(evt, ts));
-      for (const { evt, ts: arrived } of lines) append(logLine(evt, arrived));
+      const merged = new Map<number, { evt: LogEvent; ts?: number }>();
+      if (!clearedWhileHeld) for (const evt of backlog) merged.set(evt.seq, { evt });
+      for (const line of lines) merged.set(line.evt.seq, line);
+      // Held lines are in arrival order, so the first is the earliest.
+      let ts = lines.length ? lines[0].ts : now();
+      for (const line of [...merged.values()].sort((a, b) => a.evt.seq - b.evt.seq)) {
+        ts = Math.max(ts, line.ts ?? ts);
+        append(logLine(line.evt, ts));
+      }
     },
   };
 }

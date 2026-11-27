@@ -299,6 +299,9 @@ export interface LogEvent {
   id: number | null;
   stream: "stdout" | "stderr";
   message: string;
+  /** The line's number in Herd's log, from 1, given when the backend records it; windows order
+   *  and deduplicate lines by it. A clear does not reuse numbers. */
+  seq: number;
 }
 
 export interface DownloadProgress {

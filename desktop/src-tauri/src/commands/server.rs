@@ -104,6 +104,9 @@ pub struct LogEvent {
     pub id: Option<u64>,
     pub stream: String, // "stdout" | "stderr"
     pub message: String,
+    /// The line's place in Herd's log, from 1: the log buffer numbers each line as it records it,
+    /// so windows order and deduplicate lines by it. A clear does not reuse numbers. 0 until recorded.
+    pub seq: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -506,6 +509,7 @@ pub async fn start_server(
                 id: None,
                 stream: "stdout".into(),
                 message: crate::engine::launch::note_line(note),
+                seq: 0,
             },
         );
     }
@@ -1296,6 +1300,7 @@ fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
             id: Some(id),
             stream: stream.to_owned(),
             message,
+            seq: 0,
         },
     );
 }

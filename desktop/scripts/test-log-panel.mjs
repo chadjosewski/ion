@@ -46,7 +46,7 @@ assert.equal(panelOpen(server("ready"), 3, false), false);
 // the backlog loads into the store
 useAppStore.getState().clearLogs();
 const append = useAppStore.getState().appendLog;
-await loadLogBacklog({ serverLog: async () => [{ id: null, stream: "stdout", message: "[herd] server ready" }, { id: null, stream: "stderr", message: "E failed" }] }, append, () => 7);
+await loadLogBacklog({ serverLog: async () => [{ id: null, stream: "stdout", message: "[herd] server ready", seq: 1 }, { id: null, stream: "stderr", message: "E failed", seq: 2 }] }, append, () => 7);
 assert.equal(useAppStore.getState().logs.length, 2);
 assert.equal(useAppStore.getState().logs[0].ts, 7);
 // a cleared log empties the store, and App.tsx wires the event to it
@@ -64,69 +64,89 @@ assert.equal(classifyLine("[herd] server ready", "llamacpp"), "ok");
 assert.equal(classifyLine("E failed to load model", "llamacpp"), "error");
 assert.doesNotMatch(read("../src/App.tsx"), /\[herd\]/, "lifecycle lines come from the backend");
 assert.match(read("../src/components/LogPanel.tsx"), /readAutostartLog/);
-// live lines that arrive while the backlog loads are held, so each line shows once and in order
+// live lines that arrive while the backlog loads are held, then merged with it by number
 const { holdLiveLog } = await load("src/lib/serverLog.ts");
-const ev = (message, id = null) => ({ id, stream: "stdout", message });
+const ev = (seq, message, id = null) => ({ id, stream: "stdout", message, seq });
 const backlogOf = (lines) => ({ serverLog: async () => lines });
-let shown = [];
-const record = (line) => shown.push(line);
-const messages = () => shown.map((l) => l.message);
+const store = () => useAppStore.getState();
+const storeAppend = (line) => store().appendLog(line);
+const shownMessages = () => store().logs.map((l) => l.message);
 let clock = 100;
 const tick = () => clock++;
-let live = holdLiveLog(record, tick);
-live.log(ev("b")); // reached the backend before its snapshot, so the backlog has it too
-live.log(ev("c")); // after the snapshot
-const loading = loadLogBacklog(backlogOf([ev("a"), ev("b")]), record, tick, live);
-live.log(ev("d")); // while the backlog read is in flight
+// held [h1, h2], backlog [a, h1, h2, L], then L live: L was recorded before the snapshot and sent after it
+store().clearLogs();
+let live = holdLiveLog(storeAppend, tick);
+live.log(ev(2, "h1"));
+live.log(ev(3, "h2"));
+await loadLogBacklog(backlogOf([ev(1, "a"), ev(2, "h1"), ev(3, "h2"), ev(4, "L")]), storeAppend, tick, live);
+live.log(ev(4, "L"));
+assert.deepEqual(shownMessages(), ["a", "h1", "h2", "L"], "each line shows once, in number order");
+assert.deepEqual(store().logs.map((l) => l.seq), [1, 2, 3, 4]);
+assert.deepEqual(store().logs.map((l) => l.ts), [100, 100, 101, 101], "held lines keep their arrival time and no time runs backwards");
+live.log(ev(5, "next"));
+assert.deepEqual(shownMessages(), ["a", "h1", "h2", "L", "next"], "once the backlog is in, live lines append as they arrive");
+// lines held out of order are placed by number, and so are live lines that arrive out of order
+store().clearLogs();
+clock = 200;
+live = holdLiveLog(storeAppend, tick);
+live.log(ev(15, "o"));
+live.log(ev(13, "m"));
+const loading = loadLogBacklog(backlogOf([ev(11, "k"), ev(12, "l"), ev(13, "m")]), storeAppend, tick, live);
+live.log(ev(16, "p")); // while the backlog read is in flight
 await loading;
-assert.deepEqual(messages(), ["a", "b", "c", "d"], "the overlapping line shows once, after the older history");
-live.log(ev("e"));
-assert.deepEqual(messages(), ["a", "b", "c", "d", "e"], "once the backlog is in, live lines append as they arrive");
-assert.deepEqual(shown.map((l) => l.ts), [100, 100, 101, 102, 103], "held lines keep their arrival time, and older lines are no later");
-// held lines the backlog already ends with add nothing, also when more were held than the backlog keeps
-shown = [];
-live = holdLiveLog(record, tick);
-for (const m of ["x", "y", "z"]) live.log(ev(m));
-await loadLogBacklog(backlogOf([ev("w"), ev("x"), ev("y"), ev("z")]), record, tick, live);
-assert.deepEqual(messages(), ["w", "x", "y", "z"]);
-shown = [];
-live = holdLiveLog(record, tick);
-for (const m of ["p", "q", "r"]) live.log(ev(m));
-await loadLogBacklog(backlogOf([ev("q"), ev("r")]), record, tick, live);
-assert.deepEqual(messages(), ["p", "q", "r"], "a backlog past its capacity lies wholly in the held lines");
-// lines match on server id and stream as well as text
-shown = [];
-live = holdLiveLog(record, tick);
-live.log(ev("[herd] stopping server", 2));
-live.log({ id: 2, stream: "stderr", message: "E boom" });
-await loadLogBacklog(backlogOf([ev("[herd] stopping server", 1), ev("E boom", 2)]), record, tick, live);
-assert.deepEqual(messages(), ["[herd] stopping server", "E boom", "[herd] stopping server", "E boom"]);
-assert.deepEqual(shown.map((l) => l.server_id), [1, 2, 2, 2]);
-// a clear while the backlog loads drops the held lines and that backlog: the lines after it are the log
-shown = [];
-live = holdLiveLog(record, tick);
-live.log(ev("old"));
+assert.deepEqual(shownMessages(), ["k", "l", "m", "o", "p"]);
+const times = store().logs.map((l) => l.ts);
+assert.ok(times.every((t, i) => i === 0 || times[i - 1] <= t), `times never run backwards: ${times}`);
+live.log(ev(14, "n")); // recorded before o, sent after it
+live.log(ev(18, "r"));
+live.log(ev(17, "q"));
+live.log(ev(16, "p")); // a line shown already
+assert.deepEqual(shownMessages(), ["k", "l", "m", "n", "o", "p", "q", "r"], "a late line is placed by its number, a repeat is dropped");
+// the same text twice is two lines, because each has its own number
+store().clearLogs();
+live = holdLiveLog(storeAppend, tick);
+live.log(ev(21, "same"));
+await loadLogBacklog(backlogOf([ev(20, "same"), ev(21, "same")]), storeAppend, tick, live);
+live.log(ev(22, "same"));
+assert.deepEqual(store().logs.map((l) => l.seq), [20, 21, 22]);
+// Clear: during the hold it drops the held lines and that backlog, after it it empties the shown lines
+store().clearLogs();
+live = holdLiveLog(storeAppend, tick);
+live.log(ev(30, "old"));
 live.cleared();
-live.log(ev("new"));
-await loadLogBacklog(backlogOf([ev("older"), ev("old")]), record, tick, live);
-assert.deepEqual(messages(), ["new"]);
+live.log(ev(32, "new"));
+await loadLogBacklog(backlogOf([ev(29, "older"), ev(30, "old")]), storeAppend, tick, live);
+assert.deepEqual(shownMessages(), ["new"]);
+store().clearLogs();
 live.cleared();
-live.log(ev("next"));
-assert.deepEqual(messages(), ["new", "next"], "a clear after the backlog is the store's alone");
+live.log(ev(33, "after clear"));
+live.log(ev(33, "after clear"));
+assert.deepEqual(shownMessages(), ["after clear"], "a clear resets the shown lines, and numbers still dedupe after it");
 // a failed backlog read still lets the held lines through, and later lines append directly
-shown = [];
-live = holdLiveLog(record, tick);
-live.log(ev("held"));
-await assert.rejects(loadLogBacklog({ serverLog: async () => { throw new Error("no backlog"); } }, record, tick, live));
-live.log(ev("after"));
-assert.deepEqual(messages(), ["held", "after"]);
+store().clearLogs();
+live = holdLiveLog(storeAppend, tick);
+live.log(ev(41, "held"));
+await assert.rejects(loadLogBacklog({ serverLog: async () => { throw new Error("no backlog"); } }, storeAppend, tick, live));
+live.log(ev(42, "after"));
+assert.deepEqual(shownMessages(), ["held", "after"]);
 // a release without a backlog lets the held lines through once
-shown = [];
-live = holdLiveLog(record, tick);
-live.log(ev("only"));
+store().clearLogs();
+live = holdLiveLog(storeAppend, tick);
+live.log(ev(51, "only"));
 live.release([]);
-live.release([ev("ignored")]);
-assert.deepEqual(messages(), ["only"]);
+live.release([ev(50, "ignored")]);
+assert.deepEqual(shownMessages(), ["only"]);
+// the store keeps 500 lines: a late line older than all of them is dropped, one inside them is placed
+store().clearLogs();
+for (let n = 1001; n <= 1501; n += 1) if (n !== 1250) storeAppend({ ts: n, stream: "stdout", message: String(n), seq: n });
+assert.equal(store().logs.length, 500);
+storeAppend({ ts: 1, stream: "stdout", message: "too old", seq: 1000 });
+assert.equal(store().logs[0].message, "1001", "older than every kept line");
+storeAppend({ ts: 1, stream: "stdout", message: "1250", seq: 1250 });
+assert.equal(store().logs.length, 500);
+assert.equal(store().logs[0].message, "1002", "the oldest line makes room");
+assert.equal(store().logs.findIndex((l) => l.seq === 1250), 248, "placed between 1249 and 1251");
+store().clearLogs();
 // both windows route live lines through the hold and release it whatever the backlog read does
 for (const file of ["../src/App.tsx", "../src/pages/LogWindow.tsx"]) {
   const source = read(file);

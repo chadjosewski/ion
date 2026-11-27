@@ -21,44 +21,57 @@ const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
 /// lines alike, oldest first.
 #[derive(Default)]
 pub struct LogBuffer {
-    lines: Mutex<VecDeque<LogEvent>>,
+    lines: Mutex<Lines>,
+}
+
+#[derive(Default)]
+struct Lines {
+    kept: VecDeque<LogEvent>,
+    /// The number the last recorded line got. Never reset, so a line recorded
+    /// before a clear can never share a number with one recorded after it.
+    last_seq: u64,
 }
 
 impl LogBuffer {
-    /// Keeps `e`, dropping the oldest line once the buffer is full.
-    pub fn push(&self, e: LogEvent) {
+    /// Keeps `e` under the next number and returns it so numbered, dropping the
+    /// oldest line once the buffer is full. The number is taken under the same
+    /// lock as the line's place, so the buffer's order is the numbers' order.
+    pub fn push(&self, mut e: LogEvent) -> LogEvent {
         let mut lines = self.lines();
-        if lines.len() >= LOG_CAPACITY {
-            lines.pop_front();
+        lines.last_seq += 1;
+        e.seq = lines.last_seq;
+        if lines.kept.len() >= LOG_CAPACITY {
+            lines.kept.pop_front();
         }
-        lines.push_back(e);
+        lines.kept.push_back(e.clone());
+        e
     }
 
     /// The kept lines, oldest first.
     pub fn snapshot(&self) -> Vec<LogEvent> {
-        self.lines().iter().cloned().collect()
+        self.lines().kept.iter().cloned().collect()
     }
 
     pub fn clear(&self) {
-        self.lines().clear();
+        self.lines().kept.clear();
     }
 
     /// A panic while the lock was held leaves whole lines behind, so the
     /// buffer stays usable.
-    fn lines(&self) -> std::sync::MutexGuard<'_, VecDeque<LogEvent>> {
+    fn lines(&self) -> std::sync::MutexGuard<'_, Lines> {
         self.lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
-/// Records `e` in Herd's log buffer, then sends it to every window as `server://log`.
+/// Records `e` in Herd's log buffer, then sends it, with its number, to every window as `server://log`.
 pub(crate) fn push(app: &AppHandle, e: LogEvent) {
-    app.state::<AppState>().log.push(e.clone());
+    let e = app.state::<AppState>().log.push(e);
     let _ = app.emit("server://log", e);
 }
 
 /// Herd's own lifecycle line for server `id`: `[herd] <message>` on stdout.
 pub(crate) fn herd_event(id: Option<u64>, message: &str) -> LogEvent {
-    LogEvent { id, stream: "stdout".into(), message: format!("[herd] {message}") }
+    LogEvent { id, stream: "stdout".into(), message: format!("[herd] {message}"), seq: 0 }
 }
 
 /// The pop-out window's size: the one it had when it was last closed in this run, else 900×600.
@@ -129,13 +142,45 @@ mod tests {
     fn buffer_keeps_the_last_500_lines() {
         let b = LogBuffer::default();
         for i in 0..(LOG_CAPACITY + 5) {
-            b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: i.to_string() });
+            b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: i.to_string(), seq: 0 });
         }
         let s = b.snapshot();
         assert_eq!(s.len(), LOG_CAPACITY);
         assert_eq!(s[0].message, "5");
         b.clear();
         assert!(b.snapshot().is_empty());
+    }
+
+    #[test]
+    fn every_line_gets_the_next_number_even_from_concurrent_writers() {
+        const WRITERS: usize = 8;
+        const LINES: usize = 200;
+        let b = std::sync::Arc::new(LogBuffer::default());
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|w| {
+                let b = b.clone();
+                std::thread::spawn(move || {
+                    (0..LINES)
+                        .map(|i| b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: format!("{w}-{i}"), seq: 0 }).seq)
+                        .collect::<Vec<u64>>()
+                })
+            })
+            .collect();
+        let mut all = Vec::new();
+        for writer in writers {
+            let seqs = writer.join().unwrap();
+            assert!(seqs.windows(2).all(|w| w[0] < w[1]), "one writer's lines are numbered in its order");
+            all.extend(seqs);
+        }
+        all.sort_unstable();
+        let total = (WRITERS * LINES) as u64;
+        assert_eq!(all, (1..=total).collect::<Vec<u64>>(), "each line has its own number, none skipped");
+        let kept: Vec<u64> = b.snapshot().iter().map(|e| e.seq).collect();
+        assert_eq!(kept, ((total - LOG_CAPACITY as u64 + 1)..=total).collect::<Vec<u64>>(), "the buffer is in number order");
+        b.clear();
+        let after = b.push(LogEvent { id: None, stream: "stdout".into(), message: "after".into(), seq: 0 });
+        assert_eq!(after.seq, total + 1, "a clear does not reuse numbers");
+        assert_eq!(b.snapshot()[0].seq, total + 1, "the backlog carries the number");
     }
 
     #[test]
