@@ -20,7 +20,7 @@ import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
 import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
-import { errorText } from "../lib/errorText";
+import { herdErrorDetail } from "../lib/errorText";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -131,8 +131,15 @@ export function Settings() {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
     }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
     // Settings and Doctor report read failures; the notice then stays hidden.
-    api.getUnusedEnginePath().then((stored) => { if (valid()) setUnusedEngine(stored); })
-      .catch(() => { if (valid()) setUnusedEngine(null); });
+    // A fresh answer also closes a Forget confirmation and its refusal, so the
+    // notice never comes back already asking.
+    const showUnusedEngine = (stored: string | null) => {
+      setUnusedEngine(stored);
+      setConfirmForget(false);
+      setForgetError(null);
+    };
+    api.getUnusedEnginePath().then((stored) => { if (valid()) showUnusedEngine(stored); })
+      .catch(() => { if (valid()) showUnusedEngine(null); });
     return () => { current = false; };
   }, [pathsBusy]);
 
@@ -299,7 +306,9 @@ export function Settings() {
       setUnusedEngine(null);
       setEngineNote(`The stored engine path ${stored} was forgotten; the settings file no longer holds it.`);
     } catch (e) {
-      setForgetError(errorText(e, "The stored engine path could not be forgotten."));
+      setForgetError(herdErrorDetail(e, "The stored engine path could not be forgotten."));
+      // The notice then names what the settings file holds now: another path, or none.
+      await api.getUnusedEnginePath().then(setUnusedEngine, () => {});
     } finally {
       setConfirmForget(false);
       setForgetting(false);

@@ -23,7 +23,14 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
   onCancelForget: () => void;
 }) {
   if (!stored || stored === inEffect) {
-    return note ? <div className="text-[11px] text-cyan-300" role="status">{note}</div> : null;
+    // A refusal that found nothing left to forget stays visible after the notice goes.
+    if (!note && !forgetError) return null;
+    return (
+      <>
+        {note && <div className="text-[11px] text-cyan-300" role="status">{note}</div>}
+        {forgetError && <div className="text-[11px] text-rose-400" role="alert">{forgetError}</div>}
+      </>
+    );
   }
   return (
     <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2" role="status">
@@ -40,7 +47,7 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
           </div>
           <div className="flex items-center gap-3 mt-2">
             <button type="button" onClick={onConfirmForget} disabled={disabled}
-              className="px-3 py-1.5 text-xs font-semibold text-zinc-950 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:bg-zinc-800 disabled:text-zinc-500">
+              className="px-3 py-1.5 text-xs font-semibold text-zinc-950 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:bg-zinc-800 disabled:text-zinc-500">
               {forgetting ? "Forgetting…" : "Confirm forget"}
             </button>
             <button type="button" onClick={onCancelForget} disabled={forgetting}

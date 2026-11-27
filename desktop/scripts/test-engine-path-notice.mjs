@@ -54,13 +54,66 @@ assert.match(asking, /<button[^>]*>Cancel<\/button>/);
 assert.doesNotMatch(asking, /Use this path|Forget stored path/);
 assert.match(render({ stored, inEffect: other, confirmingForget: true, disabled: true }), /<button[^>]*disabled=""[^>]*>Confirm forget/);
 assert.match(render({ stored, inEffect: other, confirmingForget: true, forgetting: true }), /Forgetting…/);
+assert.match(asking, /bg-rose-500 hover:bg-rose-400[^"]*">Confirm forget/, "Confirm forget is the rose destructive action");
 const refusedMarkup = render({ stored, inEffect: other, forgetError: "The paths file now sets this engine path. Nothing was changed." });
 assert.match(refusedMarkup, /role="alert"[^>]*>The paths file now sets this engine path\. Nothing was changed\./);
+// A refusal stays visible after the notice goes, with no action left.
+for (const inEffect of [stored, other]) {
+  const gone = render({ stored: inEffect === stored ? stored : null, inEffect, forgetError: "Refused. Nothing was changed." });
+  assert.match(gone, /^<div class="text-\[11px\] text-rose-400" role="alert">Refused\. Nothing was changed\.<\/div>$/);
+}
 // Once used or forgotten, the notice gives way to the cyan note that says what happened.
 const used = render({ stored: null, inEffect: stored, note: `Save paths set the engine path to ${stored}.` });
 assert.match(used, /text-cyan-300/);
 assert.match(used, /Save paths set the engine path/);
 assert.doesNotMatch(used, /Use this path/);
+
+// Each button calls its own callback: Forget stored path only asks, and only Confirm forget forgets.
+function buttons(element) {
+  const found = new Map();
+  const visit = (node) => {
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "button") {
+      const label = [].concat(node.props.children).filter((child) => typeof child === "string").join("");
+      assert.ok(!found.has(label), `one ${label} button`);
+      found.set(label, node.props.onClick);
+    }
+    visit(node.props?.children);
+  };
+  visit(element);
+  return found;
+}
+const callbacks = { onUse: () => "use", onForget: () => "forget", onConfirmForget: () => "confirm", onCancelForget: () => "cancel" };
+const offered = buttons(UnusedEnginePathNotice({ ...noticeProps, ...callbacks, stored, inEffect: other }));
+assert.deepEqual([...offered.keys()], ["Use this path", "Forget stored path"]);
+assert.equal(offered.get("Use this path"), callbacks.onUse);
+assert.equal(offered.get("Forget stored path"), callbacks.onForget);
+for (const onClick of offered.values()) {
+  assert.notEqual(onClick, callbacks.onConfirmForget, "no button forgets before the confirmation");
+  assert.notEqual(onClick, callbacks.onCancelForget);
+}
+const confirming = buttons(UnusedEnginePathNotice({ ...noticeProps, ...callbacks, stored, inEffect: other, confirmingForget: true }));
+assert.deepEqual([...confirming.keys()], ["Confirm forget", "Cancel"]);
+assert.equal(confirming.get("Confirm forget"), callbacks.onConfirmForget);
+assert.equal(confirming.get("Cancel"), callbacks.onCancelForget);
+for (const onClick of confirming.values()) {
+  assert.notEqual(onClick, callbacks.onUse);
+  assert.notEqual(onClick, callbacks.onForget);
+}
+
+// Refusals are shown without the HerdError prefix.
+const { herdErrorDetail } = loadModule(read("../src/lib/errorText.ts"), { Error });
+for (const prefix of ["system detection failed: ", "server request failed: ", "io error: ", "tauri error: "]) {
+  assert.equal(herdErrorDetail(`${prefix}No. Nothing was changed.`, "fallback"), "No. Nothing was changed.");
+}
+assert.equal(herdErrorDetail("No prefix.", "fallback"), "No prefix.");
+assert.equal(herdErrorDetail("", "fallback"), "fallback");
+assert.equal(herdErrorDetail(undefined, "fallback"), "fallback");
+assert.equal(herdErrorDetail(new Error("io error: disk full"), "fallback"), "disk full");
+const policyNotice = read("../src/components/PolicyStopNotice.tsx");
+assert.match(policyNotice, /import \{ herdErrorDetail \} from "\.\.\/lib\/errorText";/);
+assert.doesNotMatch(policyNotice, /HERD_ERROR_PREFIXES =/, "the prefixes have one home");
 
 // Settings: the production handlers run against stubbed state and IPC.
 const settingsSource = read("../src/pages/Settings.tsx");
@@ -103,13 +156,14 @@ const gate = notice.parent;
 assert.ok(ts.isBinaryExpression(gate) && gate.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
   && gate.left.getText(page) === "isLlama", "the notice is gated by isLlama");
 
-function fixture({ stopped = true, result = "saved", invalid = false, forget = async () => {} } = {}) {
+function fixture({ stopped = true, result = "saved", invalid = false, forget = async () => {}, now = async () => stored } = {}) {
   const saved = { models_dir: "/m", venv_path: null, llama_server_path: other, presets_path: "/p.json", settings_path: "/s.json" };
   // The draft has an unsaved Models folder edit: Use this path saves the whole form.
   const view = { paths: { ...saved, models_dir: "/draft-models" }, savedPaths: saved, confirmPaths: null, unusedEngine: stored,
     pathError: null, pathNote: null, engineNote: null, confirmForget: false, forgetting: false, forgetError: null };
   const calls = [];
   const forgets = [];
+  const asked = [];
   const store = {
     server: { phase: stopped ? "stopped" : "running" }, serverBusy: false, download: null, pathsBusy: false, pathsRevision: 1,
     serverConfig: { model_path: "" },
@@ -120,7 +174,7 @@ function fixture({ stopped = true, result = "saved", invalid = false, forget = a
     pathOperation: { current: false }, savingDefaults: false,
     get paths() { return view.paths; }, get confirmPaths() { return view.confirmPaths; }, get unusedEngine() { return view.unusedEngine; },
     invalidPaths: () => invalid,
-    errorText: (e, fallback) => (typeof e === "string" && e ? e : fallback),
+    herdErrorDetail,
     setPaths: (value) => { view.paths = typeof value === "function" ? value(view.paths) : value; },
     setSavedPaths: (value) => { view.savedPaths = value; },
     setConfirmPaths: (value) => { view.confirmPaths = value; },
@@ -138,13 +192,14 @@ function fixture({ stopped = true, result = "saved", invalid = false, forget = a
         return { status: result, paths };
       },
       forgetUnusedEnginePath: async (path) => { forgets.push(path); return forget(path); },
+      getUnusedEnginePath: async () => { asked.push(true); return now(); },
     },
   });
   vm.runInContext(`var handleSavePaths = ${compile(`(${initializer("handleSavePaths")})`)}`, context);
   const handler = (name) => vm.runInContext(compile(`(${initializer(name)})`), context);
   const renderView = () => render({ stored: view.unusedEngine, inEffect: view.savedPaths.llama_server_path, note: view.engineNote,
     confirmingForget: view.confirmForget, forgetting: view.forgetting, forgetError: view.forgetError });
-  return { view, calls, forgets, renderView, use: handler("handleUseStoredEnginePath"), ask: handler("handleForgetStoredEnginePath"),
+  return { view, calls, forgets, asked, renderView, use: handler("handleUseStoredEnginePath"), ask: handler("handleForgetStoredEnginePath"),
     cancel: handler("handleCancelForget"), confirm: handler("handleConfirmForget") };
 }
 
@@ -201,6 +256,7 @@ forgot.ask();
 await forgot.confirm();
 assert.deepEqual(forgot.forgets, [stored]);
 assert.deepEqual(forgot.calls, [], "forget never saves paths");
+assert.deepEqual(forgot.asked, [], "a forget that succeeded needs no new answer");
 assert.equal(forgot.view.unusedEngine, null);
 assert.equal(forgot.view.confirmForget, false);
 assert.equal(forgot.view.forgetError, null);
@@ -209,26 +265,55 @@ const afterForget = forgot.renderView();
 assert.doesNotMatch(afterForget, /Use this path|Forget stored path/, "the notice is gone");
 assert.match(afterForget, /text-cyan-300[^>]*>The stored engine path .* was forgotten/);
 
-// A refusal keeps the notice and shows why.
-const why = "system detection failed: The paths file now sets this engine path, so it is in use. Nothing was changed.";
-const refused = fixture({ forget: async () => { throw why; } });
+// A refusal shows why, without the HerdError prefix, and asks again what the file holds:
+// the same path keeps the notice.
+const why = "The settings file now holds another engine path; the notice now names it. Nothing was changed.";
+const refused = fixture({ forget: async () => { throw `system detection failed: ${why}`; } });
 refused.ask();
 await refused.confirm();
 assert.deepEqual(refused.forgets, [stored]);
 assert.equal(refused.view.forgetError, why);
+assert.equal(refused.asked.length, 1, "the refusal asks for the current answer");
 assert.equal(refused.view.unusedEngine, stored);
 assert.equal(refused.view.engineNote, null);
 assert.equal(refused.view.forgetting, false);
 const refusedView = refused.renderView();
 assert.match(refusedView, /Forget stored path/);
 assert.ok(refusedView.includes(why), refusedView);
+assert.doesNotMatch(refusedView, /system detection failed/);
+// Another stored path now: the notice names it, the refusal stays.
+const third = String.raw`D:\g\llama-server.exe`;
+const moved = fixture({ forget: async () => { throw `system detection failed: ${why}`; }, now: async () => third });
+moved.ask();
+await moved.confirm();
+assert.equal(moved.view.unusedEngine, third);
+const movedView = moved.renderView();
+assert.ok(movedView.includes(third) && movedView.includes(why), movedView);
+// Nothing left to forget: the notice goes and the refusal stays visible.
+const inUse = "The paths file now sets this engine path, so it is in use. Nothing was changed.";
+const vanished = fixture({ forget: async () => { throw `system detection failed: ${inUse}`; }, now: async () => null });
+vanished.ask();
+await vanished.confirm();
+assert.equal(vanished.view.unusedEngine, null);
+assert.equal(vanished.view.forgetError, inUse);
+const vanishedView = vanished.renderView();
+assert.doesNotMatch(vanishedView, /Use this path|Forget stored path|Confirm forget/);
+assert.match(vanishedView, /role="alert">The paths file now sets this engine path, so it is in use\. Nothing was changed\./);
+// A failed new answer keeps the notice as it was.
+const unanswered = fixture({ forget: async () => { throw "refused"; }, now: async () => { throw "unreadable"; } });
+unanswered.ask();
+await unanswered.confirm();
+assert.equal(unanswered.view.unusedEngine, stored);
+assert.equal(unanswered.view.forgetError, "refused");
+assert.equal(unanswered.view.forgetting, false);
 
 // The Settings effect asks for the unused engine path and keeps the answer; a failure hides the notice.
 const effect = find((node) => ts.isCallExpression(node) && node.expression.getText(page) === "useEffect"
   && node.arguments[0].getText(page).includes("getUnusedEnginePath"));
 assert.equal(effect.arguments[1].getText(page), "[pathsBusy]");
 async function runEffect(answer) {
-  const state = { unusedEngine: "before", asked: 0 };
+  // A Forget confirmation and a refusal left open from before.
+  const state = { unusedEngine: "before", asked: 0, confirmForget: true, forgetError: "earlier refusal" };
   const store = { pathsRevision: 1 };
   const resolved = (value) => async () => value;
   const context = vm.createContext({
@@ -236,6 +321,8 @@ async function runEffect(answer) {
     setSettings: () => {}, setError: () => {}, setEnv: () => {}, setPathError: () => {}, setRefreshFailed: () => {},
     setAgent: () => {}, setPaths: () => {}, setSavedPaths: () => {},
     setUnusedEngine: (value) => { state.unusedEngine = value; },
+    setConfirmForget: (value) => { state.confirmForget = value; },
+    setForgetError: (value) => { state.forgetError = value; },
     api: {
       getSettings: resolved({}), getEnvironmentInfo: resolved({}), getAutostartStatus: resolved({}), getPaths: resolved({}),
       getUnusedEnginePath: async () => { state.asked += 1; return answer(); },
@@ -245,9 +332,11 @@ async function runEffect(answer) {
   await new Promise((resolve) => setTimeout(resolve, 0));
   return state;
 }
-assert.deepEqual(await runEffect(() => stored), { unusedEngine: stored, asked: 1 });
-assert.deepEqual(await runEffect(() => null), { unusedEngine: null, asked: 1 });
-assert.deepEqual(await runEffect(() => { throw "no settings"; }), { unusedEngine: null, asked: 1 });
+// Each answer also closes the confirmation and clears the refusal, so a returning notice never opens asking.
+const reset = { confirmForget: false, forgetError: null };
+assert.deepEqual(await runEffect(() => stored), { unusedEngine: stored, asked: 1, ...reset });
+assert.deepEqual(await runEffect(() => null), { unusedEngine: null, asked: 1, ...reset });
+assert.deepEqual(await runEffect(() => { throw "no settings"; }), { unusedEngine: null, asked: 1, ...reset });
 
 // The wrappers send the commands the backend registers.
 const root = fileURLToPath(new URL("../", import.meta.url));

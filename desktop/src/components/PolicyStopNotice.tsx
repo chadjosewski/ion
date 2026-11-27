@@ -1,14 +1,12 @@
 import type { JSX } from "react";
 import type { PolicyStopStatus } from "../api/tauri";
+import { herdErrorDetail } from "../lib/errorText";
 
-// The prefixes Rust's HerdError puts before a message.
-const HERD_ERROR_PREFIXES = ["system detection failed: ", "server request failed: ", "io error: ", "tauri error: "];
 const RECORD_SENTENCE = "the policy stop record cannot be read";
 
 /** The error without its HerdError prefix, so the record's own sentence is not said twice. */
 function unreadableBody(error: string): string {
-  const prefix = HERD_ERROR_PREFIXES.find((p) => error.startsWith(p));
-  const rest = prefix ? error.slice(prefix.length) : error;
+  const rest = herdErrorDetail(error, "");
   if (rest.trim().replace(/\.$/, "").toLowerCase() === RECORD_SENTENCE) {
     return "The policy stop record cannot be read.";
   }

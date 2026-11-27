@@ -721,7 +721,12 @@ pub async fn get_paths() -> HerdResult<PathSettings> {
 /// effect, and when the file holds no path. Read-only.
 fn unused_engine_path_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Option<String>> {
     let Some(configured) = configured else { return Ok(None) };
-    let stored = parse_settings(read_settings_text(path, true)?.as_deref())?.llama_server_path;
+    unused_engine_path_in(read_settings_text(path, true)?.as_deref(), configured)
+}
+
+/// `unused_engine_path_at` for settings text already read.
+fn unused_engine_path_in(text: Option<&str>, configured: &PathSettings) -> HerdResult<Option<String>> {
+    let stored = parse_settings(text)?.llama_server_path;
     Ok(stored.filter(|stored| !stored.trim().is_empty() && configured.llama_server_path.as_ref() != Some(stored)))
 }
 
@@ -743,29 +748,25 @@ pub async fn get_unused_engine_path() -> HerdResult<Option<String>> {
 /// Removes only the `llama_server_path` entry from settings.json, and only
 /// while it is still `stored`, the path the user confirmed, and still unused:
 /// paths.json exists and sets another path or none. Otherwise it writes
-/// nothing and refuses. Every other key keeps its value; paths.json and the
+/// nothing and refuses. The file is read once, so the entry removed is the one
+/// checked. Every other entry keeps its place and its text; paths.json and the
 /// presets are not touched.
 fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, stored: &str) -> HerdResult<()> {
     let refuse = |why: &str| Err(HerdError::System(format!("{why} Nothing was changed.")));
     let Some(configured) = configured else {
         return refuse("Without a paths file the stored engine path is the one in use.");
     };
-    match unused_engine_path_at(path, Some(configured))? {
+    let text = read_settings_text(path, true)?.unwrap_or_default();
+    match unused_engine_path_in(Some(&text), configured)? {
         Some(unused) if unused == stored => {}
-        Some(_) => return refuse("The settings file now holds another engine path. Reload Settings and check it."),
+        Some(_) => return refuse("The settings file now holds another engine path; the notice now names it."),
         None if configured.llama_server_path.as_deref() == Some(stored) =>
             return refuse("The paths file now sets this engine path, so it is in use."),
         None => return refuse("The settings file holds no unused engine path."),
     }
-    let text = read_settings_text(path, true)?.unwrap_or_default();
-    let mut document = serde_json::from_str::<serde_json::Value>(&text)
-        .map_err(|e| HerdError::System(format!("settings parse error: {e}")))?;
-    document.as_object_mut()
-        .ok_or_else(|| HerdError::System("settings must contain a JSON object".into()))?
-        .remove("llama_server_path");
-    let bytes = serde_json::to_vec_pretty(&document)
-        .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
-    paths::atomic_write(path, &bytes)
+    let mut document = RawDocument::parse(&text)?;
+    document.0.retain(|(key, _)| key != "llama_server_path");
+    paths::atomic_write(path, &document.to_bytes()?)
 }
 
 /// Forget stored path: the explicit removal of the engine path the notice
@@ -1954,7 +1955,7 @@ mod tests {
         let dir = Dir::new();
         let engine = r"D:\e\llama-server.exe";
         let original = format!(
-            r#"{{"default_port":8123,"llama_server_path":{},"ctx_size":16384,"extra_args":null,"future_option":{{"a":[1,2.5,"x"]}},"extensions":{{"example.a":{{"v":1}}}}}}"#,
+            r#"{{"default_port":8123,"llama_server_path":{},"ctx_size":16384,"extra_args":null,"future_option":{{"a":[1,2.50,"x"]}},"extensions":{{"example.a":{{"v":1}}}}}}"#,
             serde_json::to_string(engine).unwrap());
         let write = |text: &str| std::fs::write(dir.file(), text).unwrap();
         // paths.json sits beside settings.json; forget never touches it.
@@ -1974,6 +1975,10 @@ mod tests {
             let mut expected = parsed(original.as_bytes());
             expected.remove("llama_server_path");
             assert_eq!(parsed(&std::fs::read(dir.file()).unwrap()), expected, "paths.json sets {in_effect:?}");
+            // The other entries keep their order and their text, 2.50 included.
+            assert_eq!(std::fs::read_to_string(dir.file()).unwrap(), concat!("{\n",
+                "  \"default_port\": 8123,\n  \"ctx_size\": 16384,\n  \"extra_args\": null,\n",
+                "  \"future_option\": {\"a\":[1,2.50,\"x\"]},\n  \"extensions\": {\"example.a\":{\"v\":1}}\n}"));
             assert_eq!(super::unused_engine_path_at(&dir.file(), Some(&paths(in_effect))).unwrap(), None);
         }
 
@@ -1999,6 +2004,26 @@ mod tests {
 
         assert_eq!(std::fs::read(&paths_file).unwrap(), paths_bytes, "paths.json is untouched");
         assert_eq!(dir.names(), vec!["paths.json", "settings.json"]);
+    }
+
+    #[test]
+    fn the_engine_path_reader_and_forget_hold_the_storage_lock_and_forget_reads_once_and_writes_atomically() {
+        let source = include_str!("settings.rs");
+        // The body of a top-level function: from its signature to its closing brace at column 0.
+        let body = |signature: &str| {
+            let start = source.find(signature).unwrap_or_else(|| panic!("{signature} is defined"));
+            let end = start + source[start..].find("\n}").expect("the function ends");
+            &source[start..end]
+        };
+        assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
+        assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
+        let forget = body("fn forget_unused_engine_path_at(");
+        assert!(forget.contains("paths::atomic_write("));
+        // One read: the entry removed is the one checked.
+        assert_eq!(forget.matches("read_settings_text(").count(), 1);
+        // Its own name only: no second read through unused_engine_path_at.
+        assert_eq!(forget.matches("unused_engine_path_at(").count(), 1);
+        assert!(!forget.contains("fs::write("));
     }
 
     #[test]
