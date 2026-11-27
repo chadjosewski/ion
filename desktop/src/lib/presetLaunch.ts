@@ -50,6 +50,8 @@ export interface LaunchOptions {
   signIn?: boolean;
   /** Called just before the switch stops the running server. */
   onStopping?(): void;
+  /** Called once the stop is done, just before the switch's first Start. */
+  onStarting?(): void;
 }
 
 /** Calls `attempt` until it gives something other than a transient refusal, every
@@ -122,6 +124,7 @@ export async function launchPreset(
 
   // Something was stopped: from here on every failure offers the previous configuration back.
   const previous = opts.previous;
+  opts.onStarting?.();
   let outcome: StartStatus;
   try {
     outcome = await retryTransient(

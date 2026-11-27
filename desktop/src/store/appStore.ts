@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { emptyServingDiagnostics, updateServingDiagnostics, type ServingDiagnostics } from "../lib/servingDiagnostics";
 import type {
   CatalogEntry,
+  Decision,
   ExitEvent,
   HerdDefaults,
   LocalModel,
@@ -26,6 +27,31 @@ export interface LogLine {
    *  drops one it already holds. */
   seq?: number;
 }
+
+/** A Start's refusal that is not transient, or a save's, as the top card shows it. `key` is the
+ *  configuration, paths and Settings it answered. A Start's refusal (`fromStart`) is the card's
+ *  newest answer until an answer for "top" checked after it arrives: `after` is the `checkedAt`
+ *  of the answer the card held when the refusal came, and `at` when it came. */
+export interface StartRefusal {
+  key: string;
+  decision: Decision;
+  after: number | null;
+  at: number;
+  fromStart: boolean;
+}
+
+/** What the top card's last Start, switch, save, stop or action left to show. It lives in the store,
+ *  so Home opened again after a page change shows it: the error (for the card row `rowId`), the
+ *  refusal, and, once a switch stopped something, the configuration that ran before it, with the
+ *  decision of the last try to start that configuration again. */
+export interface StartOutcome {
+  rowId: string | null;
+  error: string | null;
+  refusal: StartRefusal | null;
+  previous: { config: ServerConfig; presetId: string | null; decision: Decision | null } | null;
+}
+
+export const NO_START_OUTCOME: StartOutcome = { rowId: null, error: null, refusal: null, previous: null };
 
 export interface DownloadState {
   request_id: string;
@@ -166,8 +192,8 @@ interface AppState {
   // Runtime flags. serverBusy: a start, stop or preset launch is in flight.
   serverBusy: boolean;
   setServerBusy: (v: boolean) => void;
-  startError: string | null;
-  setStartError: (v: string | null) => void;
+  startOutcome: StartOutcome;
+  patchStartOutcome: (patch: Partial<StartOutcome>) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -231,6 +257,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       presets: [],
       defaultPresetId: null,
       serverConfig: { ...s.serverConfig, model_path: "" },
+      // What the last Start left names configurations on the old paths.
+      startOutcome: NO_START_OUTCOME,
     }));
     return get().pathsRevision;
   },
@@ -282,6 +310,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   serverBusy: false,
   setServerBusy: (serverBusy) => set({ serverBusy }),
-  startError: null,
-  setStartError: (startError) => set({ startError }),
+  startOutcome: NO_START_OUTCOME,
+  patchStartOutcome: (patch) => set((s) => ({ startOutcome: { ...s.startOutcome, ...patch } })),
 }));

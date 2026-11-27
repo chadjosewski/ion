@@ -22,7 +22,7 @@ import { homeRows, setupBadges, slotHasServer, switchTarget, topCard, type HomeR
 import { presetConfig, stableKey } from "../lib/launchPolicy";
 import { serverRevision } from "../lib/recheck";
 import { rowState, type CheckAnswer, type RowView } from "../lib/rowState";
-import { serverDisplay, useAppStore } from "../store/appStore";
+import { serverDisplay, useAppStore, type StartOutcome } from "../store/appStore";
 
 /** How often Home asks whether the sign-in task's server is the one running, while Herd's own
  *  server slot is empty: the status poll's period. */
@@ -86,6 +86,13 @@ export function serverKey(server: ServerState, status: ServerStatus | null, sign
  *  is under way, so the card shows it running; kept otherwise. */
 export function selectionAfter(prev: ServerState, next: ServerState, selected: string | null): string | null {
   return next.id !== prev.id && next.phase !== "stopped" ? null : selected;
+}
+
+/** The row Home selects when it opens: the row of a Start that left an error, a refusal or the
+ *  previous configuration to show, so the card shows that row again; else none. */
+export function restoredSelection(outcome: StartOutcome): string | null {
+  const shows = outcome.error !== null || outcome.refusal !== null || outcome.previous !== null;
+  return shows && outcome.rowId !== null && outcome.rowId !== "running" && outcome.rowId !== "empty" ? outcome.rowId : null;
 }
 
 /** The view the model list's setup banner compares with: the top card's check, when it holds a
@@ -251,7 +258,9 @@ export function Home(): JSX.Element {
   }, [slotBusy, ownServer, readSignIn]);
 
   // The selection, and an Options edit the top card passed on for the row it holds.
-  const [selected, setSelected] = useState<string | null>(null);
+  // A Home opened again while the top card's last Start left something to show (an error, a
+  // refusal, the previous configuration offered back) selects that Start's row again.
+  const [selected, setSelected] = useState<string | null>(() => restoredSelection(useAppStore.getState().startOutcome));
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
   const [optionsFor, setOptionsFor] = useState<string | null>(null);
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
@@ -270,7 +279,10 @@ export function Home(): JSX.Element {
       setEdited(null);
     }
   }, [server]);
+  const selectionPaths = useRef(pathsRevision);
   useEffect(() => {
+    if (selectionPaths.current === pathsRevision) return;
+    selectionPaths.current = pathsRevision;
     setSelected(null);
     setEdited(null);
     setOptionsFor(null);

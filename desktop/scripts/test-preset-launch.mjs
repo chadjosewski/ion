@@ -98,6 +98,16 @@ const later = { ...refuse, transient: true, headline: "Still checking." };
   assert.equal(out.kind, "started");
   assert.deepEqual(order, [["check", true], ["stop_sign_in"], ["start", false]]);
   assert.deepEqual(seen, ["stopping"], "the card shows the stop in progress"); }
+// the Start's steps follow the stop: onStarting comes once the stop is done, before the first Start
+for (const signIn of [false, true]) {
+  const { api, order } = fake();
+  await launchPreset(api, config, { confirmed: false, loopback: true, runningId: signIn ? null : 7, signIn, previous, clock: clock(),
+    onStopping: () => order.push(["onStopping"]), onStarting: () => order.push(["onStarting"]) });
+  assert.deepEqual(order, [["check", true], ["onStopping"], signIn ? ["stop_sign_in"] : ["stop", 7], ["onStarting"], ["start", false]]);
+}
+{ const { api, order } = fake({ check: refuse });
+  await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous, onStarting: () => order.push(["onStarting"]) });
+  assert.deepEqual(order, [["check", true]], "a refused switch starts nothing, so no Start step"); }
 // sign-in switch: a refused replacing check never stops the sign-in server
 { const { api, order } = fake({ check: refuse });
   assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, runningId: null, signIn: true, previous })).kind, "refused");
@@ -196,6 +206,6 @@ assert.match(read("../src/lib/homeModel.ts"), /kind: "setup", model, preset: p, 
 assert.match(read("../src/pages/Home.tsx"), /const onEdit = \(id: string\) => \{\s*onSelect\(id\);\s*setOptionsFor\(id\);/);
 assert.match(topCard, /const decision: LaunchCheck \| null = startDecision \?\? check;/, "a refused Start or save outranks the live check");
 // A Start that fails stays on the card with its reason; a refusal is shown as a decision.
-assert.match(topCard, /case "start_failed":\s*setError\(outcome\.error\);/);
-assert.match(topCard, /\} catch \(e\) \{\s*setError\(errorText\(e, "The server could not be started\."\)\);/);
+assert.match(topCard, /case "start_failed":\s*patchOutcome\(\{ rowId: row, error: outcome\.error, previous: offered\(outcome\.previous\) \}\);/);
+assert.match(topCard, /\} catch \(e\) \{\s*patchOutcome\(\{ rowId: row, error: errorText\(e, "The server could not be started\."\) \}\);/);
 console.log("preset launch checks passed");

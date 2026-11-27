@@ -33,6 +33,27 @@ async function load(entry) {
   return module.exports;
 }
 
+// The container and the store it reads come from one bundle, built from an entry written here;
+// otherwise as `load`.
+async function loadTogether(source) {
+  const result = await build({
+    absWorkingDir: root, stdin: { contents: source, resolveDir: root, loader: "ts" }, bundle: true, write: false,
+    platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+    plugins: [{
+      name: "stub-tauri-ipc",
+      setup(builder) {
+        builder.onResolve({ filter: /^@tauri-apps\// }, ({ path }) => ({ path, namespace: "fixture" }));
+        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+          contents: "export const invoke = (command, args) => globalThis.fixtureInvoke(command, args); export const listen = async () => () => {}; export const open = async () => {};",
+        }));
+      },
+    }],
+  });
+  const module = { exports: {} };
+  vm.runInThisContext(`(function (module, exports, require) {${result.outputFiles[0].text}\n})`, { filename: "top-card-entry.ts" })(module, module.exports, require);
+  return module.exports;
+}
+
 const { TopCardView, cardGate } = await load("src/components/home/TopCard.tsx");
 const { exitView } = await load("src/components/home/StartProgress.tsx");
 const { LlamaOptionsFields } = await load("src/components/LlamaOptionsFields.tsx");
@@ -97,6 +118,13 @@ assert.match(read("../src/components/home/TopCard.tsx"), /stopSignInServer\(/, "
 assert.match(html({ card: runningCard, running }), /Stop[\s\S]*127\.0\.0\.1:8080|127\.0\.0\.1:8080[\s\S]*Stop/);
 assert.match(html({ card: runningCard, running }), /context 16,384/, "values from the running server's launch record");
 assert.match(html({ card: runningCard, running }), /Open chat/);
+// Herd's own server is Running only once it is ready: while it loads or stops the header says so and Open chat waits
+const loading = html({ card: runningCard, running: { ...running, phase: "starting" } });
+assert.match(loading, />Starting</);
+assert.doesNotMatch(loading, />Running<|Open chat|Copy API key/);
+assert.match(html({ card: runningCard, running: { ...running, phase: "stopping" } }), />Stopping</);
+assert.match(html({ card: runningCard, running: { ...running, phase: "ready" } }), />Running<[\s\S]*Open chat/);
+assert.match(html({ card: runningCard, running: { ...running, owner: "sign_in", phase: null } }), />Running<[\s\S]*Open chat/, "a server outside the slot is running");
 assert.match(html({ card: runningCard, running }), /Copy API key/);
 assert.doesNotMatch(html({ card: runningCard, running: { ...running, engine: "mlx" } }), /Open chat|Copy API key/);
 assert.match(html({ card: runningCard, running: { ...running, keyStatus: { status: "own_key" } } }), /passes its own API key option/);
@@ -152,17 +180,56 @@ for (const [press, command] of [[(p) => p.onStart(), "start_server"], [(p) => p.
   }
 }
 globalThis.fixtureInvoke = async () => null;
-assert.deepEqual(giveUpOf(later, 4), { headline: "Still checking.", checkingFiles: false, after: 4 });
-const shown = withGiveUp(view("fits"), true, giveUpOf(later, 4));
+assert.deepEqual(giveUpOf(later, 4, "k", true), { key: "k", headline: "Still checking.", checkingFiles: false, after: 4, expired: true });
+// a plain Start's, a previous Start's or a save's transient refusal is younger than 30 s: Checking with its headline
+const young = withGiveUp(view("fits"), true, giveUpOf(later, 4, "k"));
+assert.deepEqual([young.view.kind, young.view.text, young.canStart], ["checking", "Still checking.", false]);
+assert.match(startButton(html({ view: young.view, canStart: false })), / disabled=""[^>]*>Checking…/);
+// only a switch whose retries used up their window reads Can't check
+const shown = withGiveUp(view("fits"), true, giveUpOf(later, 4, "k", true));
 assert.deepEqual([shown.view.kind, shown.view.text, shown.canStart], ["cant_check", "Still checking.", false]);
+// a give-up lasts until a newer answer: an answer that has gone is none, another configuration's never shows it
+const { giveUpApplies } = await load("src/components/home/TopCard.tsx");
+const answerAt = (checkedAt) => ({ check: base, error: null, revision: "r1", transientSince: null, checkedAt });
+assert.equal(giveUpApplies(giveUpOf(later, 5, "k", true), "k", null), true, "a sign-in switch's answers dropped by the slot change keep it");
+assert.equal(giveUpApplies(giveUpOf(later, 5, "k", true), "k", answerAt(5)), true);
+assert.equal(giveUpApplies(giveUpOf(later, 5, "k", true), "k", answerAt(9)), false, "a newer answer ends it");
+assert.equal(giveUpApplies(giveUpOf(later, 5, "k", true), "other", null), false, "another configuration");
 const shownHtml = html({ view: shown.view, canStart: shown.canStart, decision: base });
 assert.match(shownHtml, /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Try again/, "the headline is shown, with Try again");
 assert.match(startButton(shownHtml), disabled);
 assert.doesNotMatch(shownHtml, /rose-/, "a transient refusal is never drawn as an error");
-const files = giveUpOf({ ...later, headline: "Checked 1.0 GB of 2.0 GB so far.", findings: [{ field: "model_path", value: null, provenance: null, limit: "checking_files", text: "" }] }, null);
+const files = giveUpOf({ ...later, headline: "Checked 1.0 GB of 2.0 GB so far.", findings: [{ field: "model_path", value: null, provenance: null, limit: "checking_files", text: "" }] }, null, "k", true);
 assert.match(startButton(html({ view: withGiveUp(view("fits"), true, files).view, canStart: false })), / disabled=""[^>]*>Checking…/);
 assert.match(html({ view: withGiveUp(view("fits"), true, files).view, canStart: false }), /Checked 1\.0 GB of 2\.0 GB so far\./);
 assert.deepEqual(withGiveUp(view("fits"), true, null), { view: view("fits"), canStart: true });
+// a Start's refusal is the card's newest answer: the kept answer that enabled the click no longer shows Fits or enables Start
+const { refusalApplies, withStartRefusal, PREVIOUS_CONTEXT } = await load("src/components/home/TopCard.tsx");
+const startRefusal = { key: "k", decision: refusal, after: 5, at: 6, fromStart: true };
+assert.equal(refusalApplies(startRefusal, "k", answerAt(5)), true);
+assert.equal(refusalApplies(startRefusal, "k", null), true, "answers dropped by a switch's stop keep it");
+assert.equal(refusalApplies(startRefusal, "k", answerAt(9)), false, "a newer answer replaces it");
+assert.equal(refusalApplies(startRefusal, "other", answerAt(5)), false);
+assert.equal(refusalApplies({ ...startRefusal, fromStart: false }, "k", answerAt(5)), false, "a save's refusal is never the card's state");
+const refusedCard = withStartRefusal(view("fits"), true, startRefusal, { checksLaunches: true, revision: "r1", now: 7 });
+assert.deepEqual([refusedCard.view.kind, refusedCard.canStart], ["doesnt_fit", false]);
+const refusedHtml = html({ view: refusedCard.view, canStart: refusedCard.canStart, decision: refusal });
+assert.doesNotMatch(refusedHtml, /Fits/);
+assert.match(startButton(refusedHtml), disabled);
+assert.deepEqual(withStartRefusal(view("fits"), true, null, { checksLaunches: true, revision: "r1", now: 7 }), { view: view("fits"), canStart: true });
+assert.equal(withStartRefusal(view("fits"), true, startRefusal, { checksLaunches: false, revision: "r1", now: 7 }).view.kind, "doesnt_fit", "free Herd too");
+// the last try to start the previous configuration shows beside the offer, framed as such; a transient one is no error
+const previousRefused = html({ previous: cfg, previousDecision: refusal });
+assert.match(previousRefused, new RegExp(`${PREVIOUS_CONTEXT}[\\s\\S]*Needs more memory\\.[\\s\\S]*Start the previous configuration`));
+const previousTransient = html({ previous: cfg, previousDecision: later });
+assert.match(previousTransient, /Still checking\./);
+assert.doesNotMatch(previousTransient, /rose-|Couldn(?:'|&#x27;)t check/, "never drawn as an error, nor as the card's own check");
+// the Start's steps while a switch replaces Herd's own server: the request, not the old server's phase
+const { startStage } = await load("src/components/home/StartProgress.tsx");
+assert.equal(startStage("ready", "checking"), "ready");
+assert.equal(startStage("ready", "checking", true), "checking", "the replacing check shows while the old server still runs");
+assert.equal(startStage("stopping", "starting", true), "starting");
+assert.equal(startStage("starting", "starting"), "loading", "the new server reports itself");
 // no second memory estimate, no bytes
 assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), /Estimated memory fit/);
 for (const k of ["fits", "tight", "checking", "doesnt_fit", "setup"]) assert.doesNotMatch(html({ view: view(k) }), /bytes/);
@@ -171,4 +238,112 @@ assert.doesNotMatch(html(), /rose-/);
 assert.deepEqual(exitView({ id: 3, code: 1, signal: null, message: "exited with code 1" }, true), { kind: "stopped" });
 assert.deepEqual(exitView({ id: 3, code: 1, signal: null, message: "exited with code 1" }, false), { kind: "failed", reason: "exited with code 1" });
 assert.deepEqual(exitView({ id: 3, code: 0, signal: null, message: "exited", stop_reason: { source: "herd", headline: "h" } }, true), { kind: "policy_stop" });
+
+// ---- The container's Start wiring, with the store it shares one bundle with ----
+const { TopCardContainer: Container, useAppStore: cardStore } = await loadTogether([
+  'export { TopCardContainer } from "./src/components/home/TopCard.tsx";',
+  'export { useAppStore } from "./src/store/appStore.ts";',
+].join("\n"));
+const noOutcome = { ...cardStore.getState().startOutcome };
+/** Server rendering reads the store's initial state, the handlers its current one: both get `patch`. */
+const setStore = (patch) => { cardStore.setState(patch); Object.assign(cardStore.getInitialState(), patch); };
+const resetStore = () => setStore({ startOutcome: noOutcome, serverBusy: false });
+const cardProps = (q, extra = {}) => ({ card, queue: q, signIn: null, signInConfig: null, onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {}, ...extra });
+/** Renders the container once and returns the props it gives the card, so a test can press its buttons. */
+const pressWith = (q, extra) => {
+  let captured = null;
+  const Probe = () => { const element = Container(cardProps(q, extra)); captured = element.props; return element; };
+  renderToStaticMarkup(createElement(Probe));
+  return captured;
+};
+const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await tick(); };
+const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes(s));
+// a Start holds the queue first and makes its own Start only once the check in flight has returned
+{ resetStore(); const steps = []; let release = null;
+  const q = { ...queue("r1", "r1"), hold: (on) => steps.push(["hold", on]), recheck: (id) => steps.push(["recheck", id]),
+    idle: () => { steps.push(["idle"]); return new Promise((resolve) => { release = resolve; }); } };
+  globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]); return name === "start_server" ? { status: "refused", decision: later } : null; };
+  pressWith(q).onStart();
+  await tick(); await tick();
+  assert.deepEqual(steps.slice(0, 2), [["hold", true], ["idle"]]);
+  assert.ok(!steps.some(([s]) => s === "start_server"), "no Start while the queue's check is in flight");
+  release();
+  await until(() => steps.some(([s]) => s === "recheck"));
+  assert.deepEqual(names(steps, ["hold", "start_server", "recheck"]), ["hold", "start_server", "hold", "recheck"], "Start, release the hold, then recheck the top card");
+  assert.deepEqual(steps.filter(([s]) => s === "hold").map(([, on]) => on), [true, false]);
+  assert.equal(steps.find(([s]) => s === "start_server")[1].presetId, "p1", "a setup row's Start records its setup");
+  assert.equal(cardStore.getState().serverBusy, false); }
+// a server that is stopping is no switch target yet, and not stopped either: Start waits
+{ resetStore(); const steps = [];
+  globalThis.fixtureInvoke = async (name) => { steps.push(name); return null; };
+  const stoppingServer = { id: 3, phase: "stopping", config: cfg, pid: 1, stop_error: null };
+  cardStore.setState({ server: stoppingServer });
+  pressWith(queue("r1", "r1")).onStart();
+  await tick(); await tick();
+  assert.deepEqual(steps, []);
+  cardStore.setState({ server: { id: 0, phase: "stopped", config: null, pid: null, stop_error: null } }); }
+// a model row's Start records no setup; a started server reloads the setups (the last used) and clears the selection
+{ resetStore(); const steps = []; const calls = [];
+  globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]); return name === "start_server" ? { status: "started" } : null; };
+  pressWith(queue("r1", "r1"), { card: { ...card, rowId: "model:/m/a.gguf", setupName: null }, onSaved: () => calls.push("saved"), onClearSelection: () => calls.push("cleared") }).onStart();
+  await until(() => calls.length >= 2);
+  assert.equal(steps.find(([s]) => s === "start_server")[1].presetId, null);
+  assert.deepEqual(calls, ["saved", "cleared"]); }
+// a switch from the sign-in task's server: a fresh replacing check, Stop task, then the Start
+{ resetStore(); const steps = [];
+  globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]);
+    return name === "check_launch" ? { ...base, applied: [] } : name === "start_server" ? { status: "started" } : null; };
+  const signIn = { endpoint: "127.0.0.1:8080", preset_id: "p0", since: "7" };
+  pressWith(queue("r1", "r1"), { signIn, signInConfig: { ...cfg, model_path: "/m/old.gguf" } }).onStart();
+  await until(() => steps.some(([s]) => s === "start_server"));
+  assert.deepEqual(names(steps, ["check_launch", "stop_sign_in_server", "start_server"]), ["check_launch", "stop_sign_in_server", "start_server"]);
+  assert.equal(steps.find(([s]) => s === "check_launch")[1].replacingCurrent, true, "never a kept row answer"); }
+// a Start refused for good: the refusal is the card's newest answer, the top card is checked again, and Start waits
+{ resetStore(); const steps = [];
+  const q = { ...queue("r1", "r1"), recheck: (id) => steps.push(["recheck", id]) };
+  globalThis.fixtureInvoke = async (name) => (name === "start_server" ? { status: "refused", decision: refusal } : null);
+  pressWith(q).onStart();
+  await until(() => steps.length > 0);
+  assert.deepEqual(steps, [["recheck", "top"]]);
+  const kept = cardStore.getState().startOutcome.refusal;
+  assert.deepEqual([kept.fromStart, kept.after, kept.decision.headline], [true, 1, "Needs more memory."]);
+  setStore({ startOutcome: cardStore.getState().startOutcome });
+  const refusedMarkup = renderToStaticMarkup(createElement(Container, cardProps(q)));
+  assert.doesNotMatch(refusedMarkup, /Fits/, "the kept admit no longer shows");
+  assert.match(startButton(refusedMarkup), disabled);
+  assert.match(refusedMarkup, /Needs more memory\./);
+  const newer = { ...q, answer: (id) => (id === "top" ? { check: base, error: null, revision: "r1", transientSince: null, checkedAt: 9 } : null) };
+  assert.doesNotMatch(renderToStaticMarkup(createElement(Container, cardProps(newer))), /Needs more memory/, "a newer answer replaces it"); }
+// Start the previous configuration: its transient refusal shows beside the offer, never as the card's check
+{ resetStore(); const steps = [];
+  const previousCfg = { ...cfg, model_path: "/m/old.gguf" };
+  setStore({ startOutcome: { ...noOutcome, rowId: "setup:p1", previous: { config: previousCfg, presetId: "p0", decision: null } } });
+  const q = { ...queue("r1", "r1"), recheck: (id) => steps.push(["recheck", id]) };
+  globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]); return name === "start_server" ? { status: "refused", decision: later } : null; };
+  pressWith(q).onStartPrevious();
+  await until(() => cardStore.getState().startOutcome.previous?.decision);
+  const startCall = steps.find(([s]) => s === "start_server");
+  assert.deepEqual([startCall[1].config.model_path, startCall[1].presetId], ["/m/old.gguf", "p0"]);
+  assert.equal(cardStore.getState().startOutcome.previous.decision.headline, "Still checking.");
+  assert.ok(!steps.some(([s]) => s === "recheck"), "the card's own configuration was not what was refused");
+  setStore({ startOutcome: cardStore.getState().startOutcome });
+  const previousMarkup = renderToStaticMarkup(createElement(Container, cardProps(q)));
+  assert.match(previousMarkup, /Still checking\.[\s\S]*Start the previous configuration/);
+  assert.doesNotMatch(startButton(previousMarkup), disabled, "the card keeps its own check, which admits");
+  assert.doesNotMatch(previousMarkup, /Couldn(?:'|&#x27;)t check/); }
+// what a Start left survives Home closing and opening again: the offer always, the error on its own row only
+{ resetStore();
+  setStore({ startOutcome: { rowId: "setup:p1", error: "127.0.0.1:8080 is already in use.", refusal: null, previous: { config: { ...cfg, model_path: "/m/old.gguf" }, presetId: null, decision: null } } });
+  const reopened = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"))));
+  assert.match(reopened, /Start the previous configuration/);
+  assert.match(reopened, /127\.0\.0\.1:8080 is already in use\./);
+  const otherRow = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"), { card: { ...card, rowId: "model:/m/a.gguf", setupName: null } })));
+  assert.doesNotMatch(otherRow, /already in use/, "an error stays with the row it was made on");
+  assert.match(otherRow, /Start the previous configuration/);
+  const { restoredSelection } = await load("src/pages/Home.tsx");
+  assert.equal(restoredSelection(cardStore.getState().startOutcome), "setup:p1", "Home opened again selects the Start's row");
+  assert.equal(restoredSelection(noOutcome), null);
+  assert.equal(restoredSelection({ ...noOutcome, rowId: "running", error: "e" }), null); }
+resetStore();
+globalThis.fixtureInvoke = async () => null;
 console.log("top card: ok");

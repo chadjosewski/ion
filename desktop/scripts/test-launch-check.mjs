@@ -88,33 +88,38 @@ const section = (start, end) => {
   assert.ok(begin >= 0 && finish > begin, `${start} remains testable`);
   return card.slice(begin, finish);
 };
-const decisionSelection = section("const decisionKey", "const giveUpApplies");
-for (const [config, revision, visible] of [
-  [pinned, "0:0", true], [{ ...pinned, port: 9000 }, "0:0", false], [pinned, "0:1", false],
-]) {
-  const [pathsRevision, settingsRevision] = revision.split(":");
-  const result = vm.runInNewContext(compile(`${decisionSelection}\nstartDecision;`), {
-    current: config, pathsRevision, settingsRevision, checkKey,
-    useState: () => [{ key: checkKey(pinned, "0:0"), decision: refusal("old") }, () => {}],
-  });
-  assert.equal(result?.headline ?? null, visible ? "old" : null, "stale refusal is hidden before effects run");
+const decisionSelection = section("const decisionKey", "const answeredAt");
+const refusalApplies = vm.runInNewContext(compile(`${section("function refusalApplies", "/** While a Start")}
+refusalApplies;`));
+for (const fromStart of [false, true]) {
+  for (const [config, revision, visible] of [
+    [pinned, "0:0", true], [{ ...pinned, port: 9000 }, "0:0", false], [pinned, "0:1", false],
+  ]) {
+    const [pathsRevision, settingsRevision] = revision.split(":");
+    const result = vm.runInNewContext(compile(`${decisionSelection}\nstartDecision;`), {
+      current: config, pathsRevision, settingsRevision, checkKey, refusalApplies, editPending: false, answer: null,
+      kept: { refusal: { key: checkKey(pinned, "0:0"), decision: refusal("old"), after: null, at: 1, fromStart } },
+    });
+    assert.equal(result?.headline ?? null, visible ? "old" : null, "stale refusal is hidden before effects run");
+  }
 }
 assert.match(card, /createPreset\([\s\S]*?isRefused\(outcome\)/, "a refused save is shown, not treated as saved");
 const saveHandler = section("const handleSave", "const handleRecheck");
 {
-  const decisions = [], saving = [], saved = [];
+  const patches = [], saving = [], saved = [];
   const outcome = { status: "refused", decision: refusal("Save refused") };
   const savingRef = { current: false };
   await vm.runInNewContext(compile(`${saveHandler}\nhandleSave("Example");`), {
     card: { kind: "config", rowId: "model:/m.gguf", setupName: null }, current: pinned, currentConfirmation: null, savingRef, setupId: () => null,
-    useAppStore: { getState: () => ({ pathsBusy: false, pathsRevision: 0 }) },
-    setError() {}, setStartDecision: d => decisions.push(d), setSaving: b => saving.push(b),
-    setConfirmation() {}, showTransient() { throw new Error("a refusal that is not transient is no give-up"); },
-    queue: { recheck() { throw new Error("no recheck"); } }, onSaved: () => saved.push(true),
+    useAppStore: { getState: () => ({ pathsBusy: false, pathsRevision: 0 }) }, decisionKey: "k", currentKey: "c", cardRow: "model:/m.gguf",
+    setError() {}, errorText: (e) => { throw e; }, patchOutcome: p => patches.push(p), setSaving: b => saving.push(b),
+    setConfirmation() {}, setGiveUp() { throw new Error("a refusal that is not transient is no give-up"); }, giveUpOf() {},
+    queue: { answer: () => null, recheck() { throw new Error("no recheck"); } }, onSaved: () => saved.push(true),
     isBindConfirmation: o => o.status === "confirm_nonloopback", isRefused: o => o.status === "refused",
-    api: { async createPreset() { assert.equal(decisions[0], null, "a retry clears the previous refusal before IPC"); return outcome; } },
+    api: { async createPreset() { assert.deepEqual([patches[0].refusal, patches[0].error], [null, null], "a retry clears the previous refusal before IPC"); return outcome; } },
   });
-  assert.equal(decisions.at(-1), outcome.decision);
+  const shownRefusal = patches.at(-1).refusal;
+  assert.deepEqual([shownRefusal.decision, shownRefusal.key, shownRefusal.fromStart], [outcome.decision, "k", false], "a save's refusal is no Start's");
   assert.deepEqual(saved, [], "a refused save does not reload the setups");
   assert.deepEqual(saving, [true, false]);
   assert.equal(savingRef.current, false);
@@ -143,7 +148,7 @@ for (const [owner, startDecision, expected] of [
 ]) {
   const result = vm.runInNewContext(compile(`${gateSection}\n({ marks, tone, saveBlocked: gate.blocksSave, preview });`), {
     server: { phase: owner === "managed" ? "ready" : "stopped" }, signIn: null, switchTarget: () => owner,
-    card: { kind: "config" }, answer: { error: null, check: switchRefusal }, editPending: false, startDecision,
+    card: { kind: "config" }, answer: { error: null, check: switchRefusal }, editPending: false, startDecision, kept: { previous: null },
     fieldMarks, optionsGate, proposalHints: () => ({}),
   });
   assert.deepEqual({ tone: result.tone, saveBlocked: result.saveBlocked, preview: result.preview }, expected,
@@ -163,7 +168,7 @@ for (const mode of ["success", "failure", "newer-edit"]) {
   await vm.runInNewContext(compile(`${actionHandler}\nhandleAction(action);`), {
     action, current: pinned, currentRef, useAppStore: { getState: () => state }, applyAction, applyPatches, stableKey,
     setServerBusy: b => { state.serverBusy = b; }, setError: e => errors.push(e), errorText: (e, fallback) => e instanceof Error ? e.message : fallback,
-    editConfig: c => { order.push("config"); changes.push(c); }, setStartResult() {},
+    editConfig: c => { order.push("config"); changes.push(c); }, patchOutcome() {},
     bumpSettingsRevision: () => order.push("revision"),
     api: {
       async getSettings() { return { ctx_size: 8192 }; },

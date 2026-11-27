@@ -108,6 +108,9 @@ assert.match(home, /onSaved=\{\(\) => void reload\(\)\}/, "a start or a save rea
 assert.match(home, /onChanged=\{\(\) => void reload\(\)\}/);
 assert.match(home, /useLayoutEffect\(\(\) => \{\s*queue\?\.setConfigs\(entriesRef\.current\);/, "the top entry changes before the new card is painted");
 assert.match(home, /onPopOut=\{api\.openLogWindow\}/);
+assert.match(home, /useLayoutEffect\(\(\) => \{\s*queue\?\.hold\(serverBusy\);\s*\}, \[queue, serverBusy\]\);[\s\S]*queue\?\.setRevision/,
+  "a Home opened again during a Start holds its new queue, before any check is queued");
+assert.match(home, /useState<string \| null>\(\(\) => restoredSelection\(useAppStore\.getState\(\)\.startOutcome\)\)/);
 assert.match(home, /const autostart = serverDisplay\(server, status\) === "autostart" \|\| signIn !== null;/);
 assert.match(home, /for \(const id of ids\) queue\.recheck\(id\);/, "a setup problem is checked again when the window regains focus");
 const app = read("../src/App.tsx");
