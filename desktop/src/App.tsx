@@ -6,9 +6,9 @@ import { Models } from "./pages/Models";
 import { Doctor } from "./pages/Doctor";
 import { Presets } from "./pages/Presets";
 import { Settings } from "./pages/Settings";
-import { formatEndpoint, useAppStore } from "./store/appStore";
+import { formatEndpoint, useAppStore, type LogLine } from "./store/appStore";
 import { api, events } from "./api/tauri";
-import { loadLogBacklog, logLine } from "./lib/serverLog";
+import { holdLiveLog, loadLogBacklog } from "./lib/serverLog";
 
 export default function App() {
   const page = useAppStore((s) => s.page);
@@ -82,10 +82,16 @@ export default function App() {
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<Promise<() => void>> = [];
+    const append = (line: LogLine) => {
+      if (!disposed) appendLog(line);
+    };
+    // Live lines wait until the backlog is in, so each line shows once and in order.
+    const live = holdLiveLog(append);
 
-    unlisteners.push(events.onLog((evt) => appendLog(logLine(evt, Date.now()))));
+    unlisteners.push(events.onLog((evt) => live.log(evt)));
     // A Clear in any window clears the backend's log and every window's lines.
     unlisteners.push(events.onLogCleared(() => clearLogs()));
+    unlisteners.push(events.onLogCleared(() => live.cleared()));
     unlisteners.push(events.onStarted((state) => void applyServerState(state)));
     unlisteners.push(events.onReady((state) => void applyServerState(state)));
     unlisteners.push(events.onStopping((state) => void applyServerState(state)));
@@ -99,11 +105,10 @@ export default function App() {
       .then((state) => {
         if (disposed) return;
         if (applyServerState(state) && state.config) setServerConfig(state.config);
-        return loadLogBacklog(api, (line) => {
-          if (!disposed) appendLog(line);
-        });
+        return loadLogBacklog(api, append, Date.now, live);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => live.release([]));
 
     return () => {
       disposed = true;

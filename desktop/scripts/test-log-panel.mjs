@@ -64,4 +64,76 @@ assert.equal(classifyLine("[herd] server ready", "llamacpp"), "ok");
 assert.equal(classifyLine("E failed to load model", "llamacpp"), "error");
 assert.doesNotMatch(read("../src/App.tsx"), /\[herd\]/, "lifecycle lines come from the backend");
 assert.match(read("../src/components/LogPanel.tsx"), /readAutostartLog/);
+// live lines that arrive while the backlog loads are held, so each line shows once and in order
+const { holdLiveLog } = await load("src/lib/serverLog.ts");
+const ev = (message, id = null) => ({ id, stream: "stdout", message });
+const backlogOf = (lines) => ({ serverLog: async () => lines });
+let shown = [];
+const record = (line) => shown.push(line);
+const messages = () => shown.map((l) => l.message);
+let clock = 100;
+const tick = () => clock++;
+let live = holdLiveLog(record, tick);
+live.log(ev("b")); // reached the backend before its snapshot, so the backlog has it too
+live.log(ev("c")); // after the snapshot
+const loading = loadLogBacklog(backlogOf([ev("a"), ev("b")]), record, tick, live);
+live.log(ev("d")); // while the backlog read is in flight
+await loading;
+assert.deepEqual(messages(), ["a", "b", "c", "d"], "the overlapping line shows once, after the older history");
+live.log(ev("e"));
+assert.deepEqual(messages(), ["a", "b", "c", "d", "e"], "once the backlog is in, live lines append as they arrive");
+assert.deepEqual(shown.map((l) => l.ts), [103, 100, 101, 102, 104], "held lines keep their arrival time");
+// held lines the backlog already ends with add nothing, also when more were held than the backlog keeps
+shown = [];
+live = holdLiveLog(record, tick);
+for (const m of ["x", "y", "z"]) live.log(ev(m));
+await loadLogBacklog(backlogOf([ev("w"), ev("x"), ev("y"), ev("z")]), record, tick, live);
+assert.deepEqual(messages(), ["w", "x", "y", "z"]);
+shown = [];
+live = holdLiveLog(record, tick);
+for (const m of ["p", "q", "r"]) live.log(ev(m));
+await loadLogBacklog(backlogOf([ev("q"), ev("r")]), record, tick, live);
+assert.deepEqual(messages(), ["p", "q", "r"], "a backlog past its capacity lies wholly in the held lines");
+// lines match on server id and stream as well as text
+shown = [];
+live = holdLiveLog(record, tick);
+live.log(ev("[herd] stopping server", 2));
+live.log({ id: 2, stream: "stderr", message: "E boom" });
+await loadLogBacklog(backlogOf([ev("[herd] stopping server", 1), ev("E boom", 2)]), record, tick, live);
+assert.deepEqual(messages(), ["[herd] stopping server", "E boom", "[herd] stopping server", "E boom"]);
+assert.deepEqual(shown.map((l) => l.server_id), [1, 2, 2, 2]);
+// a clear while the backlog loads drops the held lines and that backlog: the lines after it are the log
+shown = [];
+live = holdLiveLog(record, tick);
+live.log(ev("old"));
+live.cleared();
+live.log(ev("new"));
+await loadLogBacklog(backlogOf([ev("older"), ev("old")]), record, tick, live);
+assert.deepEqual(messages(), ["new"]);
+live.cleared();
+live.log(ev("next"));
+assert.deepEqual(messages(), ["new", "next"], "a clear after the backlog is the store's alone");
+// a failed backlog read still lets the held lines through, and later lines append directly
+shown = [];
+live = holdLiveLog(record, tick);
+live.log(ev("held"));
+await assert.rejects(loadLogBacklog({ serverLog: async () => { throw new Error("no backlog"); } }, record, tick, live));
+live.log(ev("after"));
+assert.deepEqual(messages(), ["held", "after"]);
+// a release without a backlog lets the held lines through once
+shown = [];
+live = holdLiveLog(record, tick);
+live.log(ev("only"));
+live.release([]);
+live.release([ev("ignored")]);
+assert.deepEqual(messages(), ["only"]);
+// both windows route live lines through the hold and release it whatever the backlog read does
+for (const file of ["../src/App.tsx", "../src/pages/LogWindow.tsx"]) {
+  const source = read(file);
+  assert.doesNotMatch(source, /onLog\(\s*\(evt\)\s*=>\s*appendLog/, `${file}: live lines wait for the backlog`);
+  assert.match(source, /onLog\(\s*\(evt\)\s*=>\s*live\.log\(evt\)\)/, file);
+  assert.match(source, /onLogCleared\(\s*\(\)\s*=>\s*live\.cleared\(\)\)/, file);
+  assert.match(source, /loadLogBacklog\(api,[^)]*,\s*live\)/, file);
+  assert.match(source, /\.finally\(\(\)\s*=>\s*live\.release\(\[\]\)\)/, file);
+}
 console.log("log panel: ok");

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, events, type ServerStatus, type SignInServer } from "../api/tauri";
 import { LogPanel } from "../components/LogPanel";
-import { loadLogBacklog, logLine } from "../lib/serverLog";
+import { holdLiveLog, loadLogBacklog } from "../lib/serverLog";
 import { serverDisplay, useAppStore } from "../store/appStore";
 
 /** How often the window asks whether the sign-in task's server is the one running. */
@@ -31,9 +31,12 @@ export function LogWindow() {
     const append = (line: Parameters<typeof appendLog>[0]) => {
       if (!disposed) appendLog(line);
     };
+    // Live lines wait until the backlog is in, so each line shows once and in order.
+    const live = holdLiveLog(append);
     const unlisteners = [
-      events.onLog((evt) => appendLog(logLine(evt, Date.now()))),
+      events.onLog((evt) => live.log(evt)),
       events.onLogCleared(() => clearLogs()),
+      events.onLogCleared(() => live.cleared()),
       events.onStarted((state) => void applyServerState(state)),
       events.onReady((state) => void applyServerState(state)),
       events.onStopping((state) => void applyServerState(state)),
@@ -44,9 +47,10 @@ export function LogWindow() {
       .then((state) => {
         if (disposed) return;
         if (applyServerState(state) && state.config) setServerConfig(state.config);
-        return loadLogBacklog(api, append);
+        return loadLogBacklog(api, append, Date.now, live);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => live.release([]));
     return () => {
       disposed = true;
       unlisteners.forEach((p) => {
