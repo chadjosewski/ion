@@ -12,6 +12,8 @@ enum Platform {
     Macos,
 }
 
+// Used by the Linux and macOS services; tests build this module everywhere.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 impl Platform {
     fn label(self) -> &'static str {
         match self {

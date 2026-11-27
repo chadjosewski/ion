@@ -41,6 +41,7 @@ pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
 /// When `value` splits into other words than at whitespace alone, as Herd
 /// split extra arguments before quotes counted: the words Start passes now,
 /// then the old ones. A value saved back then may mean something else now.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // MLX arguments are never resplit.
 pub(crate) fn resplit(value: &str) -> Option<(Vec<String>, Vec<String>)> {
     let now = split_words(value)?;
     let before: Vec<String> = value.split_whitespace().map(String::from).collect();

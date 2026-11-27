@@ -558,6 +558,7 @@ mod tests {
     fn migration_preserves_bytes_originals_and_reloads_all_overrides() {
         let f = Fixture::new();
         f.originals();
+        #[cfg_attr(target_os = "macos", allow(unused_mut))] // Only the block below changes it.
         let mut request = f.request();
         #[cfg(not(target_os = "macos"))]
         {
