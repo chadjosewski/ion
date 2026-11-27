@@ -304,12 +304,16 @@ export function Home(): JSX.Element {
     setEdited({ rowId: current.rowId, config });
   };
   const onSelect = (id: string) => {
-    if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) setEdited(null);
+    if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) {
+      setEdited(null);
+      setOptionsFor(null);
+    }
     setSelected(id);
   };
   const onClearSelection = () => {
     setSelected(null);
     setEdited(null);
+    setOptionsFor(null);
   };
   const onEdit = (id: string) => {
     onSelect(id);
