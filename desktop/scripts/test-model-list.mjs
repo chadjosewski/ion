@@ -307,6 +307,62 @@ await viewProps.onDelete("setup:p1");
 await viewProps.onDelete("setup:p1");
 assert.deepEqual(ipc.splice(0).map((c) => c.command), ["delete_preset"]);
 assert.equal(changed, 4);
+// A late model-usage answer never arms a Delete: not after a paths save, nor during a paths
+// operation. The list and its store come from one bundle.
+{
+  const together = await build({
+    absWorkingDir: root, stdin: { contents: 'export { ModelList, ModelListView } from "./src/components/home/ModelList.tsx"; export { useAppStore } from "./src/store/appStore.ts";', resolveDir: root, loader: "ts" },
+    bundle: true, write: false, platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+    plugins: [{ name: "stub-tauri-ipc", setup(builder) {
+      builder.onResolve({ filter: /^@tauri-apps\// }, ({ path }) => ({ path, namespace: "fixture" }));
+      builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+        contents: "export const invoke = (command, args) => globalThis.fixtureInvoke(command, args); export const listen = async () => () => {}; export const open = async () => {};",
+      }));
+    } }],
+  });
+  const mod = { exports: {} };
+  vm.runInThisContext(`(function (module, exports, require) {${together.outputFiles[0].text}\n})`, { filename: "model-list-entry.ts" })(mod, mod.exports, require);
+  const { ModelList: List, ModelListView: ListView, useAppStore: listStore } = mod.exports;
+  const findView = (node) => {
+    if (Array.isArray(node)) return node.map(findView).find(Boolean);
+    if (!node || typeof node !== "object") return undefined;
+    if (node.type === ListView) return node.props;
+    return findView(node.props?.children);
+  };
+  const pressable = () => {
+    let tree = null;
+    const P = () => { tree = List(listProps({ onChanged() {} })); return tree; };
+    renderToStaticMarkup(createElement(P));
+    return findView(tree);
+  };
+  const seen = [];
+  const pendingUsage = [];
+  globalThis.fixtureInvoke = (command, args) => {
+    seen.push(command);
+    if (command === "model_usage") return new Promise((resolve) => pendingUsage.push({ path: args.path, resolve }));
+    return Promise.resolve(null);
+  };
+  // a paths save while the answer is on its way
+  let viewP = pressable();
+  const first = viewP.onDelete("model:/m/a.gguf");
+  listStore.setState({ pathsRevision: listStore.getState().pathsRevision + 1 });
+  pendingUsage.shift().resolve([]);
+  await first;
+  await viewP.onDelete("model:/m/a.gguf");
+  assert.ok(!seen.includes("delete_model"), "an answer from before the paths save arms nothing");
+  // a paths operation under way when the answer comes
+  seen.length = 0;
+  viewP = pressable();
+  const during = viewP.onDelete("model:/m/c.gguf");
+  listStore.setState({ pathsBusy: true });
+  pendingUsage.shift().resolve([]);
+  await during;
+  listStore.setState({ pathsBusy: false });
+  await viewP.onDelete("model:/m/c.gguf");
+  pendingUsage.splice(0).forEach((p) => p.resolve([]));
+  assert.ok(!seen.includes("delete_model"), "an answer that lands during a paths operation arms nothing");
+  globalThis.fixtureInvoke = async () => null;
+}
 // Rechecks go to the queue: a row, and every setup problem with the top card's.
 const rechecked = [];
 const recheckQueue = { ...queue, recheck: (id) => rechecked.push(id) };
