@@ -124,6 +124,25 @@ export function cardGate(view: RowView, canStart: boolean, editPending: boolean)
   return { view: { ...view, kind: "checking", text: "", context: null, rechecking: false, checkedAt: null }, canStart: false };
 }
 
+/** A transient refusal of a Start, a switch or a save, shown as the card's own check state until
+ *  the next answer for "top" (whose `checkedAt` differs from `after`) arrives. */
+export interface GiveUp {
+  headline: string;
+  checkingFiles: boolean;
+  after: number | null;
+}
+
+export function giveUpOf(decision: Decision, after: number | null): GiveUp {
+  return { headline: decision.headline, checkingFiles: decision.findings.some((f) => f.limit === "checking_files"), after };
+}
+
+/** While a give-up shows: Checking with its headline when it carries `checking_files`, else
+ *  Can't check with it; Start waits for the next answer. */
+export function withGiveUp(view: RowView, canStart: boolean, giveUp: GiveUp | null): { view: RowView; canStart: boolean } {
+  if (giveUp === null) return { view, canStart };
+  return { view: { ...view, kind: giveUp.checkingFiles ? "checking" : "cant_check", text: giveUp.headline, rechecking: false, checkedAt: null }, canStart: false };
+}
+
 /** The check line: the state, "if you switch" when a Start would switch, and the reason under it. */
 function CheckLine(props: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
   const state = <CheckState {...props} />;
@@ -439,8 +458,9 @@ export function TopCardContainer(props: {
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  // A switch that gave up on a transient refusal: shown until the next answer for "top" arrives.
-  const [giveUp, setGiveUp] = useState<{ headline: string; checkingFiles: boolean; after: number | null } | null>(null);
+  // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
+  // next answer for "top" arrives.
+  const [giveUp, setGiveUp] = useState<GiveUp | null>(null);
 
   const revision = queue.revision();
   const answer = card.kind === "config" ? queue.answer("top") : null;
@@ -477,11 +497,8 @@ export function TopCardContainer(props: {
   // Only an answer enables Start, in free Herd too, where the top card is still checked: with none
   // yet (as right after an edit reaches the queue) the card shows Checking.
   const unanswered = card.kind === "config" && answer === null;
-  let { view, canStart } = cardGate(base, enabled && !unanswered, editPending || unanswered);
-  if (giveUpApplies && giveUp) {
-    view = { ...view, kind: giveUp.checkingFiles ? "checking" : "cant_check", text: giveUp.headline, rechecking: false, checkedAt: null };
-    canStart = false;
-  }
+  const gated = cardGate(base, enabled && !unanswered, editPending || unanswered);
+  const { view, canStart } = withGiveUp(gated.view, gated.canStart, giveUpApplies ? giveUp : null);
   // While an edit waits for its check, the answer for the previous configuration shows nothing.
   const check = answer?.error === null && !editPending ? answer.check : null;
   const decision: LaunchCheck | null = startDecision ?? check;
@@ -529,6 +546,10 @@ export function TopCardContainer(props: {
     onClearSelection();
     onServersChanged();
   };
+
+  /** A transient refusal never shows as a refusal: the card is Checking or Can't check with its
+   *  headline until the recheck of "top", which the caller starts, answers. */
+  const showTransient = (decision: Decision) => setGiveUp(giveUpOf(decision, queue.answer("top")?.checkedAt ?? null));
 
   const startable = canStart && !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path;
 
@@ -590,13 +611,10 @@ export function TopCardContainer(props: {
           break;
         case "refused":
           setConfirmation(null);
-          if (switching && outcome.decision.transient) {
-            // A switch that gave up: the card shows the configuration's own check state again.
-            setGiveUp({
-              headline: outcome.decision.headline,
-              checkingFiles: outcome.decision.findings.some((f) => f.limit === "checking_files"),
-              after: queue.answer("top")?.checkedAt ?? null,
-            });
+          if (outcome.decision.transient) {
+            // A plain Start, or a switch that gave up: the card shows the configuration's own
+            // check state again.
+            showTransient(outcome.decision);
             recheckTop = true;
           } else {
             setStartDecision(outcome.decision);
@@ -634,8 +652,10 @@ export function TopCardContainer(props: {
     const { config, presetId } = previous;
     inFlight.current = true;
     let started = false;
+    let recheckTop = false;
     setError(null);
     setStartDecision(null);
+    setGiveUp(null);
     setExit(null);
     setServerBusy(true);
     setRequest("starting");
@@ -648,7 +668,12 @@ export function TopCardContainer(props: {
         setConfirmation({ action: "previous", config: { ...config }, name: null, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
         setConfirmation(null);
-        setStartDecision(outcome.decision);
+        if (outcome.decision.transient) {
+          showTransient(outcome.decision);
+          recheckTop = true;
+        } else {
+          setStartDecision(outcome.decision);
+        }
       } else {
         started = true;
         onStarted();
@@ -657,6 +682,7 @@ export function TopCardContainer(props: {
       setError(errorText(e, "The previous configuration could not be started."));
     } finally {
       queue.hold(false);
+      if (recheckTop) queue.recheck("top");
       if (!started) setRequest(null);
       setServerBusy(false);
       inFlight.current = false;
@@ -761,7 +787,12 @@ export function TopCardContainer(props: {
         return;
       }
       if (isRefused(outcome)) {
-        setStartDecision(outcome.decision);
+        if (outcome.decision.transient) {
+          showTransient(outcome.decision);
+          queue.recheck("top");
+        } else {
+          setStartDecision(outcome.decision);
+        }
         setConfirmation(null);
         return;
       }

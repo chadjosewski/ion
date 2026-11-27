@@ -121,6 +121,41 @@ assert.doesNotMatch(startButton(container(queue("r1", "r1"))), disabled, "a fres
 assert.match(startButton(container(queue("r1", "r2"))), disabled, "an answer for an older revision is kept, rechecking, and never enables Start");
 const unanswered = container({ ...queue("r1", "r1"), answer: () => null });
 assert.match(startButton(unanswered), / disabled=""[^>]*>Checking…/, "with no answer yet, free Herd included, the card is Checking and Start waits");
+// a transient refusal of a plain Start, or of a save, is shown as the card's own check state:
+// the container rechecks "top", and until that answer the card is Can't check (or Checking for
+// checking_files) with the headline, and Start waits
+const { giveUpOf, withGiveUp } = await load("src/components/home/TopCard.tsx");
+const later = { ...base, outcome: "refuse", transient: true, headline: "Still checking." };
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** Renders the container once and returns the props it gives the card, so a test can press its buttons. */
+const pressable = (q) => {
+  let captured = null;
+  const Probe = () => { const element = TopCardContainer({ card, queue: q, signIn: null, signInConfig: null, onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }); captured = element.props; return element; };
+  renderToStaticMarkup(createElement(Probe));
+  return captured;
+};
+for (const [press, command] of [[(p) => p.onStart(), "start_server"], [(p) => p.onSaveSetup("Plain"), "create_preset"]]) {
+  const steps = [];
+  const q = { ...queue("r1", "r1"), hold: (on) => steps.push(["hold", on]), recheck: (id) => steps.push(["recheck", id]) };
+  globalThis.fixtureInvoke = async (name) => { steps.push([name]); return name === command ? { status: "refused", decision: later } : null; };
+  press(pressable(q));
+  for (let i = 0; i < 50 && !steps.some(([s]) => s === "recheck"); i++) await tick();
+  assert.ok(steps.some(([s]) => s === command), `${command} ran`);
+  assert.deepEqual(steps.filter(([s]) => s === "recheck"), [["recheck", "top"]], `a transient ${command} refusal rechecks the top card`);
+  if (command === "start_server") assert.deepEqual(steps.filter(([s]) => s === "hold").at(-1), ["hold", false], "the hold is released before the recheck");
+}
+globalThis.fixtureInvoke = async () => null;
+assert.deepEqual(giveUpOf(later, 4), { headline: "Still checking.", checkingFiles: false, after: 4 });
+const shown = withGiveUp(view("fits"), true, giveUpOf(later, 4));
+assert.deepEqual([shown.view.kind, shown.view.text, shown.canStart], ["cant_check", "Still checking.", false]);
+const shownHtml = html({ view: shown.view, canStart: shown.canStart, decision: base });
+assert.match(shownHtml, /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Try again/, "the headline is shown, with Try again");
+assert.match(startButton(shownHtml), disabled);
+assert.doesNotMatch(shownHtml, /rose-/, "a transient refusal is never drawn as an error");
+const files = giveUpOf({ ...later, headline: "Checked 1.0 GB of 2.0 GB so far.", findings: [{ field: "model_path", value: null, provenance: null, limit: "checking_files", text: "" }] }, null);
+assert.match(startButton(html({ view: withGiveUp(view("fits"), true, files).view, canStart: false })), / disabled=""[^>]*>Checking…/);
+assert.match(html({ view: withGiveUp(view("fits"), true, files).view, canStart: false }), /Checked 1\.0 GB of 2\.0 GB so far\./);
+assert.deepEqual(withGiveUp(view("fits"), true, null), { view: view("fits"), canStart: true });
 // no second memory estimate, no bytes
 assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), /Estimated memory fit/);
 for (const k of ["fits", "tight", "checking", "doesnt_fit", "setup"]) assert.doesNotMatch(html({ view: view(k) }), /bytes/);
