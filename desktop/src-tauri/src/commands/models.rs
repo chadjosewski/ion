@@ -1900,6 +1900,9 @@ fn windows_available_space(dir: &Path) -> HerdResult<u64> {
 }
 
 #[cfg(unix)]
+// statvfs field widths differ across Unix targets (macOS f_bavail is 32-bit), so
+// a cast one target needs is a same-type cast on another.
+#[allow(clippy::unnecessary_cast)]
 fn unix_available_space(dir: &Path) -> HerdResult<u64> {
     use std::os::fd::AsRawFd;
 
