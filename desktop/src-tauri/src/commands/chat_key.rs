@@ -84,7 +84,10 @@ fn key_source(managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
 /// MLX serves without an engine key, so there is none to copy.
 #[cfg(not(any(windows, target_os = "linux")))]
 fn key_source(_managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
-    Ok((false, || Ok(None)))
+    fn no_key() -> HerdResult<Option<String>> {
+        Ok(None)
+    }
+    Ok((false, no_key))
 }
 
 /// Puts Herd's own engine key on the system clipboard, unless the running

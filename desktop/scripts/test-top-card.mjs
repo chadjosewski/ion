@@ -119,6 +119,8 @@ const queue = (answerRevision, revision) => ({ subscribe: () => () => {}, revisi
 const container = (q) => renderToStaticMarkup(createElement(TopCardContainer, { card, queue: q, signIn: null, signInConfig: null, onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
 assert.doesNotMatch(startButton(container(queue("r1", "r1"))), disabled, "a fresh answer enables Start");
 assert.match(startButton(container(queue("r1", "r2"))), disabled, "an answer for an older revision is kept, rechecking, and never enables Start");
+const unanswered = container({ ...queue("r1", "r1"), answer: () => null });
+assert.match(startButton(unanswered), / disabled=""[^>]*>Checking…/, "with no answer yet, free Herd included, the card is Checking and Start waits");
 // no second memory estimate, no bytes
 assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), /Estimated memory fit/);
 for (const k of ["fits", "tight", "checking", "doesnt_fit", "setup"]) assert.doesNotMatch(html({ view: view(k) }), /bytes/);

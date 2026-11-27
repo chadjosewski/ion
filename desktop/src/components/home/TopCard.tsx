@@ -436,6 +436,7 @@ export function TopCardContainer(props: {
   const [request, setRequest] = useState<"checking" | "starting" | null>(null);
   const [previous, setPrevious] = useState<{ config: ServerConfig; presetId: string | null } | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
+  const [stopNote, setStopNote] = useState<string | null>(null);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A switch that gave up on a transient refusal: shown until the next answer for "top" arrives.
@@ -473,7 +474,10 @@ export function TopCardContainer(props: {
 
   const base = card.kind === "config" ? rowState(answer, { checksLaunches, revision, now, pending }) : NO_VIEW;
   const enabled = card.kind === "config" && startEnabled(answer, { checksLaunches, revision, now });
-  let { view, canStart } = cardGate(base, enabled, editPending);
+  // Only an answer enables Start, in free Herd too, where the top card is still checked: with none
+  // yet (as right after an edit reaches the queue) the card shows Checking.
+  const unanswered = card.kind === "config" && answer === null;
+  let { view, canStart } = cardGate(base, enabled && !unanswered, editPending || unanswered);
   if (giveUpApplies && giveUp) {
     view = { ...view, kind: giveUp.checkingFiles ? "checking" : "cant_check", text: giveUp.headline, rechecking: false, checkedAt: null };
     canStart = false;
@@ -671,6 +675,7 @@ export function TopCardContainer(props: {
     if (running.owner === "external") return;
     setError(null);
     setServerBusy(true);
+    setStopNote(running.owner === "sign_in" ? "Stopping the sign-in server…" : "Stopping the server…");
     try {
       if (running.owner === "sign_in") {
         await api.stopSignInServer();
@@ -684,6 +689,7 @@ export function TopCardContainer(props: {
     } catch (e) {
       setError(errorText(e, "Herd could not stop the server."));
     } finally {
+      setStopNote(null);
       setServerBusy(false);
       onServersChanged();
     }
@@ -837,6 +843,7 @@ export function TopCardContainer(props: {
       busy={serverBusy || saving}
     >
       {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
+      {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}
       {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
       {exitShown?.kind === "failed" && (
         <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
@@ -844,7 +851,8 @@ export function TopCardContainer(props: {
         </div>
       )}
       {exitShown?.kind === "stopped" && <p className="text-xs text-zinc-400">Stopped.</p>}
-      {exitShown?.kind === "policy_stop" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
+      {/* From the store, so a launch policy's stop stays shown after a reload or a page change. */}
+      {server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
       {currentConfirmation && (
         <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
           action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}
