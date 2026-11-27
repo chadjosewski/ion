@@ -57,6 +57,7 @@ assert.equal(rowState(ans(null, { error: "Herd could not finish checking the eng
 const tr = ans({ ...base, outcome: "refuse", transient: true, headline: "still checking" }, { transientSince: 0 });
 assert.equal(rowState(tr, { ...o, now: TRANSIENT_GIVE_UP_MS - 1 }).kind, "checking");
 assert.equal(rowState(tr, { ...o, now: TRANSIENT_GIVE_UP_MS }).kind, "cant_check");
+assert.equal(TRANSIENT_GIVE_UP_MS, 30000, "the 30 s the constraints fix");
 // checking files stays checking, with the progress, past the give-up
 const files = ans({ ...base, outcome: "refuse", transient: true, headline: "Checking the model file: 7.4 of 18.6 GB", findings: [f("checking_files", "t", "model_path")] });
 assert.deepEqual(kindText(rowState(files, { ...o, now: 10 * TRANSIENT_GIVE_UP_MS })), ["checking", "Checking the model file: 7.4 of 18.6 GB"]);
@@ -69,6 +70,7 @@ assert.deepEqual(kindText(rowState(ans(port), free)), ["setup", "127.0.0.1:8080 
 assert.equal(startEnabled(ans(port), free), false);
 assert.equal(rowState(ans(null, { error: "e" }), free).kind, "setup");
 assert.equal(rowState(ans({ ...base, outcome: "refuse", headline: "Refused by machine policy." }), free).kind, "doesnt_fit");
+assert.equal(rowState(ans({ ...base, outcome: "refuse", transient: true, headline: "h" }), free).kind, "no_info", "free Herd shows no transient refusal");
 // kept answer never enables Start
 const kept = ans(base, { revision: "r0" });
 assert.equal(rowState(kept, o).rechecking, true);
@@ -80,6 +82,7 @@ assert.equal(rowState(ans(base), o).checkedAt, 500);
 // context from the launch record
 assert.equal(contextOf({ ...base, launch: { args: [{ provenance: "settings", words: ["--ctx-size", "32768"], note: null }] } }), 32768);
 assert.equal(contextOf({ ...base, applied: [{ field: "ctx_size", values: ["8192"] }] }), 8192);
+assert.equal(contextOf({ ...base, launch: { args: [{ provenance: "settings", words: ["--ctx-size", "4096"], note: null }, { provenance: "extra_args", words: ["--ctx-size", "16384"], note: null }] } }), 16384, "the last --ctx-size wins");
 // tone: rose only for a refusal that is not transient
 assert.equal(markTone({ ...base, findings: [f("reduced_context", "t", "ctx_size")] }), "note");
 assert.equal(markTone({ ...base, outcome: "refuse" }), "error");

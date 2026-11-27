@@ -166,6 +166,25 @@ const entries = (...ids) => ids.map((id) => ({ id, config: cfg(`/m/${id}.gguf`) 
 // unheld, idle resolves when the call in flight returns, even with entries still queued
 { const h = harness(); h.q.setConfigs(entries("A", "B")); const done = h.q.idle();
   h.calls[0].resolve(base); await done; assert.equal(h.calls.length, 2); }
+// the 2 s retry the constraints fix
+assert.equal(RECHECK_TRANSIENT_MS, 2000);
+// an answer carries the revision its check started under, not the one current when it returns
+{ const h = harness(); h.q.setRevision("r1", false); h.q.setConfigs(entries("A"));
+  h.q.setRevision("r2", false); h.calls[0].resolve(base); await h.settle();
+  assert.equal(h.q.answer("A").revision, "r1", "a check begun under r1 is never fresh under r2");
+  h.calls[1].resolve(base); await h.settle(); assert.equal(h.q.answer("A").revision, "r2"); }
+// a plain check in flight when a switch target appears is never stored as the preview answer
+{ const h = harness(); h.q.setConfigs(entries("A"));
+  h.q.setRevision("r2", true); h.calls[0].resolve(base); await h.settle();
+  assert.equal(h.q.answer("A"), null, "the plain answer is dropped");
+  assert.equal(h.calls[1].replacingCurrent, true); h.calls[1].resolve(base); await h.settle();
+  assert.equal(h.q.answer("A").check.outcome, "admit", "the replacing answer is stored"); }
+// while a switch target runs, an unchanged list keeps its preview answers and queues nothing
+{ const h = harness(); h.q.setConfigs(entries("A")); h.calls[0].resolve(base); await h.settle();
+  h.q.setRevision("r1", true); h.calls[1].resolve(base); await h.settle();
+  let notes = 0; h.q.subscribe(() => { notes += 1; });
+  h.q.setConfigs(entries("A")); await h.settle();
+  assert.equal(h.calls.length, 2); assert.notEqual(h.q.answer("A"), null); assert.equal(notes, 0); }
 // stop starts nothing more and drops the answer in flight
 { const h = harness(); h.q.setConfigs(entries("A", "B")); h.q.stop();
   h.calls[0].resolve(base); await h.settle(); assert.equal(h.calls.length, 1); assert.equal(h.q.answer("A"), null); }

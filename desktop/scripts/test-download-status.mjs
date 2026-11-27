@@ -123,5 +123,5 @@ useAppStore.setState({ download: null });
 Object.assign(useAppStore.getInitialState(), { download: null });
 assert.equal(renderToStaticMarkup(createElement(DownloadStatus)), "");
 
-assert.match(read("../src/components/home/ModelList.tsx"), /\n\s*<DownloadStatus \/>\n/, "the list renders the status outside the form's condition");
+assert.match(read("../src/components/home/ModelList.tsx"), /\r?\n\s*<DownloadStatus \/>\r?\n/, "the list renders the status outside the form's condition");
 console.log("download status: ok");

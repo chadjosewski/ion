@@ -245,7 +245,7 @@ assert.match(rowHtml(mixed, "setup:p1"), /Setup problem: llama-server not found/
 const free = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup })));
 assert.doesNotMatch(free, /fits|checking fit|llama-server not found/, "free Herd rows show size and format only");
 assert.equal(free.split("port taken").length - 1, 1, "free Herd shows the top card's setup problem once");
-assert.match(source, /\n\s*<DownloadStatus \/>\n/, "the download status is always mounted, with + Download closed or open");
+assert.match(source, /\r?\n\s*<DownloadStatus \/>\r?\n/, "the download status is always mounted, with + Download closed or open");
 // The banner's Check again reads Checking again… while the top card it came from rechecks.
 const topPending = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup, queue: { ...queue, pending: (id) => id === "top" } })));
 assert.match(topPending, /Checking again…/);
