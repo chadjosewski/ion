@@ -346,7 +346,7 @@ fn modprobe_d_ttm_limit() -> Option<u64> {
         .values()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .filter_map(|text| linux::modprobe_ttm_limit(&text))
-        .last()
+        .next_back()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -930,7 +930,7 @@ mod linux {
         cmdline
             .split_whitespace()
             .filter_map(|word| word.strip_prefix("ttm.pages_limit="))
-            .last()
+            .next_back()
             .and_then(|v| v.trim_matches('"').parse().ok())
     }
 
@@ -944,7 +944,7 @@ mod linux {
             })
             .flatten()
             .filter_map(|word| word.strip_prefix("pages_limit="))
-            .last()
+            .next_back()
             .and_then(|v| v.trim_matches('"').parse().ok())
     }
 

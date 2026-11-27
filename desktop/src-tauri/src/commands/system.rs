@@ -329,6 +329,8 @@ struct DrmGpu {
     name: Option<String>,
     vram_bytes: Option<u64>,
     vram_used_bytes: Option<u64>,
+    // Read only by the Linux hardware report; tests build it everywhere.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     gtt_bytes: Option<u64>,
     integrated: Option<bool>,
 }
@@ -655,6 +657,7 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Resu
 
 /// The first non-empty line of a command's output.
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn first_line(bytes: &[u8]) -> Option<String> {
     String::from_utf8_lossy(bytes)
         .lines()

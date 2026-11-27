@@ -12,6 +12,8 @@ enum Platform {
     Macos,
 }
 
+// Used by the Linux and macOS services; tests build this module everywhere.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 impl Platform {
     fn label(self) -> &'static str {
         match self {
@@ -234,9 +236,9 @@ mod runtime {
     fn service_path() -> HerdResult<PathBuf> {
         #[cfg(target_os = "linux")]
         {
-            return Ok(dirs::config_dir()
+            Ok(dirs::config_dir()
                 .ok_or_else(|| problem("config directory unavailable"))?
-                .join("systemd/user/herd-server.service"));
+                .join("systemd/user/herd-server.service"))
         }
         #[cfg(target_os = "macos")]
         {
@@ -337,7 +339,7 @@ mod runtime {
         {
             let mut all = vec!["--user", "--no-pager"];
             all.extend_from_slice(args);
-            return run("/usr/bin/systemctl", &all).await;
+            run("/usr/bin/systemctl", &all).await
         }
         #[cfg(target_os = "macos")]
         {

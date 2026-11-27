@@ -1,7 +1,8 @@
 name: CI
 
-# The desktop checks from CLAUDE.md "Testing Strategy", on hosted Windows, Linux
-# and macOS runners. No secrets are used and the token is read-only.
+# The desktop checks from CLAUDE.md "Testing Strategy", plus clippy, on hosted
+# Windows, Linux and macOS runners. No secrets are used and the token is
+# read-only.
 
 on:
   pull_request:
@@ -52,6 +53,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
           toolchain: 1.88.0
+          components: clippy
 
       # Only main saves the cache; pull requests restore it without writing
       # their own, which would crowd main's out of the repository cache.
@@ -101,3 +103,9 @@ jobs:
       - name: Launch policy conformance
         if: runner.os != 'Windows'
         run: bash desktop/scripts/check-launch-policy.sh
+
+      # Last, so a lint only one platform's cfg shows does not hide the checks
+      # above. Needs ../dist, as the cargo steps do.
+      - name: cargo clippy --locked
+        working-directory: desktop/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings

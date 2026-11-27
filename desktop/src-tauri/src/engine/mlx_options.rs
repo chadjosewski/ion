@@ -64,7 +64,7 @@ pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
             } else {
                 if args
                     .get(i + 1)
-                    .map_or(true, |value| value.is_empty() || value.starts_with("--"))
+                    .is_none_or(|value| value.is_empty() || value.starts_with("--"))
                 {
                     return Err(format!("need a value for {flag}."));
                 }

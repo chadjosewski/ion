@@ -983,9 +983,9 @@ async fn stop_autostart_impl() -> HerdResult<()> {
 /// Read-only advisory reference lookup; no service-manager calls or side effects.
 pub(crate) fn autostart_bound_preset_id() -> HerdResult<Option<String>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    { return crate::unix_autostart::bound_preset_id(); }
+    { crate::unix_autostart::bound_preset_id() }
     #[cfg(windows)]
-    { return crate::task::windows::bound_preset_id(); }
+    { crate::task::windows::bound_preset_id() }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Ok(None)
 }
@@ -994,7 +994,7 @@ pub(crate) fn autostart_bound_preset_id() -> HerdResult<Option<String>> {
 /// bound preset ID, which callers resolve through autostart_bound_preset_id.
 pub(crate) fn autostart_text() -> Option<String> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    { return crate::unix_autostart::legacy_text(); }
+    { crate::unix_autostart::legacy_text() }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
@@ -1076,13 +1076,17 @@ pub(crate) mod unit {
 
     /// TimeoutStartSec, just above the wait: systemd's own timeout only ends
     /// a wait that hangs, e.g. on a stuck network mount.
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     const START_TIMEOUT_SECS: u64 = FILE_WAIT_SECS + 30;
 
     /// Restart=on-failure starts the unit again after this many seconds.
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     const RESTART_SECS: u64 = 5;
 
     /// At most START_LIMIT_BURST starts per START_LIMIT_INTERVAL_SECS.
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     const START_LIMIT_BURST: u64 = 5;
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     const START_LIMIT_INTERVAL_SECS: u64 = 3600;
 
     // A start that waits in vain lasts at most TimeoutStartSec, and the next
@@ -1098,6 +1102,7 @@ pub(crate) mod unit {
     /// <path>...`: it waits until each path exists, at most <seconds> in all,
     /// and says in the journal what it waits for and finds. When the time is
     /// up it says so and exits 1, which fails that start.
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     pub const WAIT_SCRIPT: &str = "limit=$1; shift; waited=0; for f; do [ -e \"$f\" ] && continue; \
                                echo \"herd: waiting up to $limit s for $f (is its drive mounted?)\"; \
                                until [ -e \"$f\" ]; do if [ \"$waited\" -ge \"$limit\" ]; then \
@@ -1128,6 +1133,7 @@ pub(crate) mod unit {
     /// then is still restarted. A start that gives up on its files fails and
     /// is restarted too; 5 of those fit in the hour as well, so files that
     /// stay missing stop the unit after about 25 minutes of waiting.
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     pub fn unit_text(
         preset_name: &str,
         program: &str,
@@ -1177,7 +1183,7 @@ pub(crate) mod unit {
     /// %-specifiers in it, never $VARS, and refuses quotes, backslashes and
     /// control characters there however they are escaped (from v261 also
     /// * ? [). Whitespace is refused as well, so the word is never quoted and
-    /// `%` → `%%` is its only escape.
+    ///   `%` → `%%` is its only escape.
     pub fn exec_program(path: &str) -> HerdResult<String> {
         let refused = path.chars().find_map(|c| match c {
             '"' | '\'' => Some("quotes"),
@@ -1212,6 +1218,7 @@ pub(crate) mod unit {
 
     /// Quote one Environment= assignment like an argument but leave `$`
     /// alone: there "the "$" character has no special meaning" (systemd.exec(5)).
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     pub fn systemd_env_quote(s: &str) -> HerdResult<String> {
         let s = single_line(s, "environment variable")?;
         Ok(format!("\"{}\"", escape(s)))
@@ -1404,7 +1411,7 @@ pub(crate) mod serving {
 
     /// `lsof -nP -a -p PID -i4TCP:PORT/-i6TCP:PORT -sTCP:LISTEN -Fn`.
     /// The query constrains the family, so its `*:port` is unambiguous.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     pub fn lsof_listens_on(output: &str, peer: SocketAddr) -> bool {
         output.lines().filter_map(|line| line.strip_prefix('n')).any(|name| {
             let bound = if let Some(port) = name.strip_prefix("*:") {
@@ -1441,7 +1448,7 @@ pub(crate) mod serving {
 
     /// The `"PID" = 1234;` line of `launchctl list <label>`; absent while the
     /// job is loaded but not running.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     pub fn launchctl_pid(text: &str) -> Option<u32> {
         text.lines().find_map(|line| {
             line.trim()
@@ -1983,8 +1990,7 @@ mod tests {
 
     #[test]
     fn saving_defaults_preserves_unknown_settings_after_migration() {
-        let mut settings = super::Settings::default();
-        settings.default_port = 9090;
+        let settings = super::Settings { default_port: 9090, ..Default::default() };
         let bytes = super::merge_settings(Some(r#"{"default_port":8080,"future_option":{"enabled":true}}"#), &settings).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved["default_port"], 9090);

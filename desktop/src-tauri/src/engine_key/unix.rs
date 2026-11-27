@@ -34,7 +34,7 @@ fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
     }
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: the literal is NUL-terminated and the resulting fd is owned once.
-    let root = unsafe { libc::open(b"/\0".as_ptr().cast(), flags) };
+    let root = unsafe { libc::open(c"/".as_ptr(), flags) };
     if root < 0 {
         return Err(io_problem("opening the credential directory"));
     }
@@ -73,6 +73,8 @@ fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
             .map_err(|_| problem("credential directory metadata is unavailable"))?;
         // Root-owned sticky /tmp is safe for a subsequently owner-only test
         // directory; ordinary group/world-writable parents are not trusted.
+        // mode_t is 16-bit on macOS and 32-bit on Linux, so the cast is needed on one.
+        #[allow(clippy::unnecessary_cast)]
         let sticky_root = meta.uid() == 0 && meta.mode() & libc::S_ISVTX as u32 != 0;
         if !meta.is_dir()
             || (meta.uid() != 0 && meta.uid() != uid)

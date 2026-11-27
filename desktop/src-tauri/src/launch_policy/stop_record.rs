@@ -166,10 +166,11 @@ mod tests {
         use crate::launch_policy::RecordedArgs;
         let none = ExtensionValues::new();
         let with = |provenance| {
-            let mut record = LaunchRecord::default();
-            record.args = vec![RecordedArgs::new(Provenance::Herd, vec!["--port".into(), "8080".into()]),
-                RecordedArgs::new(provenance, vec!["--ctx-size".into(), "8192".into()])];
-            record
+            LaunchRecord {
+                args: vec![RecordedArgs::new(Provenance::Herd, vec!["--port".into(), "8080".into()]),
+                    RecordedArgs::new(provenance, vec!["--ctx-size".into(), "8192".into()])],
+                ..Default::default()
+            }
         };
         let settings = launch_fingerprint(&with(Provenance::Settings), &none, &none);
         // The fingerprint a stop recorded before the marker existed.

@@ -39,7 +39,7 @@ fn quote_argument(value: &str) -> String {
             backslashes += 1;
             continue;
         }
-        quoted.extend(std::iter::repeat('\\').take(if ch == '"' {
+        quoted.extend(std::iter::repeat_n('\\', if ch == '"' {
             backslashes * 2 + 1
         } else {
             backslashes
@@ -47,7 +47,7 @@ fn quote_argument(value: &str) -> String {
         quoted.push(ch);
         backslashes = 0;
     }
-    quoted.extend(std::iter::repeat('\\').take(backslashes * 2));
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
     quoted.push('"');
     quoted
 }

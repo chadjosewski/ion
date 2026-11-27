@@ -422,11 +422,11 @@ fn matches_quant(path: &str, quant: &str) -> bool {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     hay.match_indices(&needle).any(|(i, _)| {
         let before = &hay[..i];
-        let before_ok = before.chars().next_back().map_or(true, |c| !is_word(c));
+        let before_ok = before.chars().next_back().is_none_or(|c| !is_word(c));
         let after_ok = hay[i + needle.len()..]
             .chars()
             .next()
-            .map_or(true, |c| !is_word(c));
+            .is_none_or(|c| !is_word(c));
         before_ok && after_ok && !ends_with_ud_prefix(before)
     })
 }
@@ -1725,6 +1725,8 @@ fn whole_file(resp: reqwest::Response, repo_path: &str, authenticated: bool) -> 
 
 /// MLX: fetch one file straight to its final name, as Herd always has. A file
 /// whose size already matches the repo tree is skipped.
+// The download loop's state, passed as is; a struct would only rename it.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_direct(
     client: &reqwest::Client,
     token: Option<&str>,
@@ -1898,6 +1900,9 @@ fn windows_available_space(dir: &Path) -> HerdResult<u64> {
 }
 
 #[cfg(unix)]
+// statvfs field widths differ across Unix targets (macOS f_bavail is 32-bit), so
+// a cast one target needs is a same-type cast on another.
+#[allow(clippy::unnecessary_cast)]
 fn unix_available_space(dir: &Path) -> HerdResult<u64> {
     use std::os::fd::AsRawFd;
 

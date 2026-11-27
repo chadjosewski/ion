@@ -24,7 +24,7 @@ Mode: `$ARGUMENTS` (empty means quick).
 
 Everything in quick mode, then:
 
-6. From `desktop/src-tauri/`, run `cargo clippy --all-targets -- -D warnings`. Report only; do not block on it until release hardening adopts it.
+6. From `desktop/src-tauri/`, run `cargo clippy --locked --all-targets -- -D warnings`, the command hosted CI runs on all three runners. A warning fails the check, as it fails CI.
 7. On Linux or macOS, run `desktop/scripts/check-launch-policy.sh` if the launcher or launch-policy code changed. It takes several minutes.
 8. List which platforms still need a native run (Windows, Linux WSL2 clone, macOS) for this change, following `docs/platform-parity.md`. A platform passes only if its checks ran on it.
 

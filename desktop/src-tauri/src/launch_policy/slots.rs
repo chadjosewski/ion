@@ -693,6 +693,9 @@ impl<P: ?Sized> Clone for Registered<P> {
     }
 }
 
+/// Checks the launch policy against the registered ids; see `Extensions::machine_policy`.
+pub(crate) type MachinePolicy = fn(&BTreeSet<String>) -> Option<Decision>;
+
 /// The launch policy providers Herd runs with, by slot. Each `with_*` call
 /// checks the provider's id and surface version first: a provider that
 /// fails is not registered, and the problem is recorded.
@@ -709,7 +712,7 @@ pub struct Extensions {
     /// Checks this computer's launch policy against the registered ids and
     /// returns the refusal, if any. None means
     /// `machine_policy::machine_decision`, which reads the policy file.
-    pub(crate) machine_policy: Option<fn(&BTreeSet<String>) -> Option<Decision>>,
+    pub(crate) machine_policy: Option<MachinePolicy>,
     /// How long the launcher checks a transient refusal again; None is the
     /// default of 120 seconds.
     pub(crate) recheck_window: Option<Duration>,

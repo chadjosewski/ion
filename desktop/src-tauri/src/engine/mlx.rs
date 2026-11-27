@@ -70,34 +70,6 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::commands::models::test_dirs::TempDir;
-
-    #[test]
-    fn configured_environment_requires_python_and_never_falls_back() {
-        let fixture = TempDir::new("mlx-venv");
-        let custom = fixture.path().join("selected");
-        let home = Some(fixture.path().to_path_buf());
-        assert!(resolve_venv_dir(Some(custom.clone()), home.clone()).is_err());
-        assert!(!custom.exists());
-        fs::create_dir_all(custom.join("bin")).unwrap();
-        assert!(resolve_venv_dir(Some(custom.clone()), home.clone()).is_err());
-        fs::write(custom.join("bin/python"), "fixture only").unwrap();
-        assert_eq!(
-            resolve_venv_dir(Some(custom.clone()), home.clone()).unwrap(),
-            Some(custom)
-        );
-        assert_eq!(
-            resolve_venv_dir(None, home).unwrap(),
-            Some(fixture.path().join("traveller-referee-env"))
-        );
-        assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
-        assert!(resolve_venv_dir(None, None).unwrap().is_none());
-    }
-}
-
 impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
@@ -257,5 +229,33 @@ impl InferenceEngine for Mlx {
 
     fn readiness() -> Readiness {
         Readiness::Completion
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::models::test_dirs::TempDir;
+
+    #[test]
+    fn configured_environment_requires_python_and_never_falls_back() {
+        let fixture = TempDir::new("mlx-venv");
+        let custom = fixture.path().join("selected");
+        let home = Some(fixture.path().to_path_buf());
+        assert!(resolve_venv_dir(Some(custom.clone()), home.clone()).is_err());
+        assert!(!custom.exists());
+        fs::create_dir_all(custom.join("bin")).unwrap();
+        assert!(resolve_venv_dir(Some(custom.clone()), home.clone()).is_err());
+        fs::write(custom.join("bin/python"), "fixture only").unwrap();
+        assert_eq!(
+            resolve_venv_dir(Some(custom.clone()), home.clone()).unwrap(),
+            Some(custom)
+        );
+        assert_eq!(
+            resolve_venv_dir(None, home).unwrap(),
+            Some(fixture.path().join("traveller-referee-env"))
+        );
+        assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
+        assert!(resolve_venv_dir(None, None).unwrap().is_none());
     }
 }
