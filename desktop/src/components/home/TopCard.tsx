@@ -33,6 +33,7 @@ import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
+import { RecheckSlot } from "./RecheckSlot";
 import { exitView, StartProgress, startStage } from "./StartProgress";
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
@@ -200,14 +201,11 @@ export function admittedNotes(view: RowView, decision: LaunchCheck | null, switc
   return [...(decision.applied ?? []).map(proposalText), ...findings];
 }
 
-/** The check line: the state, "if you switch" when a Start would switch, and the reason under it. */
+/** The check line: the state, "if you switch" when a Start would switch, and the reason under it.
+ *  A kept answer's recheck shows in its own fixed slot, so Check again and the time never move. */
 function CheckLine(props: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
-  const state = <CheckState {...props} />;
-  // A kept answer while its recheck runs.
-  if (props.view.rechecking && props.view.kind !== "checking" && props.switchCheck === null) {
-    return <>{state}<span className="text-[10px] text-zinc-500">rechecking</span></>;
-  }
-  return state;
+  const rechecking = props.view.rechecking && props.view.kind !== "checking" && props.switchCheck === null;
+  return <><CheckState {...props} /><RecheckSlot on={rechecking} live /></>;
 }
 
 function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {

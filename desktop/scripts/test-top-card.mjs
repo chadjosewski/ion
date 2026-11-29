@@ -70,6 +70,14 @@ assert.match(html(), /Fits · context 32,768/);
 assert.doesNotMatch(startButton(html()), disabled);
 assert.match(html(), /Long context/, "the card names its setup");
 assert.match(html(), /GGUF/);
+// The recheck label has a fixed slot on the check line, so Check again and the time never move when it appears.
+const slot = (markup) => markup.match(/<span[^>]*data-recheck-slot[^>]*>([^<]*)<\/span>/);
+assert.equal(slot(html())[1], "", "an idle slot stays empty");
+assert.equal(slot(html({ view: view("fits", { rechecking: true }) }))[1], "rechecking");
+assert.equal(slot(html())[0].replace(/>[^<]*</, "><"), slot(html({ view: view("fits", { rechecking: true }) }))[0].replace(/>[^<]*</, "><"), "the slot is the same element either way");
+assert.equal(slot(html({ view: view("fits", { rechecking: true }), switchCheck: { headline: "Still checking." } }))?.[1] ?? "", "", "a switch's own check never shows the label");
+assert.equal(slot(html({ view: view("checking", { rechecking: true }), canStart: false }))?.[1] ?? "", "", "a checking card never shows the label");
+assert.match(slot(html())[0], /aria-live="polite"/, "the top card announces a recheck");
 assert.match(startButton(html({ view: view("checking"), canStart: false })), / disabled=""[^>]*>Checking…/);
 assert.match(html({ view: view("checking", { text: "Checked 7.4 GB of 18.6 GB so far." }), canStart: false }), /Checked 7\.4 GB of 18\.6 GB so far\./, "a checking card shows the provider's progress");
 assert.equal(startButton(html({ view: view("not_measured") })), null);
