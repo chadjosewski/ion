@@ -8,6 +8,7 @@ import type { HomeRow } from "../../lib/homeModel";
 import { rowState, type RowView } from "../../lib/rowState";
 import { useAppStore } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
+import { RecheckSlot } from "./RecheckSlot";
 
 /** Where a model or setup Delete stands. `armed` is the key whose Delete waits for its second
  *  click: a setup row's id, or `model:<path>` for a model (a row or an incomplete download).
@@ -174,12 +175,7 @@ function RowStatus(props: {
     case "no_info":
       return null;
   }
-  return (
-    <>
-      {state}
-      {view.rechecking && view.kind !== "checking" && <span className="text-[10px] text-zinc-500">rechecking</span>}
-    </>
-  );
+  return <>{state}</>;
 }
 
 /** The two-click inline delete: the first click arms it, the second
@@ -311,6 +307,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
                   : <RowStatus id={row.id} view={view} banner={banner} running={running}
                       ifSwitch={switching && !running} onMeasure={onMeasure} onRecheck={onRecheck} />}
               </div>
+              <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
               {row.kind === "model" && missing === null && <div className="flex items-center gap-2">{modelDelete(row.model)}</div>}
               {row.kind === "setup" && (
                 <details open={armed || undefined} onClick={(e) => e.stopPropagation()} className="text-xs">

@@ -51,6 +51,23 @@ assert.match(rowHtml(all, "model:/m/b.gguf"), /○ not measured yet[\s\S]*Measur
 assert.match(rowHtml(all, "model:/m/d.gguf"), /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Try again/);
 assert.match(rowHtml(all, "model:/m/e.gguf"), /checking fit…/);
 assert.match(rowHtml(all, "model:/m/g.gguf"), /rechecking/);
+// The recheck label has its own fixed slot on every row, so showing it never moves the row's text or controls.
+const slot = (markup) => markup.match(/<span[^>]*data-recheck-slot[^>]*>([^<]*)<\/span>/);
+for (const id of ["model:/m/a.gguf", "setup:p1", "model:/m/b.gguf", "model:/m/c.gguf", "model:/m/d.gguf", "model:/m/e.gguf", "model:/m/g.gguf"]) {
+  assert.notEqual(slot(rowHtml(all, id)), null, `${id} reserves the recheck slot`);
+}
+assert.equal(slot(rowHtml(all, "model:/m/g.gguf"))[1], "rechecking");
+assert.equal(slot(rowHtml(all, "model:/m/a.gguf"))[1], "", "an idle slot stays empty");
+assert.equal(slot(rowHtml(all, "model:/m/e.gguf"))[1], "", "a checking row shows its spinner, not the label");
+assert.equal(slot(rowHtml(all, "model:/m/a.gguf"))[0].replace(/>[^<]*</, "><"), slot(rowHtml(all, "model:/m/g.gguf"))[0].replace(/>[^<]*</, "><"), "the slot is the same element whether or not it is rechecking");
+assert.equal((rowHtml(all, "model:/m/g.gguf").match(/rechecking/g) ?? []).length, 1, "the label appears once, in its slot");
+const recheckViews = { ...views, "model:/m/g.gguf": v("fits", { rechecking: true }) };
+assert.equal(slot(rowHtml(html({ views: recheckViews, runningRowId: "model:/m/g.gguf" }), "model:/m/g.gguf"))[1], "", "a running row never shows the label");
+const lost = { ...g, incomplete: "model file not found" };
+const lostRows = rows.map((r) => r.id === "model:/m/g.gguf" ? { ...r, model: lost } : r);
+assert.equal(slot(rowHtml(html({ rows: lostRows, views: recheckViews }), "model:/m/g.gguf"))[1], "", "a row whose file is missing never shows the label");
+assert.equal(slot(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { rechecking: true }) } }), "model:/m/e.gguf"))[1], "", "a checking row never shows the label");
+assert.match(slot(rowHtml(all, "model:/m/a.gguf"))[0], /\bh-4\b/, "the slot has a fixed height, so wrapping alone never changes the row's height");
 assert.match(rowHtml(all, "model:/m/b.gguf"), /12\.1 GB/);
 assert.match(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Checking again…/);
 assert.match(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { text: "Checked 7.4 GB of 18.6 GB so far." }) } }), "model:/m/e.gguf"), /Checked 7\.4 GB of 18\.6 GB so far\./, "a checking row shows the provider's progress");
