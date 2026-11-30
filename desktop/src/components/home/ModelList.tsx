@@ -77,8 +77,12 @@ export interface ModelListViewProps {
 }
 
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
+const ACTION_BUTTON = "min-w-[4.75rem] rounded border px-2 py-1 text-xs font-semibold whitespace-nowrap disabled:opacity-50";
 const MENU_BUTTON = "px-2 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded border border-zinc-700";
 const TAG = "px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400";
+const CARD = "relative grid h-24 w-full shrink-0 box-border grid-cols-[minmax(0,1fr)_auto] gap-x-3 rounded-lg border px-3 py-2";
+const DIALOG = "m-auto w-96 max-w-[90vw] max-h-[80vh] overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-xs text-zinc-200 shadow-lg backdrop:bg-black/60";
+const SCROLL_LINE = "min-w-0 overflow-x-auto whitespace-nowrap";
 const NO_INFO: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 const GIB = 1024 ** 3;
 
@@ -105,7 +109,7 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** A row's check state, with its Measure, Try again or Check again. */
+/** A row's check state, with its Measure or Check again action. */
 function RowStatus(props: {
   id: string;
   view: RowView;
@@ -122,15 +126,16 @@ function RowStatus(props: {
   const title = view.checkedAt !== null && view.kind !== "checking" ? `Checked ${clockTime(view.checkedAt)}` : undefined;
   const context = view.context !== null ? ` · context ${tokens(view.context)}` : "";
   const suffix = ifSwitch ? " if you switch" : "";
-  const again = (label: string) => (
-    <button type="button" onClick={act(() => onRecheck(id))} disabled={view.pending} className={LINK_BUTTON}>
-      {view.pending ? "Checking again…" : label}
-    </button>
-  );
+  const fitReasonId = `fit-reason-${encodeURIComponent(id)}`;
   let state: ReactNode;
   switch (view.kind) {
     case "checking":
-      state = <span className="flex items-center gap-1.5 text-orange-300"><Spinner />{view.text || "checking fit…"}</span>;
+      state = (
+        <span tabIndex={view.text ? 0 : undefined} title={view.text || undefined}
+          className={`${SCROLL_LINE} flex items-center gap-1.5 text-orange-300`}>
+          <Spinner />{view.text || "checking fit…"}
+        </span>
+      );
       break;
     case "fits":
       state = <span title={title} className="text-cyan-300">{`✓ fits${context}${suffix}`}</span>;
@@ -139,12 +144,22 @@ function RowStatus(props: {
       state = <span title={title} className="text-cyan-300">{`◐ tight${context}${suffix}`}</span>;
       break;
     case "doesnt_fit":
-      state = (
+      state = view.text ? (
         <>
-          <span title={title} className="text-rose-300">✕ doesn't fit</span>
-          {view.text && <span className="text-zinc-400">{view.text}</span>}
+          <button type="button" title={title} aria-label="Doesn't fit: show reason" aria-haspopup="dialog" aria-controls={fitReasonId}
+            className="rounded border border-rose-400/40 px-2 text-rose-300 hover:bg-rose-400/10"
+            onClick={(event) => {
+              event.stopPropagation();
+              const dialog = document.getElementById(fitReasonId);
+              if (dialog instanceof HTMLDialogElement) dialog.showModal();
+            }}>✕ doesn't fit</button>
+          <dialog id={fitReasonId} aria-label="Why this doesn't fit" className={DIALOG} onClick={(event) => event.stopPropagation()}>
+            <p className="font-semibold text-rose-300">Why this doesn't fit</p>
+            <p className="my-3 whitespace-pre-wrap wrap-anywhere">{view.text}</p>
+            <button type="button" className={MENU_BUTTON} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
+          </dialog>
         </>
-      );
+      ) : <span title={title} className="text-rose-300">✕ doesn't fit</span>;
       break;
     case "not_measured":
       state = (
@@ -154,24 +169,29 @@ function RowStatus(props: {
         </>
       );
       break;
-    case "cant_check":
+    case "cant_check": {
+      const warning = `Couldn't check: ${view.text}`;
       state = (
-        <>
-          <span title={title} className="text-orange-300">{`Couldn't check: ${view.text}`}</span>
-          {again("Try again")}
-        </>
+        <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
+          className={`${SCROLL_LINE} text-orange-300`}>{warning}</span>
       );
       break;
-    case "setup":
+    }
+    case "setup": {
+      const warning = `Setup problem: ${view.text}`;
       state = banner !== null && view.text === banner
         ? <span title={title} className="text-zinc-500">—</span>
         : (
           <>
-            <span title={title} className="text-rose-300">{`Setup problem: ${view.text}`}</span>
-            {again("Check again")}
+            <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
+              className={`${SCROLL_LINE} text-rose-300`}>{warning}</span>
+            <button type="button" onClick={act(() => onRecheck(id))} disabled={view.pending} className={`${LINK_BUTTON} shrink-0`}>
+              {view.pending ? "Checking again…" : "Check again"}
+            </button>
           </>
         );
       break;
+    }
     case "no_info":
       return null;
   }
@@ -182,6 +202,7 @@ function RowStatus(props: {
  *  deletes. A model something `uses` takes a third click once those are named. `locked` while
  *  a download writes to the model or a paths operation runs. */
 function DeleteControls(props: {
+  retry?: ReactNode;
   pending: boolean;
   deleting: boolean;
   locked: boolean;
@@ -205,19 +226,20 @@ function DeleteControls(props: {
   return (
     <>
       {inUse && (
-        <span className="text-[11px] text-orange-400 max-w-xs">
+        <span role="alert" tabIndex={0} className="absolute right-0 top-full z-20 mt-1 w-64 max-w-[70vw] max-h-40 overflow-auto rounded border border-orange-500/40 bg-zinc-900 p-2 text-[11px] text-orange-400 shadow-lg wrap-anywhere">
           In use: {uses.join("; ")}. Deleting breaks {uses.length === 1 ? "it" : "them"}.
         </span>
       )}
       {pending && !locked && (
         <button type="button" onClick={act(onCancel)} className={MENU_BUTTON}>Cancel</button>
       )}
+      {props.retry}
       <button
         type="button"
         onClick={act(onDelete)}
         disabled={deleting || locked}
         title={locked ? "Wait for the current model or path operation to finish" : undefined}
-        className={`px-2 py-1 text-xs rounded border font-semibold disabled:opacity-50 ${
+        className={`${ACTION_BUTTON} ${
           pending ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500" : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
         }`}
       >
@@ -235,13 +257,13 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
     bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), onSetDefault = () => {}, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
   const format = engine === "mlx" ? "MLX" : "GGUF";
   const deleteLocked = (model: LocalModel) => model.downloading === true || pathsBusy || confirming.checking !== null;
-  const modelDelete = (model: LocalModel) => {
-    const key = `model:${model.path}`;
+  const deleteControls = (key: string, locked: boolean, retry?: ReactNode) => {
     return (
       <DeleteControls
         pending={confirming.armed === key}
         deleting={confirming.deleting === key}
-        locked={deleteLocked(model)}
+        locked={locked}
+        retry={retry}
         checking={confirming.checking === key}
         uses={confirming.armed === key ? confirming.uses : []}
         acknowledged={confirming.acknowledged}
@@ -278,81 +300,100 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
         const missing = row.model.incomplete ? row.model.incomplete : null;
         const armed = confirming.armed === row.id;
         const name = row.kind === "setup" ? row.preset?.name ?? "" : row.model.name;
+        const retry = !running && missing === null && view.kind === "cant_check" ? (
+          <button type="button" onClick={act(() => onRecheck(row.id))} disabled={view.pending}
+            title={view.pending ? "Checking again…" : undefined}
+            className={`${ACTION_BUTTON} border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20`}>
+            {view.pending ? (
+              <>
+                <span aria-hidden="true" className="inline-block size-3 animate-spin rounded-full border-2 border-current border-r-transparent align-middle motion-reduce:animate-none" />
+                <span className="sr-only">Checking again…</span>
+              </>
+            ) : "Try again"}
+          </button>
+        ) : null;
         return (
           <div
             key={row.id}
             data-row-id={row.id}
             onClick={() => onSelect(row.id)}
-            className={`rounded-lg border px-3 py-2 cursor-pointer space-y-2 ${row.kind === "setup" ? "ml-6" : ""} ${
+            className={`${CARD} cursor-pointer ${
               isSelected ? "border-sky-500/50 bg-sky-500/5" : "border-zinc-800 bg-zinc-800/40 hover:bg-zinc-800/70"
             }`}
           >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <button type="button" onClick={act(() => onSelect(row.id))} aria-pressed={isSelected}
-                className="min-w-0 max-w-full truncate text-left text-sm font-semibold hover:text-sky-300">
+            <div className="grid min-w-0 grid-rows-[1.25rem_1.25rem_minmax(0,1fr)] gap-y-0.5">
+              <button type="button" onClick={act(() => onSelect(row.id))} aria-pressed={isSelected} title={name}
+                className="max-w-full justify-self-start truncate text-left text-sm font-semibold hover:text-sky-300">
                 {row.kind === "setup" && <span aria-hidden className="mr-1 text-zinc-600">└</span>}
                 {name}
               </button>
-              {row.kind === "setup" && badges[row.id] !== undefined && (
-                <span data-badge className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badges[row.id]}</span>
-              )}
-              {row.isDefault && (
-                <span className="px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-[10px] text-sky-400">Sign-in default</span>
-              )}
-              <span className={TAG}>{format}</span>
-              {row.model.size_bytes > 0 && <span className="text-[11px] text-zinc-400 mono">{`${(row.model.size_bytes / GIB).toFixed(1)} GB`}</span>}
-              <div className="flex flex-1 flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs">
+              <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap">
+                {row.kind === "setup" && badges[row.id] !== undefined && (
+                  <span data-badge className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badges[row.id]}</span>
+                )}
+                {row.isDefault && (
+                  <span className="px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-[10px] text-sky-400">Sign-in default</span>
+                )}
+                <span className={TAG}>{format}</span>
+                {row.model.size_bytes > 0 && <span className="text-[11px] text-zinc-400 mono">{`${(row.model.size_bytes / GIB).toFixed(1)} GB`}</span>}
+              </div>
+              <div className="flex min-h-0 min-w-0 items-start gap-x-2 overflow-auto whitespace-nowrap text-xs">
                 {missing !== null
-                  ? <span className="text-orange-400">{missing}</span>
+                  ? <span tabIndex={0} title={missing} className={`${SCROLL_LINE} text-orange-400`}>{missing}</span>
                   : <RowStatus id={row.id} view={view} banner={banner} running={running}
                       ifSwitch={switching && !running} onMeasure={onMeasure} onRecheck={onRecheck} />}
               </div>
-              <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
-              {row.kind === "model" && missing === null && <div className="flex items-center gap-2">{modelDelete(row.model)}</div>}
-              {row.kind === "setup" && (
-                <details open={armed || undefined} onClick={(e) => e.stopPropagation()} className="text-xs">
-                  <summary aria-label="Setup actions" className="cursor-pointer list-none px-2 rounded text-zinc-400 hover:text-zinc-200">⋯</summary>
-                  <div className="mt-1 flex flex-wrap items-center gap-2">
-                    {!row.isDefault && (
-                      <button type="button" onClick={act(() => onSetDefault(row.id))} disabled={pathsBusy} className={MENU_BUTTON}>
-                        Set as sign-in default
-                      </button>
-                    )}
-                    <button type="button" onClick={act(() => onEdit(row.id))} className={MENU_BUTTON}>Edit</button>
-                    {armed && <button type="button" onClick={act(onCancelDelete)} className={MENU_BUTTON}>Cancel</button>}
-                    <button
-                      type="button"
-                      onClick={act(() => onDelete(row.id))}
-                      disabled={pathsBusy || confirming.deleting === row.id}
-                      className={`px-2 py-1 text-xs rounded border font-semibold disabled:opacity-50 ${
-                        armed ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500" : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
-                      }`}
-                    >
-                      {confirming.deleting === row.id ? "Deleting..." : armed ? "Confirm delete" : "Delete"}
-                    </button>
-                  </div>
-                </details>
-              )}
             </div>
-            {measuring === row.id && view.kind === "not_measured" && missing === null && !running && <MeasurePanel text={view.text} />}
+            <div className="flex flex-col items-end justify-between">
+              <div className="relative flex items-center gap-2">
+                {((row.kind === "model" && missing === null) || retry) && (
+                  <div className="relative grid auto-cols-fr grid-flow-col gap-2">
+                    {deleteControls(row.id, row.kind === "model" ? deleteLocked(row.model) : pathsBusy, retry)}
+                  </div>
+                )}
+                {row.kind === "setup" && (
+                  <details open={(!retry && armed) || undefined} onClick={(e) => e.stopPropagation()} className="relative text-xs">
+                    <summary aria-label="Setup actions" className="cursor-pointer list-none px-2 rounded text-zinc-400 hover:text-zinc-200">⋯</summary>
+                    <div className="absolute right-0 top-full z-20 mt-1 grid w-max gap-2 rounded border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
+                      {!row.isDefault && (
+                        <button type="button" onClick={act(() => onSetDefault(row.id))} disabled={pathsBusy} className={MENU_BUTTON}>
+                          Set as sign-in default
+                        </button>
+                      )}
+                      <button type="button" onClick={act(() => onEdit(row.id))} className={MENU_BUTTON}>Edit</button>
+                      {!retry && deleteControls(row.id, pathsBusy)}
+                    </div>
+                  </details>
+                )}
+              </div>
+              <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
+            </div>
+            {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
+              <dialog aria-label="Measure this model" className={DIALOG}
+                ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+                onClick={(event) => event.stopPropagation()} onClose={() => onMeasure(row.id)}>
+                <MeasurePanel text={view.text} />
+                <button type="button" className={`${MENU_BUTTON} mt-3`} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
+              </dialog>
+            )}
           </div>
         );
       })}
 
       {incomplete.map((m) => (
-        <div key={m.path} data-incomplete={m.path} className="rounded-lg border border-orange-500/20 bg-zinc-800/40 px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div className="flex-1 min-w-0">
+        <div key={m.path} data-incomplete={m.path} className={`${CARD} border-orange-500/20 bg-zinc-800/40`}>
+          <div className="min-h-0 min-w-0 flex flex-col gap-1">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold truncate">{m.name}</span>
+              <span title={m.name} className="text-sm font-semibold truncate">{m.name}</span>
               <span className="px-1.5 rounded border border-orange-500/30 bg-orange-500/10 text-[10px] uppercase tracking-wider text-orange-400">Incomplete</span>
             </div>
-            <div className="text-[11px] text-orange-400/80 mt-0.5">
+            <div tabIndex={0} className={`${SCROLL_LINE} text-[11px] text-orange-400/80`}>
               {m.downloading
                 ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
                 : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`}
             </div>
           </div>
-          <div className="flex items-center gap-2">{modelDelete(m)}</div>
+          <div className="relative flex items-center self-start gap-2">{deleteControls(`model:${m.path}`, deleteLocked(m))}</div>
         </div>
       ))}
 
@@ -374,6 +415,8 @@ const VIEW_TICK_MS = 5000;
  *  Measure panel, deletion with its confirmations, and a setup row's menu. `onChanged` means
  *  models or presets changed (a delete, a default change): Home reloads them. */
 export function ModelList(props: {
+  collapsed: boolean;
+  onToggle(): void;
   rows: HomeRow[];
   queue: CheckQueue;
   checksLaunches: boolean;
@@ -389,6 +432,7 @@ export function ModelList(props: {
   onChanged(): void;
 }): JSX.Element {
   const { rows, queue, checksLaunches, selected, badges, topView, runningRowId, switching, incomplete, totalBytes, onSelect, onEdit, onChanged } = props;
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const engine = useAppStore((s) => s.platform?.engine) === "mlx" ? "mlx" : "llamacpp";
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
@@ -505,43 +549,51 @@ export function ModelList(props: {
   };
 
   return (
-    <section aria-label="Your models" className="space-y-3">
+    <section aria-label="Your models">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold">Your models</h2>
-        <button type="button" onClick={() => setShowDownload((open) => !open)} aria-expanded={showDownload}
+        <h2 className="text-sm font-semibold">
+          <button ref={toggleRef} type="button" aria-expanded={!props.collapsed} aria-controls="home-models-content"
+            onClick={props.onToggle} className="flex items-center gap-2 rounded py-1 hover:text-sky-300">
+            <span aria-hidden="true" className="text-zinc-500">{props.collapsed ? "▸" : "▾"}</span>
+            Your models
+          </button>
+        </h2>
+        <button type="button" hidden={props.collapsed} onClick={() => setShowDownload((open) => !open)} aria-expanded={showDownload}
           className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg">
           + Download
         </button>
       </div>
-      {error && (
-        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{error}</div>
-      )}
-      {showDownload && <DownloadPanel onClose={() => setShowDownload(false)} />}
-      <DownloadStatus />
-      <ModelListView
-        rows={rows}
-        views={views}
-        selected={selected}
-        runningRowId={runningRowId}
-        switching={switching}
-        engine={engine}
-        badges={badges}
-        setupBanner={banner}
-        incomplete={incomplete}
-        totalBytes={totalBytes}
-        onSelect={onSelect}
-        onMeasure={(id) => setMeasuring((open) => (open === id ? null : id))}
-        onRecheck={(id) => queue.recheck(id)}
-        onRecheckSetup={recheckSetup}
-        measuring={measuring}
-        confirming={confirming}
-        pathsBusy={pathsBusy}
-        bannerPending={bannerPending}
-        onSetDefault={handleSetDefault}
-        onEdit={onEdit}
-        onDelete={handleDelete}
-        onCancelDelete={() => setConfirming(NO_DELETE)}
-      />
+      <div id="home-models-content" hidden={props.collapsed} className="mt-3 space-y-3">
+        {error && (
+          <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{error}</div>
+        )}
+        {showDownload && <DownloadPanel onClose={() => setShowDownload(false)} />}
+        <DownloadStatus />
+        <ModelListView
+          rows={rows}
+          views={views}
+          selected={selected}
+          runningRowId={runningRowId}
+          switching={switching}
+          engine={engine}
+          badges={badges}
+          setupBanner={banner}
+          incomplete={incomplete}
+          totalBytes={totalBytes}
+          onSelect={(id) => { onSelect(id); toggleRef.current?.focus({ preventScroll: true }); }}
+          onMeasure={(id) => setMeasuring((open) => (open === id ? null : id))}
+          onRecheck={(id) => queue.recheck(id)}
+          onRecheckSetup={recheckSetup}
+          measuring={measuring}
+          confirming={confirming}
+          pathsBusy={pathsBusy}
+          bannerPending={bannerPending}
+          onSetDefault={handleSetDefault}
+          onEdit={(id) => { onEdit(id); toggleRef.current?.focus({ preventScroll: true }); }}
+          onDelete={handleDelete}
+          onCancelDelete={() => setConfirming(NO_DELETE)}
+        />
+      </div>
     </section>
   );
 }

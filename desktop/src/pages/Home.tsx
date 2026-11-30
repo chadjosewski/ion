@@ -278,6 +278,7 @@ export function Home(): JSX.Element {
   const [selected, setSelected] = useState<string | null>(() => restoredSelection(useAppStore.getState().startOutcome));
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
   const [optionsFor, setOptionsFor] = useState<string | null>(null);
+  const [modelsCollapsed, setModelsCollapsed] = useState(false);
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -375,6 +376,7 @@ export function Home(): JSX.Element {
   };
   const onSelect = (id: string) => {
     selectRowOutcome(id);
+    setModelsCollapsed(true);
     if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) {
       setEdited(null);
       setOptionsFor(null);
@@ -407,7 +409,7 @@ export function Home(): JSX.Element {
         <p className="shrink-0 text-xs text-zinc-500">Loading…</p>
       ) : (
         <>
-          <div className="shrink-0 max-h-[60%] overflow-y-auto">
+          <div className={modelsCollapsed && !logOpen ? "min-h-0 overflow-y-auto" : "shrink-0 max-h-[60%] overflow-y-auto"}>
             <TopCardContainer
               card={card}
               queue={queue}
@@ -421,8 +423,10 @@ export function Home(): JSX.Element {
               optionsOpen={card.kind === "config" && optionsFor === card.rowId}
             />
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className={modelsCollapsed ? "shrink-0" : "min-h-0 flex-1 overflow-y-auto"}>
             <ModelList
+              collapsed={modelsCollapsed}
+              onToggle={() => setModelsCollapsed((value) => !value)}
               rows={rows}
               queue={queue}
               checksLaunches={checksLaunches}

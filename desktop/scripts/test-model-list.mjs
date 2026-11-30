@@ -46,7 +46,6 @@ const rowHtml = (markup, id) => markup.split(`data-row-id="${id}"`)[1].split("da
 const all = html();
 assert.match(rowHtml(all, "model:/m/a.gguf"), /✓ fits · context 32,768/);
 assert.match(rowHtml(all, "model:/m/c.gguf"), /◐ tight · context 8,192/);
-assert.match(rowHtml(all, "setup:p1"), /✕ doesn(?:'|&#x27;)t fit[\s\S]*needs about 6 GB more GPU memory/);
 assert.match(rowHtml(all, "model:/m/b.gguf"), /○ not measured yet[\s\S]*Measure/);
 assert.match(rowHtml(all, "model:/m/d.gguf"), /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Try again/);
 assert.match(rowHtml(all, "model:/m/e.gguf"), /checking fit…/);
@@ -150,6 +149,52 @@ function click(element, label) {
   return stopped;
 }
 
+// A refusal belongs to its own card, even when several rows have the same verdict.
+const setupId = "setup:p1";
+const baseId = "model:/m/a.gguf";
+const refusalViews = { ...views, [baseId]: v("doesnt_fit", { text: "The base model exceeds the available memory." }) };
+const refusalRows = { views: refusalViews, badges: { [setupId]: "Personal" } };
+const refusalMarkup = html(refusalRows);
+// Native layout measurements are checked in the browser. Guard the fixed-height
+// contract here so a content-sized setup or an indented card is caught by CI.
+const cardClasses = rows.map((r) => rowTree(refusalRows, r.id).props.className.split(/\s+/));
+const height = cardClasses[0].find((token) => /^h-\d+$/.test(token));
+assert.ok(height, "model cards declare a fixed height");
+for (const classes of cardClasses) {
+  assert.ok(classes.includes(height) && classes.includes("w-full"), "every card shares the same height and uses the list width");
+  assert.ok(!classes.some((token) => /^m[lr]-[1-9]/.test(token)), "setup cards align with the model card edges");
+}
+const dialogIds = new Set();
+for (const id of [baseId, setupId]) {
+  const card = rowTree(refusalRows, id);
+  const nodes = elements(card);
+  const button = nodes.find((el) => el.type === "button" && textOf(el).includes("doesn't fit"));
+  assert.ok(button, `the refusal on ${id} is a button`);
+  assert.equal(button.props["aria-haspopup"], "dialog");
+  const target = button.props["aria-controls"];
+  assert.ok(target, "the refusal button identifies its dialog");
+  assert.ok(!dialogIds.has(target), "each card controls its own explanation");
+  dialogIds.add(target);
+  const dialog = nodes.find((el) => el.type === "dialog" && el.props.id === target);
+  assert.ok(dialog, "the linked dialog exists");
+  assert.ok(dialog.props["aria-label"] || dialog.props["aria-labelledby"], "the explanation dialog has an accessible name");
+  assert.ok(elements(dialog).some((el) => el.type === "button" && textOf(el) === "Close"), "the dialog has a keyboard-operable close button");
+  assert.ok(!dialog.props.open, "the explanation starts closed");
+  assert.ok(textOf(dialog).includes(refusalViews[id].text), "the dialog contains the provider’s complete reason");
+  const outsideDialog = rowHtml(refusalMarkup, id).replace(/<dialog\b[^>]*>[\s\S]*?<\/dialog>/g, "");
+  assert.ok(!outsideDialog.includes(refusalViews[id].text), "the reason is hidden from the resting card");
+}
+assert.match(rowHtml(refusalMarkup, setupId), /Personal[\s\S]*GGUF[\s\S]*✕ doesn(?:'|&#x27;)t fit/, "the badges precede the refusal control");
+for (const extra of [
+  { ...refusalRows, runningRowId: setupId },
+  { ...refusalRows, rows: [row(setupId, "setup", { ...a, incomplete: "model file not found" })] },
+  { views: { [setupId]: v("doesnt_fit") } },
+]) {
+  const card = rowTree(extra, setupId);
+  assert.ok(!elements(card).some((el) => el.type === "button" && textOf(el).includes("doesn't fit")),
+    "a refusal button requires a current verdict with an explanation");
+}
+
 // Measure panel: Measure opens the row's panel with the fixed public text, then the unmeasured finding's text.
 const calls = [];
 const record = { onSelect: (id) => calls.push(["select", id]), onMeasure: (id) => calls.push(["measure", id]), onRecheck: (id) => calls.push(["recheck", id]),
@@ -177,6 +222,31 @@ const bannerButton = elements(ModelListView(props({ ...record, views: setupViews
 bannerButton.props.onClick({ stopPropagation() {} });
 assert.deepEqual(calls.splice(0), [["recheck setup"]]);
 assert.doesNotMatch(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Try again/, "a pending recheck reads Checking again…");
+const longWarning = "The provider could not finish checking this model. ".repeat(8).trim();
+const warningNodes = elements(rowTree({ views: { "model:/m/d.gguf": v("cant_check", { text: longWarning }) } }, "model:/m/d.gguf"));
+const warning = warningNodes.find((el) => el.type === "span" && textOf(el).includes(longWarning));
+assert.ok(warning, "the full warning is available inline");
+assert.equal(warning.props.tabIndex, 0, "keyboard users can scroll the full warning");
+assert.match(warning.props.className, /text-(?:orange|yellow|amber)-/);
+assert.match(warning.props.className, /whitespace-nowrap/);
+const retry = warningNodes.find((el) => el.type === "button" && textOf(el) === "Try again");
+assert.ok(retry && !retry.props.disabled, "a failed check has an enabled retry button");
+assert.match(retry.props.className, /text-(?:sky|blue)-/);
+for (const id of ["model:/m/d.gguf", "setup:p1"]) {
+  for (const pending of [false, true]) {
+    const card = rowTree({ ...record, views: { [id]: v("cant_check", { pending }) } }, id);
+    const label = pending ? "Checking again…" : "Try again";
+    const group = elements(card).find((el) => el.type === "div" && el.props.className?.includes("auto-cols-fr"));
+    assert.ok(group, "card actions have equal-width columns");
+    const actions = elements(group).filter((el) => el.type === "button");
+    assert.deepEqual(actions.map(textOf), [label, "Delete"], "retry is immediately left of Delete");
+    assert.equal(actions[0].props.disabled, pending);
+    if (!pending) {
+      assert.equal(click(group, label), true);
+      assert.deepEqual(calls.splice(0), [["recheck", id]]);
+    }
+  }
+}
 
 // A setup row's menu.
 assert.match(rowHtml(all, "setup:p1"), /Set as sign-in default[\s\S]*Edit[\s\S]*Delete/);
@@ -252,7 +322,7 @@ const queue = {
   recheck() {}, setConfigs() {}, setRevision() {}, hold() {}, idle: async () => {}, stop() {},
 };
 const listProps = (extra = {}) => ({ rows, queue, checksLaunches: true, selected: null, badges: {}, topView: null, runningRowId: null, switching: false,
-  incomplete: [], totalBytes: 40 * gb, onSelect() {}, onEdit() {}, onChanged() {}, ...extra });
+  incomplete: [], totalBytes: 40 * gb, collapsed: false, onToggle() {}, onSelect() {}, onEdit() {}, onChanged() {}, ...extra });
 const list = renderToStaticMarkup(createElement(ModelList, listProps()));
 assert.match(rowHtml(list, "model:/m/a.gguf"), /✓ fits · context 16,384/);
 assert.match(rowHtml(list, "model:/m/b.gguf"), /checking fit…/, "a row with no answer yet is Checking");
@@ -277,18 +347,32 @@ globalThis.fixtureInvoke = async (command, args) => {
   ipc.push({ command, args });
   return command === "model_usage" ? usage : null;
 };
-/** The ModelListView element the container renders, found without rendering components. */
-function listView(node) {
-  if (Array.isArray(node)) return node.map(listView).find(Boolean);
+/** Search the container's rendered tree without expanding components that use hooks. */
+function findElement(node, matches) {
+  if (Array.isArray(node)) return node.map((child) => findElement(child, matches)).find(Boolean);
   if (!node || typeof node !== "object") return undefined;
-  if (node.type === ContainerView) return node.props;
-  return listView(node.props?.children);
+  return matches(node) ? node : findElement(node.props?.children, matches);
 }
+const listView = (tree) => findElement(tree, (node) => node.type === ContainerView)?.props;
 let changed = 0;
 let listTree = null;
 function Probe(extra) {
   listTree = ModelList(listProps({ onChanged: () => { changed += 1; }, ...extra }));
   return listTree;
+}
+for (const collapsed of [false, true]) {
+  let toggles = 0;
+  renderToStaticMarkup(createElement(Probe, { collapsed, onToggle: () => { toggles += 1; } }));
+  const toggle = findElement(listTree, (el) => el.type === "button" && (el.props["aria-label"] ?? textOf(el)).includes("Your models"));
+  assert.ok(toggle, "the list heading is a keyboard-operable toggle");
+  assert.equal(toggle.props["aria-expanded"], !collapsed);
+  const bodyId = toggle.props["aria-controls"];
+  assert.ok(bodyId, "the heading toggle identifies the list it controls");
+  const body = findElement(listTree, (el) => el.props.id === bodyId);
+  assert.ok(body && listView(body), "the list remains mounted when the heading is toggled");
+  assert.equal(Boolean(body.props.hidden), collapsed);
+  toggle.props.onClick();
+  assert.equal(toggles, 1, "activating the heading requests the other state");
 }
 renderToStaticMarkup(createElement(Probe, {}));
 const viewProps = listView(listTree);
