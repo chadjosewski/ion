@@ -77,6 +77,7 @@ export interface ModelListViewProps {
 }
 
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
+const ACTION_BUTTON = "min-w-[4.75rem] rounded border px-2 py-1 text-xs font-semibold whitespace-nowrap disabled:opacity-50";
 const MENU_BUTTON = "px-2 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded border border-zinc-700";
 const TAG = "px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400";
 const CARD = "relative grid h-24 w-full shrink-0 box-border grid-cols-[minmax(0,1fr)_auto] gap-x-3 rounded-lg border px-3 py-2";
@@ -108,7 +109,7 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** A row's check state, with its Measure, Try again or Check again. */
+/** A row's check state, with its Measure or Check again action. */
 function RowStatus(props: {
   id: string;
   view: RowView;
@@ -125,11 +126,6 @@ function RowStatus(props: {
   const title = view.checkedAt !== null && view.kind !== "checking" ? `Checked ${clockTime(view.checkedAt)}` : undefined;
   const context = view.context !== null ? ` · context ${tokens(view.context)}` : "";
   const suffix = ifSwitch ? " if you switch" : "";
-  const again = (label: string) => (
-    <button type="button" onClick={act(() => onRecheck(id))} disabled={view.pending} className={`${LINK_BUTTON} shrink-0`}>
-      {view.pending ? "Checking again…" : label}
-    </button>
-  );
   const fitReasonId = `fit-reason-${encodeURIComponent(id)}`;
   let state: ReactNode;
   switch (view.kind) {
@@ -176,11 +172,8 @@ function RowStatus(props: {
     case "cant_check": {
       const warning = `Couldn't check: ${view.text}`;
       state = (
-        <>
-          <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
-            className={`${SCROLL_LINE} text-orange-300`}>{warning}</span>
-          {again("Try again")}
-        </>
+        <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
+          className={`${SCROLL_LINE} text-orange-300`}>{warning}</span>
       );
       break;
     }
@@ -192,7 +185,9 @@ function RowStatus(props: {
           <>
             <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
               className={`${SCROLL_LINE} text-rose-300`}>{warning}</span>
-            {again("Check again")}
+            <button type="button" onClick={act(() => onRecheck(id))} disabled={view.pending} className={`${LINK_BUTTON} shrink-0`}>
+              {view.pending ? "Checking again…" : "Check again"}
+            </button>
           </>
         );
       break;
@@ -207,6 +202,7 @@ function RowStatus(props: {
  *  deletes. A model something `uses` takes a third click once those are named. `locked` while
  *  a download writes to the model or a paths operation runs. */
 function DeleteControls(props: {
+  retry?: ReactNode;
   pending: boolean;
   deleting: boolean;
   locked: boolean;
@@ -237,12 +233,13 @@ function DeleteControls(props: {
       {pending && !locked && (
         <button type="button" onClick={act(onCancel)} className={MENU_BUTTON}>Cancel</button>
       )}
+      {props.retry}
       <button
         type="button"
         onClick={act(onDelete)}
         disabled={deleting || locked}
         title={locked ? "Wait for the current model or path operation to finish" : undefined}
-        className={`px-2 py-1 text-xs rounded border font-semibold disabled:opacity-50 ${
+        className={`${ACTION_BUTTON} ${
           pending ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500" : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
         }`}
       >
@@ -260,13 +257,13 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
     bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), onSetDefault = () => {}, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
   const format = engine === "mlx" ? "MLX" : "GGUF";
   const deleteLocked = (model: LocalModel) => model.downloading === true || pathsBusy || confirming.checking !== null;
-  const modelDelete = (model: LocalModel) => {
-    const key = `model:${model.path}`;
+  const deleteControls = (key: string, locked: boolean, retry?: ReactNode) => {
     return (
       <DeleteControls
         pending={confirming.armed === key}
         deleting={confirming.deleting === key}
-        locked={deleteLocked(model)}
+        locked={locked}
+        retry={retry}
         checking={confirming.checking === key}
         uses={confirming.armed === key ? confirming.uses : []}
         acknowledged={confirming.acknowledged}
@@ -303,6 +300,18 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
         const missing = row.model.incomplete ? row.model.incomplete : null;
         const armed = confirming.armed === row.id;
         const name = row.kind === "setup" ? row.preset?.name ?? "" : row.model.name;
+        const retry = !running && missing === null && view.kind === "cant_check" ? (
+          <button type="button" onClick={act(() => onRecheck(row.id))} disabled={view.pending}
+            title={view.pending ? "Checking again…" : undefined}
+            className={`${ACTION_BUTTON} border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20`}>
+            {view.pending ? (
+              <>
+                <span aria-hidden="true" className="inline-block size-3 animate-spin rounded-full border-2 border-current border-r-transparent align-middle motion-reduce:animate-none" />
+                <span className="sr-only">Checking again…</span>
+              </>
+            ) : "Try again"}
+          </button>
+        ) : null;
         return (
           <div
             key={row.id}
@@ -336,31 +345,27 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               </div>
             </div>
             <div className="flex flex-col items-end justify-between">
-              {row.kind === "model" && missing === null && <div className="relative flex items-center gap-2">{modelDelete(row.model)}</div>}
-              {row.kind === "setup" && (
-                <details open={armed || undefined} onClick={(e) => e.stopPropagation()} className="relative text-xs">
-                  <summary aria-label="Setup actions" className="cursor-pointer list-none px-2 rounded text-zinc-400 hover:text-zinc-200">⋯</summary>
-                  <div className="absolute right-0 top-full z-20 mt-1 grid w-max gap-2 rounded border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
-                    {!row.isDefault && (
-                      <button type="button" onClick={act(() => onSetDefault(row.id))} disabled={pathsBusy} className={MENU_BUTTON}>
-                        Set as sign-in default
-                      </button>
-                    )}
-                    <button type="button" onClick={act(() => onEdit(row.id))} className={MENU_BUTTON}>Edit</button>
-                    {armed && <button type="button" onClick={act(onCancelDelete)} className={MENU_BUTTON}>Cancel</button>}
-                    <button
-                      type="button"
-                      onClick={act(() => onDelete(row.id))}
-                      disabled={pathsBusy || confirming.deleting === row.id}
-                      className={`px-2 py-1 text-xs rounded border font-semibold disabled:opacity-50 ${
-                        armed ? "bg-rose-500 hover:bg-rose-400 text-zinc-950 border-rose-500" : "bg-zinc-800 hover:bg-zinc-700 text-rose-400 border-zinc-700"
-                      }`}
-                    >
-                      {confirming.deleting === row.id ? "Deleting..." : armed ? "Confirm delete" : "Delete"}
-                    </button>
+              <div className="relative flex items-center gap-2">
+                {((row.kind === "model" && missing === null) || retry) && (
+                  <div className="relative grid auto-cols-fr grid-flow-col gap-2">
+                    {deleteControls(row.id, row.kind === "model" ? deleteLocked(row.model) : pathsBusy, retry)}
                   </div>
-                </details>
-              )}
+                )}
+                {row.kind === "setup" && (
+                  <details open={(!retry && armed) || undefined} onClick={(e) => e.stopPropagation()} className="relative text-xs">
+                    <summary aria-label="Setup actions" className="cursor-pointer list-none px-2 rounded text-zinc-400 hover:text-zinc-200">⋯</summary>
+                    <div className="absolute right-0 top-full z-20 mt-1 grid w-max gap-2 rounded border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
+                      {!row.isDefault && (
+                        <button type="button" onClick={act(() => onSetDefault(row.id))} disabled={pathsBusy} className={MENU_BUTTON}>
+                          Set as sign-in default
+                        </button>
+                      )}
+                      <button type="button" onClick={act(() => onEdit(row.id))} className={MENU_BUTTON}>Edit</button>
+                      {!retry && deleteControls(row.id, pathsBusy)}
+                    </div>
+                  </details>
+                )}
+              </div>
               <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
             </div>
             {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
@@ -388,7 +393,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
                 : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`}
             </div>
           </div>
-          <div className="relative flex items-center self-start gap-2">{modelDelete(m)}</div>
+          <div className="relative flex items-center self-start gap-2">{deleteControls(`model:${m.path}`, deleteLocked(m))}</div>
         </div>
       ))}
 

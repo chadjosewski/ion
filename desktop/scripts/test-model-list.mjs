@@ -232,7 +232,21 @@ assert.match(warning.props.className, /whitespace-nowrap/);
 const retry = warningNodes.find((el) => el.type === "button" && textOf(el) === "Try again");
 assert.ok(retry && !retry.props.disabled, "a failed check has an enabled retry button");
 assert.match(retry.props.className, /text-(?:sky|blue)-/);
-assert.match(retry.props.className, /shrink-0/, "long warnings reserve space for the retry button");
+for (const id of ["model:/m/d.gguf", "setup:p1"]) {
+  for (const pending of [false, true]) {
+    const card = rowTree({ ...record, views: { [id]: v("cant_check", { pending }) } }, id);
+    const label = pending ? "Checking again…" : "Try again";
+    const group = elements(card).find((el) => el.type === "div" && el.props.className?.includes("auto-cols-fr"));
+    assert.ok(group, "card actions have equal-width columns");
+    const actions = elements(group).filter((el) => el.type === "button");
+    assert.deepEqual(actions.map(textOf), [label, "Delete"], "retry is immediately left of Delete");
+    assert.equal(actions[0].props.disabled, pending);
+    if (!pending) {
+      assert.equal(click(group, label), true);
+      assert.deepEqual(calls.splice(0), [["recheck", id]]);
+    }
+  }
+}
 
 // A setup row's menu.
 assert.match(rowHtml(all, "setup:p1"), /Set as sign-in default[\s\S]*Edit[\s\S]*Delete/);
