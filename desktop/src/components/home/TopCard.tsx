@@ -77,7 +77,7 @@ export interface TopCardViewProps {
   onClearSelection(): void;
   /** Opens the Measure panel (the container renders it below the check line). */
   onMeasure?(): void;
-  /** Whether Save setup and Save as setup may run (no invalid field, no refusal that blocks a save). */
+  /** Whether Save setup and Save Preset may run (no invalid field, no refusal that blocks a save). */
   canSave?: boolean;
   /** A start, stop or save is under way: Stop, actions and saves wait. */
   busy?: boolean;
@@ -201,22 +201,19 @@ export function admittedNotes(view: RowView, decision: LaunchCheck | null, switc
   return [...(decision.applied ?? []).map(proposalText), ...findings];
 }
 
-/** The check line: the state, "if you switch" when a Start would switch, and the reason under it.
- *  A kept answer's recheck shows in its own fixed slot, so Check again and the time never move. */
-function CheckLine(props: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
-  const rechecking = props.view.rechecking && props.view.kind !== "checking" && props.switchCheck === null;
-  return <><CheckState {...props} /><RecheckSlot on={rechecking} live /></>;
-}
-
 function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowView; switchCheck: { headline: string } | null; ifSwitch: boolean; refusalShown: boolean }) {
   const suffix = ifSwitch ? " if you switch" : "";
   const context = view.context !== null ? ` · context ${tokens(view.context)}` : "";
-  if (switchCheck) {
-    return <span className="flex items-center gap-1.5 text-orange-300"><Spinner />{switchCheck.headline || "checking fit…"}</span>;
+  if (switchCheck || view.kind === "checking" || view.kind === "cant_check") {
+    const checking = switchCheck !== null || view.kind === "checking";
+    const message = checking ? (switchCheck?.headline ?? view.text) || "checking fit…" : `Couldn't check: ${view.text}`;
+    return (
+      <span tabIndex={0} title={message} className="min-w-0 overflow-x-auto whitespace-nowrap text-orange-300">
+        {checking && <span className="mr-1.5 inline-flex align-middle"><Spinner /></span>}{message}
+      </span>
+    );
   }
   switch (view.kind) {
-    case "checking":
-      return <span className="flex items-center gap-1.5 text-orange-300"><Spinner />{view.text || "checking fit…"}</span>;
     case "fits":
       return <span className="text-cyan-300">{`✓ Fits${context}${suffix}`}</span>;
     case "tight":
@@ -225,8 +222,6 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
       return <span className="text-rose-300">{refusalShown || !view.text ? "✕ Doesn't fit" : `✕ Doesn't fit: ${view.text}`}</span>;
     case "not_measured":
       return <span className="text-zinc-300">○ Not measured yet</span>;
-    case "cant_check":
-      return <span className="text-orange-300">{`Couldn't check: ${view.text}`}</span>;
     case "setup":
       return <span className="text-rose-300">{`Setup problem: ${view.text}`}</span>;
     case "no_info":
@@ -238,7 +233,7 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** Save setup (when the card holds a saved setup) and Save as setup, with its name field. */
+/** Save setup (when the card holds a saved setup) and Save Preset, with its name field. */
 function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | null; canSave: boolean; onSaveSetup(name: string): void }) {
   const [name, setName] = useState<string | null>(null);
   if (name === null) {
@@ -250,14 +245,14 @@ function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | nu
           </button>
         )}
         <button type="button" onClick={() => setName("")} disabled={!canSave} className={SECONDARY_BUTTON}>
-          Save as setup
+          Save Preset
         </button>
       </div>
     );
   }
   return (
     <div className="flex gap-2">
-      <input type="text" placeholder="Setup name" value={name} onChange={(e) => setName(e.target.value)} autoFocus
+      <input type="text" aria-label="Preset name" placeholder="Preset name" value={name} onChange={(e) => setName(e.target.value)} autoFocus
         className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs" />
       <button type="button" disabled={!canSave || name.trim() === ""}
         onClick={() => { onSaveSetup(name.trim()); setName(null); }}
@@ -388,13 +383,14 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           )}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <CheckLine view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown || lastStartRefusal !== null} />
+      <div className={`flex gap-x-3 gap-y-1 text-xs ${switchCheck || view.kind === "cant_check" || view.kind === "checking" ? "items-start" : "flex-wrap items-center"}`}>
+        <CheckState view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown || lastStartRefusal !== null} />
         {showsRecheck && (
-          <button type="button" onClick={onRecheck} disabled={view.pending} className={LINK_BUTTON}>{recheckLabel}</button>
+          <button type="button" onClick={onRecheck} disabled={view.pending} className={`${LINK_BUTTON} shrink-0 whitespace-nowrap`}>{recheckLabel}</button>
         )}
+        <RecheckSlot on={view.rechecking && view.kind !== "checking" && switchCheck === null} live />
         {view.checkedAt !== null && view.kind !== "checking" && switchCheck === null && (
-          <span className="text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
+          <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
         )}
       </div>
       {view.kind === "tight" && view.text && switchCheck === null && <p className="text-xs text-zinc-400">{view.text}</p>}
@@ -437,7 +433,7 @@ type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfi
 
 /** The top card with its state: Start (a switch while a server Home
  *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
- *  Save as setup. The card's check is the queue's `"top"` entry. An Options edit is passed to
+ *  Save Preset. The card's check is the queue's `"top"` entry. An Options edit is passed to
  *  `onConfigChange` once no edit follows for `CHECK_DELAY_MS`; Home updates the queue's `"top"`
  *  entry there, before it renders the edited configuration back as `card.config`, and until it
  *  does the card shows Checking. `onSaved` means the preset store changed (a save, or a start
