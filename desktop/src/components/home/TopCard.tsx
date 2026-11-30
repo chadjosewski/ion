@@ -491,6 +491,8 @@ export function TopCardContainer(props: {
   const cardConfig = card.kind === "config" ? card.config : null;
   const cardKey = cardConfig ? stableKey(cardConfig) : "";
   const rowId = card.kind === "config" ? card.rowId : null;
+  const presetId = rowId === null ? null : setupId(rowId);
+  const canSetDefault = useAppStore((s) => presetId !== null && s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId));
   const [edit, setEdit] = useState<{ rowId: string; from: string; config: ServerConfig } | null>(null);
   const sent = useRef<string | null>(null);
   const editApplies = edit !== null && edit.rowId === rowId && (edit.from === cardKey || sent.current === cardKey);
@@ -923,6 +925,24 @@ export function TopCardContainer(props: {
     }
   };
 
+  const handleSetDefault = async () => {
+    const st = useAppStore.getState();
+    if (presetId === null || st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current ||
+        st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await api.setDefaultPreset(presetId);
+      onSaved();
+    } catch (e) {
+      setError(`Could not set the sign-in default. ${errorText(e, "Try again.")}`);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
   const handleRecheck = () => queue.recheck("top");
 
   const isMlx = platform?.engine === "mlx";
@@ -930,6 +950,11 @@ export function TopCardContainer(props: {
   const hostMarked = !!marks.host && tone === "error";
   const options = current === null ? null : (
     <div className="space-y-4">
+      {canSetDefault && (
+        <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving} className={SECONDARY_BUTTON}>
+          Set as sign-in default
+        </button>
+      )}
       {isLlama && <HerdDefaultsNotice />}
       {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}>{marks.model_path}</div>}
       <div className="grid grid-cols-2 gap-3">

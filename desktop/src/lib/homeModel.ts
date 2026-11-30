@@ -134,10 +134,11 @@ export function topCard(
   status: ServerStatus | null,
   selected: string | null,
   signIn: SignInServer | null = null,
+  editingPreset = false,
 ): TopCard {
   const running = runningCard(rows, store, server, status, signIn);
   const chosen = selected === null ? undefined : rows.find((r) => r.id === selected);
-  if (chosen && running?.rowId !== chosen.id) return configCard(chosen, "Selected");
+  if (chosen && (running?.rowId !== chosen.id || (editingPreset && chosen.kind === "setup"))) return configCard(chosen, "Selected");
   if (running) return running;
 
   const last = store.last_used;
