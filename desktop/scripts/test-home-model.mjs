@@ -62,6 +62,7 @@ assert.deepEqual(topCard(rows, store, stopped, { ...jobStatus, autostart: null }
 assert.deepEqual(topCard(rows, store, stopped, null, null, signIn), { kind: "running", owner: "sign_in", rowId: "setup:p1" }, "before the status poll catches up");
 assert.equal(topCard(rows, store, stopped, null, "model:/m/b.gguf", signIn).kind, "config");
 assert.equal(topCard(rows, store, stopped, null, "setup:p1", signIn).kind, "running", "selecting the sign-in server's row shows the running card");
+assert.equal(topCard(rows, store, stopped, null, "setup:p1", signIn, true).kind, "config", "Edit opens Options on the running preset");
 assert.equal(topCard(rows, store, ready, null, null, signIn).owner, "managed", "after a switch Herd's own server owns the card");
 // only a switch target makes rows previews
 assert.equal(slotHasServer(stopped), false, "the sign-in task's server is not in the slot");

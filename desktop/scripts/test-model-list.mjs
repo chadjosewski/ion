@@ -68,7 +68,6 @@ assert.equal(slot(rowHtml(html({ rows: lostRows, views: recheckViews }), "model:
 assert.equal(slot(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { rechecking: true }) } }), "model:/m/e.gguf"))[1], "", "a checking row never shows the label");
 assert.match(slot(rowHtml(all, "model:/m/a.gguf"))[0], /\bh-4\b/, "the slot has a fixed height, so wrapping alone never changes the row's height");
 assert.match(rowHtml(all, "model:/m/b.gguf"), /12\.1 GB/);
-assert.match(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Checking again…/);
 assert.match(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { text: "Checked 7.4 GB of 18.6 GB so far." }) } }), "model:/m/e.gguf"), /Checked 7\.4 GB of 18\.6 GB so far\./, "a checking row shows the provider's progress");
 assert.match(rowHtml(html({ views: { ...views, "model:/m/a.gguf": v("fits", { checkedAt: Date.UTC(2026, 10, 25, 12, 0, 5) }) } }), "model:/m/a.gguf"), /title="Checked \d\d:\d\d:\d\d"/, "every answer has its time");
 // if you switch only with a switch target
@@ -92,7 +91,8 @@ assert.equal(setupBanner([v("setup", { text: "a" }), v("setup", { text: "b" })],
 assert.equal(setupBanner([v("fits")], null, true), null);
 // a setup row the banner does not cover shows its own text
 const lone = html({ views: { ...views, "setup:p1": v("setup", { text: "port taken" }) }, setupBanner: null });
-assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Check again/);
+assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Try again/);
+assert.doesNotMatch(rowHtml(lone, "setup:p1"), />Check again</);
 // an unrecognised server's port is a setup problem: one banner, no "if you switch"
 const port = "127.0.0.1:8080 is already in use, probably by Herd's sign-in task or another app.";
 const signIn = html({ views: { ...views, "model:/m/a.gguf": v("setup", { text: port }), "setup:p1": v("setup", { text: port }) }, setupBanner: port, runningRowId: null, switching: false });
@@ -198,7 +198,7 @@ for (const extra of [
 // Measure panel: Measure opens the row's panel with the fixed public text, then the unmeasured finding's text.
 const calls = [];
 const record = { onSelect: (id) => calls.push(["select", id]), onMeasure: (id) => calls.push(["measure", id]), onRecheck: (id) => calls.push(["recheck", id]),
-  onRecheckSetup: () => calls.push(["recheck setup"]), onSetDefault: (id) => calls.push(["default", id]), onEdit: (id) => calls.push(["edit", id]),
+  onRecheckSetup: () => calls.push(["recheck setup"]), onEdit: (id) => calls.push(["edit", id]),
   onDelete: (id) => calls.push(["delete", id]), onCancelDelete: () => calls.push(["cancel"]) };
 assert.equal(click(rowTree(record, "model:/m/b.gguf"), "Measure"), true, "Measure does not also select the row");
 assert.deepEqual(calls.splice(0), [["measure", "model:/m/b.gguf"]]);
@@ -211,17 +211,16 @@ assert.equal(measured.split("Herd can only promise a fit").length - 1, 1, "only 
 assert.doesNotMatch(html({ measuring: "model:/m/a.gguf" }), /Herd can only promise a fit/, "a row that fits has no Measure panel");
 assert.match(source, /<MeasurePanel text=\{view\.text\} \/>/, "the panel shows the row's unmeasured finding text");
 
-// Row clicks: selecting the row, Try again, the setup banner's Check again, and a lone setup row's Check again.
+// The card retries its own row. The shared banner retries all affected rows.
 rowTree(record, "model:/m/a.gguf").props.onClick();
 assert.deepEqual(calls.splice(0), [["select", "model:/m/a.gguf"]]);
 assert.equal(click(rowTree(record, "model:/m/d.gguf"), "Try again"), true);
 assert.deepEqual(calls.splice(0), [["recheck", "model:/m/d.gguf"]]);
-assert.equal(click(rowTree({ ...record, views: { ...views, "setup:p1": v("setup", { text: "port taken" }) } }, "setup:p1"), "Check again"), true);
+assert.equal(click(rowTree({ ...record, views: { ...views, "setup:p1": v("setup", { text: "port taken" }) } }, "setup:p1"), "Try again"), true);
 assert.deepEqual(calls.splice(0), [["recheck", "setup:p1"]]);
 const bannerButton = elements(ModelListView(props({ ...record, views: setupViews, setupBanner: "llama-server not found" }))).find((el) => el.type === "button" && textOf(el) === "Check again");
 bannerButton.props.onClick({ stopPropagation() {} });
 assert.deepEqual(calls.splice(0), [["recheck setup"]]);
-assert.doesNotMatch(rowHtml(html({ views: { ...views, "model:/m/d.gguf": v("cant_check", { pending: true }) } }), "model:/m/d.gguf"), /Try again/, "a pending recheck reads Checking again…");
 const longWarning = "The provider could not finish checking this model. ".repeat(8).trim();
 const warningNodes = elements(rowTree({ views: { "model:/m/d.gguf": v("cant_check", { text: longWarning }) } }, "model:/m/d.gguf"));
 const warning = warningNodes.find((el) => el.type === "span" && textOf(el).includes(longWarning));
@@ -232,32 +231,40 @@ assert.match(warning.props.className, /whitespace-nowrap/);
 const retry = warningNodes.find((el) => el.type === "button" && textOf(el) === "Try again");
 assert.ok(retry && !retry.props.disabled, "a failed check has an enabled retry button");
 assert.match(retry.props.className, /text-(?:sky|blue)-/);
-for (const id of ["model:/m/d.gguf", "setup:p1"]) {
-  for (const pending of [false, true]) {
-    const card = rowTree({ ...record, views: { [id]: v("cant_check", { pending }) } }, id);
-    const label = pending ? "Checking again…" : "Try again";
-    const group = elements(card).find((el) => el.type === "div" && el.props.className?.includes("auto-cols-fr"));
-    assert.ok(group, "card actions have equal-width columns");
-    const actions = elements(group).filter((el) => el.type === "button");
-    assert.deepEqual(actions.map(textOf), id === "setup:p1" ? ["Edit", label, "Delete"] : [label, "Delete"]);
-    assert.equal(actions.at(-2).props.disabled, pending);
-    if (!pending) {
-      assert.equal(click(group, label), true);
-      assert.deepEqual(calls.splice(0), [["recheck", id]]);
+function primaryButtons(card) {
+  const group = elements(card).find((el) => el.props.role === "group" && el.props["aria-label"] === "Card actions");
+  assert.ok(group, "each card has a primary action group");
+  return elements(group).filter((el) => el.type === "button");
+}
+function checkActions(card, kind, retryDisabled) {
+  const buttons = primaryButtons(card);
+  const labels = kind === "setup" ? ["Edit", "Try again", "Delete"] : ["Try again", "Delete"];
+  assert.deepEqual(buttons.map(textOf), labels, "primary action labels and order stay stable");
+  assert.equal(Boolean(buttons.at(-2).props.disabled), retryDisabled);
+  assert.equal(elements(card).filter((el) => el.type === "button" && textOf(el) === "Try again").length, 1);
+  return buttons;
+}
+for (const item of [rows[0], rows[1]]) {
+  for (const kind of ["fits", "tight", "doesnt_fit", "not_measured", "setup", "cant_check", "checking", "no_info"]) {
+    const card = rowTree({ ...record, views: { [item.id]: v(kind) } }, item.id);
+    const disabled = kind === "checking" || kind === "no_info";
+    checkActions(card, item.kind, disabled);
+    if (!disabled) {
+      assert.equal(click(card, "Try again"), true, "retry leaves the selection alone");
+      assert.deepEqual(calls.splice(0), [["recheck", item.id]]);
     }
   }
+  checkActions(rowTree({ views: { [item.id]: v("fits", { pending: true }) } }, item.id), item.kind, true);
+  checkActions(rowTree({ runningRowId: item.id }, item.id), item.kind, true);
 }
 
 // Presets expose Edit and Delete directly, including when no retry is available.
 assert.doesNotMatch(rowHtml(all, "setup:p1"), /<details|<summary|⋯/);
-assert.match(rowHtml(all, "setup:p1"), /Set as sign-in default[\s\S]*Edit[\s\S]*Delete/);
-assert.doesNotMatch(rowHtml(all, "model:/m/a.gguf").split('data-row-id')[0], /Set as sign-in default/);
-assert.equal(click(rowTree(record, "setup:p1"), "Set as sign-in default"), true);
+assert.doesNotMatch(all, /Set as sign-in default/, "the default-setting action belongs to the selected editor");
 assert.equal(click(rowTree(record, "setup:p1"), "Edit"), true);
 assert.equal(click(rowTree(record, "setup:p1"), "Delete"), true);
-assert.deepEqual(calls.splice(0), [["default", "setup:p1"], ["edit", "setup:p1"], ["delete", "setup:p1"]]);
+assert.deepEqual(calls.splice(0), [["edit", "setup:p1"], ["delete", "setup:p1"]]);
 const defaultRows = rows.map((r) => (r.id === "setup:p1" ? { ...r, isDefault: true } : r));
-assert.doesNotMatch(rowHtml(html({ rows: defaultRows }), "setup:p1"), /Set as sign-in default/, "the default setup says so instead");
 assert.match(rowHtml(html({ rows: defaultRows }), "setup:p1"), /Sign-in default/);
 
 // The setup's two-step inline Delete. The first click only arms it; the second deletes.
@@ -266,7 +273,8 @@ assert.equal(deleteStep({ ...NO_DELETE, armed: "setup:p1" }, "setup:p1"), "delet
 assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "setup:p1"), "arm", "another row's Delete arms that row");
 const armedSetup = html({ confirming: { ...NO_DELETE, armed: "setup:p1" } });
 assert.match(rowHtml(armedSetup, "setup:p1"), /Confirm delete[\s\S]*Cancel|Cancel[\s\S]*Confirm delete/);
-assert.doesNotMatch(rowHtml(all, "setup:p1"), /Confirm delete/);
+assert.doesNotMatch(all, />Cancel<|Confirm delete/);
+assert.equal(checkActions(rowTree({ confirming: { ...NO_DELETE, armed: "setup:p1" } }, "setup:p1"), "setup", false).at(-1).props.disabled, true);
 assert.equal(click(rowTree({ ...record, confirming: { ...NO_DELETE, armed: "setup:p1" } }, "setup:p1"), "Cancel"), true);
 assert.deepEqual(calls.splice(0), [["cancel"]]);
 assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are inline, never window.confirm");
@@ -282,30 +290,44 @@ assert.equal(deleteStep({ ...NO_DELETE, checking: "model:/m/c.gguf" }, "model:/m
 assert.equal(deleteStep({ ...NO_DELETE, deleting: "setup:p1" }, "setup:p1"), null, "nothing starts while a delete runs");
 const modelRow = (confirming) => rowHtml(html({ confirming }), "model:/m/a.gguf").split("data-row-id")[0];
 assert.match(modelRow(NO_DELETE), />Delete</);
-assert.match(modelRow({ ...NO_DELETE, checking: "model:/m/a.gguf" }), /Checking use\.\.\./);
-assert.match(modelRow(armedModel), /In use: Long context\. Deleting breaks it\.[\s\S]*Delete anyway/);
+const checkingDelete = rowTree({ confirming: { ...NO_DELETE, checking: baseId } }, baseId);
+const checkingButton = checkActions(checkingDelete, "model", false).at(-1);
+assert.equal(checkingButton.props.title, "Checking use...");
+assert.equal(checkingButton.props["aria-busy"], true);
+assert.equal(checkingButton.props.disabled, true);
+assert.match(modelRow(armedModel), /In use: Long context\. Deleting breaks it\./);
+assert.match(modelRow(armedModel), />Delete anyway</);
+assert.equal(checkActions(rowTree({ confirming: armedModel }, baseId), "model", false).at(-1).props.disabled, true);
+assert.equal(click(rowTree({ ...record, confirming: armedModel }, baseId), "Cancel"), true);
+assert.deepEqual(calls.splice(0), [["cancel"]]);
 assert.match(modelRow({ ...armedModel, acknowledged: true }), /Confirm delete/);
 assert.match(modelRow({ ...NO_DELETE, armed: "model:/m/a.gguf" }), /Confirm delete/);
 assert.equal(click(rowTree(record, "model:/m/a.gguf"), "Delete"), true);
 assert.deepEqual(calls.splice(0), [["delete", "model:/m/a.gguf"]]);
 assert.match(source, /api\.deleteModel\(/);
 assert.match(source, /api\.deletePreset\(/);
-assert.match(source, /api\.setDefaultPreset\(/);
 assert.doesNotMatch(source, /String\(e\)/, "catches use errorText");
 // An incomplete model is deleted the same way, under its `model:<path>` key.
 const partial = { ...model("h.gguf"), incomplete: "missing shard 2 of 3" };
 const incompleteTree = elements(ModelListView(props({ ...record, incomplete: [partial] })));
 const incompleteItem = incompleteTree.find((el) => el.props?.["data-incomplete"] === "/m/h.gguf");
+checkActions(incompleteItem, "model", true);
 click(incompleteItem, "Delete");
 assert.deepEqual(calls.splice(0), [["delete", "model:/m/h.gguf"]]);
 assert.match(html({ incomplete: [{ ...partial, downloading: true }] }), /It can be loaded or deleted once the download has finished/);
-// A setup whose model file is gone: its model row says so, with no fit and no file Delete.
+const downloadingItem = elements(ModelListView(props({ incomplete: [{ ...partial, downloading: true }] })))
+  .find((el) => el.props["data-incomplete"] === partial.path);
+assert.equal(checkActions(downloadingItem, "model", true).at(-1).props.disabled, true);
+// Missing files keep the action row while the missing-file reason replaces the check.
 const gone = { name: "/m/x.gguf", path: "/m/x.gguf", size_bytes: 0, context_length: null, incomplete: "model file not found" };
 const goneRows = [...rows, row("model:/m/x.gguf", "model", gone), row("setup:p9", "setup", gone)];
 const goneHtml = html({ rows: goneRows, views: { ...views, "model:/m/x.gguf": v("setup", { text: "the model file is missing" }), "setup:p9": v("checking") } });
 assert.match(rowHtml(goneHtml, "model:/m/x.gguf"), /model file not found/);
-assert.doesNotMatch(rowHtml(goneHtml, "model:/m/x.gguf"), /Setup problem|>Delete</);
-assert.match(rowHtml(goneHtml, "setup:p9"), /Set as sign-in default/);
+assert.doesNotMatch(rowHtml(goneHtml, "model:/m/x.gguf"), /Setup problem/);
+for (const item of goneRows.slice(-2)) {
+  const buttons = checkActions(rowTree({ rows: goneRows }, item.id), item.kind, true);
+  assert.equal(Boolean(buttons.at(-1).props.disabled), item.kind === "model", "only the missing model file cannot be deleted");
+}
 assert.match(rowHtml(goneHtml, "setup:p9"), /model file not found/, "its setups carry the file's reason too, and no check state");
 assert.doesNotMatch(rowHtml(goneHtml, "setup:p9"), /checking fit/);
 // A row without a view yet shows size and format only.
@@ -399,16 +421,12 @@ assert.deepEqual(ipc.splice(0), [], "the first click shows the inline confirmati
 await viewProps.onDelete("setup:p1");
 assert.deepEqual(ipc.splice(0), [{ command: "delete_preset", args: { id: "p1" } }]);
 assert.equal(changed, 3);
-// Set as sign-in default.
-await viewProps.onSetDefault("setup:p1");
-assert.deepEqual(ipc.splice(0), [{ command: "set_default_preset", args: { id: "p1" } }]);
-assert.equal(changed, 4, "Home reloads after a default change");
 // A failed delete reloads nothing.
 globalThis.fixtureInvoke = async (command) => { ipc.push({ command }); throw "the preset store is locked"; };
 await viewProps.onDelete("setup:p1");
 await viewProps.onDelete("setup:p1");
 assert.deepEqual(ipc.splice(0).map((c) => c.command), ["delete_preset"]);
-assert.equal(changed, 4);
+assert.equal(changed, 3);
 // A late model-usage answer never arms a Delete: not after a paths save, nor during a paths
 // operation. The list and its store come from one bundle.
 {

@@ -305,7 +305,7 @@ export function Home(): JSX.Element {
   }, [pathsRevision]);
 
   const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
-  const shown = topCard(rows, store, server, status, selected, signIn);
+  const shown = topCard(rows, store, server, status, selected, signIn, selected !== null && optionsFor === selected);
   const card: TopCard = shown.kind === "config" && edited?.rowId === shown.rowId ? { ...shown, config: edited.config } : shown;
   const target = switchTarget(server, signIn);
   const signInPreset = signIn ? store.presets.find((p) => p.id === signIn.preset_id) : undefined;
