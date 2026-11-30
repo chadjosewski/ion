@@ -239,8 +239,8 @@ for (const id of ["model:/m/d.gguf", "setup:p1"]) {
     const group = elements(card).find((el) => el.type === "div" && el.props.className?.includes("auto-cols-fr"));
     assert.ok(group, "card actions have equal-width columns");
     const actions = elements(group).filter((el) => el.type === "button");
-    assert.deepEqual(actions.map(textOf), [label, "Delete"], "retry is immediately left of Delete");
-    assert.equal(actions[0].props.disabled, pending);
+    assert.deepEqual(actions.map(textOf), id === "setup:p1" ? ["Edit", label, "Delete"] : [label, "Delete"]);
+    assert.equal(actions.at(-2).props.disabled, pending);
     if (!pending) {
       assert.equal(click(group, label), true);
       assert.deepEqual(calls.splice(0), [["recheck", id]]);
@@ -248,7 +248,8 @@ for (const id of ["model:/m/d.gguf", "setup:p1"]) {
   }
 }
 
-// A setup row's menu.
+// Presets expose Edit and Delete directly, including when no retry is available.
+assert.doesNotMatch(rowHtml(all, "setup:p1"), /<details|<summary|⋯/);
 assert.match(rowHtml(all, "setup:p1"), /Set as sign-in default[\s\S]*Edit[\s\S]*Delete/);
 assert.doesNotMatch(rowHtml(all, "model:/m/a.gguf").split('data-row-id')[0], /Set as sign-in default/);
 assert.equal(click(rowTree(record, "setup:p1"), "Set as sign-in default"), true);

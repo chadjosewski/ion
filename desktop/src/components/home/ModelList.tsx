@@ -202,7 +202,7 @@ function RowStatus(props: {
  *  deletes. A model something `uses` takes a third click once those are named. `locked` while
  *  a download writes to the model or a paths operation runs. */
 function DeleteControls(props: {
-  retry?: ReactNode;
+  children?: ReactNode;
   pending: boolean;
   deleting: boolean;
   locked: boolean;
@@ -233,7 +233,7 @@ function DeleteControls(props: {
       {pending && !locked && (
         <button type="button" onClick={act(onCancel)} className={MENU_BUTTON}>Cancel</button>
       )}
-      {props.retry}
+      {props.children}
       <button
         type="button"
         onClick={act(onDelete)}
@@ -257,19 +257,20 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
     bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), onSetDefault = () => {}, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
   const format = engine === "mlx" ? "MLX" : "GGUF";
   const deleteLocked = (model: LocalModel) => model.downloading === true || pathsBusy || confirming.checking !== null;
-  const deleteControls = (key: string, locked: boolean, retry?: ReactNode) => {
+  const deleteControls = (key: string, locked: boolean, actions?: ReactNode) => {
     return (
       <DeleteControls
         pending={confirming.armed === key}
         deleting={confirming.deleting === key}
         locked={locked}
-        retry={retry}
         checking={confirming.checking === key}
         uses={confirming.armed === key ? confirming.uses : []}
         acknowledged={confirming.acknowledged}
         onDelete={() => onDelete(key)}
         onCancel={onCancelDelete}
-      />
+      >
+        {actions}
+      </DeleteControls>
     );
   };
   return (
@@ -298,7 +299,6 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
         const running = runningRowId === row.id;
         // A setup on a missing or incomplete model file carries that file's reason too; neither is checked.
         const missing = row.model.incomplete ? row.model.incomplete : null;
-        const armed = confirming.armed === row.id;
         const name = row.kind === "setup" ? row.preset?.name ?? "" : row.model.name;
         const retry = !running && missing === null && view.kind === "cant_check" ? (
           <button type="button" onClick={act(() => onRecheck(row.id))} disabled={view.pending}
@@ -336,6 +336,12 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
                 )}
                 <span className={TAG}>{format}</span>
                 {row.model.size_bytes > 0 && <span className="text-[11px] text-zinc-400 mono">{`${(row.model.size_bytes / GIB).toFixed(1)} GB`}</span>}
+                {row.kind === "setup" && !row.isDefault && (
+                  <button type="button" onClick={act(() => onSetDefault(row.id))} disabled={pathsBusy}
+                    className="shrink-0 rounded text-[11px] text-sky-400 hover:underline disabled:opacity-50">
+                    Set as sign-in default
+                  </button>
+                )}
               </div>
               <div className="flex min-h-0 min-w-0 items-start gap-x-2 overflow-auto whitespace-nowrap text-xs">
                 {missing !== null
@@ -345,27 +351,21 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               </div>
             </div>
             <div className="flex flex-col items-end justify-between">
-              <div className="relative flex items-center gap-2">
-                {((row.kind === "model" && missing === null) || retry) && (
-                  <div className="relative grid auto-cols-fr grid-flow-col gap-2">
-                    {deleteControls(row.id, row.kind === "model" ? deleteLocked(row.model) : pathsBusy, retry)}
-                  </div>
-                )}
-                {row.kind === "setup" && (
-                  <details open={(!retry && armed) || undefined} onClick={(e) => e.stopPropagation()} className="relative text-xs">
-                    <summary aria-label="Setup actions" className="cursor-pointer list-none px-2 rounded text-zinc-400 hover:text-zinc-200">⋯</summary>
-                    <div className="absolute right-0 top-full z-20 mt-1 grid w-max gap-2 rounded border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
-                      {!row.isDefault && (
-                        <button type="button" onClick={act(() => onSetDefault(row.id))} disabled={pathsBusy} className={MENU_BUTTON}>
-                          Set as sign-in default
+              {(row.kind === "setup" || missing === null) && (
+                <div className="relative grid auto-cols-fr grid-flow-col gap-2">
+                  {deleteControls(row.id, row.kind === "model" ? deleteLocked(row.model) : pathsBusy, (
+                    <>
+                      {row.kind === "setup" && (
+                        <button type="button" onClick={act(() => onEdit(row.id))}
+                          className={`${ACTION_BUTTON} border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700`}>
+                          Edit
                         </button>
                       )}
-                      <button type="button" onClick={act(() => onEdit(row.id))} className={MENU_BUTTON}>Edit</button>
-                      {!retry && deleteControls(row.id, pathsBusy)}
-                    </div>
-                  </details>
-                )}
-              </div>
+                      {retry}
+                    </>
+                  ))}
+                </div>
+              )}
               <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
             </div>
             {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
@@ -412,7 +412,7 @@ const VIEW_TICK_MS = 5000;
 
 /** Home's model list with its state: the rows' views from the check queue, the setup banner from
  *  them and the top card's view, + Download with the download panel and its status, the row
- *  Measure panel, deletion with its confirmations, and a setup row's menu. `onChanged` means
+ *  Measure panel, deletion with its confirmations, and preset actions. `onChanged` means
  *  models or presets changed (a delete, a default change): Home reloads them. */
 export function ModelList(props: {
   collapsed: boolean;
