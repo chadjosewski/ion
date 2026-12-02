@@ -436,7 +436,7 @@ use super::arguments::{split_posix, split_windows};
 
 /// The Extra arguments in Settings and those of this launch (Home's Options
 /// or a saved setup), each parsed on its own, so an error names where it was set.
-fn extra_lists(settings: &Settings, config: &ServerConfig) -> HerdResult<(Vec<String>, Vec<String>)> {
+pub(super) fn extra_lists(settings: &Settings, config: &ServerConfig) -> HerdResult<(Vec<String>, Vec<String>)> {
     Ok((
         parse_extra_args(settings.extra_args.as_deref().unwrap_or(""), "Settings")?,
         parse_extra_args(
@@ -464,11 +464,37 @@ fn server_groups(
     want_grammar: bool,
 ) -> HerdResult<(Vec<ArgGroup>, Option<Arc<OptionGrammar>>)> {
     let (settings_extra, launch_extra) = extra_lists(settings, config)?;
-    let probe = probe_for(settings, config, bin, want_grammar);
-    Ok((
-        launch_groups(config, settings, &probe.flags, settings_extra, launch_extra),
-        probe.grammar,
-    ))
+    let advanced = config.advanced.as_deref().filter(|o| **o != super::advanced::AdvancedOptions::default());
+    let mut probe = probe_for(settings, config, bin, want_grammar || advanced.is_some());
+    let mut typed = Vec::new();
+    if let Some(options) = advanced {
+        if probe.grammar.is_none() { return Err(HerdError::Server("Could not read this llama-server's supported options.".into())); }
+        typed = options.words(&probe.catalog, [&settings_extra, &launch_extra])?;
+        // A typed value owns its option. Remove just that recommended option
+        // and its value, respecting bare switches on older builds.
+        if let Some(grammar) = &probe.grammar {
+            let mut keep = Vec::new();
+            let mut it = probe.flags.recommended.into_iter();
+            while let Some(flag) = it.next() {
+                let arity = grammar.lookup(&flag).map_or(0, |spec| spec.arity) as usize;
+                let values = it.by_ref().take(arity);
+                if (options.flash_attention.is_some() && flag == "--flash-attn")
+                    || (options.load_mode.is_some() && matches!(flag.as_str(), "--load-mode" | "--no-mmap")) {
+                    values.for_each(drop);
+                } else {
+                    keep.push(flag);
+                    keep.extend(values);
+                }
+            }
+            probe.flags.recommended = keep;
+        }
+    }
+    let mut groups = launch_groups(config, settings, &probe.flags, settings_extra, launch_extra);
+    if !typed.is_empty() {
+        let at = groups.iter().position(|g| matches!(g.provenance, Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch)).unwrap_or(groups.len());
+        groups.insert(at, ArgGroup { provenance: Provenance::Launch, words: typed, shown: None, note: None });
+    }
+    Ok((groups, probe.grammar))
 }
 
 /// The words of `server_groups`.
@@ -698,6 +724,7 @@ struct HelpFlags {
 /// flags toggle adds and the binary's option grammar.
 #[derive(Clone, Default)]
 struct Probe {
+    catalog: super::advanced::Catalog,
     flags: HelpFlags,
     grammar: Option<Arc<OptionGrammar>>,
 }
@@ -708,12 +735,19 @@ struct Probe {
 /// wants the grammar; otherwise nothing runs and the launch gets neither.
 /// The flags are kept only with the toggle on: off, Herd adds none of them,
 /// --log-prefix included.
+pub(super) fn advanced_catalog(bin: &Path) -> HerdResult<super::advanced::Catalog> {
+    let probe=probed(bin);
+    if probe.grammar.is_none() { return Err(HerdError::Server("Could not read this llama-server's supported options.".into())); }
+    Ok(probe.catalog)
+}
+
 fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_grammar: bool) -> Probe {
     if !(settings.recommended_flags || !crate::net::is_loopback(&config.host) || want_grammar) {
         return Probe::default();
     }
-    let Probe { flags, grammar } = probed(bin);
+    let Probe { flags, grammar, catalog } = probed(bin);
     Probe {
+        catalog,
         flags: if settings.recommended_flags { flags } else { HelpFlags::default() },
         grammar,
     }
@@ -754,9 +788,10 @@ fn probed(bin: &Path) -> Probe {
     }
     let help = blocking(|| help_text(bin, HELP_TIMEOUT));
     let probe = help
-        .map(|help| Probe {
-            flags: help_flags(&help),
-            grammar: OptionGrammar::from_help(&help).map(Arc::new),
+        .map(|help| {
+            let grammar=OptionGrammar::from_help(&help).map(Arc::new);
+            let catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
+            Probe { flags:help_flags(&help), grammar, catalog }
         })
         .unwrap_or_default();
     // Startup errors may print nonempty text. That is not a successful help

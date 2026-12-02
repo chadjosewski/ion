@@ -84,6 +84,8 @@ pub struct ServerConfig {
     pub threads: Option<u32>,
     #[serde(default)]
     pub extra_args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
     /// Launch policy extension values, keyed by extension id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
@@ -649,6 +651,10 @@ pub(crate) async fn check_config_detailed(
         }
     }
     if !ext.wants_grammar() {
+        if config.advanced.is_some() {
+            tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&config))
+                .await.map_err(|e| HerdError::System(format!("Option check stopped: {e}")))??;
+        }
         return Ok(pipeline::Checked::only(Decision::admit()));
     }
     let launch_config = config.clone();
@@ -680,6 +686,7 @@ pub(crate) fn save_gate(
     ext: &crate::launch_policy::Extensions,
     config: &ServerConfig,
 ) -> HerdResult<Option<Decision>> {
+    crate::engine::advanced::validate_saved(config)?;
     if !ext.wants_grammar() {
         return Ok(None);
     }
@@ -1888,6 +1895,7 @@ mod tests {
                 n_gpu_layers: None,
                 threads: None,
                 extra_args: None,
+                advanced: None,
                 extensions: crate::launch_policy::ExtensionValues::new(),
             }),
         };
@@ -1953,6 +1961,7 @@ mod tests {
                 n_gpu_layers: None,
                 threads: None,
                 extra_args: None,
+                advanced: None,
                 extensions: crate::launch_policy::ExtensionValues::new(),
             }),
         };

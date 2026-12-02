@@ -148,6 +148,7 @@ mod tests {
             n_gpu_layers: None,
             threads: None,
             extra_args: extra.map(str::to_owned),
+            advanced: None,
             extensions: Default::default(),
         };
         assert!(!passes_own_key(None, Some(&launch(None))).unwrap());

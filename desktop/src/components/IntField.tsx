@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 
-/** What an integer field accepts. Blank means "unset" unless `required`. */
+/** Blank means "unset" unless `required`. Whole numbers are the default. */
 export interface IntBounds {
   min: number;
   max: number;
   required?: boolean;
+  allowFraction?: boolean;
+  excludeZero?: boolean;
 }
 
 // llama.cpp reads its integer flags with std::stoi, so stay within an int.
@@ -20,9 +22,11 @@ export const THREADS: IntBounds = { min: 1, max: INT_MAX };
 const NOT_WHOLE = "Whole numbers only";
 
 /** Why `value` cannot be saved, or null when it can. */
-function boundsError(value: number | null, { min, max, required }: IntBounds): string | null {
+function boundsError(value: number | null, { min, max, required, allowFraction, excludeZero }: IntBounds): string | null {
   if (value === null) return required ? "Required" : null;
-  if (!Number.isInteger(value)) return NOT_WHOLE;
+  if (!Number.isFinite(value)) return "Enter a finite number";
+  if (excludeZero && value === 0) return "Use −1 or a positive number";
+  if (!allowFraction && !Number.isInteger(value)) return NOT_WHOLE;
   if (value < min) return `At least ${min}`;
   if (value > max) return `At most ${max}`;
   return null;
@@ -58,9 +62,7 @@ interface Props {
   describedBy?: string;
 }
 
-/** A whole-number input. It keeps what was typed, passes on only values within
- *  its bounds and says under the field why anything else is refused, so a
- *  negative or fractional number never reaches the backend as a serde error. */
+/** Keeps the draft locally and passes only valid numbers or an optional blank to the caller. */
 export function IntField({ name, bounds, value, onChange, onValidity, placeholder, disabled, mark, tone = "error", id, describedBy }: Props) {
   const [text, setText] = useState(() => format(value));
   const [error, setError] = useState(() => boundsError(value, bounds));
@@ -86,7 +88,7 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
   const handleInput = (e: React.FormEvent<HTMLInputElement>) => {
     const input = e.currentTarget;
     const next = input.value;
-    const problem = input.validity.badInput ? NOT_WHOLE : boundsError(parse(next), bounds);
+    const problem = input.validity.badInput ? (bounds.allowFraction ? "Enter a number" : NOT_WHOLE) : boundsError(parse(next), bounds);
     setText(next);
     setError(problem);
     if (problem === null) onChange(parse(next));
@@ -106,7 +108,7 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
         type="number"
         min={bounds.min}
         max={bounds.max}
-        step={1}
+        step={bounds.allowFraction ? "any" : 1}
         required={bounds.required}
         value={text}
         placeholder={placeholder}

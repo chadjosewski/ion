@@ -26,6 +26,8 @@ pub struct Preset {
     #[serde(default)]
     pub extra_args: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonloopback_confirmed_at: Option<String>,
     /// Prevent a hand-edited host from inheriting confirmation for another bind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +50,7 @@ impl Preset {
             n_gpu_layers: self.n_gpu_layers,
             threads: self.threads,
             extra_args: self.extra_args.clone(),
+            advanced: self.advanced.clone(),
             extensions: self.extensions.clone(),
         }
     }
@@ -145,6 +148,7 @@ fn update_preset_at(
         p.ctx_size = config.ctx_size;
         p.n_gpu_layers = config.n_gpu_layers;
         p.threads = config.threads;
+        p.advanced = config.advanced;
         p.extra_args = non_empty(config.extra_args);
         if let Some(extensions) = extensions {
             p.extensions = extensions;
@@ -178,6 +182,8 @@ pub struct LaunchOptions {
     pub threads: Option<u32>,
     #[serde(default)]
     pub extra_args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
     /// Launch policy extension values, keyed by extension id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: ExtensionValues,
@@ -190,6 +196,7 @@ impl LaunchOptions {
             n_gpu_layers: config.n_gpu_layers,
             threads: config.threads,
             extra_args: config.extra_args.clone(),
+            advanced: config.advanced.clone(),
             extensions: config.extensions.clone(),
         }
     }
@@ -433,6 +440,7 @@ pub async fn create_preset(
     n_gpu_layers: Option<i32>,
     threads: Option<u32>,
     extra_args: Option<String>,
+    advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
     extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
 ) -> HerdResult<PresetWriteResult> {
@@ -441,7 +449,7 @@ pub async fn create_preset(
     tokio::task::spawn_blocking(move || {
         let preset = Preset {
             id: new_id(), name, model_path, host, port, created_at: now_secs(),
-            ctx_size, n_gpu_layers, threads, extra_args: non_empty(extra_args),
+            ctx_size, n_gpu_layers, threads, advanced, extra_args: non_empty(extra_args),
             nonloopback_confirmed_at: None, nonloopback_confirmed_host: None,
             extensions: extensions.unwrap_or_default(), other: Default::default(),
         };
@@ -466,6 +474,7 @@ pub async fn update_preset(
     n_gpu_layers: Option<i32>,
     threads: Option<u32>,
     extra_args: Option<String>,
+    advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
     extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
 ) -> HerdResult<PresetWriteResult> {
@@ -473,7 +482,7 @@ pub async fn update_preset(
     let ext = state.extensions.clone();
     tokio::task::spawn_blocking(move || {
         let config = crate::commands::server::ServerConfig {
-            model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args,
+            model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args, advanced,
             extensions: ExtensionValues::new(),
         };
         update_preset_at(store_location, id, name, config, extensions, confirmed.unwrap_or(false), |config| {
@@ -529,6 +538,19 @@ mod tests {
             "id":"fixture", "name":"fixture", "model_path":"missing.gguf",
             "host":host, "port":8080, "created_at":0
         })).unwrap()
+    }
+
+    #[test]
+    fn typed_controls_survive_preset_and_per_model_roundtrips() {
+        let mut preset = fixture("127.0.0.1");
+        let values = serde_json::json!({"batch_size": 1024, "temperature": 0.5});
+        preset.advanced = Some(serde_json::from_value(values.clone()).unwrap());
+        let saved = serde_json::to_vec(&preset).unwrap();
+        let restored: Preset = serde_json::from_slice(&saved).unwrap();
+        let config = restored.server_config();
+        assert_eq!(serde_json::to_value(&config.advanced).unwrap(), values);
+        let per_model = serde_json::to_value(LaunchOptions::of(&config)).unwrap();
+        assert_eq!(per_model["advanced"], values);
     }
 
     #[test]
@@ -796,6 +818,7 @@ mod tests {
                                 n_gpu_layers: None,
                                 threads: None,
                                 extra_args: None,
+                                advanced: None,
                                 nonloopback_confirmed_at: None,
                                 nonloopback_confirmed_host: None,
                                 extensions: ExtensionValues::new(),

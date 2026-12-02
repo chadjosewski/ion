@@ -76,7 +76,28 @@ export interface ServerState {
 }
 
 /** Engine launch options shared by ServerConfig and Preset. */
+export interface AdvancedOptions {
+  batch_size?: number;
+  ubatch_size?: number;
+  flash_attention?: "auto" | "on" | "off";
+  cache_type_k?: string;
+  cache_type_v?: string;
+  parallel?: number;
+  load_mode?: string;
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  repeat_penalty?: number;
+  seed?: number;
+  max_tokens?: number;
+}
+
+/** Only flags supported by the active engine appear; enumerations carry their allowed values. */
+export type AdvancedCapabilities = Partial<Record<keyof AdvancedOptions, string[]>>;
+
 export interface LlamaOptions {
+  advanced?: AdvancedOptions | null;
   // Numeric tuning fields are llama.cpp-only; extra_args also supports MLX.
   // Null/absent fields use Settings defaults.
   ctx_size?: number | null;
@@ -568,6 +589,8 @@ export const api = {
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
+  getAdvancedCapabilities: () => invoke<AdvancedCapabilities>("get_advanced_capabilities"),
+
   listPresets: () => invoke<PresetStore>("list_presets"),
 
   createPreset: (
@@ -587,6 +610,7 @@ export const api = {
       nGpuLayers: opts.n_gpu_layers ?? null,
       threads: opts.threads ?? null,
       extraArgs: opts.extra_args ?? null,
+      advanced: opts.advanced ?? null,
       extensions: opts.extensions ?? null,
       confirmed,
     }),
@@ -610,6 +634,7 @@ export const api = {
       nGpuLayers: opts.n_gpu_layers ?? null,
       threads: opts.threads ?? null,
       extraArgs: opts.extra_args ?? null,
+      advanced: opts.advanced ?? null,
       extensions: opts.extensions ?? null,
       confirmed,
     }),

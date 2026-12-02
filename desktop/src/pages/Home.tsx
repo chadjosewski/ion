@@ -346,7 +346,7 @@ export function Home(): JSX.Element {
   cardRef.current = card;
   useEffect(() => {
     const current = cardRef.current;
-    if (current.kind === "config") setServerConfig(current.config);
+    if (current.kind === "config") setServerConfig({ advanced: null, ...current.config });
   }, [cardConfigKey, setServerConfig]);
 
   const topView = queue ? topViewOf(card, queue, checksLaunches) : null;

@@ -1,0 +1,566 @@
+//! Typed per-launch engine options. An absent field emits no argument.
+use super::option_grammar::{definition, OptionGrammar};
+use crate::{HerdError, HerdResult};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AdvancedOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ubatch_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash_attention: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_k: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_v: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Catalog {
+    fields: BTreeMap<&'static str, Parameter>,
+    llama_grammar: Option<Arc<OptionGrammar>>,
+}
+
+#[derive(Debug, Clone)]
+struct Parameter {
+    flag: String,
+    aliases: Vec<String>,
+    values: Vec<String>,
+    switch: bool,
+}
+
+const LLAMA_PARAMS: &[(&str, &str)] = &[
+    ("batch_size", "--batch-size"),
+    ("ubatch_size", "--ubatch-size"),
+    ("flash_attention", "--flash-attn"),
+    ("cache_type_k", "--cache-type-k"),
+    ("cache_type_v", "--cache-type-v"),
+    ("parallel", "--parallel"),
+    ("load_mode", "--load-mode"),
+    ("temperature", "--temp"),
+    ("top_p", "--top-p"),
+    ("top_k", "--top-k"),
+    ("min_p", "--min-p"),
+    ("repeat_penalty", "--repeat-penalty"),
+    ("seed", "--seed"),
+    ("max_tokens", "--predict"),
+];
+
+fn invalid(field: &str, message: &str) -> HerdError {
+    HerdError::Server(format!("Advanced option {field} {message}"))
+}
+
+/// Only inspect the definition and its wrapped description. Examples in other
+/// parts of --help are not evidence that a value is available here.
+fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
+    let mut lines = help.lines();
+    let Some(first) =
+        lines.find(|line| definition(line).is_some_and(|(names, _)| names.contains(&flag)))
+    else {
+        return Vec::new();
+    };
+    std::iter::once(first)
+        .chain(lines.take_while(|line| line.starts_with("     ")))
+        .collect()
+}
+
+impl Catalog {
+    pub(crate) fn llama(help: &str, grammar: Arc<OptionGrammar>) -> Self {
+        let mut catalog = Self::default();
+        for &(key, flag) in LLAMA_PARAMS {
+            let Some(spec) = grammar.lookup(flag) else {
+                continue;
+            };
+            let lines = description(help, flag);
+            let mut values = Vec::new();
+            match key {
+                "flash_attention" if spec.arity == 0 => values.push("on".into()),
+                "flash_attention" => {
+                    if let Some(hint) = lines
+                        .first()
+                        .and_then(|l| definition(l))
+                        .and_then(|(_, r)| r.split_whitespace().next())
+                    {
+                        values.extend(
+                            hint.trim_matches(['[', ']', '{', '}'])
+                                .split('|')
+                                .filter(|v| matches!(*v, "auto" | "on" | "off"))
+                                .map(String::from),
+                        );
+                    }
+                }
+                "cache_type_k" | "cache_type_v" => {
+                    let mut collecting = false;
+                    for line in lines {
+                        let trimmed = line.trim();
+                        let text = if let Some(list) = trimmed.strip_prefix("allowed values:") {
+                            list
+                        } else if collecting {
+                            trimmed
+                        } else {
+                            continue;
+                        };
+                        values.extend(
+                            text.split(',')
+                                .map(str::trim)
+                                .filter(|v| {
+                                    !v.is_empty()
+                                        && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                                })
+                                .map(String::from),
+                        );
+                        collecting = text.trim_end().ends_with(',');
+                    }
+                }
+                "load_mode" => {
+                    values.extend(lines.iter().filter_map(|line| {
+                        line.trim()
+                            .strip_prefix("- ")?
+                            .split_once(':')
+                            .map(|(v, _)| v.to_owned())
+                    }));
+                }
+                _ => (),
+            }
+            if matches!(
+                key,
+                "flash_attention" | "cache_type_k" | "cache_type_v" | "load_mode"
+            ) && values.is_empty()
+            {
+                continue;
+            }
+            if spec.arity != 1 && !(key == "flash_attention" && spec.arity == 0) {
+                continue;
+            }
+            catalog.fields.insert(
+                key,
+                Parameter {
+                    flag: flag.into(),
+                    aliases: spec.names.clone(),
+                    values,
+                    switch: spec.arity == 0,
+                },
+            );
+        }
+        if !catalog.fields.contains_key("load_mode") && grammar.lookup("--load-mode").is_none() {
+            let mut aliases = Vec::new();
+            let mut values = Vec::new();
+            for flag in ["--mlock", "--no-mmap"] {
+                if let Some(spec) = grammar.lookup(flag).filter(|s| s.arity == 0) {
+                    aliases.extend(spec.names.iter().cloned());
+                    values.push(flag.trim_start_matches('-').into());
+                }
+            }
+            if !values.is_empty() {
+                catalog.fields.insert(
+                    "load_mode",
+                    Parameter {
+                        flag: String::new(),
+                        aliases,
+                        values,
+                        switch: true,
+                    },
+                );
+            }
+        }
+        catalog.llama_grammar = Some(grammar);
+        catalog
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn mlx(help: &str) -> Self {
+        let mut catalog = Self::default();
+        // argparse's usage section also contains flags; only accept option definitions.
+        for (key, flag) in [
+            ("temperature", "--temp"),
+            ("top_p", "--top-p"),
+            ("top_k", "--top-k"),
+            ("min_p", "--min-p"),
+            ("repeat_penalty", "--repeat-penalty"),
+            ("seed", "--seed"),
+            ("max_tokens", "--max-tokens"),
+        ] {
+            if help
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(flag))
+            {
+                catalog.fields.insert(
+                    key,
+                    Parameter {
+                        flag: flag.into(),
+                        aliases: vec![flag.into()],
+                        values: Vec::new(),
+                        switch: false,
+                    },
+                );
+            }
+        }
+        catalog
+    }
+
+    /// Consume option values with the active engine's grammar. A quoted value
+    /// may itself spell an option, e.g. --alias "--temp".
+    fn extra_flags(&self, list: &[String]) -> Vec<String> {
+        let mut flags = Vec::new();
+        let mut words = list.iter();
+        while let Some(word) = words.next() {
+            let inline = word.split_once('=');
+            let name = inline.map_or(word.as_str(), |(name, _)| name);
+            let normalized = if self.llama_grammar.is_some() && name.starts_with("--") {
+                name.replace('_', "-")
+            } else {
+                name.to_string()
+            };
+            let arity = match &self.llama_grammar {
+                Some(g) => g.lookup(&normalized).map(|s| s.arity),
+                None => super::mlx_options::arity(&normalized),
+            }
+            .unwrap_or(0);
+            if inline.is_none() {
+                for _ in 0..arity {
+                    words.next();
+                }
+            }
+            flags.push(normalized);
+        }
+        flags
+    }
+
+    fn public_fields(self) -> BTreeMap<&'static str, Vec<String>> {
+        self.fields
+            .into_iter()
+            .map(|(name, p)| (name, p.values))
+            .collect()
+    }
+}
+
+pub(super) fn load_option(name: &str) -> bool {
+    matches!(name, "--load-mode" | "-lm" | "--no-mmap" | "--mmap" | "--mlock")
+}
+
+impl AdvancedOptions {
+    pub(crate) fn words(
+        &self,
+        catalog: &Catalog,
+        extras: [&[String]; 2],
+    ) -> HerdResult<Vec<String>> {
+        let extra_flags = extras.map(|list| catalog.extra_flags(list));
+        let mut words = Vec::new();
+        let mut add = |key: &str, value: String, valid: bool| -> HerdResult<()> {
+            let param = catalog
+                .fields
+                .get(key)
+                .ok_or_else(|| invalid(key, "is unavailable for this engine build."))?;
+            if !valid || (!param.values.is_empty() && !param.values.contains(&value)) {
+                return Err(invalid(key, "has an unsupported value."));
+            }
+            for (source, list) in ["Settings", "this launch"].into_iter().zip(&extra_flags) {
+                for flag in list {
+                    if param.aliases.contains(flag)
+                        || (key == "load_mode"
+                            && load_option(flag))
+                    {
+                        return Err(invalid(
+                            key,
+                            &format!("also appears in Extra arguments in {source}."),
+                        ));
+                    }
+                }
+            }
+            if param.flag.is_empty() {
+                words.push(format!("--{value}"));
+            } else {
+                words.push(param.flag.clone());
+                if !param.switch {
+                    words.push(value);
+                }
+            }
+            Ok(())
+        };
+        if let Some(v) = self.batch_size {
+            add("batch_size", v.to_string(), v > 0 && v <= i32::MAX as u32)?;
+        }
+        if let Some(v) = self.ubatch_size {
+            add("ubatch_size", v.to_string(), v > 0 && v <= i32::MAX as u32)?;
+        }
+        if let Some(v) = &self.flash_attention {
+            add("flash_attention", v.clone(), true)?;
+        }
+        if let Some(v) = &self.cache_type_k {
+            add("cache_type_k", v.clone(), true)?;
+        }
+        if let Some(v) = &self.cache_type_v {
+            add("cache_type_v", v.clone(), true)?;
+        }
+        if let Some(v) = self.parallel {
+            add("parallel", v.to_string(), v == -1 || v > 0)?;
+        }
+        if let Some(v) = &self.load_mode {
+            add("load_mode", v.clone(), true)?;
+        }
+        if let Some(v) = self.temperature {
+            add(
+                "temperature",
+                v.to_string(),
+                v.is_finite() && v >= 0.0 && v <= f32::MAX as f64,
+            )?;
+        }
+        if let Some(v) = self.top_p {
+            add("top_p", v.to_string(), (0.0..=1.0).contains(&v))?;
+        }
+        if let Some(v) = self.top_k {
+            add("top_k", v.to_string(), v >= 0)?;
+        }
+        if let Some(v) = self.min_p {
+            add("min_p", v.to_string(), (0.0..=1.0).contains(&v))?;
+        }
+        if let Some(v) = self.repeat_penalty {
+            add(
+                "repeat_penalty",
+                v.to_string(),
+                v.is_finite() && v >= 0.0 && v <= f32::MAX as f64,
+            )?;
+        }
+        if let Some(v) = self.seed {
+            add("seed", v.to_string(), (-1..=u32::MAX as i64).contains(&v))?;
+        }
+        if let Some(v) = self.max_tokens {
+            add("max_tokens", v.to_string(), v >= -1)?;
+        }
+        Ok(words)
+    }
+}
+
+pub(crate) fn validate_saved(config: &crate::commands::server::ServerConfig) -> HerdResult<()> {
+    let Some(options) = config
+        .advanced
+        .as_deref()
+        .filter(|o| **o != AdvancedOptions::default())
+    else {
+        return Ok(());
+    };
+    let settings = crate::commands::settings::get_settings_sync()?;
+    #[cfg(not(target_os = "macos"))]
+    let (catalog, extras) = {
+        let bin = super::llamacpp::resolve_llama_server(settings.llama_server_path.as_deref())?;
+        (
+            super::llamacpp::advanced_catalog(&bin.path)?,
+            super::llamacpp::extra_lists(&settings, config)?,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let (catalog, extras) = (
+        super::mlx::advanced_catalog(&super::mlx::venv_python()?)?,
+        super::mlx_options::split(settings.extra_args.as_deref(), config.extra_args.as_deref())?,
+    );
+    options.words(&catalog, [&extras.0, &extras.1])?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+    tokio::task::spawn_blocking(|| {
+        #[cfg(not(target_os = "macos"))]
+        let catalog = {
+            let settings = crate::commands::settings::get_settings_sync()?;
+            let bin = super::llamacpp::resolve_llama_server(settings.llama_server_path.as_deref())?;
+            super::llamacpp::advanced_catalog(&bin.path)?
+        };
+        #[cfg(target_os = "macos")]
+        let catalog = super::mlx::advanced_catalog(&super::mlx::venv_python()?)?;
+        Ok(catalog.public_fields())
+    })
+    .await
+    .map_err(|e| HerdError::System(format!("Engine option discovery stopped: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn llama_catalog(help: &str) -> Catalog {
+        Catalog::llama(help, Arc::new(OptionGrammar::from_help(help).unwrap()))
+    }
+    const HELP: &str = include_str!("fixtures/llama-server-help-master.txt");
+
+    #[test]
+    fn installed_definitions_supply_enum_values_and_all_parameters() {
+        let catalog = llama_catalog(HELP);
+        assert_eq!(catalog.fields.len(), 14);
+        assert_eq!(
+            catalog.fields["load_mode"].values,
+            ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
+        );
+        assert!(catalog.fields["cache_type_k"]
+            .values
+            .contains(&"q5_1".to_string()));
+        assert_eq!(
+            catalog.fields["flash_attention"].values,
+            ["on", "off", "auto"]
+        );
+        let options:AdvancedOptions=serde_json::from_value(serde_json::json!({
+            "batch_size":640,"ubatch_size":128,"flash_attention":"off","cache_type_k":"q8_0","cache_type_v":"f16",
+            "parallel":2,"load_mode":"none","temperature":0.4,"top_p":0.8,"top_k":30,
+            "min_p":0.12,"repeat_penalty":1.15,"seed":37,"max_tokens":100
+        })).unwrap();
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            [
+                "--batch-size",
+                "640",
+                "--ubatch-size",
+                "128",
+                "--flash-attn",
+                "off",
+                "--cache-type-k",
+                "q8_0",
+                "--cache-type-v",
+                "f16",
+                "--parallel",
+                "2",
+                "--load-mode",
+                "none",
+                "--temp",
+                "0.4",
+                "--top-p",
+                "0.8",
+                "--top-k",
+                "30",
+                "--min-p",
+                "0.12",
+                "--repeat-penalty",
+                "1.15",
+                "--seed",
+                "37",
+                "--predict",
+                "100"
+            ]
+        );
+        assert!(AdvancedOptions::default()
+            .words(&catalog, [&[], &[]])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn invalid_field_values_are_refused_by_name() {
+        let catalog = llama_catalog(HELP);
+        for (field, bad) in [
+            ("batch_size", "0"),
+            ("ubatch_size", "2147483648"),
+            ("temperature", "-0.5"),
+            ("top_k", "-1"),
+            ("parallel", "0"),
+            ("max_tokens", "-3"),
+            ("top_p", "1.01"),
+            ("min_p", "-0.2"),
+            ("seed", "4294967296"),
+            ("repeat_penalty", "-0.1"),
+            ("flash_attention", r#""yes""#),
+            ("cache_type_k", r#""tbd""#),
+            ("cache_type_v", r#""future""#),
+            ("load_mode", r#""arbitrary""#),
+        ] {
+            let options: AdvancedOptions =
+                serde_json::from_str(&format!(r#"{{"{field}":{bad}}}"#)).unwrap();
+            assert!(options
+                .words(&catalog, [&[], &[]])
+                .unwrap_err()
+                .to_string()
+                .contains(field));
+        }
+    }
+
+    #[test]
+    fn named_extra_option_conflicts_in_either_source_but_an_option_shaped_value_does_not() {
+        let catalog = llama_catalog(HELP);
+        let opts = AdvancedOptions {
+            batch_size: Some(640),
+            temperature: Some(0.6),
+            ..Default::default()
+        };
+        for flag in ["-b", "--batch_size", "--batch-size=1", "--temperature"] {
+            let extra = vec![flag.to_string(), "1".into()];
+            for (lists, source) in [
+                ([extra.as_slice(), &[][..]], "Settings"),
+                ([&[][..], extra.as_slice()], "this launch"),
+            ] {
+                let err = opts.words(&catalog, lists).unwrap_err().to_string();
+                assert!(
+                    err.contains(source)
+                        && err.contains(if flag == "--temperature" {
+                            "temperature"
+                        } else {
+                            "batch_size"
+                        })
+                );
+            }
+        }
+        let alias = vec!["--alias".into(), "--temp".into()];
+        assert!(opts.words(&catalog, [&alias, &[]]).is_ok());
+    }
+
+    #[test]
+    fn legacy_load_and_flash_use_only_advertised_bare_switches() {
+        let catalog=llama_catalog("--host HOST  bind\n--port PORT  port\n-m, --model PATH  model\n--mlock  lock\n--no-mmap  disable mmap\n-fa, --flash-attn  flash\n");
+        assert_eq!(catalog.fields["load_mode"].values, ["mlock", "no-mmap"]);
+        let opts = AdvancedOptions {
+            flash_attention: Some("on".into()),
+            load_mode: Some("no-mmap".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            opts.words(&catalog, [&[], &[]]).unwrap(),
+            ["--flash-attn", "--no-mmap"]
+        );
+        assert!(AdvancedOptions {
+            batch_size: Some(2),
+            ..Default::default()
+        }
+        .words(&catalog, [&[], &[]])
+        .is_err());
+    }
+
+    #[test]
+    fn mlx_uses_only_server_sampling_definitions() {
+        let cat=Catalog::mlx("usage: server [--seed SEED]\n  --temp TEMP    Temperature\n  --top-p TOP_P    Top p\n  --max-tokens MAX_TOKENS   Limit\n");
+        assert_eq!(cat.fields.len(), 3);
+        let opts = AdvancedOptions {
+            temperature: Some(0.25),
+            max_tokens: Some(30),
+            ..Default::default()
+        };
+        assert_eq!(
+            opts.words(&cat, [&[], &[]]).unwrap(),
+            ["--temp", "0.25", "--max-tokens", "30"]
+        );
+        assert!(AdvancedOptions {
+            seed: Some(1),
+            ..Default::default()
+        }
+        .words(&cat, [&[], &[]])
+        .is_err());
+        assert!(opts.words(&cat, [&["--temp=0.5".into()], &[]]).is_err());
+    }
+}

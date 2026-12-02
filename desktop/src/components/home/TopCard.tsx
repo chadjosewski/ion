@@ -16,6 +16,7 @@ import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from 
 import { ExtensionControlsView } from "../ExtensionControls";
 import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../HerdDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
+import { AdvancedOptionsFields } from "../AdvancedOptionsFields";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
 import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
@@ -979,6 +980,11 @@ export function TopCardContainer(props: {
           marks={marks} hints={hints} tone={tone} />
       )}
       {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />}
+      {(isLlama || isMlx) && (
+        <AdvancedOptionsFields key={JSON.stringify([rowId, pathsRevision, engine])}
+          value={current.advanced} onChange={(advanced) => editConfig({ advanced })}
+          onValidity={reportValidity} disabled={locked} />
+      )}
       <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
         onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
     </div>

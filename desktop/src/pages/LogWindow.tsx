@@ -46,7 +46,7 @@ export function LogWindow() {
       .then(() => api.getServerState())
       .then((state) => {
         if (disposed) return;
-        if (applyServerState(state) && state.config) setServerConfig(state.config);
+        if (applyServerState(state) && state.config) setServerConfig({ advanced: null, ...state.config });
         return loadLogBacklog(api, append, Date.now, live);
       })
       .catch(() => {})
