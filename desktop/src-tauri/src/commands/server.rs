@@ -569,6 +569,14 @@ pub async fn start_server(
     });
     let _ = app.emit("server://started", slot.snapshot());
     server_log::push(&app, server_log::herd_event(Some(id), "server process started"));
+    if let Some(advanced) = config.advanced.as_deref() {
+        if let Ok(fields) = serde_json::to_string(advanced) {
+            if fields != "{}" {
+                let message = format!("Advanced preset overrides: {fields}");
+                server_log::push(&app, server_log::herd_event(Some(id), &message));
+            }
+        }
+    }
     // Publish lifecycle ownership before output can arrive at the frontend.
     spawn_log_reader(app.clone(), id, "stdout", stdout);
     spawn_log_reader(app.clone(), id, "stderr", stderr);
