@@ -226,6 +226,16 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                     </div>
                   );
                 })}
+                {title === "Runtime" && (
+                  <div>
+                    <label htmlFor="advanced-draft-model" className="mb-1.5 block text-[11px] text-zinc-400">Draft model</label>
+                    <input id="advanced-draft-model" value="Unavailable" disabled readOnly aria-describedby="advanced-draft-model-help"
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
+                    <p id="advanced-draft-model-help" className="mt-1 text-[11px] text-zinc-400">
+                      Herd cannot yet verify that the target and draft models are compatible and have enough memory to run together.
+                    </p>
+                  </div>
+                )}
               </div>
             </fieldset>
           );
