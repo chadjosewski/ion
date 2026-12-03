@@ -2291,7 +2291,7 @@ mod tests {
             let dir = TempDir::new("version-retry");
             let version = dir.path().join("version.txt");
             let help = dir.path().join("help.txt");
-            fs::write(&help, MASTER_HELP).unwrap();
+            fs::write(&help, include_str!("fixtures/llama-server-help-master.txt")).unwrap();
             let bin = dir.path().join(SERVER_EXE);
             fake_server(&bin, &format!("if [ \"$1\" = \"--version\" ]; then cat '{}'; else cat '{}'; fi", version.display(), help.display()));
             let options = crate::engine::advanced::AdvancedOptions { devices: Some(vec!["none".into()]), ..Default::default() };
