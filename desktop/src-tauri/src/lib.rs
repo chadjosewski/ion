@@ -31,6 +31,9 @@ pub fn run() {
 /// Runs Herd with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
+    if let Some(code) = engine::draft_vocab::dispatch() {
+        std::process::exit(code);
+    }
     if let Some(code) = launcher::dispatch(&extensions) {
         std::process::exit(code);
     }
