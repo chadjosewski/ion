@@ -219,3 +219,159 @@ async fn advisor_proposal_cannot_make_a_safe_pool_overflow_after_base_validation
     .await;
     assert!(matches!(verdict, Verdict::Refused(_)));
 }
+
+struct TensorPlacement;
+impl Provider for TensorPlacement {
+    fn extension_id(&self) -> &str {
+        "example.tensor-placement"
+    }
+    fn surface_version(&self) -> u32 {
+        3
+    }
+}
+impl LaunchAdvisor for TensorPlacement {
+    fn propose(&self, _: &LaunchView) -> Vec<Proposal> {
+        vec![Proposal::new(
+            "--split-mode",
+            vec!["tensor".into()],
+            "Tensor placement",
+        )]
+    }
+}
+
+#[tokio::test]
+async fn final_tensor_flash_combination_is_checked_after_advisor_and_extra_overrides() {
+    let plain = Extensions::none().without_machine_policy();
+    let advised = Extensions::none()
+        .without_machine_policy()
+        .with_advisor(Arc::new(TensorPlacement));
+    for advisor in [false, true] {
+        for (extra, refused) in [
+            (vec![], true),
+            (vec!["-fa", "on"], false),
+            (vec!["--flash-attn", "auto"], false),
+            (vec!["-sm", "layer"], false),
+            (vec!["--alias", "--flash-attn"], true),
+        ] {
+            // The existing advisor contract refuses proposing a setting already
+            // present in Extras before the compatibility guard runs.
+            if advisor && extra.first() == Some(&"-sm") {
+                continue;
+            }
+            let mut launch = resolved(0, None);
+            let mutable = Arc::get_mut(&mut launch).unwrap();
+            mutable
+                .inherited
+                .push(("LLAMA_ARG_FLASH_ATTN".into(), "off".into()));
+            if !advisor {
+                mutable.groups.push(ArgGroup {
+                    provenance: Provenance::Launch,
+                    words: vec!["-sm".into(), "tensor".into()],
+                    shown: None,
+                    note: None,
+                });
+            }
+            mutable.extra_at = mutable.groups.len();
+            if !extra.is_empty() {
+                mutable.groups.push(ArgGroup {
+                    provenance: Provenance::ExtraArgsLaunch,
+                    words: extra.iter().map(|word| (*word).into()).collect(),
+                    shown: None,
+                    note: None,
+                });
+            }
+            let ext = if advisor { &advised } else { &plain };
+            let decision = check_by(
+                ext,
+                launch.clone(),
+                request(Purpose::Check, 0, None),
+                deadline(),
+            )
+            .await;
+            assert_eq!(
+                decision.is_refusal(),
+                refused,
+                "advisor={advisor}, extra={extra:?}: {}",
+                decision.headline
+            );
+            if refused {
+                assert!(
+                    decision.headline.contains("requires Flash Attention"),
+                    "{}",
+                    decision.headline
+                );
+                let saved = check_by(
+                    ext,
+                    launch.clone(),
+                    request(Purpose::Save, 0, None),
+                    deadline(),
+                )
+                .await;
+                assert!(saved.is_refusal());
+                assert!(saved.headline.contains("requires Flash Attention"));
+                let verdict =
+                    admit_by(ext, launch, request(Purpose::Start, 0, None), deadline()).await;
+                assert!(matches!(verdict, Verdict::Refused(_)));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn inherited_tensor_mappings_refuse_typed_cpu_moe_before_check_save_and_start() {
+    let extensions = Extensions::none().without_machine_policy();
+    let mut launch = resolved(0, None);
+    Arc::get_mut(&mut launch).unwrap().inherited.push((
+        "LLAMA_ARG_OVERRIDE_TENSOR".into(),
+        ".*=CPU".into(),
+    ));
+    let proposed = |purpose| {
+        let mut request = request(purpose, 0, None);
+        request.config.advanced.as_mut().unwrap().cpu_moe = Some(true);
+        request
+    };
+    for purpose in [Purpose::Check, Purpose::Save] {
+        let decision = check_by(&extensions, launch.clone(), proposed(purpose), deadline()).await;
+        assert!(decision.is_refusal());
+        assert!(decision.headline.contains("overlaps inherited tensor buffer overrides"));
+    }
+    let verdict = admit_by(&extensions, launch, proposed(Purpose::Start), deadline()).await;
+    assert!(matches!(verdict, Verdict::Refused(_)));
+}
+
+#[test]
+fn final_placement_guard_observes_environment_changes_and_legacy_switch() {
+    use crate::engine::launch::{assemble, EnvChange};
+    let mut launch = resolved(0, None);
+    let mutable = Arc::get_mut(&mut launch).unwrap();
+    mutable.inherited.extend([
+        ("LLAMA_ARG_SPLIT_MODE".into(), "tensor".into()),
+        ("LLAMA_ARG_FLASH_ATTN".into(), "off".into()),
+    ]);
+    let check = |r: &Resolved| crate::engine::advanced::validate_placement_command(r, &assemble(r));
+    assert!(check(mutable).is_err());
+    mutable
+        .env
+        .push(EnvChange::Set("LLAMA_ARG_FLASH_ATTN".into(), "auto".into()));
+    assert!(check(mutable).is_ok());
+    mutable
+        .env
+        .push(EnvChange::Remove("LLAMA_ARG_FLASH_ATTN".into()));
+    assert!(check(mutable).is_ok()); // absent: engine default, not a proven off
+    mutable
+        .config_files
+        .push(("/example/config.ini".into(), true));
+    assert!(check(mutable).is_err()); // cannot inspect inherited Flash Attention
+    let help = include_str!("../../engine/fixtures/llama-server-help-master.txt");
+    let legacy_help = format!("-fa, --flash-attn  Enable Flash Attention\n{help}");
+    mutable.grammar = Some(Arc::new(
+        crate::engine::option_grammar::OptionGrammar::from_help(&legacy_help).unwrap(),
+    ));
+    mutable.groups.push(ArgGroup {
+        provenance: Provenance::ExtraArgsLaunch,
+        words: vec!["-fa".into()],
+        shown: None,
+        note: None,
+    });
+    assert!(check(mutable).is_ok());
+}

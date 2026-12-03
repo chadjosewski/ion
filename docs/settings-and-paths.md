@@ -67,6 +67,12 @@ These labels describe the form's configured overrides. Extra arguments can super
 
 The optional `ServerConfig.preset_id` selects the stored preset for this comparison. The optional `LaunchRecord.preset` contains its id, name and matching field names, never copied field values. This display annotation grants no authority: provider views, replacement records and advisor previews omit it and the selector; policy-stop fingerprints ignore it. Restoring a previous launch preserves its selected preset, while remembered options on a plain model row do not inherit a preset selector.
 
+## Runtime placement
+
+The runtime placement controls use the selected binary's advertised split modes. Tensor splitting requires Flash Attention **On** or **Auto**. Explicit incompatible overrides are rejected when checking or saving typed options. Start checks the final argument combination, including advisor proposals and later overrides. Selecting a mode does not establish that its resource needs can be measured or that the model fits.
+
+**CPU MoE weights** can enable CPU expert placement or inherit existing settings. Reset does not force GPU placement, and there is no corresponding disable switch. Tensor buffer mappings use the first matching rule, so an explicit CPU MoE override refuses conflicting Extra arguments. At launch, inherited tensor mappings or an existing engine INI file whose earlier mappings cannot be verified produce an explicit refusal instead of claiming that CPU placement will take precedence. Saving a portable preset does not establish compatibility with a particular machine's inherited settings.
+
 ## Observed request values
 
 On a running managed llama.cpp server, expand **Observed request values** to read its `/slots` snapshot. **Refresh** reads it again. Active slots describe the current request; idle slots describe the previous request, and unused slots have none. These reported parameters may inherit server defaults and do not establish which values a client explicitly supplied. Maximum output tokens of `-1` refers to the server default; seed `4294967295` is the random-seed marker, not the randomly chosen seed.

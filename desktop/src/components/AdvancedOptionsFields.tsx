@@ -19,7 +19,7 @@ const signedFloat = { ...nonnegative, min: -nonnegative.max };
 const repeatPenalty = { ...nonnegative, min: 2 ** -128 + 2 ** -149 };
 const machineDependent = new Set<Key>([
   "batch_size", "ubatch_size", "flash_attention", "cache_type_k", "cache_type_v",
-  "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode",
+  "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode", "split_mode", "cpu_moe",
 ]);
 const groups: { title: string; fields: Field[] }[] = [
   {
@@ -35,6 +35,8 @@ const groups: { title: string; fields: Field[] }[] = [
       { key: "parallel", help: "Concurrent slots. Negative values select automatic concurrency; the usual automatic value is -1.", label: "Parallel slots", bounds: { min: -2147483648, max: I32_MAX, excludeZero: true } },
       { key: "kv_unified", help: "Shares the context cache across conversations. Automatic slot selection can enable this even when Off is requested.", label: "Unified context cache" },
       { key: "kv_unified_per_slot", help: "Maximum context for each conversation. Positive values cap each slot; zero or negative values leave this cap unset. Actual capacity also depends on the context pool and model.", label: "Context per slot", bounds: { min: -2147483648, max: I32_MAX } },
+      { key: "split_mode", help: "How model work is split across devices.", label: "Split mode" },
+      { key: "cpu_moe", help: "Keep mixture-of-experts weights on the CPU. Leaving this unset inherits existing settings; it does not force GPU placement.", label: "CPU MoE weights" },
       { key: "load_mode", help: "How model weights are read into memory.", label: "Load mode" },
     ],
   },
@@ -164,6 +166,14 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                             onClick={() => change(key, [...(Array.isArray(current) ? current : []), ""])}
                             className="text-xs text-zinc-400 underline">Add stop string</button>
                         </div>
+                      ) : key === "cpu_moe" ? (
+                        <select id={id} aria-describedby={descriptionId} value={current == null ? "" : String(current)} disabled={disabled}
+                          onChange={event => change(key, event.currentTarget.value === "true" ? true : null)}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
+                          <option value="">Inherit (no override)</option>
+                          <option value="true">Enable CPU MoE weights</option>
+                          {current === false && <option value="false" disabled>Off (unsupported)</option>}
+                        </select>
                       ) : key === "kv_unified" ? (
                         <select id={id} aria-describedby={descriptionId} value={current === undefined ? "" : String(current)} disabled={disabled}
                           onChange={event => change(key, event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}
@@ -190,6 +200,12 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                       <p id={descriptionId} className="mt-1 text-[11px] text-zinc-400">
                         {supported ? (details[key]?.description || help) : "The selected engine does not advertise support for this setting."}
                       </p>
+                      {supported && key === "split_mode" && <p className="mt-1 text-[11px] text-zinc-400">
+                        Row and tensor modes depend on engine capabilities and measured resource coverage. Selecting a mode does not establish that the model fits.
+                      </p>}
+                      {supported && key === "cpu_moe" && <p className="mt-1 text-[11px] text-zinc-400">
+                        Enable only. Reset inherits existing settings; it does not force GPU placement. CPU placement still needs sufficient memory.
+                      </p>}
                       {supported && key === "kv_unified" && <p className="mt-1 text-[11px] text-zinc-400">
                         Automatic slot selection can enable the unified cache even when Off is requested.
                       </p>}

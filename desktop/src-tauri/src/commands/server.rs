@@ -718,9 +718,9 @@ pub(crate) fn blocking_save_decision(decision: Decision) -> Option<Decision> {
     }
 }
 
-/// Whether a launch policy extension blocks saving `config` (a preset or an
-/// auto-start install). With no advisors and no admission providers nothing is
-/// checked. A failed check never blocks a save. Runs `block_on`, so call it
+/// Validate typed options before saving a preset or auto-start configuration,
+/// then ask extensions for refusals that explicitly block saving. Failed policy
+/// preparation does not prevent portable saves. Runs `block_on`, so call it
 /// only from a blocking thread, never from async code.
 pub(crate) fn save_gate(
     handle: &tokio::runtime::Handle,

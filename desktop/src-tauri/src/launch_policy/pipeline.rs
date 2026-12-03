@@ -748,6 +748,14 @@ async fn proposed_launch(
         let shown = shown_proposals(resolved, &proposals, &applied);
         (applied, shown)
     };
+    crate::engine::advanced::validate_placement_inheritance(resolved, &request.config).map_err(|error| {
+        let text = error.to_string();
+        Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
+    })?;
+    crate::engine::advanced::validate_placement_command(resolved, &prepared).map_err(|error| {
+        let text = error.to_string();
+        Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
+    })?;
     crate::engine::context_pool::validate(resolved, &prepared, &request.config).map_err(|error| {
         let text = error.to_string();
         Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))

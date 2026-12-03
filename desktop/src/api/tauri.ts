@@ -86,6 +86,8 @@ export interface AdvancedOptions {
   kv_unified?: boolean;
   kv_unified_per_slot?: number;
   load_mode?: string;
+  split_mode?: string;
+  cpu_moe?: boolean;
   temperature?: number;
   top_p?: number;
   top_k?: number;

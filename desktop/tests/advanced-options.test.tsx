@@ -116,7 +116,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(21);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(23);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -240,4 +240,48 @@ it("shows unsupported explicit false without dropping its value", async () => {
   expect(container.querySelector<HTMLInputElement>("#advanced-kv_unified")!.value).toBe("Off");
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Context per slot override"]')!.click());
   expect(changed).toHaveBeenLastCalledWith({ kv_unified: false });
+});
+
+it("offers only advertised split modes and preserves/reset their override", async () => {
+  const changed = await renderFields({ split_mode: ["none", "layer", "row", "tensor"] });
+  const select = container.querySelector<HTMLSelectElement>("#advanced-split_mode")!;
+  expect([...select.options].map(option => option.value)).toEqual(["", "none", "layer", "row", "tensor"]);
+  await edit("split_mode", "tensor");
+  expect(changed).toHaveBeenLastCalledWith({ split_mode: "tensor" });
+  expect(select.value).toBe("tensor");
+  expect(select.parentElement!.textContent).toContain("machine dependent");
+  expect(select.parentElement!.textContent).toContain("Override source: this launch");
+  expect(select.parentElement!.textContent).toContain("does not establish that the model fits");
+  expect(select.closest("fieldset")!.querySelector("legend")!.textContent).toContain("needs restart");
+  await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Reset Split mode override"]')!.click(); });
+  expect(changed).toHaveBeenLastCalledWith(null);
+  expect(select.value).toBe("");
+});
+
+it("offers CPU MoE inheritance or enable only, and resets without emitting false", async () => {
+  const changed = await renderFields({ cpu_moe: [] });
+  const select = container.querySelector<HTMLSelectElement>("#advanced-cpu_moe")!;
+  expect([...select.options].map(option => option.value)).toEqual(["", "true"]);
+  await edit("cpu_moe", "true");
+  expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true });
+  expect(select.parentElement!.textContent).toContain("Override source: this launch");
+  expect(select.parentElement!.textContent).toContain("machine dependent");
+  expect(select.parentElement!.textContent).toContain("does not force GPU placement");
+  await edit("cpu_moe", "");
+  expect(changed).toHaveBeenLastCalledWith(null);
+  await edit("cpu_moe", "true");
+  await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Reset CPU MoE weights override"]')!.click(); });
+  expect(changed).toHaveBeenLastCalledWith(null);
+  expect(select.value).toBe("");
+});
+
+it("keeps unsupported placement controls visible and preserves unavailable saved choices", async () => {
+  await renderFields({ split_mode: ["none", "layer"] }, { split_mode: "tensor", cpu_moe: true });
+  const split = container.querySelector<HTMLSelectElement>("#advanced-split_mode")!;
+  expect(split.value).toBe("tensor");
+  expect([...split.options].find(option => option.value === "tensor")?.disabled).toBe(true);
+  const cpu = container.querySelector<HTMLInputElement>("#advanced-cpu_moe")!;
+  expect(cpu.disabled).toBe(true);
+  expect(cpu.value).toBe("On");
+  expect(cpu.parentElement!.textContent).toContain("does not advertise support");
 });
