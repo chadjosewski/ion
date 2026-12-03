@@ -67,6 +67,12 @@ These labels describe the form's configured overrides. Extra arguments can super
 
 The optional `ServerConfig.preset_id` selects the stored preset for this comparison. The optional `LaunchRecord.preset` contains its id, name and matching field names, never copied field values. This display annotation grants no authority: provider views, replacement records and advisor previews omit it and the selector; policy-stop fingerprints ignore it. Restoring a previous launch preserves its selected preset, while remembered options on a plain model row do not inherit a preset selector.
 
+## Observed request values
+
+On a running managed llama.cpp server, expand **Observed request values** to read its `/slots` snapshot. **Refresh** reads it again. Active slots describe the current request; idle slots describe the previous request, and unused slots have none. These reported parameters may inherit server defaults and do not establish which values a client explicitly supplied. Maximum output tokens of `-1` refers to the server default; seed `4294967295` is the random-seed marker, not the randomly chosen seed.
+
+The snapshot is separate from editable launch defaults and is cleared when refreshed or when the server changes. Herd verifies the owned connection before reading its key and checks the server generation again after receiving the response. Only allowlisted numeric settings and slot state leave the backend; prompt and generated text are excluded. Disabled slots, custom authentication, unverifiable ownership or malformed responses show unavailable. Attached servers and MLX have no observation panel.
+
 ## Offline folders and recovery
 
 An unavailable configured folder produces an error rather than falling back to another models folder or Python environment. An offline Models folder remains visible in Settings, so you can reconnect it or choose an accessible replacement.

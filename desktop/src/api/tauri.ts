@@ -265,6 +265,31 @@ export interface LaunchRecord {
   config_files: { path: string; present: boolean }[];
 }
 
+/** Request parameters reported by the owned running server; sentinels may refer
+ *  to server defaults. Does not prove that a client explicitly supplied them. */
+export interface ObservedRequestValues {
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  repeat_penalty?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  seed?: number;
+  max_tokens?: number;
+}
+
+export interface ObservedRequestSlot {
+  id: number;
+  context_size: number;
+  state: "active" | "previous" | "unused";
+  values: ObservedRequestValues;
+}
+
+export type RequestObservations =
+  | { status: "available"; server_id: number; slots: ObservedRequestSlot[] }
+  | { status: "unavailable"; server_id: number; reason: string };
+
 /** The launch the auto-start launcher refuses until it is acknowledged. */
 export interface PolicyStop {
   version: number;
@@ -616,6 +641,7 @@ export const api = {
 
   getAdvancedDetails: () => invoke<AdvancedDetails>("get_advanced_details"),
   getAdvancedCapabilities: () => invoke<AdvancedCapabilities>("get_advanced_capabilities"),
+  getRequestObservations: (serverId: number) => invoke<RequestObservations>("get_request_observations", { serverId }),
 
   listPresets: () => invoke<PresetStore>("list_presets"),
 

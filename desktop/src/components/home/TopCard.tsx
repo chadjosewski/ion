@@ -36,6 +36,7 @@ import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView }
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import { RecheckSlot } from "./RecheckSlot";
+import { RequestObservations } from "./RequestObservations";
 import { exitView, StartProgress, startStage } from "./StartProgress";
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
@@ -1059,6 +1060,7 @@ export function TopCardContainer(props: {
       )}
       {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
       {card.kind === "running" && owner === "managed" && <ServingDiagnostics />}
+      {owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready" && <RequestObservations serverId={server.id} />}
     </TopCardView>
   );
 }

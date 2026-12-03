@@ -27,6 +27,7 @@ pub(crate) mod linux_probe;
 #[cfg(any(windows, target_os = "linux"))]
 mod pinned_http;
 pub(crate) mod setup;
+pub(crate) mod observations;
 pub(crate) mod sign_in;
 #[cfg(windows)]
 mod windows_probe;

@@ -4,6 +4,27 @@ use hyper::{body::Bytes, client::conn::http1, Request};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    Models,
+    Slots,
+}
+
+pub(super) const SLOTS_LIMIT: usize = 1024 * 1024;
+
+pub(super) async fn send_target(
+    stream: TcpStream,
+    host: &str,
+    port: u16,
+    key: &str,
+    target: Target,
+) -> Option<Reply> {
+    match target {
+        Target::Models => send_on_stream(stream, host, port, key).await,
+        Target::Slots => get_on_stream(stream, host, port, "/slots", Some(key)).await,
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Reply {
     pub status: u16,
@@ -50,12 +71,19 @@ async fn get_on_stream(
         let response = sender.send_request(request).await.ok()?;
         let status = response.status().as_u16();
         let body = if response.status().is_success() {
-            Limited::new(response.into_body(), super::MODEL_LIST_LIMIT)
-                .collect()
-                .await
-                .ok()?
-                .to_bytes()
-                .to_vec()
+            Limited::new(
+                response.into_body(),
+                if path == "/slots" {
+                    SLOTS_LIMIT
+                } else {
+                    super::MODEL_LIST_LIMIT
+                },
+            )
+            .collect()
+            .await
+            .ok()?
+            .to_bytes()
+            .to_vec()
         } else {
             Vec::new()
         };
