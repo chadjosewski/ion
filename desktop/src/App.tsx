@@ -6,6 +6,7 @@ import { Settings } from "./pages/Settings";
 import { formatEndpoint, useAppStore, type LogLine } from "./store/appStore";
 import { api, events } from "./api/tauri";
 import { holdLiveLog, loadLogBacklog } from "./lib/serverLog";
+import { formatError } from "./lib/errorText";
 
 export default function App() {
   const page = useAppStore((s) => s.page);
@@ -28,7 +29,7 @@ export default function App() {
     api
       .getPlatformInfo()
       .then(setPlatform)
-      .catch((e) => setPlatformError(String(e)));
+      .catch((e) => setPlatformError(formatError(e, "Herd could not read the platform. Quit and reopen Herd to try again.")));
   }, [setPlatform, setPlatformError]);
 
   // Poll the port every 3s: Herd's own server state comes from the lifecycle

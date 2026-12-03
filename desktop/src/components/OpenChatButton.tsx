@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-shell";
 import { useState } from "react";
 import { useAppStore } from "../store/appStore";
+import { formatError } from "../lib/errorText";
 
 /** The browser URL of a server endpoint (host:port). A wildcard bind address
  *  is not one a browser can reach, so it becomes loopback; `localhost` for
@@ -31,7 +32,7 @@ export function OpenChatButton({ endpoint, className, engine: given }: { endpoin
     try {
       await open(chatUrl(endpoint));
     } catch (e) {
-      setError(`Could not open chat: ${String(e)}`);
+      setError(`Could not open chat: ${formatError(e, "Try opening the server address in your browser.")}`);
     } finally {
       setOpening(false);
     }

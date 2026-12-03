@@ -1,3 +1,4 @@
+import { formatError } from "../lib/errorText";
 import { useEffect, useState } from "react";
 import { api, type HerdDefaults, type LaunchPolicyFeatures } from "../api/tauri";
 import { HERD_DEFAULT_LABEL, herdDefaultState, showsDefaultsNotice, type HerdDefaultState } from "../lib/fieldStates";
@@ -98,7 +99,7 @@ export function HerdDefaultsNotice() {
       await dismissDefaultsNotice(setDefaults);
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not update defaults. Try again."));
     } finally {
       setBusy(false);
     }
@@ -183,7 +184,7 @@ export function HerdDefaultControl({ field, value, disabled, onValue }: {
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not update defaults. Try again."));
     } finally {
       useAppStore.getState().setHerdDefaultBusy(false);
       setBusy(false);

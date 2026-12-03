@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+export type HerdErrorCode = "validation.failed" | "not_found" | "conflict"
+  | "upstream.unavailable" | "dependency.missing" | "internal";
+
+/** In-process error envelope. HTTP request correlation belongs to the HTTP adapter. */
+export interface HerdErrorEnvelope {
+  error: {
+    code: HerdErrorCode;
+    message: string;
+    retryable: boolean;
+    details?: Record<string, unknown>;
+  };
+}
+
 export interface GpuInfo {
   index: number;
   name: string;

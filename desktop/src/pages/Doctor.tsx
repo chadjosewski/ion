@@ -1,6 +1,6 @@
 import { useEffect, useState, type JSX } from "react";
 import { api, type CheckStatus, type DoctorReport, type HardwareInfo } from "../api/tauri";
-import { errorText } from "../lib/errorText";
+import { formatError } from "../lib/errorText";
 import { useAppStore } from "../store/appStore";
 
 function StatusIcon({ status }: { status: CheckStatus }) {
@@ -98,7 +98,7 @@ export function Doctor() {
         setHardware(info);
         setHardwareError(null);
       })
-      .catch((e) => setHardwareError(errorText(e, "Herd could not read this computer's hardware.")));
+      .catch((e) => setHardwareError(formatError(e, "Herd could not read this computer's hardware.")));
   };
 
   const runChecks = async () => {
@@ -109,7 +109,7 @@ export function Doctor() {
       setReport(r);
       setLastRunAt(new Date());
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not run Doctor. Try again."));
     } finally {
       setLoading(false);
     }

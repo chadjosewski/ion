@@ -20,7 +20,7 @@ import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
 import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
-import { herdErrorDetail } from "../lib/errorText";
+import { formatError, herdErrorDetail } from "../lib/errorText";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -104,7 +104,7 @@ export function Settings() {
       if (valid() && setPresetStore(store.presets, store.default_id, pathsRevision)) {
         setPresetsLoaded(true);
       }
-    }).catch((e) => { if (valid()) setPresetError(String(e)); });
+    }).catch((e) => { if (valid()) setPresetError(formatError(e, "Herd could not read presets. Try again.")); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, presetReload, setPresetStore]);
 
@@ -112,7 +112,7 @@ export function Settings() {
     let current = true;
     api.getHfAuthStatus().then((status) => {
       if (current) { setHfStatus(status); setHfAuthed(status.configured); }
-    }).catch((e) => { if (current) setAuthError(String(e)); });
+    }).catch((e) => { if (current) setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again.")); });
     return () => { current = false; };
   }, [setHfAuthed]);
 
@@ -122,14 +122,14 @@ export function Settings() {
     const revision = useAppStore.getState().pathsRevision;
     const valid = () => current && revision === useAppStore.getState().pathsRevision;
     api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
-      .catch((e) => { if (valid()) setError(String(e)); });
+      .catch((e) => { if (valid()) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
     api.getEnvironmentInfo().then((e) => { if (valid()) setEnv(e); })
-      .catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
+      .catch((e) => { if (valid()) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); setRefreshFailed(true); } });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
-      .catch((e) => { if (current) setError(String(e)); });
+      .catch((e) => { if (current) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
-    }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
+    }).catch((e) => { if (valid()) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); setRefreshFailed(true); } });
     // Settings and Doctor report read failures; the notice then stays hidden.
     // A fresh answer also closes a Forget confirmation and its refusal, so the
     // notice never comes back already asking.
@@ -150,7 +150,7 @@ export function Settings() {
     api.getPolicyStop().then((stop) => {
       if (current) { setPolicyStop(stop); setPolicyStopError(null); }
     }).catch((e) => {
-      if (current) { setPolicyStop(null); setPolicyStopError(String(e)); }
+      if (current) { setPolicyStop(null); setPolicyStopError(formatError(e, "Herd could not read the last stop. Try again.")); }
     }).finally(() => { if (current) setPolicyStopRefreshing(false); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, settingsRevision, presets, agent, acknowledging, policyStopReload]);
@@ -166,7 +166,7 @@ export function Settings() {
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       setSavingDefaults(false);
     }
@@ -204,22 +204,22 @@ export function Settings() {
     if (revision !== useAppStore.getState().pathsRevision) return;
     const problems: string[] = [];
     if (environment.status === "fulfilled") setEnv(environment.value);
-    else problems.push(`environment: ${String(environment.reason)}`);
+    else problems.push(`environment: ${formatError(environment.reason, "Could not refresh the environment. Try again.")}`);
     if (persisted.status === "fulfilled") {
       setSettings((draft) => draft
         ? { ...draft, llama_server_path: persisted.value.llama_server_path }
         : persisted.value);
-    } else problems.push(`settings: ${String(persisted.reason)}`);
+    } else problems.push(`settings: ${formatError(persisted.reason, "Could not refresh Settings. Try again.")}`);
     const store = useAppStore.getState();
     if (models.status === "fulfilled") {
       store.setModels(models.value, revision);
       if (!store.serverConfig.model_path && models.value.some((m) => m.path === selectedModel)) {
         store.setServerConfig({ model_path: selectedModel });
       }
-    } else problems.push(`models: ${String(models.reason)}`);
+    } else problems.push(`models: ${formatError(models.reason, "Could not refresh models. Try again.")}`);
     if (presetStore.status === "fulfilled") {
       store.setPresetStore(presetStore.value.presets, presetStore.value.default_id, revision);
-    } else problems.push(`presets: ${String(presetStore.reason)}`);
+    } else problems.push(`presets: ${formatError(presetStore.reason, "Could not refresh presets. Try again.")}`);
     setRefreshFailed(problems.length > 0);
     setPathError(problems.length ? `${committed ? "Paths saved, but refreshing failed." : "Refreshing paths failed."} ${problems.join("; ")}` : null);
     setPathNote(problems.length ? null : `${committed ? "Paths saved. " : ""}Model and preset lists refreshed.`);
@@ -255,7 +255,7 @@ export function Settings() {
       await refreshPathData(revision, selectedModel);
       return true;
     } catch (e) {
-      setPathError(String(e));
+      setPathError(formatError(e, "Herd could not complete the path action. Try again."));
       setConfirmPaths(null);
       return false;
     } finally {
@@ -328,7 +328,7 @@ export function Settings() {
         setSavedPaths(loaded);
       }
       await refreshPathData(store.pathsRevision, store.serverConfig.model_path, pathsCommitted);
-    } catch (e) { setPathError(String(e)); }
+    } catch (e) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); }
     finally { pathOperation.current = false; store.setPathsBusy(false); }
   };
 
@@ -363,7 +363,7 @@ export function Settings() {
         setInstallNote(outcome.status_error);
       }
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -379,7 +379,7 @@ export function Settings() {
       setPolicyStop(null);
       setPolicyStopError(null);
     } catch (e) {
-      setAcknowledgeError(String(e));
+      setAcknowledgeError(formatError(e, "Herd could not acknowledge the last stop. Try again."));
     } finally {
       setAcknowledging(false);
     }
@@ -406,7 +406,7 @@ export function Settings() {
       const status = await api.uninstallAutostart();
       setAgent(status);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -425,7 +425,7 @@ export function Settings() {
       }
       setAgent(await api.getAutostartStatus());
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -446,7 +446,7 @@ export function Settings() {
       setPendingClearToken(false);
       setAuthNote("Token saved.");
     } catch (e) {
-      setAuthError(String(e));
+      setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -468,7 +468,7 @@ export function Settings() {
         ? "Saved token cleared. The environment token is still active."
         : "Saved token cleared.");
     } catch (e) {
-      setAuthError(String(e));
+      setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -484,7 +484,7 @@ export function Settings() {
       setHfStatus(status);
       setHfAuthed(status.configured);
       setAuthError(null);
-    } catch (e) { setAuthError(String(e)); }
+    } catch (e) { setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again.")); }
     finally { authOperation.current = false; setAuthBusy(false); }
   };
 
@@ -497,7 +497,7 @@ export function Settings() {
       setPresetStore(store.presets, store.default_id, revision);
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     }
   };
 
