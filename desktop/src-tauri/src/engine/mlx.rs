@@ -70,6 +70,41 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
+/// A venv replacement or mlx_lm upgrade invalidates the cached parser definitions.
+fn server_stamp(python: &Path) -> Option<(PathBuf, std::time::SystemTime, std::time::SystemTime)> {
+    let python_changed = python.metadata().ok()?.modified().ok()?;
+    let lib = python.parent()?.parent()?.join("lib");
+    let mut modules = fs::read_dir(lib).ok()?.flatten().filter_map(|entry| {
+        let module = entry.path().join("site-packages/mlx_lm/server.py");
+        module.metadata().ok()?.modified().ok()
+    });
+    let module_changed = modules.next()?;
+    // Ambiguous or editable layouts get a fresh probe.
+    modules.next().is_none().then(|| (python.to_owned(), python_changed, module_changed))
+}
+
+pub(super) fn advanced_catalog(python: &Path) -> HerdResult<super::advanced::Catalog> {
+    use std::{process::Command, sync::Mutex, time::{Duration, SystemTime}};
+    type Entry = ((PathBuf, SystemTime, SystemTime), super::advanced::Catalog);
+    static LAST: Mutex<Option<Entry>> = Mutex::new(None);
+
+    let mut cache = LAST.lock().unwrap_or_else(|err| err.into_inner());
+    let stamp = server_stamp(python);
+    if let (Some(current), Some((previous, catalog))) = (&stamp, cache.as_ref()) {
+        if current == previous {
+            return Ok(catalog.clone());
+        }
+    }
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-m", "mlx_lm.server", "--help"]);
+    let output = crate::commands::system::run_with_timeout(&mut cmd, Duration::from_secs(10))?
+        .filter(|out| out.status.success())
+        .ok_or_else(|| HerdError::Server("Could not read this MLX server's supported options.".into()))?;
+    let catalog = super::advanced::Catalog::mlx(&String::from_utf8_lossy(&output.stdout));
+    *cache = stamp.map(|key| (key, catalog.clone()));
+    Ok(catalog)
+}
+
 impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
@@ -109,6 +144,12 @@ impl InferenceEngine for Mlx {
                 None,
             ),
         ];
+        if let Some(options) = config.advanced.as_deref().filter(|o| **o != super::advanced::AdvancedOptions::default()) {
+            let catalog = advanced_catalog(&venv_python)?;
+            let words=options.words(&catalog,[&settings_extra,&launch_extra])?;
+            groups.push(group(Provenance::Launch,words,None));
+        }
+        let extra_at=groups.len();
         for (provenance, words) in [
             (Provenance::ExtraArgsSettings, settings_extra),
             (Provenance::ExtraArgsLaunch, launch_extra),
@@ -122,7 +163,7 @@ impl InferenceEngine for Mlx {
             program: venv_python,
             program_source: Some("MLX Python environment".into()),
             groups,
-            extra_at: 2,
+            extra_at,
             env: Vec::new(),
             inherited: inherited_env(Self::KIND, std::env::vars_os()),
             config_files: Vec::new(),

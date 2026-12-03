@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+import { act, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api, type AdvancedCapabilities, type AdvancedOptions } from "../src/api/tauri";
+import { AdvancedOptionsFields } from "../src/components/AdvancedOptionsFields";
+import { useInvalidFields } from "../src/components/IntField";
+
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+async function renderFields(caps: AdvancedCapabilities, initial?: AdvancedOptions) {
+  const get = vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue(caps);
+  const changed = vi.fn();
+  function Form() {
+    const [values, setValues] = useState<AdvancedOptions | null>(initial ?? null);
+    const [invalid, report] = useInvalidFields();
+    return <>
+      <AdvancedOptionsFields value={values} onChange={next => { changed(next); setValues(next); }} onValidity={report} />
+      <button disabled={invalid}>Save</button>
+    </>;
+  }
+  await act(async () => root.render(<Form />));
+  expect(get).not.toHaveBeenCalled();
+  const details = container.querySelector("details")!;
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  });
+  expect(get).toHaveBeenCalledTimes(1);
+  return changed;
+}
+
+async function edit(name: string, text: string) {
+  const el = container.querySelector<HTMLInputElement | HTMLSelectElement>(`#advanced-${name}`)!;
+  await act(async () => {
+    el.value = text;
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+}
+
+it("shows supported controls and binary-specific choices, preserving other configured values", async () => {
+  const changed = await renderFields({ load_mode: ["mmap", "direct"], top_p: [] }, { top_p: 0.75 });
+  expect(container.querySelector("#advanced-temperature")).toBeNull();
+  expect(container.querySelector<HTMLInputElement>("#advanced-top_p")!.placeholder).toBe("No preset override");
+  expect(container.querySelector("#advanced-load_mode option")!.textContent).toBe("No preset override");
+  expect([...container.querySelectorAll<HTMLSelectElement>("#advanced-load_mode option")].map(el => el.value))
+    .toEqual(["", "mmap", "direct"]);
+  expect(container.querySelector<HTMLInputElement>("#advanced-top_p")!.value).toBe("0.75");
+  await edit("load_mode", "direct");
+  expect(changed).toHaveBeenLastCalledWith({ top_p: 0.75, load_mode: "direct" });
+  await edit("top_p", "");
+  expect(changed).toHaveBeenLastCalledWith({ load_mode: "direct" });
+  await edit("load_mode", "");
+  expect(changed).toHaveBeenLastCalledWith(null);
+});
+
+it("retains invalid drafts, gates saving and accepts zero or decimal values within bounds", async () => {
+  const changed = await renderFields({ batch_size: [], temperature: [], top_p: [], parallel: [] });
+  for (const [key, input] of [["batch_size", "0"], ["batch_size", "2.5"], ["top_p", "1.1"], ["parallel", "0"]]) {
+    await edit(key, input);
+    expect(container.querySelector(`#advanced-${key}`)?.getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
+    await edit(key, "");
+    expect(container.querySelector<HTMLButtonElement>("button")!.disabled).toBe(false);
+  }
+  await edit("temperature", "0");
+  await edit("top_p", "0.9");
+  await edit("parallel", "-1");
+  expect(changed).toHaveBeenLastCalledWith({ temperature: 0, top_p: 0.9, parallel: -1 });
+});
+
+it("can clear saved overrides unsupported by the current engine without losing its supported values", async () => {
+  const changed = await renderFields({ temperature: [] }, { temperature: 0, load_mode: "mmap" });
+  expect(container.querySelector("#advanced-load_mode")).toBeNull();
+  const clear = [...container.querySelectorAll("button")].find(button => button.textContent === "Clear unsupported overrides")!;
+  await act(async () => clear.click());
+  expect(changed).toHaveBeenLastCalledWith({ temperature: 0 });
+  expect(container.textContent).not.toContain("Clear unsupported overrides");
+});

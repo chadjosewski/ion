@@ -326,6 +326,13 @@ fn check_proposal(resolved: &Resolved, proposal: &AppliedProposal) -> Result<Vec
             if spec.names.iter().any(|name| herd_manages(name)) {
                 return Err("managed by Herd");
             }
+            // llama.cpp advertises its old and new load-mode controls on separate rows.
+            if spec.names.iter().any(|name| super::advanced::load_option(name))
+                && resolved.groups.iter().any(|group| group.provenance == Provenance::Launch
+                    && group.words.iter().any(|word| super::advanced::load_option(word)))
+            {
+                return Err("already set by this launch");
+            }
             let sets = |word: &str| grammar.lookup(word) == Some(spec);
             let replaced = replaceable(resolved, proposal, &setting(&sets), &sets, spec.arity)?;
             let inherited = |env: &str| resolved.inherited.iter().any(|(name, _)| name == env);
@@ -874,6 +881,18 @@ mod tests {
     fn proposal_at(version: u32, option: &str, values: &[&str]) -> AppliedProposal {
         AppliedProposal { extension_id: "example.advisor".into(), surface_version: version, option: option.into(),
             values: values.iter().map(|v| v.to_string()).collect(), reason: "example".into() }
+    }
+
+    #[test]
+    fn legacy_and_new_load_mode_proposals_respect_the_typed_launch_option() {
+        let mut r = context_from(Provenance::Launch);
+        r.grammar = OptionGrammar::from_help("--host HOST  bind host\n--port PORT  bind port\n--model FILE  model path\n--mmap, --no-mmap  memory mapping\n-lm, --load-mode MODE  model loading\n--mlock  lock memory").map(Arc::new);
+        for typed in [vec!["--load-mode", "none"], vec!["--no-mmap"], vec!["--mlock"]] {
+            r.groups[1].words = typed.into_iter().map(String::from).collect();
+            for (flag, values) in [("--mmap", vec![]), ("--mlock", vec![]), ("-lm", vec!["none"])] {
+                assert_eq!(assemble_with(&r, &[proposal_at(3, flag, &values)]).unwrap_err().why, "already set by this launch");
+            }
+        }
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub struct ServerConfig {
     pub threads: Option<u32>,
     #[serde(default)]
     pub extra_args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
     /// Launch policy extension values, keyed by extension id.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
@@ -567,6 +569,14 @@ pub async fn start_server(
     });
     let _ = app.emit("server://started", slot.snapshot());
     server_log::push(&app, server_log::herd_event(Some(id), "server process started"));
+    if let Some(advanced) = config.advanced.as_deref() {
+        if let Ok(fields) = serde_json::to_string(advanced) {
+            if fields != "{}" {
+                let message = format!("Advanced preset overrides: {fields}");
+                server_log::push(&app, server_log::herd_event(Some(id), &message));
+            }
+        }
+    }
     // Publish lifecycle ownership before output can arrive at the frontend.
     spawn_log_reader(app.clone(), id, "stdout", stdout);
     spawn_log_reader(app.clone(), id, "stderr", stderr);
@@ -649,6 +659,10 @@ pub(crate) async fn check_config_detailed(
         }
     }
     if !ext.wants_grammar() {
+        if config.advanced.is_some() {
+            tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&config))
+                .await.map_err(|e| HerdError::System(format!("Option check stopped: {e}")))??;
+        }
         return Ok(pipeline::Checked::only(Decision::admit()));
     }
     let launch_config = config.clone();
@@ -680,6 +694,7 @@ pub(crate) fn save_gate(
     ext: &crate::launch_policy::Extensions,
     config: &ServerConfig,
 ) -> HerdResult<Option<Decision>> {
+    crate::engine::advanced::validate_saved(config)?;
     if !ext.wants_grammar() {
         return Ok(None);
     }
@@ -1888,6 +1903,7 @@ mod tests {
                 n_gpu_layers: None,
                 threads: None,
                 extra_args: None,
+                advanced: None,
                 extensions: crate::launch_policy::ExtensionValues::new(),
             }),
         };
@@ -1953,6 +1969,7 @@ mod tests {
                 n_gpu_layers: None,
                 threads: None,
                 extra_args: None,
+                advanced: None,
                 extensions: crate::launch_policy::ExtensionValues::new(),
             }),
         };

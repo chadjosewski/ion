@@ -45,6 +45,7 @@ function launchConfig(model_path: string, host: string, port: number, options: L
     n_gpu_layers: options?.n_gpu_layers ?? null,
     threads: options?.threads ?? null,
     extra_args: options?.extra_args ?? null,
+    ...(options?.advanced && Object.keys(options.advanced).length ? { advanced: options.advanced } : {}),
     extensions: options?.extensions ?? {},
   };
 }

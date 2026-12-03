@@ -136,6 +136,7 @@ export function presetConfig(p: Preset): ServerConfig {
     n_gpu_layers: p.n_gpu_layers ?? null,
     threads: p.threads ?? null,
     extra_args: p.extra_args ?? null,
+    ...(p.advanced && Object.keys(p.advanced).length ? { advanced: p.advanced } : {}),
     extensions: p.extensions ?? {},
   };
 }
