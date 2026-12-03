@@ -2294,7 +2294,7 @@ mod tests {
             fs::write(&help, MASTER_HELP).unwrap();
             let bin = dir.path().join(SERVER_EXE);
             fake_server(&bin, &format!("if [ \"$1\" = \"--version\" ]; then cat '{}'; else cat '{}'; fi", version.display(), help.display()));
-            let options = super::super::advanced::AdvancedOptions { devices: Some(vec!["none".into()]), ..Default::default() };
+            let options = crate::engine::advanced::AdvancedOptions { devices: Some(vec!["none".into()]), ..Default::default() };
             assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err());
             assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_some());
             fs::write(&version, "version: 12110\n").unwrap();
