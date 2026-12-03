@@ -43,6 +43,7 @@ pub struct Preset {
 impl Preset {
     pub(crate) fn server_config(&self) -> crate::commands::server::ServerConfig {
         crate::commands::server::ServerConfig {
+            preset_id: Some(self.id.clone()),
             model_path: self.model_path.clone(),
             host: self.host.clone(),
             port: self.port,
@@ -482,7 +483,7 @@ pub async fn update_preset(
     let ext = state.extensions.clone();
     tokio::task::spawn_blocking(move || {
         let config = crate::commands::server::ServerConfig {
-            model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args, advanced,
+            preset_id: None, model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args, advanced,
             extensions: ExtensionValues::new(),
         };
         update_preset_at(store_location, id, name, config, extensions, confirmed.unwrap_or(false), |config| {
@@ -837,5 +838,135 @@ mod tests {
             .presets
             .iter()
             .all(|preset| preset.model_path == r"\\server\models\model.gguf"));
+    }
+}
+
+/// Verify preset membership from the store on every independent resolution.
+pub(crate) fn recorded_preset(
+    config: &ServerConfig,
+) -> Option<crate::launch_policy::RecordedPreset> {
+    recorded_preset_from(config, list_presets_readonly)
+}
+
+fn recorded_preset_from(
+    config: &ServerConfig,
+    read: impl FnOnce() -> HerdResult<PresetStore>,
+) -> Option<crate::launch_policy::RecordedPreset> {
+    let id = config.preset_id.as_deref()?;
+    let store = read().ok()?;
+    let preset = store.presets.iter().find(|preset| preset.id == id)?;
+    matching_preset(config, preset)
+}
+
+fn matching_preset(
+    config: &ServerConfig,
+    preset: &Preset,
+) -> Option<crate::launch_policy::RecordedPreset> {
+    if config.preset_id.as_deref() != Some(&preset.id) || config.model_path != preset.model_path {
+        return None;
+    }
+    let supplied = serde_json::to_value(config).ok()?;
+    let saved = serde_json::to_value(preset).ok()?;
+    let mut fields = Vec::new();
+    for key in [
+        "model_path",
+        "host",
+        "port",
+        "ctx_size",
+        "n_gpu_layers",
+        "threads",
+        "extra_args",
+    ] {
+        if let Some(value) = supplied.get(key).filter(|value| !value.is_null()) {
+            if saved.get(key) == Some(value) {
+                fields.push(key.to_string());
+            }
+        }
+    }
+    if let Some(advanced) = supplied.get("advanced").and_then(|v| v.as_object()) {
+        for (key, value) in advanced {
+            if !value.is_null() && saved.get("advanced").and_then(|v| v.get(key)) == Some(value) {
+                fields.push(format!("advanced/{key}"));
+            }
+        }
+    }
+    Some(crate::launch_policy::RecordedPreset {
+        id: preset.id.clone(),
+        name: preset.name.clone(),
+        fields,
+    })
+}
+
+#[cfg(test)]
+mod preset_membership_tests {
+    use super::*;
+    #[test]
+    fn missing_deleted_and_changed_stores_are_rechecked() {
+        let temp = crate::commands::models::test_dirs::TempDir::new("preset-provenance");
+        let path = temp.path().join("presets.json");
+        let preset: Preset = serde_json::from_value(serde_json::json!({
+            "id":"one","name":"Before","model_path":"model.gguf","host":"127.0.0.1","port":8080,"created_at":0
+        })).unwrap();
+        let config = preset.server_config();
+        assert!(recorded_preset_from(&config, || load_store_at(&path, true)).is_none());
+        let write = |name: &str| {
+            let mut value = serde_json::to_value(&preset).unwrap();
+            value["name"] = name.into();
+            fs::write(
+                &path,
+                serde_json::to_vec(&serde_json::json!({"presets":[value],"default_id":null}))
+                    .unwrap(),
+            )
+            .unwrap();
+        };
+        write("Before");
+        assert_eq!(
+            recorded_preset_from(&config, || load_store_at(&path, true))
+                .unwrap()
+                .name,
+            "Before"
+        );
+        write("After");
+        assert_eq!(
+            recorded_preset_from(&config, || load_store_at(&path, true))
+                .unwrap()
+                .name,
+            "After"
+        );
+        fs::write(&path, r#"{"presets":[],"default_id":null}"#).unwrap();
+        assert!(recorded_preset_from(&config, || load_store_at(&path, true)).is_none());
+        fs::write(&path, "invalid").unwrap();
+        assert!(recorded_preset_from(&config, || load_store_at(&path, true)).is_none());
+    }
+
+    #[test]
+    fn matching_explicit_fields_follow_fresh_preset_contents() {
+        let mut preset: Preset = serde_json::from_value(serde_json::json!({
+            "id":"one","name":"Fixture","model_path":"model.gguf","host":"127.0.0.1","port":8080,"created_at":0,
+            "advanced":{"kv_unified":false,"temperature":0.7}, "extensions":{"unknown":{"future":true}},
+            "future_preset_field":17
+        })).unwrap();
+        let mut config = preset.server_config();
+        let found = matching_preset(&config, &preset).unwrap();
+        assert!(found.fields.contains(&"advanced/kv_unified".into()));
+        assert!(!found.fields.contains(&"ctx_size".into()));
+        config.advanced.as_mut().unwrap().temperature = Some(0.8);
+        assert!(!matching_preset(&config, &preset)
+            .unwrap()
+            .fields
+            .contains(&"advanced/temperature".into()));
+        preset.advanced.as_mut().unwrap().temperature = Some(0.8);
+        assert!(matching_preset(&config, &preset)
+            .unwrap()
+            .fields
+            .contains(&"advanced/temperature".into()));
+        config.model_path = "other.gguf".into();
+        assert!(matching_preset(&config, &preset).is_none());
+        config.model_path = preset.model_path.clone();
+        config.preset_id = Some("deleted".into());
+        assert!(matching_preset(&config, &preset).is_none());
+        let saved = serde_json::to_value(preset).unwrap();
+        assert_eq!(saved["future_preset_field"], 17);
+        assert_eq!(saved["extensions"]["unknown"]["future"], true);
     }
 }

@@ -288,6 +288,7 @@ mod tests {
                 exited: receiver,
                 launch: None,
                 config: ServerConfig {
+                    preset_id: None,
                     model_path: "fixture.gguf".into(),
                     host: address.ip().to_string(),
                     port: address.port(),

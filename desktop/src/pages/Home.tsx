@@ -70,9 +70,9 @@ export function focusRechecks(
 }
 
 /** The trigger revision of Home's checks: the providers' recheck key, the hardware and Herd's own
- *  server (`recheck`), a paths save, a Settings save and the running server Home sees. */
-export function homeRevision(recheck: string, pathsRevision: number, settingsRevision: number, server: string): string {
-  return JSON.stringify([recheck, pathsRevision, settingsRevision, server]);
+ *  server (`recheck`), a paths save, a Settings save, saved preset contents and the running server Home sees. */
+export function homeRevision(recheck: string, pathsRevision: number, settingsRevision: number, server: string, presets: PresetStore["presets"] = []): string {
+  return stableKey([recheck, pathsRevision, settingsRevision, server, presets]);
 }
 
 /** The running server as Home sees it: Herd's own, the auto-start job's or another one on the
@@ -318,7 +318,7 @@ export function Home(): JSX.Element {
   // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
   // server Home can switch from runs. The revision goes first, so the first checks use it.
   const recheck = useRecheckRevision(true);
-  const revision = homeRevision(recheck, pathsRevision, settingsRevision, serverKey(server, status, signIn));
+  const revision = homeRevision(recheck, pathsRevision, settingsRevision, serverKey(server, status, signIn), store.presets);
   const replacing = previewing(server, signIn);
   // From a Start click until the server has started or the start has failed (and during a stop),
   // the queue starts no new check. The flag is the store's, so a Home opened again meanwhile holds

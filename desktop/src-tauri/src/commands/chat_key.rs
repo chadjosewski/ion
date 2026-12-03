@@ -141,6 +141,7 @@ mod tests {
     #[test]
     fn the_own_key_option_is_read_from_settings_then_the_launch() {
         let launch = |extra: Option<&str>| ServerConfig {
+            preset_id: None,
             model_path: "/m/a.gguf".into(),
             host: "127.0.0.1".into(),
             port: 8080,

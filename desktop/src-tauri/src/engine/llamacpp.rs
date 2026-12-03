@@ -1044,6 +1044,7 @@ impl InferenceEngine for LlamaCpp {
             })
             .collect();
         Ok(Resolved {
+            preset: crate::commands::presets::recorded_preset(config),
             engine: Self::KIND,
             program: binary.path,
             program_source: Some(binary.source.label().into()),

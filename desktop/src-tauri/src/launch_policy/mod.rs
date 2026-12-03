@@ -20,7 +20,7 @@ pub use decision::{
     LIMIT_CHECKING_FILES, LIMIT_PROVIDER_FAILURE, LIMIT_REDUCED_CONTEXT, LIMIT_SETUP,
     LIMIT_UNMEASURED,
 };
-pub use record::{ConfigFile, EnvAction, LaunchRecord, RecordedArgs, RecordedEnv};
+pub use record::{ConfigFile, EnvAction, LaunchRecord, RecordedPreset, RecordedArgs, RecordedEnv};
 pub(crate) use record::fingerprint;
 pub use slots::{
     Admission, ChoiceOption, ControlCatalog, ControlDescriptor, ControlKind, ControlScope,

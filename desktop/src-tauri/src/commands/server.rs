@@ -72,6 +72,9 @@ const SIGBUS: i32 = if cfg!(target_os = "linux") { 7 } else { 10 };
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[non_exhaustive]
 pub struct ServerConfig {
+    /// A preset to compare for display; never an admission authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
     pub model_path: String,
     pub host: String,
     pub port: u16,
@@ -451,10 +454,11 @@ pub async fn get_server_state(state: State<'_, AppState>) -> HerdResult<ServerSt
 pub async fn start_server(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: ServerConfig,
+    mut config: ServerConfig,
     confirmed: Option<bool>,
     preset_id: Option<String>,
 ) -> HerdResult<StartStatus> {
+    let preset_id = select_preset(&mut config, preset_id);
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
     let guard_config = config.clone();
@@ -592,6 +596,34 @@ pub async fn start_server(
         emit_server_log(&app, id, "stderr", line);
     }
     Ok(StartStatus::Started)
+}
+
+/// The config selector is the one preview checked. The older command argument
+/// fills it only when absent; resolution and last-used must use the same id.
+fn select_preset(config: &mut ServerConfig, legacy: Option<String>) -> Option<String> {
+    let selected = config.preset_id.take().or(legacy);
+    config.preset_id = selected.clone();
+    selected
+}
+
+#[cfg(test)]
+mod preset_selector_tests {
+    use super::*;
+    #[test]
+    fn restore_and_legacy_calls_record_the_same_selector_they_resolve() {
+        for (configured, legacy, expected) in [
+            (Some("saved"), None, Some("saved")),
+            (None, Some("legacy"), Some("legacy")),
+            (Some("checked"), Some("different"), Some("checked")),
+            (None, None, None),
+        ] {
+            let mut config = crate::launch_policy::LaunchView::for_test().config;
+            config.preset_id = configured.map(String::from);
+            let recorded = select_preset(&mut config, legacy.map(String::from));
+            assert_eq!(recorded.as_deref(), expected);
+            assert_eq!(config.preset_id, recorded);
+        }
+    }
 }
 
 /// Runs `record` on a blocking thread for at most `limit`, and gives the
@@ -1896,6 +1928,7 @@ mod tests {
             launch: None,
             stop_reason: None,
             config: Some(ServerConfig {
+                preset_id: None,
                 model_path: "/models/selected".into(),
                 host: "127.0.0.1".into(),
                 port: 8080,
@@ -1962,6 +1995,7 @@ mod tests {
             launch: None,
             stop_reason: None,
             config: Some(ServerConfig {
+                preset_id: None,
                 model_path: "fixture-model.gguf".into(),
                 host: "127.0.0.1".into(),
                 port: 8080,

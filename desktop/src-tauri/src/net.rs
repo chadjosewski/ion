@@ -458,6 +458,7 @@ mod tests {
 
     fn config(host: &str) -> ServerConfig {
         ServerConfig {
+            preset_id: None,
             model_path: "missing-test-model.gguf".into(),
             host: host.into(),
             port: 8080,

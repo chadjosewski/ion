@@ -12,6 +12,11 @@ use super::Provenance;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LaunchRecord {
+    /// Verified membership of configured values in a stored preset, before
+    /// Extra arguments or other sources determine effective precedence.
+    /// Informational only; provider views and stop fingerprints omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<RecordedPreset>,
     /// Engine identifier, such as `llamacpp` or `mlx`.
     pub engine: String,
     /// Resolved executable path for display.
@@ -128,6 +133,10 @@ impl LaunchRecord {
             Some(source) => format!("Launch: {program} ({})", shown_inline(source)),
             None => format!("Launch: {program}"),
         }];
+        if let Some(preset) = &self.preset {
+            lines.push(format!("Configured values matching preset {}: {}",
+                shown_inline(&preset.name), shown_inline(&preset.fields.join(", "))));
+        }
         for group in &self.args {
             let words: Vec<String> = group.words.iter().map(|word| shown_word(word)).collect();
             let mut line = format!("Arguments from {}: {}", group.provenance.label(), words.join(" "));
@@ -215,4 +224,12 @@ mod tests {
         assert_eq!(shown_inline(r"a\nb"), r"a\\nb");
         assert_ne!(shown_inline("a\nb"), shown_inline(r"a\nb"));
     }
+}
+
+/// A read-only snapshot of stored preset membership at resolution time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordedPreset {
+    pub id: String,
+    pub name: String,
+    pub fields: Vec<String>,
 }

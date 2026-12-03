@@ -17,6 +17,7 @@ import { ExtensionControlsView } from "../ExtensionControls";
 import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../HerdDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
 import { AdvancedOptionsFields } from "../AdvancedOptionsFields";
+import { ValueOrigin } from "../ValueOrigin";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
 import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
@@ -949,6 +950,9 @@ export function TopCardContainer(props: {
   const isMlx = platform?.engine === "mlx";
   const isLlama = platform?.engine === "llamacpp";
   const hostMarked = !!marks.host && tone === "error";
+  const checkedPreset = check?.launch?.preset;
+  const sourcePending = editPending || unanswered || hasInvalid || pending || answer?.revision !== revision;
+  const presetSelected = current?.preset_id != null;
   const options = current === null ? null : (
     <div className="space-y-4">
       {canSetDefault && (
@@ -958,6 +962,7 @@ export function TopCardContainer(props: {
       )}
       {isLlama && <HerdDefaultsNotice />}
       {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}>{marks.model_path}</div>}
+      <div className="text-[11px] text-zinc-500">Connection · needs restart</div>
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label htmlFor="top-card-host" className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
@@ -965,11 +970,13 @@ export function TopCardContainer(props: {
             disabled={locked} aria-invalid={hostMarked}
             className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${hostMarked ? "border-rose-500/50" : "border-zinc-800"}`} />
           {marks.host && <div className={`text-[10px] mt-1 ${hostMarked ? "text-rose-400" : "text-zinc-400"}`}>{marks.host}</div>}
+          <ValueOrigin field="host" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
         <div>
           <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
           <IntField name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
             onValidity={reportValidity} disabled={locked} mark={marks.port} tone={tone} />
+          <ValueOrigin field="port" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
       </div>
       <NonLoopbackWarning host={current.host} isMlx={isMlx} />
@@ -977,14 +984,15 @@ export function TopCardContainer(props: {
       {isLlama && (
         <LlamaOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked}
           note={blankFieldsNote("Blank fields use the defaults from Settings. Saved with setups.", features)}
-          marks={marks} hints={hints} tone={tone} />
+          marks={marks} hints={hints} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       )}
-      {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />}
+      {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />}
       {(isLlama || isMlx) && (
         <AdvancedOptionsFields key={JSON.stringify([rowId, pathsRevision, engine])}
           value={current.advanced} onChange={(advanced) => editConfig({ advanced })}
-          onValidity={reportValidity} disabled={locked} />
+          onValidity={reportValidity} disabled={locked} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       )}
+      <p className="text-[11px] text-zinc-500">Override sources describe the values in this form. Extra arguments can change the effective settings.</p>
       <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
         onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
     </div>

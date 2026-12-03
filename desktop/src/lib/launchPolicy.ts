@@ -129,6 +129,7 @@ export function stableKey(value: unknown): string {
 /** The launch config a stored preset stands for. */
 export function presetConfig(p: Preset): ServerConfig {
   return {
+    preset_id: p.id,
     model_path: p.model_path,
     host: p.host,
     port: p.port,

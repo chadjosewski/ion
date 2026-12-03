@@ -72,6 +72,10 @@ assert.equal(selectionAfter(stopped, { ...stopped, id: 4, phase: "starting" }, "
 assert.equal(selectionAfter({ ...stopped, id: 4, phase: "ready" }, { ...stopped, id: 4, phase: "ready" }, "setup:p1"), "setup:p1", "a selection while a server runs stays");
 assert.notEqual(homeRevision("k", 1, 1, "s"), homeRevision("k", 1, 2, "s"), "a Settings save checks again");
 assert.notEqual(homeRevision("k", 1, 1, "s"), homeRevision("k", 2, 1, "s"), "a paths save checks again");
+assert.notEqual(homeRevision("k", 1, 1, "s", [{ id: "p", name: "Before", ctx_size: 4096 }]),
+  homeRevision("k", 1, 1, "s", [{ id: "p", name: "After", ctx_size: 4096 }]), "a preset rename rechecks display provenance");
+assert.notEqual(homeRevision("k", 1, 1, "s", [{ id: "p", name: "P", ctx_size: 4096 }]),
+  homeRevision("k", 1, 1, "s", [{ id: "p", name: "P", ctx_size: 8192 }]), "changed saved values recheck a last-used configuration even if its fields are unchanged");
 // a sign-in server change checks again
 const signIn = { endpoint: "127.0.0.1:8080", preset_id: "p1", since: "7" };
 const external = { running: true, endpoint: "127.0.0.1:8080", model_id: null, autostart: null };

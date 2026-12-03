@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, type AdvancedCapabilities, type AdvancedOptions } from "../api/tauri";
+import { api, type AdvancedCapabilities, type AdvancedOptions, type RecordedPreset } from "../api/tauri";
 import { IntField, type IntBounds } from "./IntField";
+import { ValueOrigin } from "./ValueOrigin";
 
 type Key = keyof AdvancedOptions;
 interface Field {
@@ -16,6 +17,10 @@ const probability = { min: 0, max: 1, allowFraction: true, float32: true };
 const nonnegative = { min: 0, max: 3.4028234663852886e38, allowFraction: true, float32: true };
 const signedFloat = { ...nonnegative, min: -nonnegative.max };
 const repeatPenalty = { ...nonnegative, min: 2 ** -128 + 2 ** -149 };
+const machineDependent = new Set<Key>([
+  "batch_size", "ubatch_size", "flash_attention", "cache_type_k", "cache_type_v",
+  "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode",
+]);
 const groups: { title: string; fields: Field[] }[] = [
   {
     title: "Runtime",
@@ -55,9 +60,12 @@ interface Props {
   onChange: (value: AdvancedOptions | null) => void;
   onValidity: (name: string, valid: boolean) => void;
   disabled?: boolean;
+  preset?: RecordedPreset | null;
+  sourcePending?: boolean;
+  presetSelected?: boolean;
 }
 
-export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }: Props) {
+export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, preset, sourcePending, presetSelected }: Props) {
   const [resetCounts, setResetCounts] = useState<Partial<Record<Key, number>>>({});
   const [requested, setRequested] = useState(false);
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
@@ -134,7 +142,9 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                   const descriptionId = `${id}-help`;
                   return (
                     <div key={key}>
-                      <label htmlFor={id} className="mb-1.5 block text-[11px] text-zinc-400">{label}</label>
+                      <label htmlFor={id} className="mb-1.5 block text-[11px] text-zinc-400">
+                        {label}{machineDependent.has(key) && <span className="text-zinc-500"> · machine dependent</span>}
+                      </label>
                       {!supported ? (
                         <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
@@ -186,6 +196,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                       {supported && <p className="mt-1 text-[11px] text-zinc-500">
                         Engine default: {details[key]?.server_default ?? "unavailable"}
                       </p>}
+                      <ValueOrigin field={`advanced/${key}`} configured={current != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />
                       <button type="button" aria-label={`Reset ${label} override`} disabled={disabled}
                         onClick={() => reset(key)} className="mt-1 text-[11px] text-zinc-400 underline">
                         Reset override

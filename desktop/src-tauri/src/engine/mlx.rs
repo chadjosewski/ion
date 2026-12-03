@@ -159,6 +159,7 @@ impl InferenceEngine for Mlx {
             }
         }
         Ok(Resolved {
+            preset: crate::commands::presets::recorded_preset(config),
             engine: Self::KIND,
             program: venv_python,
             program_source: Some("MLX Python environment".into()),

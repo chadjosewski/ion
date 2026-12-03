@@ -79,6 +79,7 @@ pub(crate) enum KeyPlan {
 /// by source, and the environment.
 #[derive(Clone)]
 pub(crate) struct Resolved {
+    pub(crate) preset: Option<crate::launch_policy::RecordedPreset>,
     pub(crate) engine: &'static str,
     pub(crate) program: PathBuf,
     /// Where the program came from, e.g. "set in Settings".
@@ -238,6 +239,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
         crate::process::hide_console(command.as_std_mut());
     }
     let record = LaunchRecord {
+        preset: resolved.preset.clone(),
         engine: resolved.engine.into(),
         program: resolved.program.display().to_string(),
         program_source: resolved.program_source.as_deref().map(without_url_credentials),
@@ -406,6 +408,7 @@ pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Res
         .unwrap_or(groups.len());
     let mlx = view.engine == "mlx";
     Resolved {
+        preset: record.preset.clone(),
         engine: if mlx { "mlx" } else { "llamacpp" },
         program: PathBuf::from(&record.program),
         program_source: record.program_source.clone(),
@@ -698,7 +701,7 @@ pub(crate) fn router_child_notes(var: impl Fn(&str) -> Option<OsString>) -> Vec<
 #[cfg(test)]
 pub(crate) fn test_resolved() -> Resolved {
     let group = |provenance, words: &[&str]| ArgGroup { provenance, words: words.iter().map(|w| w.to_string()).collect(), shown: None, note: None };
-    Resolved { engine: "llamacpp", program: PathBuf::from("/opt/engine/llama-server"), program_source: Some("set in Settings".into()),
+    Resolved { preset: None, engine: "llamacpp", program: PathBuf::from("/opt/engine/llama-server"), program_source: Some("set in Settings".into()),
         groups: vec![group(Provenance::Herd, &["--model", "/m/x.gguf", "--host", "127.0.0.1", "--port", "8080"]),
             group(Provenance::Settings, &["--ctx-size", "32768"]), group(Provenance::ExtraArgsLaunch, &["--alias", "x", "--api-key", "sk-test-value"])],
         extra_at: 2, env: vec![EnvChange::Set("AMD_VULKAN_ICD".into(), "RADV".into()), EnvChange::Remove("LLAMA_SERVER_ROUTER_PORT".into())],
@@ -732,6 +735,22 @@ mod tests {
         assert!(!json.contains("sk-underscore") && !json.contains("hf_underscore") && json.contains("--hf_token=[redacted]"), "{json}");
         assert!(launch.record.log_lines().iter().all(|l| !l.contains("sk-underscore") && !l.contains("hf_underscore")));
     }
+    #[test]
+    fn preset_membership_changes_neither_command_nor_stop_identity() {
+        let baseline = test_resolved();
+        let mut annotated = baseline.clone();
+        annotated.preset = Some(crate::launch_policy::RecordedPreset {
+            id: "fixture".into(), name: "Fixture".into(), fields: vec!["host".into()],
+        });
+        let before = assemble(&baseline);
+        let after = assemble(&annotated);
+        assert_eq!(before.command.as_std().get_args().collect::<Vec<_>>(), after.command.as_std().get_args().collect::<Vec<_>>());
+        let none = Default::default();
+        assert_eq!(crate::launch_policy::stop_record::launch_fingerprint(&before.record, &none, &none),
+            crate::launch_policy::stop_record::launch_fingerprint(&after.record, &none, &none));
+        assert!(serde_json::to_value(before.record).unwrap().get("preset").is_none());
+    }
+
     #[test]
     fn fingerprints_follow_the_record_and_ignore_shown_placeholders() {
         let base = assemble(&test_resolved()).record;

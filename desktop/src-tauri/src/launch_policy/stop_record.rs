@@ -142,6 +142,7 @@ pub(crate) fn launch_fingerprint(
     settings: &super::ExtensionValues,
 ) -> String {
     let mut record = record.clone();
+    record.preset = None;
     record.herd_defaults_as_settings();
     super::fingerprint(&(&record, preset, settings))
 }

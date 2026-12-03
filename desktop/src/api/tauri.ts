@@ -124,6 +124,8 @@ export interface LlamaOptions {
 }
 
 export interface ServerConfig extends LlamaOptions {
+  /** Selects a saved preset for backend-verified display provenance only. */
+  preset_id?: string | null;
   model_path: string;
   host: string;
   port: number;
@@ -246,7 +248,15 @@ export interface StopReason {
   source?: string;
 }
 
+export interface RecordedPreset {
+  id: string;
+  name: string;
+  /** Configured fields matching the saved preset, not effective precedence. */
+  fields: string[];
+}
+
 export interface LaunchRecord {
+  preset?: RecordedPreset | null;
   engine: string;
   program: string;
   program_source: string | null;
