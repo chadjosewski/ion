@@ -1,5 +1,7 @@
 //! Typed per-launch engine options. An absent field emits no argument.
-use super::option_grammar::{definition, OptionGrammar};
+#[cfg(any(not(target_os = "macos"), test))]
+use super::option_grammar::definition;
+use super::option_grammar::OptionGrammar;
 use crate::{HerdError, HerdResult};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -50,6 +52,7 @@ struct Parameter {
     switch: bool,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("batch_size", "--batch-size"),
     ("ubatch_size", "--ubatch-size"),
@@ -73,6 +76,7 @@ fn invalid(field: &str, message: &str) -> HerdError {
 
 /// Only inspect the definition and its wrapped description. Examples in other
 /// parts of --help are not evidence that a value is available here.
+#[cfg(any(not(target_os = "macos"), test))]
 fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
     let mut lines = help.lines();
     let Some(first) =
@@ -86,6 +90,7 @@ fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
 }
 
 impl Catalog {
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn llama(help: &str, grammar: Arc<OptionGrammar>) -> Self {
         let mut catalog = Self::default();
         for &(key, flag) in LLAMA_PARAMS {
