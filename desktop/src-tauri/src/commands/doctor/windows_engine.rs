@@ -231,7 +231,7 @@ pub(super) fn credential_check(settings: &crate::commands::settings::Settings) -
         if let Some(option) = authentication_override(&settings_args) {
             sources.push(format!("Settings ({option})"));
         }
-        let store = crate::commands::presets::list_presets_sync().map_err(|_| {
+        let store = crate::commands::presets::list_presets_readonly().map_err(|_| {
             "Cannot read presets to check their authentication arguments".to_string()
         })?;
         for preset in store.presets {

@@ -1,15 +1,12 @@
 use serde::Serialize;
-#[cfg(not(target_os = "macos"))]
-use std::path::Path;
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
-use crate::commands::{models, server, settings, system};
+use crate::commands::{models, presets, server, settings, system};
 #[cfg(not(target_os = "macos"))]
 use crate::engine::llamacpp::ServerBinary;
-use crate::{HerdError, HerdResult};
+use crate::{paths, HerdError, HerdResult};
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows_engine;
@@ -56,33 +53,61 @@ pub struct DoctorReport {
 pub async fn run_doctor_checks(
     state: tauri::State<'_, crate::AppState>,
 ) -> HerdResult<DoctorReport> {
-    let app_settings = tokio::task::spawn_blocking(settings::get_settings_sync)
+    // Store reads, vulkaninfo, llama-server probes and model scans can block.
+    let (app_settings, storage, hardware, dependencies, models) =
+        tokio::task::spawn_blocking(|| {
+            let (app_settings, storage) = inspect_storage();
+            // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
+            #[cfg(target_os = "linux")]
+            system::refresh_vulkan_probe();
+            #[cfg(windows)]
+            system::nvidia::cached(true);
+            let dependencies = check_dependencies(app_settings.as_ref());
+            #[cfg(not(target_os = "macos"))]
+            let dependencies = match &app_settings {
+                Some(settings) => with_unused_engine_path(
+                    dependencies,
+                    settings::unused_engine_path_sync()
+                        .ok()
+                        .flatten()
+                        .as_deref(),
+                    settings.llama_server_path.as_deref(),
+                ),
+                None => dependencies,
+            };
+            (
+                app_settings,
+                storage,
+                check_hardware(),
+                dependencies,
+                check_models(),
+            )
+        })
         .await
-        .map_err(|e| HerdError::internal(format!("Doctor could not read Settings: {e}. Reopen Settings, then run Doctor again.")))??;
+        .map_err(|e| {
+            HerdError::internal(format!(
+                "Doctor checks stopped: {e}. Run Doctor again or restart Herd."
+            ))
+        })?;
 
-    // vulkaninfo, the llama-server probes and the model scan block, so they
-    // run off the async workers.
-    let blocking_settings = app_settings.clone();
-    let (hardware, dependencies, models) = tokio::task::spawn_blocking(move || {
-        // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
-        #[cfg(target_os = "linux")]
-        system::refresh_vulkan_probe();
-        #[cfg(windows)]
-        system::nvidia::cached(true);
-        let dependencies = check_dependencies(&blocking_settings);
-        // The settings were read above; a read failure now only skips the line.
-        #[cfg(not(target_os = "macos"))]
-        let dependencies = with_unused_engine_path(
-            dependencies,
-            settings::unused_engine_path_sync().ok().flatten().as_deref(),
-            blocking_settings.llama_server_path.as_deref(),
-        );
-        (check_hardware(), dependencies, check_models())
-    })
-    .await
-    .map_err(|e| HerdError::internal(format!("Doctor checks stopped: {e}. Run Doctor again or restart Herd.")))?;
+    let server = check_server(app_settings.as_ref(), state.server.clone()).await;
+    Ok(doctor_report(
+        storage,
+        hardware,
+        dependencies,
+        models,
+        server,
+    ))
+}
 
-    let sections = vec![
+fn doctor_report(
+    storage: Vec<CheckResult>,
+    hardware: Vec<CheckResult>,
+    dependencies: Vec<CheckResult>,
+    models: Vec<CheckResult>,
+    server: Vec<CheckResult>,
+) -> DoctorReport {
+    let mut sections = vec![
         CheckSection {
             title: "Hardware".to_string(),
             checks: hardware,
@@ -97,9 +122,19 @@ pub async fn run_doctor_checks(
         },
         CheckSection {
             title: "Server".to_string(),
-            checks: check_server(&app_settings, state.server.clone()).await,
+            checks: server,
         },
     ];
+
+    if !storage.is_empty() {
+        sections.insert(
+            0,
+            CheckSection {
+                title: "Storage".into(),
+                checks: storage,
+            },
+        );
+    }
 
     let (mut pass, mut warn, mut fail) = (0u32, 0u32, 0u32);
     for section in &sections {
@@ -112,12 +147,12 @@ pub async fn run_doctor_checks(
         }
     }
 
-    Ok(DoctorReport {
+    DoctorReport {
         sections,
         pass_count: pass,
         warn_count: warn,
         fail_count: fail,
-    })
+    }
 }
 
 // ========================================================================
@@ -156,6 +191,144 @@ fn which(name: &str) -> Option<PathBuf> {
 #[cfg(not(target_os = "macos"))]
 fn error_text(e: &HerdError) -> String {
     e.detail()
+}
+
+// ========================================================================
+// Storage
+// ========================================================================
+
+type StoreInspection = (Option<settings::Settings>, Vec<CheckResult>);
+
+fn inspect_storage() -> StoreInspection {
+    let inspection =
+        inspect_storage_with(paths::storage_mutex(), paths::configured, inspect_stores_at);
+    match inspection {
+        Ok(stores) => stores,
+        Err(error) => (None, vec![check(
+            "store_paths",
+            "Store locations",
+            false,
+            CheckStatus::Fail,
+            error.detail(),
+            "Check access to Herd's configuration directory. If paths.json is damaged, close Herd and restore it from a backup.",
+        )]),
+    }
+}
+
+fn inspect_storage_with(
+    storage: &std::sync::Mutex<()>,
+    resolve: impl FnOnce() -> HerdResult<Option<paths::PathSettings>>,
+    inspect: impl FnOnce(&Path, &Path, Option<&paths::PathSettings>) -> StoreInspection,
+) -> HerdResult<StoreInspection> {
+    // Keep selection, reads, and scans together across an in-app Paths save.
+    // The strict at-path readers do not acquire this mutex or repair files.
+    let _storage = storage.lock().map_err(|_| {
+        HerdError::internal(
+            "Store inspection is unavailable. Restart Herd and rerun Doctor.".into(),
+        )
+    })?;
+    let configured = resolve()?;
+    let (settings_path, presets_path) = match &configured {
+        Some(paths) => (
+            PathBuf::from(&paths.settings_path),
+            PathBuf::from(&paths.presets_path),
+        ),
+        None => {
+            let directory = paths::default_config_dir()?;
+            (
+                directory.join("settings.json"),
+                directory.join("presets.json"),
+            )
+        }
+    };
+    Ok(inspect(&settings_path, &presets_path, configured.as_ref()))
+}
+
+fn inspect_stores_at(
+    settings_path: &Path,
+    presets_path: &Path,
+    configured: Option<&paths::PathSettings>,
+) -> StoreInspection {
+    let settings = settings::load_settings_at(settings_path, configured);
+    let presets = presets::load_store_at(presets_path, configured.is_none());
+    let rows = [
+        store_issue(
+            "settings_store",
+            "Settings store",
+            "Settings",
+            settings_path,
+            settings.as_ref().err(),
+        ),
+        store_issue(
+            "presets_store",
+            "Presets store",
+            "Home",
+            presets_path,
+            presets.as_ref().err(),
+        ),
+    ];
+    (settings.ok(), rows.into_iter().flatten().collect())
+}
+
+fn store_issue(
+    id: &str,
+    label: &str,
+    page: &str,
+    path: &Path,
+    read_error: Option<&HerdError>,
+) -> Option<CheckResult> {
+    let mut details = Vec::new();
+    let mut hints = Vec::new();
+    if let Some(error) = read_error {
+        details.push(format!(
+            "Could not read {}. {}",
+            path.display(),
+            error.detail()
+        ));
+        hints.push(format!(
+            "Open {page} to recover a readable, corrupt file. If the file is unavailable, reconnect its drive or restore a known-good copy."
+        ));
+    }
+    match paths::recovery::archives_at(path) {
+        Ok(archives) if !archives.is_empty() => {
+            let names = archives
+                .iter()
+                .map(|archive| archive.display().to_string())
+                .collect::<Vec<_>>();
+            details.push(format!("Retained copies found: {}", names.join(", ")));
+            hints.push("Keep these copies for review. Close Herd before you restore a known-good or repaired file.".into());
+        }
+        Err(error) => {
+            details.push(format!(
+                "Could not check for retained copies beside {}. {}",
+                path.display(),
+                error.detail()
+            ));
+            hints.push("Check access to the store's directory, then rerun Doctor.".into());
+        }
+        Ok(_) => {}
+    }
+    if details.is_empty() {
+        return None;
+    }
+    Some(CheckResult {
+        id: id.into(),
+        label: label.into(),
+        status: CheckStatus::Fail,
+        detail: details.join(" "),
+        hint: Some(hints.join(" ")),
+    })
+}
+
+fn unavailable_settings_check(id: &str, label: &str) -> CheckResult {
+    check(
+        id,
+        label,
+        false,
+        CheckStatus::Warn,
+        "Unavailable because Herd could not read Settings.".into(),
+        "Resolve the Storage issue, then rerun Doctor.",
+    )
 }
 
 // ========================================================================
@@ -374,7 +547,7 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
 // ========================================================================
 
 #[cfg(target_os = "macos")]
-fn check_dependencies(_app_settings: &settings::Settings) -> Vec<CheckResult> {
+fn check_dependencies(_app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     use std::path::Path;
 
     let mut checks = Vec::new();
@@ -450,7 +623,7 @@ fn check_dependencies(_app_settings: &settings::Settings) -> Vec<CheckResult> {
 }
 
 #[cfg(target_os = "linux")]
-fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
+fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // dnf
@@ -467,6 +640,10 @@ fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
 
     // Vulkan: vulkaninfo, and the device list of the llama-server Start launches
     let probe = system::vulkan_probe();
+    let Some(app_settings) = app_settings else {
+        checks.extend(linux::checks_without_settings(&probe));
+        return checks;
+    };
     let server = resolve_server(app_settings);
     let listed = match &server {
         Ok(bin) => list_server_devices(&bin.path),
@@ -482,16 +659,25 @@ fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
 }
 
 #[cfg(windows)]
-fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
-    windows_engine::checks(app_settings)
+fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+    match app_settings {
+        Some(settings) => windows_engine::checks(settings),
+        None => vec![unavailable_settings_check(
+            "configured_engine",
+            "Configured llama-server and credentials",
+        )],
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn check_dependencies(app_settings: &settings::Settings) -> Vec<CheckResult> {
-    vec![llama_server_check(
-        app_settings,
-        &resolve_server(app_settings),
-    )]
+fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+    match app_settings {
+        Some(settings) => vec![llama_server_check(settings, &resolve_server(settings))],
+        None => vec![unavailable_settings_check(
+            "configured_engine",
+            "Configured llama-server",
+        )],
+    }
 }
 
 /// settings.json holds an engine path that paths.json overrides with
@@ -773,26 +959,25 @@ fn check_models() -> Vec<CheckResult> {
 // Server
 // ========================================================================
 
-async fn check_server(
-    app_settings: &settings::Settings,
+async fn check_server_endpoint(
+    app_settings: Option<&settings::Settings>,
     managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>,
-) -> Vec<CheckResult> {
-    let mut checks = Vec::new();
-
+) -> CheckResult {
+    let Some(app_settings) = app_settings else {
+        return unavailable_settings_check("server_health", "Server endpoint");
+    };
     // Server endpoint health (via HTTP probe — doesn't require managed child).
     // The endpoint is host:port as server.rs formats it, IPv6 bracketed.
     let host = app_settings.default_host.clone();
     let port = app_settings.default_port;
-    match server::probe_server(host.clone(), port, false, Some(managed.clone())).await {
-        Ok(s) if s.running => {
-            checks.push(CheckResult {
-                id: "server_health".into(),
-                label: "Server endpoint".into(),
-                status: CheckStatus::Pass,
-                detail: format!("Responding at {}", s.endpoint),
-                hint: None,
-            });
-        }
+    match server::probe_server(host.clone(), port, false, Some(managed)).await {
+        Ok(s) if s.running => CheckResult {
+            id: "server_health".into(),
+            label: "Server endpoint".into(),
+            status: CheckStatus::Pass,
+            detail: format!("Responding at {}", s.endpoint),
+            hint: None,
+        },
         probe => {
             let detail = match probe {
                 Ok(s) => format!("Not running on {}", s.endpoint),
@@ -801,15 +986,22 @@ async fn check_server(
                     server::server_url(&host, port)
                 ),
             };
-            checks.push(CheckResult {
+            CheckResult {
                 id: "server_health".into(),
                 label: "Server endpoint".into(),
                 status: CheckStatus::Warn,
                 detail,
                 hint: Some("Open Home and click Start server.".into()),
-            });
+            }
         }
     }
+}
+
+async fn check_server(
+    app_settings: Option<&settings::Settings>,
+    managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>,
+) -> Vec<CheckResult> {
+    let mut checks = vec![check_server_endpoint(app_settings, managed.clone()).await];
 
     // Auto-start is reported by the platform's installed job mechanism.
     match settings::autostart_status().await {
@@ -909,7 +1101,7 @@ fn scheduled_task_check(status: &settings::AutostartStatus) -> CheckResult {
 /// The Linux checks' decisions, free of I/O so they are tested on every platform.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux {
-    use super::{CheckResult, CheckStatus};
+    use super::{unavailable_settings_check, CheckResult, CheckStatus};
     use crate::commands::settings::AutostartStatus;
     use crate::commands::system::vulkan::VulkanProbe;
 
@@ -1183,6 +1375,21 @@ mod linux {
         }
     }
 
+    pub fn checks_without_settings(probe: &VulkanProbe) -> Vec<CheckResult> {
+        let mut vulkan = vulkan_check(probe, &ServerDevices::NotRun);
+        vulkan.label.push_str(" (vulkaninfo)");
+        let mut radv = radv_check(probe, &ServerDevices::NotRun);
+        radv.label.push_str(" (vulkaninfo)");
+        vec![
+            vulkan,
+            radv,
+            unavailable_settings_check(
+                "configured_engine",
+                "Configured llama-server and credentials",
+            ),
+        ]
+    }
+
     pub fn radv_check(probe: &VulkanProbe, server: &ServerDevices) -> CheckResult {
         let by_vulkaninfo = matches!(probe, VulkanProbe::Devices(devices)
             if devices.iter().any(|d| d.driver_name.to_ascii_lowercase().contains("radv")));
@@ -1317,6 +1524,426 @@ mod tests {
     use crate::commands::system::vulkan::{VulkanDevice, VulkanProbe};
 
     const GIB_KIB: u64 = 1024 * 1024;
+
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const VALID_PRESETS: &[u8] = br#"{"presets":[]}"#;
+
+    struct DoctorStoresFixture(PathBuf);
+
+    impl DoctorStoresFixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "herd-doctor-stores-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn inspect(&self) -> (Option<settings::Settings>, Vec<CheckResult>) {
+            inspect_stores_at(
+                &self.0.join("settings.json"),
+                &self.0.join("presets.json"),
+                None,
+            )
+        }
+
+        fn inspect_paths(
+            &self,
+            settings: &Path,
+            presets: &Path,
+        ) -> (Option<settings::Settings>, Vec<CheckResult>) {
+            let configured = paths::PathSettings {
+                models_dir: self.0.display().to_string(),
+                venv_path: None,
+                llama_server_path: Some(self.0.join("configured-engine").display().to_string()),
+                settings_path: settings.display().to_string(),
+                presets_path: presets.display().to_string(),
+            };
+            inspect_stores_at(settings, presets, Some(&configured))
+        }
+
+        fn entries(&self) -> Vec<PathBuf> {
+            let mut entries = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect::<Vec<_>>();
+            entries.sort();
+            entries
+        }
+    }
+
+    impl Drop for DoctorStoresFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn store_row<'a>(checks: &'a [CheckResult], id: &str) -> &'a CheckResult {
+        let row = checks
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("missing {id} row: {checks:?}"));
+        assert_eq!(row.status, CheckStatus::Fail);
+        row
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fr11_doctor_refuses_each_fifo_and_continues() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{symlink, FileTypeExt};
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        const DIR: &str = "HERD_TEST_DOCTOR_FIFO_DIR";
+        const STORE: &str = "HERD_TEST_DOCTOR_FIFO_STORE";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let dir = PathBuf::from(dir);
+            let store = std::env::var(STORE).unwrap();
+            let active = dir.join(format!("{store}.json"));
+            let configured = paths::PathSettings {
+                models_dir: dir.display().to_string(),
+                venv_path: None,
+                llama_server_path: None,
+                settings_path: dir.join("settings.json").display().to_string(),
+                presets_path: dir.join("presets.json").display().to_string(),
+            };
+            let mutex = paths::storage_mutex();
+            let (settings, rows) =
+                inspect_storage_with(mutex, || Ok(Some(configured)), inspect_stores_at).unwrap();
+            assert!(mutex.try_lock().is_ok(), "Doctor released the storage mutex");
+            assert_eq!(settings.is_some(), store == "presets");
+            let report = doctor_report(
+                rows,
+                vec![check("cpu", "CPU", true, CheckStatus::Pass, "Detected".into(), "")],
+                vec![],
+                vec![],
+                vec![],
+            );
+            assert_eq!(report.fail_count, 1);
+            let checks: Vec<_> = report.sections.into_iter().flat_map(|section| section.checks).collect();
+            assert!(checks.iter().any(|row| row.id == "cpu"));
+            let row = store_row(&checks, &format!("{store}_store"));
+            assert!(row.detail.contains(&active.display().to_string()));
+            assert!(row.detail.contains("regular file"));
+            assert!(fs::symlink_metadata(&active).unwrap().file_type().is_fifo());
+            assert!(paths::recovery::archives_at(&active).unwrap().is_empty());
+            return;
+        }
+
+        for store in ["settings", "presets"] {
+            let fixture = DoctorStoresFixture::new();
+            let active = fixture.0.join(format!("{store}.json"));
+            let (other, bytes) = if store == "settings" {
+                ("presets.json", VALID_PRESETS)
+            } else {
+                ("settings.json", b"{}".as_slice())
+            };
+            let target = fixture.0.join("regular-target.json");
+            fs::write(&target, bytes).unwrap();
+            symlink(target, fixture.0.join(other)).unwrap();
+            let name = CString::new(active.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            let before = fixture.entries();
+            let _forks = crate::commands::server::FORKS.blocking_read();
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "commands::doctor::tests::fr11_doctor_refuses_each_fifo_and_continues"])
+                .env(DIR, &fixture.0)
+                .env(STORE, store)
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "{store} fixture failed");
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("Doctor blocked on a writerless {store} FIFO");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(fixture.entries(), before);
+            assert!(fs::symlink_metadata(&active).unwrap().file_type().is_fifo());
+        }
+    }
+
+    #[test]
+    fn fr11_doctor_storage_inspects_one_locked_location_snapshot() {
+        let fixture = DoctorStoresFixture::new();
+        let settings = fixture.0.join("selected-settings.json");
+        let presets = fixture.0.join("selected-presets.json");
+        let archive = fixture
+            .0
+            .join("selected-presets.json.corrupt-20261203T123456Z");
+        let decoy_archive = fixture.0.join("presets.json.corrupt-20261203T123456Z");
+        fs::write(&settings, br#"{"default_port":8641}"#).unwrap();
+        fs::write(&presets, b"[").unwrap();
+        fs::write(&archive, b"{").unwrap();
+        fs::write(&decoy_archive, b"]").unwrap();
+        fs::write(fixture.0.join("settings.json"), b"{}").unwrap();
+        fs::write(fixture.0.join("presets.json"), VALID_PRESETS).unwrap();
+        let before = fixture.entries();
+        let configured = paths::PathSettings {
+            models_dir: fixture.0.display().to_string(),
+            venv_path: None,
+            llama_server_path: Some(fixture.0.join("configured-engine").display().to_string()),
+            settings_path: settings.display().to_string(),
+            presets_path: presets.display().to_string(),
+        };
+        let mutex = std::sync::Mutex::new(());
+        let assert_locked = || {
+            assert!(matches!(
+                mutex.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+        };
+        let mut location_reads = 0;
+
+        let (loaded, rows) = inspect_storage_with(
+            &mutex,
+            || {
+                assert_locked();
+                location_reads += 1;
+                Ok(Some(configured.clone()))
+            },
+            |settings_path, presets_path, configured| {
+                assert_locked();
+                let stores = inspect_stores_at(settings_path, presets_path, configured);
+                assert_locked();
+                stores
+            },
+        )
+        .unwrap();
+
+        assert!(mutex.try_lock().is_ok());
+        assert_eq!(location_reads, 1);
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.default_port, 8641);
+        assert_eq!(loaded.llama_server_path, configured.llama_server_path);
+        let row = store_row(&rows, "presets_store");
+        assert!(row.detail.contains("Could not read"));
+        assert!(row.detail.contains(&presets.display().to_string()));
+        assert!(row.detail.contains(&archive.display().to_string()));
+        assert!(!row.detail.contains(&decoy_archive.display().to_string()));
+        assert_eq!(fixture.entries(), before);
+        assert_eq!(fs::read(presets).unwrap(), b"[");
+        assert_eq!(fs::read(archive).unwrap(), b"{");
+    }
+
+    #[test]
+    fn fr11_doctor_linux_reports_vulkaninfo_when_settings_are_unreadable() {
+        let rows = checks_without_settings(&VulkanProbe::Devices(vec![radv_gpu()]));
+        let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids, ["vulkan", "radv", "configured_engine"]);
+        for row in &rows[..2] {
+            assert_eq!(row.status, CheckStatus::Pass);
+            assert!(row.label.contains("vulkaninfo"));
+        }
+        assert_eq!(rows[2].status, CheckStatus::Warn);
+        assert!(rows[2].detail.contains("Unavailable"));
+
+        let missing = checks_without_settings(&VulkanProbe::Missing);
+        assert!(missing.iter().all(|row| row.status == CheckStatus::Warn));
+        assert!(missing[..2]
+            .iter()
+            .all(|row| row.label.contains("vulkaninfo")));
+    }
+
+    #[test]
+    fn fr11_doctor_reports_both_corrupt_files_without_repairing_them() {
+        let fixture = DoctorStoresFixture::new();
+        let settings = fixture.0.join("settings.json");
+        let presets = fixture.0.join("presets.json");
+        fs::write(&settings, b"{\xff").unwrap();
+        fs::write(&presets, b"[").unwrap();
+        let before = fixture.entries();
+
+        let (settings_result, rows) = fixture.inspect();
+
+        assert!(settings_result.is_none());
+        for (id, path, page) in [
+            ("settings_store", &settings, "Settings"),
+            ("presets_store", &presets, "Home"),
+        ] {
+            let row = store_row(&rows, id);
+            assert!(row.detail.contains("Could not read"));
+            assert!(row.detail.contains(&path.display().to_string()));
+            assert!(row
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains(&format!("Open {page}")));
+        }
+        assert_eq!(fixture.entries(), before);
+        assert_eq!(fs::read(settings).unwrap(), b"{\xff");
+        assert_eq!(fs::read(presets).unwrap(), b"[");
+    }
+
+    #[test]
+    fn fr11_doctor_names_retained_archives_after_replacement_and_later_save() {
+        let fixture = DoctorStoresFixture::new();
+        let settings = fixture.0.join("settings.json");
+        let presets = fixture.0.join("presets.json");
+        fs::write(&settings, b"{}").unwrap();
+        fs::write(&presets, VALID_PRESETS).unwrap();
+
+        for (name, id, active, other_id) in [
+            ("settings", "settings_store", &settings, "presets_store"),
+            ("presets", "presets_store", &presets, "settings_store"),
+        ] {
+            let mut replacement = fs::read(active).unwrap();
+            let corrupt = b"{\xff";
+            let archive = fixture
+                .0
+                .join(format!("{name}.json.corrupt-20261203T123456Z"));
+            fs::write(active, corrupt).unwrap();
+            fs::rename(active, &archive).unwrap();
+            fs::write(active, &replacement).unwrap();
+
+            let (loaded, rows) = fixture.inspect();
+            assert!(loaded.is_some());
+            let row = store_row(&rows, id);
+            assert!(row.detail.contains(&archive.display().to_string()));
+            assert!(row.hint.as_deref().unwrap().contains("restore"));
+            assert!(rows.iter().all(|row| row.id != other_id));
+
+            replacement.push(b'\n');
+            fs::write(active, &replacement).unwrap();
+            let before = fixture.entries();
+            let (loaded, fresh_rows) = fixture.inspect();
+
+            assert!(loaded.is_some());
+            assert_eq!(store_row(&fresh_rows, id).detail, row.detail);
+            assert_eq!(fixture.entries(), before);
+            assert_eq!(fs::read(&archive).unwrap(), corrupt);
+            assert_eq!(fs::read(active).unwrap(), replacement);
+            fs::remove_file(archive).unwrap();
+        }
+    }
+
+    #[test]
+    fn fr11_doctor_archive_does_not_mask_a_missing_custom_store() {
+        let fixture = DoctorStoresFixture::new();
+        let active = fixture.0.join("selected-settings.json");
+        let archive = fixture
+            .0
+            .join("selected-settings.json.corrupt-20261203T123456Z");
+        let presets = fixture.0.join("presets.json");
+        fs::write(&archive, b"[").unwrap();
+        fs::write(&presets, VALID_PRESETS).unwrap();
+        let before = fixture.entries();
+
+        let (loaded, rows) = fixture.inspect_paths(&active, &presets);
+
+        assert!(loaded.is_none());
+        let row = store_row(&rows, "settings_store");
+        assert!(row.detail.contains("Could not read"));
+        assert!(row.detail.contains(&archive.display().to_string()));
+        assert_eq!(fixture.entries(), before);
+        assert_eq!(fs::read(archive).unwrap(), b"[");
+        assert!(!active.exists());
+    }
+
+    #[test]
+    fn fr11_doctor_surfaces_archive_scan_errors() {
+        let fixture = DoctorStoresFixture::new();
+        let blocked = fixture.0.join("regular-file");
+        fs::write(&blocked, b"fixture").unwrap();
+        let settings = fixture.0.join("settings.json");
+        fs::write(&settings, b"{}").unwrap();
+
+        let (loaded, rows) = fixture.inspect_paths(&settings, &blocked.join("presets.json"));
+
+        assert_eq!(
+            loaded.unwrap().llama_server_path,
+            Some(fixture.0.join("configured-engine").display().to_string())
+        );
+        let row = store_row(&rows, "presets_store");
+        assert!(row.detail.contains("Could not check for retained copies"));
+        assert!(row.detail.contains(&blocked.display().to_string()));
+        assert_eq!(fs::read(blocked).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn fr11_doctor_does_not_create_missing_default_store_directories() {
+        let fixture = DoctorStoresFixture::new();
+        let directory = fixture.0.join("missing");
+        let (loaded, rows) = inspect_stores_at(
+            &directory.join("settings.json"),
+            &directory.join("presets.json"),
+            None,
+        );
+
+        assert!(loaded.is_some());
+        assert!(rows.is_empty());
+        assert!(!directory.exists());
+    }
+
+    #[tokio::test]
+    async fn fr11_doctor_report_keeps_independent_checks_after_a_store_failure() {
+        let fixture = DoctorStoresFixture::new();
+        fs::write(fixture.0.join("settings.json"), b"[").unwrap();
+        fs::write(fixture.0.join("presets.json"), VALID_PRESETS).unwrap();
+        let (settings, rows) = fixture.inspect();
+        assert!(settings.is_none());
+        let endpoint = check_server_endpoint(settings.as_ref(), Default::default()).await;
+        assert_eq!(endpoint.status, CheckStatus::Warn);
+        assert!(endpoint.detail.contains("Unavailable"));
+        #[cfg(windows)]
+        let dependencies = check_dependencies(settings.as_ref());
+        #[cfg(not(windows))]
+        let dependencies: Vec<CheckResult> = vec![];
+        assert!(dependencies
+            .iter()
+            .all(|row| row.status == CheckStatus::Warn));
+
+        let report = doctor_report(
+            rows,
+            vec![check(
+                "cpu",
+                "CPU",
+                true,
+                CheckStatus::Warn,
+                "Detected".into(),
+                "",
+            )],
+            dependencies,
+            vec![check(
+                "model_inventory",
+                "Model inventory",
+                true,
+                CheckStatus::Warn,
+                "Detected".into(),
+                "",
+            )],
+            vec![endpoint],
+        );
+        let checks = report
+            .sections
+            .iter()
+            .flat_map(|section| &section.checks)
+            .collect::<Vec<_>>();
+
+        assert_eq!(report.pass_count, 2);
+        assert_eq!(report.fail_count, 1);
+        assert_eq!(report.warn_count, if cfg!(windows) { 2 } else { 1 });
+        for id in ["cpu", "model_inventory", "settings_store", "server_health"] {
+            assert!(checks.iter().any(|row| row.id == id));
+        }
+    }
 
     #[test]
     fn launchagent_state_does_not_claim_model_readiness() {

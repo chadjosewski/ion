@@ -1,6 +1,8 @@
 //! Path overrides live at the fixed legacy config location. Callers serialize
 //! path changes, settings/preset writes and download admission with STORAGE.
 //! Getters deliberately do not lock, so a guarded mutation may call them.
+pub(crate) mod recovery;
+
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -9,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::commands::{presets::PresetStore, settings::Settings};
+use crate::commands::{presets::PresetStore, settings::{self, Settings}};
 use crate::{HerdError, HerdResult};
 
 static STORAGE: Mutex<()> = Mutex::new(());
@@ -250,9 +252,14 @@ fn current_files(dir: &Path, paths: Option<&PathSettings>) -> (PathBuf, PathBuf)
     }
 }
 
-fn source_bytes<T>(path: &Path, allow_absent: bool, label: &str) -> HerdResult<Vec<u8>>
+fn source_bytes<T>(
+    path: &Path,
+    allow_absent: bool,
+    label: &str,
+    validate: impl FnOnce(&str) -> Result<(), serde_json::Error>,
+) -> HerdResult<Vec<u8>>
 where
-    T: serde::de::DeserializeOwned + Serialize + Default,
+    T: Serialize + Default,
 {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -272,7 +279,13 @@ where
         }
         Err(e) => return Err(required_path_error(path, label, HerdError::not_found, e)),
     };
-    serde_json::from_slice::<T>(&bytes)
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        HerdError::internal(format!(
+            "The current {label} file {} is not valid UTF-8: {e}. Correct the file or restore it from a backup.",
+            path.display()
+        ))
+    })?;
+    validate(text)
         .map_err(|e| HerdError::internal(format!("Cannot read current {label} from {}: {e}. Correct the file or restore it from a backup.", path.display())))?;
     // Preserve source bytes, including unknown keys and formatting.
     Ok(bytes)
@@ -359,8 +372,18 @@ fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
                 .into(),
         ));
     }
-    let settings_bytes = source_bytes::<Settings>(&old_settings, previous.is_none(), "settings")?;
-    let presets_bytes = source_bytes::<PresetStore>(&old_presets, previous.is_none(), "presets")?;
+    let settings_bytes = source_bytes::<Settings>(
+        &old_settings,
+        previous.is_none(),
+        "settings",
+        settings::validate_settings_document,
+    )?;
+    let presets_bytes = source_bytes::<PresetStore>(
+        &old_presets,
+        previous.is_none(),
+        "presets",
+        |text| serde_json::from_str::<PresetStore>(text).map(drop),
+    )?;
     let mut copies = Vec::new();
     let mut migration = false;
     for (destination, source, bytes) in [
@@ -429,14 +452,48 @@ fn write_owned(file: &mut File, bytes: &[u8], written: &mut Vec<u8>) -> io::Resu
     file.sync_all()
 }
 
+// Use the final entry itself, even if another process replaces it with a
+// symlink. Opening a substituted Unix FIFO must not block cleanup.
+fn regular_read_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options
+}
+
+fn regular_file(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
 impl OwnedCopy {
     fn remove_if_unchanged(&self) -> HerdResult<()> {
-        let mut file = match File::open(&self.path) {
+        let mut file = match regular_read_options().open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(HerdError::io(&self.path, e)),
         };
-        if file_identity(&file).map_err(|e| HerdError::io(&self.path, e))? != self.identity {
+        let metadata = file.metadata().map_err(|e| HerdError::io(&self.path, e))?;
+        if !regular_file(&metadata)
+            || file_identity(&file).map_err(|e| HerdError::io(&self.path, e))? != self.identity
+        {
             return Err(HerdError::conflict(format!(
                 "Herd preserved a replaced file during rollback: {}. Review that file before retrying.",
                 self.path.display()
@@ -529,10 +586,44 @@ fn save_paths_at(
     Ok(prepared.paths)
 }
 
+/// Read a store through its opened handle, following links to regular files.
+pub(crate) fn read_store(path: &Path) -> io::Result<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Herd requires a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Replace one file through an exclusive temporary file in its existing parent.
 /// No remove-then-rename window, no recursive parent creation, no fallback path.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> HerdResult<()> {
     let destination = canonical_location(path)?;
+    write_via_temporary(path, &destination, bytes, OpenOptions::new(), |temp| {
+        fs::rename(temp, &destination).map_err(|e| HerdError::io(path, e))
+    })
+}
+
+fn write_via_temporary(
+    path: &Path,
+    destination: &Path,
+    bytes: &[u8],
+    mut options: OpenOptions,
+    publish: impl FnOnce(&Path) -> HerdResult<()>,
+) -> HerdResult<()> {
+    options.read(true).write(true).create_new(true);
     let parent = destination.parent().ok_or_else(|| {
         HerdError::validation(format!(
             "{} has no parent directory. Enter a full file path.",
@@ -550,12 +641,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> HerdResult<()> {
             "{TEMP_PREFIX}{}-{nonce}-{sequence}.tmp",
             std::process::id()
         ));
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
+        match options.open(&temp) {
             Ok(file) => {
                 created = Some((temp, file));
                 break;
@@ -583,7 +669,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> HerdResult<()> {
     drop(file);
     let outcome = written
         .map_err(|e| HerdError::io(&copy.path, e))
-        .and_then(|_| fs::rename(&copy.path, &destination).map_err(|e| HerdError::io(path, e)));
+        .and_then(|_| publish(&copy.path));
     finish_atomic_write(outcome, &copy)
 }
 
@@ -895,6 +981,28 @@ mod tests {
     }
 
     #[test]
+    fn fr11_migration_rejects_invalid_settings_documents_without_writes() {
+        for (kind, original) in [
+            ("invalid UTF-8", &b"{\"default_port\":8123,\"future_key\":\"\xff\"}"[..]),
+            ("positional JSON array", &br#"["127.0.0.1",9123]"#[..]),
+        ] {
+            let fixture = Fixture::new();
+            fixture.originals();
+            let source = fixture.0.join("settings.json");
+            fs::write(&source, original).unwrap();
+            let request = fixture.request();
+
+            let result = save_paths_at(&fixture.0, request.clone(), atomic_write);
+            assert!(result.is_err(), "Migration accepted {kind}");
+            assert_eq!(fs::read(&source).unwrap(), original);
+            assert!(recovery::archives_at(&source).unwrap().is_empty());
+            assert!(!Path::new(&request.settings_path).exists());
+            assert!(!Path::new(&request.presets_path).exists());
+            assert!(!fixture.0.join(BOOTSTRAP).exists());
+        }
+    }
+
+    #[test]
     fn bad_sources_and_missing_custom_paths_never_fall_back() {
         let f = Fixture::new();
         f.originals();
@@ -998,6 +1106,27 @@ mod tests {
         }
         fs::write(f.0.join(BOOTSTRAP), serde_json::to_vec(&request).unwrap()).unwrap();
         assert_eq!(configured_at(&f.0).unwrap(), Some(request));
+    }
+
+    #[test]
+    fn fr11_failed_publication_preserves_existing_valid_file() {
+        let fixture = Fixture::new();
+        let directory = fixture.0.join("moved");
+        let path = directory.join("presets.json");
+        let original = br#"{"presets":[],"default_id":null}"#;
+        let replacement = br#"{"presets":[],"default_id":null,"future":true}"#;
+        fs::write(&path, original).unwrap();
+
+        let error = write_via_temporary(&path, &path, replacement, OpenOptions::new(), |temp| {
+            assert_eq!(fs::read(temp).unwrap(), replacement);
+            assert_eq!(fs::read(&path).unwrap(), original);
+            Err(HerdError::internal("Simulated failure before publication.".into()))
+        })
+        .unwrap_err();
+
+        assert!(error.detail().contains("Simulated failure before publication."));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
     }
 
     #[test]

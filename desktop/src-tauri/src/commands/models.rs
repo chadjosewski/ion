@@ -619,12 +619,12 @@ pub async fn model_usage(state: State<'_, AppState>, path: String) -> HerdResult
 }
 
 fn model_usage_sync(path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
-    // Advisory only: the preset reader owns its storage lock, and deletion
-    // rechecks active use under its own lock before touching files.
+    // Advisory read-only snapshot. Deletion rechecks active use under its
+    // own lock before touching files.
     let target = Path::new(&path);
     let mut uses = serving_model_uses(target, herd, &running_model_processes(herd.pid));
 
-    let store = crate::commands::presets::list_presets_sync()?;
+    let store = crate::commands::presets::list_presets_readonly()?;
     for preset in &store.presets {
         if same_model(Path::new(&preset.model_path), target) {
             let default = store.default_id.as_deref() == Some(preset.id.as_str());
