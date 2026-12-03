@@ -112,7 +112,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(14);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(18);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -140,4 +140,47 @@ it("rejects a zero repeat penalty and accepts the smallest reciprocal-safe float
   await edit("repeat_penalty", String(minimum));
   expect(changed).toHaveBeenLastCalledWith({ repeat_penalty: minimum });
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+});
+
+it("retains signed penalties and prompt-cache overrides together", async () => {
+  const changed = await renderFields({
+    presence_penalty: [], frequency_penalty: [], cache_ram_mib: [], context_checkpoints: [],
+  });
+  await edit("presence_penalty", "-0.75");
+  await edit("frequency_penalty", "0.5");
+  await edit("cache_ram_mib", "-1");
+  await edit("context_checkpoints", "-1");
+  expect(changed).toHaveBeenLastCalledWith({
+    presence_penalty: -0.75, frequency_penalty: 0.5, cache_ram_mib: -1, context_checkpoints: -1,
+  });
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+});
+
+it("refuses penalties outside the float range and invalid cache counts", async () => {
+  const changed = await renderFields({
+    presence_penalty: [], frequency_penalty: [], cache_ram_mib: [], context_checkpoints: [],
+  });
+  for (const [key, value] of [
+    ["presence_penalty", "-3.5e38"], ["frequency_penalty", "3.5e38"],
+    ["presence_penalty", "1e-300"], ["frequency_penalty", "-1e-300"],
+    ["cache_ram_mib", "-2"], ["cache_ram_mib", "1.5"],
+    ["context_checkpoints", "-2147483649"], ["context_checkpoints", "2147483648"],
+  ]) {
+    await edit(key, value);
+    expect(container.querySelector(`#advanced-${key}`)!.getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(true);
+    await edit(key, "");
+  }
+  expect(changed.mock.calls.every(([value]) => value === null)).toBe(true);
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+});
+
+it("keeps unavailable penalty and cache controls disabled with their saved overrides visible", async () => {
+  await renderFields({ temperature: [] }, { presence_penalty: -0.5, cache_ram_mib: 1024 });
+  for (const key of ["presence_penalty", "frequency_penalty", "cache_ram_mib", "context_checkpoints"]) {
+    expect(container.querySelector<HTMLInputElement>(`#advanced-${key}`)!.disabled).toBe(true);
+    expect(container.querySelector(`#advanced-${key}-help`)!.textContent).toContain("does not advertise support");
+  }
+  expect(container.querySelector<HTMLInputElement>("#advanced-presence_penalty")!.value).toBe("-0.5");
+  expect(container.querySelector<HTMLInputElement>("#advanced-cache_ram_mib")!.value).toBe("1024");
 });

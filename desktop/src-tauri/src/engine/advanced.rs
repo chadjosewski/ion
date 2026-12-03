@@ -35,6 +35,14 @@ pub struct AdvancedOptions {
     pub seed: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ram_mib: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_checkpoints: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -156,6 +164,10 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("repeat_penalty", "--repeat-penalty"),
     ("seed", "--seed"),
     ("max_tokens", "--predict"),
+    ("presence_penalty", "--presence-penalty"),
+    ("frequency_penalty", "--frequency-penalty"),
+    ("cache_ram_mib", "--cache-ram"),
+    ("context_checkpoints", "--ctx-checkpoints"),
 ];
 
 fn invalid(field: &str, message: &str) -> HerdError {
@@ -364,6 +376,10 @@ pub(super) fn load_option(name: &str) -> bool {
     )
 }
 
+fn representable_float(value: f64) -> bool {
+    value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
+}
+
 impl AdvancedOptions {
     pub(crate) fn words(
         &self,
@@ -425,23 +441,31 @@ impl AdvancedOptions {
             add(
                 "temperature",
                 v.to_string(),
-                v.is_finite() && v >= 0.0 && v <= f32::MAX as f64,
+                representable_float(v) && v >= 0.0,
             )?;
         }
         if let Some(v) = self.top_p {
-            add("top_p", v.to_string(), (0.0..=1.0).contains(&v))?;
+            add(
+                "top_p",
+                v.to_string(),
+                representable_float(v) && (0.0..=1.0).contains(&v),
+            )?;
         }
         if let Some(v) = self.top_k {
             add("top_k", v.to_string(), v >= 0)?;
         }
         if let Some(v) = self.min_p {
-            add("min_p", v.to_string(), (0.0..=1.0).contains(&v))?;
+            add(
+                "min_p",
+                v.to_string(),
+                representable_float(v) && (0.0..=1.0).contains(&v),
+            )?;
         }
         if let Some(v) = self.repeat_penalty {
             add(
                 "repeat_penalty",
                 v.to_string(),
-                v.is_finite() && v > 0.0 && (v as f32).is_finite() && (1.0 / v as f32).is_finite(),
+                representable_float(v) && v > 0.0 && (1.0 / v as f32).is_finite(),
             )?;
         }
         if let Some(v) = self.seed {
@@ -449,6 +473,18 @@ impl AdvancedOptions {
         }
         if let Some(v) = self.max_tokens {
             add("max_tokens", v.to_string(), v >= -1)?;
+        }
+        if let Some(v) = self.presence_penalty {
+            add("presence_penalty", v.to_string(), representable_float(v))?;
+        }
+        if let Some(v) = self.frequency_penalty {
+            add("frequency_penalty", v.to_string(), representable_float(v))?;
+        }
+        if let Some(v) = self.cache_ram_mib {
+            add("cache_ram_mib", v.to_string(), v >= -1)?;
+        }
+        if let Some(v) = self.context_checkpoints {
+            add("context_checkpoints", v.to_string(), true)?;
         }
         Ok(words)
     }
@@ -602,6 +638,92 @@ mod tests {
         assert!(options.words(&catalog, [&[], &[]]).is_ok());
     }
 
+    #[test]
+    fn penalties_and_prompt_cache_round_trip_and_reject_conflicts() {
+        let fields = serde_json::json!({
+            "presence_penalty": -0.5, "frequency_penalty": 1.25,
+            "cache_ram_mib": -1, "context_checkpoints": -1
+        });
+        let options: AdvancedOptions = serde_json::from_value(fields.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&options).unwrap(), fields);
+        let catalog = llama_catalog(HELP);
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            [
+                "--presence-penalty",
+                "-0.5",
+                "--frequency-penalty",
+                "1.25",
+                "--cache-ram",
+                "-1",
+                "--ctx-checkpoints",
+                "-1"
+            ]
+        );
+        for extra in [
+            "--presence-penalty=0",
+            "--frequency-penalty=0",
+            "--cache-ram=0",
+            "--swa-checkpoints=0",
+        ] {
+            assert!(
+                options.words(&catalog, [&[], &[extra.into()]]).is_err(),
+                "{extra}"
+            );
+        }
+        assert!(options
+            .words(&Catalog::mlx("  --temp TEMP  Temperature"), [&[], &[]])
+            .is_err());
+        assert_eq!(
+            serde_json::from_str::<AdvancedOptions>("{}").unwrap(),
+            AdvancedOptions::default()
+        );
+        for key in ["presence_penalty", "frequency_penalty"] {
+            let mut invalid = fields.clone();
+            invalid[key] = serde_json::json!(f64::MAX);
+            assert!(serde_json::from_value::<AdvancedOptions>(invalid)
+                .unwrap()
+                .words(&catalog, [&[], &[]])
+                .is_err());
+        }
+        let invalid = AdvancedOptions {
+            cache_ram_mib: Some(-2),
+            ..Default::default()
+        };
+        assert!(invalid.words(&catalog, [&[], &[]]).is_err());
+    }
+
+    #[test]
+    fn float_controls_reject_underflow_but_accept_zero_and_subnormal_values() {
+        let catalog = llama_catalog(HELP);
+        for key in [
+            "temperature",
+            "top_p",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+        ] {
+            for value in [1e-300, -1e-300] {
+                let options: AdvancedOptions =
+                    serde_json::from_value(serde_json::json!({ key: value })).unwrap();
+                assert!(
+                    options.words(&catalog, [&[], &[]]).is_err(),
+                    "{key} {value}"
+                );
+            }
+            for value in [0.0, 1e-40] {
+                let options: AdvancedOptions =
+                    serde_json::from_value(serde_json::json!({ key: value })).unwrap();
+                assert!(options.words(&catalog, [&[], &[]]).is_ok(), "{key} {value}");
+            }
+        }
+        for key in ["presence_penalty", "frequency_penalty"] {
+            let options: AdvancedOptions =
+                serde_json::from_value(serde_json::json!({ key: -1e-40 })).unwrap();
+            assert!(options.words(&catalog, [&[], &[]]).is_ok());
+        }
+    }
+
     fn llama_catalog(help: &str) -> Catalog {
         Catalog::llama(help, Arc::new(OptionGrammar::from_help(help).unwrap()))
     }
@@ -610,7 +732,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 14);
+        assert_eq!(catalog.fields.len(), 18);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]

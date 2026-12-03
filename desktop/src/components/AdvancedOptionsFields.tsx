@@ -12,8 +12,9 @@ interface Field {
 
 const I32_MAX = 2147483647;
 const U32_MAX = 4294967295;
-const probability = { min: 0, max: 1, allowFraction: true };
-const nonnegative = { min: 0, max: 3.4028234663852886e38, allowFraction: true };
+const probability = { min: 0, max: 1, allowFraction: true, float32: true };
+const nonnegative = { min: 0, max: 3.4028234663852886e38, allowFraction: true, float32: true };
+const signedFloat = { ...nonnegative, min: -nonnegative.max };
 const repeatPenalty = { ...nonnegative, min: 2 ** -128 + 2 ** -149 };
 const groups: { title: string; fields: Field[] }[] = [
   {
@@ -24,6 +25,8 @@ const groups: { title: string; fields: Field[] }[] = [
       { key: "flash_attention", help: "Attention implementation used while processing tokens.", label: "Flash attention" },
       { key: "cache_type_k", help: "Storage format for cached attention keys.", label: "K cache type" },
       { key: "cache_type_v", help: "Storage format for cached attention values.", label: "V cache type" },
+      { key: "cache_ram_mib", help: "Memory available for cached prompts, in MiB. Use -1 for unlimited cache memory.", label: "Prompt cache memory (MiB)", bounds: { min: -1, max: I32_MAX } },
+      { key: "context_checkpoints", help: "Maximum context checkpoints retained for prompt reuse. Zero or negative values disable checkpoints.", label: "Context checkpoints", bounds: { min: -2147483648, max: I32_MAX } },
       { key: "parallel", help: "Concurrent slots. Use -1 for automatic selection.", label: "Parallel slots", bounds: { min: -1, max: I32_MAX, excludeZero: true } },
       { key: "load_mode", help: "How model weights are read into memory.", label: "Load mode" },
     ],
@@ -36,6 +39,8 @@ const groups: { title: string; fields: Field[] }[] = [
       { key: "top_k", help: "Limits sampling to this many likely tokens. Zero disables this limit.", label: "Top K", bounds: { min: 0, max: I32_MAX } },
       { key: "min_p", help: "Filters tokens relative to the most likely token.", label: "Min P", bounds: probability },
       { key: "repeat_penalty", help: "Adjusts repeated tokens. Must be greater than zero. One leaves them unchanged.", label: "Repeat penalty", bounds: repeatPenalty },
+      { key: "presence_penalty", help: "Adjusts a token's score when it has already appeared. Positive values discourage reuse; negative values encourage it.", label: "Presence penalty", bounds: signedFloat },
+      { key: "frequency_penalty", help: "Adjusts a token's score according to how often it appears. Positive values discourage repetition; negative values encourage it.", label: "Frequency penalty", bounds: signedFloat },
       { key: "seed", help: "Random seed for sampling. Use -1 for a random seed.", label: "Seed", bounds: { min: -1, max: U32_MAX } },
       { key: "max_tokens", help: "Default output token limit. Clients can override it per request.", label: "Max tokens", bounds: { min: -1, max: I32_MAX } },
     ],

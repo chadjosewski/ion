@@ -91,6 +91,10 @@ export interface AdvancedOptions {
   repeat_penalty?: number;
   seed?: number;
   max_tokens?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  cache_ram_mib?: number;
+  context_checkpoints?: number;
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */
