@@ -27,7 +27,7 @@ fn result(
 /// Upstream reports either a numeric/b-prefixed build or a semantic version
 /// followed by `(build N, commit hash)`. Only inspect a `version:` line, never
 /// a directory, driver number or an unrelated line of diagnostic output.
-fn build_number(text: &str) -> Option<u32> {
+pub(super) fn build_number(text: &str) -> Option<u32> {
     let version = text
         .lines()
         .map(str::trim)

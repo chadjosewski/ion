@@ -11,6 +11,7 @@ use crate::HerdResult;
 use launch::{ResolveOptions, Resolved};
 
 pub(crate) mod advanced;
+pub(crate) mod devices;
 pub(crate) mod context_pool;
 pub(crate) mod arguments;
 pub(crate) mod launch;

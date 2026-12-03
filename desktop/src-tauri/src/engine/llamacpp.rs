@@ -787,16 +787,23 @@ fn probed(bin: &Path) -> Probe {
         }
     }
     let help = blocking(|| help_text(bin, HELP_TIMEOUT));
+    let mut qualification_failed = false;
     let probe = help
         .map(|help| {
             let grammar=OptionGrammar::from_help(&help).map(Arc::new);
-            let catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
+            let mut catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
+            if grammar.as_ref().is_some_and(|grammar| ["--device", "--tensor-split", "--main-gpu"].iter().any(|flag| grammar.lookup(flag).is_some())) {
+                match blocking(|| super::devices::qualified_tensor_split(bin)) {
+                    Ok(qualified) => catalog.qualify_tensor_split(&help, qualified),
+                    Err(_) => qualification_failed = true,
+                }
+            }
             Probe { flags:help_flags(&help), grammar, catalog }
         })
         .unwrap_or_default();
     // Startup errors may print nonempty text. That is not a successful help
     // probe and must expire so a repaired runtime can be rediscovered.
-    let failed_at = probe.grammar.is_none().then(Instant::now);
+    let failed_at = (probe.grammar.is_none() || qualification_failed).then(Instant::now);
     lock().insert(bin.to_path_buf(), (mtime, size, probe.clone(), failed_at));
     probe
 }
@@ -2253,7 +2260,7 @@ mod tests {
             let help = dir.path().join("help.txt");
             fs::write(&help, MASTER_HELP).unwrap();
             let bin = dir.path().join("bin").join(SERVER_EXE);
-            let script = format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display());
+            let script = format!("if [ \"$1\" = \"--version\" ]; then echo 'version: 12110'; exit 0; fi\necho run >> '{}'\ncat '{}'", runs.display(), help.display());
             fake_server(&bin, &script);
             let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
 
@@ -2276,6 +2283,25 @@ mod tests {
             // A --help that fails and prints nothing gives no flags at all.
             fake_server(&bin, "exit 1");
             assert_eq!(probed(&bin).flags, HelpFlags::default());
+        }
+
+        #[test]
+        fn failed_version_qualification_expires_without_binary_change() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("version-retry");
+            let version = dir.path().join("version.txt");
+            let help = dir.path().join("help.txt");
+            fs::write(&help, MASTER_HELP).unwrap();
+            let bin = dir.path().join(SERVER_EXE);
+            fake_server(&bin, &format!("if [ \"$1\" = \"--version\" ]; then cat '{}'; else cat '{}'; fi", version.display(), help.display()));
+            let options = super::super::advanced::AdvancedOptions { devices: Some(vec!["none".into()]), ..Default::default() };
+            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err());
+            assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_some());
+            fs::write(&version, "version: 12110\n").unwrap();
+            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err(), "failure remains briefly cached");
+            FLAG_CACHE.get().unwrap().lock().unwrap().get_mut(&bin).unwrap().3 = Some(Instant::now() - FAILED_PROBE_LIFETIME);
+            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_ok());
+            assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_none());
         }
 
         #[test]

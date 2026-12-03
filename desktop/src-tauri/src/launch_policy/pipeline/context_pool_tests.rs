@@ -321,10 +321,10 @@ async fn final_tensor_flash_combination_is_checked_after_advisor_and_extra_overr
 async fn inherited_tensor_mappings_refuse_typed_cpu_moe_before_check_save_and_start() {
     let extensions = Extensions::none().without_machine_policy();
     let mut launch = resolved(0, None);
-    Arc::get_mut(&mut launch).unwrap().inherited.push((
-        "LLAMA_ARG_OVERRIDE_TENSOR".into(),
-        ".*=CPU".into(),
-    ));
+    Arc::get_mut(&mut launch)
+        .unwrap()
+        .inherited
+        .push(("LLAMA_ARG_OVERRIDE_TENSOR".into(), ".*=CPU".into()));
     let proposed = |purpose| {
         let mut request = request(purpose, 0, None);
         request.config.advanced.as_mut().unwrap().cpu_moe = Some(true);
@@ -333,7 +333,9 @@ async fn inherited_tensor_mappings_refuse_typed_cpu_moe_before_check_save_and_st
     for purpose in [Purpose::Check, Purpose::Save] {
         let decision = check_by(&extensions, launch.clone(), proposed(purpose), deadline()).await;
         assert!(decision.is_refusal());
-        assert!(decision.headline.contains("overlaps inherited tensor buffer overrides"));
+        assert!(decision
+            .headline
+            .contains("overlaps inherited tensor buffer overrides"));
     }
     let verdict = admit_by(&extensions, launch, proposed(Purpose::Start), deadline()).await;
     assert!(matches!(verdict, Verdict::Refused(_)));
@@ -374,4 +376,73 @@ fn final_placement_guard_observes_environment_changes_and_legacy_switch() {
         note: None,
     });
     assert!(check(mutable).is_ok());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn device_gate_uses_fresh_engine_inventory_before_admission() {
+    let path = std::env::temp_dir().join(format!(
+        "herd-device-fixture-{}-{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        if cfg!(windows) { "cmd" } else { "sh" }
+    ));
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove = Remove(path.clone());
+    let write_inventory = |name: &str| {
+        #[cfg(windows)]
+        let script = format!("@echo off\r\necho Available devices:\r\necho   {name}: Fixture GPU ^(8192 MiB, 7000 MiB free^)\r\n");
+        #[cfg(unix)]
+        let script = format!("#!/bin/sh\nprintf 'Available devices:\\n  {name}: Fixture GPU (8192 MiB, 7000 MiB free)\\n'\n");
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    write_inventory("CUDA0");
+    let mut launch = resolved(0, None);
+    let mutable = Arc::get_mut(&mut launch).unwrap();
+    mutable.program = path.clone();
+    mutable.groups.push(ArgGroup {
+        provenance: Provenance::Launch,
+        words: vec!["--device".into(), "CUDA0".into()],
+        shown: None,
+        note: None,
+    });
+    mutable.extra_at = mutable.groups.len();
+    let make_request = |purpose| {
+        let mut request = request(purpose, 0, None);
+        request.config.advanced.as_mut().unwrap().devices = Some(vec!["CUDA0".into()]);
+        request
+    };
+    let ext = Extensions::none().without_machine_policy();
+    let decision = check_by(
+        &ext,
+        launch.clone(),
+        make_request(Purpose::Check),
+        deadline(),
+    )
+    .await;
+    assert!(!decision.is_refusal(), "{}", decision.headline);
+    // The earlier discovery must not let a removed device reach admission.
+    write_inventory("CUDA1");
+    let verdict = admit_by(&ext, launch, make_request(Purpose::Start), deadline()).await;
+    match verdict {
+        Verdict::Refused(decision) => assert!(
+            decision.headline.contains("no longer available"),
+            "{}",
+            decision.headline
+        ),
+        _ => panic!("a stale engine device reached admission"),
+    }
 }

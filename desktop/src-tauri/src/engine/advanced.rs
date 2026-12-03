@@ -53,6 +53,12 @@ pub struct AdvancedOptions {
     pub split_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_moe: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tensor_split: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_gpu: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -203,6 +209,38 @@ fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
 }
 
 impl Catalog {
+    /// Device storage and tensor-split bounds are qualified for observed b12110.
+    #[cfg(any(not(target_os = "macos"), test))]
+    pub(super) fn qualify_tensor_split(&mut self, help: &str, qualified: bool) {
+        if !qualified {
+            return;
+        }
+        for (key, flag) in [
+            ("devices", "--device"),
+            ("tensor_split", "--tensor-split"),
+            ("main_gpu", "--main-gpu"),
+        ] {
+            let Some(spec) = self
+                .llama_grammar
+                .as_ref()
+                .and_then(|grammar| grammar.lookup(flag))
+                .filter(|spec| spec.arity == 1)
+            else {
+                continue;
+            };
+            self.fields.insert(
+                key,
+                Parameter {
+                    flag: flag.into(),
+                    aliases: spec.names.clone(),
+                    values: Vec::new(),
+                    switch: false,
+                },
+            );
+            self.details.insert(key, detail(help, flag));
+        }
+    }
+
     #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn llama(help: &str, grammar: Arc<OptionGrammar>) -> Self {
         let mut catalog = Self::default();
@@ -599,6 +637,14 @@ fn representable_float(value: f64) -> bool {
 }
 
 impl AdvancedOptions {
+    pub(crate) fn needs_placement_check(&self) -> bool {
+        self.devices.is_some()
+            || self.tensor_split.is_some()
+            || self.main_gpu.is_some()
+            || self.split_mode.is_some()
+            || self.cpu_moe.is_some()
+    }
+
     pub(crate) fn words(
         &self,
         catalog: &Catalog,
@@ -646,6 +692,37 @@ impl AdvancedOptions {
             }
             Ok(())
         };
+        if let Some(devices) = &self.devices {
+            let mut unique = std::collections::BTreeSet::new();
+            let valid = !devices.is_empty()
+                && devices.len() <= 16
+                && devices
+                    .iter()
+                    .all(|name| super::devices::valid_name(name) && unique.insert(name))
+                && (!devices.iter().any(|name| name == "none") || devices.len() == 1);
+            add("devices", devices.join(","), valid)?;
+        }
+        if let Some(weights) = &self.tensor_split {
+            let mut sum = 0.0f32;
+            let valid = !weights.is_empty()
+                && weights.len() < 16
+                && weights.iter().all(|value| {
+                    sum += *value as f32;
+                    *value >= 0.0 && representable_float(*value) && sum.is_finite()
+                });
+            add(
+                "tensor_split",
+                weights
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                valid,
+            )?;
+        }
+        if let Some(index) = self.main_gpu {
+            add("main_gpu", index.to_string(), true)?;
+        }
         if let Some(v) = &self.split_mode {
             add("split_mode", v.clone(), true)?;
         }
@@ -741,6 +818,10 @@ impl AdvancedOptions {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             validate_placement_words(grammar, &ordered, None, None, false)?;
+            if self.needs_placement_check() {
+                let ordered = ordered.into_iter().map(str::to_owned).collect::<Vec<_>>();
+                super::devices::validate_portable(&ordered, grammar, self)?;
+            }
         }
         Ok(words)
     }
@@ -853,6 +934,167 @@ mod tests {
         // Portable save does not invent inherited host values.
         assert!(super::validate_saved_options(&tensor, &catalog, [&[], &[]]).is_ok());
         assert!(super::validate_saved_options(&off, &catalog, [&[], &[]]).is_ok());
+    }
+
+    #[test]
+    fn device_fields_are_optional_qualified_and_preserve_order() {
+        let mut catalog = llama_catalog(HELP);
+        let options = AdvancedOptions {
+            devices: Some(vec!["CUDA1".into(), "CUDA0".into()]),
+            tensor_split: Some(vec![3.0, 1.0]),
+            ..Default::default()
+        };
+        assert!(options.words(&catalog, [&[], &[]]).is_err());
+        catalog.qualify_tensor_split(HELP, true);
+        for (count, accepted) in [(16, true), (17, false)] {
+            let device_list = AdvancedOptions {
+                devices: Some((0..count).map(|i| format!("CUDA{i}")).collect()),
+                ..Default::default()
+            };
+            assert_eq!(device_list.words(&catalog, [&[], &[]]).is_ok(), accepted);
+        }
+
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            ["--device", "CUDA1,CUDA0", "--tensor-split", "3,1"]
+        );
+        assert_eq!(
+            serde_json::from_value::<AdvancedOptions>(serde_json::to_value(&options).unwrap())
+                .unwrap(),
+            options
+        );
+        for weights in [
+            vec![],
+            vec![-1.0],
+            vec![1e-300],
+            vec![f32::MAX as f64, f32::MAX as f64],
+            vec![1.0; 16],
+        ] {
+            let options = AdvancedOptions {
+                tensor_split: Some(weights),
+                ..Default::default()
+            };
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        for devices in [
+            vec![],
+            vec!["none", "CUDA0"],
+            vec!["CUDA0", "CUDA0"],
+            vec!["CUDA0,CUDA1"],
+            vec![""],
+        ] {
+            let options = AdvancedOptions {
+                devices: Some(devices.into_iter().map(String::from).collect()),
+                ..Default::default()
+            };
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        for alias in ["-dev", "--device", "-ts", "--tensor-split"] {
+            assert!(options
+                .words(&catalog, [&[alias.into(), "value".into()], &[]])
+                .is_err());
+        }
+        let main = AdvancedOptions {
+            main_gpu: Some(-1),
+            ..Default::default()
+        };
+        assert_eq!(
+            main.words(&catalog, [&[], &[]]).unwrap(),
+            ["--main-gpu", "-1"]
+        );
+        for alias in ["-mg", "--main-gpu"] {
+            assert!(main
+                .words(&catalog, [&[alias.into(), "0".into()], &[]])
+                .is_err());
+        }
+        assert!(options.words(&Catalog::mlx(HELP), [&[], &[]]).is_err());
+        let mut unqualified = llama_catalog(HELP);
+        unqualified.qualify_tensor_split(HELP, false);
+        assert!(!unqualified.fields.contains_key("tensor_split"));
+    }
+
+    #[test]
+    fn portable_device_contradictions_fail_without_hardware_or_inherited_assumptions() {
+        let mut catalog = llama_catalog(HELP);
+        catalog.qualify_tensor_split(HELP, true);
+        for (fields, extra, accepted) in [
+            (
+                serde_json::json!({"tensor_split":[1.0],"split_mode":"none"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"main_gpu":0,"split_mode":"layer"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["none"],"split_mode":"tensor","flash_attention":"auto"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"main_gpu":-1,"split_mode":"row"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["CUDA0"],"main_gpu":1,"split_mode":"none"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["CUDA0"]}),
+                vec!["-mg", "1", "-sm", "none"],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["CUDA0"]}),
+                vec!["-mg", "1", "-sm", "none", "-mg", "0"],
+                true,
+            ),
+            (serde_json::json!({"devices":["CUDA0"]}), vec![], true),
+            (serde_json::json!({"main_gpu":0}), vec![], true),
+            (serde_json::json!({"tensor_split":[0.0]}), vec![], true),
+        ] {
+            let options: AdvancedOptions = serde_json::from_value(fields).unwrap();
+            let extra = extra.into_iter().map(String::from).collect::<Vec<_>>();
+            assert_eq!(
+                super::validate_saved_options(&options, &catalog, [&[], &extra]).is_ok(),
+                accepted,
+                "{options:?} {extra:?}"
+            );
+        }
+        for options in [
+            AdvancedOptions {
+                devices: Some(vec!["none".into()]),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                tensor_split: Some(vec![0.0]),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                main_gpu: Some(0),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                split_mode: Some("layer".into()),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                cpu_moe: Some(true),
+                ..Default::default()
+            },
+        ] {
+            assert!(options.needs_placement_check());
+        }
+        assert!(!AdvancedOptions::default().needs_placement_check());
+        assert!(!AdvancedOptions {
+            temperature: Some(0.7),
+            ..Default::default()
+        }
+        .needs_placement_check());
     }
 
     const PLACEMENT_HELP: &str = "-sm, --split-mode {none,layer,row,tensor}  Split placement\n-cmoe, --cpu-moe  Keep experts on CPU\n-ot, --override-tensor PATTERN  Tensor mappings\n--alias NAME  Alias\n";

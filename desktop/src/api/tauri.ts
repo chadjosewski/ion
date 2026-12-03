@@ -88,6 +88,9 @@ export interface AdvancedOptions {
   load_mode?: string;
   split_mode?: string;
   cpu_moe?: boolean;
+  devices?: string[];
+  tensor_split?: number[];
+  main_gpu?: number;
   temperature?: number;
   top_p?: number;
   top_k?: number;
@@ -110,6 +113,9 @@ export interface AdvancedDetail {
   needs_restart: boolean;
 }
 export type AdvancedDetails = Partial<Record<keyof AdvancedOptions, AdvancedDetail>>;
+
+export interface EngineDevice { name: string; description: string }
+export interface EngineDevices { devices: EngineDevice[] }
 
 export type AdvancedCapabilities = Partial<Record<keyof AdvancedOptions, string[]>>;
 
@@ -642,6 +648,7 @@ export const api = {
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
   getAdvancedDetails: () => invoke<AdvancedDetails>("get_advanced_details"),
+  getEngineDevices: () => invoke<EngineDevices>("get_engine_devices"),
   getAdvancedCapabilities: () => invoke<AdvancedCapabilities>("get_advanced_capabilities"),
   getRequestObservations: (serverId: number) => invoke<RequestObservations>("get_request_observations", { serverId }),
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type AdvancedCapabilities, type AdvancedOptions, type RecordedPreset } from "../api/tauri";
 import { IntField, type IntBounds } from "./IntField";
+import { PlacementFields } from "./PlacementFields";
 import { ValueOrigin } from "./ValueOrigin";
 
 type Key = keyof AdvancedOptions;
@@ -89,7 +90,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
     return () => { active = false; };
   }, [requested, attempt]);
 
-  function change(key: Key, next: string | number | boolean | string[] | null) {
+  function change(key: Key, next: string | number | boolean | string[] | number[] | null) {
     const fields = { ...value };
     if (next === null) delete fields[key];
     else Object.assign(fields, { [key]: next });
@@ -131,7 +132,8 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
       ) : !capabilities ? (
         <p className="mt-3 text-xs text-zinc-400" role="status">Reading supported options…</p>
       ) : (
-        groups.map(({ title, fields }) => {
+        <>
+        {groups.map(({ title, fields }) => {
           return (
             <fieldset key={title} className="mt-3" disabled={disabled}>
               <legend className="mb-2 text-xs text-zinc-300">{title} · needs restart</legend>
@@ -148,11 +150,11 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                         {label}{machineDependent.has(key) && <span className="text-zinc-500"> · machine dependent</span>}
                       </label>
                       {!supported ? (
-                        <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
+                        <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : Array.isArray(current) ? current.join(", ") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
                       ) : key === "stop_strings" ? (
                         <div id={id} role="group" aria-label={label} aria-describedby={descriptionId}>
-                          {(Array.isArray(current) ? current : []).map((stop, index, stops) => (
+                          {(value?.stop_strings ?? []).map((stop, index, stops) => (
                             <div key={index} className="mb-2 flex items-start gap-2">
                               <textarea aria-label={`Stop string ${index + 1}`} value={stop} disabled={disabled}
                                 onInput={event => change(key, stops.map((value, at) => at === index ? event.currentTarget.value : value))}
@@ -163,7 +165,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                             </div>
                           ))}
                           <button type="button" disabled={disabled}
-                            onClick={() => change(key, [...(Array.isArray(current) ? current : []), ""])}
+                            onClick={() => change(key, [...(value?.stop_strings ?? []), ""])}
                             className="text-xs text-zinc-400 underline">Add stop string</button>
                         </div>
                       ) : key === "cpu_moe" ? (
@@ -187,7 +189,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                           onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
                           placeholder="No preset override" />
                       ) : (
-                        <select id={id} aria-describedby={descriptionId} value={typeof current === "boolean" ? String(current) : current ?? ""} disabled={disabled}
+                        <select id={id} aria-describedby={descriptionId} value={typeof current === "string" || typeof current === "number" ? current : ""} disabled={disabled}
                           onChange={event => change(key, event.currentTarget.value || null)}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
                           <option value="">No preset override</option>
@@ -223,7 +225,10 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
               </div>
             </fieldset>
           );
-        })
+        })}
+        <PlacementFields value={value} onChange={onChange} onValidity={onValidity} disabled={disabled}
+          capabilities={capabilities} details={details} preset={preset} sourcePending={sourcePending} presetSelected={presetSelected} />
+        </>
       )}
     </details>
   );

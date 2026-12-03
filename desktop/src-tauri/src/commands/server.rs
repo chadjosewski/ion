@@ -675,6 +675,11 @@ pub(crate) async fn check_config(
 /// `check_config`, also returning what the desktop shows beside the
 /// decision: the proposals Herd applied and the launch record the
 /// admission providers decided on, when the check got that far.
+fn requires_placement_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
+    purpose != Purpose::Save && config.advanced.as_deref()
+        .is_some_and(crate::engine::advanced::AdvancedOptions::needs_placement_check)
+}
+
 pub(crate) async fn check_config_detailed(
     ext: &crate::launch_policy::Extensions,
     config: ServerConfig,
@@ -691,7 +696,7 @@ pub(crate) async fn check_config_detailed(
             return Ok(pipeline::Checked::only(refusal));
         }
     }
-    if !ext.wants_grammar() {
+    if !ext.wants_grammar() && !requires_placement_resolution(&config, purpose) {
         if config.advanced.is_some() {
             tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&config))
                 .await.map_err(|e| HerdError::System(format!("Option check stopped: {e}")))??;
@@ -1696,6 +1701,21 @@ mod tests {
         assert_eq!(blocking_save_decision(Decision::refuse("x")), None);
         assert!(blocking_save_decision(Decision::refuse("x").blocking_save()).is_some());
         assert_eq!(blocking_save_decision(Decision::admit()), None);
+    }
+
+    #[test]
+    fn free_placement_checks_resolve_hardware_while_saves_remain_portable() {
+        let mut config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path":"missing.gguf","host":"127.0.0.1","port":8080})).unwrap();
+        assert!(!requires_placement_resolution(&config, Purpose::Check));
+        for field in [
+            serde_json::json!({"devices":["none"]}), serde_json::json!({"tensor_split":[0.0]}),
+            serde_json::json!({"main_gpu":0}), serde_json::json!({"split_mode":"layer"}),
+            serde_json::json!({"cpu_moe":true}),
+        ] {
+            config.advanced = Some(Box::new(serde_json::from_value(field).unwrap()));
+            assert!(requires_placement_resolution(&config, Purpose::Check));
+            assert!(!requires_placement_resolution(&config, Purpose::Save));
+        }
     }
 
     #[test]

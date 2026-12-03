@@ -13,6 +13,11 @@ use crate::{HerdError, HerdResult};
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows_engine;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn engine_build_number(text: &str) -> Option<u32> {
+    windows_engine::build_number(text)
+}
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows_hardware;
 

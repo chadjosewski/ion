@@ -49,6 +49,7 @@ pub fn run_with(extensions: Extensions) {
             commands::server::check_launch,
             engine::advanced::get_advanced_capabilities,
             engine::advanced::get_advanced_details,
+            engine::devices::get_engine_devices,
             commands::server::observations::get_request_observations,
             commands::server::launch_recheck,
             commands::server::sign_in_server,
