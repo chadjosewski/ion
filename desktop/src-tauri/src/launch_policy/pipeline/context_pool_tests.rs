@@ -446,3 +446,114 @@ async fn device_gate_uses_fresh_engine_inventory_before_admission() {
         _ => panic!("a stale engine device reached admission"),
     }
 }
+
+#[tokio::test]
+async fn n_cpu_moe_rechecks_changed_model_metadata_before_admission_and_zero_needs_none() {
+    let path = std::env::temp_dir().join(format!(
+        "herd-moe-fixture-{}-{}.gguf",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove = Remove(path.clone());
+    let write_layers = |layers: u32| {
+        let string = |text: &str| {
+            [
+                (text.len() as u64).to_le_bytes().to_vec(),
+                text.as_bytes().to_vec(),
+            ]
+            .concat()
+        };
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.extend(2u64.to_le_bytes());
+        bytes.extend(string("general.architecture"));
+        bytes.extend(8u32.to_le_bytes());
+        bytes.extend(string("llama"));
+        bytes.extend(string("llama.block_count"));
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend(layers.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+    };
+    write_layers(2);
+    let make_launch = |count: i32| {
+        let mut launch = resolved(0, None);
+        let mutable = Arc::get_mut(&mut launch).unwrap();
+        let model_at = mutable.groups[0]
+            .words
+            .iter()
+            .position(|word| word == "--model")
+            .unwrap()
+            + 1;
+        mutable.groups[0].words[model_at] = path.to_string_lossy().into_owned();
+        mutable.groups.push(ArgGroup {
+            provenance: Provenance::Launch,
+            words: vec!["--n-cpu-moe".into(), count.to_string()],
+            shown: None,
+            note: None,
+        });
+        mutable.extra_at = mutable.groups.len();
+        launch
+    };
+    let make_request = |purpose, count| {
+        let mut request = request(purpose, 0, None);
+        request.config.model_path = path.to_string_lossy().into_owned();
+        request.config.advanced.as_mut().unwrap().n_cpu_moe = Some(count);
+        request
+    };
+    let ext = Extensions::none().without_machine_policy();
+    let checked = check_by(
+        &ext,
+        make_launch(2),
+        make_request(Purpose::Check, 2),
+        deadline(),
+    )
+    .await;
+    assert!(!checked.is_refusal(), "{}", checked.headline);
+    write_layers(1);
+    match admit_by(
+        &ext,
+        make_launch(2),
+        make_request(Purpose::Start, 2),
+        deadline(),
+    )
+    .await
+    {
+        Verdict::Refused(decision) => assert!(
+            decision.headline.contains("exceeds the selected model"),
+            "{}",
+            decision.headline
+        ),
+        _ => panic!("changed model layers were not rechecked"),
+    }
+    std::fs::write(&path, b"truncated").unwrap();
+    let checked = check_by(
+        &ext,
+        make_launch(2),
+        make_request(Purpose::Check, 2),
+        deadline(),
+    )
+    .await;
+    assert!(checked.is_refusal());
+    std::fs::remove_file(&path).unwrap();
+    let mut zero = make_launch(0);
+    Arc::get_mut(&mut zero)
+        .unwrap()
+        .config_files
+        .push(("/example/config.ini".into(), true));
+    let checked = check_by(&ext, zero, make_request(Purpose::Check, 0), deadline()).await;
+    assert!(
+        !checked.is_refusal(),
+        "zero must not require model metadata: {}",
+        checked.headline
+    );
+}

@@ -1710,7 +1710,7 @@ mod tests {
         for field in [
             serde_json::json!({"devices":["none"]}), serde_json::json!({"tensor_split":[0.0]}),
             serde_json::json!({"main_gpu":0}), serde_json::json!({"split_mode":"layer"}),
-            serde_json::json!({"cpu_moe":true}),
+            serde_json::json!({"cpu_moe":true}), serde_json::json!({"n_cpu_moe":1}),
         ] {
             config.advanced = Some(Box::new(serde_json::from_value(field).unwrap()));
             assert!(requires_placement_resolution(&config, Purpose::Check));

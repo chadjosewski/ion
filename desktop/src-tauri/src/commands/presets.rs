@@ -943,13 +943,14 @@ mod preset_membership_tests {
     fn matching_explicit_fields_follow_fresh_preset_contents() {
         let mut preset: Preset = serde_json::from_value(serde_json::json!({
             "id":"one","name":"Fixture","model_path":"model.gguf","host":"127.0.0.1","port":8080,"created_at":0,
-            "advanced":{"kv_unified":false,"temperature":0.7,"cpu_moe":true,"split_mode":"layer"}, "extensions":{"unknown":{"future":true}},
+            "advanced":{"kv_unified":false,"temperature":0.7,"cpu_moe":true,"split_mode":"layer","n_cpu_moe":0}, "extensions":{"unknown":{"future":true}},
             "future_preset_field":17
         })).unwrap();
         let mut config = preset.server_config();
         let found = matching_preset(&config, &preset).unwrap();
         assert!(found.fields.contains(&"advanced/kv_unified".into()));
         assert!(found.fields.contains(&"advanced/cpu_moe".into()));
+        assert!(found.fields.contains(&"advanced/n_cpu_moe".into()));
         assert!(found.fields.contains(&"advanced/split_mode".into()));
         config.advanced.as_mut().unwrap().split_mode = Some("row".into());
         assert!(!matching_preset(&config, &preset).unwrap().fields.contains(&"advanced/split_mode".into()));

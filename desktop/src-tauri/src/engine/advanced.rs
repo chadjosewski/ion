@@ -54,6 +54,8 @@ pub struct AdvancedOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_moe: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_cpu_moe: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tensor_split: Option<Vec<f64>>,
@@ -219,6 +221,7 @@ impl Catalog {
             ("devices", "--device"),
             ("tensor_split", "--tensor-split"),
             ("main_gpu", "--main-gpu"),
+            ("n_cpu_moe", "--n-cpu-moe"),
         ] {
             let Some(spec) = self
                 .llama_grammar
@@ -238,6 +241,9 @@ impl Catalog {
                 },
             );
             self.details.insert(key, detail(help, flag));
+            if key == "n_cpu_moe" {
+                self.details.get_mut(key).unwrap().description.push_str(" Expert weights in the first N model layers. Zero appends no mappings and does not undo inherited CPU placement. Positive values require a verified model layer count.");
+            }
         }
     }
 
@@ -638,7 +644,8 @@ fn representable_float(value: f64) -> bool {
 
 impl AdvancedOptions {
     pub(crate) fn needs_placement_check(&self) -> bool {
-        self.devices.is_some()
+        self.n_cpu_moe.is_some_and(|value| value > 0)
+            || self.devices.is_some()
             || self.tensor_split.is_some()
             || self.main_gpu.is_some()
             || self.split_mode.is_some()
@@ -651,6 +658,22 @@ impl AdvancedOptions {
         extras: [&[String]; 2],
     ) -> HerdResult<Vec<String>> {
         let extra_flags = extras.map(|list| catalog.extra_flags(list));
+        if self.n_cpu_moe.is_some_and(|value| value > 0) {
+            if self.cpu_moe == Some(true) {
+                return Err(invalid(
+                    "n_cpu_moe",
+                    "overlaps CPU MoE; select one expert placement control.",
+                ));
+            }
+            if extra_flags.iter().flatten().any(|flag| {
+                tensor_override_option(catalog, flag)
+                    || super::moe::alternate_model_source(flag)
+                    || matches!(flag.as_str(), "--cpu-moe" | "-cmoe" | "--override-kv")
+            }) {
+                return Err(invalid("n_cpu_moe", "conflicts with Extra arguments placement, metadata overrides, or alternate model sources."));
+            }
+        }
+
         let mut words = Vec::new();
         let mut add = |key: &str, value: String, valid: bool| -> HerdResult<()> {
             let param = catalog
@@ -692,6 +715,9 @@ impl AdvancedOptions {
             }
             Ok(())
         };
+        if let Some(count) = self.n_cpu_moe {
+            add("n_cpu_moe", count.to_string(), (0..=512).contains(&count))?;
+        }
         if let Some(devices) = &self.devices {
             let mut unique = std::collections::BTreeSet::new();
             let valid = !devices.is_empty()
@@ -1095,6 +1121,65 @@ mod tests {
             ..Default::default()
         }
         .needs_placement_check());
+    }
+
+    #[test]
+    fn n_cpu_moe_is_qualified_bounded_append_only_and_portable() {
+        let mut catalog = llama_catalog(HELP);
+        let mut options = AdvancedOptions {
+            n_cpu_moe: Some(2),
+            ..Default::default()
+        };
+        assert!(options.words(&catalog, [&[], &[]]).is_err());
+        catalog.qualify_tensor_split(HELP, true);
+        for count in [0, 1, 512] {
+            options.n_cpu_moe = Some(count);
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--n-cpu-moe".to_string(), count.to_string()]
+            );
+            assert_eq!(
+                serde_json::from_value::<AdvancedOptions>(serde_json::to_value(&options).unwrap())
+                    .unwrap(),
+                options
+            );
+        }
+        for count in [-1, 513, i32::MAX] {
+            options.n_cpu_moe = Some(count);
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        options.n_cpu_moe = Some(2);
+        for extra in [
+            vec!["-cmoe"],
+            vec!["-ot", ".*=CPU"],
+            vec!["--override-kv", "llama.block_count=int:1"],
+            vec!["-ncmoe", "0"],
+        ] {
+            let extra = extra.into_iter().map(String::from).collect::<Vec<_>>();
+            assert!(options.words(&catalog, [&extra, &[]]).is_err());
+            assert!(options.words(&catalog, [&[], &extra]).is_err());
+        }
+        assert!(options
+            .words(&catalog, [&[], &["--alias".into(), "-cmoe".into()]])
+            .is_ok());
+        assert!(options
+            .words(&catalog, [&[], &["-hf".into(), "other-model".into()]])
+            .is_err());
+        options.n_cpu_moe = Some(0);
+        assert!(options
+            .words(&catalog, [&[], &["-hf".into(), "other-model".into()]])
+            .is_ok());
+        options.n_cpu_moe = Some(2);
+        options.cpu_moe = Some(true);
+        assert!(options.words(&catalog, [&[], &[]]).is_err());
+        options.n_cpu_moe = Some(0);
+        assert!(options.words(&catalog, [&[], &[]]).is_ok());
+        options.cpu_moe = None;
+        assert!(
+            !options.needs_placement_check(),
+            "zero needs no model facts"
+        );
+        assert!(options.words(&Catalog::mlx(HELP), [&[], &[]]).is_err());
     }
 
     const PLACEMENT_HELP: &str = "-sm, --split-mode {none,layer,row,tensor}  Split placement\n-cmoe, --cpu-moe  Keep experts on CPU\n-ot, --override-tensor PATTERN  Tensor mappings\n--alias NAME  Alias\n";

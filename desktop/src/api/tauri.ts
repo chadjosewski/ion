@@ -88,6 +88,7 @@ export interface AdvancedOptions {
   load_mode?: string;
   split_mode?: string;
   cpu_moe?: boolean;
+  n_cpu_moe?: number;
   devices?: string[];
   tensor_split?: number[];
   main_gpu?: number;

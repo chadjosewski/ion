@@ -792,7 +792,7 @@ fn probed(bin: &Path) -> Probe {
         .map(|help| {
             let grammar=OptionGrammar::from_help(&help).map(Arc::new);
             let mut catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
-            if grammar.as_ref().is_some_and(|grammar| ["--device", "--tensor-split", "--main-gpu"].iter().any(|flag| grammar.lookup(flag).is_some())) {
+            if grammar.as_ref().is_some_and(|grammar| ["--device", "--tensor-split", "--main-gpu", "--n-cpu-moe"].iter().any(|flag| grammar.lookup(flag).is_some())) {
                 match blocking(|| super::devices::qualified_tensor_split(bin)) {
                     Ok(qualified) => catalog.qualify_tensor_split(&help, qualified),
                     Err(_) => qualification_failed = true,

@@ -24,6 +24,64 @@ pub(crate) fn read_context_length(path: &Path) -> Option<u64> {
         .0
 }
 
+/// A complete, bounded metadata read for model-dependent placement checks.
+/// Unlike best-effort context display, duplicate placement facts are ambiguous.
+pub(crate) fn read_gguf_layer_count(path: &Path) -> Option<u32> {
+    if !path.extension()?.eq_ignore_ascii_case("gguf") {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    gguf_layers(BufReader::new(file.take(MAX_METADATA))).ok()
+}
+
+fn gguf_layers(mut r: impl Read) -> io::Result<u32> {
+    if bytes::<4>(&mut r)? != *b"GGUF" || !matches!(u32_value(&mut r)?, 2 | 3) {
+        return Err(invalid());
+    }
+    let _tensors = u64_value(&mut r)?;
+    let count = u64_value(&mut r)?;
+    if count > MAX_ITEMS {
+        return Err(invalid());
+    }
+    let mut architecture = None;
+    let mut layers = std::collections::BTreeMap::new();
+    for _ in 0..count {
+        let key = string(&mut r)?;
+        if key.contains('\0') {
+            return Err(invalid());
+        }
+        let kind = u32_value(&mut r)?;
+        if key == "general.architecture" {
+            if architecture.is_some() || kind != 8 {
+                return Err(invalid());
+            }
+            let value = string(&mut r)?;
+            if value.is_empty() || value.contains('\0') {
+                return Err(invalid());
+            }
+            architecture = Some(value);
+        } else if key.ends_with(".block_count") {
+            let value = match kind {
+                4 => u32_value(&mut r)? as u64,
+                10 => u64_value(&mut r)?,
+                _ => return Err(invalid()),
+            };
+            if layers.insert(key, value).is_some() {
+                return Err(invalid());
+            }
+        } else {
+            skip_value(&mut r, kind)?;
+        }
+    }
+    let key = format!("{}.block_count", architecture.ok_or_else(invalid)?);
+    layers
+        .get(&key)
+        .copied()
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(invalid)
+}
+
 pub(crate) fn read_gguf_kv_bytes_per_token(path: &Path) -> Option<u64> {
     if !path.extension()?.eq_ignore_ascii_case("gguf") {
         return None;
@@ -313,6 +371,78 @@ mod tests {
         ]
         .concat()
     }
+    #[test]
+    fn placement_layers_require_complete_unambiguous_architecture_metadata() {
+        let entries = || {
+            vec![
+                entry("llama.block_count", 4, 32u32.to_le_bytes().to_vec()),
+                entry("general.architecture", 8, str_bytes("llama")),
+            ]
+        };
+        let data = fixture(entries());
+        assert_eq!(gguf_layers(data.as_slice()).unwrap(), 32);
+        for end in 0..data.len() {
+            assert!(gguf_layers(&data[..end]).is_err());
+        }
+        for duplicate in [
+            entry("general.architecture", 8, str_bytes("llama")),
+            entry("llama.block_count", 4, 32u32.to_le_bytes().to_vec()),
+        ] {
+            let mut rows = entries();
+            rows.push(duplicate);
+            assert!(gguf_layers(fixture(rows).as_slice()).is_err());
+        }
+        assert!(gguf_layers(
+            fixture(vec![
+                entry("general.architecture", 8, str_bytes("llama")),
+                entry("other.block_count", 4, 32u32.to_le_bytes().to_vec())
+            ])
+            .as_slice()
+        )
+        .is_err());
+        assert!(gguf_layers(
+            fixture(vec![
+                entry("general.architecture", 8, str_bytes("llama")),
+                entry("llama.block_count", 4, 0u32.to_le_bytes().to_vec())
+            ])
+            .as_slice()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn placement_metadata_rejects_nul_identifiers_without_scanning_token_values() {
+        for rows in [
+            vec![
+                entry("general.architecture", 8, str_bytes("llama\0other")),
+                entry("llama.block_count", 4, 1u32.to_le_bytes().to_vec()),
+                entry("llama\0other.block_count", 4, 32u32.to_le_bytes().to_vec()),
+            ],
+            vec![
+                entry("general.architecture", 8, str_bytes("llama")),
+                entry("llama.block_count", 4, 32u32.to_le_bytes().to_vec()),
+                entry("llama.block_count\0other", 4, 1u32.to_le_bytes().to_vec()),
+            ],
+        ] {
+            assert!(gguf_layers(fixture(rows).as_slice()).is_err());
+        }
+        let rows = vec![
+            entry("general.architecture", 8, str_bytes("llama")),
+            entry("llama.block_count", 4, 32u32.to_le_bytes().to_vec()),
+            entry(
+                "tokenizer.ggml.tokens",
+                9,
+                [
+                    8u32.to_le_bytes().to_vec(),
+                    1u64.to_le_bytes().to_vec(),
+                    str_bytes("a\0b"),
+                ]
+                .concat(),
+            ),
+        ];
+        assert_eq!(gguf_layers(fixture(rows).as_slice()).unwrap(), 32);
+    }
+
     #[test]
     fn gguf_selects_architecture_and_skips_arrays_in_any_key_order() {
         let data = fixture(vec![

@@ -20,7 +20,7 @@ const signedFloat = { ...nonnegative, min: -nonnegative.max };
 const repeatPenalty = { ...nonnegative, min: 2 ** -128 + 2 ** -149 };
 const machineDependent = new Set<Key>([
   "batch_size", "ubatch_size", "flash_attention", "cache_type_k", "cache_type_v",
-  "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode", "split_mode", "cpu_moe",
+  "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode", "split_mode", "cpu_moe", "n_cpu_moe",
 ]);
 const groups: { title: string; fields: Field[] }[] = [
   {
@@ -37,6 +37,7 @@ const groups: { title: string; fields: Field[] }[] = [
       { key: "kv_unified", help: "Shares the context cache across conversations. Automatic slot selection can enable this even when Off is requested.", label: "Unified context cache" },
       { key: "kv_unified_per_slot", help: "Maximum context for each conversation. Positive values cap each slot; zero or negative values leave this cap unset. Actual capacity also depends on the context pool and model.", label: "Context per slot", bounds: { min: -2147483648, max: I32_MAX } },
       { key: "split_mode", help: "How model work is split across devices.", label: "Split mode" },
+      { key: "n_cpu_moe", help: "Place expert weights within the first N model layers on the CPU.", label: "CPU expert placement: first N layers", bounds: { min: 0, max: 512 } },
       { key: "cpu_moe", help: "Keep mixture-of-experts weights on the CPU. Leaving this unset inherits existing settings; it does not force GPU placement.", label: "CPU MoE weights" },
       { key: "load_mode", help: "How model weights are read into memory.", label: "Load mode" },
     ],
@@ -200,10 +201,13 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                         </select>
                       )}
                       <p id={descriptionId} className="mt-1 text-[11px] text-zinc-400">
-                        {supported ? (details[key]?.description || help) : "The selected engine does not advertise support for this setting."}
+                        {supported ? (details[key]?.description || help) : key === "n_cpu_moe" ? "Unavailable for this engine build; support or build qualification has not been established." : "The selected engine does not advertise support for this setting."}
                       </p>
                       {supported && key === "split_mode" && <p className="mt-1 text-[11px] text-zinc-400">
                         Row and tensor modes depend on engine capabilities and measured resource coverage. Selecting a mode does not establish that the model fits.
+                      </p>}
+                      {supported && key === "n_cpu_moe" && <p className="mt-1 text-[11px] text-zinc-400">
+                        N counts model layers, not MoE layers. Blank inherits existing settings; zero does not undo inherited CPU placement. Check and Start verify positive N against the model’s layer count. This does not establish memory fit.
                       </p>}
                       {supported && key === "cpu_moe" && <p className="mt-1 text-[11px] text-zinc-400">
                         Enable only. Reset inherits existing settings; it does not force GPU placement. CPU placement still needs sufficient memory.

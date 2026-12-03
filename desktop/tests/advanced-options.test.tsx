@@ -116,7 +116,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(23);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(24);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -284,4 +284,40 @@ it("keeps unsupported placement controls visible and preserves unavailable saved
   expect(cpu.disabled).toBe(true);
   expect(cpu.value).toBe("On");
   expect(cpu.parentElement!.textContent).toContain("does not advertise support");
+});
+
+
+it("keeps first-N CPU expert placement within 0..512 and distinguishes zero from inheritance", async () => {
+  const changed = await renderFields({ n_cpu_moe: [] }, { cpu_moe: true });
+  const input = container.querySelector<HTMLInputElement>("#advanced-n_cpu_moe")!;
+  expect(input.value).toBe("");
+  await edit("n_cpu_moe", "0");
+  expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true, n_cpu_moe: 0 });
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+  expect(input.parentElement!.textContent).toContain("zero does not undo inherited CPU placement");
+  expect(input.parentElement!.textContent).toContain("N counts model layers, not MoE layers");
+  expect(input.parentElement!.textContent).toContain("Override source: this launch");
+  expect(input.parentElement!.textContent).toContain("machine dependent");
+  expect(input.closest("fieldset")!.querySelector("legend")!.textContent).toContain("needs restart");
+  await edit("n_cpu_moe", "512");
+  expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true, n_cpu_moe: 512 });
+  for (const invalid of ["513", "-1", "1.5"]) {
+    changed.mockClear();
+    await edit("n_cpu_moe", invalid);
+    expect(changed).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(true);
+  }
+  await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Reset CPU expert placement: first N layers override"]')!.click(); });
+  expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true });
+  expect(container.querySelector<HTMLInputElement>("#advanced-n_cpu_moe")!.value).toBe("");
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+});
+
+it("retains an unavailable saved first-N override with a build qualification explanation", async () => {
+  const changed = await renderFields({}, { n_cpu_moe: 0 });
+  const input = container.querySelector<HTMLInputElement>("#advanced-n_cpu_moe")!;
+  expect(input.disabled).toBe(true);
+  expect(input.value).toBe("0");
+  expect(input.parentElement!.textContent).toContain("support or build qualification has not been established");
+  expect(changed).not.toHaveBeenCalled();
 });

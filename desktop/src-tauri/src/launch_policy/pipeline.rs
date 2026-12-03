@@ -760,6 +760,10 @@ async fn proposed_launch(
         let text = error.to_string();
         Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
     })?;
+    crate::engine::moe::validate(resolved, &prepared, &request.config, deadline).await.map_err(|error| {
+        let text = error.to_string();
+        Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
+    })?;
     crate::engine::context_pool::validate(resolved, &prepared, &request.config).map_err(|error| {
         let text = error.to_string();
         Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
