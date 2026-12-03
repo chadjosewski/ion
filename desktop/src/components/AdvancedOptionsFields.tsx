@@ -43,6 +43,7 @@ const groups: { title: string; fields: Field[] }[] = [
       { key: "frequency_penalty", help: "Adjusts a token's score according to how often it appears. Positive values discourage repetition; negative values encourage it.", label: "Frequency penalty", bounds: signedFloat },
       { key: "seed", help: "Random seed for sampling. Use -1 for a random seed.", label: "Seed", bounds: { min: -1, max: U32_MAX } },
       { key: "max_tokens", help: "Default output token limit. Clients can override it per request.", label: "Max tokens", bounds: { min: -1, max: I32_MAX } },
+      { key: "stop_strings", help: "Stop generation when one of these exact strings appears. Spaces and line breaks are preserved. Clients can override these defaults.", label: "Stop strings" },
     ],
   },
 ];
@@ -76,7 +77,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
     return () => { active = false; };
   }, [requested, attempt]);
 
-  function change(key: Key, next: string | number | null) {
+  function change(key: Key, next: string | number | string[] | null) {
     const fields = { ...value };
     if (next === null) delete fields[key];
     else Object.assign(fields, { [key]: next });
@@ -135,6 +136,22 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                       {!supported ? (
                         <input id={id} value={current ?? ""} disabled readOnly aria-describedby={descriptionId}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
+                      ) : key === "stop_strings" ? (
+                        <div id={id} role="group" aria-label={label} aria-describedby={descriptionId}>
+                          {(Array.isArray(current) ? current : []).map((stop, index, stops) => (
+                            <div key={index} className="mb-2 flex items-start gap-2">
+                              <textarea aria-label={`Stop string ${index + 1}`} value={stop} disabled={disabled}
+                                onInput={event => change(key, stops.map((value, at) => at === index ? event.currentTarget.value : value))}
+                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs" />
+                              <button type="button" disabled={disabled} aria-label={`Remove stop string ${index + 1}`}
+                                onClick={() => change(key, stops.filter((_, at) => at !== index))}
+                                className="text-xs text-zinc-400 underline">Remove</button>
+                            </div>
+                          ))}
+                          <button type="button" disabled={disabled}
+                            onClick={() => change(key, [...(Array.isArray(current) ? current : []), ""])}
+                            className="text-xs text-zinc-400 underline">Add stop string</button>
+                        </div>
                       ) : bounds ? (
                         <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
                           onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}

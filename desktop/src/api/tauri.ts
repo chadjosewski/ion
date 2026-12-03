@@ -95,6 +95,7 @@ export interface AdvancedOptions {
   frequency_penalty?: number;
   cache_ram_mib?: number;
   context_checkpoints?: number;
+  stop_strings?: string[];
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */

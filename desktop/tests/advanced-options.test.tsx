@@ -112,7 +112,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(18);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(19);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -183,4 +183,21 @@ it("keeps unavailable penalty and cache controls disabled with their saved overr
   }
   expect(container.querySelector<HTMLInputElement>("#advanced-presence_penalty")!.value).toBe("-0.5");
   expect(container.querySelector<HTMLInputElement>("#advanced-cache_ram_mib")!.value).toBe("1024");
+});
+
+it("preserves exact stop strings while adding, removing and resetting overrides", async () => {
+  const changed = await renderFields({ stop_strings: [], temperature: [] }, { temperature: 0.5, stop_strings: [" first "] });
+  const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find(element => element.textContent === label)!;
+  await act(async () => button("Add stop string").click());
+  const second = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Stop string 2"]')!;
+  await act(async () => {
+    second.value = " line 1\nline 2 ";
+    second.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" first ", " line 1\nline 2 "] });
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.click());
+  expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" line 1\nline 2 "] });
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Reset Stop strings override"]')!.click());
+  expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5 });
 });

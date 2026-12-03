@@ -43,6 +43,8 @@ pub struct AdvancedOptions {
     pub cache_ram_mib: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_checkpoints: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_strings: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -168,6 +170,7 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("frequency_penalty", "--frequency-penalty"),
     ("cache_ram_mib", "--cache-ram"),
     ("context_checkpoints", "--ctx-checkpoints"),
+    ("stop_strings", "--reverse-prompt"),
 ];
 
 fn invalid(field: &str, message: &str) -> HerdError {
@@ -486,6 +489,11 @@ impl AdvancedOptions {
         if let Some(v) = self.context_checkpoints {
             add("context_checkpoints", v.to_string(), true)?;
         }
+        if let Some(stops) = &self.stop_strings {
+            for stop in stops {
+                add("stop_strings", stop.clone(), !stop.contains('\0'))?;
+            }
+        }
         Ok(words)
     }
 }
@@ -724,6 +732,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stop_strings_preserve_each_argv_value_and_reject_alias_conflicts() {
+        let fields = serde_json::json!({"stop_strings": ["  END\n", "", "  END\n"]});
+        let options: AdvancedOptions = serde_json::from_value(fields.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&options).unwrap(), fields);
+        let catalog = llama_catalog(HELP);
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            [
+                "--reverse-prompt",
+                "  END\n",
+                "--reverse-prompt",
+                "",
+                "--reverse-prompt",
+                "  END\n"
+            ]
+        );
+        assert!(options
+            .words(&catalog, [&["-r".into(), "other".into()], &[]])
+            .is_err());
+        assert!(options
+            .words(&catalog, [&[], &["--reverse-prompt=other".into()]])
+            .is_err());
+        assert!(options
+            .words(&Catalog::mlx("  --temp TEMP  Temperature"), [&[], &[]])
+            .is_err());
+        let nul = AdvancedOptions {
+            stop_strings: Some(vec!["a\0b".into()]),
+            ..Default::default()
+        };
+        assert!(nul.words(&catalog, [&[], &[]]).is_err());
+    }
+
     fn llama_catalog(help: &str) -> Catalog {
         Catalog::llama(help, Arc::new(OptionGrammar::from_help(help).unwrap()))
     }
@@ -732,7 +773,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 18);
+        assert_eq!(catalog.fields.len(), 19);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]
