@@ -669,7 +669,7 @@ fn stop_refusal(
 /// general line for any other error.
 fn failed_launch_line(error: &HerdError) -> String {
     match error {
-        HerdError::Server(why) => format!("[herd] Refused prepared launch: {why}"),
+        HerdError::Failure(failure) if matches!(failure.code, crate::error::ErrorCode::Validation | crate::error::ErrorCode::Dependency) => format!("[herd] Refused prepared launch: {}", error.detail()),
         _ => "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.".into(),
     }
 }
@@ -1145,9 +1145,9 @@ mod tests {
 
     #[test]
     fn a_failed_key_check_logs_its_reason() {
-        let named = HerdError::Server("Cannot verify the engine key: this llama-server does not accept --foo. Review the engine version and launch options.".into());
+        let named = HerdError::validation("Cannot verify the engine key: this llama-server does not accept --foo. Review the engine version and launch options.".into());
         assert_eq!(failed_launch_line(&named), "[herd] Refused prepared launch: Cannot verify the engine key: this llama-server does not accept --foo. Review the engine version and launch options.");
-        assert_eq!(failed_launch_line(&HerdError::System("x".into())),
+        assert_eq!(failed_launch_line(&HerdError::internal("x".into())),
             "[herd] Refused prepared launch: non-loopback engine has no verified authentication argument.");
     }
 
@@ -1236,7 +1236,7 @@ mod tests {
         let dir = TempDir::new("stop-event-missing");
         let mut log = File::create(dir.path().join("log")).unwrap();
         let (tx, mut stop) = tokio::sync::watch::channel(false);
-        let watch = windows_stop_request(Err(crate::HerdError::System("no".into())), &tx, &mut log);
+        let watch = windows_stop_request(Err(crate::HerdError::internal("no".into())), &tx, &mut log);
         assert!(watch.is_none());
         assert!(
             tokio::time::timeout(Duration::from_millis(300), cancelled(&mut stop))

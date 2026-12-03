@@ -26,12 +26,12 @@ pub(crate) fn read_context_length(path: &Path) -> Option<u64> {
 
 /// A complete, bounded metadata read for model-dependent placement checks.
 /// Unlike best-effort context display, duplicate placement facts are ambiguous.
-pub(crate) fn read_gguf_layer_count(path: &Path) -> Option<u32> {
-    if !path.extension()?.eq_ignore_ascii_case("gguf") {
-        return None;
+pub(crate) fn read_gguf_layer_count(path: &Path) -> io::Result<u32> {
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
+        return Err(invalid());
     }
-    let file = File::open(path).ok()?;
-    gguf_layers(BufReader::new(file.take(MAX_METADATA))).ok()
+    let file = File::open(path)?;
+    gguf_layers(BufReader::new(file.take(MAX_METADATA)))
 }
 
 fn gguf_layers(mut r: impl Read) -> io::Result<u32> {

@@ -29,13 +29,12 @@ impl Platform {
     }
 }
 
-fn problem(message: &str) -> HerdError {
-    HerdError::System(format!("Auto-start: {message}"))
-}
-
 fn xml(value: &str) -> HerdResult<String> {
     if value.chars().any(char::is_control) {
-        return Err(problem("service values cannot contain control characters"));
+        return Err(HerdError::validation(
+            "Service values cannot contain control characters. Remove those characters and retry."
+                .into(),
+        ));
     }
     Ok(value
         .replace('&', "&amp;")
@@ -59,8 +58,8 @@ fn previous_definition(platform: Platform, executable: &str, preset: &str) -> He
 
 fn definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<String> {
     if !executable.starts_with('/') || !crate::launcher::valid_preset_id(preset) {
-        return Err(problem(
-            "an absolute Herd executable and valid preset ID are required",
+        return Err(HerdError::validation(
+            "Auto-start requires an absolute Herd executable path and a valid preset ID. Check the Herd installation and default preset, then retry.".into(),
         ));
     }
     match platform {
@@ -124,8 +123,8 @@ impl Binding {
                 && previous_definition(platform, &self.executable, &self.preset_id)?.as_deref()
                     != Some(self.definition.as_str()))
         {
-            return Err(problem(
-                "the saved service binding is invalid or belongs to another user",
+            return Err(HerdError::conflict(
+                "The saved service binding is invalid or belongs to another user. Inspect the binding before changing the service.".into(),
             ));
         }
         Ok(())
@@ -237,13 +236,18 @@ mod runtime {
         #[cfg(target_os = "linux")]
         {
             Ok(dirs::config_dir()
-                .ok_or_else(|| problem("config directory unavailable"))?
+                .ok_or_else(|| HerdError::internal("The configuration directory is unavailable. Check your user profile and retry.".into()))?
                 .join("systemd/user/herd-server.service"))
         }
         #[cfg(target_os = "macos")]
         {
             Ok(dirs::home_dir()
-                .ok_or_else(|| problem("home directory unavailable"))?
+                .ok_or_else(|| {
+                    HerdError::internal(
+                        "The home directory is unavailable. Check your user profile and retry."
+                            .into(),
+                    )
+                })?
                 .join("Library/LaunchAgents/com.herd.app.plist"))
         }
     }
@@ -256,36 +260,58 @@ mod runtime {
         {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(HerdError::conflict(format!(
+                "The service file {} is a symlink or contains a symlink loop. Inspect its ownership before changing the service.", path.display()
+            ))),
+            Err(error) => return Err(HerdError::io(path, error)),
         };
-        let meta = file.metadata()?;
+        let meta = file
+            .metadata()
+            .map_err(|error| HerdError::io(path, error))?;
         if !meta.is_file()
             || meta.uid() != uid()
             || meta.mode() & 0o022 != 0
             || meta.len() > MAX_CONFIG
         {
-            return Err(problem("service files must be regular, owned by the current user and not writable by others"));
+            return Err(HerdError::conflict(format!(
+                "The service file {} must be a regular file within the size limit, owned by the current user and protected from writes by others. Inspect it before changing the service.",
+                path.display()
+            )));
         }
         let mut bytes = Vec::new();
-        file.take(MAX_CONFIG + 1).read_to_end(&mut bytes)?;
+        file.take(MAX_CONFIG + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| HerdError::io(path, error))?;
         if bytes.len() as u64 > MAX_CONFIG {
-            return Err(problem("service file exceeds the size limit"));
+            return Err(HerdError::conflict(format!(
+                "The service file {} exceeds the size limit. Inspect it before changing the service.",
+                path.display()
+            )));
         }
         Ok(Some(bytes))
     }
     fn read_binding() -> HerdResult<Option<Binding>> {
-        read_file(&binding_path()?)?.map(|bytes| {
-            let binding: Binding = serde_json::from_slice(&bytes).map_err(|_| problem("invalid service binding; inspect autostart-unix.json"))?;
-            binding.validate(platform(), uid())?;
+        let path = binding_path()?;
+        read_file(&path)?.map(|bytes| {
+            let binding: Binding = serde_json::from_slice(&bytes).map_err(|_| HerdError::conflict(format!(
+                "The saved service binding at {} is invalid. Inspect the file before changing the service.", path.display()
+            )))?;
+            binding.validate(platform(), uid()).map_err(|_| HerdError::conflict(format!(
+                "The saved service binding at {} is invalid or belongs to another user. Inspect the file before changing the service.", path.display()
+            )))?;
             if binding_bytes(&binding)? != bytes {
-                return Err(problem("service binding was edited externally; preserve it and inspect before changing the service"));
+                return Err(HerdError::conflict(format!(
+                    "The service binding at {} was edited externally. Inspect the preserved file before changing the service.", path.display()
+                )));
             }
             Ok(binding)
         }).transpose()
     }
     fn binding_bytes(binding: &Binding) -> HerdResult<Vec<u8>> {
         serde_json::to_vec_pretty(binding)
-            .map_err(|_| problem("cannot serialize the service binding"))
+            .map_err(|error| HerdError::internal(format!(
+                "Cannot serialize the service binding for autostart-unix.json: {error}. Reopen Herd and retry."
+            )))
     }
 
     pub(crate) fn bound_preset_id() -> HerdResult<Option<String>> {
@@ -310,9 +336,11 @@ mod runtime {
     async fn blocking<T: Send + 'static>(
         work: impl FnOnce() -> HerdResult<T> + Send + 'static,
     ) -> HerdResult<T> {
-        tokio::task::spawn_blocking(work)
-            .await
-            .map_err(|_| problem("service file operation stopped"))?
+        tokio::task::spawn_blocking(work).await.map_err(|_| {
+            HerdError::internal(
+                "The service file operation stopped unexpectedly. Reopen Herd and retry.".into(),
+            )
+        })?
     }
 
     async fn run(program: &str, args: &[&str]) -> HerdResult<Output> {
@@ -326,11 +354,14 @@ mod runtime {
                 .output(),
         )
         .await
-        .map_err(|_| {
-            problem("the service manager timed out; configuration was retained for inspection")
-        })??;
+        .map_err(|_| HerdError::internal(format!(
+            "The service manager {program} timed out. Inspect the retained configuration before retrying."
+        )))?
+        .map_err(|error| HerdError::io(Path::new(program), error))?;
         if output.stdout.len() > MAX_CONFIG as usize || output.stderr.len() > MAX_CONFIG as usize {
-            return Err(problem("service manager output exceeded the limit"));
+            return Err(HerdError::internal(format!(
+                "Output from the service manager {program} exceeded the limit. Inspect the native user service before retrying."
+            )));
         }
         Ok(output)
     }
@@ -350,7 +381,7 @@ mod runtime {
         if manager(args).await?.status.success() {
             Ok(())
         } else {
-            Err(problem("the service manager refused the operation; inspect the user service and its permissions"))
+            Err(HerdError::internal("The service manager refused the operation. Inspect the user service and its permissions before retrying.".into()))
         }
     }
 
@@ -366,14 +397,16 @@ mod runtime {
     async fn query() -> HerdResult<Native> {
         let output = manager(&["show", platform().label(), "--property=Id,LoadState,ActiveState,SubState,Result,UnitFileState,ExecMainPID,MainPID,FragmentPath,DropInPaths,NeedDaemonReload"]).await?;
         let text = String::from_utf8(output.stdout)
-            .map_err(|_| problem("invalid service-manager response"))?;
+            .map_err(|_| HerdError::internal("The service manager returned invalid text. Inspect the user service with systemctl before retrying.".into()))?;
         let state = unit::parse_show(&text)
             .remove(platform().label())
             .ok_or_else(|| {
-                problem("cannot inspect the user service; is the user manager running?")
+                HerdError::internal("Cannot inspect the user service. Check that the systemd user manager is running and retry.".into())
             })?;
         if !output.status.success() && state.load_state != "not-found" {
-            return Err(problem("cannot inspect the user service"));
+            return Err(HerdError::internal(
+                "Cannot inspect the user service. Check its state with systemctl and retry.".into(),
+            ));
         }
         let other = manager(&[
             "show",
@@ -399,7 +432,7 @@ mod runtime {
         // user domain. A failed print is never silently reported as absence.
         let listing = manager(&["list"]).await?;
         if !listing.status.success() {
-            return Err(problem("cannot reach the current user's launchd domain"));
+            return Err(HerdError::internal("Cannot reach the current user's launchd domain. Check the user's macOS session and retry.".into()));
         }
         let exists = String::from_utf8_lossy(&listing.stdout)
             .lines()
@@ -416,10 +449,10 @@ mod runtime {
         let target = format!("gui/{}/{}", uid(), platform().label());
         let output = manager(&["print", &target]).await?;
         if !output.status.success() {
-            return Err(problem("cannot inspect the registered LaunchAgent"));
+            return Err(HerdError::internal("Cannot inspect the registered LaunchAgent. Check its state with launchctl and retry.".into()));
         }
         let details =
-            String::from_utf8(output.stdout).map_err(|_| problem("invalid launchd response"))?;
+            String::from_utf8(output.stdout).map_err(|_| HerdError::internal("launchd returned invalid text. Inspect the LaunchAgent with launchctl before retrying.".into()))?;
         let running = details.lines().any(|line| {
             line.trim()
                 .strip_prefix("pid = ")
@@ -472,8 +505,11 @@ mod runtime {
                 if file == binding.definition.as_bytes()
                     && native_matches(&native, binding, &path) => {}
             (None, None) if !native.exists => {}
-            (Some(_), None) if !native.exists => return Err(problem("the owned service definition is missing. Use Remove to clear its stale binding before reinstalling")),
-            _ => return Err(problem(LEGACY)),
+            (Some(_), None) if !native.exists => return Err(HerdError::not_found(format!(
+                "The owned service definition at {} is missing. Use Remove to clear its stale binding before reinstalling.",
+                path.display()
+            ))),
+            _ => return Err(HerdError::conflict(LEGACY.into())),
         }
         Ok((binding, native))
     }
@@ -554,15 +590,18 @@ mod runtime {
     /// Atomically publish a new complete file without replacing an existing
     /// path. Hard-link publication and temporary cleanup stay in one directory.
     fn write_new(path: &Path, bytes: &[u8]) -> HerdResult<()> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| problem("invalid service path"))?;
-        fs::create_dir_all(parent)?;
-        let meta = fs::metadata(parent)?;
+        let parent = path.parent().ok_or_else(|| {
+            HerdError::validation(format!(
+                "The service path {} has no parent directory. Check your user profile and retry.",
+                path.display()
+            ))
+        })?;
+        fs::create_dir_all(parent).map_err(|error| HerdError::io(parent, error))?;
+        let meta = fs::metadata(parent).map_err(|error| HerdError::io(parent, error))?;
         if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o022 != 0 {
-            return Err(problem(
-                "service directory must be owned by the current user and not writable by others",
-            ));
+            return Err(HerdError::conflict(format!(
+                "The service directory {} must be owned by the current user and protected from writes by others. Inspect its permissions before retrying.", parent.display()
+            )));
         }
         let temporary = parent.join(format!(
             ".herd-autostart-{}-{}",
@@ -574,34 +613,58 @@ mod runtime {
             .create_new(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&temporary)?;
-        let result = (|| -> std::io::Result<()> {
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            fs::hard_link(&temporary, path)
-        })();
+            .open(&temporary)
+            .map_err(|error| HerdError::io(&temporary, error))?;
+        let result = file.write_all(bytes).and_then(|_| file.sync_all())
+            .map_err(|error| HerdError::io(&temporary, error))
+            .and_then(|_| fs::hard_link(&temporary, path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    HerdError::conflict(format!(
+                        "The service path {} already exists. Inspect the existing file before retrying.", path.display()
+                    ))
+                } else {
+                    HerdError::io(path, error)
+                }
+            }));
         let _ = fs::remove_file(temporary);
-        result.map_err(Into::into)
+        result
     }
     fn remove_matching(path: &Path, expected: &[u8]) -> HerdResult<()> {
         match read_file(path)? {
-            Some(bytes) if bytes == expected => fs::remove_file(path).map_err(Into::into),
+            Some(bytes) if bytes == expected => fs::remove_file(path).map_err(|error| HerdError::io(path, error)),
             None => Ok(()),
-            _ => Err(problem(
-                "service files changed during the operation; preserved for inspection",
-            )),
+            _ => Err(HerdError::conflict(format!(
+                "The service file {} changed during the operation. Inspect the preserved file before retrying.", path.display()
+            ))),
         }
+    }
+
+    fn publish_service_pair(
+        service: &Path,
+        definition: &[u8],
+        resolve_binding: impl FnOnce() -> HerdResult<PathBuf>,
+        bytes: &[u8],
+        remove_service: impl FnOnce(&Path, &[u8]) -> HerdResult<()>,
+    ) -> HerdResult<()> {
+        let binding = resolve_binding()?;
+        write_new(service, definition)?;
+        if let Err(error) = write_new(&binding, bytes) {
+            if let Err(rollback) = remove_service(service, definition) {
+                return Err(HerdError::internal(format!(
+                    "Could not publish the service binding {}: {error} Could not roll back the service definition {}: {rollback} Before retrying installation, remove the file only if you can verify it still matches Herd's original service definition. Leave the file in place if it changed or you cannot verify it.",
+                    binding.display(), service.display()
+                )));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     async fn save_new(binding: Binding) -> HerdResult<Binding> {
         blocking(move || {
             let bytes = binding_bytes(&binding)?;
             let service = service_path()?;
-            write_new(&service, binding.definition.as_bytes())?;
-            if let Err(error) = write_new(&binding_path()?, &bytes) {
-                remove_matching(&service, binding.definition.as_bytes())?;
-                return Err(error);
-            }
+            publish_service_pair(&service, binding.definition.as_bytes(), binding_path, &bytes, remove_matching)?;
             Ok(binding)
         })
         .await
@@ -611,7 +674,7 @@ mod runtime {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let (_, native) = tokio::time::timeout_at(deadline, snapshot()).await
-                .map_err(|_| problem("the owned service did not stop within five seconds; its files were retained"))??;
+                .map_err(|_| HerdError::conflict("The owned service did not stop within five seconds. Check the native service before retrying.".into()))??;
             if !native.running && (platform() == Platform::Linux || !native.exists) {
                 return Ok(());
             }
@@ -651,10 +714,11 @@ mod runtime {
             if !query().await?.exists {
                 let bytes = binding_bytes(&binding)?;
                 return blocking(move || {
-                    if read_file(&service_path()?)?.is_some() {
-                        return Err(problem(
-                            "service definition reappeared; its binding was retained",
-                        ));
+                    let path = service_path()?;
+                    if read_file(&path)?.is_some() {
+                        return Err(HerdError::conflict(format!(
+                            "The service definition at {} reappeared. Inspect it and the retained binding before retrying.", path.display()
+                        )));
                     }
                     remove_matching(&binding_path()?, &bytes)
                 })
@@ -683,7 +747,7 @@ mod runtime {
                 let restore = binding.clone();
                 blocking(move || write_new(&service_path()?, restore.definition.as_bytes()))
                     .await?;
-                return Err(problem("service removal could not be verified; its definition and binding were retained, but it may now be disabled. Inspect the native user service before retrying"));
+                return Err(HerdError::internal("Service removal could not be verified. Its definition and binding were retained, and the service may now be disabled. Inspect the native user service before retrying.".into()));
             }
         }
         let bytes = binding_bytes(&binding)?;
@@ -706,18 +770,18 @@ mod runtime {
                 let store = presets::list_presets_readonly()?;
                 let id = store
                     .default_id
-                    .ok_or_else(|| problem("choose a default preset first"))?;
+                    .ok_or_else(|| HerdError::not_found("There is no default preset. Choose one before installing auto-start.".into()))?;
                 let preset = store
                     .presets
                     .into_iter()
                     .find(|preset| preset.id == id)
-                    .ok_or_else(|| problem("default preset was not found"))?;
+                    .ok_or_else(|| HerdError::not_found("The default preset was not found. Choose an existing preset and retry.".into()))?;
                 crate::net::validate_preset_for_autostart(&preset, &preset.server_config())?;
                 Ok(preset)
             }),
         )
         .await
-        .map_err(|_| problem("preset validation timed out; no service was changed"))??;
+        .map_err(|_| HerdError::internal("Preset validation timed out. Check that the preset's model and engine paths are available, then retry.".into()))??;
         let (before, native) = snapshot().await?;
         if let Some(binding) = before.as_ref() {
             return Ok(AutostartInstall::Installed { autostart: make_status(Some(binding), Some(&native))?, note: Some("Already installed. Remove this owned service before changing its bound preset or executable, then install again.".into()) });
@@ -730,16 +794,19 @@ mod runtime {
         }
         let occupied = state.server.lock().await.snapshot().phase != ServerPhase::Stopped
             || crate::commands::server::port_in_use(&preset.host, preset.port).await;
-        let executable = std::env::current_exe()?;
+        let executable = std::env::current_exe()
+            .map_err(|error| HerdError::io(Path::new("Herd executable"), error))?;
         let executable = executable
             .to_str()
-            .ok_or_else(|| problem("Herd's executable path is not valid UTF-8"))?
+            .ok_or_else(|| HerdError::validation(format!(
+                "Herd's executable path {} is not valid UTF-8. Move Herd to a path with a valid UTF-8 name and retry.", executable.display()
+            )))?
             .to_owned();
         if !Path::new(&executable).is_absolute()
             || !Path::new(&executable).is_file()
             || executable.contains("/.mount_")
         {
-            return Err(problem("install Herd at a persistent native path before enabling auto-start; a temporary AppImage mount cannot be used"));
+            return Err(HerdError::validation("Install Herd at a persistent native path before enabling auto-start. Auto-start cannot use a temporary AppImage mount.".into()));
         }
         let binding = Binding {
             version: 1,
@@ -763,7 +830,7 @@ mod runtime {
         let registered = Ok::<(), HerdError>(()); // The owned plist is loaded at next login.
         if let Err(error) = registered {
             if remove_locked().await.is_err() {
-                return Err(problem("registration and rollback could not be verified; the owned definition and binding were retained for inspection"));
+                return Err(HerdError::internal("Auto-start registration and rollback could not be verified. Inspect the retained definition and binding before retrying.".into()));
             }
             return Err(error);
         }
@@ -804,6 +871,64 @@ mod runtime {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
         #[test]
+        fn fr10_final_service_path_failure_publishes_nothing() {
+            let dir = TempDir::new("unix-service-path-error");
+            let service = dir.path().join("fixture.service");
+            let result = publish_service_pair(&service, b"definition", || {
+                Err(HerdError::internal("fixture binding path error".into()))
+            }, b"binding", remove_matching);
+            assert!(result.unwrap_err().detail().contains("fixture binding path error"));
+            assert!(!service.exists());
+        }
+
+        #[test]
+        fn fr10_final_service_rollback_preserves_both_failures() {
+            let dir = TempDir::new("unix-service-rollback-error");
+            let service = dir.path().join("fixture.service");
+            let binding = dir.path().join("binding.json");
+            write_new(&binding, b"existing binding").unwrap();
+            let error = publish_service_pair(&service, b"definition", || Ok(binding.clone()), b"binding", |path, expected| {
+                fs::write(path, b"changed definition").unwrap();
+                remove_matching(path, expected)
+            }).unwrap_err();
+            let payload = serde_json::to_value(&error).unwrap();
+            assert_eq!(payload["error"]["code"], "internal");
+            assert_eq!(payload["error"]["retryable"], false);
+            let message = error.detail();
+            for text in [
+                "changed during the operation",
+                "already exists",
+                "fixture.service",
+                "binding.json",
+                "remove the file only if you can verify it still matches Herd's original service definition",
+                "Leave the file in place if it changed or you cannot verify it",
+            ] {
+                assert!(message.contains(text), "{message}");
+            }
+            assert_eq!(fs::read(service).unwrap(), b"changed definition");
+            assert_eq!(fs::read(binding).unwrap(), b"existing binding");
+        }
+
+        #[test]
+        fn native_error_service_publication_conflicts_name_the_path() {
+            let dir = TempDir::new("unix-service-error");
+            let path = dir.path().join("fixture.service");
+            write_new(&path, b"owned definition").unwrap();
+            for error in [
+                write_new(&path, b"new definition").unwrap_err(),
+                remove_matching(&path, b"another definition").unwrap_err(),
+            ] {
+                let value = serde_json::to_value(error).unwrap();
+                assert_eq!(value["error"]["code"], "conflict");
+                assert!(value["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("fixture.service"));
+            }
+            assert_eq!(fs::read(path).unwrap(), b"owned definition");
+        }
+
+        #[test]
         fn service_publication_is_complete_and_never_replaces_existing_content() {
             let dir = TempDir::new("unix-service-publication");
             let path = dir.path().join("service");
@@ -840,6 +965,13 @@ pub(crate) use runtime::serving;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_error_service_definition_validates_user_input() {
+        let error = definition(Platform::Linux, "relative/herd", "preset-1").unwrap_err();
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "validation.failed");
+    }
 
     fn binding(platform: Platform) -> Binding {
         let executable = "/opt/Herd/herd".to_owned();

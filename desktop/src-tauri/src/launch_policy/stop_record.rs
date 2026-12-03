@@ -98,7 +98,7 @@ fn nothing_at(path: &Path) -> bool {
 /// Writes `stop` to `path` as pretty JSON, replacing any earlier record.
 pub(crate) fn write_at(path: &Path, stop: &PolicyStop) -> HerdResult<()> {
     let bytes = serde_json::to_vec_pretty(stop)
-        .map_err(|e| HerdError::System(format!("policy stop serialization: {e}")))?;
+        .map_err(|e| HerdError::internal(format!("policy stop serialization: {e}")))?;
     crate::paths::atomic_write(path, &bytes)
 }
 
@@ -107,7 +107,7 @@ pub(crate) fn clear_at(path: &Path) -> HerdResult<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(HerdError::io(path, e)),
     }
 }
 

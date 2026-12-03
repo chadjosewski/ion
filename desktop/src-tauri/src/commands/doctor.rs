@@ -58,7 +58,7 @@ pub async fn run_doctor_checks(
 ) -> HerdResult<DoctorReport> {
     let app_settings = tokio::task::spawn_blocking(settings::get_settings_sync)
         .await
-        .map_err(|e| HerdError::System(format!("doctor settings read stopped: {e}")))??;
+        .map_err(|e| HerdError::internal(format!("Doctor could not read Settings: {e}. Reopen Settings, then run Doctor again.")))??;
 
     // vulkaninfo, the llama-server probes and the model scan block, so they
     // run off the async workers.
@@ -80,7 +80,7 @@ pub async fn run_doctor_checks(
         (check_hardware(), dependencies, check_models())
     })
     .await
-    .map_err(|e| HerdError::System(format!("doctor checks stopped: {e}")))?;
+    .map_err(|e| HerdError::internal(format!("Doctor checks stopped: {e}. Run Doctor again or restart Herd.")))?;
 
     let sections = vec![
         CheckSection {
@@ -152,13 +152,10 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// An error's message without the variant's prefix ("server request failed: ").
+/// The same prefix-free message used by command failures.
 #[cfg(not(target_os = "macos"))]
 fn error_text(e: &HerdError) -> String {
-    match e {
-        HerdError::System(msg) | HerdError::Server(msg) => msg.clone(),
-        other => other.to_string(),
-    }
+    e.detail()
 }
 
 // ========================================================================
@@ -1857,7 +1854,7 @@ mod tests {
 
         #[test]
         fn a_settings_path_start_refuses_fails() {
-            let err = Err(HerdError::Server(
+            let err = Err(HerdError::dependency(
                 "llama-server not found at /opt/x (set in Settings).".into(),
             ));
             let c = server_binary_check(true, &err, None);
@@ -1871,7 +1868,7 @@ mod tests {
 
         #[test]
         fn a_missing_binary_hints_at_the_build_packages() {
-            let err = Err(HerdError::Server(
+            let err = Err(HerdError::dependency(
                 "llama-server not found. Build it via setup.".into(),
             ));
             let c = server_binary_check(false, &err, None);

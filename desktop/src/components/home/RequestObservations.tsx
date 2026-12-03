@@ -30,8 +30,10 @@ export function RequestObservations({ serverId }: { serverId: number }) {
   const result = shown?.result;
   const unavailable = shown?.error ?? (result?.status === "unavailable" ? result.reason : null);
   return <details open={open} onToggle={event => {
+    const nextOpen = event.currentTarget.open;
+    if (nextOpen === open) return;
     setSnapshot(null);
-    setOpen(event.currentTarget.open);
+    setOpen(nextOpen);
   }} className="rounded-lg border border-zinc-800 p-3">
     <summary className="cursor-pointer text-xs text-zinc-300">Observed request values</summary>
     {open && <div className="mt-3 space-y-3 text-xs text-zinc-400">

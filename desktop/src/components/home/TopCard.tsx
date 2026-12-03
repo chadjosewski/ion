@@ -434,6 +434,15 @@ const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking:
 
 type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; name: string | null; revision: number };
 
+async function clearLogBeforeLaunch(): Promise<void> {
+  try {
+    await api.clearServerLog();
+  } catch {
+    // Log lines are scoped by server generation and sequence. A failed clear can leave old
+    // history visible, and the new launch still records its own lines.
+  }
+}
+
 /** The top card with its state: Start (a switch while a server Home
  *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
  *  Save Preset. The card's check is the queue's `"top"` entry. An Options edit is passed to
@@ -590,15 +599,24 @@ export function TopCardContainer(props: {
   // The exit of the server Herd last stopped, or started, as the card shows it.
   const stopRequested = useRef<number | null>(null);
   const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
+  const [exitError, setExitError] = useState<string | null>(null);
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
-    events.onExited((evt) => {
+    const subscription = events.onExited((evt) => {
+      if (disposed) return;
       // A switch's own stop ends the server it replaces: the Start's steps go on.
       if (!inFlight.current) setRequest(null);
       setExit({ id: evt.id, view: exitView(evt, stopRequested.current === evt.id) });
-    }).then((un) => { if (disposed) un(); else unlisten = un; }).catch(() => {});
-    return () => { disposed = true; unlisten?.(); };
+    });
+    void subscription.catch((e) => {
+      if (!disposed) setExitError(errorText(e, "Open Home again to reconnect."));
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {
+        // Setup already reports registration failures. Late callbacks are ignored after disposal.
+      });
+    };
   }, []);
 
   const checkOpts = { checksLaunches, revision, now };
@@ -694,7 +712,7 @@ export function TopCardContainer(props: {
     try {
       await queue.idle();
       const proceeds = confirmed || isLoopbackHost(config.host);
-      if (proceeds && !switching) await api.clearServerLog().catch(() => {});
+      if (proceeds && !switching) await clearLogBeforeLaunch();
       const outcome: PresetLaunchOutcome = await launchPreset(api, config, {
         confirmed,
         loopback: isLoopbackHost(config.host),
@@ -710,7 +728,7 @@ export function TopCardContainer(props: {
           setSwitchCheck(null);
           setStopping(switching === "sign_in" ? "Stopping the sign-in server…" : "Stopping the running server…");
           if (runningId !== null) stopRequested.current = runningId;
-          api.clearServerLog().catch(() => {});
+          void clearLogBeforeLaunch();
         },
         onStarting: () => {
           setStopping(null);
@@ -788,7 +806,7 @@ export function TopCardContainer(props: {
     queue.hold(true);
     try {
       await queue.idle();
-      if (confirmed || isLoopbackHost(prev.config.host)) await api.clearServerLog().catch(() => {});
+      if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
       if (outcome.kind === "confirm") {
         setConfirmation({ action: "previous", config: { ...prev.config }, name: null, revision: st.pathsRevision });
@@ -1002,7 +1020,8 @@ export function TopCardContainer(props: {
   const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
   const model = current ? models.find((m) => m.path === current.model_path) : undefined;
   const exitShown = exit !== null && exit.id === server.id && server.phase === "stopped" ? exit.view : null;
-  const shownError = error ?? server.stop_error;
+  const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
+    .filter(Boolean).join(" ");
 
   return (
     <TopCardView

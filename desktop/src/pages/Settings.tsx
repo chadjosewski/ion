@@ -130,7 +130,8 @@ export function Settings() {
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
     }).catch((e) => { if (valid()) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); setRefreshFailed(true); } });
-    // Settings and Doctor report read failures; the notice then stays hidden.
+    // This optional recovery read can only offer Forget for a verified stored path.
+    // Settings and Doctor report the primary path and engine diagnostics independently.
     // A fresh answer also closes a Forget confirmation and its refusal, so the
     // notice never comes back already asking.
     const showUnusedEngine = (stored: string | null) => {
@@ -391,7 +392,10 @@ export function Settings() {
     if (!unitFailing) { setLauncherRefusal(null); return; }
     let current = true;
     api.readAutostartLog().then((lines) => { if (current) setLauncherRefusal(lastLauncherRefusal(lines)); })
-      .catch(() => { if (current) setLauncherRefusal(null); });
+      .catch(() => {
+        // The unit's known failure stays visible without optional context from its log.
+        if (current) setLauncherRefusal(null);
+      });
     return () => { current = false; };
   }, [unitFailing, agent, policyStopReload]);
 

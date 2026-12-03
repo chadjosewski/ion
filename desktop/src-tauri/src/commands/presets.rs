@@ -141,7 +141,7 @@ fn update_preset_at(
     }
     mutate_store(location, |store| {
         let p = store.presets.iter_mut().find(|p| p.id == id)
-            .ok_or_else(|| HerdError::System(format!("preset not found: {id}")))?;
+            .ok_or_else(|| preset_not_found(&id))?;
         p.name = name;
         p.model_path = config.model_path;
         p.host = config.host;
@@ -230,7 +230,7 @@ fn store_location() -> HerdResult<(PathBuf, bool)> {
         return Ok((PathBuf::from(paths.presets_path), false));
     }
     let dir = crate::paths::default_config_dir()?;
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(&dir).map_err(|error| HerdError::io(&dir, error))?;
     Ok((dir.join("presets.json"), true))
 }
 
@@ -240,30 +240,33 @@ fn load_store_at(path: &Path, allow_missing: bool) -> HerdResult<PresetStore> {
         Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(PresetStore::default());
         }
-        Err(error) => {
-            return Err(HerdError::System(format!(
-                "cannot read presets file {}: {error}. Check its path and access in Settings.",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(HerdError::not_found(format!(
+                "The configured presets file {} is missing. Reconnect its drive or restore the file.",
                 path.display()
-            )))
+            )));
         }
+        Err(error) => return Err(HerdError::io(path, error)),
     };
     if contents.trim().is_empty() {
         return if allow_missing {
             Ok(PresetStore::default())
         } else {
-            Err(HerdError::System(format!(
-                "configured presets file is empty: {}",
+            Err(HerdError::internal(format!(
+                "The configured presets file {} is empty. Restore it from a backup.",
                 path.display()
             )))
         };
     }
-    serde_json::from_str(&contents)
-        .map_err(|e| HerdError::System(format!("presets.json parse error: {e}")))
+    serde_json::from_str(&contents).map_err(|e| HerdError::internal(format!(
+        "Cannot read presets from {}: {e}. Correct the file or restore it from a backup.",
+        path.display()
+    )))
 }
 
 fn save_store_at(path: &Path, store: &PresetStore) -> HerdResult<()> {
     let json = serde_json::to_string_pretty(store)
-        .map_err(|e| HerdError::System(format!("presets serialization: {e}")))?;
+        .map_err(|e| HerdError::internal(format!("Cannot encode presets for {}: {e}. Restart Herd and try again.", path.display())))?;
     crate::paths::atomic_write(path, json.as_bytes())
 }
 
@@ -273,7 +276,7 @@ fn mutate_store<T>(
 ) -> HerdResult<T> {
     let _storage = crate::paths::storage_mutex()
         .lock()
-        .map_err(|_| HerdError::System("path storage lock is poisoned; restart Herd".into()))?;
+        .map_err(|_| HerdError::internal("Preset storage is unavailable. Restart Herd and try again.".into()))?;
     let (path, allow_missing) = location()?;
     let mut store = load_store_at(&path, allow_missing)?;
     let result = update(&mut store)?;
@@ -412,7 +415,7 @@ fn now_secs() -> u64 {
 pub async fn list_presets() -> HerdResult<PresetStore> {
     tokio::task::spawn_blocking(list_presets_sync)
         .await
-        .map_err(|e| HerdError::System(format!("preset read stopped: {e}")))?
+        .map_err(|e| HerdError::internal(format!("Preset read stopped: {e}. Restart Herd and try again.")))?
 }
 
 pub(crate) fn list_presets_sync() -> HerdResult<PresetStore> {
@@ -459,7 +462,7 @@ pub async fn create_preset(
         })
     })
     .await
-    .map_err(|e| HerdError::System(format!("preset creation stopped: {e}")))?
+    .map_err(|e| HerdError::internal(format!("Preset creation stopped: {e}. Restart Herd and check your presets before retrying.")))?
 }
 
 #[tauri::command]
@@ -491,14 +494,14 @@ pub async fn update_preset(
         })
     })
     .await
-    .map_err(|e| HerdError::System(format!("preset update stopped: {e}")))?
+    .map_err(|e| HerdError::internal(format!("Preset update stopped: {e}. Restart Herd and check your presets before retrying.")))?
 }
 
 #[tauri::command]
 pub async fn delete_preset(id: String) -> HerdResult<()> {
     tokio::task::spawn_blocking(move || delete_preset_at(store_location, &id))
         .await
-        .map_err(|e| HerdError::System(format!("preset deletion stopped: {e}")))?
+        .map_err(|e| HerdError::internal(format!("Preset deletion stopped: {e}. Restart Herd and check your presets before retrying.")))?
 }
 
 /// Deletes preset `id`; `last_used` stays as it is, even when it names `id`.
@@ -518,7 +521,7 @@ pub async fn set_default_preset(id: Option<String>) -> HerdResult<()> {
         mutate_store(store_location, |store| {
             if let Some(ref target_id) = id {
                 if !store.presets.iter().any(|p| &p.id == target_id) {
-                    return Err(HerdError::System(format!("preset not found: {target_id}")));
+                    return Err(preset_not_found(target_id));
                 }
             }
             store.default_id = id;
@@ -526,7 +529,11 @@ pub async fn set_default_preset(id: Option<String>) -> HerdResult<()> {
         })
     })
     .await
-    .map_err(|e| HerdError::System(format!("default preset update stopped: {e}")))?
+    .map_err(|e| HerdError::internal(format!("Default preset update stopped: {e}. Restart Herd and check your default preset before retrying.")))?
+}
+
+fn preset_not_found(id: &str) -> HerdError {
+    HerdError::not_found(format!("Preset {id} was not found. Refresh your presets and choose an existing preset."))
 }
 
 #[cfg(test)]
@@ -539,6 +546,29 @@ mod tests {
             "id":"fixture", "name":"fixture", "model_path":"missing.gguf",
             "host":host, "port":8080, "created_at":0
         })).unwrap()
+    }
+
+    #[test]
+    fn fr10_store_missing_preset_update() {
+        let dir = TempDir::new("preset-missing-update");
+        let path = dir.path().join("presets.json");
+        let before = br#"{"presets":[],"default_id":null,"future":true}"#;
+        fs::write(&path, before).unwrap();
+        let error = update_preset_at(
+            at(&path),
+            "deleted".into(),
+            "New name".into(),
+            fixture("127.0.0.1").server_config(),
+            None,
+            false,
+            |_| Ok(None),
+        )
+        .err()
+        .unwrap();
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "not_found");
+        assert_eq!(payload["error"]["retryable"], false);
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

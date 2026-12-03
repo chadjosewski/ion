@@ -44,7 +44,7 @@ pub(crate) fn arity(option: &str) -> Option<u8> {
 
 pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
     let args = super::arguments::split_posix(value)
-        .ok_or_else(|| "have an unclosed quote or a trailing backslash.".to_string())?;
+        .ok_or_else(|| "have an unclosed quote or a trailing backslash. Close the quote or correct the escape.".to_string())?;
     if super::arguments::bare_json(value).is_some() {
         return Err("have JSON outside single quotes. Wrap JSON values in single quotes.".into());
     }
@@ -85,9 +85,9 @@ pub(crate) fn split(
     preset: Option<&str>,
 ) -> HerdResult<(Vec<String>, Vec<String>)> {
     let settings = words(settings.unwrap_or_default())
-        .map_err(|why| HerdError::Server(format!("Extra arguments in Settings {why}")))?;
+        .map_err(|why| HerdError::validation(format!("Extra arguments in Settings {why}")))?;
     let preset = words(preset.unwrap_or_default()).map_err(|why| {
-        HerdError::Server(format!(
+        HerdError::validation(format!(
             "Extra arguments in Home's Options or a saved setup {why}"
         ))
     })?;

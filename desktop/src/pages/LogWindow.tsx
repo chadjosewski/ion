@@ -1,11 +1,37 @@
 import { useEffect, useState } from "react";
 import { api, events, type ServerStatus, type SignInServer } from "../api/tauri";
 import { LogPanel } from "../components/LogPanel";
+import { formatError } from "../lib/errorText";
 import { holdLiveLog, loadLogBacklog } from "../lib/serverLog";
 import { serverDisplay, useAppStore } from "../store/appStore";
 
 /** How often the window asks whether the sign-in task's server is the one running. */
 const SERVER_POLL_MS = 3000;
+
+/** Each probe retries independently. A failed probe leaves its answer unknown while the
+ *  other probe can still identify the sign-in log. */
+function pollServerProbe<T>(probe: () => Promise<T | null>, publish: (value: T | null) => void) {
+  let cancelled = false;
+  let inFlight = false;
+  const poll = async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      const value = await probe();
+      if (!cancelled) publish(value);
+    } catch {
+      if (!cancelled) publish(null);
+    } finally {
+      inFlight = false;
+    }
+  };
+  void poll();
+  const id = setInterval(poll, SERVER_POLL_MS);
+  return () => {
+    cancelled = true;
+    clearInterval(id);
+  };
+}
 
 /** The pop-out log window: the server log filling its own window, without Pop out. This webview
  *  has its own store, so it follows the server's lifecycle and log events itself. */
@@ -20,8 +46,16 @@ export function LogWindow() {
   const config = useAppStore((s) => s.serverConfig);
   const [collapsed, setCollapsed] = useState(false);
 
+  const [logError, setLogError] = useState<string | null>(null);
+
   useEffect(() => {
-    api.getPlatformInfo().then(setPlatform).catch(() => {});
+    let disposed = false;
+    api.getPlatformInfo().then((info) => {
+      if (!disposed) setPlatform(info);
+    }).catch(() => {
+      // LogPanel can use its generic title and styling without platform information.
+    });
+    return () => { disposed = true; };
   }, [setPlatform]);
 
   // Lines carry their server's id, and the store keeps only the current server's, so the window
@@ -33,28 +67,39 @@ export function LogWindow() {
     };
     // Live lines wait until the backlog is in, so each line shows once and in order.
     const live = holdLiveLog(append);
+    const applyState = (state: Parameters<typeof applyServerState>[0]) => {
+      if (!disposed) applyServerState(state);
+    };
     const unlisteners = [
-      events.onLog((evt) => live.log(evt)),
-      events.onLogCleared((through) => clearLogs(through)),
-      events.onLogCleared((through) => live.cleared(through)),
-      events.onStarted((state) => void applyServerState(state)),
-      events.onReady((state) => void applyServerState(state)),
-      events.onStopping((state) => void applyServerState(state)),
-      events.onExited((evt) => void applyServerExit(evt)),
+      events.onLog((evt) => { if (!disposed) live.log(evt); }),
+      events.onLogCleared((through) => {
+        if (disposed) return;
+        clearLogs(through);
+        live.cleared(through);
+      }),
+      events.onStarted(applyState),
+      events.onReady(applyState),
+      events.onStopping(applyState),
+      events.onExited((evt) => { if (!disposed) applyServerExit(evt); }),
     ];
     Promise.all(unlisteners)
-      .then(() => api.getServerState())
-      .then((state) => {
+      .then(async () => {
+        if (disposed) return;
+        const state = await api.getServerState();
         if (disposed) return;
         if (applyServerState(state) && state.config) setServerConfig({ advanced: null, ...state.config });
         return loadLogBacklog(api, append, Date.now, live);
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!disposed) setLogError(formatError(e, "Close and reopen the log window to reconnect."));
+      })
       .finally(() => live.release([]));
     return () => {
       disposed = true;
       unlisteners.forEach((p) => {
-        p.then((unlisten) => unlisten()).catch(() => {});
+        void p.then((unlisten) => unlisten()).catch(() => {
+          // Setup already reports registration failures. This effect is disposed.
+        });
       });
     };
   }, [appendLog, clearLogs, applyServerState, applyServerExit, setServerConfig]);
@@ -65,23 +110,13 @@ export function LogWindow() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const host = server.config?.host ?? config.host;
   const port = server.config?.port ?? config.port;
-  useEffect(() => {
-    let cancelled = false;
-    const poll = () => {
-      api.signInServer().then((s) => { if (!cancelled) setSignIn(s); }, () => { if (!cancelled) setSignIn(null); });
-      api.checkServerStatus(host, port).then((s) => { if (!cancelled) setStatus(s); }, () => { if (!cancelled) setStatus(null); });
-    };
-    poll();
-    const id = setInterval(poll, SERVER_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [host, port]);
+  useEffect(() => pollServerProbe(api.signInServer, setSignIn), []);
+  useEffect(() => pollServerProbe(() => api.checkServerStatus(host, port), setStatus), [host, port]);
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
 
   return (
     <div className="flex h-screen flex-col bg-zinc-900 p-3 text-zinc-100">
+      {logError && <p className="mb-2 text-xs text-rose-400" role="status">Server log updates may be incomplete. {logError}</p>}
       <LogPanel collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} autostart={autostart} />
     </div>
   );

@@ -3,20 +3,33 @@
 
 use crate::launch_policy::pipeline::Admitted;
 
-/// Marks an OS spawn call that returned without creating a child. A later
-/// containment or transport error does not establish the same fact.
-#[derive(Debug)]
-pub(crate) struct NotCreated(std::io::Error);
+/// Marks why an engine attempt ended without creating a child. Failures
+/// after spawning carry no such assurance for lifecycle finalization.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NotCreated {
+    #[error(transparent)]
+    Executable(std::io::Error),
+    #[cfg(windows)]
+    #[error(transparent)]
+    RetainedChild(std::io::Error),
+    #[cfg(windows)]
+    #[error(transparent)]
+    Containment(std::io::Error),
+}
 
-impl std::fmt::Display for NotCreated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+impl NotCreated {
+    fn into_io(self) -> std::io::Error {
+        let kind = match &self {
+            Self::Executable(error) => error.kind(),
+            #[cfg(windows)]
+            Self::RetainedChild(error) | Self::Containment(error) => error.kind(),
+        };
+        std::io::Error::new(kind, self)
     }
 }
-impl std::error::Error for NotCreated {}
 
 fn not_created(error: std::io::Error) -> std::io::Error {
-    std::io::Error::new(error.kind(), NotCreated(error))
+    NotCreated::Executable(error).into_io()
 }
 
 const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
@@ -37,15 +50,6 @@ pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
 /// launch, which only the admission pipeline builds, so no engine starts
 /// without passing admission. Diagnostic tools never use it.
 pub(crate) async fn spawn_engine(admitted: Admitted) -> std::io::Result<tokio::process::Child> {
-    spawn_classified(admitted)
-        .await
-        .map_err(|e| match e.downcast::<NotCreated>() {
-            Ok(cause) => cause.0,
-            Err(other) => other,
-        })
-}
-
-pub(crate) async fn spawn_classified(admitted: Admitted) -> std::io::Result<tokio::process::Child> {
     let mut cmd = admitted.into_command();
     cmd.kill_on_drop(true);
     #[cfg(windows)]
@@ -278,9 +282,9 @@ pub(crate) mod windows {
     /// aborts without running Rust destructors. Never assign Herd itself.
     pub(super) async fn spawn_engine(cmd: Command) -> io::Result<Child> {
         let mut failed = FAILED_ENGINE.lock().await;
-        ensure_cleanup_finished(&mut failed).map_err(super::not_created)?;
-        let job =
-            get_or_create_job(&ENGINE_JOB, &JOB_INIT, Job::new).map_err(super::not_created)?;
+        ensure_cleanup_finished(&mut failed)?;
+        let job = get_or_create_job(&ENGINE_JOB, &JOB_INIT, Job::new)
+            .map_err(|error| super::NotCreated::Containment(error).into_io())?;
         spawn_assigned(cmd, |child| job.assign(child), &mut failed).await
     }
 
@@ -311,9 +315,9 @@ pub(crate) mod windows {
             Ok(None) => "is still running".to_owned(),
             Err(error) => format!("has an unconfirmed exit ({error})"),
         };
-        Err(io::Error::other(format!(
+        Err(super::NotCreated::RetainedChild(io::Error::other(format!(
             "cannot start another engine: uncontained process PID {pid} {detail}; stop that process and retry Start"
-        )))
+        ))).into_io())
     }
 
     type CleanupFuture<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
@@ -584,6 +588,10 @@ pub(crate) mod windows {
                 )
                 .await
                 .unwrap_err();
+                assert!(matches!(
+                    blocked.get_ref().and_then(|cause| cause.downcast_ref::<super::super::NotCreated>()),
+                    Some(super::super::NotCreated::RetainedChild(_))
+                ));
                 assert!(blocked.to_string().contains(&format!("PID {pid}")));
                 assert!(blocked.to_string().contains("retry Start"));
                 failed.as_mut().unwrap().kill().await.unwrap();

@@ -13,7 +13,7 @@ fn environment_name(name: &str, expected: &str) -> bool {
 }
 
 fn refusal() -> HerdError {
-    HerdError::Server("The per-slot context could overflow the engine's shared context pool. Set an explicit positive Context size, or choose a smaller per-slot context and explicit Parallel slots.".into())
+    HerdError::validation("The per-slot context could overflow the engine's shared context pool. Set an explicit positive Context size, or choose a smaller per-slot context and explicit Parallel slots.".into())
 }
 
 pub(crate) fn validate(

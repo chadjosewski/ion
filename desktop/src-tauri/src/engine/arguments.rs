@@ -7,7 +7,7 @@ const MANAGED_FLAGS: [&str; 4] = ["--host", "--port", "-m", "--model"];
 /// error naming `source`, the place the string was set.
 pub(crate) fn parse_extra_args(value: &str, source: &str) -> HerdResult<Vec<String>> {
     extra_args_words(value)
-        .map_err(|why| HerdError::Server(format!("Extra arguments in {source} {why}")))
+        .map_err(|why| HerdError::validation(format!("Extra arguments in {source} {why}")))
 }
 
 /// Split an extra-arguments string into words (`split_words`). Refused,
@@ -19,9 +19,9 @@ pub(crate) fn parse_extra_args(value: &str, source: &str) -> HerdResult<Vec<Stri
 pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
     let words = split_words(value).ok_or_else(|| {
         if cfg!(unix) {
-            "have an unclosed quote or a trailing backslash.".to_string()
+            "have an unclosed quote or a trailing backslash. Close the quote or correct the escape.".to_string()
         } else {
-            "have an unclosed quote.".to_string()
+            "have an unclosed quote. Close it before retrying.".to_string()
         }
     })?;
     if bare_json(value).is_some() {

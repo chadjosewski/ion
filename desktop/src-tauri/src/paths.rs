@@ -34,7 +34,7 @@ pub fn storage_mutex() -> &'static Mutex<()> {
 pub fn default_config_dir() -> HerdResult<PathBuf> {
     dirs::config_dir()
         .map(|p| p.join("com.herd.app"))
-        .ok_or_else(|| HerdError::System("no config directory available".into()))
+        .ok_or_else(|| HerdError::internal("The configuration directory is unavailable. Check your user profile and reopen Herd.".into()))
 }
 
 /// Machine-local engine assets and credentials. This is deliberately separate
@@ -46,7 +46,7 @@ pub(crate) fn local_data_dir() -> HerdResult<PathBuf> {
     let base = dirs::data_local_dir();
     base
         .map(|p| p.join("com.herd.app"))
-        .ok_or_else(|| HerdError::System("no local application data directory available".into()))
+        .ok_or_else(|| HerdError::internal("The local application data directory is unavailable. Check your user profile and reopen Herd.".into()))
 }
 
 pub fn configured() -> HerdResult<Option<PathSettings>> {
@@ -60,14 +60,12 @@ pub fn settings_path() -> HerdResult<PathBuf> {
         .unwrap_or_else(|| dir.join("settings.json")))
 }
 
-fn problem(message: impl Into<String>) -> HerdError {
-    HerdError::System(message.into())
-}
-
 fn absolute(value: &str, label: &str) -> HerdResult<PathBuf> {
     let path = PathBuf::from(value);
     if value.trim().is_empty() || !path.is_absolute() {
-        return Err(problem(format!("{label} must be an absolute path")));
+        return Err(HerdError::validation(format!(
+            "{label} must be an absolute path. Enter the full path in Settings."
+        )));
     }
     Ok(path)
 }
@@ -89,56 +87,103 @@ fn configured_at(dir: &Path) -> HerdResult<Option<PathSettings>> {
     let bootstrap = dir.join(BOOTSTRAP);
     match fs::symlink_metadata(&bootstrap) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(HerdError::io(&bootstrap, e)),
         Ok(meta) if !meta.file_type().is_file() => {
-            return Err(problem(
-                "paths.json must be a regular file, not a link or directory",
-            ));
+            return Err(HerdError::internal(format!(
+                "{} must be a regular file. Close Herd and restore paths.json from a backup.",
+                bootstrap.display()
+            )));
         }
         Ok(_) => {}
     }
-    let paths: PathSettings = serde_json::from_slice(&fs::read(&bootstrap)?)
-        .map_err(|e| problem(format!("paths.json parse error: {e}")))?;
-    check_shape(&paths)?;
+    let bytes = fs::read(&bootstrap).map_err(|e| HerdError::io(&bootstrap, e))?;
+    let invalid_bootstrap = |error: &dyn std::fmt::Display| {
+        HerdError::internal(format!(
+            "Cannot load {}: {error} Close Herd and correct the file or restore it from a backup.",
+            bootstrap.display()
+        ))
+    };
+    let paths: PathSettings = serde_json::from_slice(&bytes).map_err(|e| invalid_bootstrap(&e))?;
+    check_shape(&paths).map_err(|e| invalid_bootstrap(&e))?;
     Ok(Some(paths))
 }
 
-fn readable_dir(path: &Path, label: &str) -> HerdResult<()> {
-    if !fs::metadata(path)?.is_dir() {
-        return Err(problem(format!("{label} must be an existing directory")));
+fn required_path_error(
+    path: &Path,
+    label: &str,
+    missing: fn(String) -> HerdError,
+    error: io::Error,
+) -> HerdError {
+    if error.kind() == io::ErrorKind::NotFound {
+        missing(format!(
+            "{label} {} is missing. Reconnect its drive or select an existing path in Settings.",
+            path.display()
+        ))
+    } else {
+        HerdError::io(path, error)
+    }
+}
+
+fn readable_dir(path: &Path, label: &str, missing: fn(String) -> HerdError) -> HerdResult<()> {
+    let access_error = |e| required_path_error(path, label, missing, e);
+    if !fs::metadata(path).map_err(access_error)?.is_dir() {
+        return Err(HerdError::validation(format!(
+            "{label} {} must be a directory. Select a directory in Settings.",
+            path.display()
+        )));
     }
     // Do not substitute a local directory if a configured network path fails.
-    let mut entries = fs::read_dir(path)?;
+    let mut entries = fs::read_dir(path).map_err(access_error)?;
     if let Some(entry) = entries.next() {
-        entry?;
+        entry.map_err(|e| HerdError::io(path, e))?;
     }
     Ok(())
 }
 
 fn readable_file(path: &Path, label: &str) -> HerdResult<()> {
-    let file = File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(problem(format!("{label} must be an existing file")));
+    let access_error = |e| required_path_error(path, label, HerdError::dependency, e);
+    let wrong_type = || {
+        HerdError::validation(format!(
+            "{label} {} must be a file. Select an existing file in Settings.",
+            path.display()
+        ))
+    };
+    // Windows may refuse to open the path before File::metadata can identify a directory.
+    if !fs::metadata(path).map_err(access_error)?.is_file() {
+        return Err(wrong_type());
+    }
+    let file = File::open(path).map_err(access_error)?;
+    if !file.metadata().map_err(access_error)?.is_file() {
+        return Err(wrong_type());
     }
     Ok(())
 }
 
 /// Resolve aliases, including a nonexistent leaf beneath an existing parent.
 fn canonical_location(path: &Path) -> HerdResult<PathBuf> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| problem("file has no parent directory"))?;
-    let leaf = path
-        .file_name()
-        .ok_or_else(|| problem("a full file path is required"))?;
-    let parent = fs::canonicalize(parent)?;
-    if !fs::metadata(&parent)?.is_dir() {
-        return Err(problem("file parent must be an existing directory"));
+    let parent = path.parent().ok_or_else(|| {
+        HerdError::validation(format!(
+            "{} has no parent directory. Enter a full file path.",
+            path.display()
+        ))
+    })?;
+    let leaf = path.file_name().ok_or_else(|| {
+        HerdError::validation(format!(
+            "{} needs a filename. Enter a full file path.",
+            path.display()
+        ))
+    })?;
+    let parent = fs::canonicalize(parent)
+        .map_err(|e| required_path_error(parent, "Parent directory", HerdError::not_found, e))?;
+    let parent_meta = fs::metadata(&parent).map_err(|e| HerdError::io(&parent, e))?;
+    if !parent_meta.is_dir() {
+        return Err(HerdError::validation(format!("{} must have a directory as its parent. Choose a full file path in an existing directory.", path.display())));
     }
     match fs::symlink_metadata(path) {
-        Ok(_) => Ok(fs::canonicalize(path)?),
+        Ok(_) => fs::canonicalize(path)
+            .map_err(|e| required_path_error(path, "File path", HerdError::not_found, e)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(parent.join(leaf)),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(HerdError::io(path, e)),
     }
 }
 
@@ -184,9 +229,14 @@ fn same_location(a: &Path, b: &Path) -> HerdResult<bool> {
     }
     // Canonical names alone do not detect hard links.
     match (File::open(a), File::open(b)) {
-        (Ok(a), Ok(b)) => Ok(file_identity(&a)? == file_identity(&b)?),
+        (Ok(file_a), Ok(file_b)) => {
+            let identity_a = file_identity(&file_a).map_err(|e| HerdError::io(a, e))?;
+            let identity_b = file_identity(&file_b).map_err(|e| HerdError::io(b, e))?;
+            Ok(identity_a == identity_b)
+        }
         (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        (Err(e), _) | (_, Err(e)) => Err(e.into()),
+        (Err(e), _) => Err(HerdError::io(a, e)),
+        (_, Err(e)) => Err(HerdError::io(b, e)),
     }
 }
 
@@ -210,16 +260,20 @@ where
             // A dangling link is not an absent legacy file.
             match fs::symlink_metadata(path) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-                Ok(_) => return Err(problem(format!("{label} is a dangling link"))),
+                Err(e) => return Err(HerdError::io(path, e)),
+                Ok(_) => return Err(HerdError::not_found(format!("The current {label} file {} points to a missing file. Restore the file or repair the link.", path.display()))),
             }
-            serde_json::to_vec_pretty(&T::default())
-                .map_err(|e| problem(format!("{label} serialization: {e}")))?
+            serde_json::to_vec_pretty(&T::default()).map_err(|e| {
+                HerdError::internal(format!(
+                    "Cannot encode default {label} for {}: {e}. Restart Herd and try again.",
+                    path.display()
+                ))
+            })?
         }
-        Err(e) => return Err(problem(format!("cannot read current {label}: {e}"))),
+        Err(e) => return Err(required_path_error(path, label, HerdError::not_found, e)),
     };
     serde_json::from_slice::<T>(&bytes)
-        .map_err(|e| problem(format!("current {label} parse error: {e}")))?;
+        .map_err(|e| HerdError::internal(format!("Cannot read current {label} from {}: {e}. Correct the file or restore it from a backup.", path.display())))?;
     // Preserve source bytes, including unknown keys and formatting.
     Ok(bytes)
 }
@@ -237,19 +291,26 @@ struct Prepared {
 
 fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
     check_shape(&paths)?;
-    readable_dir(Path::new(&paths.models_dir), "Models directory")?;
+    readable_dir(
+        Path::new(&paths.models_dir),
+        "Models directory",
+        HerdError::not_found,
+    )?;
     if let Some(path) = &paths.venv_path {
         if !cfg!(target_os = "macos") {
-            return Err(problem(
-                "Python environment overrides are supported only on macOS",
+            return Err(HerdError::validation(
+                "Python environment overrides are supported only on macOS. Clear the Python environment override.".into(),
             ));
         }
-        readable_dir(Path::new(path), "Python environment")?;
+        readable_dir(Path::new(path), "Python environment", HerdError::dependency)?;
         readable_file(&Path::new(path).join("bin/python"), "Python interpreter")?;
     }
     if let Some(path) = &paths.llama_server_path {
         if cfg!(target_os = "macos") {
-            return Err(problem("llama-server overrides are not supported on macOS"));
+            return Err(HerdError::validation(
+                "llama-server overrides are unavailable on macOS. Clear the llama-server override."
+                    .into(),
+            ));
         }
         readable_file(Path::new(path), "llama-server executable")?;
     }
@@ -260,12 +321,12 @@ fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
     let (old_settings, old_presets) = current_files(dir, previous.as_ref());
     for source in [&old_settings, &old_presets] {
         if same_location(source, &bootstrap)? {
-            return Err(problem("current settings or presets alias paths.json"));
+            return Err(HerdError::internal("A current settings or presets file aliases paths.json. Close Herd and restore valid, distinct paths in paths.json.".into()));
         }
     }
     if same_location(&old_settings, &old_presets)? {
-        return Err(problem(
-            "current settings and presets must be distinct files",
+        return Err(HerdError::internal(
+            "Current settings and presets must be distinct files. Close Herd and restore valid, distinct paths in paths.json.".into(),
         ));
     }
     let settings = PathBuf::from(&paths.settings_path);
@@ -276,23 +337,27 @@ fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
             .and_then(|s| s.to_str())
             .is_some_and(|s| s.starts_with(TEMP_PREFIX))
         {
-            return Err(problem(
-                "settings and presets cannot use a reserved temporary filename",
+            return Err(HerdError::validation(
+                "The settings or presets destination uses Herd's reserved temporary filename prefix. Choose a different filename.".into(),
             ));
         }
         if same_location(path, &bootstrap)? {
-            return Err(problem("settings and presets cannot replace paths.json"));
+            return Err(HerdError::validation("The settings or presets destination aliases paths.json. Choose another destination.".into()));
         }
         if let Ok(meta) = fs::metadata(path) {
             if !meta.is_file() {
-                return Err(problem(
-                    "settings and presets destinations must be full file paths",
-                ));
+                return Err(HerdError::validation(format!(
+                    "{} must be a file path. Choose a filename in an existing directory.",
+                    path.display()
+                )));
             }
         }
     }
     if same_location(&settings, &presets)? {
-        return Err(problem("settings and presets must be distinct files"));
+        return Err(HerdError::validation(
+            "Settings and presets must be distinct files. Choose a different path for one of them."
+                .into(),
+        ));
     }
     let settings_bytes = source_bytes::<Settings>(&old_settings, previous.is_none(), "settings")?;
     let presets_bytes = source_bytes::<PresetStore>(&old_presets, previous.is_none(), "presets")?;
@@ -306,17 +371,14 @@ fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
         migration |= !same;
         match fs::symlink_metadata(&destination) {
             Ok(_) if !same => {
-                return Err(problem(format!(
-                    "destination already exists: {}",
-                    destination.display()
-                )));
+                return Err(destination_exists(&destination));
             }
             Ok(_) => {} // Same location: never rewrite the existing original.
             Err(e) if e.kind() == io::ErrorKind::NotFound => copies.push(CopyPlan {
                 path: destination,
                 bytes,
             }),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(HerdError::io(&destination, e)),
         }
     }
     Ok(Prepared {
@@ -324,6 +386,13 @@ fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
         copies,
         migration,
     })
+}
+
+fn destination_exists(path: &Path) -> HerdError {
+    HerdError::conflict(format!(
+        "Destination {} already exists. Choose a different file path in Settings.",
+        path.display()
+    ))
 }
 
 /// Read-only preflight. Caller holds storage_mutex when coordinating with writes.
@@ -365,24 +434,25 @@ impl OwnedCopy {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(HerdError::io(&self.path, e)),
         };
-        if file_identity(&file)? != self.identity {
-            return Err(problem(format!(
-                "rollback preserved a replaced file: {}",
+        if file_identity(&file).map_err(|e| HerdError::io(&self.path, e))? != self.identity {
+            return Err(HerdError::conflict(format!(
+                "Herd preserved a replaced file during rollback: {}. Review that file before retrying.",
                 self.path.display()
             )));
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        file.read_to_end(&mut bytes)
+            .map_err(|e| HerdError::io(&self.path, e))?;
         if bytes != self.bytes {
-            return Err(problem(format!(
-                "rollback preserved a changed file: {}",
+            return Err(HerdError::conflict(format!(
+                "Herd preserved a changed file during rollback: {}. Review that file before retrying.",
                 self.path.display()
             )));
         }
         drop(file);
-        fs::remove_file(&self.path)?;
+        fs::remove_file(&self.path).map_err(|e| HerdError::io(&self.path, e))?;
         Ok(())
     }
 }
@@ -398,8 +468,13 @@ fn save_paths_at(
     publish: impl FnOnce(&Path, &[u8]) -> HerdResult<()>,
 ) -> HerdResult<PathSettings> {
     let prepared = prepare(dir, paths)?;
-    let bootstrap_bytes = serde_json::to_vec_pretty(&prepared.paths)
-        .map_err(|e| problem(format!("paths serialization: {e}")))?;
+    let bootstrap = dir.join(BOOTSTRAP);
+    let bootstrap_bytes = serde_json::to_vec_pretty(&prepared.paths).map_err(|e| {
+        HerdError::internal(format!(
+            "Cannot encode path settings for {}: {e}. Restart Herd and try again.",
+            bootstrap.display()
+        ))
+    })?;
     let mut owned = Vec::new();
     let outcome = (|| -> HerdResult<()> {
         for copy in prepared.copies {
@@ -407,10 +482,17 @@ fn save_paths_at(
                 .read(true)
                 .write(true)
                 .create_new(true)
-                .open(&copy.path)?;
+                .open(&copy.path)
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        destination_exists(&copy.path)
+                    } else {
+                        HerdError::io(&copy.path, e)
+                    }
+                })?;
             let identity = file_identity(&file).map_err(|e| {
-                problem(format!(
-                    "cannot identify newly created file {}; retained it for inspection: {e}",
+                HerdError::internal(format!(
+                    "Cannot identify the newly created file {}: {e}. Inspect the retained file before retrying.",
                     copy.path.display()
                 ))
             })?;
@@ -419,24 +501,29 @@ fn save_paths_at(
                 identity,
                 bytes: Vec::new(),
             });
-            let write_result =
-                write_owned(&mut file, &copy.bytes, &mut owned.last_mut().unwrap().bytes);
+            let copy_state = owned.last_mut().unwrap();
+            let write_result = write_owned(&mut file, &copy.bytes, &mut copy_state.bytes)
+                .map_err(|e| HerdError::io(&copy_state.path, e));
             drop(file);
             write_result?;
         }
-        publish(&dir.join(BOOTSTRAP), &bootstrap_bytes)
+        publish(&bootstrap, &bootstrap_bytes)
     })();
     if let Err(error) = outcome {
         let mut failures = Vec::new();
         for copy in owned.iter().rev() {
             if let Err(e) = copy.remove_if_unchanged() {
-                failures.push(e.to_string());
+                failures.push(e.detail());
             }
         }
         return if failures.is_empty() {
             Err(error)
         } else {
-            Err(problem(format!("{error}; {}", failures.join("; "))))
+            Err(HerdError::internal(format!(
+                "{} Rollback reported: {}",
+                error.detail(),
+                failures.join(" ")
+            )))
         };
     }
     Ok(prepared.paths)
@@ -446,9 +533,12 @@ fn save_paths_at(
 /// No remove-then-rename window, no recursive parent creation, no fallback path.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> HerdResult<()> {
     let destination = canonical_location(path)?;
-    let parent = destination
-        .parent()
-        .ok_or_else(|| problem("file has no parent"))?;
+    let parent = destination.parent().ok_or_else(|| {
+        HerdError::validation(format!(
+            "{} has no parent directory. Enter a full file path.",
+            path.display()
+        ))
+    })?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -471,14 +561,16 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> HerdResult<()> {
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(HerdError::io(&temp, e)),
         }
     }
-    let (temp, mut file) =
-        created.ok_or_else(|| problem("cannot allocate an exclusive temporary file"))?;
+    let (temp, mut file) = created.ok_or_else(|| HerdError::conflict(format!(
+        "Cannot allocate an exclusive temporary file for {}. Wait for other writes to finish, then try again.",
+        path.display()
+    )))?;
     let identity = file_identity(&file).map_err(|e| {
-        problem(format!(
-            "cannot identify temporary file {}; retained it for inspection: {e}",
+        HerdError::internal(format!(
+            "Cannot identify temporary file {}: {e}. Inspect the retained file before retrying.",
             temp.display()
         ))
     })?;
@@ -489,12 +581,21 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> HerdResult<()> {
     };
     let written = write_owned(&mut file, bytes, &mut copy.bytes);
     drop(file);
-    let outcome = written.and_then(|_| fs::rename(&copy.path, &destination));
-    if let Err(e) = outcome {
-        copy.remove_if_unchanged()?;
-        return Err(e.into());
-    }
-    Ok(())
+    let outcome = written
+        .map_err(|e| HerdError::io(&copy.path, e))
+        .and_then(|_| fs::rename(&copy.path, &destination).map_err(|e| HerdError::io(path, e)));
+    finish_atomic_write(outcome, &copy)
+}
+
+fn finish_atomic_write(outcome: HerdResult<()>, copy: &OwnedCopy) -> HerdResult<()> {
+    outcome.map_err(|error| match copy.remove_if_unchanged() {
+        Ok(()) => error,
+        Err(cleanup) => HerdError::internal(format!(
+            "{} Rollback reported: {}",
+            error.detail(),
+            cleanup.detail()
+        )),
+    })
 }
 
 #[cfg(test)]
@@ -552,6 +653,65 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn fr10_store_destination_exists() {
+        let f = Fixture::new();
+        f.originals();
+        let request = f.request();
+        fs::write(&request.presets_path, b"keep my data").unwrap();
+        let error = prepare(&f.0, request.clone()).err().unwrap();
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "conflict");
+        assert_eq!(payload["error"]["retryable"], true);
+        assert_eq!(fs::read(&request.presets_path).unwrap(), b"keep my data");
+        assert!(!Path::new(&request.settings_path).exists());
+    }
+
+    #[test]
+    fn fr10_store_atomic_replace_failure_names_destination() {
+        let f = Fixture::new();
+        let path = f.0.join("moved");
+        let error = atomic_write(&path, b"should not replace a directory").unwrap_err();
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "internal");
+        assert_eq!(payload["error"]["retryable"], false);
+        let message = payload["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&*path.to_string_lossy()));
+        assert_eq!(
+            payload["error"]["details"]["path"],
+            path.to_string_lossy().as_ref()
+        );
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn fr10_store_atomic_cleanup_failure_retains_publish_failure() {
+        let f = Fixture::new();
+        let destination = f.0.join("settings.json");
+        let temporary = f.0.join(".herd-write-changed.tmp");
+        fs::write(&temporary, b"another writer's bytes").unwrap();
+        let copy = OwnedCopy {
+            path: temporary.clone(),
+            identity: file_identity(&File::open(&temporary).unwrap()).unwrap(),
+            bytes: b"Herd's bytes".to_vec(),
+        };
+        let publish_error = HerdError::io(
+            &destination,
+            io::Error::new(io::ErrorKind::PermissionDenied, "publication refused"),
+        );
+        let error = finish_atomic_write(Err(publish_error), &copy).unwrap_err();
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "internal");
+        assert_eq!(payload["error"]["retryable"], false);
+        let message = payload["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&*destination.to_string_lossy()));
+        assert!(message.contains("publication refused"));
+        assert!(message.contains(&*temporary.to_string_lossy()));
+        assert!(message.contains("preserved a changed file"));
+        assert_eq!(fs::read(&temporary).unwrap(), b"another writer's bytes");
+        assert!(!destination.exists());
     }
 
     #[test]
@@ -638,7 +798,7 @@ mod tests {
         f.originals();
         let request = f.request();
         let error = save_paths_at(&f.0, request.clone(), |_, _| {
-            Err(problem("injected publish failure"))
+            Err(HerdError::internal("injected publish failure".into()))
         })
         .unwrap_err();
         assert!(error.to_string().contains("injected"));
@@ -663,7 +823,12 @@ mod tests {
                 .to_string_lossy()
                 .into_owned();
         next.presets_path = f.0.join("next/presets.json").to_string_lossy().into_owned();
-        assert!(save_paths_at(&f.0, next.clone(), |_, _| Err(problem("publish failure"))).is_err());
+        assert!(
+            save_paths_at(&f.0, next.clone(), |_, _| Err(HerdError::internal(
+                "publish failure".into()
+            )))
+            .is_err()
+        );
         assert_eq!(fs::read(f.0.join(BOOTSTRAP)).unwrap(), manifest);
         assert_eq!(configured_at(&f.0).unwrap(), Some(current.clone()));
         assert!(Path::new(&current.settings_path).exists());
@@ -679,8 +844,9 @@ mod tests {
         let request = f.request();
         let destination = request.settings_path.clone();
         let error = save_paths_at(&f.0, request.clone(), |_, _| {
-            fs::write(&destination, b"external edit")?;
-            Err(problem("injected failure"))
+            fs::write(&destination, b"external edit")
+                .map_err(|e| HerdError::io(Path::new(&destination), e))?;
+            Err(HerdError::internal("injected failure".into()))
         })
         .unwrap_err();
         assert!(error.to_string().contains("preserved a changed file"));
@@ -771,14 +937,36 @@ mod tests {
         let f = Fixture::new();
         let mut request = f.request();
         request.models_dir = f.0.join("missing-models").to_string_lossy().into_owned();
-        assert!(prepare(&f.0, request).is_err());
+        let error = prepare(&f.0, request).err().unwrap();
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["error"]["code"],
+            "not_found"
+        );
         let mut request = f.request();
         request.llama_server_path = Some(f.0.join("missing-engine").to_string_lossy().into_owned());
-        assert!(prepare(&f.0, request).is_err());
+        let error = prepare(&f.0, request).err().unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            "validation.failed"
+        } else {
+            "dependency.missing"
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["error"]["code"],
+            expected
+        );
         let mut request = f.request();
         request.venv_path = Some(f.0.join("models").to_string_lossy().into_owned());
         // Unsupported off macOS; on macOS rejected because bin/python is absent.
-        assert!(prepare(&f.0, request).is_err());
+        let error = prepare(&f.0, request).err().unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            "dependency.missing"
+        } else {
+            "validation.failed"
+        };
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["error"]["code"],
+            expected
+        );
         assert!(!f.0.join(BOOTSTRAP).exists());
     }
 

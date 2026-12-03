@@ -313,7 +313,7 @@ async fn probe_server_public_with_model(
     }
     let client = builder
         .build()
-        .map_err(|e| HerdError::Server(e.to_string()))?;
+        .map_err(|e| HerdError::internal(format!("Cannot prepare the server status probe: {e}. Restart Herd and try again.")))?;
 
     // Herd's auto-start engine always requires the key, so an unauthenticated
     // model list only adds an "Invalid API Key" warning to its log at every
@@ -372,11 +372,11 @@ async fn probe_server_public_with_model(
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|e| HerdError::Server(e.to_string()))?
+            .map_err(|_| HerdError::upstream("The server model-list response was interrupted. Check the connection and try again.".into(), true))?
         {
             if bytes.len().saturating_add(chunk.len()) > MODEL_LIST_LIMIT {
-                return Err(HerdError::Server(
-                    "The server model list exceeded the probe size limit".into(),
+                return Err(HerdError::upstream(
+                    "The server model list exceeded the probe size limit. Check the engine version and model list.".into(), false,
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -405,7 +405,7 @@ async fn probe_server_public_with_model(
 
 fn model_id_from_bytes(bytes: &[u8]) -> HerdResult<Option<String>> {
     let body: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|_| HerdError::Server("The server returned an invalid model list".into()))?;
+        .map_err(|_| HerdError::upstream("The server returned an invalid model list. Check the engine version and try again.".into(), false))?;
     Ok(body
         .get("data")
         .and_then(|d| d.as_array())
@@ -423,7 +423,7 @@ fn mlx_model_id_from_bytes(
     resolved: Option<&str>,
 ) -> HerdResult<Option<String>> {
     let body: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|_| HerdError::Server("The server returned an invalid model list".into()))?;
+        .map_err(|_| HerdError::upstream("The server returned an invalid model list. Check the engine version and try again.".into(), false))?;
     let Some(configured) = configured.filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -467,15 +467,15 @@ pub async fn start_server(
         crate::net::validate_launch(&guard_config, confirmed.unwrap_or(false))
     }))
     .await
-    .map_err(|_| HerdError::Server("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into()))?
-    .map_err(|e| HerdError::Server(format!("bind admission stopped: {e}")))??;
+    .map_err(|_| HerdError::upstream("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into(), true))?
+    .map_err(|e| HerdError::internal(format!("Bind admission stopped: {e}. Restart Herd and try again.")))??;
     if decision == crate::net::GuardDecision::ConfirmNonloopback {
         return Ok(StartStatus::ConfirmNonloopback);
     }
     let admission = state.path_change_lock.clone().lock_owned().await;
     let blocked = state.server.lock().await.start_blocker();
     if let Some(reason) = blocked {
-        return Err(HerdError::Server(reason.into()));
+        return Err(HerdError::conflict(reason.into()));
     }
     ensure_port_free(&config.host, config.port).await?;
     // Before the slot is locked: resolving llama-server and reading its
@@ -490,8 +490,8 @@ pub async fn start_server(
         (admission, resolved)
     }))
     .await
-    .map_err(|_| HerdError::Server(PREPARE_TIMED_OUT.into()))?
-    .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
+    .map_err(|_| HerdError::upstream(PREPARE_TIMED_OUT.into(), true))?
+    .map_err(|e| HerdError::internal(format!("Engine preparation stopped: {e}. Restart Herd and try again.")))?;
     let resolved = Arc::new(resolved?);
     // Also before the lock: providers may take up to PROVIDER_TIMEOUT.
     let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
@@ -499,14 +499,14 @@ pub async fn start_server(
         Verdict::Admitted(admitted) => admitted,
         Verdict::Refused(decision) => return Ok(StartStatus::Refused { decision }),
         Verdict::Failed(e) => return Err(e),
-        Verdict::PrepareTimedOut => return Err(HerdError::Server(PREPARE_TIMED_OUT.into())),
+        Verdict::PrepareTimedOut => return Err(HerdError::upstream(PREPARE_TIMED_OUT.into(), true)),
     };
 
     // Held until the handle is in place, so the exit watcher always finds it.
     let mut slot = state.server.lock().await;
     // Another start may have won the slot meanwhile.
     if let Some(reason) = slot.start_blocker() {
-        return Err(HerdError::Server(reason.into()));
+        return Err(HerdError::conflict(reason.into()));
     }
 
     for note in &resolved.notes {
@@ -527,18 +527,18 @@ pub async fn start_server(
     let mut child = match lifecycle::start(&state.extensions, admitted).await {
         Ok(child) => child,
         Err(StartError::Refused(decision)) => return Ok(StartStatus::Refused { decision }),
-        Err(StartError::Process(error)) => return Err(HerdError::Server(format!("spawn failed: {error}"))),
+        Err(StartError::Process(error)) => return Err(engine_start_error(&resolved.program, error)),
     };
 
     // Capture streams for background readers.
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| HerdError::Server("failed to capture stdout".into()))?;
+        .ok_or_else(|| HerdError::internal("Cannot capture engine output. Restart Herd and try again.".into()))?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| HerdError::Server("failed to capture stderr".into()))?;
+        .ok_or_else(|| HerdError::internal("Cannot capture engine error output. Restart Herd and try again.".into()))?;
     let id = slot.next_id();
     let pid = child.id();
     let windows_creation_time = child.windows_creation_time();
@@ -699,7 +699,7 @@ pub(crate) async fn check_config_detailed(
     if !ext.wants_grammar() && !requires_placement_resolution(&config, purpose) {
         if config.advanced.is_some() {
             tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&config))
-                .await.map_err(|e| HerdError::System(format!("Option check stopped: {e}")))??;
+                .await.map_err(|e| HerdError::internal(format!("Option check stopped: {e}. Reopen Options and try again.")))??;
         }
         return Ok(pipeline::Checked::only(Decision::admit()));
     }
@@ -708,8 +708,8 @@ pub(crate) async fn check_config_detailed(
         ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true })
     }))
     .await
-    .map_err(|_| HerdError::Server(PREPARE_TIMED_OUT.into()))?
-    .map_err(|e| HerdError::Server(format!("engine preparation stopped: {e}")))?;
+    .map_err(|_| HerdError::upstream(PREPARE_TIMED_OUT.into(), true))?
+    .map_err(|e| HerdError::internal(format!("Engine preparation stopped: {e}. Restart Herd and try again.")))?;
     let request = Request { config, purpose, replacing };
     Ok(pipeline::check_detailed(ext, Arc::new(resolved?), request).await)
 }
@@ -880,7 +880,7 @@ where
     Stopped: std::future::Future<Output = HerdResult<()>>,
 {
     if slot.lock().await.current.is_some() {
-        return Err(HerdError::Server("Herd's own server is running. Stop it with Stop instead.".into()));
+        return Err(HerdError::conflict("Herd's own server is running. Stop it with Stop instead.".into()));
     }
     stop(sign_in).await
 }
@@ -1065,7 +1065,7 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
         let ticket = match request {
             StopRequest::User { server_id } => {
                 if server_id.is_some_and(|id| slot.current.as_ref().map(|h| h.id) != Some(id)) {
-                    return Err(HerdError::Server("The server changed during the replacement check. Review the current server and try again.".into()));
+                    return Err(HerdError::conflict("The server changed during the replacement check. Review the current server and try again.".into()));
                 }
                 slot.begin_stop()
             }
@@ -1110,7 +1110,7 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
         return Ok(());
     }
     emit_stopping(app, &slot);
-    Err(HerdError::Server(message))
+    Err(HerdError::conflict(message))
 }
 
 /// Sends `server://stopping` with the slot's state, then Herd's log line: the
@@ -1430,7 +1430,7 @@ fn decode_line(raw: &[u8]) -> String {
 /// server's answer for our child's.
 async fn ensure_port_free(host: &str, port: u16) -> HerdResult<()> {
     if port_in_use(host, port).await {
-        return Err(HerdError::Server(port_in_use_message(host, port)));
+        return Err(HerdError::conflict(port_in_use_message(host, port)));
     }
     Ok(())
 }
@@ -1651,8 +1651,92 @@ fn signal_name(signal: i32) -> Option<&'static str> {
 #[cfg(test)]
 pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
+fn engine_start_error(program: &std::path::Path, error: std::io::Error) -> HerdError {
+    use crate::launch_policy::lifecycle::EngineExited;
+    use crate::process::NotCreated;
+    use std::io::ErrorKind;
+
+    let source = error.get_ref();
+    match source.and_then(|cause| cause.downcast_ref::<NotCreated>()) {
+        Some(NotCreated::Executable(cause)) if cause.kind() == ErrorKind::NotFound => {
+            HerdError::dependency(format!(
+                "Cannot start the engine at {}: {cause}. Install the engine or update its path in Settings.",
+                program.display()
+            ))
+        }
+        Some(NotCreated::Executable(cause)) if cause.kind() == ErrorKind::PermissionDenied => {
+            HerdError::io(program, error)
+        }
+        #[cfg(windows)]
+        Some(NotCreated::RetainedChild(_)) => HerdError::conflict(format!(
+            "Cannot start {}: {error}.", program.display()
+        )),
+        Some(NotCreated::Executable(_)) => HerdError::upstream(format!(
+            "Could not launch the engine at {}: {error}. Run Doctor to check the executable and its runtime.",
+            program.display()
+        ), true),
+        _ if source.is_some_and(|cause| cause.is::<EngineExited>()) => HerdError::upstream(format!(
+            "The engine at {} exited during startup: {error}. Run Doctor to check the engine and its runtime.",
+            program.display()
+        ), true),
+        _ => HerdError::internal(format!(
+            "Could not supervise the engine at {}: {error}. Follow any cleanup guidance above, then restart Herd and check the engine in Doctor.",
+            program.display()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn fr10_final_missing_spawn_executable_is_dependency() {
+        use crate::launch_policy::{lifecycle, pipeline::Admitted, Extensions};
+        let _forks = FORKS.read().await;
+        let dir = crate::commands::models::test_dirs::TempDir::new("missing-engine-start");
+        let program = dir.path().join("missing-engine.exe");
+        let admitted = Admitted::for_test(tokio::process::Command::new(&program));
+        let result = lifecycle::start(&Extensions::default(), admitted).await;
+        let Err(lifecycle::StartError::Process(error)) = result else {
+            panic!("expected an operating-system spawn failure");
+        };
+        let error = super::engine_start_error(&program, error);
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "dependency.missing", "{payload}");
+        assert_eq!(payload["error"]["retryable"], false);
+        assert!(error.detail().contains(program.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn fr10_final_engine_supervision_failure_is_internal() {
+        let program = std::path::Path::new("engine-fixture");
+        let error = super::engine_start_error(program, std::io::Error::other("fixture containment failure"));
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "internal", "{payload}");
+        assert_eq!(payload["error"]["retryable"], false);
+        assert!(error.detail().contains("fixture containment failure"));
+        assert!(error.detail().contains("engine-fixture"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fr10_final_retained_engine_blocks_start_as_conflict() {
+        let cause = crate::process::NotCreated::RetainedChild(std::io::Error::other("fixture retained PID"));
+        let program = std::path::Path::new("engine-fixture.exe");
+        let error = super::engine_start_error(program, std::io::Error::other(cause));
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "conflict", "{payload}");
+        assert_eq!(payload["error"]["retryable"], true);
+        assert!(error.detail().contains("fixture retained PID"));
+    }
+    #[tokio::test]
+    async fn fr10_lifecycle_busy_port_is_conflict() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let value = serde_json::to_value(super::ensure_port_free("127.0.0.1", port).await.unwrap_err()).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+    }
+
     use super::*;
 
     /// Answers scripted statuses on sequential connections; returns the port, the most requests open at once, and the request lines.
@@ -2364,10 +2448,10 @@ mod tests {
         let line = line.expect("a timed-out record is logged");
         assert!(line.starts_with(PREFIX) && line.contains("did not answer"), "{line}");
         assert_eq!(last_used_failure(LAST_USED_DEADLINE, || Ok(())).await, None, "a written record logs nothing");
-        let failed = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System("cannot write\nforged".into()))).await.unwrap();
+        let failed = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::internal("cannot write\nforged".into()))).await.unwrap();
         assert!(failed.starts_with(&format!("{PREFIX}cannot write")) && !failed.contains('\n'), "{failed}");
         // The log line is read by a person: a Windows path keeps its single backslashes.
-        let path = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::System(r"cannot write D:\h\presets.json".into()))).await.unwrap();
+        let path = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::internal(r"cannot write D:\h\presets.json".into()))).await.unwrap();
         assert_eq!(path, format!(r"{PREFIX}cannot write D:\h\presets.json"));
     }
 
@@ -2510,7 +2594,7 @@ mod tests {
         let after = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
         assert_eq!(text(check_launch_in(&ext, &slot, &after, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "engine");
         let unsplittable = setup::Setup::new(setup::SetupReads {
-            engine: |_| Err(HerdError::Server("Extra arguments in Settings have an unclosed quote.".into())),
+            engine: |_| Err(HerdError::validation("Extra arguments in Settings have an unclosed quote.".into())),
             ..setup::SetupReads::fine()
         });
         assert!(check_launch_in(&ext, &slot, &unsplittable, &no_sign_in(), config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");

@@ -18,8 +18,9 @@ const available = (serverId = 1): Answer => ({ status: "available", server_id: s
 const render = async (serverId = 1) => { await act(async () => { root.render(<RequestObservations serverId={serverId} />); }); };
 const toggle = async (open: boolean) => { await act(async () => {
   const details = container.querySelector("details")!;
+  const toggled = new Promise<void>(resolve => details.addEventListener("toggle", () => resolve(), { once: true }));
   details.open = open;
-  details.dispatchEvent(new Event("toggle"));
+  await toggled;
 }); };
 const refresh = async () => { await act(async () => { container.querySelector("button")!.click(); }); };
 beforeEach(() => {
@@ -88,6 +89,17 @@ it("hides stale values during Refresh, unavailable replies and errors, then perm
   await refresh();
   await act(async () => { pending[3].finish(available()); });
   expect(container.querySelectorAll("section")).toHaveLength(3);
+});
+
+it("keeps loaded observations when an already-open details sends another toggle", async () => {
+  await render();
+  await toggle(true);
+  await act(async () => { pending[0].finish(available()); });
+  await act(async () => {
+    container.querySelector("details")!.dispatchEvent(new Event("toggle"));
+  });
+  expect(container.querySelectorAll("section")).toHaveLength(3);
+  expect(pending).toHaveLength(1);
 });
 
 it("clears values on generation change and ignores late requests and mismatched server identities", async () => {

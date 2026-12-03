@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{commands::server::ServerConfig, HerdError, HerdResult};
 fn invalid(message: &str) -> HerdError {
-    HerdError::Server(format!("N CPU MoE {message}"))
+    HerdError::validation(format!("N CPU MoE {message}"))
 }
 
 /// Qualified b12110 inputs that can select/download a different primary model,
@@ -77,7 +77,7 @@ fn inputs(
         || inherited(resolved, "LLAMA_ARG_OVERRIDE_TENSOR").is_some_and(|value| !value.is_empty())
     {
         return Err(invalid(
-            "overlaps inherited expert or tensor mappings. Zero does not undo those mappings.",
+            "overlaps inherited expert or tensor mappings. Leave N CPU MoE unset or remove those mappings.",
         ));
     }
     for name in [
@@ -89,7 +89,7 @@ fn inputs(
         "LLAMA_ARG_MODELS_PRESET",
     ] {
         if inherited(resolved, name).is_some_and(|value| !value.is_empty()) {
-            return Err(invalid("cannot verify the selected local model while alternate model sources or router presets are inherited."));
+            return Err(invalid("cannot verify the selected local model while alternate model sources or router presets are inherited. Remove those overrides or leave N CPU MoE unset."));
         }
     }
     let mut model = None;
@@ -98,10 +98,10 @@ fn inputs(
     while at < words.len() {
         let spec = grammar
             .lookup(&words[at])
-            .ok_or_else(|| invalid("cannot verify unknown option boundaries."))?;
+            .ok_or_else(|| invalid("cannot verify unknown option boundaries. Review Extra arguments for options supported by this engine."))?;
         let end = at + 1 + usize::from(spec.arity);
         if end > words.len() {
-            return Err(invalid("cannot verify incomplete option values."));
+            return Err(invalid("cannot verify incomplete option values. Supply the required values or remove those options."));
         }
         let has = |flag: &str| spec.names.iter().any(|name| name == flag);
         if spec.names.iter().any(|name| alternate_model_source(name)) {
@@ -109,13 +109,13 @@ fn inputs(
         }
         if has("--cpu-moe") || has("--override-tensor") || has("--override-kv") {
             return Err(invalid(
-                "overlaps final CPU/tensor mappings or unverified model metadata overrides.",
+                "overlaps final CPU/tensor mappings or unverified model metadata overrides. Leave N CPU MoE unset or remove the overrides.",
             ));
         }
         if has("--n-cpu-moe") {
             seen += 1;
             if spec.arity != 1 || words[at + 1].parse::<i32>() != Ok(count) {
-                return Err(invalid("cannot verify the final layer count."));
+                return Err(invalid("cannot verify the final layer count. Set it through N CPU MoE and remove overlapping arguments."));
             }
         }
         if has("--model") && spec.arity == 1 {
@@ -125,10 +125,10 @@ fn inputs(
     }
     if seen != 1 {
         return Err(invalid(
-            "requires one unambiguous expert placement mapping.",
+            "requires one unambiguous expert placement mapping. Remove overlapping placement arguments.",
         ));
     }
-    model.ok_or_else(|| invalid("requires an explicit selected GGUF model."))
+    model.ok_or_else(|| invalid("requires an explicit GGUF model. Select a local GGUF model in Herd."))
 }
 
 pub(crate) async fn validate(
@@ -147,13 +147,16 @@ pub(crate) async fn validate(
     };
     if resolved.engine != "llamacpp" || count > 512 {
         return Err(invalid(
-            "is unavailable or exceeds the qualified engine's 512-layer maximum.",
+            "is unavailable or exceeds the qualified engine's 512-layer maximum. Clear the option or choose a supported count on a compatible engine.",
         ));
     }
     let grammar = prepared
         .grammar
         .as_deref()
-        .ok_or_else(|| invalid("requires verified engine option grammar."))?;
+        .ok_or_else(|| HerdError::upstream(
+            "N CPU MoE requires verified engine option grammar. Run Doctor or select a compatible engine build.".into(),
+            false,
+        ))?;
     let words = prepared
         .command
         .as_std()
@@ -161,23 +164,42 @@ pub(crate) async fn validate(
         .map(|word| {
             word.to_str()
                 .map(str::to_owned)
-                .ok_or_else(|| invalid("cannot verify engine arguments."))
+                .ok_or_else(|| invalid("cannot verify engine arguments. Use valid UTF-8 for paths and launch options."))
         })
         .collect::<HerdResult<Vec<_>>>()?;
     let model = inputs(resolved, &words, grammar, count)?;
     let layers = tokio::time::timeout_at(
         deadline,
         tokio::task::spawn_blocking(move || {
-            crate::model_context::read_gguf_layer_count(std::path::Path::new(&model))
+            let path = std::path::Path::new(&model);
+            crate::model_context::read_gguf_layer_count(path).map_err(|error| {
+                use std::io::ErrorKind;
+                match error.kind() {
+                    ErrorKind::NotFound => HerdError::not_found(format!(
+                        "The GGUF model at {} was not found. Select an existing model.",
+                        path.display()
+                    )),
+                    ErrorKind::InvalidData | ErrorKind::UnexpectedEof
+                        if error.raw_os_error().is_none() =>
+                    {
+                        invalid("requires complete, unambiguous GGUF layer metadata for the selected model. Select a compatible GGUF or leave N CPU MoE unset.")
+                    }
+                    _ => HerdError::io(path, error),
+                }
+            })
         }),
     )
     .await
-    .map_err(|_| invalid("model metadata check timed out."))?
-    .map_err(|_| invalid("model metadata check stopped."))?
-    .filter(|layers| *layers <= 512)
-    .ok_or_else(|| {
-        invalid("requires complete, unambiguous GGUF layer metadata for the selected model.")
-    })?;
+    .map_err(|_| HerdError::upstream(
+        "N CPU MoE model metadata check timed out. Retry when the model file is available.".into(),
+        true,
+    ))?
+    .map_err(|_| HerdError::internal(
+        "N CPU MoE model metadata check stopped. Retry the launch or restart Herd.".into(),
+    ))??;
+    if layers > 512 {
+        return Err(invalid("requires a model with at most 512 layers. Select a compatible GGUF or leave N CPU MoE unset."));
+    }
     if count as u32 > layers {
         return Err(invalid(
             "exceeds the selected model's layer count. Choose a smaller count.",
@@ -202,6 +224,45 @@ mod tests {
             .to_vec();
         (resolved, grammar, words)
     }
+
+    #[tokio::test]
+    async fn review_round_one_moe_preserves_model_metadata_error_causes() {
+        let dir = crate::commands::models::test_dirs::TempDir::new("moe-metadata-errors");
+        let inaccessible = dir.path().join("directory.gguf");
+        std::fs::create_dir(&inaccessible).unwrap();
+        let malformed = dir.path().join("malformed.gguf");
+        std::fs::write(&malformed, b"GGUF").unwrap();
+        let (resolved, grammar, mut words) = fixture();
+        let mut prepared = super::super::launch::assemble(&resolved);
+        prepared.grammar = Some(std::sync::Arc::new(grammar));
+        let mut cases = Vec::new();
+        for (path, code) in [
+            (dir.path().join("missing.gguf"), "not_found"),
+            (inaccessible, "internal"),
+            (malformed, "validation.failed"),
+        ] {
+            let path = path.to_str().unwrap();
+            words[1] = path.into();
+            let mut command = tokio::process::Command::new("unused-engine");
+            command.args(&words);
+            prepared.command = command;
+            let config = serde_json::from_value(serde_json::json!({
+                "model_path": path, "host": "127.0.0.1", "port": 8080,
+                "advanced": {"n_cpu_moe": 2}
+            }))
+            .unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            let error = validate(&resolved, &prepared, &config, deadline).await.unwrap_err();
+            let envelope = serde_json::to_value(error).unwrap();
+            cases.push((envelope["error"]["code"].clone(), serde_json::json!(code)));
+            if envelope["error"]["code"] == "internal" {
+                assert_eq!(envelope["error"]["details"]["path"], path);
+            }
+        }
+        let (actual, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn alternate_primary_sources_never_borrow_local_model_metadata() {
         let (mut resolved, grammar, words) = fixture();

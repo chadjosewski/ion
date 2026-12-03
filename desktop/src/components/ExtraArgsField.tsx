@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type ExtraArgsCheck, type Resplit } from "../api/tauri";
+import { formatError } from "../lib/errorText";
 
 const QUOTING_HINT =
   "Split like a shell command line: quote a value with spaces, and put JSON in single quotes.";
@@ -8,28 +9,28 @@ const QUOTING_HINT =
 export const EXTRA_ARGS_EXAMPLE =
   `e.g. --alias "Llama 3.3 70B" --chat-template-kwargs '{"enable_thinking":false}'`;
 
-/** The backend's check of `text`: the last answer, or null for a blank value. */
-function useExtraArgsCheck(text: string): ExtraArgsCheck | null {
-  const [check, setCheck] = useState<ExtraArgsCheck | null>(null);
+/** The backend's answer for this input, or null while a check is pending. */
+function useExtraArgsCheck(text: string) {
+  const [result, setResult] = useState<{ text: string } & ({ check: ExtraArgsCheck } | { error: string }) | null>(null);
 
   useEffect(() => {
-    if (text.trim() === "") {
-      setCheck(null);
-      return;
-    }
+    setResult(null);
+    if (text.trim() === "") return;
     let current = true;
     api
       .checkExtraArgs(text)
-      .then((c) => {
-        if (current) setCheck(c);
+      .then((check) => {
+        if (current) setResult({ text, check });
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (current) setResult({ text, error: formatError(e, "Herd checks these arguments at Start.") });
+      });
     return () => {
       current = false;
     };
   }, [text]);
 
-  return check;
+  return result?.text === text ? result : null;
 }
 
 interface Props {
@@ -55,7 +56,9 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
-  const check = useExtraArgsCheck(text);
+  const result = useExtraArgsCheck(text);
+  const check = result && "check" in result ? result.check : null;
+  const validationError = result && "error" in result ? result.error : null;
   const problem = check?.problem ?? null;
   const markedError = !!mark && tone === "error";
 
@@ -81,6 +84,7 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
       <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
         {problem ? `These arguments ${problem}` : QUOTING_HINT}
       </div>
+      {validationError && <div className="mt-1 text-[10px] text-orange-400" role="status">Argument validation unavailable. {validationError}</div>}
       {!problem && mark && <div className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{mark}</div>}
       {!problem && text === saved && check?.resplit && (
         <ResplitWarning subject="this saved value" resplit={check.resplit} />

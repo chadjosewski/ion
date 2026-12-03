@@ -20,16 +20,19 @@ pub fn try_venv_dir() -> HerdResult<Option<PathBuf>> {
 #[cfg(target_os = "macos")]
 pub(crate) fn venv_python() -> HerdResult<PathBuf> {
     let venv_python = try_venv_dir()?
-        .ok_or_else(|| HerdError::System("no home directory".into()))?
+        .ok_or_else(|| HerdError::dependency(
+            "MLX has no Python environment and Herd could not locate your home directory. Set the environment path in Settings.".into(),
+        ))?
         .join("bin/python");
 
-    if !venv_python.exists() {
-        return Err(HerdError::Server(format!(
-            "venv python not found at {}. Run setup first.",
+    match venv_python.try_exists() {
+        Ok(true) => Ok(venv_python),
+        Ok(false) => Err(HerdError::dependency(format!(
+            "venv python not found at {}. Run setup or select an existing MLX Python environment in Settings.",
             venv_python.display()
-        )));
+        ))),
+        Err(error) => Err(HerdError::io(&venv_python, error)),
     }
-    Ok(venv_python)
 }
 
 fn resolve_venv_dir(
@@ -37,17 +40,33 @@ fn resolve_venv_dir(
     home: Option<PathBuf>,
 ) -> HerdResult<Option<PathBuf>> {
     if let Some(dir) = configured {
-        if !dir.is_absolute() || !dir.is_dir() || !dir.join("bin/python").is_file() {
-            return Err(HerdError::System(format!(
-                "configured Python environment is unavailable or has no bin/python: {}. Check its path in Settings; no default environment was used.", dir.display()
+        if !dir.is_absolute() {
+            return Err(HerdError::validation(format!(
+                "The Python environment path {} is relative. Set an absolute environment path in Settings.",
+                dir.display()
             )));
         }
-        fs::read_dir(&dir).map_err(|e| {
-            HerdError::System(format!(
-                "configured Python environment cannot be read: {} ({e})",
+        let missing = || {
+            HerdError::dependency(format!(
+                "The Python environment at {} is unavailable or has no bin/python. Check its path in Settings or run setup.",
                 dir.display()
             ))
+        };
+        let python = dir.join("bin/python");
+        let metadata = fs::metadata(&python).map_err(|error| {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) {
+                missing()
+            } else {
+                HerdError::io(&python, error)
+            }
         })?;
+        if !metadata.is_file() {
+            return Err(missing());
+        }
+        fs::read_dir(&dir).map_err(|error| HerdError::io(&dir, error))?;
         return Ok(Some(dir));
     }
     Ok(home.map(|h| h.join("traveller-referee-env")))
@@ -97,9 +116,25 @@ pub(super) fn advanced_catalog(python: &Path) -> HerdResult<super::advanced::Cat
     }
     let mut cmd = Command::new(python);
     cmd.args(["-I", "-m", "mlx_lm.server", "--help"]);
-    let output = crate::commands::system::run_with_timeout(&mut cmd, Duration::from_secs(10))?
-        .filter(|out| out.status.success())
-        .ok_or_else(|| HerdError::Server("Could not read this MLX server's supported options.".into()))?;
+    let output = crate::commands::system::run_with_timeout(&mut cmd, Duration::from_secs(10))
+        .map_err(|error| {
+            use std::io::ErrorKind;
+            let retryable = matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock);
+            HerdError::upstream(
+                "Could not run Python to read the MLX server's supported options. Run Doctor to check the selected environment.".into(),
+                retryable,
+            )
+        })?
+        .ok_or_else(|| HerdError::upstream(
+            "Reading the MLX server's supported options timed out. Retry discovery or run Doctor if it persists.".into(),
+            true,
+        ))?;
+    if !output.status.success() {
+        return Err(HerdError::upstream(
+            "Could not read this MLX server's supported options. Run Doctor to check the selected Python environment.".into(),
+            false,
+        ));
+    }
     let catalog = super::advanced::Catalog::mlx(&String::from_utf8_lossy(&output.stdout));
     *cache = stamp.map(|key| (key, catalog.clone()));
     Ok(catalog)
@@ -180,8 +215,8 @@ impl InferenceEngine for Mlx {
     /// MLX models are directories containing a config.json.
     fn discover_models(dir: &Path) -> HerdResult<Vec<LocalModel>> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
+        for entry in fs::read_dir(dir).map_err(|error| HerdError::io(dir, error))? {
+            let entry = entry.map_err(|error| HerdError::io(dir, error))?;
             let path = entry.path();
             if !path.is_dir() {
                 continue;

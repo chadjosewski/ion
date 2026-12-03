@@ -7,12 +7,16 @@ import { useAppStore } from "../store/appStore";
 let featuresRequest: Promise<LaunchPolicyFeatures | null> | null = null;
 let featuresValue: LaunchPolicyFeatures | null | undefined;
 
-/** What the registered launch policy providers can do; fixed for the app's run, so asked once.
- *  Once known, pages that open later start with it. */
+/** Capabilities are fixed for the app's run. Cache the first successful answer. */
 export function loadLaunchPolicyFeatures(): Promise<LaunchPolicyFeatures | null> {
-  featuresRequest ??= api.getLaunchPolicyFeatures().catch(() => null).then((value) => {
+  featuresRequest ??= api.getLaunchPolicyFeatures().then((value) => {
     featuresValue = value;
     return value;
+  }, () => {
+    // Unknown capabilities hide optional hints. Backend launch and save checks still apply.
+    // Let a later mount retry the lookup.
+    featuresRequest = null;
+    return null;
   });
   return featuresRequest;
 }
@@ -27,18 +31,31 @@ export function useLaunchPolicyFeatures(): LaunchPolicyFeatures | null {
   return features;
 }
 
-/** The shared Herd-default state, loaded when `enabled` and not yet known, and again after a
- *  Settings save. */
+let defaultsRead: { settingsRevision: number; pathsRevision: number } | null = null;
+
+/** Notice and controls share a pending read for the current Settings and paths revision. */
 export function useHerdDefaults(enabled: boolean) {
   const defaults = useAppStore((s) => s.herdDefaults);
-  const setDefaults = useAppStore((s) => s.setHerdDefaults);
   const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const pathsRevision = useAppStore((s) => s.pathsRevision);
   useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    api.getHerdDefaults().then((value) => { if (current) setDefaults(value); }).catch(() => {});
-    return () => { current = false; };
-  }, [enabled, settingsRevision, setDefaults]);
+    if (!enabled || (defaultsRead?.settingsRevision === settingsRevision && defaultsRead.pathsRevision === pathsRevision)) return;
+    const request = { settingsRevision, pathsRevision };
+    defaultsRead = request;
+    const previous = useAppStore.getState().herdDefaults;
+
+    const finish = (value: HerdDefaults | null) => {
+      if (defaultsRead !== request) return;
+      defaultsRead = null;
+      const state = useAppStore.getState();
+      if (state.settingsRevision !== settingsRevision || state.pathsRevision !== pathsRevision) return;
+      // An action such as Dismiss can publish verified defaults while the read is pending.
+      if (state.herdDefaults !== previous) return;
+      // A failed read clears origin hints until another read verifies them.
+      state.setHerdDefaults(value);
+    };
+    void api.getHerdDefaults().then(finish, () => finish(null));
+  }, [enabled, settingsRevision, pathsRevision]);
   return defaults;
 }
 

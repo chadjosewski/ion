@@ -2,7 +2,7 @@
 //! Existing files are never chmod'ed, repaired, replaced or rotated.
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -12,31 +12,38 @@ use std::sync::{atomic, Mutex};
 use crate::{HerdError, HerdResult};
 
 const NAME: &[u8] = b"engine.key\0";
+const KEY_FILE: &str = "engine.key";
+const DIRECTORY: &str = "credential directory";
 static ACCESS: Mutex<()> = Mutex::new(());
 
-fn problem(message: &str) -> HerdError {
-    HerdError::System(format!("Engine key: {message}"))
+fn unusable_key(reason: &str) -> HerdError {
+    HerdError::dependency(format!(
+        "engine.key {reason}. Inspect it before retrying Start."
+    ))
 }
 
-fn io_problem(operation: &str) -> HerdError {
-    // Neither paths, ownership identifiers nor key contents belong in errors.
-    problem(&format!(
-        "{operation} failed ({})",
-        std::io::Error::last_os_error()
-    ))
+fn access_lock() -> HerdResult<std::sync::MutexGuard<'static, ()>> {
+    ACCESS.lock().map_err(|_| {
+        HerdError::internal("The credential lock is unavailable. Reopen Herd and retry.".into())
+    })
 }
 
 /// Walk with directory fds and O_NOFOLLOW. The engine may later reopen the
 /// returned absolute path, so reject writable/untrusted ancestor directories.
 fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
     if !path.is_absolute() {
-        return Err(problem("credential directory must be absolute"));
+        return Err(HerdError::validation(
+            "The credential directory must use an absolute path. Check your user profile and retry.".into(),
+        ));
     }
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: the literal is NUL-terminated and the resulting fd is owned once.
     let root = unsafe { libc::open(c"/".as_ptr(), flags) };
     if root < 0 {
-        return Err(io_problem("opening the credential directory"));
+        return Err(HerdError::io(
+            Path::new(DIRECTORY),
+            std::io::Error::last_os_error(),
+        ));
     }
     let mut parent = unsafe { File::from_raw_fd(root) };
     let uid = unsafe { libc::geteuid() };
@@ -45,10 +52,14 @@ fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
             if part == Component::RootDir {
                 continue;
             }
-            return Err(problem("credential directory contains traversal"));
+            return Err(HerdError::validation(
+                "The credential directory path contains traversal. Check your user profile and retry.".into(),
+            ));
         };
         let name = CString::new(name.as_bytes())
-            .map_err(|_| problem("credential directory contains NUL"))?;
+            .map_err(|_| HerdError::validation(
+                "The credential directory path contains a null character. Check your user profile and retry.".into(),
+            ))?;
         let mut fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
             if !create {
@@ -58,19 +69,27 @@ fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
             if made < 0
                 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists
             {
-                return Err(io_problem("creating the credential directory"));
+                return Err(HerdError::io(
+                    Path::new(DIRECTORY),
+                    std::io::Error::last_os_error(),
+                ));
             }
             fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
         }
         if fd < 0 {
-            return Err(io_problem(
-                "opening the credential directory without following links",
-            ));
+            let error = std::io::Error::last_os_error();
+            if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                return Err(HerdError::dependency(
+                    "The credential directory path contains a symlink or a component that is not a directory. Inspect the path before retrying Start.".into(),
+                ));
+            }
+            // The logical path omits the user's actual filesystem path from the envelope.
+            return Err(HerdError::io(Path::new(DIRECTORY), error));
         }
         let next = unsafe { File::from_raw_fd(fd) };
         let meta = next
             .metadata()
-            .map_err(|_| problem("credential directory metadata is unavailable"))?;
+            .map_err(|error| HerdError::io(Path::new(DIRECTORY), error))?;
         // Root-owned sticky /tmp is safe for a subsequently owner-only test
         // directory; ordinary group/world-writable parents are not trusted.
         // mode_t is 16-bit on macOS and 32-bit on Linux, so the cast is needed on one.
@@ -80,8 +99,8 @@ fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
             || (meta.uid() != 0 && meta.uid() != uid)
             || (meta.mode() & 0o022 != 0 && !sticky_root)
         {
-            return Err(problem(
-                "credential directory has unsafe ownership or write permissions",
+            return Err(HerdError::dependency(
+                "The credential directory has unsafe ownership or write permissions. Inspect its permissions before retrying Start.".into(),
             ));
         }
         parent = next;
@@ -92,13 +111,15 @@ fn directory(path: &Path, create: bool) -> HerdResult<Option<File>> {
 fn validate(file: &File) -> HerdResult<()> {
     let meta = file
         .metadata()
-        .map_err(|_| problem("credential metadata is unavailable"))?;
+        .map_err(|error| HerdError::io(Path::new(KEY_FILE), error))?;
     if !meta.is_file()
         || meta.nlink() != 1
         || meta.uid() != unsafe { libc::geteuid() }
         || meta.mode() & 0o777 != 0o600
     {
-        return Err(problem("credential must be an owner-only mode-0600 regular file with one link; it was not changed"));
+        return Err(unusable_key(
+            "must be an owner-only mode-0600 regular file with one link",
+        ));
     }
     Ok(())
 }
@@ -122,51 +143,74 @@ fn read_file(parent: &File) -> HerdResult<Option<Secret<64>>> {
         )
     };
     if fd < 0 {
-        return if std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
-            Ok(None)
-        } else {
-            Err(io_problem(
-                "opening the existing credential without following links",
-            ))
+        let error = std::io::Error::last_os_error();
+        return match error.kind() {
+            ErrorKind::NotFound => Ok(None),
+            ErrorKind::PermissionDenied => Err(HerdError::dependency(
+                "The current user cannot read engine.key. Inspect its ownership and mode-0600 permissions before retrying.".into(),
+            )),
+            _ if error.raw_os_error() == Some(libc::ELOOP) => {
+                Err(unusable_key("must be a regular file without symlinks"))
+            }
+            _ => Err(HerdError::io(Path::new(KEY_FILE), error)),
         };
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
     validate(&file)?;
     if file
         .metadata()
-        .map_err(|_| problem("credential metadata is unavailable"))?
+        .map_err(|error| HerdError::io(Path::new(KEY_FILE), error))?
         .len()
         != 64
     {
-        return Err(problem(
-            "credential must contain exactly 64 hexadecimal characters; it was not changed",
+        return Err(unusable_key(
+            "must contain exactly 64 hexadecimal characters",
         ));
     }
     let mut value = Secret([0u8; 64]);
-    file.read_exact(&mut value.0)
-        .map_err(|_| problem("reading the credential failed"))?;
+    #[cfg(test)]
+    BEFORE_KEY_READ.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
+    file.read_exact(&mut value.0).map_err(|error| {
+        if error.kind() == ErrorKind::UnexpectedEof {
+            HerdError::conflict("engine.key changed during the read. Wait for the change to finish, then retry.".into())
+        } else {
+            HerdError::io(Path::new(KEY_FILE), error)
+        }
+    })?;
     validate(&file)?;
     if !value.0.iter().all(u8::is_ascii_hexdigit) {
-        return Err(problem(
-            "existing credential is malformed; it was not changed",
-        ));
+        return Err(unusable_key("contains non-hexadecimal characters"));
     }
     Ok(Some(value))
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_KEY_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
 fn ensure_at(dir: &Path) -> HerdResult<PathBuf> {
-    let _lock = ACCESS
-        .lock()
-        .map_err(|_| problem("credential lock unavailable"))?;
-    let parent =
-        directory(dir, true)?.ok_or_else(|| problem("credential directory unavailable"))?;
-    let path = dir.join("engine.key");
+    let _lock = access_lock()?;
+    let parent = directory(dir, true)?.ok_or_else(|| {
+        HerdError::dependency(
+            "The credential directory is unavailable. Check your user profile and retry.".into(),
+        )
+    })?;
+    let path = dir.join(KEY_FILE);
     if read_file(&parent)?.is_some() {
         return Ok(path);
     }
     let mut random = Secret([0u8; 32]);
     if unsafe { libc::getentropy(random.0.as_mut_ptr().cast(), random.0.len()) } != 0 {
-        return Err(io_problem("the operating-system random generator"));
+        let error = std::io::Error::last_os_error();
+        return Err(HerdError::internal(format!(
+            "The operating-system random generator failed to create a value for engine.key: {error}. Reopen Herd and retry."
+        )));
     }
     let mut value = Secret([0u8; 64]);
     const HEX: &[u8] = b"0123456789abcdef";
@@ -183,27 +227,31 @@ fn ensure_at(dir: &Path) -> HerdResult<PathBuf> {
         )
     };
     if fd < 0 {
-        return if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists
-            && read_file(&parent)?.is_some()
-        {
-            Ok(path)
-        } else {
-            Err(io_problem("creating the owner-only credential"))
-        };
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return if read_file(&parent)?.is_some() {
+                Ok(path)
+            } else {
+                Err(HerdError::conflict(
+                    "engine.key changed during creation. Retry Start.".into(),
+                ))
+            };
+        }
+        return Err(HerdError::io(Path::new(KEY_FILE), error));
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
     validate(&file)?;
     // On failed write, retain the incomplete owner-only file and refuse the
     // next Start. Unix cannot unlink by file handle without a pathname race.
     file.write_all(&value.0).and_then(|_| file.sync_all())
-        .map_err(|_| problem("writing the new credential failed; inspect the incomplete owner-only file before retrying"))?;
+        .map_err(|error| HerdError::internal(format!(
+            "Writing engine.key failed: {error}. Inspect the incomplete owner-only file before retrying."
+        )))?;
     Ok(path)
 }
 
 fn read_at(dir: &Path) -> HerdResult<Option<Secret<64>>> {
-    let _lock = ACCESS
-        .lock()
-        .map_err(|_| problem("credential lock unavailable"))?;
+    let _lock = access_lock()?;
     directory(dir, false)?
         .map(|parent| read_file(&parent))
         .transpose()
@@ -219,7 +267,7 @@ pub(crate) fn read_existing_key() -> HerdResult<Option<String>> {
 }
 pub(crate) fn inspect_key() -> HerdResult<Option<PathBuf>> {
     let dir = crate::paths::local_data_dir()?;
-    Ok(read_at(&dir)?.map(|_| dir.join("engine.key")))
+    Ok(read_at(&dir)?.map(|_| dir.join(KEY_FILE)))
 }
 
 #[cfg(test)]
@@ -228,6 +276,59 @@ mod tests {
     use crate::commands::models::test_dirs::TempDir;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn native_error_credential_redacts_path_and_content() {
+        let temp = TempDir::new("synthetic-private-directory");
+        let dir = temp.path().canonicalize().unwrap();
+        let path = ensure_at(&dir).unwrap();
+        fs::write(path, b"synthetic-private-key-content").unwrap();
+        let error = read_at(&dir)
+            .err()
+            .expect("a malformed credential is unusable");
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "dependency.missing");
+        let serialized = value.to_string();
+        assert!(serialized.contains("engine.key"));
+        assert!(!serialized.contains("synthetic-private-directory"));
+        assert!(!serialized.contains("synthetic-private-key-content"));
+    }
+
+    #[test]
+    fn native_error_key_read_open_reports_unreadable_credential() {
+        // A privileged process can bypass mode-bit read denials.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = TempDir::new("synthetic-private-directory");
+        let dir = temp.path().canonicalize().unwrap();
+        let path = ensure_at(&dir).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+        let error = read_at(&dir).err().expect("read access was denied");
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "dependency.missing");
+        assert!(value.to_string().contains(KEY_FILE));
+        assert!(!value.to_string().contains("synthetic-private-directory"));
+    }
+
+    #[test]
+    fn native_error_key_read_reports_truncation_as_conflict() {
+        let temp = TempDir::new("synthetic-private-directory");
+        let dir = temp.path().canonicalize().unwrap();
+        let path = ensure_at(&dir).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(path).unwrap();
+        BEFORE_KEY_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || writer.set_len(63).unwrap()));
+        });
+        let error = read_at(&dir)
+            .err()
+            .expect("the credential changed during read");
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+        assert!(value.to_string().contains(KEY_FILE));
+        assert!(!value.to_string().contains("synthetic-private-directory"));
+    }
 
     #[test]
     fn creation_is_owner_only_and_existing_value_is_preserved() {

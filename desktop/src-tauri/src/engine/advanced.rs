@@ -68,7 +68,17 @@ pub(crate) struct Catalog {
     fields: BTreeMap<&'static str, Parameter>,
     llama_grammar: Option<Arc<OptionGrammar>>,
     details: BTreeMap<&'static str, AdvancedDetail>,
+    #[cfg(any(not(target_os = "macos"), test))]
+    pub(super) placement_failure: Option<HerdError>,
 }
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) const QUALIFIED_PLACEMENT_OPTIONS: [(&str, &str); 4] = [
+    ("devices", "--device"),
+    ("tensor_split", "--tensor-split"),
+    ("main_gpu", "--main-gpu"),
+    ("n_cpu_moe", "--n-cpu-moe"),
+];
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct AdvancedDetail {
@@ -193,7 +203,7 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
 ];
 
 fn invalid(field: &str, message: &str) -> HerdError {
-    HerdError::Server(format!("Advanced option {field} {message}"))
+    HerdError::validation(format!("Advanced option {field} {message}"))
 }
 
 /// Only inspect the definition and its wrapped description. Examples in other
@@ -217,12 +227,7 @@ impl Catalog {
         if !qualified {
             return;
         }
-        for (key, flag) in [
-            ("devices", "--device"),
-            ("tensor_split", "--tensor-split"),
-            ("main_gpu", "--main-gpu"),
-            ("n_cpu_moe", "--n-cpu-moe"),
-        ] {
+        for (key, flag) in QUALIFIED_PLACEMENT_OPTIONS {
             let Some(spec) = self
                 .llama_grammar
                 .as_ref()
@@ -684,7 +689,7 @@ impl AdvancedOptions {
                     || super::moe::alternate_model_source(flag)
                     || matches!(flag.as_str(), "--cpu-moe" | "-cmoe" | "--override-kv")
             }) {
-                return Err(invalid("n_cpu_moe", "conflicts with Extra arguments placement, metadata overrides, or alternate model sources."));
+                return Err(invalid("n_cpu_moe", "conflicts with Extra arguments placement, metadata overrides, or alternate model sources. Remove the overlapping arguments or clear this option."));
             }
         }
 
@@ -693,9 +698,21 @@ impl AdvancedOptions {
             let param = catalog
                 .fields
                 .get(key)
-                .ok_or_else(|| invalid(key, "is unavailable for this engine build."))?;
+                .ok_or_else(|| {
+                    #[cfg(any(not(target_os = "macos"), test))]
+                    if let (Some(error), Some(grammar)) =
+                        (&catalog.placement_failure, &catalog.llama_grammar)
+                    {
+                        if QUALIFIED_PLACEMENT_OPTIONS.iter().any(|(field, flag)| {
+                            *field == key && grammar.lookup(flag).is_some_and(|spec| spec.arity == 1)
+                        }) {
+                            return error.clone();
+                        }
+                    }
+                    invalid(key, "is unavailable for this engine build. Clear the option or select a compatible engine build.")
+                })?;
             if !valid || (!param.values.is_empty() && !param.values.contains(&value)) {
-                return Err(invalid(key, "has an unsupported value."));
+                return Err(invalid(key, "has an unsupported value. Choose a value offered by this engine build."));
             }
             for (source, list) in ["Settings", "this launch"].into_iter().zip(&extra_flags) {
                 for flag in list {
@@ -705,7 +722,7 @@ impl AdvancedOptions {
                     {
                         return Err(invalid(
                             key,
-                            &format!("also appears in Extra arguments in {source}."),
+                            &format!("also appears in Extra arguments in {source}. Remove one of the settings."),
                         ));
                     }
                 }
@@ -916,7 +933,14 @@ async fn active_catalog() -> HerdResult<Catalog> {
         Ok(catalog)
     })
     .await
-    .map_err(|e| HerdError::System(format!("Engine option discovery stopped: {e}")))?
+    .map_err(|error| {
+        let message = "Engine option discovery stopped. Retry discovery or restart Herd.".into();
+        if error.is_cancelled() {
+            HerdError::upstream(message, true)
+        } else {
+            HerdError::internal(message)
+        }
+    })?
 }
 
 #[tauri::command]
@@ -1173,6 +1197,35 @@ mod tests {
             ..Default::default()
         }
         .needs_placement_check());
+    }
+
+    #[test]
+    fn review_round_one_qualification_keeps_the_cached_cause_for_affected_fields() {
+        let mut catalog = llama_catalog(HELP);
+        let settings = [&[][..], &[][..]];
+        let fields = [
+            serde_json::json!({"devices":["none"]}),
+            serde_json::json!({"tensor_split":[1.0]}),
+            serde_json::json!({"main_gpu":0}),
+            serde_json::json!({"n_cpu_moe":2}),
+        ];
+        let timeout = "Reading the engine build timed out. Retry discovery.";
+        for value in fields {
+            let options: AdvancedOptions = serde_json::from_value(value).unwrap();
+            catalog.placement_failure = None;
+            let unavailable = serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
+            assert_eq!(unavailable["error"]["code"], "validation.failed");
+            catalog.placement_failure = Some(HerdError::upstream(timeout.into(), true));
+            let failed = serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
+            assert_eq!(failed["error"]["code"], "upstream.unavailable");
+            assert_eq!(failed["error"]["retryable"], true);
+            assert_eq!(failed["error"]["message"], timeout);
+        }
+        let unaffected = AdvancedOptions {
+            flash_attention: Some("auto".into()),
+            ..Default::default()
+        };
+        assert!(unaffected.words(&catalog, settings).is_ok());
     }
 
     #[test]

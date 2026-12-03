@@ -38,7 +38,7 @@ const UNREADABLE: &str = "Herd could not read the sign-in task's server just now
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn unreadable() -> HerdError {
-    HerdError::Server(UNREADABLE.into())
+    HerdError::internal(UNREADABLE.into())
 }
 
 /// The sign-in task's engine, as Herd recognised it.
@@ -293,14 +293,14 @@ pub(crate) async fn stop(sign_in: &SignIn) -> HerdResult<()> {
         .map(|(host, port)| (host.as_str(), *port))
         .or(engine.as_ref().map(|engine| (engine.host.as_str(), engine.port)))
         .map_or_else(|| "its address".to_owned(), |(host, port)| host_port(host, port));
-    Err(HerdError::Server(format!(
+    Err(HerdError::conflict(format!(
         "Herd stopped the sign-in task, but {endpoint} is still in use. Check again in a moment."
     )))
 }
 
 #[cfg(not(windows))]
 pub(crate) async fn stop(_sign_in: &SignIn) -> HerdResult<()> {
-    Err(HerdError::Server("Herd recognises the sign-in task's server only on Windows.".into()))
+    Err(HerdError::validation("Herd recognises the sign-in task's server only on Windows. Use this platform's auto-start controls instead.".into()))
 }
 
 /// The reads behind `current()` and `stop`, each on a blocking thread.

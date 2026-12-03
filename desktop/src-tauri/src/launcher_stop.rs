@@ -42,13 +42,11 @@ pub(crate) const SIGNAL_ACCESS: u32 = 0x0002_0002;
 const ACCESS_ALLOWED_ACE_KIND: u8 = 0; // ACCESS_ALLOWED_ACE_TYPE in winnt.h.
 const SIGNALLED_RETRY_WAIT: Duration = Duration::from_secs(1);
 
-fn problem(message: &str) -> HerdError {
-    HerdError::System(format!("Launcher stop: {message}"))
-}
-
 fn windows_error(operation: &str, code: u32) -> HerdError {
     // Never include the SID or the event name in an error.
-    problem(&format!("{operation} failed (Windows error {code})"))
+    HerdError::internal(format!(
+        "{operation} failed (Windows error {code}). Check the current user's Windows session and retry."
+    ))
 }
 
 fn last_error(operation: &str) -> HerdError {
@@ -56,13 +54,18 @@ fn last_error(operation: &str) -> HerdError {
 }
 
 fn untrusted() -> HerdError {
-    problem("the launcher stop event is not this user's protected event")
+    HerdError::conflict(
+        "Another process owns or controls the Herd launcher stop event. Close the conflicting process or sign out and back in, then retry.".into(),
+    )
 }
 
 fn wide(name: &str) -> HerdResult<Vec<u16>> {
     let mut value: Vec<u16> = name.encode_utf16().collect();
     if value.contains(&0) {
-        return Err(problem("the event name contains a null character"));
+        return Err(HerdError::validation(
+            "A launcher stop event name cannot contain a null character. Remove it and retry."
+                .into(),
+        ));
     }
     value.push(0);
     Ok(value)
@@ -95,8 +98,11 @@ impl StopEvent {
         // The signalled handle is closed; give the stop that is still being
         // delivered time to release the object, then try once more.
         std::thread::sleep(SIGNALLED_RETRY_WAIT);
-        Self::create_once(&name, &descriptor, &user)?
-            .ok_or_else(|| problem("a stop is still in progress"))
+        Self::create_once(&name, &descriptor, &user)?.ok_or_else(|| {
+            HerdError::conflict(
+                "A launcher stop is still in progress. Wait for it to finish, then retry.".into(),
+            )
+        })
     }
 
     /// `None` when an existing event is still signalled.
@@ -155,7 +161,11 @@ impl StopEvent {
                 }
                 // Returning drops the event handle at once.
             })
-            .map_err(|_| problem("cannot start the stop watch thread"))?;
+            .map_err(|error| {
+                HerdError::internal(format!(
+                    "Cannot start the launcher stop watch thread: {error}. Reopen Herd and retry."
+                ))
+            })?;
         Ok(StopWatch {
             quit,
             thread: Some(thread),
@@ -303,6 +313,17 @@ pub(crate) fn test_event_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_error_stop_event_validation_and_ownership() {
+        let invalid_name = wide("synthetic-private-event\0").unwrap_err();
+        let value = serde_json::to_value(invalid_name).unwrap();
+        assert_eq!(value["error"]["code"], "validation.failed");
+        assert!(!value.to_string().contains("synthetic-private-event"));
+        let value = serde_json::to_value(untrusted()).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+    }
 
     #[test]
     fn the_stop_event_is_session_local_and_named_for_one_user() {

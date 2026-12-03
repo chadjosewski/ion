@@ -156,6 +156,7 @@ export function Home(): JSX.Element {
   const [defaults, setDefaults] = useState<{ host: string; port: number } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [defaultsError, setDefaultsError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const loadRequest = useRef(0);
 
@@ -206,8 +207,16 @@ export function Home(): JSX.Element {
   useEffect(() => {
     let current = true;
     api.getSettings()
-      .then((settings) => { if (current) setDefaults({ host: settings.default_host, port: settings.default_port }); })
-      .catch(() => { if (current) setDefaults((known) => known ?? FALLBACK_DEFAULTS); });
+      .then((settings) => {
+        if (!current) return;
+        setDefaults({ host: settings.default_host, port: settings.default_port });
+        setDefaultsError(null);
+      })
+      .catch((e) => {
+        if (!current) return;
+        setDefaults((known) => known ?? FALLBACK_DEFAULTS);
+        setDefaultsError(`Default server address unavailable. ${errorText(e, "Check the address in Options before starting.")}`);
+      });
     return () => { current = false; };
   }, [settingsRevision, pathsRevision]);
 
@@ -246,7 +255,8 @@ export function Home(): JSX.Element {
     try {
       answer = await api.signInServer();
     } catch {
-      answer = null;
+      // An unreadable sign-in record leaves its ownership unknown. Polling retries, and
+      // the backend still checks server ownership and admission before acting.
     }
     if (request !== signInRequest.current) return;
     setSignIn(signInShown(useAppStore.getState().server, answer));
@@ -268,6 +278,7 @@ export function Home(): JSX.Element {
     void poll();
     return () => {
       cancelled = true;
+      signInRequest.current += 1;
       if (timer !== null) clearTimeout(timer);
     };
   }, [slotBusy, ownServer, readSignIn]);
@@ -397,7 +408,7 @@ export function Home(): JSX.Element {
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
   const totalBytes = [...models, ...incomplete].reduce((sum, m) => sum + m.size_bytes, 0);
-  const shownError = [loadError, catalogError].filter(Boolean).join(" ");
+  const shownError = [loadError, defaultsError, catalogError].filter(Boolean).join(" ");
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 px-8 py-6">

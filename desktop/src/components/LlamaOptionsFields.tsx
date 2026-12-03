@@ -39,7 +39,10 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
 
   useEffect(() => {
     let current = true;
-    api.getSettings().then((settings) => { if (current) setDefaults(settings); }).catch(() => {});
+    api.getSettings().then((settings) => { if (current) setDefaults(settings); }).catch(() => {
+      // Use generic placeholders when Settings cannot be read. Start still resolves blank fields.
+      if (current) setDefaults(null);
+    });
     return () => { current = false; };
   }, [settingsRevision, pathsRevision]);
 

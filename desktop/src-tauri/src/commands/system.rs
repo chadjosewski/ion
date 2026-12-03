@@ -93,7 +93,7 @@ pub async fn get_hardware_info() -> HerdResult<HardwareInfo> {
     // commands on the main thread, so this one is async and blocks elsewhere.
     tokio::task::spawn_blocking(hardware_info)
         .await
-        .map_err(|e| HerdError::System(format!("hardware detection stopped: {e}")))?
+        .map_err(|e| HerdError::internal(format!("Hardware detection stopped: {e}. Run Doctor again or restart Herd.")))?
 }
 
 /// Blocking: the doctor calls it from its own blocking task.
