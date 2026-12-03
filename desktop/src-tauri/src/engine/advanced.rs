@@ -45,6 +45,10 @@ pub struct AdvancedOptions {
     pub context_checkpoints: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_strings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_unified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_unified_per_slot: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -171,6 +175,7 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("cache_ram_mib", "--cache-ram"),
     ("context_checkpoints", "--ctx-checkpoints"),
     ("stop_strings", "--reverse-prompt"),
+    ("kv_unified_per_slot", "--kv-unified-per-slot"),
 ];
 
 fn invalid(field: &str, message: &str) -> HerdError {
@@ -291,6 +296,28 @@ impl Catalog {
                 );
             }
         }
+        if let (Some(enabled), Some(disabled)) = (
+            grammar
+                .lookup("--kv-unified")
+                .filter(|spec| spec.arity == 0),
+            grammar
+                .lookup("--no-kv-unified")
+                .filter(|spec| spec.arity == 0),
+        ) {
+            let mut aliases = enabled.names.clone();
+            aliases.extend(disabled.names.iter().cloned());
+            aliases.sort();
+            aliases.dedup();
+            catalog.fields.insert(
+                "kv_unified",
+                Parameter {
+                    flag: "--kv-unified".into(),
+                    aliases,
+                    values: vec!["true".into(), "false".into()],
+                    switch: true,
+                },
+            );
+        }
         catalog.details = catalog
             .fields
             .iter()
@@ -409,7 +436,16 @@ impl AdvancedOptions {
                     }
                 }
             }
-            if param.flag.is_empty() {
+            if key == "kv_unified" {
+                words.push(
+                    if value == "true" {
+                        "--kv-unified"
+                    } else {
+                        "--no-kv-unified"
+                    }
+                    .into(),
+                );
+            } else if param.flag.is_empty() {
                 words.push(format!("--{value}"));
             } else {
                 words.push(param.flag.clone());
@@ -435,7 +471,7 @@ impl AdvancedOptions {
             add("cache_type_v", v.clone(), true)?;
         }
         if let Some(v) = self.parallel {
-            add("parallel", v.to_string(), v == -1 || v > 0)?;
+            add("parallel", v.to_string(), v != 0)?;
         }
         if let Some(v) = &self.load_mode {
             add("load_mode", v.clone(), true)?;
@@ -493,6 +529,12 @@ impl AdvancedOptions {
             for stop in stops {
                 add("stop_strings", stop.clone(), !stop.contains('\0'))?;
             }
+        }
+        if let Some(value) = self.kv_unified {
+            add("kv_unified", value.to_string(), true)?;
+        }
+        if let Some(value) = self.kv_unified_per_slot {
+            add("kv_unified_per_slot", value.to_string(), true)?;
         }
         Ok(words)
     }
@@ -765,6 +807,54 @@ mod tests {
         assert!(nul.words(&catalog, [&[], &[]]).is_err());
     }
 
+    #[test]
+    fn unified_kv_preserves_false_and_requires_both_switches() {
+        let catalog = llama_catalog(HELP);
+        for (value, flag) in [(true, "--kv-unified"), (false, "--no-kv-unified")] {
+            let options = AdvancedOptions {
+                kv_unified: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(options.words(&catalog, [&[], &[]]).unwrap(), [flag]);
+            assert_eq!(serde_json::to_value(&options).unwrap()["kv_unified"], value);
+            for alias in ["--kv-unified", "--no-kv-unified", "-kvu", "-no-kvu"] {
+                assert!(options.words(&catalog, [&[], &[alias.into()]]).is_err());
+            }
+            assert!(options
+                .words(&Catalog::mlx("  --temp TEMP  Temperature"), [&[], &[]])
+                .is_err());
+        }
+        let incomplete = HELP.replace(", -no-kvu, --no-kv-unified", "");
+        assert!(!llama_catalog(&incomplete).fields.contains_key("kv_unified"));
+        assert!(AdvancedOptions::default()
+            .words(&catalog, [&[], &[]])
+            .unwrap()
+            .is_empty());
+        for value in [i32::MIN, -1, 0, 1, i32::MAX] {
+            let options = AdvancedOptions {
+                kv_unified_per_slot: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--kv-unified-per-slot".to_string(), value.to_string()]
+            );
+            assert!(options
+                .words(&catalog, [&["--kv-unified-per-slot=32".into()], &[]])
+                .is_err());
+        }
+        for value in [i32::MIN, -2, -1, 1, i32::MAX] {
+            let options = AdvancedOptions {
+                parallel: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--parallel".to_string(), value.to_string()]
+            );
+        }
+    }
+
     fn llama_catalog(help: &str) -> Catalog {
         Catalog::llama(help, Arc::new(OptionGrammar::from_help(help).unwrap()))
     }
@@ -773,7 +863,7 @@ mod tests {
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 19);
+        assert_eq!(catalog.fields.len(), 21);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]

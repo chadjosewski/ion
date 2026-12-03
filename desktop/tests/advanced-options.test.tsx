@@ -24,6 +24,7 @@ async function renderFields(caps: AdvancedCapabilities, initial?: AdvancedOption
   const get = vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue(caps);
   vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({
     temperature: { description: "Controls randomness.", server_default: "0.8", source: "engine_default", needs_restart: true },
+    kv_unified: { description: "Use a shared context cache.", server_default: null, source: "engine_default", needs_restart: true },
   });
   const changed = vi.fn();
   function Form() {
@@ -82,6 +83,9 @@ it("retains invalid drafts, gates saving and accepts zero or decimal values with
   await edit("top_p", "0.9");
   await edit("parallel", "-1");
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0, top_p: 0.9, parallel: -1 });
+  await edit("parallel", "-2147483648");
+  expect(changed).toHaveBeenLastCalledWith({ temperature: 0, top_p: 0.9, parallel: -2147483648 });
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
 });
 
 it("can clear saved overrides unsupported by the current engine without losing its supported values", async () => {
@@ -112,7 +116,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(19);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(21);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -200,4 +204,40 @@ it("preserves exact stop strings while adding, removing and resetting overrides"
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" line 1\nline 2 "] });
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Reset Stop strings override"]')!.click());
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5 });
+});
+
+it("keeps unified cache inheritance distinct from explicit off and resets only that override", async () => {
+  const changed = await renderFields({ kv_unified: ["true", "false"], kv_unified_per_slot: [] }, { kv_unified_per_slot: 4096 });
+  expect(container.querySelector<HTMLSelectElement>("#advanced-kv_unified")!.value).toBe("");
+  expect(container.textContent).toContain("Use a shared context cache.");
+  expect(container.textContent).toContain("Automatic slot selection can enable the unified cache even when Off is requested.");
+  await edit("kv_unified", "false");
+  expect(changed).toHaveBeenLastCalledWith({ kv_unified: false, kv_unified_per_slot: 4096 });
+  await edit("kv_unified", "true");
+  expect(changed).toHaveBeenLastCalledWith({ kv_unified: true, kv_unified_per_slot: 4096 });
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Unified context cache override"]')!.click());
+  expect(changed).toHaveBeenLastCalledWith({ kv_unified_per_slot: 4096 });
+  expect(container.querySelector<HTMLSelectElement>("#advanced-kv_unified")!.value).toBe("");
+});
+
+it("preserves signed per-slot sentinels and rejects values outside the engine integer range", async () => {
+  const changed = await renderFields({ kv_unified_per_slot: [] });
+  for (const value of ["-2147483648", "0", "2147483647"]) {
+    await edit("kv_unified_per_slot", value);
+    expect(changed).toHaveBeenLastCalledWith({ kv_unified_per_slot: Number(value) });
+    expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+  }
+  for (const value of ["-2147483649", "2147483648", "1.5"]) {
+    await edit("kv_unified_per_slot", value);
+    expect(container.querySelector("#advanced-kv_unified_per_slot")!.getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(true);
+  }
+});
+
+it("shows unsupported explicit false without dropping its value", async () => {
+  const changed = await renderFields({}, { kv_unified: false, kv_unified_per_slot: 4096 });
+  expect(container.querySelector<HTMLInputElement>("#advanced-kv_unified")!.disabled).toBe(true);
+  expect(container.querySelector<HTMLInputElement>("#advanced-kv_unified")!.value).toBe("Off");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Context per slot override"]')!.click());
+  expect(changed).toHaveBeenLastCalledWith({ kv_unified: false });
 });

@@ -11,6 +11,7 @@ use crate::HerdResult;
 use launch::{ResolveOptions, Resolved};
 
 pub(crate) mod advanced;
+pub(crate) mod context_pool;
 pub(crate) mod arguments;
 pub(crate) mod launch;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX's resolve splits its Extra arguments

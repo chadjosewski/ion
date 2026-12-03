@@ -27,7 +27,9 @@ const groups: { title: string; fields: Field[] }[] = [
       { key: "cache_type_v", help: "Storage format for cached attention values.", label: "V cache type" },
       { key: "cache_ram_mib", help: "Memory available for cached prompts, in MiB. Use -1 for unlimited cache memory.", label: "Prompt cache memory (MiB)", bounds: { min: -1, max: I32_MAX } },
       { key: "context_checkpoints", help: "Maximum context checkpoints retained for prompt reuse. Zero or negative values disable checkpoints.", label: "Context checkpoints", bounds: { min: -2147483648, max: I32_MAX } },
-      { key: "parallel", help: "Concurrent slots. Use -1 for automatic selection.", label: "Parallel slots", bounds: { min: -1, max: I32_MAX, excludeZero: true } },
+      { key: "parallel", help: "Concurrent slots. Negative values select automatic concurrency; the usual automatic value is -1.", label: "Parallel slots", bounds: { min: -2147483648, max: I32_MAX, excludeZero: true } },
+      { key: "kv_unified", help: "Shares the context cache across conversations. Automatic slot selection can enable this even when Off is requested.", label: "Unified context cache" },
+      { key: "kv_unified_per_slot", help: "Maximum context for each conversation. Positive values cap each slot; zero or negative values leave this cap unset. Actual capacity also depends on the context pool and model.", label: "Context per slot", bounds: { min: -2147483648, max: I32_MAX } },
       { key: "load_mode", help: "How model weights are read into memory.", label: "Load mode" },
     ],
   },
@@ -77,7 +79,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
     return () => { active = false; };
   }, [requested, attempt]);
 
-  function change(key: Key, next: string | number | string[] | null) {
+  function change(key: Key, next: string | number | boolean | string[] | null) {
     const fields = { ...value };
     if (next === null) delete fields[key];
     else Object.assign(fields, { [key]: next });
@@ -134,7 +136,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                     <div key={key}>
                       <label htmlFor={id} className="mb-1.5 block text-[11px] text-zinc-400">{label}</label>
                       {!supported ? (
-                        <input id={id} value={current ?? ""} disabled readOnly aria-describedby={descriptionId}
+                        <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
                       ) : key === "stop_strings" ? (
                         <div id={id} role="group" aria-label={label} aria-describedby={descriptionId}>
@@ -152,12 +154,20 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                             onClick={() => change(key, [...(Array.isArray(current) ? current : []), ""])}
                             className="text-xs text-zinc-400 underline">Add stop string</button>
                         </div>
+                      ) : key === "kv_unified" ? (
+                        <select id={id} aria-describedby={descriptionId} value={current === undefined ? "" : String(current)} disabled={disabled}
+                          onChange={event => change(key, event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
+                          <option value="">No preset override</option>
+                          <option value="true">On</option>
+                          <option value="false">Off</option>
+                        </select>
                       ) : bounds ? (
                         <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
                           onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
                           placeholder="No preset override" />
                       ) : (
-                        <select id={id} aria-describedby={descriptionId} value={current ?? ""} disabled={disabled}
+                        <select id={id} aria-describedby={descriptionId} value={typeof current === "boolean" ? String(current) : current ?? ""} disabled={disabled}
                           onChange={event => change(key, event.currentTarget.value || null)}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
                           <option value="">No preset override</option>
@@ -170,6 +180,9 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                       <p id={descriptionId} className="mt-1 text-[11px] text-zinc-400">
                         {supported ? (details[key]?.description || help) : "The selected engine does not advertise support for this setting."}
                       </p>
+                      {supported && key === "kv_unified" && <p className="mt-1 text-[11px] text-zinc-400">
+                        Automatic slot selection can enable the unified cache even when Off is requested.
+                      </p>}
                       {supported && <p className="mt-1 text-[11px] text-zinc-500">
                         Engine default: {details[key]?.server_default ?? "unavailable"}
                       </p>}

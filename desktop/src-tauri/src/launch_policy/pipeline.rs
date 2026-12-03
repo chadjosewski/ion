@@ -38,6 +38,9 @@ use super::{Admission, LaunchAdvisor, Provider, RuntimeWatch, WatchContext, Watc
 #[cfg(test)]
 use std::time::Duration;
 
+#[cfg(test)]
+mod context_pool_tests;
+
 /// The most proposals one advisor's answer, and all the advisors' answers
 /// once equal proposals count once, may hold.
 const MAX_PROPOSALS: usize = 32;
@@ -728,23 +731,29 @@ async fn proposed_launch(
     }
     let base = assemble(resolved);
     let base_view = launch_view(resolved, request, base.record.clone(), deadline);
-    if ext.advisors.is_empty() {
-        return Ok(Proposed { prepared: base, view: base_view, shown: Vec::new() });
-    }
-    // Advisors may preview their proposals on exactly this launch.
-    let advised = Arc::new(Arc::unwrap_or_clone(base_view).with_assembly(Arc::clone(resolved)));
-    let proposals = propose(ext, advised, deadline).await?;
-    let applied = assemble_with(resolved, &proposals).map_err(|error| {
-        // The extension is not to blame for a --help that failed.
-        if error.why == NO_OPTION_LIST {
-            option_list_unavailable()
-        } else {
-            proposal_rejected(&error)
-        }
+    let (prepared, shown) = if ext.advisors.is_empty() {
+        (base, Vec::new())
+    } else {
+        // Advisors may preview their proposals on exactly this launch.
+        let advised = Arc::new(Arc::unwrap_or_clone(base_view).with_assembly(Arc::clone(resolved)));
+        let proposals = propose(ext, advised, deadline).await?;
+        let applied = assemble_with(resolved, &proposals).map_err(|error| {
+            // The extension is not to blame for a --help that failed.
+            if error.why == NO_OPTION_LIST {
+                option_list_unavailable()
+            } else {
+                proposal_rejected(&error)
+            }
+        })?;
+        let shown = shown_proposals(resolved, &proposals, &applied);
+        (applied, shown)
+    };
+    crate::engine::context_pool::validate(resolved, &prepared, &request.config).map_err(|error| {
+        let text = error.to_string();
+        Decision::refuse(text.clone()).with_finding(super::Finding::new("engine", text))
     })?;
-    let view = launch_view(resolved, request, applied.record.clone(), deadline);
-    let shown = shown_proposals(resolved, &proposals, &applied);
-    Ok(Proposed { prepared: applied, view, shown })
+    let view = launch_view(resolved, request, prepared.record.clone(), deadline);
+    Ok(Proposed { prepared, view, shown })
 }
 
 /// What providers see of `request`'s launch when Herd would start `record`.

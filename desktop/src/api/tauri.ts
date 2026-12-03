@@ -83,6 +83,8 @@ export interface AdvancedOptions {
   cache_type_k?: string;
   cache_type_v?: string;
   parallel?: number;
+  kv_unified?: boolean;
+  kv_unified_per_slot?: number;
   load_mode?: string;
   temperature?: number;
   top_p?: number;
