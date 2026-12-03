@@ -1221,6 +1221,21 @@ pub(crate) enum ReadyEnd {
     Superseded,
     /// The deadline passed.
     GaveUp,
+    /// No HTTP client could be built, so no probe was sent.
+    ClientUnavailable,
+}
+
+/// A late probe must not report a failure against a stopped/replaced server.
+fn readiness_failure_event(end: &ReadyEnd, id: u64, slot: &ServerSlot) -> Option<LogEvent> {
+    if !slot.is_starting(id) {
+        return None;
+    }
+    let message = match end {
+        ReadyEnd::GaveUp => "Readiness checks gave up before the server became ready. Check the server log and Doctor for engine or model errors, then stop and start the server to retry.",
+        ReadyEnd::ClientUnavailable => "Readiness checks could not initialize the HTTP client. Stop the server, restart Herd and try again; if this repeats, check Doctor and the server log.",
+        _ => return None,
+    };
+    Some(server_log::herd_event(Some(id), message))
 }
 
 /// The one-token request that proves a model serves.
@@ -1236,19 +1251,35 @@ async fn wait_until_ready<S, F>(
     model: &str,
     backoff: &[Duration],
     deadline: tokio::time::Instant,
+    still_starting: S,
+) -> ReadyEnd
+where
+    S: FnMut() -> F,
+    F: std::future::Future<Output = bool>,
+{
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    wait_until_ready_with_client(client, readiness, base, model, backoff, deadline, still_starting).await
+}
+
+async fn wait_until_ready_with_client<S, F>(
+    client: Result<reqwest::Client, reqwest::Error>,
+    readiness: Readiness,
+    base: &str,
+    model: &str,
+    backoff: &[Duration],
+    deadline: tokio::time::Instant,
     mut still_starting: S,
 ) -> ReadyEnd
 where
     S: FnMut() -> F,
     F: std::future::Future<Output = bool>,
 {
-    let client = match reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match client {
         Ok(c) => c,
-        Err(_) => return ReadyEnd::GaveUp,
+        Err(_) => return ReadyEnd::ClientUnavailable,
     };
     let probing = async {
         let mut round = 0usize;
@@ -1341,7 +1372,13 @@ fn spawn_readiness_probe(
                 let reason = crate::launch_policy::decision::engine_cannot_serve();
                 let _ = stop_with(&app, &app.state::<AppState>(), StopRequest::Policy { id, reason }).await;
             }
-            ReadyEnd::Superseded | ReadyEnd::GaveUp => {}
+            ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
+                let slot = slot.lock().await;
+                if let Some(event) = readiness_failure_event(&end, id, &slot) {
+                    server_log::push(&app, event);
+                }
+            }
+            ReadyEnd::Superseded => {}
         }
     });
 }
@@ -1693,6 +1730,67 @@ mod tests {
             std::future::pending::<bool>,
         )).await.expect("a blocked server check outlived the readiness deadline");
         assert!(matches!(end, ReadyEnd::GaveUp));
+    }
+
+    #[tokio::test]
+    async fn readiness_timeout_logs_an_action_for_the_current_generation() {
+        let _no_forks = FORKS.write().await;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let end = tokio::time::timeout(Duration::from_secs(3), wait_until_ready(
+            Readiness::Get("/health"), &format!("http://127.0.0.1:{port}"), "m", &[],
+            tokio::time::Instant::now() + Duration::from_secs(1), || async { true },
+        )).await.expect("closed-port readiness exceeded its bound");
+        assert!(matches!(end, ReadyEnd::GaveUp));
+        let (slot, mut kill_rx, _exited) = running_slot();
+        let mut slot = slot.lock().await;
+        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
+        let before = serde_json::to_value(slot.snapshot()).unwrap();
+        let log = server_log::LogBuffer::default();
+        log.push(readiness_failure_event(&end, 7, &slot).expect("readiness timeout must be logged"));
+        let lines = log.snapshot();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].id, Some(7));
+        assert!(lines[0].message.starts_with("[herd] ") && lines[0].message.contains("gave up"));
+        assert!(lines[0].message.contains("Check the server log") && lines[0].message.contains("stop and start"));
+        assert_eq!(serde_json::to_value(slot.snapshot()).unwrap(), before);
+        assert!(matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn readiness_client_failure_reports_initialization_instead_of_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = reqwest::Client::builder().user_agent("\n").build();
+        assert!(client.is_err(), "exercise the real HTTP client builder failure");
+        let end = tokio::time::timeout(Duration::from_secs(1), wait_until_ready_with_client(
+            client, Readiness::Get("/health"), &format!("http://127.0.0.1:{port}"), "m", &[],
+            tokio::time::Instant::now() + Duration::from_secs(30), || async { true },
+        )).await.expect("client construction failure must return immediately");
+        assert!(tokio::time::timeout(Duration::from_millis(20), listener.accept()).await.is_err(),
+            "no request is made after client construction fails");
+        let (slot, _kill_rx, _exited) = running_slot();
+        let mut slot = slot.lock().await;
+        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
+        let event = readiness_failure_event(&end, 7, &slot).expect("client failure must be logged");
+        assert_eq!(event.id, Some(7));
+        assert!(event.message.starts_with("[herd] ") && event.message.contains("HTTP client"));
+        assert!(event.message.contains("restart Herd"));
+        assert!(!event.message.contains("gave up"));
+    }
+
+    #[tokio::test]
+    async fn readiness_failure_never_labels_a_replaced_or_stopping_generation() {
+        let (slot, _kill_rx, _exited) = running_slot();
+        let mut slot = slot.lock().await;
+        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
+        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 6, &slot).is_none());
+        for end in [ReadyEnd::Ready, ReadyEnd::Failed, ReadyEnd::Superseded] {
+            assert!(readiness_failure_event(&end, 7, &slot).is_none());
+        }
+        slot.begin_stop().unwrap();
+        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 7, &slot).is_none());
+        slot.finish(7);
+        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 7, &slot).is_none());
     }
 
     #[test]
