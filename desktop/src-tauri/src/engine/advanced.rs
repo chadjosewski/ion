@@ -1,5 +1,4 @@
 //! Typed per-launch engine options. An absent field emits no argument.
-#[cfg(any(not(target_os = "macos"), test))]
 use super::option_grammar::definition;
 use super::option_grammar::OptionGrammar;
 use crate::{HerdError, HerdResult};
@@ -42,6 +41,95 @@ pub struct AdvancedOptions {
 pub(crate) struct Catalog {
     fields: BTreeMap<&'static str, Parameter>,
     llama_grammar: Option<Arc<OptionGrammar>>,
+    details: BTreeMap<&'static str, AdvancedDetail>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AdvancedDetail {
+    description: String,
+    server_default: Option<String>,
+    source: &'static str,
+    needs_restart: bool,
+}
+
+fn detail(help: &str, flag: &str) -> AdvancedDetail {
+    let lines = description(help, flag);
+    let first = lines
+        .first()
+        .and_then(|line| definition(line))
+        .map(|(_, rest)| rest.trim());
+    let text = first
+        .map(|rest| {
+            rest.split_once("  ")
+                .map_or("", |(_, description)| description.trim())
+        })
+        .into_iter()
+        .chain(lines.iter().skip(1).map(|line| line.trim()))
+        .filter(|line| !line.is_empty() && !line.starts_with("(env:"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let candidates = text
+        .split('(')
+        .skip(1)
+        .filter_map(|part| {
+            let parenthesis = part.split_once(')')?.0;
+            let value = parenthesis
+                .strip_prefix("default:")
+                .or_else(|| {
+                    parenthesis
+                        .split_once(", default:")
+                        .and_then(|(choices, value)| {
+                            choices
+                                .split(',')
+                                .all(|choice| {
+                                    let choice =
+                                        choice.trim().strip_prefix("or ").unwrap_or(choice.trim());
+                                    choice.starts_with('\'')
+                                        && choice.ends_with('\'')
+                                        && choice.len() > 2
+                                })
+                                .then_some(value)
+                        })
+                })?
+                .trim();
+            let value = match value.split_once(',') {
+                Some((value, explanation))
+                    if explanation.trim().split_once(" = ").is_some_and(
+                        |(sentinel, meaning)| {
+                            sentinel.parse::<f64>().is_ok_and(|n| n.is_finite())
+                                && matches!(meaning, "disabled" | "auto" | "infinity")
+                        },
+                    ) || explanation.trim()
+                        == format!("use random seed for {}", value.trim()) =>
+                {
+                    value.trim()
+                }
+                Some(_) => return None,
+                None => value,
+            };
+            let value = value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+                .unwrap_or(value);
+            (!value.is_empty()
+                && !value.contains(char::is_whitespace)
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c)))
+            .then(|| value.to_owned())
+        })
+        .collect::<Vec<_>>();
+    let server_default = if text.matches("default:").count() == 1 && candidates.len() == 1 {
+        Some(candidates[0].clone())
+    } else {
+        None
+    };
+    AdvancedDetail {
+        description: text,
+        server_default,
+        source: "engine_default",
+        needs_restart: true,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,7 +164,6 @@ fn invalid(field: &str, message: &str) -> HerdError {
 
 /// Only inspect the definition and its wrapped description. Examples in other
 /// parts of --help are not evidence that a value is available here.
-#[cfg(any(not(target_os = "macos"), test))]
 fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
     let mut lines = help.lines();
     let Some(first) =
@@ -189,6 +276,11 @@ impl Catalog {
                 );
             }
         }
+        catalog.details = catalog
+            .fields
+            .iter()
+            .map(|(&key, parameter)| (key, detail(help, &parameter.flag)))
+            .collect();
         catalog.llama_grammar = Some(grammar);
         catalog
     }
@@ -221,6 +313,11 @@ impl Catalog {
                 );
             }
         }
+        catalog.details = catalog
+            .fields
+            .iter()
+            .map(|(&key, parameter)| (key, detail(help, &parameter.flag)))
+            .collect();
         catalog
     }
 
@@ -261,7 +358,10 @@ impl Catalog {
 }
 
 pub(super) fn load_option(name: &str) -> bool {
-    matches!(name, "--load-mode" | "-lm" | "--no-mmap" | "--mmap" | "--mlock")
+    matches!(
+        name,
+        "--load-mode" | "-lm" | "--no-mmap" | "--mmap" | "--mlock"
+    )
 }
 
 impl AdvancedOptions {
@@ -282,10 +382,7 @@ impl AdvancedOptions {
             }
             for (source, list) in ["Settings", "this launch"].into_iter().zip(&extra_flags) {
                 for flag in list {
-                    if param.aliases.contains(flag)
-                        || (key == "load_mode"
-                            && load_option(flag))
-                    {
+                    if param.aliases.contains(flag) || (key == "load_mode" && load_option(flag)) {
                         return Err(invalid(
                             key,
                             &format!("also appears in Extra arguments in {source}."),
@@ -344,7 +441,7 @@ impl AdvancedOptions {
             add(
                 "repeat_penalty",
                 v.to_string(),
-                v.is_finite() && v >= 0.0 && v <= f32::MAX as f64,
+                v.is_finite() && v > 0.0 && (v as f32).is_finite() && (1.0 / v as f32).is_finite(),
             )?;
         }
         if let Some(v) = self.seed {
@@ -383,8 +480,7 @@ pub(crate) fn validate_saved(config: &crate::commands::server::ServerConfig) -> 
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+async fn active_catalog() -> HerdResult<Catalog> {
     tokio::task::spawn_blocking(|| {
         #[cfg(not(target_os = "macos"))]
         let catalog = {
@@ -394,15 +490,117 @@ pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static 
         };
         #[cfg(target_os = "macos")]
         let catalog = super::mlx::advanced_catalog(&super::mlx::venv_python()?)?;
-        Ok(catalog.public_fields())
+        Ok(catalog)
     })
     .await
     .map_err(|e| HerdError::System(format!("Engine option discovery stopped: {e}")))?
 }
 
+#[tauri::command]
+pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+    Ok(active_catalog().await?.public_fields())
+}
+
+#[tauri::command]
+pub(crate) async fn get_advanced_details() -> HerdResult<BTreeMap<&'static str, AdvancedDetail>> {
+    Ok(active_catalog().await?.details)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn details_keep_wrapped_help_and_only_unambiguous_defaults() {
+        let help = "--temp N  Sampling temperature
+          for generation (default: 0.8)
+--top-p N  Probability
+";
+        let found = super::detail(help, "--temp");
+        assert_eq!(found.server_default.as_deref(), Some("0.8"));
+        assert!(found
+            .description
+            .contains("Sampling temperature for generation"));
+        assert!(found.needs_restart);
+        for (flag, default, explanation) in [
+            ("--top-p", "0.95", "1.0 = disabled"),
+            ("--repeat-penalty", "1.0", "1.0 = disabled"),
+            ("--predict", "-1", "-1 = infinity"),
+            ("--parallel", "-1", "-1 = auto"),
+        ] {
+            let help = format!("{flag} N  Setting (default: {default}, {explanation})");
+            assert_eq!(
+                super::detail(&help, flag).server_default.as_deref(),
+                Some(default)
+            );
+        }
+
+        assert_eq!(
+            super::detail("--flash-attn [on|off|auto]  set Flash Attention use ('on', 'off', or 'auto', default: 'auto')", "--flash-attn").server_default.as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            super::detail(
+                "--seed SEED  RNG seed (default: -1, use random seed for -1)",
+                "--seed"
+            )
+            .server_default
+            .as_deref(),
+            Some("-1")
+        );
+        assert_eq!(
+            super::detail("--seed SEED  example default: -1", "--seed").server_default,
+            None
+        );
+        assert_eq!(
+            super::detail(
+                "--temp N  Temperature (default: 1, if mode = fast)",
+                "--temp"
+            )
+            .server_default,
+            None
+        );
+        assert_eq!(
+            super::detail("--top-k N  Top k (default: 40, 0 = disabled)", "--top-k")
+                .server_default
+                .as_deref(),
+            Some("40")
+        );
+        assert_eq!(
+            super::detail(
+                "--temp N  Value (default: 8192, 0 for some models)",
+                "--temp"
+            )
+            .server_default,
+            None
+        );
+        assert_eq!(super::detail(help, "--top-p").server_default, None);
+        assert_eq!(
+            super::detail("--temp N  Value (default: model dependent)", "--temp").server_default,
+            None
+        );
+        assert_eq!(
+            super::detail("--temp N  Value (default: 1) (default: 2)", "--temp").server_default,
+            None
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn repeat_penalty_must_have_a_finite_positive_float_reciprocal() {
+        let catalog = llama_catalog(HELP);
+        for value in [0.0, -0.1, f64::MIN_POSITIVE, f64::INFINITY] {
+            let options = AdvancedOptions {
+                repeat_penalty: Some(value),
+                ..Default::default()
+            };
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        let options = AdvancedOptions {
+            repeat_penalty: Some(1.0),
+            ..Default::default()
+        };
+        assert!(options.words(&catalog, [&[], &[]]).is_ok());
+    }
 
     fn llama_catalog(help: &str) -> Catalog {
         Catalog::llama(help, Arc::new(OptionGrammar::from_help(help).unwrap()))

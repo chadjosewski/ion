@@ -94,6 +94,14 @@ export interface AdvancedOptions {
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */
+export interface AdvancedDetail {
+  description: string;
+  server_default: string | null;
+  source: "engine_default";
+  needs_restart: boolean;
+}
+export type AdvancedDetails = Partial<Record<keyof AdvancedOptions, AdvancedDetail>>;
+
 export type AdvancedCapabilities = Partial<Record<keyof AdvancedOptions, string[]>>;
 
 export interface LlamaOptions {
@@ -589,6 +597,7 @@ export const api = {
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
+  getAdvancedDetails: () => invoke<AdvancedDetails>("get_advanced_details"),
   getAdvancedCapabilities: () => invoke<AdvancedCapabilities>("get_advanced_capabilities"),
 
   listPresets: () => invoke<PresetStore>("list_presets"),

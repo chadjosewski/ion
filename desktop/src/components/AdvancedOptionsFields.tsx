@@ -7,35 +7,37 @@ interface Field {
   key: Key;
   label: string;
   bounds?: IntBounds;
+  help: string;
 }
 
 const I32_MAX = 2147483647;
 const U32_MAX = 4294967295;
 const probability = { min: 0, max: 1, allowFraction: true };
 const nonnegative = { min: 0, max: 3.4028234663852886e38, allowFraction: true };
+const repeatPenalty = { ...nonnegative, min: 2 ** -128 + 2 ** -149 };
 const groups: { title: string; fields: Field[] }[] = [
   {
     title: "Runtime",
     fields: [
-      { key: "batch_size", label: "Batch size", bounds: { min: 1, max: I32_MAX } },
-      { key: "ubatch_size", label: "Micro-batch size", bounds: { min: 1, max: I32_MAX } },
-      { key: "flash_attention", label: "Flash attention" },
-      { key: "cache_type_k", label: "K cache type" },
-      { key: "cache_type_v", label: "V cache type" },
-      { key: "parallel", label: "Parallel slots", bounds: { min: -1, max: I32_MAX, excludeZero: true } },
-      { key: "load_mode", label: "Load mode" },
+      { key: "batch_size", help: "Tokens processed together during prompt evaluation.", label: "Batch size", bounds: { min: 1, max: I32_MAX } },
+      { key: "ubatch_size", help: "Tokens processed in each physical micro-batch.", label: "Micro-batch size", bounds: { min: 1, max: I32_MAX } },
+      { key: "flash_attention", help: "Attention implementation used while processing tokens.", label: "Flash attention" },
+      { key: "cache_type_k", help: "Storage format for cached attention keys.", label: "K cache type" },
+      { key: "cache_type_v", help: "Storage format for cached attention values.", label: "V cache type" },
+      { key: "parallel", help: "Concurrent slots. Use -1 for automatic selection.", label: "Parallel slots", bounds: { min: -1, max: I32_MAX, excludeZero: true } },
+      { key: "load_mode", help: "How model weights are read into memory.", label: "Load mode" },
     ],
   },
   {
-    title: "Sampling defaults",
+    title: "Generation",
     fields: [
-      { key: "temperature", label: "Temperature", bounds: nonnegative },
-      { key: "top_p", label: "Top P", bounds: probability },
-      { key: "top_k", label: "Top K", bounds: { min: 0, max: I32_MAX } },
-      { key: "min_p", label: "Min P", bounds: probability },
-      { key: "repeat_penalty", label: "Repeat penalty", bounds: nonnegative },
-      { key: "seed", label: "Seed", bounds: { min: -1, max: U32_MAX } },
-      { key: "max_tokens", label: "Max tokens", bounds: { min: -1, max: I32_MAX } },
+      { key: "temperature", help: "Controls randomness. Lower values make output more predictable.", label: "Temperature", bounds: nonnegative },
+      { key: "top_p", help: "Keeps likely tokens up to this combined probability.", label: "Top P", bounds: probability },
+      { key: "top_k", help: "Limits sampling to this many likely tokens. Zero disables this limit.", label: "Top K", bounds: { min: 0, max: I32_MAX } },
+      { key: "min_p", help: "Filters tokens relative to the most likely token.", label: "Min P", bounds: probability },
+      { key: "repeat_penalty", help: "Adjusts repeated tokens. Must be greater than zero. One leaves them unchanged.", label: "Repeat penalty", bounds: repeatPenalty },
+      { key: "seed", help: "Random seed for sampling. Use -1 for a random seed.", label: "Seed", bounds: { min: -1, max: U32_MAX } },
+      { key: "max_tokens", help: "Default output token limit. Clients can override it per request.", label: "Max tokens", bounds: { min: -1, max: I32_MAX } },
     ],
   },
 ];
@@ -48,16 +50,21 @@ interface Props {
 }
 
 export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }: Props) {
+  const [resetCounts, setResetCounts] = useState<Partial<Record<Key, number>>>({});
   const [requested, setRequested] = useState(false);
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
+  const [details, setDetails] = useState<Awaited<ReturnType<typeof api.getAdvancedDetails>>>({});
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!requested) return;
     let active = true;
     setError(false);
-    api.getAdvancedCapabilities().then((fields) => {
-      if (active) setCapabilities(fields);
+    Promise.all([api.getAdvancedCapabilities(), api.getAdvancedDetails()]).then(([fields, metadata]) => {
+      if (active) {
+        setCapabilities(fields);
+        setDetails(metadata);
+      }
     }).catch(() => {
       if (active) setError(true);
     });
@@ -69,6 +76,12 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
     if (next === null) delete fields[key];
     else Object.assign(fields, { [key]: next });
     onChange(Object.keys(fields).length ? fields : null);
+  }
+
+  function reset(key: Key) {
+    onValidity(`advanced-${key}`, true);
+    setResetCounts(counts => ({ ...counts, [key]: (counts[key] ?? 0) + 1 }));
+    change(key, null);
   }
 
   const unsupported = value && capabilities
@@ -84,7 +97,10 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
           This setup contains options the current engine cannot use.{" "}
           <button type="button" disabled={disabled} className="underline" onClick={() => {
             const remaining = { ...value };
-            for (const key of unsupported) delete remaining[key];
+            for (const key of unsupported) {
+              delete remaining[key];
+              onValidity(`advanced-${key}`, true);
+            }
             onChange(Object.keys(remaining).length ? remaining : null);
           }}>Clear unsupported overrides</button>
         </div>
@@ -96,28 +112,30 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
         </div>
       ) : !capabilities ? (
         <p className="mt-3 text-xs text-zinc-400" role="status">Reading supported options…</p>
-      ) : Object.keys(capabilities).length === 0 ? (
-        <p className="mt-3 text-xs text-zinc-400">No supported advanced options found for this engine.</p>
       ) : (
         groups.map(({ title, fields }) => {
-          const supported = fields.filter(({ key }) => Object.hasOwn(capabilities, key));
-          if (!supported.length) return null;
           return (
             <fieldset key={title} className="mt-3" disabled={disabled}>
-              <legend className="mb-2 text-xs text-zinc-300">{title}</legend>
+              <legend className="mb-2 text-xs text-zinc-300">{title} · needs restart</legend>
+              {title === "Generation" && <p className="mb-2 text-[11px] text-zinc-400">Server defaults. Clients can supply their own values in each request.</p>}
               <div className="grid grid-cols-2 gap-3">
-                {supported.map(({ key, label, bounds }) => {
+                {fields.map(({ key, label, bounds, help }) => {
                   const id = `advanced-${key}`;
                   const current = value?.[key];
+                  const supported = Object.hasOwn(capabilities, key);
+                  const descriptionId = `${id}-help`;
                   return (
                     <div key={key}>
                       <label htmlFor={id} className="mb-1.5 block text-[11px] text-zinc-400">{label}</label>
-                      {bounds ? (
-                        <IntField id={id} name={id} bounds={bounds} value={typeof current === "number" ? current : null}
+                      {!supported ? (
+                        <input id={id} value={current ?? ""} disabled readOnly aria-describedby={descriptionId}
+                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
+                      ) : bounds ? (
+                        <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
                           onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
                           placeholder="No preset override" />
                       ) : (
-                        <select id={id} value={current ?? ""} disabled={disabled}
+                        <select id={id} aria-describedby={descriptionId} value={current ?? ""} disabled={disabled}
                           onChange={event => change(key, event.currentTarget.value || null)}
                           className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
                           <option value="">No preset override</option>
@@ -127,6 +145,16 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled }:
                           {capabilities[key]?.map(option => <option key={option} value={option}>{option}</option>)}
                         </select>
                       )}
+                      <p id={descriptionId} className="mt-1 text-[11px] text-zinc-400">
+                        {supported ? (details[key]?.description || help) : "The selected engine does not advertise support for this setting."}
+                      </p>
+                      {supported && <p className="mt-1 text-[11px] text-zinc-500">
+                        Engine default: {details[key]?.server_default ?? "unavailable"}
+                      </p>}
+                      <button type="button" aria-label={`Reset ${label} override`} disabled={disabled}
+                        onClick={() => reset(key)} className="mt-1 text-[11px] text-zinc-400 underline">
+                        Reset override
+                      </button>
                     </div>
                   );
                 })}

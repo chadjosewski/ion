@@ -22,13 +22,16 @@ afterEach(() => {
 
 async function renderFields(caps: AdvancedCapabilities, initial?: AdvancedOptions) {
   const get = vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue(caps);
+  vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({
+    temperature: { description: "Controls randomness.", server_default: "0.8", source: "engine_default", needs_restart: true },
+  });
   const changed = vi.fn();
   function Form() {
     const [values, setValues] = useState<AdvancedOptions | null>(initial ?? null);
     const [invalid, report] = useInvalidFields();
     return <>
       <AdvancedOptionsFields value={values} onChange={next => { changed(next); setValues(next); }} onValidity={report} />
-      <button disabled={invalid}>Save</button>
+      <button data-save disabled={invalid}>Save</button>
     </>;
   }
   await act(async () => root.render(<Form />));
@@ -52,7 +55,7 @@ async function edit(name: string, text: string) {
 
 it("shows supported controls and binary-specific choices, preserving other configured values", async () => {
   const changed = await renderFields({ load_mode: ["mmap", "direct"], top_p: [] }, { top_p: 0.75 });
-  expect(container.querySelector("#advanced-temperature")).toBeNull();
+  expect(container.querySelector<HTMLInputElement>("#advanced-temperature")!.disabled).toBe(true);
   expect(container.querySelector<HTMLInputElement>("#advanced-top_p")!.placeholder).toBe("No preset override");
   expect(container.querySelector("#advanced-load_mode option")!.textContent).toBe("No preset override");
   expect([...container.querySelectorAll<HTMLSelectElement>("#advanced-load_mode option")].map(el => el.value))
@@ -71,9 +74,9 @@ it("retains invalid drafts, gates saving and accepts zero or decimal values with
   for (const [key, input] of [["batch_size", "0"], ["batch_size", "2.5"], ["top_p", "1.1"], ["parallel", "0"]]) {
     await edit(key, input);
     expect(container.querySelector(`#advanced-${key}`)?.getAttribute("aria-invalid")).toBe("true");
-    expect(container.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(true);
     await edit(key, "");
-    expect(container.querySelector<HTMLButtonElement>("button")!.disabled).toBe(false);
+    expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   }
   await edit("temperature", "0");
   await edit("top_p", "0.9");
@@ -83,9 +86,58 @@ it("retains invalid drafts, gates saving and accepts zero or decimal values with
 
 it("can clear saved overrides unsupported by the current engine without losing its supported values", async () => {
   const changed = await renderFields({ temperature: [] }, { temperature: 0, load_mode: "mmap" });
-  expect(container.querySelector("#advanced-load_mode")).toBeNull();
+  expect(container.querySelector<HTMLInputElement>("#advanced-load_mode")!.disabled).toBe(true);
   const clear = [...container.querySelectorAll("button")].find(button => button.textContent === "Clear unsupported overrides")!;
   await act(async () => clear.click());
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0 });
   expect(container.textContent).not.toContain("Clear unsupported overrides");
+});
+
+
+it("resets invalid drafts even when no override has been committed", async () => {
+  const changed = await renderFields({ top_p: [] });
+  await edit("top_p", "1.5");
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(true);
+  const reset = container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!;
+  await act(async () => reset.click());
+  expect(container.querySelector<HTMLInputElement>("#advanced-top_p")!.value).toBe("");
+  expect(container.querySelector("#advanced-top_p")!.getAttribute("aria-invalid")).toBe("false");
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+  expect(changed).toHaveBeenLastCalledWith(null);
+});
+
+it("keeps an empty catalog visible with disabled controls and clears unsupported invalid values", async () => {
+  const changed = await renderFields({}, { top_p: 2 });
+  expect(container.querySelectorAll("fieldset")).toHaveLength(2);
+  expect(container.textContent).toContain("Generation");
+  expect(container.textContent).toContain("Runtime");
+  expect(container.textContent).toContain("needs restart");
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(14);
+  expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
+  expect(changed).toHaveBeenLastCalledWith(null);
+  expect(container.querySelector<HTMLInputElement>("#advanced-top_p")!.value).toBe("");
+});
+
+it("resets a valid override while preserving other fields and explains each supported field", async () => {
+  const changed = await renderFields({ temperature: [], top_p: [] }, { temperature: 0.5, top_p: 0.8 });
+  expect(container.querySelector("#advanced-temperature")!.getAttribute("aria-describedby")).toContain("advanced-temperature-help");
+  expect(container.querySelector("#advanced-temperature-help")!.textContent).toContain("randomness");
+  expect(container.textContent).toContain("Engine default: 0.8");
+  expect(container.querySelector<HTMLInputElement>("#advanced-temperature")!.value).toBe("0.5");
+  expect(container.textContent).toContain("Engine default: unavailable");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Temperature override"]')!.click());
+  expect(changed).toHaveBeenLastCalledWith({ top_p: 0.8 });
+});
+
+it("rejects a zero repeat penalty and accepts the smallest reciprocal-safe float", async () => {
+  const changed = await renderFields({ repeat_penalty: [] });
+  await edit("repeat_penalty", "0");
+  expect(container.querySelector("#advanced-repeat_penalty")!.getAttribute("aria-invalid")).toBe("true");
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(true);
+  const minimum = 2 ** -128 + 2 ** -149;
+  await edit("repeat_penalty", String(minimum));
+  expect(changed).toHaveBeenLastCalledWith({ repeat_penalty: minimum });
+  expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
 });
