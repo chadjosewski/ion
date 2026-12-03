@@ -221,6 +221,109 @@ async fn advisor_proposal_cannot_make_a_safe_pool_overflow_after_base_validation
 }
 
 struct TensorPlacement;
+
+struct QuantizedV;
+impl Provider for QuantizedV {
+    fn extension_id(&self) -> &str {
+        "example.quantized-v"
+    }
+    fn surface_version(&self) -> u32 {
+        3
+    }
+}
+impl LaunchAdvisor for QuantizedV {
+    fn propose(&self, _: &LaunchView) -> Vec<Proposal> {
+        vec![Proposal::new(
+            "--cache-type-v",
+            vec!["q8_0".into()],
+            "Quantized V",
+        )]
+    }
+}
+
+#[tokio::test]
+async fn quantized_v_flash_conflicts_are_checked_after_advisor_and_extra_overrides() {
+    let plain = Extensions::none().without_machine_policy();
+    let advised = Extensions::none()
+        .without_machine_policy()
+        .with_advisor(Arc::new(QuantizedV));
+    for advisor in [false, true] {
+        for (extra, refused) in [
+            (vec![], true),
+            (vec!["-fa", "on"], false),
+            (vec!["--flash-attn", "auto"], false),
+            (vec!["--alias", "--flash-attn"], true),
+        ] {
+            let mut launch = resolved(0, None);
+            let mutable = Arc::get_mut(&mut launch).unwrap();
+            mutable
+                .inherited
+                .push(("LLAMA_ARG_FLASH_ATTN".into(), "off".into()));
+            if !advisor {
+                mutable
+                    .inherited
+                    .push(("LLAMA_ARG_CACHE_TYPE_V".into(), "q8_0".into()));
+            }
+            mutable.extra_at = mutable.groups.len();
+            mutable.groups.push(ArgGroup {
+                provenance: Provenance::ExtraArgsLaunch,
+                words: extra.iter().map(|word| (*word).into()).collect(),
+                shown: None,
+                note: None,
+            });
+            let ext = if advisor { &advised } else { &plain };
+            for purpose in [Purpose::Check, Purpose::Save] {
+                let decision =
+                    check_by(ext, launch.clone(), request(purpose, 0, None), deadline()).await;
+                assert_eq!(decision.is_refusal(), refused, "{}", decision.headline);
+                if refused {
+                    assert!(decision
+                        .headline
+                        .contains("quantized V cache requires Flash Attention"));
+                }
+            }
+            let verdict = admit_by(ext, launch, request(Purpose::Start, 0, None), deadline()).await;
+            assert_eq!(matches!(verdict, Verdict::Refused(_)), refused);
+        }
+    }
+}
+
+#[test]
+fn quantized_v_guard_observes_effective_environment_and_later_cache_type() {
+    use crate::engine::launch::{assemble, EnvChange};
+    let mut launch = resolved(0, None);
+    let mutable = Arc::get_mut(&mut launch).unwrap();
+    mutable.inherited.extend([
+        ("LLAMA_ARG_CACHE_TYPE_V".into(), "q8_0".into()),
+        ("LLAMA_ARG_FLASH_ATTN".into(), "disabled".into()),
+    ]);
+    let check = |r: &Resolved| crate::engine::advanced::validate_placement_command(r, &assemble(r));
+    assert!(check(mutable).is_err());
+    mutable.env.push(EnvChange::Set(
+        "LLAMA_ARG_CACHE_TYPE_V".into(),
+        "f16".into(),
+    ));
+    assert!(check(mutable).is_ok());
+    mutable
+        .env
+        .push(EnvChange::Remove("LLAMA_ARG_CACHE_TYPE_V".into()));
+    assert!(check(mutable).is_ok());
+    mutable.groups.push(ArgGroup {
+        provenance: Provenance::ExtraArgsLaunch,
+        words: vec!["-ctv".into(), "q4_0".into()],
+        shown: None,
+        note: None,
+    });
+    assert!(check(mutable).is_err());
+    mutable
+        .groups
+        .last_mut()
+        .unwrap()
+        .words
+        .extend(["--cache-type-v".into(), "bf16".into()]);
+    assert!(check(mutable).is_ok());
+}
+
 impl Provider for TensorPlacement {
     fn extension_id(&self) -> &str {
         "example.tensor-placement"

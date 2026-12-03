@@ -583,6 +583,7 @@ pub(crate) fn validate_placement_command(
         &words,
         environment("LLAMA_ARG_SPLIT_MODE"),
         environment("LLAMA_ARG_FLASH_ATTN"),
+        environment("LLAMA_ARG_CACHE_TYPE_V"),
         resolved.config_files.iter().any(|(_, present)| *present),
     )
 }
@@ -595,11 +596,13 @@ fn validate_placement_words(
     words: &[&str],
     split: Option<&str>,
     flash: Option<&str>,
+    cache_v: Option<&str>,
     unknown_ini: bool,
 ) -> HerdResult<()> {
     // Keep states owned because argv and inherited values have separate lifetimes.
     let mut split_value = split.map(str::to_owned);
     let mut flash_value = flash.map(str::to_owned);
+    let mut cache_v_value = cache_v.map(str::to_owned);
     let mut at = 0;
     while at < words.len() {
         let Some(spec) = grammar.lookup(words[at]) else {
@@ -623,6 +626,9 @@ fn validate_placement_words(
                 None
             };
         }
+        if spec.names.iter().any(|name| name == "--cache-type-v") && spec.arity == 1 {
+            cache_v_value = Some(words[at + 1].to_owned());
+        }
         at = after;
     }
     let tensor = split_value.as_deref() == Some("tensor");
@@ -631,6 +637,12 @@ fn validate_placement_words(
         .is_some_and(|value| matches!(value, "off" | "disabled" | "false" | "0"));
     if tensor && disabled {
         return Err(invalid("split_mode", "tensor requires Flash Attention on or auto. Change the final Flash Attention setting or use another split mode."));
+    }
+    let quantized_v = cache_v_value.as_deref().is_some_and(|value| {
+        matches!(value, "q8_0" | "q4_0" | "q4_1" | "iq4_nl" | "q5_0" | "q5_1")
+    });
+    if quantized_v && disabled {
+        return Err(invalid("cache_type_v", "quantized V cache requires Flash Attention on or auto. Change the final Flash Attention setting or use a non-quantized V cache type."));
     }
     if unknown_ini && ((tensor && flash_value.is_none()) || (disabled && split_value.is_none())) {
         return Err(invalid("split_mode", "cannot verify tensor split and Flash Attention compatibility in inherited engine configuration. Set an explicit split mode and Flash Attention value."));
@@ -645,6 +657,8 @@ fn representable_float(value: f64) -> bool {
 impl AdvancedOptions {
     pub(crate) fn needs_placement_check(&self) -> bool {
         self.n_cpu_moe.is_some_and(|value| value > 0)
+            || self.cache_type_v.is_some()
+            || self.flash_attention.is_some()
             || self.devices.is_some()
             || self.tensor_split.is_some()
             || self.main_gpu.is_some()
@@ -843,7 +857,7 @@ impl AdvancedOptions {
                 .chain(extras[1])
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            validate_placement_words(grammar, &ordered, None, None, false)?;
+            validate_placement_words(grammar, &ordered, None, None, None, false)?;
             if self.needs_placement_check() {
                 let ordered = ordered.into_iter().map(str::to_owned).collect::<Vec<_>>();
                 super::devices::validate_portable(&ordered, grammar, self)?;
@@ -917,6 +931,44 @@ pub(crate) async fn get_advanced_details() -> HerdResult<BTreeMap<&'static str, 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn portable_saved_options_refuse_quantized_v_with_flash_off() {
+        let catalog = llama_catalog(HELP);
+        let options = AdvancedOptions {
+            cache_type_v: Some("q8_0".into()),
+            flash_attention: Some("off".into()),
+            ..Default::default()
+        };
+        let error = super::validate_saved_options(&options, &catalog, [&[], &[]])
+            .expect_err("quantized V cannot start with Flash Attention off");
+        assert!(error
+            .to_string()
+            .contains("quantized V cache requires Flash Attention"));
+        for value in ["q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"] {
+            let options = AdvancedOptions {
+                cache_type_v: Some(value.into()),
+                ..Default::default()
+            };
+            let off = vec!["-fa".into(), "off".into()];
+            assert!(super::validate_saved_options(&options, &catalog, [&off, &[]]).is_err());
+            for enabled in ["on", "auto"] {
+                let later = vec!["--flash-attn".into(), enabled.into()];
+                assert!(super::validate_saved_options(&options, &catalog, [&off, &later]).is_ok());
+            }
+        }
+        let off = AdvancedOptions {
+            flash_attention: Some("off".into()),
+            ..Default::default()
+        };
+        let quantized = vec!["-ctv".into(), "q8_0".into()];
+        for value in ["f32", "f16", "bf16"] {
+            let later = vec!["--cache-type-v".into(), value.into()];
+            assert!(super::validate_saved_options(&off, &catalog, [&quantized, &later]).is_ok());
+        }
+        let opaque = vec!["--alias".into(), "--cache-type-v".into()];
+        assert!(super::validate_saved_options(&off, &catalog, [&[], &opaque]).is_ok());
+    }
 
     #[test]
     fn portable_saved_options_reject_known_tensor_flash_conflicts() {
