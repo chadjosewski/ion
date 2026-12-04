@@ -15,7 +15,6 @@ pub enum DataRoot {
     /// The platform's known folders, looked up on every use.
     KnownFolders,
     /// Fixed folders, as a test's temporary root. Only tests build one yet.
-    #[cfg_attr(not(test), expect(dead_code))]
     Fixed {
         config: PathBuf,
         local_data: PathBuf,

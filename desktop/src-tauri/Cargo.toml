@@ -10,6 +10,11 @@ rust-version = "1.88"
 name = "herd_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[test]]
+name = "lifecycle"
+path = "tests/lifecycle.rs"
+harness = false
+
 [build-dependencies]
 cc = "=1.2.60"
 tauri-build = { version = "2", features = [] }

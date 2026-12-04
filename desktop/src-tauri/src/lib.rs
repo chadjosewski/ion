@@ -24,9 +24,18 @@ mod tauri_sink;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod unix_autostart;
 
-pub(crate) use error::{HerdError, HerdResult};
+// The hidden reexports are for tests/lifecycle.rs: exactly the core items it drives.
+#[doc(hidden)]
+pub use commands::server::{get_server_state, start_server, stop_server, StartStatus};
+#[doc(hidden)]
+pub use error::{HerdError, HerdResult};
+#[doc(hidden)]
+pub use events::{EventSink, HerdEvent};
 pub use launch_policy::Extensions;
-pub(crate) use state::AppState;
+#[doc(hidden)]
+pub use paths::DataRoot;
+#[doc(hidden)]
+pub use state::AppState;
 
 /// Runs Herd without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

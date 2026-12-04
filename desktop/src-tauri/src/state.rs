@@ -11,7 +11,7 @@ use crate::paths::DataRoot;
 
 /// How a stop ends the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StopMode {
+pub enum StopMode {
     /// Ask it to exit first, then force it after the grace period (Unix);
     /// Windows always forces it.
     Graceful,
