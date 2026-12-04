@@ -59,7 +59,7 @@ jobs:
       # their own, which would crowd main's out of the repository cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop/src-tauri
+          workspaces: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # No engines field or .nvmrc; Node 24 is the current LTS and the
@@ -80,13 +80,48 @@ jobs:
         working-directory: desktop
         run: npm run build
 
+      # The daemon package builds on its own. It has no listener yet.
+      - name: cargo build --locked -p herd-daemon
+        working-directory: desktop
+        run: cargo build --locked -p herd-daemon
+
+      # herd-core must never depend on Tauri, and herd-daemon neither on Tauri
+      # nor on a webview toolkit, for any runner's target. The per-triple form
+      # matches the local gates. Each tree must list its own package, so an
+      # empty or failed tree cannot pass.
+      - name: herd-core and herd-daemon have no Tauri dependency
+        working-directory: desktop
+        run: |
+          for triple in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+            core=$(cargo tree --locked -p herd-core -e normal --target "$triple" --prefix none) || exit 1
+            daemon=$(cargo tree --locked -p herd-daemon -e normal --target "$triple" --prefix none) || exit 1
+            if ! grep -q '^herd-core v' <<<"$core" || ! grep -q '^herd-daemon v' <<<"$daemon"; then
+              echo "a dependency tree for $triple does not list its own package" >&2
+              exit 1
+            fi
+            if grep -E '^tauri' <<<"$core"; then
+              echo "herd-core depends on Tauri for $triple" >&2
+              exit 1
+            fi
+            if grep -E '^(tauri|wry|tao|webkit2gtk|gtk)\b' <<<"$daemon"; then
+              echo "herd-daemon depends on Tauri or a webview toolkit for $triple" >&2
+              exit 1
+            fi
+          done
+
       - name: npm test
         working-directory: desktop
         run: npm test
 
-      - name: cargo test --locked
-        working-directory: desktop/src-tauri
-        run: cargo test --locked
+      - name: cargo test --locked --workspace
+        working-directory: desktop
+        run: cargo test --locked --workspace
+
+      # herd-core on its own resolves narrower features than the workspace
+      # does; this checks that it still builds and passes alone.
+      - name: cargo test --locked -p herd-core
+        working-directory: desktop
+        run: cargo test --locked -p herd-core
 
       # The conformance script needs Python 3.11 or later: older
       # datetime.fromisoformat rejects the nanosecond timestamps the launcher
@@ -106,6 +141,10 @@ jobs:
 
       # Last, so a lint only one platform's cfg shows does not hide the checks
       # above. Needs ../dist, as the cargo steps do.
-      - name: cargo clippy --locked
-        working-directory: desktop/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo clippy --locked --workspace
+        working-directory: desktop
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: cargo clippy --locked -p herd-core
+        working-directory: desktop
+        run: cargo clippy --locked -p herd-core --all-targets -- -D warnings

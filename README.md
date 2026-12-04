@@ -64,14 +64,16 @@ Herd (Tauri desktop app)
                      engine subprocess → http://localhost:8080/v1
 ```
 
-The `InferenceEngine` abstraction (`desktop/src-tauri/src/engine/`) is the seam for new engines; vLLM is next.
+The `InferenceEngine` abstraction (`desktop/crates/herd-core/src/engine/`) is the seam for new engines; vLLM is next.
 
 ## Repository layout
 
 ```
 desktop/          Herd — the Tauri 2 desktop app (primary interface)
   src/            React frontend: pages, components, Zustand store, typed IPC wrappers
-  src-tauri/      Rust backend: commands, engine implementations, state, errors
+  src-tauri/      Tauri shell: IPC command wrappers, event sink and window setup
+  crates/         herd-core (shared logic, no Tauri) and herd-daemon (headless server shell)
+  Cargo.toml      Cargo workspace root, with Cargo.lock beside it
 mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
 Linux-AMD/        Legacy bash TUI for Fedora / AMD Vulkan
 Windows-Nvidia/   Legacy batch TUI for Windows / NVIDIA CUDA
@@ -93,7 +95,7 @@ npm run tauri dev      # Vite on :1420, Rust backend with hot reload
 npm run tauri build    # platform bundle
 ```
 
-Rust tests: `cd desktop/src-tauri && cargo test`.
+Rust tests: `cd desktop && cargo test --workspace`.
 
 Windows builds use the NSIS `currentUser` installer configuration. Run the
 installed Herd executable before enabling autostart so its task points at the

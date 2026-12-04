@@ -1,0 +1,48 @@
+{
+  "events": [
+    {
+      "event": "server://log",
+      "emitter": "commands::server_log::push"
+    },
+    {
+      "event": "server://log-cleared",
+      "emitter": "commands::server_log::clear_log"
+    },
+    {
+      "event": "server://started",
+      "emitter": "commands::server::start_server"
+    },
+    {
+      "event": "server://ready",
+      "emitter": "commands::server::spawn_readiness_probe"
+    },
+    {
+      "event": "server://stopping",
+      "emitter": "commands::server::emit_stopping"
+    },
+    {
+      "event": "server://exited",
+      "emitter": "commands::server::spawn_exit_watcher"
+    },
+    {
+      "event": "download://started",
+      "emitter": "commands::models::do_download"
+    },
+    {
+      "event": "download://progress",
+      "emitter": "commands::models::Progress::emit"
+    },
+    {
+      "event": "download://finished",
+      "emitter": "commands::models::do_download"
+    },
+    {
+      "event": "download://error",
+      "emitter": "commands::models::download_model"
+    },
+    {
+      "event": "download://cancelled",
+      "emitter": "commands::models::download_model"
+    }
+  ]
+}

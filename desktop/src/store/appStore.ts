@@ -300,7 +300,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   servingDiagnostics: emptyServingDiagnostics(),
   appendLog: (line) =>
     set((s) => {
-      // Lifecycle notes have no generation and never provide measurements.
+      // Preparation notes have `id` null and never provide measurements.
       // Readers can drain final errors after exit; retain the current engine's
       // output, but never accept output from a replaced generation.
       if (line.server_id !== undefined && line.server_id !== s.server.id) return s;

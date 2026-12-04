@@ -1,0 +1,3014 @@
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::net::SocketAddr;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::net::TcpSocket;
+use tokio::process::Child;
+use tokio::sync::{oneshot, watch, Mutex};
+
+use crate::commands::server_log::{self, LogBuffer};
+use crate::events::{EventSink, HerdEvent};
+use crate::logging::{self, Component, RefusalStage};
+use tracing::Level;
+use crate::commands::settings::{autostart_serving, AutostartServer};
+use crate::engine::launch::{ResolveMode, ResolveOptions};
+use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
+use crate::paths::DataRoot;
+use crate::launch_policy::pipeline::{self, Request, Verdict};
+#[cfg(all(test, unix))]
+use crate::launch_policy::pipeline::Admitted;
+use crate::launch_policy::watch::{start_watches, WatchSet};
+use crate::launch_policy::{Decision, EndSignal, Purpose, ReplacedServer, StopReason};
+use crate::state::{AppState, ServerHandle, ServerPhase, ServerSlot, ServerState, StopMode};
+use crate::{HerdError, HerdResult};
+
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_probe;
+#[cfg(any(windows, target_os = "linux"))]
+mod pinned_http;
+pub(crate) mod setup;
+pub mod observations;
+pub(crate) mod sign_in;
+#[cfg(windows)]
+mod windows_probe;
+#[cfg(windows)]
+pub(crate) use windows_probe::owned_windows_health;
+
+const MODEL_LIST_LIMIT: usize = 64 * 1024;
+
+/// How long to wait after SIGTERM (and again after a force-kill) for the child to exit.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Upper bound for the stop while Herd exits: both grace periods plus slack.
+pub const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
+
+/// Large models can take many minutes to load from disk.
+const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// One completion request may wait this long for a loading model.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Pauses between failed completion rounds; the last one repeats.
+const COMPLETION_BACKOFF: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(5)];
+
+/// A listener answers a loopback connect at once; this only bounds odd hosts
+/// (slow name lookups, unroutable addresses).
+const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounds resolving a launch, and Herd's key check of the final command.
+// Allow the 15-second help probe to finish and report its own outcome,
+// with bounded headroom for path resolution and command preparation.
+pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a Start whose server has started waits for its `last_used`
+/// record, so a presets file on a path that hangs cannot hold the Start.
+const LAST_USED_DEADLINE: Duration = Duration::from_secs(2);
+
+const PREPARE_TIMED_OUT: &str =
+    "Engine preparation timed out. Check the engine, model and credential paths before retrying.";
+
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
+/// SIGBUS is 7 on Linux and 10 on macOS.
+const SIGBUS: i32 = if cfg!(target_os = "linux") { 7 } else { 10 };
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[non_exhaustive]
+pub struct ServerConfig {
+    /// A preset to compare for display; never an admission authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+    pub model_path: String,
+    pub host: String,
+    pub port: u16,
+    // llama.cpp options; None falls back to Settings. Ignored by MLX.
+    #[serde(default)]
+    pub ctx_size: Option<u32>,
+    #[serde(default)]
+    pub n_gpu_layers: Option<i32>,
+    #[serde(default)]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<Box<crate::engine::advanced::AdvancedOptions>>,
+    /// Launch policy extension values, keyed by extension id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: crate::launch_policy::ExtensionValues,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StartStatus {
+    /// Server `server_id` was spawned; its events and log lines carry the id.
+    Started { server_id: u64 },
+    ConfirmNonloopback,
+    /// Refused before start; nothing was spawned.
+    Refused { decision: Decision },
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct LogEvent {
+    /// None for preparation notes; engine output carries its owning generation.
+    pub id: Option<u64>,
+    pub stream: String, // "stdout" | "stderr"
+    pub message: String,
+    /// The line's place in Herd's log, from 1: the log buffer numbers each line as it records it,
+    /// so windows order and deduplicate lines by it. A clear does not reuse numbers. 0 until recorded.
+    pub seq: u64,
+    /// The server the line belongs to: the id its start took before the
+    /// preparation notes, so those notes carry it too.
+    pub server_id: u64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ExitEvent {
+    pub id: u64,
+    pub code: Option<i32>,
+    /// Signal that ended the process (unix only).
+    pub signal: Option<i32>,
+    /// How it ended, e.g. "exited with code 1" or
+    /// "killed by signal 9 (SIGKILL), possibly the kernel OOM killer".
+    pub message: String,
+    /// Why a launch policy stopped it; left out when none did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<StopReason>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ServerStatus {
+    pub running: bool,
+    pub endpoint: String,
+    pub model_id: Option<String>,
+    /// Herd's auto-start job, when it is the server answering.
+    pub autostart: Option<AutostartServer>,
+}
+
+/// HTTP probe — returns whether the endpoint responds to /v1/models.
+/// Works regardless of whether Herd manages the process.
+pub async fn check_server_status(
+    state: AppState,
+    host: String,
+    port: u16,
+) -> HerdResult<ServerStatus> {
+    // Herd's own server is not the auto-start job: skip the lookup.
+    let managed = state.server.lock().await.snapshot();
+    probe_server(
+        &state.data_root,
+        host,
+        port,
+        managed.phase == ServerPhase::Stopped,
+        Some(state.server.clone()),
+    )
+    .await
+}
+
+/// A local credential belongs only to the endpoint Herd is managing. Merely
+/// asking whether another endpoint is running must not disclose that key.
+pub(crate) fn managed_probe_matches(managed: &ServerState, host: &str, port: u16) -> bool {
+    matches!(managed.phase, ServerPhase::Starting | ServerPhase::Ready)
+        && is_local_host(host)
+        && managed.config.as_ref().is_some_and(|config| {
+            config.port == port && probe_host(&config.host).eq_ignore_ascii_case(probe_host(host))
+        })
+}
+
+/// The probe behind `check_server_status`. `find_autostart` looks up whether
+/// Herd's auto-start job is the server answering.
+pub(crate) async fn probe_server(
+    root: &DataRoot,
+    host: String,
+    port: u16,
+    find_autostart: bool,
+    managed: Option<Arc<Mutex<ServerSlot>>>,
+) -> HerdResult<ServerStatus> {
+    #[cfg(windows)]
+    if let Some(slot) = managed {
+        if let Some(reply) = windows_probe::probe(root, &host, port, slot).await {
+            let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
+            let model_id = if (200..300).contains(&reply.status) {
+                model_id_from_bytes(&reply.body)?
+            } else {
+                None
+            };
+            return Ok(ServerStatus {
+                running,
+                endpoint: host_port(&host, port),
+                model_id,
+                autostart: None,
+            });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(slot) = managed {
+        if let Some(reply) = linux_probe::probe(root, &host, port, slot).await {
+            let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
+            let model_id = if (200..300).contains(&reply.status) {
+                model_id_from_bytes(&reply.body)?
+            } else {
+                None
+            };
+            return Ok(ServerStatus {
+                running,
+                endpoint: host_port(&host, port),
+                model_id,
+                autostart: None,
+            });
+        }
+    }
+    #[cfg(target_os = "macos")]
+    { probe_mlx_server(root, host, port, find_autostart, managed).await }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let _ = managed;
+    // A failed ownership proof never falls back to a reconnect carrying a key.
+    // Public 401/403 responses still identify a running protected endpoint.
+    #[cfg(not(target_os = "macos"))]
+    probe_server_public(root, host, port, find_autostart).await
+}
+
+#[cfg(target_os = "macos")]
+async fn probe_mlx_server(
+    root: &DataRoot,
+    host: String,
+    port: u16,
+    find_autostart: bool,
+    managed: Option<Arc<Mutex<ServerSlot>>>,
+) -> HerdResult<ServerStatus> {
+    let before = if let Some(slot) = &managed {
+        let snapshot = slot.lock().await.snapshot();
+        managed_probe_matches(&snapshot, &host, port).then_some(snapshot)
+    } else {
+        None
+    };
+    let configured = before
+        .as_ref()
+        .and_then(|state| state.config.as_ref())
+        .map(|config| config.model_path.clone());
+    // MLX advertises the resolved path, while the original --model argument
+    // selects its default model and preserves CLI adapter settings.
+    let resolved = if let Some(path) = configured.clone() {
+        tokio::time::timeout(
+            Duration::from_millis(800),
+            tokio::task::spawn_blocking(move || {
+                std::fs::canonicalize(path)
+                    .ok()
+                    .and_then(|path| path.to_str().map(String::from))
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+    } else {
+        None
+    };
+    let mut status = probe_server_public_with_model(
+        root,
+        host.clone(),
+        port,
+        find_autostart,
+        configured.as_deref(),
+        resolved.as_deref(),
+    )
+    .await?;
+    // Neither a late HTTP response nor a slow path resolution can attach a
+    // previous generation's model to a replacement or stopped server.
+    if let (Some(before), Some(slot)) = (before.as_ref(), managed.as_ref()) {
+        let after = slot.lock().await.snapshot();
+        if !same_mlx_model_generation(before, &after, &host, port) {
+            status.model_id = None;
+        }
+    }
+    Ok(status)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn same_mlx_model_generation(
+    before: &ServerState,
+    after: &ServerState,
+    host: &str,
+    port: u16,
+) -> bool {
+    before.id == after.id
+        && managed_probe_matches(after, host, port)
+        && before.config.as_ref().map(|config| &config.model_path)
+            == after.config.as_ref().map(|config| &config.model_path)
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+async fn probe_server_public(
+    root: &DataRoot,
+    host: String,
+    port: u16,
+    find_autostart: bool,
+) -> HerdResult<ServerStatus> {
+    probe_server_public_with_model(root, host, port, find_autostart, None, None).await
+}
+
+async fn probe_server_public_with_model(
+    root: &DataRoot,
+    host: String,
+    port: u16,
+    find_autostart: bool,
+    configured_mlx_model: Option<&str>,
+    resolved_mlx_model: Option<&str>,
+) -> HerdResult<ServerStatus> {
+    let endpoint = host_port(&host, port);
+    let url = format!("{}/v1/models", server_url(&host, port));
+
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .redirect(reqwest::redirect::Policy::none());
+    if is_local_host(&host) {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| HerdError::internal(format!("Cannot prepare the server status probe: {e}. Restart Herd and try again.")))?;
+
+    // Herd's auto-start engine always requires the key, so an unauthenticated
+    // model list only adds an "Invalid API Key" warning to its log at every
+    // poll. Its public /health answers first; once socket ownership proves the
+    // job, the model list is not requested.
+    #[cfg(target_os = "linux")]
+    if find_autostart {
+        let health = format!("{}/health", server_url(&host, port));
+        if let Ok(response) = client.get(&health).send().await {
+            let code = response.status().as_u16();
+            if code == 200 || code == 503 {
+                if let Some(peer) = autostart_peer(&host, port, response.remote_addr()) {
+                    if let Some(autostart) = autostart_serving(root, peer).await {
+                        // 503 while the model loads: not serving yet.
+                        return Ok(ServerStatus {
+                            running: code == 200,
+                            endpoint,
+                            model_id: None,
+                            autostart: (code == 200).then_some(autostart),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let mut response = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(_) => {
+            return Ok(ServerStatus {
+                running: false,
+                endpoint,
+                model_id: None,
+                autostart: None,
+            });
+        }
+    };
+
+    let auth_required = matches!(response.status().as_u16(), 401 | 403);
+    if !response.status().is_success() && !auth_required {
+        return Ok(ServerStatus {
+            running: false,
+            endpoint,
+            model_id: None,
+            autostart: None,
+        });
+    }
+
+    // Capture the connection peer before json consumes the response. A port
+    // alone cannot distinguish servers bound to different loopback addresses.
+    let peer = autostart_peer(&host, port, response.remote_addr());
+    let model_id = if auth_required {
+        None
+    } else {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| HerdError::upstream("The server model-list response was interrupted. Check the connection and try again.".into(), true))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MODEL_LIST_LIMIT {
+                return Err(HerdError::upstream(
+                    "The server model list exceeded the probe size limit. Check the engine version and model list.".into(), false,
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if cfg!(target_os = "macos") {
+            mlx_model_id_from_bytes(&bytes, configured_mlx_model, resolved_mlx_model)?
+        } else {
+            model_id_from_bytes(&bytes)?
+        }
+    };
+
+    // The job serves this machine only.
+    let autostart = if let Some(peer) = peer.filter(|_| find_autostart) {
+        autostart_serving(root, peer).await
+    } else {
+        None
+    };
+
+    Ok(ServerStatus {
+        running: true,
+        endpoint,
+        model_id,
+        autostart,
+    })
+}
+
+fn model_id_from_bytes(bytes: &[u8]) -> HerdResult<Option<String>> {
+    let body: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| HerdError::upstream("The server returned an invalid model list. Check the engine version and try again.".into(), false))?;
+    Ok(body
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .and_then(|m| m.get("id"))
+        .and_then(|id| id.as_str())
+        .map(String::from))
+}
+
+/// MLX lists cached models before its configured default. List order does not
+/// identify a serving model, so unowned endpoints have no confirmed model ID.
+fn mlx_model_id_from_bytes(
+    bytes: &[u8],
+    configured: Option<&str>,
+    resolved: Option<&str>,
+) -> HerdResult<Option<String>> {
+    let body: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| HerdError::upstream("The server returned an invalid model list. Check the engine version and try again.".into(), false))?;
+    let Some(configured) = configured.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let matches = body
+        .get("data")
+        .and_then(|data| data.as_array())
+        .is_some_and(|models| {
+            models
+                .iter()
+                .filter_map(|model| model.get("id").and_then(|id| id.as_str()))
+                .any(|id| id == configured || resolved == Some(id))
+        });
+    Ok(matches.then(|| configured.to_string()))
+}
+
+/// Lifecycle of the server Herd manages. The UI calls this on mount to
+/// resync, then follows the `server://*` events.
+pub async fn get_server_state(state: AppState) -> HerdResult<ServerState> {
+    Ok(state.server.lock().await.snapshot())
+}
+
+/// Spawn the platform inference server as a managed child process.
+/// Stdout and stderr are streamed to the frontend via Tauri events (`server://log`).
+/// Lifecycle events all carry the server id: `server://started`,
+/// `server://ready` (readiness endpoint answered) and `server://stopping` send
+/// the ServerState; `server://exited` (child reaped) sends an ExitEvent.
+pub async fn start_server(
+    state: AppState,
+    sink: Arc<dyn EventSink>,
+    mut config: ServerConfig,
+    confirmed: Option<bool>,
+    preset_id: Option<String>,
+) -> HerdResult<StartStatus> {
+    let preset_id = select_preset(&mut config, preset_id);
+    // A first remote-bound request must not stop/replace a running engine,
+    // probe a port, create a credential, or change the managed server state.
+    let guard_config = config.clone();
+    let guard_root = state.data_root.clone();
+    let decision = tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || {
+        crate::net::validate_launch(&guard_root, &guard_config, confirmed.unwrap_or(false))
+    }))
+    .await
+    .map_err(|_| HerdError::upstream("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into(), true))?
+    .map_err(|e| HerdError::internal(format!("Bind admission stopped: {e}. Restart Herd and try again.")))??;
+    if decision == crate::net::GuardDecision::ConfirmNonloopback {
+        return Ok(StartStatus::ConfirmNonloopback);
+    }
+    let admission = state.path_change_lock.clone().lock_owned().await;
+    let blocked = state.server.lock().await.start_blocker();
+    if let Some(reason) = blocked {
+        return Err(HerdError::conflict(reason.into()));
+    }
+    ensure_port_free(&config.host, config.port).await?;
+    // Before the slot is locked: resolving llama-server and reading its
+    // --help (once per binary; with the Recommended flags toggle off, only for
+    // a server bound beyond loopback or when launch policy providers need its
+    // option grammar) can take seconds, and state reads and stops would wait
+    // on the lock.
+    let launch_config = config.clone();
+    let want_grammar = state.extensions.wants_grammar();
+    let root = state.data_root.clone();
+    let (_paths_stable, resolved) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
+        let resolved = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root });
+        (admission, resolved)
+    }))
+    .await
+    .map_err(|_| HerdError::upstream(PREPARE_TIMED_OUT.into(), true))?
+    .map_err(|e| HerdError::internal(format!("Engine preparation stopped: {e}. Restart Herd and try again.")))?;
+    let resolved = Arc::new(resolved?);
+    // Also before the lock: providers may take up to PROVIDER_TIMEOUT.
+    let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
+    let (verdict, stage) = pipeline::admit_with_stage(&state.extensions, Arc::clone(&resolved), request).await;
+    let mut admitted = match verdict {
+        Verdict::Admitted(admitted) => admitted,
+        Verdict::Refused(decision) => {
+            logging::launch_refused(Component::Server, None, "Server launch refused.", stage, Some(&decision));
+            return Ok(StartStatus::Refused { decision });
+        }
+        Verdict::Failed(e) => {
+            logging::event(Level::ERROR, Component::Server, "Server launch could not be prepared.", None);
+            return Err(e);
+        }
+        Verdict::PrepareTimedOut => {
+            logging::event(Level::ERROR, Component::Server, "Server launch preparation timed out.", None);
+            return Err(HerdError::upstream(PREPARE_TIMED_OUT.into(), true));
+        }
+    };
+
+    // Held until the handle is in place, so the exit watcher always finds it.
+    let mut slot = state.server.lock().await;
+    // Another start may have won the slot meanwhile.
+    if let Some(reason) = slot.start_blocker() {
+        return Err(HerdError::conflict(reason.into()));
+    }
+    // Taken before the notes, which carry it. A start refused from here on
+    // leaves the server state as it was.
+    let id = slot.allocate_generation();
+
+    for note in &resolved.notes {
+        server_log::push(
+            &state.log,
+            &*sink,
+            LogEvent {
+                id: None,
+                stream: "stdout".into(),
+                message: crate::engine::launch::note_line(note),
+                seq: 0,
+                server_id: id,
+            },
+        );
+    }
+    admitted.set_stdio(None, Stdio::piped(), Stdio::piped());
+    let launch = admitted.launch();
+    logging::launch_arguments(Component::Server, None, &launch.record.args);
+    let decision = admitted.decision().clone();
+    use crate::launch_policy::lifecycle::{self, StartError};
+    let mut child = match lifecycle::start(&state.extensions, admitted).await {
+        Ok(child) => child,
+        Err(StartError::Refused(decision)) => {
+            logging::launch_refused(Component::Server, None, "Server launch refused.", RefusalStage::Start, Some(&decision));
+            return Ok(StartStatus::Refused { decision });
+        }
+        Err(StartError::Process(error)) => {
+            logging::event(Level::ERROR, Component::Server, "Server process could not be started.", None);
+            return Err(engine_start_error(&resolved.program, error));
+        }
+    };
+
+    // Capture streams for background readers.
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| HerdError::internal("Cannot capture engine output. Restart Herd and try again.".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| HerdError::internal("Cannot capture engine error output. Restart Herd and try again.".into()))?;
+    slot.record_start(id);
+    let pid = child.id();
+    let windows_creation_time = child.windows_creation_time();
+    #[cfg(target_os = "linux")]
+    let process_pin = pid.and_then(linux_probe::ProcessPin::open).map(Arc::new);
+    // Each watch runs from here until the exit watcher signals the end.
+    let watches = start_watches(&state.extensions, id, pid, launch.clone(), decision);
+    let (kill_tx, kill_rx) = oneshot::channel::<StopMode>();
+    let (exited_tx, exited) = watch::channel(false);
+    spawn_exit_watcher(
+        sink.clone(),
+        state.clone(),
+        id,
+        child,
+        kill_rx,
+        exited_tx,
+        watches.as_ref().map(WatchSet::end_signal),
+    );
+
+    slot.current = Some(ServerHandle {
+        id,
+        pid,
+        windows_creation_time,
+        #[cfg(target_os = "linux")]
+        process_pin,
+        config: config.clone(),
+        launch: Some(Arc::new(launch.record.clone())),
+        phase: ServerPhase::Starting,
+        stop_error: None,
+        kill_tx: Some(kill_tx),
+        stop_reason: None,
+        exited,
+    });
+    sink.emit(HerdEvent::ServerStarted(slot.snapshot()));
+    logging::event(Level::INFO, Component::Server, "Server started.", Some(id));
+    server_log::push(
+        &state.log,
+        &*sink,
+        server_log::herd_event(id, "server process started"),
+    );
+    if let Some(advanced) = config.advanced.as_deref() {
+        if let Ok(fields) = serde_json::to_string(advanced) {
+            if fields != "{}" {
+                let message = format!("Advanced preset overrides: {fields}");
+                server_log::push(&state.log, &*sink, server_log::herd_event(id, &message));
+            }
+        }
+    }
+    // Publish lifecycle ownership before output can arrive at the frontend.
+    spawn_log_reader(sink.clone(), state.clone(), id, "stdout", stdout);
+    spawn_log_reader(sink.clone(), state.clone(), id, "stderr", stderr);
+    drop(slot);
+
+    if let Some(watches) = watches {
+        spawn_watch_stop(sink.clone(), state.clone(), id, watches);
+    }
+    spawn_readiness_probe(sink.clone(), state.clone(), id, config.clone());
+    // The server has started, so a record that cannot be written costs only Home's memory of it.
+    let root = state.data_root.clone();
+    let record = move || crate::commands::presets::record_last_used(&root, &config, preset_id);
+    if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
+        emit_server_log(&state.log, &*sink, id, "stderr", line);
+    }
+    Ok(StartStatus::Started { server_id: id })
+}
+
+/// The config selector is the one preview checked. The older command argument
+/// fills it only when absent; resolution and last-used must use the same id.
+fn select_preset(config: &mut ServerConfig, legacy: Option<String>) -> Option<String> {
+    let selected = config.preset_id.take().or(legacy);
+    config.preset_id = selected.clone();
+    selected
+}
+
+#[cfg(test)]
+mod preset_selector_tests {
+    use super::*;
+    #[test]
+    fn restore_and_legacy_calls_record_the_same_selector_they_resolve() {
+        for (configured, legacy, expected) in [
+            (Some("saved"), None, Some("saved")),
+            (None, Some("legacy"), Some("legacy")),
+            (Some("checked"), Some("different"), Some("checked")),
+            (None, None, None),
+        ] {
+            let mut config = crate::launch_policy::LaunchView::for_test().config;
+            config.preset_id = configured.map(String::from);
+            let recorded = select_preset(&mut config, legacy.map(String::from));
+            assert_eq!(recorded.as_deref(), expected);
+            assert_eq!(config.preset_id, recorded);
+        }
+    }
+}
+
+/// Runs `record` on a blocking thread for at most `limit`, and gives the
+/// `[herd]` log line for a record that failed or did not finish in time. A
+/// late record still finishes in the background.
+async fn last_used_failure(limit: Duration, record: impl FnOnce() -> HerdResult<()> + Send + 'static) -> Option<String> {
+    let detail = match tokio::time::timeout(limit, tokio::task::spawn_blocking(record)).await {
+        Ok(Ok(Ok(()))) => return None,
+        Ok(Ok(Err(e))) => e.detail(),
+        Ok(Err(e)) => format!("last-used record stopped: {e}"),
+        Err(_) => format!("the presets file did not answer within {limit:?}."),
+    };
+    let detail = crate::launch_policy::decision::plain_inline(&detail);
+    Some(format!("[herd] Could not record the last started configuration: {detail}"))
+}
+
+/// Stops server `id` for the first stop its watches ask for, or that Herd
+/// makes because one of them failed. Waiting holds no lock.
+fn spawn_watch_stop(sink: Arc<dyn EventSink>, state: AppState, id: u64, mut watches: WatchSet) {
+    tokio::spawn(async move {
+        let stop = watches
+            .next_stop_with_warnings(|message| {
+                emit_server_log(&state.log, &*sink, id, "stderr", message)
+            })
+            .await;
+        let Some(reason) = stop.map(|event| event.reason) else {
+            return;
+        };
+        // A stop that gives up records why in the server state.
+        let _ = stop_with(&*sink, &state, StopRequest::Policy { id, reason }).await;
+    });
+}
+
+/// What starting `config` would decide, without starting anything: the same
+/// checks a start runs except Herd's key check, with no token built, no slot
+/// lock taken and no port probed. This computer's launch policy applies with
+/// providers or without, but not to a save: its refusals never block saving,
+/// and only a `blocks_save` refusal may stop one. With no advisors and no
+/// admission providers it then admits without resolving the launch.
+pub(crate) async fn check_config(
+    ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
+    config: ServerConfig,
+    purpose: Purpose,
+    replacing: Option<ReplacedServer>,
+) -> HerdResult<Decision> {
+    Ok(check_config_detailed(ext, root, config, purpose, replacing).await?.decision)
+}
+
+/// `check_config`, also returning what the desktop shows beside the
+/// decision: the proposals Herd applied and the launch record the
+/// admission providers decided on, when the check got that far.
+fn requires_placement_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
+    purpose != Purpose::Save && config.advanced.as_deref()
+        .is_some_and(crate::engine::advanced::AdvancedOptions::needs_placement_check)
+}
+
+pub(crate) async fn check_config_detailed(
+    ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
+    config: ServerConfig,
+    purpose: Purpose,
+    replacing: Option<ReplacedServer>,
+) -> HerdResult<pipeline::Checked> {
+    // Match admission ordering: report a rejected registration before machine
+    // policy can misreport that same extension as absent from this build.
+    if let Some(problem) = ext.problems.first() {
+        return Ok(pipeline::Checked::only(crate::launch_policy::decision::registration_problem(problem)));
+    }
+    if purpose != Purpose::Save {
+        if let Some(refusal) = crate::launch_policy::machine_policy::refusal(ext).await {
+            return Ok(pipeline::Checked::only(refusal));
+        }
+    }
+    if !ext.wants_grammar() && !requires_placement_resolution(&config, purpose) {
+        if config.advanced.is_some() {
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&root, &config))
+                .await.map_err(|e| HerdError::internal(format!("Option check stopped: {e}. Reopen Options and try again.")))??;
+        }
+        return Ok(pipeline::Checked::only(Decision::admit()));
+    }
+    let launch_config = config.clone();
+    let root = root.clone();
+    let resolved = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
+        ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root })
+    }))
+    .await
+    .map_err(|_| HerdError::upstream(PREPARE_TIMED_OUT.into(), true))?
+    .map_err(|e| HerdError::internal(format!("Engine preparation stopped: {e}. Restart Herd and try again.")))?;
+    let request = Request { config, purpose, replacing };
+    Ok(pipeline::check_detailed(ext, Arc::new(resolved?), request).await)
+}
+
+/// The decision, if it is a refusal that blocks saving; nothing else stops a save.
+pub(crate) fn blocking_save_decision(decision: Decision) -> Option<Decision> {
+    if decision.outcome == crate::launch_policy::Outcome::Refuse && decision.blocks_save {
+        Some(decision)
+    } else {
+        None
+    }
+}
+
+/// Validate typed options before saving a preset or auto-start configuration,
+/// then ask extensions for refusals that explicitly block saving. Failed policy
+/// preparation does not prevent portable saves. Runs `block_on`, so call it
+/// only from a blocking thread, never from async code.
+pub(crate) fn save_gate(
+    handle: &tokio::runtime::Handle,
+    ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
+    config: &ServerConfig,
+) -> HerdResult<Option<Decision>> {
+    crate::engine::advanced::validate_saved(root, config)?;
+    if !ext.wants_grammar() {
+        return Ok(None);
+    }
+    match handle.block_on(check_config(ext, root, config.clone(), Purpose::Save, None)) {
+        Ok(decision) => Ok(blocking_save_decision(decision)),
+        Err(_) => {
+            // A preparation error can contain paths or credentials. Keep the
+            // diagnostic fixed; a failed check is never a refusal to save.
+            logging::event(Level::WARN, Component::Server, "Could not check launch policy while saving.", None);
+            Ok(None)
+        }
+    }
+}
+
+/// A launch check as the desktop shows it: the decision, flattened so that
+/// a client reading only the decision keeps working, then what Herd applied.
+#[derive(Debug, Serialize)]
+pub struct LaunchCheck {
+    #[serde(flatten)]
+    pub decision: Decision,
+    /// The advisors' proposals Herd applied, in launch order; Herd fills
+    /// this list, not a provider.
+    pub(crate) applied: Vec<pipeline::ShownProposal>,
+    /// The launch the admission providers decided on, secrets redacted;
+    /// absent when no provider checks launches or the check ended earlier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::launch_policy::LaunchRecord>,
+}
+
+impl From<pipeline::Checked> for LaunchCheck {
+    fn from(checked: pipeline::Checked) -> Self {
+        LaunchCheck { decision: checked.decision, applied: checked.applied, launch: checked.record }
+    }
+}
+
+/// The server a switch replaces: Herd's own slot server first, then the
+/// sign-in task's engine Herd recognises.
+pub(crate) fn replacement(
+    own: Option<ReplacedServer>,
+    signed_in: Option<&sign_in::SignInEngine>,
+) -> Option<ReplacedServer> {
+    own.or_else(|| signed_in.map(sign_in::SignInEngine::replaced))
+}
+
+/// `check_launch` on `slot`'s server: Herd's setup checks first, whose
+/// refusal ends the check before any provider is asked. With
+/// `replacing_current` set, the running server counts as the one the launch
+/// replaces, which is what a restart would decide: Herd's own server, or,
+/// with an empty slot, the sign-in task's server when Herd recognises it,
+/// whose address the setup checks then skip. A sign-in server Herd cannot
+/// read is no switch target. It only reads; nothing starts or stops.
+pub(crate) async fn check_launch_in(
+    ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
+    slot: &Mutex<ServerSlot>,
+    setup: &setup::Setup,
+    sign_in: &sign_in::SignIn,
+    config: ServerConfig,
+    replacing_current: bool,
+) -> HerdResult<LaunchCheck> {
+    let own = if replacing_current { slot.lock().await.replaced() } else { None };
+    let signed_in = if replacing_current && own.is_none() {
+        sign_in.current().await.unwrap_or(None)
+    } else {
+        None
+    };
+    if let Some(refusal) = setup.refusal(root, &config, slot, signed_in.as_ref()).await? {
+        return Ok(pipeline::Checked::only(refusal).into());
+    }
+    let replacing = replacement(own, signed_in.as_ref());
+    Ok(check_config_detailed(ext, root, config, Purpose::Check, replacing).await?.into())
+}
+
+/// What starting `config` would decide, for the UI to show while the user
+/// edits it. With `replacing_current` set, the running server counts as the
+/// one the launch replaces: a preview of what a restart or a switch would
+/// choose. Changes nothing.
+pub async fn check_launch(
+    state: AppState,
+    config: ServerConfig,
+    replacing_current: Option<bool>,
+) -> HerdResult<LaunchCheck> {
+    check_launch_in(
+        &state.extensions,
+        &state.data_root,
+        &state.server,
+        &state.setup,
+        &state.sign_in,
+        config,
+        replacing_current == Some(true),
+    )
+    .await
+}
+
+/// The sign-in task's server as Home shows it. `since` is the engine's
+/// creation time in decimal FILETIME ticks, an opaque generation that tells
+/// a restarted sign-in server on the same endpoint apart; no process id
+/// crosses IPC.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SignInServer {
+    pub endpoint: String,
+    pub preset_id: String,
+    pub since: String,
+}
+
+/// The sign-in task's server Herd recognises, or null: always null while
+/// Herd's own server is in its slot, and on Linux and macOS.
+pub async fn sign_in_server(state: AppState) -> HerdResult<Option<SignInServer>> {
+    sign_in_server_in(&state.server, &state.sign_in).await
+}
+
+/// `sign_in_server` for `slot` and `sign_in`.
+pub(crate) async fn sign_in_server_in(
+    slot: &Mutex<ServerSlot>,
+    sign_in: &sign_in::SignIn,
+) -> HerdResult<Option<SignInServer>> {
+    if slot.lock().await.current.is_some() {
+        return Ok(None);
+    }
+    Ok(sign_in.current().await?.map(|engine| SignInServer {
+        endpoint: host_port(&engine.host, engine.port),
+        preset_id: engine.preset_id,
+        since: engine.windows_creation_time.map(|ticks| ticks.to_string()).unwrap_or_default(),
+    }))
+}
+
+/// Stops the sign-in task's server: ends the task by the existing Stop task
+/// path, then waits up to 10 s for its engine to exit and its port to be
+/// free. Refused while Herd's own server is in its slot.
+pub async fn stop_sign_in_server(state: AppState) -> HerdResult<()> {
+    stop_sign_in_server_in(&state.server, &state.sign_in, |sign_in| sign_in::stop(&state.data_root, sign_in)).await
+}
+
+/// `stop_sign_in_server` for `slot` and `sign_in`, ending the task with
+/// `stop` (`sign_in::stop` in the command), so a test never reaches Task
+/// Scheduler.
+pub(crate) async fn stop_sign_in_server_in<'a, Stop, Stopped>(
+    slot: &Mutex<ServerSlot>,
+    sign_in: &'a sign_in::SignIn,
+    stop: Stop,
+) -> HerdResult<()>
+where
+    Stop: FnOnce(&'a sign_in::SignIn) -> Stopped,
+    Stopped: std::future::Future<Output = HerdResult<()>>,
+{
+    if slot.lock().await.current.is_some() {
+        return Err(HerdError::conflict("Herd's own server is running. Stop it with Stop instead.".into()));
+    }
+    stop(sign_in).await
+}
+
+/// What tells the desktop to check an unchanged launch again: a key that
+/// changes when the engine program or a provider's recheck token does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaunchRecheck {
+    /// Opaque; compare it only for equality.
+    pub key: String,
+    /// Whether asking again can change the key. False with no launch policy
+    /// providers, and once every admission provider answers no token.
+    pub poll: bool,
+}
+
+/// The key `launch_recheck` returns for `engine`, the engine program's last
+/// read revision, and the providers' `tokens`.
+fn recheck_key(engine: &Option<Option<String>>, tokens: &pipeline::Recheck) -> LaunchRecheck {
+    let engine = match engine {
+        None => "?".to_string(),
+        Some(None) => "-".to_string(),
+        Some(Some(revision)) => format!("={revision}"),
+    };
+    LaunchRecheck {
+        key: crate::launch_policy::fingerprint(&(engine, &tokens.key)),
+        poll: tokens.poll,
+    }
+}
+
+/// `launch_recheck`'s reads of the engine revision, one at a time. A read
+/// that outlives its deadline keeps running on its blocking thread and
+/// records its answer when it returns; until then later asks start no other
+/// read and use the last answer, so slow storage neither piles up threads
+/// nor moves the key back and forth.
+#[derive(Default)]
+pub(crate) struct EngineReads {
+    /// The done flag of the latest read.
+    running: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// The last answer: None before the first; `Some(None)` when the engine
+    /// could not be found or read.
+    last: std::sync::Mutex<Option<Option<String>>>,
+}
+
+impl EngineReads {
+    /// Reads the revision with `engine`, waiting until `deadline` at most,
+    /// unless an earlier read is still running.
+    async fn read(
+        self: &Arc<Self>,
+        engine: impl FnOnce() -> Option<String> + Send + 'static,
+        deadline: tokio::time::Instant,
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let done = {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if running.as_ref().is_some_and(|done| !done.load(Ordering::Acquire)) {
+                return;
+            }
+            let done = Arc::new(AtomicBool::new(false));
+            *running = Some(Arc::clone(&done));
+            done
+        };
+        struct Finished(Arc<AtomicBool>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let reads = Arc::clone(self);
+        let task = tokio::task::spawn_blocking(move || {
+            // Dropped last: the answer is recorded before the read counts as done.
+            let _finished = Finished(done);
+            let revision = engine();
+            *reads.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(revision);
+        });
+        let _ = tokio::time::timeout_at(deadline, task).await;
+    }
+
+    fn last(&self) -> Option<Option<String>> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// The engine program a launch would run now, as its path, size and
+/// modification time, so that a new build in its place checks launches
+/// again; None when it cannot be found or read.
+fn engine_revision(root: &DataRoot) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let settings = crate::commands::settings::get_settings_sync(root).ok()?;
+        let path = crate::engine::llamacpp::find_llama_server(root, settings.llama_server_path.as_deref())?;
+        let metadata = std::fs::metadata(&path).ok()?;
+        let modified = metadata.modified().ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        Some(format!("{}|{}|{modified}", path.display(), metadata.len()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = root;
+        None
+    }
+}
+
+/// `launch_recheck` for `ext`, with `engine` reading the engine revision
+/// through `reads`, each answer waited for until `deadline`. With no
+/// provider that checks launches, nothing is read and nothing changes, so
+/// the desktop asks once and stops.
+pub(crate) async fn launch_recheck_by(
+    ext: &crate::launch_policy::Extensions,
+    reads: &Arc<EngineReads>,
+    engine: impl FnOnce() -> Option<String> + Send + 'static,
+    deadline: tokio::time::Instant,
+) -> LaunchRecheck {
+    if !ext.wants_grammar() {
+        return LaunchRecheck { key: String::new(), poll: false };
+    }
+    let ((), tokens) = tokio::join!(reads.read(engine, deadline), pipeline::recheck(ext, deadline));
+    recheck_key(&reads.last(), &tokens)
+}
+
+/// Whether the desktop should check an unchanged launch again: ask this
+/// while a launch form is open, every few seconds while `poll` is true and
+/// once more when the Herd window regains focus, and check again when `key`
+/// changes. Changes nothing; a slow provider answer never makes that
+/// provider busy for launches.
+pub async fn launch_recheck(state: AppState) -> HerdResult<LaunchRecheck> {
+    let deadline = tokio::time::Instant::now() + pipeline::TOKEN_TIMEOUT;
+    let root = state.data_root.clone();
+    Ok(launch_recheck_by(&state.extensions, &state.engine_reads, move || engine_revision(&root), deadline).await)
+}
+
+/// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
+/// is running under our control. `server://exited` is emitted by the watcher.
+pub async fn stop_server(
+    state: AppState,
+    sink: Arc<dyn EventSink>,
+    server_id: Option<u64>,
+) -> HerdResult<()> {
+    stop_with(&*sink, &state, StopRequest::User { server_id }).await
+}
+
+/// Which server a stop is for, and why.
+pub(crate) enum StopRequest {
+    /// Preset replacement pins the generation it checked. Ordinary Stop and exit target the current server.
+    User { server_id: Option<u64> },
+    /// A launch policy's stop of server `id`, for `reason`.
+    Policy { id: u64, reason: StopReason },
+}
+
+/// SIGTERM, wait, then force-kill and wait again; an immediate policy stop
+/// force-kills at once. A policy stop applies only while its server is
+/// current and not already stopping, and records its reason. The slot stays
+/// Stopping until the watcher has reaped the child; if even the force-kill
+/// does not end it in time, the error is recorded in the slot and returned.
+///
+/// Locks: `stop_lock`, then the slot. The slot lock is never held while
+/// this waits for the child, so the exit watcher can always take it to reap.
+async fn stop_with(sink: &dyn EventSink, state: &AppState, request: StopRequest) -> HerdResult<()> {
+    let _one_stop = state.stop_lock.lock().await;
+    let ticket = {
+        let mut slot = state.server.lock().await;
+        let ticket = match request {
+            StopRequest::User { server_id } => {
+                if server_id.is_some_and(|id| slot.current.as_ref().map(|h| h.id) != Some(id)) {
+                    return Err(HerdError::not_found("The server changed during the replacement check. Review the current server and try again.".into()));
+                }
+                slot.begin_stop()
+            }
+            StopRequest::Policy { id, reason } => slot.begin_policy_stop(id, reason),
+        };
+        let Some(ticket) = ticket else {
+            return Ok(());
+        };
+        emit_stopping(sink, &state.log, &slot);
+        ticket
+    };
+    let mut exited = ticket.exited;
+
+    if let Some(tx) = ticket.kill_tx {
+        let _ = tx.send(ticket.mode);
+    }
+    // The watcher owns the actual child. It performs Unix graceful shutdown
+    // before escalation, rather than sending a signal using a cached slot PID.
+    let stop_budget = if cfg!(unix) && ticket.mode == StopMode::Graceful {
+        STOP_GRACE * 2
+    } else {
+        STOP_GRACE
+    };
+    if wait_exited(&mut exited, stop_budget).await {
+        return Ok(());
+    }
+
+    let message = format!(
+        "the server process{} did not exit within {} s of being force-killed. It may be \
+         stuck in the GPU driver; Herd keeps it marked as stopping and will not start \
+         another server until it exits.",
+        ticket
+            .pid
+            .map(|p| format!(" (pid {p})"))
+            .unwrap_or_default(),
+        STOP_GRACE.as_secs()
+    );
+    let mut slot = state.server.lock().await;
+    // The watcher can reap the child between the wait giving up and this
+    // lock; then the slot no longer holds it and the stop succeeded.
+    if !slot.fail_stop(ticket.id, message.clone()) {
+        return Ok(());
+    }
+    emit_stopping(sink, &state.log, &slot);
+    logging::event(Level::ERROR, Component::Server, "Server stop could not be confirmed.", Some(ticket.id));
+    Err(HerdError::conflict(message))
+}
+
+/// Sends `server://stopping` with the slot's state, then Herd's log line: the
+/// stop's error once it has given up, else "stopping server".
+fn emit_stopping(sink: &dyn EventSink, log: &LogBuffer, slot: &ServerSlot) {
+    let state = slot.snapshot();
+    sink.emit(HerdEvent::ServerStopping(state.clone()));
+    let message = state.stop_error.as_deref().unwrap_or("stopping server");
+    server_log::push(log, sink, server_log::herd_event(state.id, message));
+}
+
+async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(limit, exited.wait_for(|done| *done)).await,
+        Ok(Ok(_))
+    )
+}
+
+/// Exit watcher: owns the child and reaps it whether it dies on its own or is
+/// stopped, then empties the slot, signals `end` to the server's watches and
+/// reports how it ended. The slot lock is taken only once the child is
+/// reaped.
+fn spawn_exit_watcher(
+    sink: Arc<dyn EventSink>,
+    state: AppState,
+    id: u64,
+    mut child: crate::launch_policy::lifecycle::Engine,
+    kill_rx: oneshot::Receiver<StopMode>,
+    exited_tx: watch::Sender<bool>,
+    end: Option<Arc<EndSignal>>,
+) {
+    tokio::spawn(async move {
+        let (status, force_killed) = tokio::select! {
+            s = child.wait() => (s.ok(), false),
+            mode = kill_rx => {
+                // A dropped sender asks for a graceful stop.
+                let mode = mode.unwrap_or(StopMode::Graceful);
+                let (status, forced) = stop_owned_child(&mut child, mode).await;
+                // describe_exit says SIGTERM came first, which only a
+                // graceful stop sends.
+                (status, forced && mode == StopMode::Graceful)
+            }
+        };
+        let code = status.and_then(|s| s.code());
+        let signal = status.and_then(|s| exit_signal(&s));
+        child.finish().await;
+
+        // Empty the slot before announcing the exit, so a stop that sees it
+        // can start the next server at once. The lock also keeps a new
+        // server's `started` from overtaking this `exited`.
+        let mut slot = state.server.lock().await;
+        let stop_requested = slot.finish(id) == Some(ServerPhase::Stopping);
+        record_server_exit(id, status, code, signal, stop_requested, || {
+            if let Some(end) = &end {
+                end.signal();
+            }
+            let _ = exited_tx.send(true);
+        });
+        let exit = ExitEvent {
+            id,
+            code,
+            signal,
+            message: describe_exit(code, signal, stop_requested, force_killed),
+            stop_reason: slot.last_stop_reason(id),
+        };
+        sink.emit(HerdEvent::ServerExited(exit.clone()));
+        for line in exit_lines(&exit) {
+            server_log::push(&state.log, &*sink, server_log::herd_event(id, &line));
+        }
+    });
+}
+
+/// Records how a server ended, then runs `announce`, which ends its watches
+/// and releases `stop_with`. The records must come first: on quit,
+/// `stop_on_exit` returns once `exited` flips and Herd then drops its log
+/// guard, which discards any record written after that.
+fn record_server_exit(
+    id: u64,
+    status: Option<std::process::ExitStatus>,
+    code: Option<i32>,
+    signal: Option<i32>,
+    stop_requested: bool,
+    announce: impl FnOnce(),
+) {
+    if status.is_some() {
+        logging::engine_exit(Component::Server, Some(id), code, signal);
+    } else {
+        logging::event(Level::WARN, Component::Server, "Server exit status was unavailable.", Some(id));
+    }
+    if stop_requested {
+        logging::event(Level::INFO, Component::Server, "Server stopped.", Some(id));
+    } else if status.is_some_and(|status| !status.success()) {
+        logging::event(Level::WARN, Component::Server, "Server exited unsuccessfully.", Some(id));
+    }
+    announce();
+}
+
+/// Herd's log lines for an exit: how it ended, then who stopped it when a stop reason is recorded.
+fn exit_lines(exit: &ExitEvent) -> Vec<String> {
+    let mut lines = vec![format!("server process {}", exit.message)];
+    if let Some(reason) = &exit.stop_reason {
+        lines.push(if reason.source.as_deref() == Some("herd") {
+            format!("stopped by Herd: {}", reason.headline)
+        } else {
+            format!("stopped by a launch policy extension: {}", reason.headline)
+        });
+    }
+    lines
+}
+
+/// Stops the owned child and reaps it. A graceful stop on Unix sends SIGTERM
+/// and waits up to STOP_GRACE before the force-kill; an immediate stop, and
+/// every stop on Windows, force-kills at once. Returns the exit status and
+/// whether the child was force-killed.
+async fn stop_owned_child(child: &mut Child, mode: StopMode) -> (Option<ExitStatus>, bool) {
+    #[cfg(unix)]
+    if mode == StopMode::Graceful {
+        let _ = crate::process::signal_engine(child, libc::SIGTERM);
+        if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
+            return (status.ok(), false);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let _ = crate::process::kill_engine(child).await;
+    (child.wait().await.ok(), true)
+}
+
+/// How a readiness wait ended.
+pub(crate) enum ReadyEnd {
+    Ready,
+    /// The engine's `/health` answered 503.
+    Failed,
+    /// The server is no longer the one starting.
+    Superseded,
+    /// The deadline passed.
+    GaveUp,
+    /// No HTTP client could be built, so no probe was sent.
+    ClientUnavailable,
+}
+
+/// A late probe must not report a failure against a stopped/replaced server.
+fn readiness_failure_event(end: &ReadyEnd, id: u64, slot: &ServerSlot) -> Option<LogEvent> {
+    if !slot.is_starting(id) {
+        return None;
+    }
+    let message = match end {
+        ReadyEnd::GaveUp => "Readiness checks gave up before the server became ready. Check the server log and Doctor for engine or model errors, then stop and start the server to retry.",
+        ReadyEnd::ClientUnavailable => "Readiness checks could not initialize the HTTP client. Stop the server, restart Herd and try again; if this repeats, check Doctor and the server log.",
+        _ => return None,
+    };
+    Some(server_log::herd_event(id, message))
+}
+
+/// The one-token request that proves a model serves.
+fn completion_body(model: &str) -> serde_json::Value {
+    serde_json::json!({"model": model, "messages": [{"role": "user", "content": "."}], "max_tokens": 1, "stream": false})
+}
+
+/// Probe `base` one request at a time until the engine is ready, a MLX-style
+/// `/health` answers 503, `still_starting` turns false, or `deadline` passes.
+async fn wait_until_ready<S, F>(
+    readiness: Readiness,
+    base: &str,
+    model: &str,
+    backoff: &[Duration],
+    deadline: tokio::time::Instant,
+    still_starting: S,
+) -> ReadyEnd
+where
+    S: FnMut() -> F,
+    F: std::future::Future<Output = bool>,
+{
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    wait_until_ready_with_client(client, readiness, base, model, backoff, deadline, still_starting).await
+}
+
+async fn wait_until_ready_with_client<S, F>(
+    client: Result<reqwest::Client, reqwest::Error>,
+    readiness: Readiness,
+    base: &str,
+    model: &str,
+    backoff: &[Duration],
+    deadline: tokio::time::Instant,
+    mut still_starting: S,
+) -> ReadyEnd
+where
+    S: FnMut() -> F,
+    F: std::future::Future<Output = bool>,
+{
+    let client = match client {
+        Ok(c) => c,
+        Err(_) => return ReadyEnd::ClientUnavailable,
+    };
+    let probing = async {
+        let mut round = 0usize;
+        loop {
+            if !still_starting().await {
+                return ReadyEnd::Superseded;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return ReadyEnd::GaveUp;
+            }
+            let pause = match readiness {
+                Readiness::Get(path) => {
+                    let answered = matches!(
+                        client.get(format!("{base}{path}")).timeout(HEALTH_TIMEOUT).send().await,
+                        Ok(r) if r.status().is_success()
+                    );
+                    if answered {
+                        return ReadyEnd::Ready;
+                    }
+                    Duration::from_millis(500)
+                }
+                Readiness::Completion => {
+                    let health = client.get(format!("{base}/health")).timeout(HEALTH_TIMEOUT).send().await;
+                    if matches!(health, Ok(r) if r.status().as_u16() == 503) {
+                        return ReadyEnd::Failed;
+                    }
+                    let completed = matches!(
+                        client
+                            .post(format!("{base}/v1/chat/completions"))
+                            .timeout(COMPLETION_TIMEOUT)
+                            .json(&completion_body(model))
+                            .send()
+                            .await,
+                        Ok(r) if r.status().is_success()
+                    );
+                    if completed {
+                        return ReadyEnd::Ready;
+                    }
+                    backoff
+                        .get(round.min(backoff.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(Duration::from_millis(500))
+                }
+            };
+            round += 1;
+            tokio::time::sleep(pause).await;
+        }
+    };
+    // Bound the whole round, including slot checks, HTTP requests and backoff.
+    // A per-request timeout alone can finish after the readiness deadline.
+    match tokio::time::timeout_at(deadline, probing).await {
+        Ok(end) if tokio::time::Instant::now() < deadline => end,
+        Ok(_) | Err(_) => ReadyEnd::GaveUp,
+    }
+}
+
+/// Readiness probe: wait until the engine is ready, the server is no longer
+/// starting (stopping or gone), or we give up. An engine whose `/health`
+/// answers 503 is stopped with a Herd reason.
+fn spawn_readiness_probe(
+    sink: Arc<dyn EventSink>,
+    state: AppState,
+    id: u64,
+    config: ServerConfig,
+) {
+    tokio::spawn(async move {
+        let slot = state.server.clone();
+        let end = wait_until_ready(
+            ActiveEngine::readiness(),
+            &server_url(&config.host, config.port),
+            &config.model_path,
+            &COMPLETION_BACKOFF,
+            tokio::time::Instant::now() + READY_TIMEOUT,
+            || {
+                let slot = slot.clone();
+                async move { slot.lock().await.is_starting(id) }
+            },
+        )
+        .await;
+        match end {
+            ReadyEnd::Ready => {
+                // The port was free at spawn, so this is our child's answer,
+                // provided the watcher has not reaped it in the meantime.
+                let mut slot = slot.lock().await;
+                if slot.mark_ready(id) {
+                    sink.emit(HerdEvent::ServerReady(slot.snapshot()));
+                    logging::event(Level::INFO, Component::Server, "Server ready.", Some(id));
+                    server_log::push(
+                        &state.log,
+                        &*sink,
+                        server_log::herd_event(id, "server ready"),
+                    );
+                }
+            }
+            ReadyEnd::Failed => {
+                logging::event(Level::WARN, Component::Server, "Server readiness failed.", Some(id));
+                let reason = crate::launch_policy::decision::engine_cannot_serve();
+                let _ = stop_with(&*sink, &state, StopRequest::Policy { id, reason }).await;
+            }
+            ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
+                let slot = slot.lock().await;
+                if let Some(event) = readiness_failure_event(&end, id, &slot) {
+                    logging::event(Level::WARN, Component::Server, "Server readiness could not be confirmed.", Some(id));
+                    server_log::push(&state.log, &*sink, event);
+                }
+            }
+            ReadyEnd::Superseded => {}
+        }
+    });
+}
+
+fn emit_server_log(log: &LogBuffer, sink: &dyn EventSink, id: u64, stream: &str, message: String) {
+    server_log::push(
+        log,
+        sink,
+        LogEvent {
+            id: Some(id),
+            stream: stream.to_owned(),
+            message,
+            seq: 0,
+            server_id: id,
+        },
+    );
+}
+
+fn spawn_log_reader<R>(
+    sink: Arc<dyn EventSink>,
+    state: AppState,
+    id: u64,
+    stream: &'static str,
+    reader: R,
+)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        read_lines(reader, |message| {
+            emit_server_log(&state.log, &*sink, id, stream, message)
+        })
+        .await;
+    });
+}
+
+/// Feed each line of `reader` to `on_line` until EOF or a read error.
+async fn read_lines<R: AsyncRead + Unpin>(reader: R, mut on_line: impl FnMut(String)) {
+    let mut reader = BufReader::new(reader);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => on_line(decode_line(&raw)),
+        }
+    }
+}
+
+/// One raw output line as text: invalid UTF-8 becomes U+FFFD instead of
+/// ending the reader, and the trailing LF or CRLF is dropped.
+fn decode_line(raw: &[u8]) -> String {
+    let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    String::from_utf8_lossy(line).into_owned()
+}
+
+/// Refuse to start when something already owns host:port (see
+/// `port_in_use`). Otherwise the readiness probe could take another
+/// server's answer for our child's.
+async fn ensure_port_free(host: &str, port: u16) -> HerdResult<()> {
+    if port_in_use(host, port).await {
+        return Err(HerdError::conflict(port_in_use_message(host, port)));
+    }
+    Ok(())
+}
+
+/// Whether something already owns host:port: it accepts a connection, or
+/// binding the address fails with AddrInUse (e.g. 0.0.0.0:8080 is held while
+/// `host` is `::`, so nothing answers on [::1]).
+pub(crate) async fn port_in_use(host: &str, port: u16) -> bool {
+    let accepts = matches!(
+        tokio::time::timeout(
+            PORT_PROBE_TIMEOUT,
+            tokio::net::TcpStream::connect((probe_host(host), port))
+        )
+        .await,
+        Ok(Ok(_))
+    );
+    accepts || bind_in_use(host, port).await
+}
+
+/// Whether binding host:port fails with AddrInUse (`bind_probe`).
+async fn bind_in_use(host: &str, port: u16) -> bool {
+    bind_probe(host, port).await == BindProbe::InUse
+}
+
+/// What binding host:port shows, as a listener bind would report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindProbe {
+    /// An address `host` resolves to can be bound.
+    Free,
+    /// Something already owns the port (AddrInUse).
+    InUse,
+    /// `host` is not an address of this computer (AddrNotAvailable), or it
+    /// cannot be looked up.
+    NotHere,
+    /// The lookup timed out, or the bind failed for another reason.
+    Unknown,
+}
+
+/// Bind host:port for every address `host` resolves to: the first that binds
+/// is `Free`, otherwise the last error counts. A lookup error, or a lookup
+/// with no address, is `NotHere`; a lookup timeout is `Unknown`.
+/// The socket is bound but never listens: a listening socket on a LAN address
+/// can make the macOS firewall ask whether Herd may accept connections.
+pub(crate) async fn bind_probe(host: &str, port: u16) -> BindProbe {
+    let lookup = tokio::net::lookup_host((bare_host(host), port));
+    let addrs = match tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await {
+        Ok(Ok(addrs)) => addrs,
+        Ok(Err(_)) => return BindProbe::NotHere,
+        Err(_) => return BindProbe::Unknown,
+    };
+    let mut probe = BindProbe::NotHere;
+    for addr in addrs {
+        probe = match bind_only(addr) {
+            Ok(()) => return BindProbe::Free,
+            Err(e) => match e.kind() {
+                io::ErrorKind::AddrInUse => BindProbe::InUse,
+                io::ErrorKind::AddrNotAvailable => BindProbe::NotHere,
+                _ => BindProbe::Unknown,
+            },
+        };
+    }
+    probe
+}
+
+fn bind_only(addr: SocketAddr) -> io::Result<()> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // SO_REUSEADDR as a listener bind (std, mio) sets it: on unix, so a port
+    // left in TIME_WAIT can be bound again; never on Windows, where it would
+    // let a bind take over a port in use.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)
+}
+
+fn port_in_use_message(host: &str, port: u16) -> String {
+    let (owners, how) = if cfg!(target_os = "linux") {
+        (
+            "Herd's auto-start unit (herd-server.service), the Linux-AMD TUI service \
+             (llama-server.service) or another app",
+            " (for the units: systemctl --user stop herd-server.service llama-server.service)",
+        )
+    } else if cfg!(target_os = "macos") {
+        (
+            "Herd's auto-start LaunchAgent (com.herd.app), a server started from the mac \
+             TUI or another app",
+            "",
+        )
+    } else if cfg!(windows) {
+        (
+            "Herd's Task Scheduler auto-start task or another app",
+            " (for Herd autostart, use Settings to stop or remove the task)",
+        )
+    } else {
+        ("another app", "")
+    };
+    format!(
+        "{} is already in use, probably by {owners}. Stop it{how} or choose another port.",
+        host_port(host, port)
+    )
+}
+
+/// Base URL for talking to a server bound to `host:port`, e.g.
+/// `http://127.0.0.1:8080`. Wildcard binds are reached on loopback and IPv6
+/// literals are bracketed (`http://[::1]:8080`).
+pub(crate) fn server_url(host: &str, port: u16) -> String {
+    format!("http://{}", host_port(probe_host(host), port))
+}
+
+/// `host:port`, bracketing IPv6 literals: `[::1]:8080`.
+pub(crate) fn host_port(host: &str, port: u16) -> String {
+    let host = bare_host(host);
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// The host without URL-style brackets: `[::1]` → `::1`.
+fn bare_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// The host is this machine: loopback, a wildcard or "localhost".
+fn is_local_host(host: &str) -> bool {
+    let host = probe_host(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Only a known loopback peer on the requested port can be our local job.
+/// A proxy, redirect to another port, or unavailable peer is not ownership.
+fn autostart_peer(host: &str, port: u16, peer: Option<SocketAddr>) -> Option<SocketAddr> {
+    peer.filter(|peer| is_local_host(host) && peer.ip().is_loopback() && peer.port() == port)
+}
+
+/// A server bound to a wildcard address is reachable on loopback.
+fn probe_host(host: &str) -> &str {
+    match bare_host(host) {
+        "0.0.0.0" => "127.0.0.1",
+        "::" => "::1",
+        h => h,
+    }
+}
+
+#[cfg(unix)]
+fn exit_signal(status: &ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &ExitStatus) -> Option<i32> {
+    None
+}
+
+/// How the server process ended, phrased to follow "server process".
+fn describe_exit(
+    code: Option<i32>,
+    signal: Option<i32>,
+    stop_requested: bool,
+    force_killed: bool,
+) -> String {
+    let Some(sig) = signal else {
+        return match code {
+            Some(code) => format!("exited with code {code}"),
+            None => "exited".into(),
+        };
+    };
+    let verb = if stop_requested { "stopped" } else { "killed" };
+    let name = signal_name(sig)
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    let cause = match sig {
+        SIGKILL if force_killed => " after SIGTERM did not stop it",
+        SIGKILL if !stop_requested => ", possibly the kernel OOM killer",
+        _ => "",
+    };
+    format!("{verb} by signal {sig}{name}{cause}")
+}
+
+/// Names of the signals that commonly end a server; the numbers below SIGBUS
+/// and the listed ones above it are the same on Linux and macOS.
+fn signal_name(signal: i32) -> Option<&'static str> {
+    Some(match signal {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        8 => "SIGFPE",
+        SIGKILL => "SIGKILL",
+        SIGBUS => "SIGBUS",
+        11 => "SIGSEGV",
+        13 => "SIGPIPE",
+        14 => "SIGALRM",
+        SIGTERM => "SIGTERM",
+        _ => return None,
+    })
+}
+
+
+/// Test-only. A forked child holds a copy of every socket the test process
+/// has open until it execs, which closes them (they are CLOEXEC), so a socket
+/// one test drops can stay bound for a moment while another test starts a
+/// process. Tests that start processes hold this for reading, any number at
+/// once (`spawn` returns only once the child has exec'd); tests that need a
+/// dropped socket gone at once hold it for writing, so no fork copies theirs.
+#[cfg(test)]
+pub(crate) static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+fn engine_start_error(program: &std::path::Path, error: std::io::Error) -> HerdError {
+    use crate::launch_policy::lifecycle::EngineExited;
+    use crate::process::NotCreated;
+    use std::io::ErrorKind;
+
+    let source = error.get_ref();
+    match source.and_then(|cause| cause.downcast_ref::<NotCreated>()) {
+        Some(NotCreated::Executable(cause)) if cause.kind() == ErrorKind::NotFound => {
+            HerdError::dependency(format!(
+                "Cannot start the engine at {}: {cause}. Install the engine or update its path in Settings.",
+                program.display()
+            ))
+        }
+        Some(NotCreated::Executable(cause)) if cause.kind() == ErrorKind::PermissionDenied => {
+            HerdError::io(program, error)
+        }
+        #[cfg(windows)]
+        Some(NotCreated::RetainedChild(_)) => HerdError::conflict(format!(
+            "Cannot start {}: {error}.", program.display()
+        )),
+        Some(NotCreated::Executable(_)) => HerdError::upstream(format!(
+            "Could not launch the engine at {}: {error}. Run Doctor to check the executable and its runtime.",
+            program.display()
+        ), true),
+        _ if source.is_some_and(|cause| cause.is::<EngineExited>()) => HerdError::upstream(format!(
+            "The engine at {} exited during startup: {error}. Run Doctor to check the engine and its runtime.",
+            program.display()
+        ), true),
+        _ => HerdError::internal(format!(
+            "Could not supervise the engine at {}: {error}. Follow any cleanup guidance above, then restart Herd and check the engine in Doctor.",
+            program.display()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// tests/lifecycle.rs matches these texts: a port-in-use start is a
+    /// `conflict` whose message has "is already in use", a machine launch
+    /// policy refusal's headline starts "This computer's launch policy", and a
+    /// failed last-used record logs "Could not record the last started
+    /// configuration". Changing one means changing the harness too.
+    #[tokio::test]
+    async fn the_lifecycle_harness_message_texts_are_pinned() {
+        use crate::error::ErrorCode;
+        use crate::launch_policy::decision::{missing_extension, untrusted_policy};
+
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        match ensure_port_free("127.0.0.1", port).await {
+            Err(HerdError::Failure(failure)) => {
+                assert_eq!(failure.code, ErrorCode::Conflict);
+                assert!(
+                    failure.message.contains("is already in use"),
+                    "{}",
+                    failure.message
+                );
+            }
+            other => panic!("expected the port-in-use conflict, got {other:?}"),
+        }
+        drop(held);
+
+        for refusal in [
+            missing_extension("example.required"),
+            untrusted_policy("/etc/herd/policy.json", "It is not owned by root"),
+        ] {
+            assert!(
+                refusal
+                    .headline
+                    .starts_with("This computer's launch policy"),
+                "{}",
+                refusal.headline
+            );
+        }
+
+        let line = last_used_failure(Duration::from_secs(5), || {
+            Err(HerdError::internal("no presets file".into()))
+        })
+        .await
+        .expect("a failed record is logged");
+        assert!(
+            line.contains("Could not record the last started configuration"),
+            "{line}"
+        );
+    }
+
+    /// Quit drops the log guard as soon as `exited` flips, so every exit
+    /// record must already be written when the exit is announced.
+    #[test]
+    fn exit_records_are_written_before_the_exit_is_announced() {
+        use crate::commands::models::test_dirs::TempDir;
+        use crate::logging::tests::{test_events, test_logs};
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        #[cfg(unix)]
+        let exited_23 = std::process::ExitStatus::from_raw(23 << 8);
+        #[cfg(windows)]
+        let exited_23 = std::process::ExitStatus::from_raw(23);
+        let succeeded = std::process::ExitStatus::from_raw(0);
+        let cases: [(_, _, _, &[&str]); 3] = [
+            (Some(exited_23), Some(23), false, &["Engine exited.", "Server exited unsuccessfully."]),
+            (Some(succeeded), Some(0), true, &["Engine exited.", "Server stopped."]),
+            (None, None, false, &["Server exit status was unavailable."]),
+        ];
+        for (index, (status, code, stop_requested, expected)) in cases.into_iter().enumerate() {
+            let dir = TempDir::new("fr13-server-exit-records");
+            let _logs = test_logs(dir.path());
+            let id = 40 + index as u64;
+            let (exited_tx, exited) = tokio::sync::watch::channel(false);
+            let mut announced = false;
+            super::record_server_exit(id, status, code, None, stop_requested, || {
+                let events = test_events(dir.path());
+                let messages: Vec<_> = events.iter().map(|event| event["message"].as_str().unwrap()).collect();
+                assert_eq!(messages, expected);
+                assert!(events.iter().all(|event| event["server_id"] == id && event["component"] == "server"));
+                if let Some(code) = code {
+                    assert_eq!(events[0]["fields"]["exit_code"], code);
+                }
+                let _ = exited_tx.send(true);
+                announced = true;
+            });
+            assert!(announced && *exited.borrow());
+            assert_eq!(test_events(dir.path()).len(), expected.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn fr10_final_missing_spawn_executable_is_dependency() {
+        use crate::launch_policy::{lifecycle, pipeline::Admitted, Extensions};
+        let _forks = FORKS.read().await;
+        let dir = crate::commands::models::test_dirs::TempDir::new("missing-engine-start");
+        let program = dir.path().join("missing-engine.exe");
+        let admitted = Admitted::for_test(tokio::process::Command::new(&program));
+        let result = lifecycle::start(&Extensions::default(), admitted).await;
+        let Err(lifecycle::StartError::Process(error)) = result else {
+            panic!("expected an operating-system spawn failure");
+        };
+        let error = super::engine_start_error(&program, error);
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "dependency.missing", "{payload}");
+        assert_eq!(payload["error"]["retryable"], false);
+        assert!(error.detail().contains(program.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn fr10_final_engine_supervision_failure_is_internal() {
+        let program = std::path::Path::new("engine-fixture");
+        let error = super::engine_start_error(program, std::io::Error::other("fixture containment failure"));
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "internal", "{payload}");
+        assert_eq!(payload["error"]["retryable"], false);
+        assert!(error.detail().contains("fixture containment failure"));
+        assert!(error.detail().contains("engine-fixture"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fr10_final_retained_engine_blocks_start_as_conflict() {
+        let cause = crate::process::NotCreated::RetainedChild(std::io::Error::other("fixture retained PID"));
+        let program = std::path::Path::new("engine-fixture.exe");
+        let error = super::engine_start_error(program, std::io::Error::other(cause));
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "conflict", "{payload}");
+        assert_eq!(payload["error"]["retryable"], true);
+        assert!(error.detail().contains("fixture retained PID"));
+    }
+    #[tokio::test]
+    async fn fr10_lifecycle_busy_port_is_conflict() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let value = serde_json::to_value(super::ensure_port_free("127.0.0.1", port).await.unwrap_err()).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+    }
+
+    use super::*;
+
+    /// Answers scripted statuses on sequential connections; returns the port, the most requests open at once, and the request lines.
+    async fn scripted(health: u16, completions: Vec<(u16, u64)>) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        scripted_with_health((health, 0), completions).await
+    }
+    async fn scripted_with_health(health: (u16, u64), completions: Vec<(u16, u64)>) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, peak, seen) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (peak2, seen2, script) = (peak.clone(), seen.clone(), Arc::new(Mutex::new(completions.into_iter())));
+        tokio::spawn(async move { loop {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let (open, peak, seen, script) = (open.clone(), peak2.clone(), seen2.clone(), script.clone());
+            tokio::spawn(async move {
+                peak.fetch_max(open.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let (status, delay) = if line.starts_with("GET /health") { health } else { script.lock().await.next().unwrap_or((200, 0)) };
+                seen.lock().await.push(line);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                open.fetch_sub(1, Ordering::SeqCst);   // before the answer, so the client's next request never overlaps
+                let _ = socket.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await;
+            });
+        } });
+        (port, peak, seen)
+    }
+    #[tokio::test]
+    async fn mlx_readiness_needs_a_completion_and_never_overlaps_probes() {
+        let (port, peak, seen) = scripted(200, vec![(503, 0), (503, 0), (200, 300)]).await;
+        let end = wait_until_ready(Readiness::Completion, &format!("http://127.0.0.1:{port}"), "/models/mlx-example", &[Duration::from_millis(10)],
+            tokio::time::Instant::now() + Duration::from_secs(10), || async { true }).await;
+        assert!(matches!(end, ReadyEnd::Ready) && peak.load(std::sync::atomic::Ordering::SeqCst) == 1);
+        assert_eq!(seen.lock().await.iter().filter(|l| l.starts_with("POST /v1/chat/completions")).count(), 3);
+        assert_eq!(completion_body("/models/mlx-example"),
+            serde_json::json!({"model": "/models/mlx-example", "messages": [{"role": "user", "content": "."}], "max_tokens": 1, "stream": false}));
+    }
+    #[tokio::test]
+    async fn mlx_health_503_fails_the_start_and_llama_cpp_keeps_its_health_poll() {
+        let (port, _, seen) = scripted(503, vec![]).await;
+        let (base, quick) = (format!("http://127.0.0.1:{port}"), [Duration::from_millis(10)]);
+        let soon = || tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(matches!(wait_until_ready(Readiness::Completion, &base, "m", &quick, soon(), || async { true }).await, ReadyEnd::Failed));
+        assert_eq!(*seen.lock().await, ["GET /health HTTP/1.1"], "health 503 must not send a completion");
+        assert!(matches!(wait_until_ready(Readiness::Get("/health"), &base, "m", &quick, tokio::time::Instant::now() + Duration::from_millis(300), || async { true }).await, ReadyEnd::GaveUp));
+        assert!(matches!(wait_until_ready(Readiness::Completion, &base, "m", &quick, soon(), || async { false }).await, ReadyEnd::Superseded));
+        assert!(crate::launch_policy::decision::engine_cannot_serve().headline.contains("503"));
+    }
+
+    #[tokio::test]
+    async fn readiness_deadline_bounds_health_completion_and_backoff() {
+        for (readiness, health, completions) in [
+            (Readiness::Get("/health"), (200, 5000), vec![]),
+            (Readiness::Completion, (200, 5000), vec![]),
+            (Readiness::Completion, (200, 0), vec![(200, 5000)]),
+            (Readiness::Completion, (200, 0), vec![(503, 0)]),
+        ] {
+            let (port, _, _) = scripted_with_health(health, completions).await;
+            let end = tokio::time::timeout(Duration::from_secs(1), wait_until_ready(
+                readiness, &format!("http://127.0.0.1:{port}"), "m", &[Duration::from_secs(5)],
+                tokio::time::Instant::now() + Duration::from_millis(50), || async { true },
+            )).await.expect("a readiness round outlived its deadline");
+            assert!(matches!(end, ReadyEnd::GaveUp));
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_deadline_also_bounds_the_current_server_check() {
+        let end = tokio::time::timeout(Duration::from_secs(1), wait_until_ready(
+            Readiness::Completion, "http://127.0.0.1:1", "m", &[],
+            tokio::time::Instant::now() + Duration::from_millis(50),
+            std::future::pending::<bool>,
+        )).await.expect("a blocked server check outlived the readiness deadline");
+        assert!(matches!(end, ReadyEnd::GaveUp));
+    }
+
+    #[tokio::test]
+    async fn readiness_timeout_logs_an_action_for_the_current_generation() {
+        let _no_forks = FORKS.write().await;
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let end = tokio::time::timeout(Duration::from_secs(3), wait_until_ready(
+            Readiness::Get("/health"), &format!("http://127.0.0.1:{port}"), "m", &[],
+            tokio::time::Instant::now() + Duration::from_secs(1), || async { true },
+        )).await.expect("closed-port readiness exceeded its bound");
+        assert!(matches!(end, ReadyEnd::GaveUp));
+        let (slot, mut kill_rx, _exited) = running_slot();
+        let mut slot = slot.lock().await;
+        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
+        let before = serde_json::to_value(slot.snapshot()).unwrap();
+        let log = server_log::LogBuffer::default();
+        log.push(readiness_failure_event(&end, 7, &slot).expect("readiness timeout must be logged"));
+        let lines = log.snapshot();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].id, Some(7));
+        assert!(lines[0].message.starts_with("[herd] ") && lines[0].message.contains("gave up"));
+        assert!(lines[0].message.contains("Check the server log") && lines[0].message.contains("stop and start"));
+        assert_eq!(serde_json::to_value(slot.snapshot()).unwrap(), before);
+        assert!(matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn readiness_client_failure_reports_initialization_instead_of_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = reqwest::Client::builder().user_agent("\n").build();
+        assert!(client.is_err(), "exercise the real HTTP client builder failure");
+        let end = tokio::time::timeout(Duration::from_secs(1), wait_until_ready_with_client(
+            client, Readiness::Get("/health"), &format!("http://127.0.0.1:{port}"), "m", &[],
+            tokio::time::Instant::now() + Duration::from_secs(30), || async { true },
+        )).await.expect("client construction failure must return immediately");
+        assert!(tokio::time::timeout(Duration::from_millis(20), listener.accept()).await.is_err(),
+            "no request is made after client construction fails");
+        let (slot, _kill_rx, _exited) = running_slot();
+        let mut slot = slot.lock().await;
+        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
+        let event = readiness_failure_event(&end, 7, &slot).expect("client failure must be logged");
+        assert_eq!(event.id, Some(7));
+        assert!(event.message.starts_with("[herd] ") && event.message.contains("HTTP client"));
+        assert!(event.message.contains("restart Herd"));
+        assert!(!event.message.contains("gave up"));
+    }
+
+    #[tokio::test]
+    async fn readiness_failure_never_labels_a_replaced_or_stopping_generation() {
+        let (slot, _kill_rx, _exited) = running_slot();
+        let mut slot = slot.lock().await;
+        slot.current.as_mut().unwrap().phase = ServerPhase::Starting;
+        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 6, &slot).is_none());
+        for end in [ReadyEnd::Ready, ReadyEnd::Failed, ReadyEnd::Superseded] {
+            assert!(readiness_failure_event(&end, 7, &slot).is_none());
+        }
+        slot.begin_stop().unwrap();
+        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 7, &slot).is_none());
+        slot.finish(7);
+        assert!(readiness_failure_event(&ReadyEnd::GaveUp, 7, &slot).is_none());
+    }
+
+    #[test]
+    fn saves_are_blocked_only_by_refusals_that_say_so() {
+        assert_eq!(blocking_save_decision(Decision::refuse("x").transient()), None);
+        assert_eq!(blocking_save_decision(Decision::refuse("x")), None);
+        assert!(blocking_save_decision(Decision::refuse("x").blocking_save()).is_some());
+        assert_eq!(blocking_save_decision(Decision::admit()), None);
+    }
+
+    #[test]
+    fn free_placement_checks_resolve_hardware_while_saves_remain_portable() {
+        let mut config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path":"missing.gguf","host":"127.0.0.1","port":8080})).unwrap();
+        assert!(!requires_placement_resolution(&config, Purpose::Check));
+        for field in [
+            serde_json::json!({"devices":["none"]}), serde_json::json!({"tensor_split":[0.0]}),
+            serde_json::json!({"main_gpu":0}), serde_json::json!({"split_mode":"layer"}),
+            serde_json::json!({"cpu_moe":true}), serde_json::json!({"n_cpu_moe":1}),
+            serde_json::json!({"cache_type_v":"q8_0"}), serde_json::json!({"flash_attention":"off"}),
+        ] {
+            config.advanced = Some(Box::new(serde_json::from_value(field).unwrap()));
+            assert!(requires_placement_resolution(&config, Purpose::Check));
+            assert!(!requires_placement_resolution(&config, Purpose::Save));
+        }
+    }
+
+    #[test]
+    fn saves_and_installs_run_no_check_without_providers() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("saves_and_installs_run_no_check_without_providers");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/none.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        assert_eq!(save_gate(runtime.handle(), &crate::launch_policy::Extensions::none(), &root, &config).unwrap(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    use crate::process::linux_spawner;
+    #[cfg(unix)]
+    use tokio::process::Command;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_signals_and_reaps_only_its_retained_child() {
+        let _forks = FORKS.read().await;
+        let mut command = Command::new("/bin/sleep");
+        command.arg("15");
+        let mut managed = crate::process::spawn_engine(Admitted::for_test(command)).await.unwrap();
+        let mut unrelated = Command::new("/bin/sleep")
+            .arg("15")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stop = stop_owned_child(&mut managed, StopMode::Graceful);
+        let (status, forced) = tokio::time::timeout(STOP_GRACE * 2, stop).await.unwrap();
+        assert!(status.is_some());
+        assert!(!forced);
+        assert!(managed.try_wait().unwrap().is_some());
+        assert!(unrelated.try_wait().unwrap().is_none());
+        unrelated.kill().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_immediate_stop_skips_the_grace_period() {
+        let _forks = FORKS.read().await;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "trap '' TERM; sleep 30"]);
+        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd)).await.unwrap();
+        let started = std::time::Instant::now();
+        let (status, forced) = stop_owned_child(&mut child, StopMode::Immediate).await;
+        assert!(status.is_some() && forced && started.elapsed() < STOP_GRACE);
+    }
+
+    #[test]
+    fn exit_events_gain_stop_reason_only_when_set() {
+        let event = |stop_reason| ExitEvent { id: 1, code: Some(0), signal: None, message: "exited with code 0".into(), stop_reason };
+        assert_eq!(serde_json::to_string(&event(None)).unwrap(), r#"{"id":1,"code":0,"signal":null,"message":"exited with code 0"}"#);
+        assert_eq!(serde_json::to_value(event(Some(StopReason::new("x")))).unwrap()["stop_reason"]["headline"], "x");
+    }
+
+    #[test]
+    fn start_status_golden_json() {
+        assert_eq!(serde_json::to_string(&StartStatus::Started { server_id: 3 }).unwrap(), r#"{"status":"started","server_id":3}"#);
+        assert_eq!(serde_json::to_string(&StartStatus::ConfirmNonloopback).unwrap(), r#"{"status":"confirm_nonloopback"}"#);
+        assert_eq!(serde_json::to_string(&StartStatus::Refused { decision: Decision::refuse("No.") }).unwrap(),
+            r#"{"status":"refused","decision":{"outcome":"refuse","transient":false,"blocks_save":false,"headline":"No.","findings":[],"actions":[],"working":[]}}"#);
+    }
+
+    /// A single in-process HTTP exchange, bounded even when a regression
+    /// prevents the client from connecting or finishing its request headers.
+    async fn http_probe_fixture(
+        status: &str,
+        body: &str,
+        headers: &str,
+    ) -> (u16, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        );
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(3), async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let count = stream.read(&mut buffer).await.unwrap();
+                    assert!(count > 0, "client closed before sending headers");
+                    request.extend_from_slice(&buffer[..count]);
+                    assert!(
+                        request.len() <= 16 * 1024,
+                        "unexpectedly large test request"
+                    );
+                }
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+                String::from_utf8(request).unwrap()
+            })
+            .await
+            .expect("HTTP fixture timed out")
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn http_probe_recognizes_auth_denials_without_parsing_html() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("http_probe_recognizes_auth_denials_without_parsing_html");
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            let (port, request) = http_probe_fixture(
+                status,
+                "<html>Authentication required</html>",
+                "Content-Type: text/html\r\n",
+            )
+            .await;
+            let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
+                .await
+                .unwrap();
+            assert!(status.running);
+            assert!(status.model_id.is_none());
+            assert!(status.autostart.is_none());
+            assert_eq!(status.endpoint, format!("127.0.0.1:{port}"));
+            let request = request.await.unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /v1/models http/1.1\r\n"));
+            assert!(!request.contains("authorization:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn http_probe_distinguishes_unavailable_and_public_models_response() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("http_probe_distinguishes_unavailable_and_public_models_response");
+        let (port, request) = http_probe_fixture("503 Service Unavailable", "loading", "").await;
+        let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
+            .await
+            .unwrap();
+        assert!(!status.running);
+        assert!(status.model_id.is_none());
+        request.await.unwrap();
+
+        let (port, request) = http_probe_fixture(
+            "200 OK",
+            r#"{"data":[{"id":"fixture-model"}]}"#,
+            "Content-Type: application/json\r\n",
+        )
+        .await;
+        let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
+            .await
+            .unwrap();
+        assert!(status.running);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(status.model_id.as_deref(), Some("fixture-model"));
+        #[cfg(target_os = "macos")]
+        assert!(
+            status.model_id.is_none(),
+            "an unowned MLX catalog does not establish the configured model"
+        );
+        let request = request.await.unwrap().to_ascii_lowercase();
+        assert!(!request.contains("authorization:"));
+    }
+
+    #[tokio::test]
+    async fn http_probe_does_not_follow_redirects_or_forward_credentials() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("http_probe_does_not_follow_redirects_or_forward_credentials");
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let headers = format!(
+            "Location: http://127.0.0.1:{}/v1/models\r\n",
+            target.local_addr().unwrap().port()
+        );
+        let (port, request) = http_probe_fixture("302 Found", "", &headers).await;
+        let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
+            .await
+            .unwrap();
+        assert!(!status.running);
+        let request = request.await.unwrap().to_ascii_lowercase();
+        assert!(!request.contains("authorization:"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), target.accept())
+                .await
+                .is_err(),
+            "redirect destination received a connection"
+        );
+    }
+
+    #[test]
+    fn mlx_model_selection_matches_the_configured_model_not_the_first_cached_entry() {
+        let list = br#"{"data":[{"id":"cached/unrelated-model"},{"id":"/models/selected"}]}"#;
+        assert_eq!(
+            mlx_model_id_from_bytes(list, Some("/models/selected"), None)
+                .unwrap()
+                .as_deref(),
+            Some("/models/selected")
+        );
+        assert_eq!(
+            model_id_from_bytes(list).unwrap().as_deref(),
+            Some("cached/unrelated-model"),
+            "llama.cpp parsing is unchanged"
+        );
+        assert!(mlx_model_id_from_bytes(list, Some("/models/missing"), None)
+            .unwrap()
+            .is_none());
+        assert!(mlx_model_id_from_bytes(list, None, None).unwrap().is_none());
+        assert!(
+            mlx_model_id_from_bytes(br#"{"data":[{"id":"cached/only-model"}]}"#, None, None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mlx_resolved_match_preserves_the_original_cli_path_for_default_adapter_settings() {
+        let list =
+            br#"{"data":[{"id":"cached/unrelated-model"},{"id":"/volumes/models/selected"}]}"#;
+        assert_eq!(
+            mlx_model_id_from_bytes(
+                list,
+                Some("/models/selected-link"),
+                Some("/volumes/models/selected")
+            )
+            .unwrap()
+            .as_deref(),
+            Some("/models/selected-link")
+        );
+        assert!(mlx_model_id_from_bytes(
+            list,
+            Some("/models/selected-link"),
+            Some("/volumes/models/other")
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn mlx_model_identity_is_discarded_after_a_generation_model_endpoint_or_phase_change() {
+        let before = ServerState {
+            id: 7,
+            phase: ServerPhase::Ready,
+            pid: Some(42),
+            stop_error: None,
+            launch: None,
+            stop_reason: None,
+            config: Some(ServerConfig {
+                preset_id: None,
+                model_path: "/models/selected".into(),
+                host: "127.0.0.1".into(),
+                port: 8080,
+                ctx_size: None,
+                n_gpu_layers: None,
+                threads: None,
+                extra_args: None,
+                advanced: None,
+                extensions: crate::launch_policy::ExtensionValues::new(),
+            }),
+        };
+        assert!(same_mlx_model_generation(
+            &before,
+            &before,
+            "127.0.0.1",
+            8080
+        ));
+        for change in ["generation", "model", "endpoint", "stopped", "stopping"] {
+            let mut after = before.clone();
+            match change {
+                "generation" => after.id += 1,
+                "model" => after.config.as_mut().unwrap().model_path = "/models/other".into(),
+                "endpoint" => after.config.as_mut().unwrap().port = 9000,
+                "stopped" => after.phase = ServerPhase::Stopped,
+                _ => after.phase = ServerPhase::Stopping,
+            }
+            assert!(
+                !same_mlx_model_generation(&before, &after, "127.0.0.1", 8080),
+                "{change}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mlx_http_probe_selects_the_confirmed_configured_model_from_a_multi_model_list() {
+        let (port, request) = http_probe_fixture(
+            "200 OK",
+            r#"{"data":[{"id":"cached/unrelated-model"},{"id":"/models/selected"}]}"#,
+            "Content-Type: application/json\r\n",
+        )
+        .await;
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("mlx-http-probe");
+        let status = probe_server_public_with_model(
+            &root,
+            "127.0.0.1".into(),
+            port,
+            false,
+            Some("/models/selected"),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(status.running);
+        assert_eq!(status.model_id.as_deref(), Some("/models/selected"));
+        request.await.unwrap();
+    }
+
+    #[test]
+    fn http_probe_managed_endpoint_scope_rejects_unowned_addresses() {
+        let mut managed = ServerState {
+            id: 1,
+            phase: ServerPhase::Ready,
+            pid: Some(42),
+            stop_error: None,
+            launch: None,
+            stop_reason: None,
+            config: Some(ServerConfig {
+                preset_id: None,
+                model_path: "fixture-model.gguf".into(),
+                host: "127.0.0.1".into(),
+                port: 8080,
+                ctx_size: None,
+                n_gpu_layers: None,
+                threads: None,
+                extra_args: None,
+                advanced: None,
+                extensions: crate::launch_policy::ExtensionValues::new(),
+            }),
+        };
+        for phase in [ServerPhase::Starting, ServerPhase::Ready] {
+            managed.phase = phase;
+            assert!(managed_probe_matches(&managed, "127.0.0.1", 8080));
+        }
+        assert!(!managed_probe_matches(&managed, "127.0.0.1", 8081));
+        assert!(!managed_probe_matches(&managed, "127.0.0.2", 8080));
+        assert!(!managed_probe_matches(&managed, "localhost", 8080));
+        assert!(!managed_probe_matches(&managed, "198.51.100.7", 8080));
+        for phase in [ServerPhase::Stopping, ServerPhase::Stopped] {
+            managed.phase = phase;
+            assert!(!managed_probe_matches(&managed, "127.0.0.1", 8080));
+        }
+        managed.phase = ServerPhase::Ready;
+        managed.config.as_mut().unwrap().host = "0.0.0.0".into();
+        assert!(managed_probe_matches(&managed, "127.0.0.1", 8080));
+        managed.config.as_mut().unwrap().host = "::".into();
+        assert!(managed_probe_matches(&managed, "[::1]", 8080));
+        assert!(!managed_probe_matches(&managed, "127.0.0.1", 8080));
+        managed.config.as_mut().unwrap().host = "localhost".into();
+        assert!(managed_probe_matches(&managed, "LOCALHOST", 8080));
+        managed.config.as_mut().unwrap().host = "198.51.100.7".into();
+        assert!(!managed_probe_matches(&managed, "198.51.100.7", 8080));
+        managed.config = None;
+        assert!(!managed_probe_matches(&managed, "127.0.0.1", 8080));
+    }
+
+    #[test]
+    fn server_url_brackets_ipv6_and_maps_wildcards_to_loopback() {
+        assert_eq!(server_url("127.0.0.1", 8080), "http://127.0.0.1:8080");
+        assert_eq!(server_url("localhost", 1234), "http://localhost:1234");
+        assert_eq!(server_url("0.0.0.0", 8080), "http://127.0.0.1:8080");
+        assert_eq!(server_url("::1", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("[::1]", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("::", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("[::]", 8080), "http://[::1]:8080");
+        assert_eq!(server_url("fe80::1", 8080), "http://[fe80::1]:8080");
+    }
+
+    #[test]
+    fn local_hosts_are_loopback_wildcards_and_localhost() {
+        for host in [
+            "127.0.0.1",
+            "127.0.1.1",
+            "0.0.0.0",
+            "::",
+            "[::1]",
+            "::1",
+            "localhost",
+        ] {
+            assert!(is_local_host(host), "{host}");
+        }
+        for host in ["192.168.1.20", "10.0.0.5", "studio.local", "[fe80::1]"] {
+            assert!(!is_local_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn autostart_ownership_requires_the_actual_local_peer_on_the_requested_port() {
+        let v4 = "127.0.0.2:8080".parse().unwrap();
+        let v6 = "[::1]:8080".parse().unwrap();
+        assert_eq!(autostart_peer("localhost", 8080, Some(v4)), Some(v4));
+        assert_eq!(autostart_peer("localhost", 8080, Some(v6)), Some(v6));
+        assert_eq!(autostart_peer("0.0.0.0", 8080, Some(v4)), Some(v4));
+        assert_eq!(autostart_peer("localhost", 8080, None), None);
+        assert_eq!(autostart_peer("localhost", 9090, Some(v4)), None);
+        assert_eq!(autostart_peer("remote.example", 8080, Some(v4)), None);
+        assert_eq!(
+            autostart_peer(
+                "localhost",
+                8080,
+                Some("192.168.0.55:8080".parse().unwrap())
+            ),
+            None
+        );
+        assert_eq!(
+            autostart_peer("localhost", 8080, Some("0.0.0.0:8080".parse().unwrap())),
+            None
+        );
+    }
+
+    #[test]
+    fn server_url_parses_as_a_url() {
+        for host in ["127.0.0.1", "0.0.0.0", "localhost", "::1", "[::1]", "::"] {
+            let url = reqwest::Url::parse(&format!("{}/health", server_url(host, 8080)))
+                .unwrap_or_else(|e| panic!("{host}: {e}"));
+            assert_eq!(url.port(), Some(8080), "{host}");
+        }
+    }
+
+    #[test]
+    fn endpoint_keeps_the_configured_host() {
+        assert_eq!(host_port("0.0.0.0", 8080), "0.0.0.0:8080");
+        assert_eq!(host_port("::1", 8080), "[::1]:8080");
+        assert_eq!(host_port("[::1]", 8080), "[::1]:8080");
+        assert_eq!(bare_host("[::1]"), "::1");
+        assert_eq!(bare_host("127.0.0.1"), "127.0.0.1");
+    }
+
+    #[test]
+    fn decode_line_is_lossy_and_trims_the_line_ending() {
+        assert_eq!(decode_line(b"hello\n"), "hello");
+        assert_eq!(decode_line(b"hello\r\n"), "hello");
+        assert_eq!(decode_line(b"no newline"), "no newline");
+        assert_eq!(decode_line(b"\n"), "");
+        // A token cut mid-character, as llama.cpp does with long metadata values.
+        assert_eq!(decode_line(b"tok \xE2\x96\n"), "tok \u{FFFD}");
+        assert_eq!(decode_line(b"\xFF\xFE ok\r\n"), "\u{FFFD}\u{FFFD} ok");
+    }
+
+    #[tokio::test]
+    async fn reader_keeps_going_after_invalid_utf8() {
+        let input: &[u8] = b"first\n\xFF\xFE bad\r\nlast";
+        let mut lines = Vec::new();
+        read_lines(input, |line| lines.push(line)).await;
+        assert_eq!(lines, ["first", "\u{FFFD}\u{FFFD} bad", "last"]);
+    }
+
+    /// Engine output reaches the sink as `server://log` lines that carry
+    /// their server's id as `server_id`.
+    #[tokio::test]
+    async fn engine_output_lines_carry_the_server_id() {
+        use tokio::io::AsyncWriteExt;
+        let (_root_dir, root) =
+            crate::paths::root_tests::temp_root("engine_output_lines_carry_the_server_id");
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root);
+        let recorder = Arc::new(crate::events::RecordingSink::default());
+        let (mut engine, reader) = tokio::io::duplex(256);
+        spawn_log_reader(recorder.clone(), state.clone(), 3, "stderr", reader);
+        engine
+            .write_all(b"first line\nsecond line\n")
+            .await
+            .unwrap();
+        drop(engine);
+        let mut events = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while events.len() < 2 && tokio::time::Instant::now() < deadline {
+            events.extend(recorder.take());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let lines: Vec<serde_json::Value> = events
+            .iter()
+            .map(|event| {
+                assert_eq!(event.name(), "server://log");
+                serde_json::to_value(event).unwrap()
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "both lines arrived: {lines:?}");
+        for (line, message) in lines.iter().zip(["first line", "second line"]) {
+            assert_eq!(
+                (&line["message"], &line["id"], &line["stream"]),
+                (
+                    &serde_json::json!(message),
+                    &serde_json::json!(3),
+                    &serde_json::json!("stderr")
+                )
+            );
+            assert_eq!(line["server_id"], 3, "{line}");
+        }
+    }
+
+    #[test]
+    fn an_exit_logs_how_it_ended_and_who_stopped_it() {
+        let exit = |stop_reason| ExitEvent { id: 1, code: Some(0), signal: None, message: "exited with code 0".into(), stop_reason };
+        assert_eq!(exit_lines(&exit(None)), ["server process exited with code 0"]);
+        let herd = StopReason { source: Some("herd".into()), ..StopReason::new("The engine cannot serve.") };
+        assert_eq!(exit_lines(&exit(Some(herd))), ["server process exited with code 0", "stopped by Herd: The engine cannot serve."]);
+        let provider = StopReason { source: Some("example.watch".into()), ..StopReason::new("Example stop.") };
+        assert_eq!(exit_lines(&exit(Some(provider)))[1], "stopped by a launch policy extension: Example stop.");
+    }
+
+    #[test]
+    fn describe_exit_reports_codes_and_signals() {
+        assert_eq!(
+            describe_exit(Some(0), None, false, false),
+            "exited with code 0"
+        );
+        assert_eq!(
+            describe_exit(Some(1), None, true, false),
+            "exited with code 1"
+        );
+        assert_eq!(describe_exit(None, None, false, false), "exited");
+        assert_eq!(
+            describe_exit(None, Some(9), false, false),
+            "killed by signal 9 (SIGKILL), possibly the kernel OOM killer"
+        );
+        assert_eq!(
+            describe_exit(None, Some(9), true, true),
+            "stopped by signal 9 (SIGKILL) after SIGTERM did not stop it"
+        );
+        assert_eq!(
+            describe_exit(None, Some(15), true, false),
+            "stopped by signal 15 (SIGTERM)"
+        );
+        assert_eq!(
+            describe_exit(None, Some(11), false, false),
+            "killed by signal 11 (SIGSEGV)"
+        );
+        assert_eq!(
+            describe_exit(None, Some(SIGBUS), false, false),
+            format!("killed by signal {SIGBUS} (SIGBUS)")
+        );
+        assert_eq!(
+            describe_exit(None, Some(64), false, false),
+            "killed by signal 64"
+        );
+    }
+
+    #[test]
+    fn port_message_names_the_address_and_likely_owners() {
+        let msg = port_in_use_message("::1", 8080);
+        assert!(msg.starts_with("[::1]:8080 is already in use"), "{msg}");
+        if cfg!(target_os = "linux") {
+            assert!(msg.contains("herd-server.service"), "{msg}");
+            assert!(msg.contains("llama-server.service"), "{msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn port_check_refuses_a_port_with_a_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let err = ensure_port_free("127.0.0.1", port)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("127.0.0.1:{port} is already in use")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn port_check_refuses_a_port_that_is_bound_but_not_listening() {
+        // A child another test forked meanwhile would keep `holder` bound
+        // after the drop below until it execs.
+        let _no_forks = FORKS.write().await;
+        let holder = TcpSocket::new_v4().unwrap();
+        holder.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = holder.local_addr().unwrap().port();
+        // Nothing accepts there, so only the bind test can tell it is taken.
+        let connect = tokio::net::TcpStream::connect(("127.0.0.1", port));
+        assert!(!matches!(
+            tokio::time::timeout(PORT_PROBE_TIMEOUT, connect).await,
+            Ok(Ok(_))
+        ));
+        assert!(port_in_use("127.0.0.1", port).await);
+        drop(holder);
+        assert!(!port_in_use("127.0.0.1", port).await);
+    }
+
+    #[tokio::test]
+    async fn the_bind_probe_tells_a_taken_port_from_an_address_not_on_this_computer() {
+        // A child another test forked meanwhile would keep `listener` bound after the drop.
+        let _no_forks = FORKS.write().await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::InUse);
+        drop(listener);
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Free);
+        // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it.
+        assert_eq!(bind_probe("192.0.2.1", port).await, BindProbe::NotHere);
+    }
+
+    #[tokio::test]
+    async fn a_last_used_record_that_hangs_is_logged_at_its_deadline() {
+        assert_eq!(LAST_USED_DEADLINE, Duration::from_secs(2));
+        const PREFIX: &str = "[herd] Could not record the last started configuration: ";
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let asked = std::time::Instant::now();
+        let line = last_used_failure(Duration::from_millis(100), move || {
+            let _ = parked.recv();
+            Ok(())
+        })
+        .await;
+        assert!(asked.elapsed() < Duration::from_secs(2), "the deadline returns: {:?}", asked.elapsed());
+        // The runtime waits for its blocking threads when the test ends.
+        release.send(()).unwrap();
+        let line = line.expect("a timed-out record is logged");
+        assert!(line.starts_with(PREFIX) && line.contains("did not answer"), "{line}");
+        assert_eq!(last_used_failure(LAST_USED_DEADLINE, || Ok(())).await, None, "a written record logs nothing");
+        let failed = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::internal("cannot write\nforged".into()))).await.unwrap();
+        assert!(failed.starts_with(&format!("{PREFIX}cannot write")) && !failed.contains('\n'), "{failed}");
+        // The log line is read by a person: a Windows path keeps its single backslashes.
+        let path = last_used_failure(LAST_USED_DEADLINE, || Err(HerdError::internal(r"cannot write D:\h\presets.json".into()))).await.unwrap();
+        assert_eq!(path, format!(r"{PREFIX}cannot write D:\h\presets.json"));
+    }
+
+    #[tokio::test]
+    async fn port_check_accepts_a_free_port() {
+        let _no_forks = FORKS.write().await;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        ensure_port_free("127.0.0.1", port).await.unwrap();
+    }
+
+    fn running_slot() -> (Mutex<ServerSlot>, oneshot::Receiver<StopMode>, watch::Sender<bool>) {
+        let (kill_tx, kill_rx) = oneshot::channel();
+        let (exited_tx, exited) = watch::channel(false);
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/m/x.gguf", "host": "127.0.0.1", "port": 8080})).unwrap();
+        let record = crate::engine::launch::assemble(&crate::engine::launch::test_resolved()).record;
+        let slot = ServerSlot {
+            last_id: 7,
+            next_generation: 0,
+            current: Some(ServerHandle {
+                id: 7, pid: Some(4242), windows_creation_time: None,
+                #[cfg(target_os = "linux")]
+                process_pin: None,
+                config, launch: Some(Arc::new(record)), phase: ServerPhase::Ready, stop_error: None,
+                kill_tx: Some(kill_tx), stop_reason: None, exited,
+            }),
+            last_stop: None,
+        };
+        (Mutex::new(slot), kill_rx, exited_tx)
+    }
+
+    #[tokio::test]
+    async fn a_restart_preview_reads_the_running_server_and_changes_nothing() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_restart_preview_reads_the_running_server_and_changes_nothing");
+        let (slot, mut kill_rx, _exited) = running_slot();
+        let before = serde_json::to_value(slot.lock().await.snapshot()).unwrap();
+        let config = slot.lock().await.current.as_ref().unwrap().config.clone();
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        for replacing in [true, false] {
+            // Herd's own server holds 8080, so the port is not probed.
+            let check = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config.clone(), replacing).await.unwrap();
+            // With no provider nothing is resolved: free Herd shows nothing new.
+            assert_eq!(serde_json::to_value(&check).unwrap(),
+                serde_json::json!({"outcome": "admit", "transient": false, "blocks_save": false, "headline": "", "findings": [], "actions": [], "working": [], "applied": []}));
+        }
+        let guard = slot.lock().await;
+        assert_eq!(serde_json::to_value(guard.snapshot()).unwrap(), before, "the running server is untouched");
+        let handle = guard.current.as_ref().unwrap();
+        assert!(handle.kill_tx.is_some() && handle.phase == ServerPhase::Ready);
+        assert!(matches!(kill_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)), "no stop was requested");
+        assert_eq!(guard.replaced().map(|server| server.server_id), Some(7), "a restart would replace the running server");
+    }
+
+    fn fine_setup() -> setup::Setup { setup::Setup::new(setup::SetupReads::fine()) }
+    fn config_on(host: &str, port: u16) -> ServerConfig {
+        serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": host, "port": port})).unwrap()
+    }
+    fn setup_limit(check: &LaunchCheck) -> Option<&str> {
+        check.decision.findings.first().and_then(|f| f.limit.as_deref())
+    }
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn free_herd_checks_the_setup_and_admits_a_clean_one() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("free_herd_checks_the_setup_and_admits_a_clean_one");
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let port = free_port();
+        let clean = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(clean.decision, Decision::admit());
+        let missing = setup::Setup::new(setup::SetupReads {
+            engine: |_, _| Ok(Some(setup::Problem::Engine { field: "engine", text: "llama-server not found.".into() })),
+            ..setup::SetupReads::fine()
+        });
+        let check = check_launch_in(&ext, &root, &slot, &missing, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert!(check.decision.is_refusal() && !check.decision.transient && !check.decision.blocks_save);
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
+        assert_eq!(check.decision.findings[0].text, "llama-server not found.");
+        assert!(check.applied.is_empty() && check.launch.is_none());
+    }
+
+    struct Counts(Arc<std::sync::atomic::AtomicUsize>);
+    impl crate::launch_policy::Provider for Counts { fn extension_id(&self) -> &str { "example.counts" } fn surface_version(&self) -> u32 { 3 } }
+    impl crate::launch_policy::Admission for Counts {
+        fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Decision::admit()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_setup_problem_refuses_before_any_provider_is_asked() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_setup_problem_refuses_before_any_provider_is_asked");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy().with_admission(Arc::new(Counts(calls.clone())));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let check = check_launch_in(&ext, &root, &Mutex::new(ServerSlot::default()), &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(check.decision.findings[0].field, "port");
+        assert_eq!(check.decision.findings[0].value.as_deref(), Some(format!("127.0.0.1:{port}").as_str()));
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no provider is asked about a launch that cannot start");
+    }
+
+    #[tokio::test]
+    async fn the_port_of_herds_own_server_is_never_a_setup_problem() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("the_port_of_herds_own_server_is_never_a_setup_problem");
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let (slot, _kill, _exited) = running_slot();
+        slot.lock().await.current.as_mut().unwrap().config.port = port;
+        for replacing in [true, false] {
+            let check = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), replacing).await.unwrap();
+            assert_eq!(check.decision, Decision::admit(), "replacing {replacing}");
+        }
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let check = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP), "another program's port still is");
+    }
+
+    #[tokio::test]
+    async fn setup_checks_report_the_first_problem_a_start_would_meet() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("setup_checks_report_the_first_problem_a_start_would_meet");
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let key: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<setup::Problem>> = |_, _| Ok(Some(setup::Problem::Key { field: "extra_args", text: "key".into() }));
+        let engine: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<setup::Problem>> = |_, _| Ok(Some(setup::Problem::Engine { field: "engine", text: "engine".into() }));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let text = |check: LaunchCheck| check.decision.findings[0].text.clone();
+        let both = setup::Setup::new(setup::SetupReads { remote_key: key, engine });
+        assert_eq!(text(check_launch_in(&ext, &root, &slot, &both, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "key");
+        let engine_only = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
+        let check = check_launch_in(&ext, &root, &slot, &engine_only, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(check.decision.findings[0].field, "port", "the port comes before the engine");
+        drop(taken);
+        let after = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
+        assert_eq!(text(check_launch_in(&ext, &root, &slot, &after, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "engine");
+        let unsplittable = setup::Setup::new(setup::SetupReads {
+            engine: |_, _| Err(HerdError::validation("Extra arguments in Settings have an unclosed quote.".into())),
+            ..setup::SetupReads::fine()
+        });
+        assert!(check_launch_in(&ext, &root, &slot, &unsplittable, &no_sign_in(), config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");
+        let remote = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("0.0.0.0", free_port()), false).await.unwrap();
+        assert_eq!(remote.decision.is_refusal(), cfg!(target_os = "macos"), "MLX serves only on loopback");
+        // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it. On macOS
+        // the loopback-only rule refuses it first, on the same field.
+        let away = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("192.0.2.1", free_port()), false).await.unwrap();
+        assert_eq!(setup_limit(&away), Some(crate::launch_policy::LIMIT_SETUP));
+        let finding = &away.decision.findings[0];
+        assert_eq!((finding.field.as_str(), finding.value.as_deref()), ("host", Some("192.0.2.1")));
+        #[cfg(not(target_os = "macos"))]
+        assert!(finding.text.starts_with("192.0.2.1:") && finding.text.contains("is not an address of this computer"), "{}", finding.text);
+    }
+
+    fn signed_in(port: u16) -> sign_in::SignIn {
+        sign_in::SignIn::known(Some(sign_in::SignInEngine { host: "127.0.0.1".into(), port, pid: 40, windows_creation_time: Some(7), preset_id: "p1".into() }))
+    }
+    fn no_sign_in() -> sign_in::SignIn { sign_in::SignIn::known(None) }
+
+    // Free Herd admits once the setup checks pass and resolves no engine, so these
+    // checks read no Settings and need no engine program on the test machine.
+    #[tokio::test]
+    async fn a_replacing_check_with_an_empty_slot_skips_only_the_sign_in_engines_address() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_replacing_check_with_an_empty_slot_skips_only_the_sign_in_engines_address");
+        let _no_forks = FORKS.write().await;
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy();
+        let slot = Mutex::new(ServerSlot::default());
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let limit = crate::launch_policy::LIMIT_SETUP;
+        let switch = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(switch.decision, Decision::admit(), "the sign-in engine's port is no setup problem for a switch");
+        let plain = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), false).await.unwrap();
+        assert_eq!(setup_limit(&plain), Some(limit), "a plain Start there would fail");
+        let unknown = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&unknown), Some(limit), "a holder Herd does not recognise stays a setup problem");
+        let unreadable = check_launch_in(&ext, &root, &slot, &fine_setup(), &sign_in::SignIn::unreadable(), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&unreadable), Some(limit), "a sign-in server Herd cannot read is no switch target");
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let elsewhere = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", taken.local_addr().unwrap().port()), true).await.unwrap();
+        assert_eq!(setup_limit(&elsewhere), Some(limit), "another program's port still is");
+        // Herd's own server is on 8080: a switch stops that server, not the sign-in engine.
+        let (own, _kill, _exited) = running_slot();
+        let beside_own = check_launch_in(&ext, &root, &own, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        assert_eq!(setup_limit(&beside_own), Some(limit), "with Herd's own server in its slot, the sign-in engine's port stays a setup problem");
+        // 127.0.0.2 is a loopback address on Windows and Linux; macOS has only 127.0.0.1 unless configured.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let beside = std::net::TcpListener::bind(("127.0.0.2", port)).unwrap();
+            let other_address = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.2", port), true).await.unwrap();
+            assert_eq!(setup_limit(&other_address), Some(limit), "the same port on another address is not the sign-in engine's");
+            drop(beside);
+        }
+    }
+
+    #[tokio::test]
+    async fn home_sees_and_stops_the_sign_in_server_only_while_herds_own_slot_is_empty() {
+        let empty = Mutex::new(ServerSlot::default());
+        assert_eq!(
+            sign_in_server_in(&empty, &signed_in(8080)).await.unwrap(),
+            Some(SignInServer { endpoint: "127.0.0.1:8080".into(), preset_id: "p1".into(), since: "7".into() }),
+            "the endpoint, the bound preset and the creation time in decimal ticks; no process id",
+        );
+        assert_eq!(sign_in_server_in(&empty, &no_sign_in()).await.unwrap(), None);
+        assert!(sign_in_server_in(&empty, &sign_in::SignIn::unreadable()).await.is_err(), "an unread sign-in server is an error, never null");
+        let (own, _kill, _exited) = running_slot();
+        assert_eq!(sign_in_server_in(&own, &signed_in(8080)).await.unwrap(), None, "always null while Herd's own server is in its slot");
+        let refused = stop_sign_in_server_in(&own, &signed_in(8080), no_stop).await.unwrap_err();
+        assert_eq!(refused.detail(), "Herd's own server is running. Stop it with Stop instead.");
+        let stopped = std::cell::Cell::new(false);
+        stop_sign_in_server_in(&empty, &signed_in(8080), |_| {
+            stopped.set(true);
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert!(stopped.get(), "with an empty slot the stop ends the task");
+    }
+
+    /// A stop no test may reach: the real one ends this computer's task.
+    async fn no_stop(_: &sign_in::SignIn) -> HerdResult<()> {
+        panic!("a refused stop never ends the sign-in task")
+    }
+
+    #[tokio::test]
+    async fn a_switch_replaces_herds_own_server_first_then_the_sign_in_engine() {
+        let engine = sign_in::SignInEngine { host: "127.0.0.1".into(), port: 8080, pid: 40, windows_creation_time: Some(7), preset_id: "p1".into() };
+        let ids = |r: Option<ReplacedServer>| r.map(|r| (r.server_id, r.pid, r.windows_creation_time));
+        let to_sign_in = replacement(None, Some(&engine));
+        assert!(to_sign_in.as_ref().is_some_and(|r| r.record.is_none()), "no launch record for the sign-in engine");
+        assert_eq!(ids(to_sign_in), Some((sign_in::SIGN_IN_SERVER_ID, Some(40), Some(7))));
+        assert_eq!(ids(replacement(None, None)), None, "with neither, a replacing check is a plain live check");
+        let (slot, _kill, _exited) = running_slot();
+        let own = slot.lock().await.replaced();
+        assert_eq!(ids(replacement(own, Some(&engine))), Some((7, Some(4242), None)), "Herd's own slot server is the one a switch replaces");
+    }
+
+    #[tokio::test]
+    async fn the_recheck_key_follows_the_engine_and_stays_put_without_providers() {
+        let none = crate::launch_policy::Extensions::none().without_machine_policy();
+        let reads = Arc::new(EngineReads::default());
+        let soon = || tokio::time::Instant::now() + pipeline::TOKEN_TIMEOUT;
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = read.clone();
+        let free = launch_recheck_by(&none, &reads, move || { seen.store(true, std::sync::atomic::Ordering::SeqCst); Some("x".into()) }, soon()).await;
+        assert_eq!(free, LaunchRecheck { key: String::new(), poll: false });
+        assert!(!read.load(std::sync::atomic::Ordering::SeqCst), "free Herd reads no engine revision");
+        let ext = none.with_admission(Arc::new(RecheckPolicy));
+        let at = |engine: &'static str| launch_recheck_by(&ext, &reads, move || Some(engine.to_string()), soon());
+        let (first, again, rebuilt) = (at("/e/llama-server|10|1").await, at("/e/llama-server|10|1").await, at("/e/llama-server|11|2").await);
+        assert_eq!(first, again, "an unchanged engine keeps the key");
+        assert_ne!(first.key, rebuilt.key, "a new build in the same place moves the key");
+        assert!(!first.poll, "a provider with no token is asked once");
+        assert!(!first.key.contains("llama-server"), "the key is opaque");
+        let missing = launch_recheck_by(&ext, &reads, || None, soon()).await;
+        assert_ne!(missing.key, rebuilt.key, "an engine that went away moves the key");
+    }
+
+    struct RecheckPolicy;
+    impl crate::launch_policy::Provider for RecheckPolicy { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { 3 } }
+    impl crate::launch_policy::Admission for RecheckPolicy { fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision { Decision::admit() } }
+
+    #[tokio::test]
+    async fn a_slow_engine_read_keeps_the_key_and_starts_no_second_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ext = crate::launch_policy::Extensions::none().without_machine_policy().with_admission(Arc::new(RecheckPolicy));
+        let reads = Arc::new(EngineReads::default());
+        let shortly = || tokio::time::Instant::now() + Duration::from_millis(50);
+        let known = launch_recheck_by(&ext, &reads, || Some("/e/llama-server|10|1".into()), shortly()).await;
+        // A read on slow storage outlives its deadline: the last answer stands.
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let slow = launch_recheck_by(&ext, &reads, move || {
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+            Some("/e/llama-server|11|2".into())
+        }, shortly()).await;
+        assert_eq!(slow, known, "a late read neither moves the key nor reads as a missing engine");
+        // While it runs, no other read starts, so polls pile up no blocking threads.
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let meanwhile = launch_recheck_by(&ext, &reads, move || { flag.store(true, Ordering::SeqCst); None }, shortly()).await;
+        assert_eq!(meanwhile, known);
+        assert!(!ran.load(Ordering::SeqCst), "no second read while the first one runs");
+        // Once it returns, its answer counts: the next ask reports the new build.
+        release.send(()).unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            let now = launch_recheck_by(&ext, &reads, || Some("/e/llama-server|11|2".into()), shortly()).await;
+            if now != known {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "the slow read never finished");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Why servers are forked on one long-lived thread: the death signal
+    /// fires as soon as the forking thread exits, while Herd is still alive.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn death_signal_fires_when_the_forking_thread_exits() {
+        use std::os::unix::process::ExitStatusExt;
+        let _forking = FORKS.blocking_read();
+        let mut child = std::thread::spawn(|| {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("30");
+            linux_spawner::set_death_signal(&mut cmd);
+            cmd.spawn().unwrap()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(SIGKILL));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_spawner_children_are_piped_and_reaped() {
+        let _forking = FORKS.read().await;
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo $PPID"]).stdout(Stdio::piped());
+        let out = crate::process::spawn_engine(Admitted::for_test(cmd))
+            .await
+            .unwrap()
+            .wait_with_output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let ppid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(ppid, std::process::id().to_string());
+    }
+
+    #[tokio::test]
+    async fn checking_with_no_policy_providers_resolves_nothing() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("checking_with_no_policy_providers_resolves_nothing");
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        assert_eq!(check_config(&crate::launch_policy::Extensions::none().without_machine_policy(), &root, config, Purpose::Check, None).await.unwrap(), Decision::admit());
+    }
+}

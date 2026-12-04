@@ -1,7 +1,10 @@
 import type { LogEvent } from "../api/tauri";
 import type { LogLine } from "../store/appStore";
 
-/** A `server://log` event as a store line, stamped `ts`. */
+/** A `server://log` event as a store line, stamped `ts`. `server_id` is taken from `evt.id`, not
+ *  from the event's own `server_id`, on purpose: preparation and refused-start notes have `id`
+ *  null and so stay unattributed, which keeps them through `appendLog`'s current-server filter.
+ *  Using the wire `server_id` would drop those notes. */
 export function logLine(evt: LogEvent, ts: number): LogLine {
   return { server_id: evt.id ?? undefined, ts, stream: evt.stream, message: evt.message, seq: evt.seq };
 }

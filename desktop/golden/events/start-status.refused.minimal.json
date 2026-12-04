@@ -1,0 +1,12 @@
+{
+  "status": "refused",
+  "decision": {
+    "outcome": "refuse",
+    "transient": true,
+    "blocks_save": false,
+    "headline": "Example transient refusal.",
+    "findings": [],
+    "actions": [],
+    "working": []
+  }
+}

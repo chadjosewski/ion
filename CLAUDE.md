@@ -30,7 +30,9 @@ Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-li
 aia-herd/
 ├── desktop/                      # Herd — Tauri 2 desktop app (PRIMARY INTERFACE)
 │   ├── package.json              # React 19 + Tailwind v4 + Zustand + Tauri CLI
-│   ├── vite.config.ts            # Vite dev on port 1420, strict, HMR, src-tauri ignore
+│   ├── vite.config.ts            # Vite dev on port 1420, strict, HMR; ignores src-tauri, crates, target
+│   ├── Cargo.toml                # Cargo workspace root: members, release and daemon profiles
+│   ├── Cargo.lock                # The workspace lock
 │   ├── tsconfig.json
 │   ├── index.html
 │   ├── wireframes.html           # Clickable HTML wireframes from design phase
@@ -42,18 +44,28 @@ aia-herd/
 │   │   ├── store/appStore.ts     # Zustand store (all app state)
 │   │   ├── components/           # Sidebar, HardwareLine, LogPanel, home/ (TopCard, ModelList)
 │   │   └── pages/                # Home, Doctor, Settings, LogWindow (pop-out log)
-│   └── src-tauri/                # Rust backend
-│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, tokio, reqwest, sysinfo, dirs, futures-util
+│   ├── crates/
+│   │   ├── herd-core/            # Shared Rust logic, no Tauri: reqwest, sysinfo, dirs, futures-util, tokio
+│   │   │   ├── build.rs          # Builds the draft-vocab bridge (native/draft-vocab)
+│   │   │   ├── tests/lifecycle.rs # Process lifecycle harness
+│   │   │   └── src/
+│   │   │       ├── lib.rs, error.rs, state.rs, events.rs
+│   │   │       ├── launch_policy/ # Launch policy extension surface: slots, decisions, admission
+│   │   │       ├── launcher.rs   # Shared --serve-preset dispatch before Tauri
+│   │   │       ├── task.rs       # Per-user Windows Task Scheduler ownership and controls
+│   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy
+│   │   └── herd-daemon/          # Headless server shell (refuses `serve` before MS-4)
+│   └── src-tauri/                # Tauri desktop package (herd)
+│       ├── Cargo.toml            # tauri, tauri-plugin-shell, tauri-plugin-clipboard-manager, herd-core, tokio
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer
 │       ├── capabilities/default.json
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
+│       ├── tests/reexports.rs    # The desktop reexports name herd-core's single definitions
 │       └── src/
-│           ├── main.rs, lib.rs, error.rs, state.rs
-│           ├── launch_policy/    # Launch policy extension surface: slots, decisions, admission
-│           ├── launcher.rs       # Shared --serve-preset dispatch before Tauri
-│           ├── task.rs           # Per-user Windows Task Scheduler ownership and controls
-│           └── commands/         # system, server, server_log, models, doctor, presets, settings, chat_key, policy
+│           ├── main.rs, lib.rs   # Composition root: run, run_with
+│           ├── tauri_sink.rs     # Tauri event emission for core events
+│           └── ipc/              # Tauri command wrappers over herd-core commands
 │
 ├── docs/                         # Desktop contracts, SDDs (sdd/), history.md (timeline, known issues)
 ├── mac/                          # Legacy Apple Silicon / MLX shell TUI (docs/legacy-shell-tuis.md)
@@ -77,14 +89,14 @@ Default locations, relocation and the Hugging Face token are in [Settings, paths
 
 ## Testing Strategy
 
-Herd desktop changes are checked with `cargo test --locked` in `desktop/src-tauri/`
-and `npm run build` in `desktop/`. `npm test` in `desktop/` runs every
+Herd desktop changes are checked with `cargo test --locked --workspace` and
+`npm run build` in `desktop/`, the Cargo workspace root. `npm test` in `desktop/` runs every
 `scripts/test-*.mjs` frontend check. On Linux and macOS,
 `desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
 with conformance launch policy providers, in debug and release builds; run it
 after changing the launcher or launch policy code (it takes several minutes).
 Hosted CI (`.github/workflows/ci.yml`) runs these checks, plus
-`cargo clippy --locked --all-targets -- -D warnings`, on every pull request and
+`cargo clippy --locked --workspace --all-targets -- -D warnings`, on every pull request and
 push to `main`, on Windows, Linux and macOS runners; the launch policy script
 runs on Linux and macOS only. Hardware, process-lifecycle and model-serving
 acceptance also require native evidence; see [Windows serving](docs/windows-serving.md)

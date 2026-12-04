@@ -33,8 +33,8 @@ read-only reference. The repository carries no project agents or skills; run
 - Store raw workstation evidence outside this repository. Do not commit
   tokens, account/group details, GPU identifiers, private source documents or models.
 
-From `desktop/`: `npm ci`, `npm run build`. From `desktop/src-tauri/`:
-`cargo test --locked`. Use the existing lockfiles and preserve the declared Rust
+From `desktop/`: `npm ci`, `npm run build`, then
+`cargo test --locked --workspace`. Use the existing lockfiles and preserve the declared Rust
 version until the release-hardening toolchain work verifies a replacement.
 
 ## Subagent Workflow

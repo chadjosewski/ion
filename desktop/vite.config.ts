@@ -24,8 +24,10 @@ export default defineConfig(async () => ({
       : undefined,
     watch: {
       // .omc/ is Claude session state, rewritten constantly; watching it
-      // reloads the window mid-task.
-      ignored: ["**/src-tauri/**", "**/.omc/**"],
+      // reloads the window mid-task. Rust sources and the workspace's
+      // target/ are not frontend inputs. Vite matches these globs against
+      // absolute paths, so desktop/target/ is anchored by its parent's name.
+      ignored: ["**/src-tauri/**", "**/.omc/**", "**/desktop/target/**", "**/crates/**"],
     },
   },
 }));

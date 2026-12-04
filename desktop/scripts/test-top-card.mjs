@@ -361,7 +361,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   cardStore.setState({ server: { id: 0, phase: "stopped", config: null, pid: null, stop_error: null } }); }
 // a model row's Start records no setup; a started server reloads the setups (the last used) and clears the selection
 { resetStore(); const steps = []; const calls = [];
-  globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]); return name === "start_server" ? { status: "started" } : null; };
+  globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]); return name === "start_server" ? { status: "started", server_id: 1 } : null; };
   pressWith(queue("r1", "r1"), { card: { ...card, rowId: "model:/m/a.gguf", setupName: null }, onSaved: () => calls.push("saved"), onClearSelection: () => calls.push("cleared") }).onStart();
   await until(() => calls.length >= 2);
   assert.equal(steps.find(([s]) => s === "start_server")[1].presetId, null);
@@ -369,7 +369,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
 // a switch from the sign-in task's server: a fresh replacing check, Stop task, then the Start
 { resetStore(); const steps = [];
   globalThis.fixtureInvoke = async (name, args) => { steps.push([name, args]);
-    return name === "check_launch" ? { ...base, applied: [] } : name === "start_server" ? { status: "started" } : null; };
+    return name === "check_launch" ? { ...base, applied: [] } : name === "start_server" ? { status: "started", server_id: 1 } : null; };
   const signIn = { endpoint: "127.0.0.1:8080", preset_id: "p0", since: "7" };
   pressWith(queue("r1", "r1"), { signIn, signInConfig: { ...cfg, model_path: "/m/old.gguf" } }).onStart();
   await until(() => steps.some(([s]) => s === "start_server"));

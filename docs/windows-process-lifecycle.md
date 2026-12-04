@@ -22,7 +22,7 @@ It can retry an unacknowledged notification after another successful response,
 for up to 30 minutes after attachment. A missing or unverifiable endpoint
 leaves readiness unknown.
 
-`desktop/src-tauri/src/process.rs` creates one unnamed, non-inheritable Windows
+`desktop/crates/herd-core/src/process.rs` creates one unnamed, non-inheritable Windows
 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The process keeps its handle
 for its lifetime. Only inference engines join it; Herd itself, diagnostic tools
 and installers do not. Windows closes the handle even if Herd is force-killed.
@@ -62,11 +62,11 @@ The diagnostic currently has no connection to launch admission or draft controls
 
 ## Verification
 
-Run from `desktop/src-tauri/`:
+Run from `desktop/`:
 
 ```powershell
-cargo test --locked
-cargo test --locked --lib process:: -- --nocapture
+cargo test --locked --workspace
+cargo test --locked -p herd-core --lib process:: -- --nocapture
 ```
 
 The Windows tests use short-lived fixtures, real process handles and bounded

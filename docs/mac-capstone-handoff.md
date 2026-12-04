@@ -57,11 +57,11 @@ All paths below are relative to the repository root.
 | Area | Implemented behavior | Main files |
 | --- | --- | --- |
 | Mac window interaction | Overlay spacers use Tauri drag-region attributes and an explicit dragging capability; the main spacer stays outside the scrolling content. | [App.tsx](../desktop/src/App.tsx), [Sidebar.tsx](../desktop/src/components/Sidebar.tsx), [default.json](../desktop/src-tauri/capabilities/default.json), [index.css](../desktop/src/index.css) |
-| Download feedback | Preparing, progress, cancellation, errors and completion stay visible beside the action. Request IDs reject stale events and prevent a delayed cancellation from cancelling a different tracked request. | [Models.tsx](../desktop/src/pages/Models.tsx), [appStore.ts](../desktop/src/store/appStore.ts), [App.tsx](../desktop/src/App.tsx), [models.rs](../desktop/src-tauri/src/commands/models.rs), [tauri.ts](../desktop/src/api/tauri.ts) |
+| Download feedback | Preparing, progress, cancellation, errors and completion stay visible beside the action. Request IDs reject stale events and prevent a delayed cancellation from cancelling a different tracked request. | [Models.tsx](../desktop/src/pages/Models.tsx), [appStore.ts](../desktop/src/store/appStore.ts), [App.tsx](../desktop/src/App.tsx), [models.rs](../desktop/crates/herd-core/src/commands/models.rs), [tauri.ts](../desktop/src/api/tauri.ts) |
 | MLX access guidance | Server, Settings and the connection panel explain same-Mac access and separate download-token use from inbound server access. | [MlxChatConnection.tsx](../desktop/src/components/MlxChatConnection.tsx), [Server.tsx](../desktop/src/pages/Server.tsx), [Settings.tsx](../desktop/src/pages/Settings.tsx), [MlxOptionsFields.tsx](../desktop/src/components/MlxOptionsFields.tsx) |
-| Chat-client connection | Dashboard and Server offer **Connect a chat client**, with the retained endpoint, confirmed launch-model ID, copy feedback and stopped/loading/unavailable states. | [MlxChatConnection.tsx](../desktop/src/components/MlxChatConnection.tsx), [chatConnection.ts](../desktop/src/lib/chatConnection.ts), [StatusHero.tsx](../desktop/src/components/StatusHero.tsx), [server.rs](../desktop/src-tauri/src/commands/server.rs) |
-| Context metadata | Installed MLX and GGUF models expose best-effort context metadata; catalog entries also carry declared default context values. Invalid or unsupported metadata remains unknown. | [model_context.rs](../desktop/src-tauri/src/model_context.rs), [models.rs](../desktop/src-tauri/src/commands/models.rs), [mlx.rs](../desktop/src-tauri/src/engine/mlx.rs), [llamacpp.rs](../desktop/src-tauri/src/engine/llamacpp.rs) |
-| Context and memory guidance | Models and Server distinguish model context, server context and a pre-load memory-fit estimate, with explanations and unavailable states. | [ContextCapacity.tsx](../desktop/src/components/ContextCapacity.tsx), [contextCapacity.ts](../desktop/src/lib/contextCapacity.ts), [model_memory.rs](../desktop/src-tauri/src/commands/model_memory.rs), [Models.tsx](../desktop/src/pages/Models.tsx), [Server.tsx](../desktop/src/pages/Server.tsx) |
+| Chat-client connection | Dashboard and Server offer **Connect a chat client**, with the retained endpoint, confirmed launch-model ID, copy feedback and stopped/loading/unavailable states. | [MlxChatConnection.tsx](../desktop/src/components/MlxChatConnection.tsx), [chatConnection.ts](../desktop/src/lib/chatConnection.ts), [StatusHero.tsx](../desktop/src/components/StatusHero.tsx), [server.rs](../desktop/crates/herd-core/src/commands/server.rs) |
+| Context metadata | Installed MLX and GGUF models expose best-effort context metadata; catalog entries also carry declared default context values. Invalid or unsupported metadata remains unknown. | [model_context.rs](../desktop/crates/herd-core/src/model_context.rs), [models.rs](../desktop/crates/herd-core/src/commands/models.rs), [mlx.rs](../desktop/crates/herd-core/src/engine/mlx.rs), [llamacpp.rs](../desktop/crates/herd-core/src/engine/llamacpp.rs) |
+| Context and memory guidance | Models and Server distinguish model context, server context and a pre-load memory-fit estimate, with explanations and unavailable states. | [ContextCapacity.tsx](../desktop/src/components/ContextCapacity.tsx), [contextCapacity.ts](../desktop/src/lib/contextCapacity.ts), [model_memory.rs](../desktop/crates/herd-core/src/commands/model_memory.rs), [Models.tsx](../desktop/src/pages/Models.tsx), [Server.tsx](../desktop/src/pages/Server.tsx) |
 
 ### Design choices that the next maintainer must preserve
 
@@ -139,10 +139,10 @@ node scripts/test-chat-connection.mjs
 node scripts/test-context-capacity.mjs
 ```
 
-From `desktop/src-tauri/`:
+From `desktop/` (the Cargo workspace root since MS-1):
 
 ```sh
-cargo test --locked
+cargo test --workspace --locked
 ```
 
 From the repository root, verify the documented source snapshot:

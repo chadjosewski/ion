@@ -1,0 +1,11 @@
+{
+  "request_id": "request-1",
+  "repo_id": "example/repo",
+  "current_file": "example-Q4_K_M.gguf",
+  "file_index": 1,
+  "total_files": 2,
+  "bytes_done": 1024,
+  "bytes_total": 2048,
+  "overall_bytes_done": 1024,
+  "overall_bytes_total": 4096
+}

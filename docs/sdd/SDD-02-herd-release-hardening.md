@@ -58,7 +58,7 @@ P5-04 has failed, even if every task ran, if any of these is true:
 
 ## 3. Requirements
 
-Paths without a prefix are under `aia-herd/desktop/src-tauri/src/` (Rust) or `aia-herd/desktop/src/` (`*.tsx`, `*.ts`, `*.css`). The Scope column gives the tier and the milestone (§5). Every Core change carries its own tests; Full's FR-20 adds tests for code Core does not touch, so deferring Full never removes a test of changed code.
+Paths without a prefix are under `aia-herd/desktop/src-tauri/src/` (Rust; since MS-1 these files are under `aia-herd/desktop/crates/herd-core/src/`, except `main.rs`, `lib.rs`, `tauri_sink.rs` and the command wrappers in `ipc/`, which stay in `src-tauri/src/`) or `aia-herd/desktop/src/` (`*.tsx`, `*.ts`, `*.css`). The Scope column gives the tier and the milestone (§5). Every Core change carries its own tests; Full's FR-20 adds tests for code Core does not touch, so deferring Full never removes a test of changed code.
 
 ### 3.1 Functional
 
@@ -449,7 +449,7 @@ grep -rn 'pull_request_target' .github/workflows
 # CHK-shell (FR-6): prints nothing. Control: at 7aaecf7 it prints 9 lines.
 git grep -n -e plugin-shell -e plugin_shell -e shell:allow -- desktop
 # CHK-names (FR-8): prints only the FR-8 allowlist. Control: at 7aaecf7 it prints 42 lines.
-git grep -niE -e 'llama[- ]?manager' -e traveller -- desktop/src desktop/src-tauri/src
+git grep -niE -e 'llama[- ]?manager' -e traveller -- desktop/src desktop/src-tauri/src desktop/crates
 # CHK-strings (FR-10): prints nothing. Control: at 7aaecf7 it prints 23 lines.
 git grep -n -e 'String(e)' -- desktop/src
 # CHK-completion (FR-18): prints JSON whose choices[0].message.content is non-empty.

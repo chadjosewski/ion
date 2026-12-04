@@ -39,7 +39,7 @@ const { launchPreset, startPreviousConfig } = await load("src/lib/presetLaunch.t
 const { presetConfig } = await load("src/lib/launchPolicy.ts");
 const { api } = await load("src/api/tauri.ts");
 const refuse = { ...admit, outcome: "refuse", headline: "Refused by policy: example." };
-function fake({ check = admit, start = { status: "started" } } = {}) {
+function fake({ check = admit, start = { status: "started", server_id: 1 } } = {}) {
   const order = [];
   return { order, api: { async checkLaunch(c, replacing) { order.push(["check", replacing]); return check; },
     async stopServer(id) { order.push(["stop", id]); }, async stopSignInServer() { order.push(["stop_sign_in"]); },
@@ -67,7 +67,7 @@ const later = { ...refuse, transient: true, headline: "Still checking." };
   assert.ok(c.t >= TRANSIENT_GIVE_UP_MS && c.t < TRANSIENT_GIVE_UP_MS + 2000); }
 // after the stop, a transient Start refusal is retried
 { const { api, order } = fake(); const c = clock(); let n = 0;
-  api.startServer = async (_, confirmed) => { order.push(["start", confirmed]); return ++n < 2 ? { status: "refused", decision: later } : { status: "started" }; };
+  api.startServer = async (_, confirmed) => { order.push(["start", confirmed]); return ++n < 2 ? { status: "refused", decision: later } : { status: "started", server_id: 1 }; };
   assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous, clock: c })).kind, "started");
   assert.deepEqual(order, [["check", true], ["stop", 7], ["start", false], ["start", false]]); }
 // a start error after the stop (a port taken in between) offers the previous configuration; nothing restarts by itself
@@ -86,7 +86,7 @@ const later = { ...refuse, transient: true, headline: "Still checking." };
 // the check's window and the Start's window are separate
 { const { api, order } = fake(); const c = clock(); let checks = 0, starts = 0;
   api.checkLaunch = async (_, replacing) => { order.push(["check", replacing]); return ++checks < 10 ? later : admit; };
-  api.startServer = async (_, confirmed) => { order.push(["start", confirmed]); return ++starts < 10 ? { status: "refused", decision: later } : { status: "started" }; };
+  api.startServer = async (_, confirmed) => { order.push(["start", confirmed]); return ++starts < 10 ? { status: "refused", decision: later } : { status: "started", server_id: 1 }; };
   assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous, clock: c })).kind, "started", "18 s of checks and 18 s of starts both fit in their own 30 s"); }
 // a watched admit is an admit
 { const { api, order } = fake({ check: { ...admit, outcome: "admit_watched" } });
@@ -143,7 +143,7 @@ for (const signIn of [false, true]) {
   assert.deepEqual([out.kind, out.error], ["start_failed", "127.0.0.1:8080 is already in use."]); }
 // a switch to a saved setup records it: every start after a check carries its id, and the remote preview stays unconfirmed
 { const { api } = fake(); const seen = [];
-  api.startServer = async (c, confirmed, presetId) => { seen.push([confirmed, presetId]); return { status: "started" }; };
+  api.startServer = async (c, confirmed, presetId) => { seen.push([confirmed, presetId]); return { status: "started", server_id: 1 }; };
   await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous, presetId: "p1" });
   await launchPreset(api, { ...config, host: "0.0.0.0" }, { confirmed: false, loopback: false, runningId: 7, previous, presetId: "p1" });
   await startPreviousConfig(api, previous, true, "p0");
