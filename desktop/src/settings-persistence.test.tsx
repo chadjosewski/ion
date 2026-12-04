@@ -204,13 +204,11 @@ describe("Settings defaults save", () => {
     ipc.handlers.list_presets = () => ({ presets: [], default_id: null });
     await renderSettings();
 
-    // The reload after the path save reads another A; the page keeps its draft, so the
-    // baseline it compares against stays the one that draft was loaded with.
-    ipc.handlers.get_settings = () => {
-      const reloaded = JSON.parse(storedText);
-      reloaded.extensions["opaque.a"] = { big: 1 };
-      return reloaded;
-    };
+    // The file now holds another A, which the reload after the path save reads; the page
+    // keeps its draft, so the baseline it compares against stays the one that draft was
+    // loaded with, also once a save's reply carries the file's A.
+    stored.extensions!["opaque.a"] = { big: 1 };
+    ipc.handlers.get_settings = () => JSON.parse(JSON.stringify(stored));
     const models = container.querySelector<HTMLInputElement>("#path-models_dir")!;
     await act(async () => { type(models, "/fixture/new-models"); });
     await act(async () => { [...container.querySelectorAll("button")].find((b) => b.textContent === "Save paths")!.click(); });
@@ -219,6 +217,12 @@ describe("Settings defaults save", () => {
     await act(async () => { type(portInput(), "8081"); });
     await act(async () => { saveDefaults().click(); });
     expect(savedPayloads()[0].extensions).toEqual({});
+
+    // The reply holds the file's A; the page's untouched A must still not be sent.
+    await act(async () => { type(portInput(), "8082"); });
+    await act(async () => { saveDefaults().click(); });
+    expect(savedPayloads()[1].extensions).toEqual({});
+    expect(stored.extensions!["opaque.a"]).toEqual({ big: 1 });
   });
 
   it("omits an extension edited back to its saved value, whatever its key order", async () => {

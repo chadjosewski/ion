@@ -180,14 +180,17 @@ export function Settings() {
 
   const handleSaveServerDefaults = async () => {
     if (!settings || savingDefaults || useAppStore.getState().pathsBusy) return;
-    // The request carries only the ids changed since the last load or save.
+    // The full extension map as of this click; the request carries only its changed ids.
     const extensions = settings.extensions ?? {};
     setSavingDefaults(true);
     try {
       const saved = await api.updateSettings({ ...settings, extensions: changedExtensions(extensions, savedExtensions.current ?? {}) });
-      // The reply is what the file now holds, not a newer edit. An id the
-      // save did not keep (a recovered file) differs from it and is sent next time.
-      savedExtensions.current = saved.extensions ?? {};
+      // The baseline is this click's map, not a newer edit, restricted to the ids the
+      // file still holds (the reply). An id a recovered file dropped, or one removed
+      // from the file, is sent next time; an untouched id whose stored value differs
+      // from the page's is still not sent.
+      const held = saved.extensions ?? {};
+      savedExtensions.current = Object.fromEntries(Object.entries(extensions).filter(([id]) => Object.hasOwn(held, id)));
       // Preserve edits made while the request was in flight; only synchronize
       // the path field, whose editor lives in the separate Paths form.
       setSettings((draft) => draft && { ...draft, llama_server_path: saved.llama_server_path });
