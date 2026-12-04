@@ -449,7 +449,7 @@ grep -rn 'pull_request_target' .github/workflows
 # CHK-shell (FR-6): prints nothing. Control: at 7aaecf7 it prints 9 lines.
 git grep -n -e plugin-shell -e plugin_shell -e shell:allow -- desktop
 # CHK-names (FR-8): prints only the FR-8 allowlist. Control: at 7aaecf7 it prints 42 lines.
-git grep -niE -e 'llama[- ]?manager' -e traveller -- desktop/src desktop/src-tauri/src
+git grep -niE -e 'llama[- ]?manager' -e traveller -- desktop/src desktop/src-tauri/src desktop/crates
 # CHK-strings (FR-10): prints nothing. Control: at 7aaecf7 it prints 23 lines.
 git grep -n -e 'String(e)' -- desktop/src
 # CHK-completion (FR-18): prints JSON whose choices[0].message.content is non-empty.

@@ -30,9 +30,9 @@ pub mod launcher_stop;
 #[doc(hidden)]
 pub mod logging;
 #[doc(hidden)]
-pub mod net;
-#[doc(hidden)]
 pub mod model_context;
+#[doc(hidden)]
+pub mod net;
 #[doc(hidden)]
 pub mod paths;
 #[doc(hidden)]

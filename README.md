@@ -71,7 +71,7 @@ The `InferenceEngine` abstraction (`desktop/crates/herd-core/src/engine/`) is th
 ```
 desktop/          Herd — the Tauri 2 desktop app (primary interface)
   src/            React frontend: pages, components, Zustand store, typed IPC wrappers
-  src-tauri/      Rust backend: commands, engine implementations, state, errors
+  src-tauri/      Tauri shell: IPC command wrappers, event sink and window setup
   crates/         herd-core (shared logic, no Tauri) and herd-daemon (headless server shell)
   Cargo.toml      Cargo workspace root, with Cargo.lock beside it
 mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
