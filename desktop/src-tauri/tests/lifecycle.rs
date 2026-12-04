@@ -7,8 +7,10 @@
 //! `HERD_LIFECYCLE_PARENT` set, as the scenario sets them for its children,
 //! it acts as llama-server: it answers `--help` with the help fixture, serves
 //! `GET /health` on the loopback `--host`/`--port` it is given, and exits when
-//! Herd ends it or after 60 s. Otherwise it parses libtest's arguments and runs
-//! the scenario, entirely under a new temporary root.
+//! Herd ends it or after 60 s. It records its calls only in the temporary root
+//! the parent names in `HERD_LIFECYCLE_ROOT`, and without one records nothing.
+//! Otherwise it parses libtest's arguments and runs the scenario, entirely
+//! under a new temporary root.
 //!
 //! On macOS MLX is the engine and llama.cpp is not built, so the test reports
 //! itself ignored there.
@@ -42,6 +44,19 @@ fn main() {
 /// The test's name, for `--list`, filters and the summary.
 #[cfg(not(target_os = "macos"))]
 const NAME: &str = "lifecycle";
+
+/// The variable through which the scenario names its temporary root to the
+/// engine children.
+#[cfg(not(target_os = "macos"))]
+const ROOT_VAR: &str = "HERD_LIFECYCLE_ROOT";
+
+/// The start of every temporary root's name, inside the temporary folder.
+#[cfg(not(target_os = "macos"))]
+const ROOT_PREFIX: &str = "herd-lifecycle-";
+
+/// The engine's call log, directly inside the temporary root.
+#[cfg(not(target_os = "macos"))]
+const CALL_LOG: &str = "lifecycle-engine-calls.log";
 
 /// libtest's command line, as far as one test needs it.
 #[cfg(not(target_os = "macos"))]
@@ -223,7 +238,10 @@ unsupported), --test-threads N, --color WHEN, --logfile PATH, --shuffle-seed N,
 mod engine {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
     use std::time::Duration;
+
+    use super::{CALL_LOG, ROOT_PREFIX, ROOT_VAR};
 
     const HELP: &str = include_str!("../src/engine/fixtures/llama-server-help-master.txt");
     /// How long the engine serves at most, so a lost stop cannot leave it running.
@@ -277,10 +295,13 @@ mod engine {
         })
     }
 
-    /// Appends this call's arguments, with any key value redacted, to a file
-    /// in the scenario's temporary home, for the scenario to check.
+    /// Appends this call's arguments, with any key value redacted, to the
+    /// call log in the scenario's temporary root, for the scenario to check.
+    /// Without a valid root from the parent it records nothing, in `HOME` or
+    /// anywhere else.
     fn record(args: &[String]) {
-        let Some(home) = std::env::var_os("HOME") else {
+        let Some(root) = call_log_root() else {
+            eprintln!("lifecycle engine: no valid {ROOT_VAR}; this call is not recorded");
             return;
         };
         let mut line = Vec::new();
@@ -293,7 +314,7 @@ mod engine {
             });
             redact = arg == "--api-key";
         }
-        let path = std::path::Path::new(&home).join("lifecycle-engine-calls.log");
+        let path = root.join(CALL_LOG);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -301,6 +322,21 @@ mod engine {
         {
             let _ = writeln!(file, "{}", line.join(" "));
         }
+    }
+
+    /// The root the parent named in `HERD_LIFECYCLE_ROOT`, only if it is one
+    /// of the scenario's temporary roots: an existing folder whose name starts
+    /// with `herd-lifecycle-`, directly inside the temporary folder.
+    fn call_log_root() -> Option<PathBuf> {
+        let named = PathBuf::from(std::env::var_os(ROOT_VAR)?);
+        if !named.is_absolute() {
+            return None;
+        }
+        let root = std::fs::canonicalize(named).ok()?;
+        let temp = std::fs::canonicalize(std::env::temp_dir()).ok()?;
+        let name = root.file_name()?.to_str()?;
+        (root.is_dir() && name.starts_with(ROOT_PREFIX) && root.parent() == Some(temp.as_path()))
+            .then_some(root)
     }
 
     /// 200 for `GET /health`, 404 for anything else.
@@ -344,6 +380,8 @@ mod scenario {
         get_server_state, start_server, stop_server, AppState, DataRoot, EventSink, Extensions,
         HerdError, HerdEvent, HerdResult, StartStatus,
     };
+
+    use super::{CALL_LOG, ROOT_PREFIX, ROOT_VAR};
 
     const READY_LIMIT: Duration = Duration::from_secs(30);
     const EXIT_LIMIT: Duration = Duration::from_secs(20);
@@ -404,7 +442,7 @@ mod scenario {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let path =
-                std::env::temp_dir().join(format!("herd-lifecycle-{}-{stamp}", std::process::id()));
+                std::env::temp_dir().join(format!("{ROOT_PREFIX}{}-{stamp}", std::process::id()));
             #[cfg(unix)]
             let builder = {
                 use std::os::unix::fs::DirBuilderExt;
@@ -448,6 +486,7 @@ mod scenario {
             ("HERD_DENY_KNOWN_FOLDERS", PathBuf::from("1")),
             ("HERD_LIFECYCLE_PARENT", PathBuf::from("1")),
             ("HERD_LIFECYCLE_ENGINE", PathBuf::from("1")),
+            (ROOT_VAR, root.path.clone()),
             ("HOME", root.join("home")),
             ("USERPROFILE", root.join("home")),
             ("XDG_CONFIG_HOME", root.join("xdg-config")),
@@ -655,8 +694,7 @@ mod scenario {
             return Err("presets.json under the temporary root has no last_used record".into());
         }
 
-        let calls = std::fs::read_to_string(root.join("home").join("lifecycle-engine-calls.log"))
-            .unwrap_or_default();
+        let calls = std::fs::read_to_string(root.join(CALL_LOG)).unwrap_or_default();
         let help = calls.lines().position(|call| call == "--help");
         let serve = calls.lines().position(|call| call.contains("--port"));
         match (help, serve) {
