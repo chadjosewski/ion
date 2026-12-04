@@ -11,7 +11,7 @@ use crate::paths::DataRoot;
 
 /// How a stop ends the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StopMode {
+pub(crate) enum StopMode {
     /// Ask it to exit first, then force it after the grace period (Unix);
     /// Windows always forces it.
     Graceful,
@@ -242,11 +242,11 @@ impl ServerSlot {
 pub struct AppState(Arc<AppStateInner>);
 
 pub struct AppStateInner {
-    pub server: Arc<Mutex<ServerSlot>>,
+    pub(crate) server: Arc<Mutex<ServerSlot>>,
     /// Serialize path commits with server admission, without blocking Stop/state reads.
-    pub path_change_lock: Arc<Mutex<()>>,
+    pub(crate) path_change_lock: Arc<Mutex<()>>,
     /// One stop at a time, so concurrent callers do not double-signal the child.
-    pub stop_lock: Mutex<()>,
+    pub(crate) stop_lock: Mutex<()>,
     /// The launch policy providers Herd runs with.
     pub(crate) extensions: Extensions,
     /// `launch_recheck`'s engine revision reads, one at a time.

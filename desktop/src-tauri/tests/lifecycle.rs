@@ -3,8 +3,9 @@
 //!
 //! The binary has no libtest harness (`harness = false`), because it is also
 //! the engine: Herd runs the configured llama-server path, and the scenario
-//! configures this binary's own path. With `HERD_LIFECYCLE_ENGINE` set it acts
-//! as llama-server: it answers `--help` with the help fixture, serves
+//! configures this binary's own path. With both `HERD_LIFECYCLE_ENGINE` and
+//! `HERD_LIFECYCLE_PARENT` set, as the scenario sets them for its children,
+//! it acts as llama-server: it answers `--help` with the help fixture, serves
 //! `GET /health` on the loopback `--host`/`--port` it is given, and exits when
 //! Herd ends it or after 60 s. Otherwise it parses libtest's arguments and runs
 //! the scenario, entirely under a new temporary root.
@@ -14,14 +15,25 @@
 
 #[cfg(target_os = "macos")]
 fn main() {
+    if std::env::args().any(|arg| arg == "--list") {
+        println!("lifecycle: test");
+        return;
+    }
     println!("\nrunning 1 test");
     println!("test lifecycle ... ignored");
-    println!("\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n");
+    println!(
+        "\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    );
 }
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    if std::env::var_os("HERD_LIFECYCLE_ENGINE").is_some() {
+    // Only the scenario's own children have both: a stray
+    // HERD_LIFECYCLE_ENGINE in the environment never turns a test run into a
+    // silent engine exit.
+    if std::env::var_os("HERD_LIFECYCLE_ENGINE").is_some()
+        && std::env::var_os("HERD_LIFECYCLE_PARENT").is_some()
+    {
         engine::run();
     }
     std::process::exit(harness::run());
@@ -43,48 +55,96 @@ mod harness {
     pub(crate) struct Args {
         pub(crate) list: bool,
         pub(crate) exact: bool,
+        pub(crate) help: bool,
+        /// `--ignored` without `--include-ignored`, or `--bench`: this
+        /// test is neither ignored nor a benchmark, so nothing is selected.
+        pub(crate) none: bool,
         pub(crate) filters: Vec<String>,
         pub(crate) skips: Vec<String>,
     }
 
     /// Options whose value is the next argument unless given as `--option=value`.
-    const WITH_VALUE: [&str; 5] = [
+    const WITH_VALUE: [&str; 6] = [
         "--test-threads",
         "--format",
         "--color",
         "--skip",
         "--logfile",
+        "--shuffle-seed",
     ];
+
+    /// Flags accepted and ignored: one test, run in this process.
+    const IGNORED_FLAGS: [&str; 11] = [
+        "--nocapture",
+        "--no-capture",
+        "-q",
+        "--quiet",
+        "--show-output",
+        "--report-time",
+        "--ensure-time",
+        "--shuffle",
+        "--force-run-in-process",
+        "--exclude-should-panic",
+        "--test",
+    ];
+
+    const USAGE: &str = "Usage: lifecycle [OPTIONS] [FILTERS...]
+
+The lifecycle test binary. It takes libtest's options: --list, --exact,
+--skip FILTER, --ignored, --include-ignored, --bench, --format FORMAT (json is
+unsupported), --test-threads N, --color WHEN, --logfile PATH, --shuffle-seed N,
+-Z FLAG, and the flags --nocapture, --no-capture, -q, --quiet, --show-output,
+--report-time, --ensure-time, --shuffle, --force-run-in-process,
+--exclude-should-panic and --test, which change nothing for one test.";
+
+    /// A `--format` value this binary can honour.
+    fn check_format(value: &str) -> Result<(), String> {
+        if value == "json" {
+            Err("json output unsupported".into())
+        } else {
+            Ok(())
+        }
+    }
 
     pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         let mut parsed = Args::default();
+        let (mut ignored, mut include_ignored) = (false, false);
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             if let Some((option, value)) =
                 arg.split_once('=').filter(|(o, _)| WITH_VALUE.contains(o))
             {
-                if option == "--skip" {
-                    parsed.skips.push(value.to_string());
+                match option {
+                    "--skip" => parsed.skips.push(value.to_string()),
+                    "--format" => check_format(value)?,
+                    _ => {}
                 }
                 continue;
             }
-            if WITH_VALUE.contains(&arg.as_str()) {
+            if WITH_VALUE.contains(&arg.as_str()) || arg == "-Z" {
                 let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
-                if arg == "--skip" {
-                    parsed.skips.push(value);
+                match arg.as_str() {
+                    "--skip" => parsed.skips.push(value),
+                    "--format" => check_format(&value)?,
+                    _ => {}
                 }
                 continue;
             }
             match arg.as_str() {
                 "--list" => parsed.list = true,
                 "--exact" => parsed.exact = true,
-                // Accepted and ignored: one test, run in this process.
-                "--nocapture" | "-q" | "--quiet" | "--ignored" | "--include-ignored"
-                | "--show-output" => {}
+                "-h" | "--help" => parsed.help = true,
+                "--ignored" => ignored = true,
+                "--bench" => parsed.none = true,
+                "--include-ignored" => include_ignored = true,
+                _ if IGNORED_FLAGS.contains(&arg.as_str()) => {}
+                // -Zflag, as libtest takes it.
+                _ if arg.starts_with("-Z") => {}
                 _ if arg.starts_with('-') => return Err(format!("unsupported option {arg}")),
                 _ => parsed.filters.push(arg),
             }
         }
+        parsed.none |= ignored && !include_ignored;
         Ok(parsed)
     }
 
@@ -99,7 +159,8 @@ mod harness {
 
         /// Whether the filters select the test and no `--skip` drops it.
         pub(crate) fn selects(&self) -> bool {
-            (self.filters.is_empty() || self.filters.iter().any(|f| self.matches(f)))
+            !self.none
+                && (self.filters.is_empty() || self.filters.iter().any(|f| self.matches(f)))
                 && !self.skips.iter().any(|s| self.matches(s))
         }
     }
@@ -113,6 +174,10 @@ mod harness {
                 return 101;
             }
         };
+        if args.help {
+            println!("{USAGE}");
+            return 0;
+        }
         if args.list {
             if args.selects() {
                 println!("{NAME}: test");
@@ -283,8 +348,11 @@ mod scenario {
     const READY_LIMIT: Duration = Duration::from_secs(30);
     const EXIT_LIMIT: Duration = Duration::from_secs(20);
     const GONE_LIMIT: Duration = Duration::from_secs(10);
+    // These three texts are pinned in the lib by
+    // commands::server::tests::the_lifecycle_harness_message_texts_are_pinned.
     const LAST_USED_FAILURE: &str = "Could not record the last started configuration";
     const MACHINE_POLICY: &str = "This computer's launch policy";
+    const PORT_IN_USE: &str = "is already in use";
 
     static PANICS: AtomicUsize = AtomicUsize::new(0);
 
@@ -398,7 +466,10 @@ mod scenario {
             default_hook(info);
         }));
 
-        let outcome = scenario(&root);
+        // A panic in the scenario itself still ends in the summary and the
+        // kept-root message; the hook has counted it.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(&root)))
+            .unwrap_or_else(|_| Err("the scenario panicked".into()));
         let panics = PANICS.load(Ordering::SeqCst);
         let outcome = match (outcome, panics) {
             (Ok(()), 0) => Ok(()),
@@ -408,7 +479,12 @@ mod scenario {
         };
         match &outcome {
             Ok(()) => {
-                let _ = std::fs::remove_dir_all(&root.path);
+                if let Err(error) = std::fs::remove_dir_all(&root.path) {
+                    eprintln!(
+                        "lifecycle: warning: cannot remove the temporary root {}: {error}",
+                        root.path.display()
+                    );
+                }
             }
             Err(_) => eprintln!(
                 "lifecycle: the temporary root is kept at {}",
@@ -468,7 +544,7 @@ mod scenario {
                 }
                 Ok(StartStatus::Refused { decision }) => {
                     let text = serde_json::to_string(&decision).unwrap_or_default();
-                    if text.contains(MACHINE_POLICY) {
+                    if decision.headline.starts_with(MACHINE_POLICY) {
                         return Err(format!("environment failure: this computer's machine launch policy refused the start: {text}"));
                     }
                     return Err(format!("the start was refused: {text}"));
@@ -617,9 +693,16 @@ mod scenario {
             .map_err(|e| e.to_string())
     }
 
-    /// Start's port-in-use conflict.
+    /// Start's port-in-use conflict: a `conflict` failure with the
+    /// port-in-use message.
     fn port_taken(error: &HerdError) -> bool {
-        error.to_string().contains("is already in use")
+        match error {
+            HerdError::Failure(failure) => {
+                serde_json::to_value(failure.code).ok() == Some(serde_json::json!("conflict"))
+                    && failure.message.contains(PORT_IN_USE)
+            }
+            _ => false,
+        }
     }
 
     fn names(events: &[HerdEvent]) -> String {

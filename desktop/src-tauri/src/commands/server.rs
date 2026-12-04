@@ -1755,6 +1755,55 @@ fn engine_start_error(program: &std::path::Path, error: std::io::Error) -> HerdE
 
 #[cfg(test)]
 mod tests {
+    /// tests/lifecycle.rs matches these texts: a port-in-use start is a
+    /// `conflict` whose message has "is already in use", a machine launch
+    /// policy refusal's headline starts "This computer's launch policy", and a
+    /// failed last-used record logs "Could not record the last started
+    /// configuration". Changing one means changing the harness too.
+    #[tokio::test]
+    async fn the_lifecycle_harness_message_texts_are_pinned() {
+        use crate::error::ErrorCode;
+        use crate::launch_policy::decision::{missing_extension, untrusted_policy};
+
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        match ensure_port_free("127.0.0.1", port).await {
+            Err(HerdError::Failure(failure)) => {
+                assert_eq!(failure.code, ErrorCode::Conflict);
+                assert!(
+                    failure.message.contains("is already in use"),
+                    "{}",
+                    failure.message
+                );
+            }
+            other => panic!("expected the port-in-use conflict, got {other:?}"),
+        }
+        drop(held);
+
+        for refusal in [
+            missing_extension("example.required"),
+            untrusted_policy("/etc/herd/policy.json", "It is not owned by root"),
+        ] {
+            assert!(
+                refusal
+                    .headline
+                    .starts_with("This computer's launch policy"),
+                "{}",
+                refusal.headline
+            );
+        }
+
+        let line = last_used_failure(Duration::from_secs(5), || {
+            Err(HerdError::internal("no presets file".into()))
+        })
+        .await
+        .expect("a failed record is logged");
+        assert!(
+            line.contains("Could not record the last started configuration"),
+            "{line}"
+        );
+    }
+
     /// Quit drops the log guard as soon as `exited` flips, so every exit
     /// record must already be written when the exit is announced.
     #[test]

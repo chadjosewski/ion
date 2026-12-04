@@ -212,10 +212,18 @@ for (const { rel, module, text } of files) {
       found.push([m.index, eventNames.get(m[1])]);
     }
   }
+  // The Tauri sink sends every event under its own name, and does nothing else.
+  const tauriSink = rel.endsWith("/tauri_sink.rs");
+  if (tauriSink) {
+    const emits = [...text.matchAll(/\.emit\(/g)].length;
+    const named = [...text.matchAll(/\.emit\(event\.name\(\), &event\)/g)].length;
+    assert.ok(emits === 1 && named === 1,
+      `${rel}: the Tauri sink must make exactly one .emit(event.name(), &event) call and no other emit`);
+  }
   for (const m of text.matchAll(/\.emit\(/g)) {
     const known = found.some(([index]) => index === m.index)
       || /\bprogress$/.test(text.slice(0, m.index))
-      || rel.endsWith("/tauri_sink.rs");
+      || tauriSink;
     const line = text.slice(0, m.index).split("\n").length;
     assert.ok(known, `${rel}:${line}: an .emit( call that does not send a HerdEvent through a sink`);
   }
