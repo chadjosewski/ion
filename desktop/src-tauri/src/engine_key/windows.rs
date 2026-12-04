@@ -714,9 +714,13 @@ mod tests {
             .share_mode(0)
             .open(shared.0.join(KEY_FILE))
             .unwrap();
-        let error = read_at(&shared.0)
-            .err()
-            .expect("read access was blocked by sharing");
+        let error = match read_at(&shared.0) {
+            Err(error) => error,
+            Ok(value) => panic!(
+                "read access was blocked by sharing, but the read returned Ok (key present: {})",
+                value.is_some()
+            ),
+        };
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["error"]["code"], "conflict");
         assert_eq!(value["error"]["retryable"], true);
