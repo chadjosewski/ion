@@ -1,7 +1,10 @@
 // Checks the Rust IPC surface against golden/ipc-surface.json and every
-// .emit("…") and .emit_to(…, "…") call site against golden/event-inventory.json,
-// so a change to a command's name, arguments, sync/async or return type, or to
-// an event's name or emitting function, shows up as a golden diff. The event
+// event emit site against golden/event-inventory.json, so a change to a
+// command's name, arguments, sync/async or return type, or to an event's name
+// or emitting function, shows up as a golden diff. An emit site is a
+// `.emit(HerdEvent::Variant(…))` call, whose event name comes from
+// `HerdEvent::name()`'s match arms, or, until every emit goes through an
+// EventSink, a Tauri `.emit("…")` or `.emit_to(…, "…")` call. The event
 // payloads' wire form is pinned by the event goldens.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -180,13 +183,43 @@ for (const { name, returns } of commands.values()) {
   }
 }
 
-// Emit sites: event name and emitting function. `.emit("…"` is Tauri's emit
-// (other types have an emit method too); every `.emit_to(` is Tauri's, and its
-// second argument must be the event name as a literal.
+// HerdEvent's variants and their event names, from the one file that defines
+// the enum: the `HerdEvent::Variant(_) => "name"` arms of `name()`.
+const eventFiles = files.filter(({ text }) => /\benum\s+HerdEvent\b/.test(text));
+assert.equal(eventFiles.length, 1, "exactly one enum HerdEvent");
+const [eventFile] = eventFiles;
+const enumAt = /\benum\s+HerdEvent\s*\{/.exec(eventFile.text);
+assert.ok(enumAt, "enum HerdEvent has a body");
+const enumBody = eventFile.text.slice(enumAt.index + enumAt[0].length, eventFile.text.indexOf("\n}", enumAt.index));
+const variants = [...enumBody.matchAll(/^\s*(\w+)\s*\(/gm)].map((m) => m[1]);
+const eventNames = new Map(
+  [...eventFile.text.matchAll(/\bHerdEvent::(\w+)\s*\(\s*_\s*\)\s*=>\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]));
+assert.ok(variants.length > 0, "enum HerdEvent has variants");
+assert.deepEqual([...eventNames.keys()].sort(), [...variants].sort(), "HerdEvent::name() names every variant once");
+assert.equal(new Set(eventNames.values()).size, eventNames.size, "two HerdEvent variants share an event name");
+
+// Emit sites: event name and emitting function. Every `.emit(` must be one
+// of: a sink's `.emit(HerdEvent::Variant(`; Tauri's `.emit("…"` (other types
+// have an emit method too); the downloads `progress.emit(` helper, whose own
+// body is a sink emit; or the Tauri sink itself. Every `.emit_to(` is
+// Tauri's, and its second argument must be the event name as a literal.
 const sites = [];
 for (const { rel, module, text } of files) {
   const lines = text.split("\n");
   const found = [...text.matchAll(/\.emit\(\s*"([^"]+)"/g)].map((m) => [m.index, m[1]]);
+  if (rel !== eventFile.rel) {
+    for (const m of text.matchAll(/\.emit\(\s*HerdEvent::(\w+)\s*\(/g)) {
+      assert.ok(eventNames.has(m[1]), `${rel}: an .emit of HerdEvent::${m[1]}, which name() does not name`);
+      found.push([m.index, eventNames.get(m[1])]);
+    }
+  }
+  for (const m of text.matchAll(/\.emit\(/g)) {
+    const known = found.some(([index]) => index === m.index)
+      || /\bprogress$/.test(text.slice(0, m.index))
+      || rel.endsWith("/tauri_sink.rs");
+    const line = text.slice(0, m.index).split("\n").length;
+    assert.ok(known, `${rel}:${line}: an .emit( call that is neither a HerdEvent nor a named event`);
+  }
   for (const m of text.matchAll(/\.emit_to\(/g)) {
     const args = topLevel(balanced(text, m.index + m[0].length - 1));
     const event = /^"([^"]+)"$/.exec(args[1] ?? "");

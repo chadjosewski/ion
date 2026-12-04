@@ -3,6 +3,7 @@ mod engine;
 #[cfg(any(windows, target_os = "linux"))]
 mod engine_key;
 mod error;
+mod events;
 #[cfg(test)]
 mod golden_tests;
 mod hf_auth;
@@ -18,6 +19,7 @@ mod process;
 mod state;
 #[cfg(any(windows, test))]
 mod task;
+mod tauri_sink;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod unix_autostart;
 

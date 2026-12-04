@@ -116,6 +116,23 @@ pub struct DownloadErrorEvent {
     pub message: String,
 }
 
+/// The `download://started` payload. Its fields are in sorted key order, the
+/// order the `json!` object it replaces serialized them in.
+#[derive(Debug, Serialize, Clone)]
+pub struct DownloadStarted {
+    pub overall_bytes_total: u64,
+    pub repo_id: String,
+    pub request_id: Option<String>,
+    pub total_files: usize,
+}
+
+/// The `download://cancelled` payload, its fields in sorted key order.
+#[derive(Debug, Serialize, Clone)]
+pub struct DownloadCancelled {
+    pub repo_id: String,
+    pub request_id: Option<String>,
+}
+
 /// What `download_model` did.
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -1134,8 +1151,8 @@ pub async fn download_model(
 }
 
 /// The `download://cancelled` payload.
-pub(crate) fn download_cancelled_payload(repo_id: &str, request_id: Option<&str>) -> serde_json::Value {
-    serde_json::json!({ "repo_id": repo_id, "request_id": request_id })
+pub(crate) fn download_cancelled_payload(repo_id: &str, request_id: Option<&str>) -> DownloadCancelled {
+    DownloadCancelled { repo_id: repo_id.to_string(), request_id: request_id.map(str::to_owned) }
 }
 
 /// Stop the running download, keeping what it has written.
@@ -1450,13 +1467,13 @@ pub(crate) fn download_started_payload(
     repo_id: &str,
     total_files: usize,
     overall_total: u64,
-) -> serde_json::Value {
-    serde_json::json!({
-        "request_id": request_id,
-        "repo_id": repo_id,
-        "total_files": total_files,
-        "overall_bytes_total": overall_total,
-    })
+) -> DownloadStarted {
+    DownloadStarted {
+        overall_bytes_total: overall_total,
+        repo_id: repo_id.to_string(),
+        request_id: request_id.map(str::to_owned),
+        total_files,
+    }
 }
 
 fn create_download_target(target: &Path) -> HerdResult<()> {

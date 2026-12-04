@@ -3,7 +3,8 @@
 //! answer and the stale-stop error envelope. Each value is compared with its
 //! pretty golden through `serde_json::Value`, and byte for byte with its
 //! `.min.json` sibling, which pins field order. The goldens are shared with
-//! the frontend's type checks.
+//! the frontend's type checks. Each event also goes through `HerdEvent` and
+//! an `EventSink`, which must keep its name and its payload's bytes.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -13,8 +14,9 @@ use crate::commands::models::{
     DownloadOutcome, DownloadProgress,
 };
 use crate::commands::server::{ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus};
-use crate::commands::server_log::LogCleared;
+use crate::commands::server_log::{self, LogBuffer, LogCleared};
 use crate::engine::advanced::AdvancedOptions;
+use crate::events::{HerdEvent, RecordingSink};
 use crate::launch_policy::{
     Action, ConfigFile, Decision, EnvAction, Finding, LaunchRecord, Provenance, RecordedArgs,
     RecordedEnv, RecordedPreset, StopReason, WorkingTable, LIMIT_UNMEASURED,
@@ -32,6 +34,12 @@ macro_rules! golden {
         ))
     };
 }
+
+/// The event inventory, read through the same `/../golden/` prefix.
+const EVENT_INVENTORY: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../golden/event-inventory.json"
+));
 
 /// `value` serializes to the pretty golden's value and, byte for byte, to
 /// the one-line golden followed by a single LF.
@@ -448,10 +456,177 @@ fn download_outcome_cancelled() {
     );
 }
 
+/// Every `HerdEvent` variant, in the inventory's order: its name is the
+/// inventory's event name, and its bytes are its payload's golden.
+#[test]
+fn every_event_has_its_inventory_name_and_its_payload_bytes() {
+    let events = [
+        (
+            HerdEvent::ServerLog(LogEvent {
+                id: None,
+                stream: "stdout".into(),
+                message: "[herd] preparing launch".into(),
+                seq: 1,
+            }),
+            golden!("server-log.id-null.min.json"),
+        ),
+        (
+            HerdEvent::ServerLogCleared(LogCleared { through: 42 }),
+            golden!("server-log-cleared.min.json"),
+        ),
+        (
+            HerdEvent::ServerStarted(server_state(ServerPhase::Starting)),
+            golden!("server-started.min.json"),
+        ),
+        (
+            HerdEvent::ServerReady(ServerState {
+                config: Some(config_preset()),
+                launch: Some(launch_preset()),
+                ..server_state(ServerPhase::Ready)
+            }),
+            golden!("server-ready.min.json"),
+        ),
+        (
+            HerdEvent::ServerStopping(ServerState {
+                stop_error: Some("Example stop error.".into()),
+                stop_reason: Some(stop_reason()),
+                ..server_state(ServerPhase::Stopping)
+            }),
+            golden!("server-stopping.min.json"),
+        ),
+        (
+            HerdEvent::ServerExited(ExitEvent {
+                id: 3,
+                code: Some(1),
+                signal: None,
+                message: "exited with code 1".into(),
+                stop_reason: None,
+            }),
+            golden!("server-exited.min.json"),
+        ),
+        (
+            HerdEvent::DownloadStarted(download_started_payload(
+                Some("request-1"),
+                "example/repo",
+                2,
+                4096,
+            )),
+            golden!("download-started.min.json"),
+        ),
+        (
+            HerdEvent::DownloadProgress(DownloadProgress {
+                request_id: Some("request-1".into()),
+                repo_id: "example/repo".into(),
+                current_file: "example-Q4_K_M.gguf".into(),
+                file_index: 1,
+                total_files: 2,
+                bytes_done: 1024,
+                bytes_total: 2048,
+                overall_bytes_done: 1024,
+                overall_bytes_total: 4096,
+            }),
+            golden!("download-progress.min.json"),
+        ),
+        (
+            HerdEvent::DownloadFinished(DownloadFinished {
+                request_id: None,
+                repo_id: "example/repo".into(),
+                local_path: "/models/example__repo".into(),
+                already_present: false,
+            }),
+            golden!("download-finished.min.json"),
+        ),
+        (
+            HerdEvent::DownloadError(DownloadErrorEvent {
+                request_id: Some("request-1".into()),
+                repo_id: "example/repo".into(),
+                message: "Example failure. Retry the download.".into(),
+            }),
+            golden!("download-error.min.json"),
+        ),
+        (
+            HerdEvent::DownloadCancelled(download_cancelled_payload(
+                "example/repo",
+                Some("request-1"),
+            )),
+            golden!("download-cancelled.min.json"),
+        ),
+    ];
+    let inventory: Value = serde_json::from_str(EVENT_INVENTORY).unwrap();
+    let expected: Vec<&str> = inventory["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["event"].as_str().unwrap())
+        .collect();
+    let names: Vec<&str> = events.iter().map(|(event, _)| event.name()).collect();
+    assert_eq!(names, expected);
+    for (event, min) in &events {
+        assert_eq!(
+            format!("{}\n", serde_json::to_string(event).unwrap()),
+            *min,
+            "{}",
+            event.name()
+        );
+    }
+}
+
+/// The one sent event and its bytes, followed by a single LF.
+fn only_event(sink: &RecordingSink) -> (&'static str, String) {
+    let events = sink.take();
+    assert_eq!(events.len(), 1, "one event");
+    let event = &events[0];
+    (
+        event.name(),
+        format!("{}\n", serde_json::to_string(event).unwrap()),
+    )
+}
+
+/// Clearing the kept log sends `server://log-cleared` through the sink.
+#[test]
+fn a_log_clear_reaches_the_sink_as_its_golden() {
+    let log = LogBuffer::default();
+    for i in 0..42 {
+        log.push(server_log::herd_event(Some(3), &i.to_string()));
+    }
+    let sink = RecordingSink::default();
+    server_log::clear_log(&log, &sink);
+    assert_eq!(
+        only_event(&sink),
+        (
+            "server://log-cleared",
+            golden!("server-log-cleared.min.json").to_string()
+        )
+    );
+    assert!(log.snapshot().is_empty());
+}
+
+/// A `[herd]` note is kept in the log, then sent through the sink.
+#[test]
+fn a_herd_note_reaches_the_sink_as_its_golden() {
+    let log = LogBuffer::default();
+    let sink = RecordingSink::default();
+    server_log::push(
+        &log,
+        &sink,
+        server_log::herd_event(None, "preparing launch"),
+    );
+    assert_eq!(
+        only_event(&sink),
+        (
+            "server://log",
+            golden!("server-log.id-null.min.json").to_string()
+        )
+    );
+    let kept = log.snapshot();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].seq, 1);
+}
+
 /// The envelope `stop_server` returns today when its server id is no longer
 /// the current server's. This test builds the error directly with the same
 /// constructor and message; it does not reach or pin the call site in
-/// `stop_with` (`commands/server.rs:1085`), which needs an `AppHandle`.
+/// `stop_with` (`commands/server.rs`), which no test drives yet.
 #[test]
 fn stale_stop_error_envelope() {
     let error = HerdError::conflict(

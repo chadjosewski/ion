@@ -6,9 +6,10 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 use super::server::LogEvent;
+use crate::events::{EventSink, HerdEvent};
 use crate::{AppState, HerdResult};
 
 /// How many lines the buffer keeps: the limit the desktop's own log uses.
@@ -72,10 +73,10 @@ impl LogBuffer {
     }
 }
 
-/// Records `e` in Herd's log buffer, then sends it, with its number, to every window as `server://log`.
-pub(crate) fn push(app: &AppHandle, e: LogEvent) {
-    let e = app.state::<AppState>().log.push(e);
-    let _ = app.emit("server://log", e);
+/// Records `e` in Herd's log buffer, then sends it, with its number, through `sink` as `server://log`.
+pub(crate) fn push(log: &LogBuffer, sink: &dyn EventSink, e: LogEvent) {
+    let e = log.push(e);
+    sink.emit(HerdEvent::ServerLog(e));
 }
 
 /// Herd's own lifecycle line for server `id`: `[herd] <message>` on stdout.
@@ -106,9 +107,14 @@ pub struct LogCleared {
 /// Empties the kept log and tells every window (`server://log-cleared`).
 #[tauri::command]
 pub async fn clear_server_log(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
-    let through = state.log.clear();
-    let _ = app.emit("server://log-cleared", LogCleared { through });
+    clear_log(&state.log, &*crate::tauri_sink::sink(&app));
     Ok(())
+}
+
+/// Empties `log` and sends `server://log-cleared` through `sink`.
+pub(crate) fn clear_log(log: &LogBuffer, sink: &dyn EventSink) {
+    let through = log.clear();
+    sink.emit(HerdEvent::ServerLogCleared(LogCleared { through }));
 }
 
 /// Focuses the pop-out log window, or opens it when it is not open. Async,

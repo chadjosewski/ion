@@ -4,13 +4,14 @@ use std::net::SocketAddr;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::TcpSocket;
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch, Mutex};
 
-use crate::commands::server_log;
+use crate::commands::server_log::{self, LogBuffer};
+use crate::events::{EventSink, HerdEvent};
 use crate::logging::{self, Component, RefusalStage};
 use tracing::Level;
 use crate::commands::settings::{autostart_serving, AutostartServer};
@@ -468,6 +469,7 @@ pub async fn start_server(
     confirmed: Option<bool>,
     preset_id: Option<String>,
 ) -> HerdResult<StartStatus> {
+    let sink = crate::tauri_sink::sink(&app);
     let preset_id = select_preset(&mut config, preset_id);
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
@@ -532,7 +534,8 @@ pub async fn start_server(
 
     for note in &resolved.notes {
         server_log::push(
-            &app,
+            &state.log,
+            &*sink,
             LogEvent {
                 id: None,
                 stream: "stdout".into(),
@@ -577,8 +580,8 @@ pub async fn start_server(
     let (kill_tx, kill_rx) = oneshot::channel::<StopMode>();
     let (exited_tx, exited) = watch::channel(false);
     spawn_exit_watcher(
-        app.clone(),
-        state.server.clone(),
+        sink.clone(),
+        state.inner().clone(),
         id,
         child,
         kill_rx,
@@ -600,31 +603,39 @@ pub async fn start_server(
         stop_reason: None,
         exited,
     });
-    let _ = app.emit("server://started", slot.snapshot());
+    sink.emit(HerdEvent::ServerStarted(slot.snapshot()));
     logging::event(Level::INFO, Component::Server, "Server started.", Some(id));
-    server_log::push(&app, server_log::herd_event(Some(id), "server process started"));
+    server_log::push(
+        &state.log,
+        &*sink,
+        server_log::herd_event(Some(id), "server process started"),
+    );
     if let Some(advanced) = config.advanced.as_deref() {
         if let Ok(fields) = serde_json::to_string(advanced) {
             if fields != "{}" {
                 let message = format!("Advanced preset overrides: {fields}");
-                server_log::push(&app, server_log::herd_event(Some(id), &message));
+                server_log::push(
+                    &state.log,
+                    &*sink,
+                    server_log::herd_event(Some(id), &message),
+                );
             }
         }
     }
     // Publish lifecycle ownership before output can arrive at the frontend.
-    spawn_log_reader(app.clone(), id, "stdout", stdout);
-    spawn_log_reader(app.clone(), id, "stderr", stderr);
+    spawn_log_reader(sink.clone(), state.inner().clone(), id, "stdout", stdout);
+    spawn_log_reader(sink.clone(), state.inner().clone(), id, "stderr", stderr);
     drop(slot);
 
     if let Some(watches) = watches {
-        spawn_watch_stop(app.clone(), state.inner().clone(), id, watches);
+        spawn_watch_stop(sink.clone(), state.inner().clone(), id, watches);
     }
-    spawn_readiness_probe(app.clone(), state.inner().clone(), id, config.clone());
+    spawn_readiness_probe(sink.clone(), state.inner().clone(), id, config.clone());
     // The server has started, so a record that cannot be written costs only Home's memory of it.
     let root = state.data_root.clone();
     let record = move || crate::commands::presets::record_last_used(&root, &config, preset_id);
     if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
-        emit_server_log(&app, id, "stderr", line);
+        emit_server_log(&state.log, &*sink, id, "stderr", line);
     }
     Ok(StartStatus::Started)
 }
@@ -673,16 +684,18 @@ async fn last_used_failure(limit: Duration, record: impl FnOnce() -> HerdResult<
 
 /// Stops server `id` for the first stop its watches ask for, or that Herd
 /// makes because one of them failed. Waiting holds no lock.
-fn spawn_watch_stop(app: AppHandle, state: AppState, id: u64, mut watches: WatchSet) {
+fn spawn_watch_stop(sink: Arc<dyn EventSink>, state: AppState, id: u64, mut watches: WatchSet) {
     tokio::spawn(async move {
         let stop = watches
-            .next_stop_with_warnings(|message| emit_server_log(&app, id, "stderr", message))
+            .next_stop_with_warnings(|message| {
+                emit_server_log(&state.log, &*sink, id, "stderr", message)
+            })
             .await;
         let Some(reason) = stop.map(|event| event.reason) else {
             return;
         };
         // A stop that gives up records why in the server state.
-        let _ = stop_with(&app, &state, StopRequest::Policy { id, reason }).await;
+        let _ = stop_with(&*sink, &state, StopRequest::Policy { id, reason }).await;
     });
 }
 
@@ -1057,7 +1070,12 @@ pub async fn stop_server(
     state: State<'_, AppState>,
     server_id: Option<u64>,
 ) -> HerdResult<()> {
-    stop_with(&app, &state, StopRequest::User { server_id }).await
+    stop_with(
+        &*crate::tauri_sink::sink(&app),
+        &state,
+        StopRequest::User { server_id },
+    )
+    .await
 }
 
 /// Stop the managed server while Herd exits (RunEvent::Exit). tao ends the
@@ -1065,9 +1083,10 @@ pub async fn stop_server(
 /// server would keep the port and the model's memory.
 pub async fn stop_on_exit(app: &AppHandle) {
     let state = app.state::<AppState>();
+    let sink = crate::tauri_sink::sink(app);
     match tokio::time::timeout(
         EXIT_STOP_BUDGET,
-        stop_with(app, &state, StopRequest::User { server_id: None }),
+        stop_with(&*sink, &state, StopRequest::User { server_id: None }),
     )
     .await
     {
@@ -1093,7 +1112,7 @@ pub(crate) enum StopRequest {
 ///
 /// Locks: `stop_lock`, then the slot. The slot lock is never held while
 /// this waits for the child, so the exit watcher can always take it to reap.
-async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> HerdResult<()> {
+async fn stop_with(sink: &dyn EventSink, state: &AppState, request: StopRequest) -> HerdResult<()> {
     let _one_stop = state.stop_lock.lock().await;
     let ticket = {
         let mut slot = state.server.lock().await;
@@ -1109,7 +1128,7 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
         let Some(ticket) = ticket else {
             return Ok(());
         };
-        emit_stopping(app, &slot);
+        emit_stopping(sink, &state.log, &slot);
         ticket
     };
     let mut exited = ticket.exited;
@@ -1144,18 +1163,18 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
     if !slot.fail_stop(ticket.id, message.clone()) {
         return Ok(());
     }
-    emit_stopping(app, &slot);
+    emit_stopping(sink, &state.log, &slot);
     logging::event(Level::ERROR, Component::Server, "Server stop could not be confirmed.", Some(ticket.id));
     Err(HerdError::conflict(message))
 }
 
 /// Sends `server://stopping` with the slot's state, then Herd's log line: the
 /// stop's error once it has given up, else "stopping server".
-fn emit_stopping(app: &AppHandle, slot: &ServerSlot) {
+fn emit_stopping(sink: &dyn EventSink, log: &LogBuffer, slot: &ServerSlot) {
     let state = slot.snapshot();
-    let _ = app.emit("server://stopping", &state);
+    sink.emit(HerdEvent::ServerStopping(state.clone()));
     let message = state.stop_error.as_deref().unwrap_or("stopping server");
-    server_log::push(app, server_log::herd_event(Some(state.id), message));
+    server_log::push(log, sink, server_log::herd_event(Some(state.id), message));
 }
 
 async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> bool {
@@ -1170,8 +1189,8 @@ async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> boo
 /// reports how it ended. The slot lock is taken only once the child is
 /// reaped.
 fn spawn_exit_watcher(
-    app: AppHandle,
-    slot: Arc<Mutex<ServerSlot>>,
+    sink: Arc<dyn EventSink>,
+    state: AppState,
     id: u64,
     mut child: crate::launch_policy::lifecycle::Engine,
     kill_rx: oneshot::Receiver<StopMode>,
@@ -1197,7 +1216,7 @@ fn spawn_exit_watcher(
         // Empty the slot before announcing the exit, so a stop that sees it
         // can start the next server at once. The lock also keeps a new
         // server's `started` from overtaking this `exited`.
-        let mut slot = slot.lock().await;
+        let mut slot = state.server.lock().await;
         let stop_requested = slot.finish(id) == Some(ServerPhase::Stopping);
         record_server_exit(id, status, code, signal, stop_requested, || {
             if let Some(end) = &end {
@@ -1212,9 +1231,9 @@ fn spawn_exit_watcher(
             message: describe_exit(code, signal, stop_requested, force_killed),
             stop_reason: slot.last_stop_reason(id),
         };
-        let _ = app.emit("server://exited", &exit);
+        sink.emit(HerdEvent::ServerExited(exit.clone()));
         for line in exit_lines(&exit) {
-            server_log::push(&app, server_log::herd_event(Some(id), &line));
+            server_log::push(&state.log, &*sink, server_log::herd_event(Some(id), &line));
         }
     });
 }
@@ -1403,7 +1422,7 @@ where
 /// starting (stopping or gone), or we give up. An engine whose `/health`
 /// answers 503 is stopped with a Herd reason.
 fn spawn_readiness_probe(
-    app: AppHandle,
+    sink: Arc<dyn EventSink>,
     state: AppState,
     id: u64,
     config: ServerConfig,
@@ -1428,21 +1447,25 @@ fn spawn_readiness_probe(
                 // provided the watcher has not reaped it in the meantime.
                 let mut slot = slot.lock().await;
                 if slot.mark_ready(id) {
-                    let _ = app.emit("server://ready", slot.snapshot());
+                    sink.emit(HerdEvent::ServerReady(slot.snapshot()));
                     logging::event(Level::INFO, Component::Server, "Server ready.", Some(id));
-                    server_log::push(&app, server_log::herd_event(Some(id), "server ready"));
+                    server_log::push(
+                        &state.log,
+                        &*sink,
+                        server_log::herd_event(Some(id), "server ready"),
+                    );
                 }
             }
             ReadyEnd::Failed => {
                 logging::event(Level::WARN, Component::Server, "Server readiness failed.", Some(id));
                 let reason = crate::launch_policy::decision::engine_cannot_serve();
-                let _ = stop_with(&app, &state, StopRequest::Policy { id, reason }).await;
+                let _ = stop_with(&*sink, &state, StopRequest::Policy { id, reason }).await;
             }
             ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
                 let slot = slot.lock().await;
                 if let Some(event) = readiness_failure_event(&end, id, &slot) {
                     logging::event(Level::WARN, Component::Server, "Server readiness could not be confirmed.", Some(id));
-                    server_log::push(&app, event);
+                    server_log::push(&state.log, &*sink, event);
                 }
             }
             ReadyEnd::Superseded => {}
@@ -1450,9 +1473,10 @@ fn spawn_readiness_probe(
     });
 }
 
-fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
+fn emit_server_log(log: &LogBuffer, sink: &dyn EventSink, id: u64, stream: &str, message: String) {
     server_log::push(
-        app,
+        log,
+        sink,
         LogEvent {
             id: Some(id),
             stream: stream.to_owned(),
@@ -1462,12 +1486,21 @@ fn emit_server_log(app: &AppHandle, id: u64, stream: &str, message: String) {
     );
 }
 
-fn spawn_log_reader<R>(app: AppHandle, id: u64, stream: &'static str, reader: R)
+fn spawn_log_reader<R>(
+    sink: Arc<dyn EventSink>,
+    state: AppState,
+    id: u64,
+    stream: &'static str,
+    reader: R,
+)
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        read_lines(reader, |message| emit_server_log(&app, id, stream, message)).await;
+        read_lines(reader, |message| {
+            emit_server_log(&state.log, &*sink, id, stream, message)
+        })
+        .await;
     });
 }
 

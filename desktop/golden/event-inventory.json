@@ -6,7 +6,7 @@
     },
     {
       "event": "server://log-cleared",
-      "emitter": "commands::server_log::clear_server_log"
+      "emitter": "commands::server_log::clear_log"
     },
     {
       "event": "server://started",
