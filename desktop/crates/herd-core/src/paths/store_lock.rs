@@ -116,10 +116,10 @@ fn lock_unavailable(error: &io::Error) -> bool {
     }
     #[cfg(unix)]
     {
-        matches!(
-            error.raw_os_error(),
-            Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOLCK)
-        )
+        // ENOTSUP and EOPNOTSUPP are one value on Linux and two on macOS.
+        error
+            .raw_os_error()
+            .is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOLCK].contains(&code))
     }
     // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED: a file system without
     // byte-range locks.
@@ -264,7 +264,9 @@ pub(crate) mod tests {
         // The presets lock is a separate file.
         drop(lock_store(&root, Store::Presets).unwrap());
         drop(held);
-        drop(lock_at(&path, Store::Settings, Duration::ZERO).unwrap());
+        // A child another test is spawning may still share the handle until
+        // it starts its program, so the reacquire waits like a writer.
+        drop(lock_at(&path, Store::Settings, Duration::from_secs(10)).unwrap());
         assert_eq!(
             files(dir.path()),
             ["config/presets.lock", "config/settings.lock"]
