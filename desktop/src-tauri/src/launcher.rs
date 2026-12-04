@@ -154,6 +154,31 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
     Some(code)
 }
 
+pub fn startup(
+    extensions: &Extensions,
+    diagnostic: impl FnOnce() -> Option<i32>,
+) -> Result<Option<logging::LogGuard>, i32> {
+    if let Some(code) = diagnostic() {
+        return Err(code);
+    }
+    let guard = logging::init(logging::LogOptions {
+        dir: logging::log_dir(),
+        stdout: false,
+        level: tracing::Level::INFO,
+    })
+    .ok();
+    if let Some(code) = dispatch(extensions) {
+        return Err(finish_launcher(code, guard));
+    }
+    Ok(guard)
+}
+
+pub fn finish_launcher(code: i32, guard: Option<logging::LogGuard>) -> i32 {
+    logging::launcher_exit(code);
+    drop(guard);
+    code
+}
+
 type Stop = tokio::sync::watch::Receiver<bool>;
 
 async fn cancelled(stop: &mut Stop) {

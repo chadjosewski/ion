@@ -1570,7 +1570,7 @@ fn startup_child() {
         return;
     };
     if mode == "diagnostic" {
-        let result = crate::startup(&crate::Extensions::none(), || {
+        let result = crate::launcher::startup(&crate::Extensions::none(), || {
             crate::engine::draft_vocab::dispatch_args(&["--herd-draft-vocab-check-v1".into()])
         });
         if let Err(code) = result {
@@ -1586,7 +1586,7 @@ fn startup_child() {
     })
     .unwrap();
     engine_exit(Component::Launcher, Some(1), Some(23), None);
-    let code = crate::finish_launcher(1, Some(guard));
+    let code = crate::launcher::finish_launcher(1, Some(guard));
     assert!(!file_log());
     let records = test_events(&dir);
     assert_eq!(records.len(), 2);

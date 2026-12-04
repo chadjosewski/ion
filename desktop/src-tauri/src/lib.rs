@@ -34,7 +34,7 @@ pub fn run() {
 /// Runs Herd with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
-    let mut guard = match startup(&extensions, engine::draft_vocab::dispatch) {
+    let mut guard = match launcher::startup(&extensions, engine::draft_vocab::dispatch) {
         Ok(guard) => guard,
         Err(code) => std::process::exit(code),
     };
@@ -112,29 +112,4 @@ pub fn run_with(extensions: Extensions) {
                 drop(guard.take());
             }
         });
-}
-
-fn startup(
-    extensions: &Extensions,
-    diagnostic: impl FnOnce() -> Option<i32>,
-) -> Result<Option<logging::LogGuard>, i32> {
-    if let Some(code) = diagnostic() {
-        return Err(code);
-    }
-    let guard = logging::init(logging::LogOptions {
-        dir: logging::log_dir(),
-        stdout: false,
-        level: tracing::Level::INFO,
-    })
-    .ok();
-    if let Some(code) = launcher::dispatch(extensions) {
-        return Err(finish_launcher(code, guard));
-    }
-    Ok(guard)
-}
-
-fn finish_launcher(code: i32, guard: Option<logging::LogGuard>) -> i32 {
-    logging::launcher_exit(code);
-    drop(guard);
-    code
 }
