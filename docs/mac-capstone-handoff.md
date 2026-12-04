@@ -139,10 +139,10 @@ node scripts/test-chat-connection.mjs
 node scripts/test-context-capacity.mjs
 ```
 
-From `desktop/src-tauri/`:
+From `desktop/` (the Cargo workspace root since MS-1):
 
 ```sh
-cargo test --locked
+cargo test --workspace --locked
 ```
 
 From the repository root, verify the documented source snapshot:

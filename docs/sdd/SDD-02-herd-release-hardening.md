@@ -58,7 +58,7 @@ P5-04 has failed, even if every task ran, if any of these is true:
 
 ## 3. Requirements
 
-Paths without a prefix are under `aia-herd/desktop/src-tauri/src/` (Rust) or `aia-herd/desktop/src/` (`*.tsx`, `*.ts`, `*.css`). The Scope column gives the tier and the milestone (§5). Every Core change carries its own tests; Full's FR-20 adds tests for code Core does not touch, so deferring Full never removes a test of changed code.
+Paths without a prefix are under `aia-herd/desktop/src-tauri/src/` (Rust; since MS-1 these files are under `aia-herd/desktop/crates/herd-core/src/`, except the command wrappers in `src-tauri/src/ipc/`) or `aia-herd/desktop/src/` (`*.tsx`, `*.ts`, `*.css`). The Scope column gives the tier and the milestone (§5). Every Core change carries its own tests; Full's FR-20 adds tests for code Core does not touch, so deferring Full never removes a test of changed code.
 
 ### 3.1 Functional
 
