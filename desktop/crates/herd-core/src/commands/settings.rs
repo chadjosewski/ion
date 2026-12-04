@@ -2596,6 +2596,26 @@ mod tests {
         };
         assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
         assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
+        // The cross-process locks: forget takes the settings lock; a path
+        // change takes settings, then presets, before it saves.
+        assert!(body("pub async fn forget_unused_engine_path(")
+            .contains("lock_store(&root, Store::Settings)"));
+        let update = body("pub async fn update_paths(");
+        let position = |needle: &str| {
+            update
+                .find(needle)
+                .unwrap_or_else(|| panic!("update_paths calls {needle}"))
+        };
+        let settings_lock = position("lock_store(&root, Store::Settings)");
+        let presets_lock = position("lock_store(&root, Store::Presets)");
+        assert!(
+            settings_lock < presets_lock,
+            "the settings lock comes first"
+        );
+        assert!(
+            presets_lock < position("save_paths("),
+            "both locks come before the save"
+        );
         let forget = body("fn forget_unused_engine_path_at(");
         assert!(forget.contains("paths::atomic_write_store("));
         // One read: the entry removed is the one checked.

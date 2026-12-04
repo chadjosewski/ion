@@ -1187,6 +1187,12 @@ mod tests {
             "no temporary file is left"
         );
         eprintln!("lock waits by writer: {}", waits.join(", "));
+        // The writers did contend: at least one waited for the other's lock.
+        let waited: u64 = waits
+            .iter()
+            .map(|count| count.trim().parse::<u64>().unwrap())
+            .sum();
+        assert!(waited > 0, "the writers never contended");
     }
 
     #[test]

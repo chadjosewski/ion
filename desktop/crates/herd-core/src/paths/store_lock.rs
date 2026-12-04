@@ -55,14 +55,19 @@ pub(crate) static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 /// Locks `store` for one read-modify-write, waiting at most ten seconds for
 /// another process. The caller holds the storage mutex.
+///
+/// The wait happens under that mutex, so this process's other storage users
+/// queue behind it: up to ten seconds per lock, twenty in a path change. Taking
+/// the file lock first would instead rely on two handles of one process
+/// excluding each other, which some network filesystems do not guarantee.
 pub(crate) fn lock_store(root: &DataRoot, store: Store) -> HerdResult<StoreLock> {
     let dir = root.config_dir()?;
-    fs::create_dir_all(&dir).map_err(|e| HerdError::io(&dir, e))?;
+    fs::create_dir_all(&dir).map_err(|e| lock_error(&dir, e))?;
     lock_at(&dir.join(store.file_name()), store, WAIT)
 }
 
 fn lock_at(path: &Path, store: Store, wait: Duration) -> HerdResult<StoreLock> {
-    let file = open_lock_file(path).map_err(|e| HerdError::io(path, e))?;
+    let file = open_lock_file(path).map_err(|e| lock_error(path, e))?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
@@ -78,13 +83,56 @@ fn lock_at(path: &Path, store: Store, wait: Duration) -> HerdResult<StoreLock> {
                     store.label()
                 )))
             }
-            Err(TryLockError::Error(e)) => return Err(HerdError::io(path, e)),
+            Err(TryLockError::Error(e)) => return Err(lock_error(path, e)),
         }
     }
 }
 
+/// A folder the user cannot write to, or a filesystem without file locks, is
+/// an environment precondition (`dependency`, as for an unreadable engine.key);
+/// any other failure is the usual io error.
+fn lock_error(path: &Path, error: io::Error) -> HerdError {
+    if !lock_unavailable(&error) {
+        return HerdError::io(path, error);
+    }
+    let folder = path.parent().unwrap_or(path);
+    HerdError::dependency(format!(
+        "Herd cannot lock {}: {error}. Settings and presets need a local folder that supports file locks and that you can write to. Check {}, then try again.",
+        path.display(),
+        folder.display()
+    ))
+    .with_details(serde_json::Map::from_iter([(
+        "path".into(),
+        serde_json::Value::String(path.to_string_lossy().into_owned()),
+    )]))
+}
+
+fn lock_unavailable(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOLCK)
+        )
+    }
+    // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED: a file system without
+    // byte-range locks.
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(1 | 50))
+    }
+}
+
 /// Opens or creates the empty lock file. A FIFO or device cannot block the
-/// open, and the opened handle must be a regular file.
+/// open, and the opened handle must be a regular file. Windows refuses to open
+/// a folder for writing, so that refusal is reported as the wrong file type,
+/// not as missing write permission.
 fn open_lock_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -95,7 +143,14 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
             .mode(0o600)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
-    let file = options.open(path)?;
+    let file = options.open(path).map_err(|error| {
+        let not_a_file = fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_file());
+        if error.kind() == io::ErrorKind::PermissionDenied && not_a_file {
+            super::not_regular()
+        } else {
+            error
+        }
+    })?;
     if !file.metadata()?.is_file() {
         return Err(super::not_regular());
     }
@@ -110,7 +165,7 @@ pub(crate) mod tests {
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::{lock_at, lock_store, Store};
+    use super::{lock_at, lock_error, lock_store, Store};
     use crate::commands::models::test_dirs::TempDir;
     use crate::paths::root_tests::{files, fixed};
     use crate::paths::DataRoot;
@@ -128,9 +183,20 @@ pub(crate) mod tests {
             .to_owned()
     }
 
+    /// A spawned test child. Dropping it kills and reaps the child, so a
+    /// failed assertion leaves no process behind.
+    pub(crate) struct Spawned(pub(crate) Child);
+
+    impl Drop for Spawned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     /// Runs `test` alone in a child of this test binary with known-folder
     /// lookups denied and `env` set. Stderr is piped for `finish_child`.
-    pub(crate) fn spawn_child(test: &str, env: &[(&str, &OsStr)]) -> Child {
+    pub(crate) fn spawn_child(test: &str, env: &[(&str, &OsStr)]) -> Spawned {
         let _forks = crate::commands::server::FORKS.blocking_read();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -141,16 +207,16 @@ pub(crate) mod tests {
         for (key, value) in env {
             command.env(key, value);
         }
-        command.spawn().unwrap()
+        Spawned(command.spawn().unwrap())
     }
 
     /// Waits at most `limit` for `child`; a timed-out child is killed and reaped.
     pub(crate) fn finish_child(
-        mut child: Child,
+        mut child: Spawned,
         test: &str,
         limit: Duration,
     ) -> (ExitStatus, String) {
-        let mut stderr = child.stderr.take().unwrap();
+        let mut stderr = child.0.stderr.take().unwrap();
         let reader = std::thread::spawn(move || {
             let mut text = String::new();
             let _ = stderr.read_to_string(&mut text);
@@ -158,12 +224,10 @@ pub(crate) mod tests {
         });
         let deadline = Instant::now() + limit;
         let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
                 panic!("{test} timed out");
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -235,6 +299,67 @@ pub(crate) mod tests {
         assert!(path.is_dir());
     }
 
+    fn assert_needs_a_lockable_folder(error: crate::HerdError) {
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "dependency.missing");
+        assert_eq!(value["error"]["retryable"], false);
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains("supports file locks"), "{message}");
+        assert!(message.contains("can write to"), "{message}");
+    }
+
+    #[test]
+    fn a_lock_file_the_user_cannot_write_needs_a_writable_folder() {
+        let dir = TempDir::new("store-lock-readonly");
+        let root = fixed(dir.path());
+        let path = lock_path(&root, Store::Settings);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        let result = lock_store(&root, Store::Settings);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert_needs_a_lockable_folder(result.err().unwrap());
+    }
+
+    /// A config folder without write permission refuses the new lock file.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_folder_the_user_cannot_write_needs_a_writable_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("store-lock-readonly-folder");
+        let root = fixed(dir.path());
+        let config = root.config_dir().unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = lock_store(&root, Store::Presets);
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_needs_a_lockable_folder(result.err().unwrap());
+        assert!(files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_filesystem_without_locks_needs_a_local_folder() {
+        let path = Path::new("settings.lock");
+        assert_needs_a_lockable_folder(lock_error(
+            path,
+            std::io::Error::from(std::io::ErrorKind::Unsupported),
+        ));
+        #[cfg(unix)]
+        assert_needs_a_lockable_folder(lock_error(
+            path,
+            std::io::Error::from_raw_os_error(libc::ENOLCK),
+        ));
+        #[cfg(windows)]
+        assert_needs_a_lockable_folder(lock_error(path, std::io::Error::from_raw_os_error(1)));
+        // Any other failure keeps the io error's classification.
+        let other = lock_error(path, std::io::Error::other("disk failure"));
+        assert_eq!(code(other), "internal");
+    }
+
     /// The child half of `a_killed_holder_releases_its_lock`: takes the
     /// presets lock, says so and waits to be killed. Without the parent's
     /// variable it does nothing.
@@ -257,12 +382,10 @@ pub(crate) mod tests {
         let holding = dir.path().join("holding");
         let deadline = Instant::now() + Duration::from_secs(30);
         while !holding.exists() {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = child.0.try_wait().unwrap() {
                 panic!("{CHILD} exited early: {status}");
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
                 panic!("{CHILD} never took the lock");
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -272,8 +395,8 @@ pub(crate) mod tests {
             .err()
             .unwrap();
         assert_eq!(code(refused), "conflict");
-        child.kill().unwrap();
-        child.wait().unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
         drop(lock_at(&path, Store::Presets, Duration::from_secs(10)).unwrap());
     }
 }
