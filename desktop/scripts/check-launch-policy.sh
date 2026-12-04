@@ -13,10 +13,15 @@ done
 ulimit -c 0
 if [[ ${HERD_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
   examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example fake_engine)
-  cargo build --locked "${examples[@]}"
-  cargo build --locked --release "${examples[@]}"
+  cargo build --locked -p herd "${examples[@]}"
+  cargo build --locked --release -p herd "${examples[@]}"
 fi
-target_dir=$(python3 -c 'import os; print(os.path.abspath(os.environ.get("CARGO_TARGET_DIR", "target")))')
+# The workspace at desktop/ owns the target directory unless CARGO_TARGET_DIR moves it.
+if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
+  target_dir=$(python3 -c 'import os; print(os.path.abspath(os.environ["CARGO_TARGET_DIR"]))')
+else
+  target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+fi
 runner_pid=
 cleanup_runner() {
   if [[ -n "$runner_pid" ]]; then

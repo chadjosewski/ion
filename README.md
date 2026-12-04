@@ -93,7 +93,7 @@ npm run tauri dev      # Vite on :1420, Rust backend with hot reload
 npm run tauri build    # platform bundle
 ```
 
-Rust tests: `cd desktop/src-tauri && cargo test`.
+Rust tests: `cd desktop && cargo test --workspace`.
 
 Windows builds use the NSIS `currentUser` installer configuration. Run the
 installed Herd executable before enabling autostart so its task points at the

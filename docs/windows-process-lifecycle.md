@@ -62,11 +62,11 @@ The diagnostic currently has no connection to launch admission or draft controls
 
 ## Verification
 
-Run from `desktop/src-tauri/`:
+Run from `desktop/`:
 
 ```powershell
-cargo test --locked
-cargo test --locked --lib process:: -- --nocapture
+cargo test --locked --workspace
+cargo test --locked -p herd --lib process:: -- --nocapture
 ```
 
 The Windows tests use short-lived fixtures, real process handles and bounded

@@ -59,7 +59,7 @@ jobs:
       # their own, which would crowd main's out of the repository cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: desktop/src-tauri
+          workspaces: desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # No engines field or .nvmrc; Node 24 is the current LTS and the
@@ -84,9 +84,9 @@ jobs:
         working-directory: desktop
         run: npm test
 
-      - name: cargo test --locked
-        working-directory: desktop/src-tauri
-        run: cargo test --locked
+      - name: cargo test --locked --workspace
+        working-directory: desktop
+        run: cargo test --locked --workspace
 
       # The conformance script needs Python 3.11 or later: older
       # datetime.fromisoformat rejects the nanosecond timestamps the launcher
@@ -106,6 +106,6 @@ jobs:
 
       # Last, so a lint only one platform's cfg shows does not hide the checks
       # above. Needs ../dist, as the cargo steps do.
-      - name: cargo clippy --locked
-        working-directory: desktop/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo clippy --locked --workspace
+        working-directory: desktop
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings

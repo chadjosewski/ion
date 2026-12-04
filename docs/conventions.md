@@ -81,11 +81,12 @@ Default fit passed the required display-memory margin on the observed workload.
 Weights are machine/workload-specific; do not copy recorded workstation values
 as universal defaults. Desktop-aware automatic margins remain later work.
 
-From `desktop/`, run `npm run build` and `npm run tauri build`. From
-`desktop/src-tauri/`, run `cargo test --locked`. Keep lockfiles and the declared
+From `desktop/`, run `npm run build`, `npm run tauri build` and
+`cargo test --locked --workspace`. Keep lockfiles and the declared
 Rust version; toolchain changes need separate release-hardening verification.
 Hosted CI (`.github/workflows/ci.yml`) runs `npm run build`, `npm test`,
-`cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings` on
+`cargo test --locked --workspace` and
+`cargo clippy --locked --workspace --all-targets -- -D warnings` on
 Windows, Linux and macOS for every pull request and push to `main`, and
 `desktop/scripts/check-launch-policy.sh` on Linux and macOS.
 Console behavior must be observed on a release build. Raw process, account,

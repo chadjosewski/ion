@@ -24,8 +24,9 @@ export default defineConfig(async () => ({
       : undefined,
     watch: {
       // .omc/ is Claude session state, rewritten constantly; watching it
-      // reloads the window mid-task.
-      ignored: ["**/src-tauri/**", "**/.omc/**"],
+      // reloads the window mid-task. Rust sources and the workspace's
+      // target directory are not frontend inputs.
+      ignored: ["**/src-tauri/**", "**/.omc/**", "**/target/**", "**/crates/**"],
     },
   },
 }));

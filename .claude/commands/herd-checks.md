@@ -9,8 +9,8 @@ Mode: `$ARGUMENTS` (empty means quick).
 
 ## Quick mode (default)
 
-1. Run `git status --short --branch` and `git diff --stat main...HEAD` plus the working-tree diff. Note which areas changed: `desktop/src-tauri/` (Rust), `desktop/src/` or `desktop/scripts/` (frontend), lockfiles, docs only.
-2. Rust changed: from `desktop/src-tauri/`, run `cargo fmt --check`, then `cargo test --locked`. Record the passed, failed and ignored counts. A test that disappeared needs a named reason.
+1. Run `git status --short --branch` and `git diff --stat main...HEAD` plus the working-tree diff. Note which areas changed: `desktop/src-tauri/`, `desktop/crates/`, `desktop/Cargo.toml` or `desktop/Cargo.lock` (Rust), `desktop/src/` or `desktop/scripts/` (frontend), lockfiles, docs only.
+2. Rust changed: from `desktop/`, run `cargo fmt --all --check`, then `cargo test --locked --workspace`. Record the passed, failed and ignored counts. A test that disappeared needs a named reason.
 3. Frontend changed: from `desktop/`, run `npm ci` only if `package-lock.json` changed, then `npm run build` and `npm test`.
 4. Docs only: skip builds and say so.
 5. Repository hygiene on the staged and unstaged diff:
@@ -24,7 +24,7 @@ Mode: `$ARGUMENTS` (empty means quick).
 
 Everything in quick mode, then:
 
-6. From `desktop/src-tauri/`, run `cargo clippy --locked --all-targets -- -D warnings`, the command hosted CI runs on all three runners. A warning fails the check, as it fails CI.
+6. From `desktop/`, run `cargo clippy --locked --workspace --all-targets -- -D warnings`, the command hosted CI runs on all three runners. A warning fails the check, as it fails CI.
 7. On Linux or macOS, run `desktop/scripts/check-launch-policy.sh` if the launcher or launch-policy code changed. It takes several minutes.
 8. List which platforms still need a native run (Windows, Linux WSL2 clone, macOS) for this change, following `docs/platform-parity.md`. A platform passes only if its checks ran on it.
 
