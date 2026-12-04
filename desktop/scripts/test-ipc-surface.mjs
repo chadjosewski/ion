@@ -73,7 +73,8 @@ function stripComments(text) {
     } else if (ch === "'") {
       // A character literal ('x', '\n', '\u{..}'), else a lifetime.
       if (text[i + 1] === "\\") {
-        const end = text.indexOf("'", i + 2);
+        // The escaped character itself may be a quote ('\'').
+        const end = text.indexOf("'", i + 3);
         i = end === -1 ? text.length : end + 1;
       } else if (text[i + 2] === "'") i += 3;
       else i++;
@@ -147,7 +148,8 @@ for (const { rel, text } of files) {
     const returns = /->/.test(tail) ? typeText(tail.replace(/^\s*->/, "").replace(/\bwhere\b[\s\S]*$/, "")) : "()";
     const args = topLevel(params)
       .map((param) => [param.slice(0, param.indexOf(":")), param.slice(param.indexOf(":") + 1)])
-      .filter(([, type]) => !INJECTED.has(typeText(type).replace(/<[\s\S]*$/, "")))
+      // `&'a mut Window` names Window, as `Window` does.
+      .filter(([, type]) => !INJECTED.has(typeText(type).replace(/^&\s*(?:'\w+\s*)?(?:mut\s+)?/, "").replace(/<[\s\S]*$/, "")))
       .map(([pattern]) => pattern.replace(/^\s*mut\s+/, "").trim());
     assert.ok(!commands.has(m[2]), `${m[2]} is defined twice (${rel})`);
     commands.set(m[2], { name: m[2], async: Boolean(m[1]), args, returns });
@@ -162,13 +164,37 @@ for (const expected of surface) {
   assert.deepEqual(commands.get(expected.name), expected, `${expected.name} differs from ipc-surface.json`);
 }
 
-// Emit sites: event name and emitting function.
+// typeText keeps only a path's last segment, so each name in a return type must
+// have at most one struct, enum or type definition; otherwise two types could
+// share one golden name.
+const definitions = new Map();
+for (const { rel, text } of files) {
+  for (const m of text.matchAll(/\b(?:struct|enum|type)\s+(\w+)/g)) {
+    definitions.set(m[1], [...(definitions.get(m[1]) ?? []), rel]);
+  }
+}
+for (const { name, returns } of commands.values()) {
+  for (const word of returns.match(/\w+/g) ?? []) {
+    const found = definitions.get(word) ?? [];
+    assert.ok(found.length <= 1, `${name} returns ${word}, which is defined ${found.length} times: ${found.join(", ")}`);
+  }
+}
+
+// Emit sites: event name and emitting function. `.emit("…"` is Tauri's emit
+// (other types have an emit method too); every `.emit_to(` is Tauri's, and its
+// second argument must be the event name as a literal.
 const sites = [];
 for (const { rel, module, text } of files) {
   const lines = text.split("\n");
-  for (const m of text.matchAll(/\.emit\(\s*"([^"]+)"|\.emit_to\(\s*[^,()]*(?:\([^()]*\)[^,()]*)*,\s*"([^"]+)"/g)) {
-    const event = m[1] ?? m[2];
-    const before = text.slice(0, m.index);
+  const found = [...text.matchAll(/\.emit\(\s*"([^"]+)"/g)].map((m) => [m.index, m[1]]);
+  for (const m of text.matchAll(/\.emit_to\(/g)) {
+    const args = topLevel(balanced(text, m.index + m[0].length - 1));
+    const event = /^"([^"]+)"$/.exec(args[1] ?? "");
+    assert.ok(event, `${rel}: an .emit_to( call has no literal event name: ${squash(args.join(", "))}`);
+    found.push([m.index, event[1]]);
+  }
+  for (const [index, event] of found) {
+    const before = text.slice(0, index);
     const fn = [...before.matchAll(/\bfn\s+(\w+)/g)].at(-1)?.[1];
     assert.ok(fn, `${rel}: emit of ${event} outside a function`);
     // Inside `impl Type` when that block opened after the last top-level fn.

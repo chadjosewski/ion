@@ -72,6 +72,8 @@ The `InferenceEngine` abstraction (`desktop/src-tauri/src/engine/`) is the seam 
 desktop/          Herd — the Tauri 2 desktop app (primary interface)
   src/            React frontend: pages, components, Zustand store, typed IPC wrappers
   src-tauri/      Rust backend: commands, engine implementations, state, errors
+  crates/         herd-core (shared logic, no Tauri) and herd-daemon (headless server shell)
+  Cargo.toml      Cargo workspace root, with Cargo.lock beside it
 mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
 Linux-AMD/        Legacy bash TUI for Fedora / AMD Vulkan
 Windows-Nvidia/   Legacy batch TUI for Windows / NVIDIA CUDA

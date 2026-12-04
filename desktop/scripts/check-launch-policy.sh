@@ -20,7 +20,7 @@ fi
 if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
   target_dir=$(python3 -c 'import os; print(os.path.abspath(os.environ["CARGO_TARGET_DIR"]))')
 else
-  target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  target_dir=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 fi
 runner_pid=
 cleanup_runner() {

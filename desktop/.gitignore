@@ -10,6 +10,6 @@ dist-ssr
 .idea
 
 # Rust
-target
+/target/
 src-tauri/target
 src-tauri/gen

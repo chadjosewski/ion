@@ -30,7 +30,9 @@ Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-li
 aia-herd/
 ├── desktop/                      # Herd — Tauri 2 desktop app (PRIMARY INTERFACE)
 │   ├── package.json              # React 19 + Tailwind v4 + Zustand + Tauri CLI
-│   ├── vite.config.ts            # Vite dev on port 1420, strict, HMR, src-tauri ignore
+│   ├── vite.config.ts            # Vite dev on port 1420, strict, HMR; ignores src-tauri, crates, target
+│   ├── Cargo.toml                # Cargo workspace root: members, release and daemon profiles
+│   ├── Cargo.lock                # The workspace lock
 │   ├── tsconfig.json
 │   ├── index.html
 │   ├── wireframes.html           # Clickable HTML wireframes from design phase
@@ -42,6 +44,7 @@ aia-herd/
 │   │   ├── store/appStore.ts     # Zustand store (all app state)
 │   │   ├── components/           # Sidebar, HardwareLine, LogPanel, home/ (TopCard, ModelList)
 │   │   └── pages/                # Home, Doctor, Settings, LogWindow (pop-out log)
+│   ├── crates/                   # herd-core (shared logic, no Tauri), herd-daemon (headless server shell)
 │   └── src-tauri/                # Rust backend
 │       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, tokio, reqwest, sysinfo, dirs, futures-util
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar

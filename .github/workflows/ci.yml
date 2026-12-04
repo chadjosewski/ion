@@ -85,15 +85,26 @@ jobs:
         working-directory: desktop
         run: cargo build --locked -p herd-daemon
 
-      # herd-core must never depend on Tauri, for any runner's target. The
-      # per-triple form matches the local gates.
-      - name: herd-core has no Tauri dependency
+      # herd-core must never depend on Tauri, and herd-daemon neither on Tauri
+      # nor on a webview toolkit, for any runner's target. The per-triple form
+      # matches the local gates. Each tree must list its own package, so an
+      # empty or failed tree cannot pass.
+      - name: herd-core and herd-daemon have no Tauri dependency
         working-directory: desktop
         run: |
           for triple in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin; do
-            tree=$(cargo tree --locked -p herd-core -e normal --target "$triple" --prefix none)
-            if grep -E '^tauri' <<<"$tree"; then
+            core=$(cargo tree --locked -p herd-core -e normal --target "$triple" --prefix none) || exit 1
+            daemon=$(cargo tree --locked -p herd-daemon -e normal --target "$triple" --prefix none) || exit 1
+            if ! grep -q '^herd-core v' <<<"$core" || ! grep -q '^herd-daemon v' <<<"$daemon"; then
+              echo "a dependency tree for $triple does not list its own package" >&2
+              exit 1
+            fi
+            if grep -E '^tauri' <<<"$core"; then
               echo "herd-core depends on Tauri for $triple" >&2
+              exit 1
+            fi
+            if grep -E '^(tauri|wry|tao|webkit2gtk|gtk)\b' <<<"$daemon"; then
+              echo "herd-daemon depends on Tauri or a webview toolkit for $triple" >&2
               exit 1
             fi
           done
