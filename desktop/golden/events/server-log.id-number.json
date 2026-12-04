@@ -2,5 +2,6 @@
   "id": 3,
   "stream": "stderr",
   "message": "example engine line",
-  "seq": 42
+  "seq": 42,
+  "server_id": 3
 }

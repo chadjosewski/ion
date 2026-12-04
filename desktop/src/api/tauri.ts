@@ -399,6 +399,8 @@ export interface LogEvent {
   /** The line's number in Herd's log, from 1, given when the backend records it; windows order
    *  and deduplicate lines by it. A clear does not reuse numbers. */
   seq: number;
+  /** The server the line belongs to, preparation notes included: the id its start took. */
+  server_id: number;
 }
 
 export interface DownloadProgress {

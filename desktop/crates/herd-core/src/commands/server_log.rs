@@ -78,8 +78,8 @@ pub(crate) fn push(log: &LogBuffer, sink: &dyn EventSink, e: LogEvent) {
 }
 
 /// Herd's own lifecycle line for server `id`: `[herd] <message>` on stdout.
-pub(crate) fn herd_event(id: Option<u64>, message: &str) -> LogEvent {
-    LogEvent { id, stream: "stdout".into(), message: format!("[herd] {message}"), seq: 0 }
+pub(crate) fn herd_event(id: u64, message: &str) -> LogEvent {
+    LogEvent { id: Some(id), stream: "stdout".into(), message: format!("[herd] {message}"), seq: 0, server_id: id }
 }
 
 /// The pop-out window's size: the one it had when it was last closed in this run, else 900×600.
@@ -138,7 +138,7 @@ mod tests {
     fn buffer_keeps_the_last_500_lines() {
         let b = LogBuffer::default();
         for i in 0..(LOG_CAPACITY + 5) {
-            b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: i.to_string(), seq: 0 });
+            b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: i.to_string(), seq: 0, server_id: 1 });
         }
         let s = b.snapshot();
         assert_eq!(s.len(), LOG_CAPACITY);
@@ -160,7 +160,7 @@ mod tests {
                 let b = b.clone();
                 std::thread::spawn(move || {
                     (0..LINES)
-                        .map(|i| b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: format!("{w}-{i}"), seq: 0 }).seq)
+                        .map(|i| b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: format!("{w}-{i}"), seq: 0, server_id: 1 }).seq)
                         .collect::<Vec<u64>>()
                 })
             })
@@ -177,15 +177,16 @@ mod tests {
         let kept: Vec<u64> = b.snapshot().iter().map(|e| e.seq).collect();
         assert_eq!(kept, ((total - LOG_CAPACITY as u64 + 1)..=total).collect::<Vec<u64>>(), "the buffer is in number order");
         b.clear();
-        let after = b.push(LogEvent { id: None, stream: "stdout".into(), message: "after".into(), seq: 0 });
+        let after = b.push(LogEvent { id: None, stream: "stdout".into(), message: "after".into(), seq: 0, server_id: 1 });
         assert_eq!(after.seq, total + 1, "a clear does not reuse numbers");
         assert_eq!(b.snapshot()[0].seq, total + 1, "the backlog carries the number");
     }
 
     #[test]
     fn herd_lines_are_marked_and_the_window_size_is_remembered() {
-        let line = herd_event(Some(2), "server ready");
+        let line = herd_event(2, "server ready");
         assert_eq!((line.id, line.stream.as_str(), line.message.as_str()), (Some(2), "stdout", "[herd] server ready"));
+        assert_eq!(line.server_id, 2);
         assert_eq!(log_window_size(None), (900.0, 600.0));
         assert_eq!(log_window_size(Some((1200.0, 500.0))), (1200.0, 500.0));
     }

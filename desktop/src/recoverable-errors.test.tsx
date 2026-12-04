@@ -93,7 +93,7 @@ it("reports a pop-out backlog failure and releases held live log events", async 
   });
   await act(async () => { root.render(<LogWindow />); });
 
-  const line: LogEvent = { id: null, stream: "stdout", message: "live after backlog failure", seq: 1 };
+  const line: LogEvent = { id: null, stream: "stdout", message: "live after backlog failure", seq: 1, server_id: 1 };
   await act(async () => { log(line); });
   expect(useAppStore.getState().logs).toHaveLength(0);
   await act(async () => { rejectBacklog(failure("Could not read prior log lines.")); });

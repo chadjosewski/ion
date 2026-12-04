@@ -371,11 +371,14 @@ mod engine {
 #[cfg(not(target_os = "macos"))]
 mod scenario {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use herd_core::launch_policy::ServerConfig;
+    use herd_core::launch_policy::{
+        Decision, EngineProcess, LaunchEnd, LaunchLifecycle, LaunchView, PreparedStart, Provider,
+        ServerConfig,
+    };
     use herd_core::{
         get_server_state, start_server, stop_server, AppState, DataRoot, EventSink, Extensions,
         HerdError, HerdEvent, HerdResult, StartStatus,
@@ -386,6 +389,11 @@ mod scenario {
     const READY_LIMIT: Duration = Duration::from_secs(30);
     const EXIT_LIMIT: Duration = Duration::from_secs(20);
     const GONE_LIMIT: Duration = Duration::from_secs(10);
+    /// How long the start after the refused one may find the lifecycle
+    /// provider still finishing the refused start.
+    const BUSY_LIMIT: Duration = Duration::from_secs(10);
+    /// The extension id of the lifecycle provider the scenario registers.
+    const GATE: &str = "example.lifecycle-gate";
     // These three texts are pinned in the lib by
     // commands::server::tests::the_lifecycle_harness_message_texts_are_pinned.
     const LAST_USED_FAILURE: &str = "Could not record the last started configuration";
@@ -416,6 +424,13 @@ mod scenario {
                 .clone()
         }
 
+        fn clear(&self) {
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+        }
+
         /// Waits up to `limit` for an event `found` accepts.
         fn wait_for(&self, limit: Duration, found: impl Fn(&HerdEvent) -> bool) -> bool {
             let deadline = Instant::now() + limit;
@@ -429,6 +444,56 @@ mod scenario {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+    }
+
+    /// A lifecycle provider that refuses each start at attach, once the
+    /// engine process exists, until `allowed` is set, and records the pid of
+    /// every engine it is shown.
+    #[derive(Default)]
+    struct Gate {
+        allowed: AtomicBool,
+        pids: Mutex<Vec<u32>>,
+    }
+
+    struct GateProvider(Arc<Gate>);
+
+    struct GateStart(Arc<Gate>);
+
+    impl Provider for GateProvider {
+        fn extension_id(&self) -> &str {
+            GATE
+        }
+
+        fn surface_version(&self) -> u32 {
+            3
+        }
+    }
+
+    impl LaunchLifecycle for GateProvider {
+        fn prepare(
+            &self,
+            _launch: &LaunchView,
+            _deadline: Instant,
+        ) -> Result<Box<dyn PreparedStart>, Decision> {
+            Ok(Box::new(GateStart(Arc::clone(&self.0))))
+        }
+    }
+
+    impl PreparedStart for GateStart {
+        fn attach(&self, process: EngineProcess, _deadline: Instant) -> Result<(), Decision> {
+            self.0
+                .pids
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(process.pid);
+            if self.0.allowed.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(Decision::refuse("The lifecycle test refuses this start."))
+            }
+        }
+
+        fn finished(self: Box<Self>, _end: LaunchEnd) {}
     }
 
     /// The temporary root: every folder Herd or the engine could reach.
@@ -553,47 +618,35 @@ mod scenario {
             .enable_all()
             .build()
             .map_err(|e| format!("cannot build the runtime: {e}"))?;
-        let state = AppState::with_data_root(Extensions::none(), data_root);
+        let gate = Arc::new(Gate::default());
+        let extensions =
+            Extensions::none().with_lifecycle(Arc::new(GateProvider(Arc::clone(&gate))));
+        let state = AppState::with_data_root(extensions, data_root);
+
+        let refused_id = refused_start(&runtime, &state, &model, &gate)?;
+        gate.allowed.store(true, Ordering::SeqCst);
+
         let recorder = Arc::new(RecordingSink::default());
         let sink: Arc<dyn EventSink> = recorder.clone();
-
-        let mut retried = false;
         let started_at = Instant::now();
         loop {
-            let port = free_port()?;
-            let config = server_config(&model, port)?;
-            let started: HerdResult<StartStatus> = runtime.block_on(start_server(
-                state.clone(),
-                sink.clone(),
-                config,
-                None,
-                None,
-            ));
-            match started {
-                Ok(StartStatus::Started) => {
-                    println!(
-                        "lifecycle: started on 127.0.0.1:{port}{}",
-                        if retried {
-                            " (after one port retry)"
-                        } else {
-                            ""
-                        }
-                    );
-                    break;
+            match start(&runtime, &state, &sink, &model)? {
+                StartStatus::Started => break,
+                // The provider may still be finishing the refused start.
+                StartStatus::Refused { decision }
+                    if decision.transient
+                        && decision.source.as_deref() == Some(GATE)
+                        && started_at.elapsed() < BUSY_LIMIT =>
+                {
+                    println!("lifecycle: the lifecycle provider is still busy; retrying");
+                    recorder.clear();
+                    std::thread::sleep(Duration::from_millis(100));
                 }
-                Ok(StartStatus::Refused { decision }) => {
+                StartStatus::Refused { decision } => {
                     let text = serde_json::to_string(&decision).unwrap_or_default();
-                    if decision.headline.starts_with(MACHINE_POLICY) {
-                        return Err(format!("environment failure: this computer's machine launch policy refused the start: {text}"));
-                    }
                     return Err(format!("the start was refused: {text}"));
                 }
-                Ok(other) => return Err(format!("unexpected start status {other:?}")),
-                Err(error) if port_taken(&error) && !retried => {
-                    println!("lifecycle: port {port} was taken; retrying once with a new port");
-                    retried = true;
-                }
-                Err(error) => return Err(format!("start_server failed: {error}")),
+                other => return Err(format!("unexpected start status {other:?}")),
             }
         }
 
@@ -656,6 +709,12 @@ mod scenario {
             ));
         }
         println!("lifecycle: events started, ready, stopping, exited for server {id}");
+        if id <= refused_id {
+            return Err(format!(
+                "server {id} started after the refused start's server id {refused_id}; expected a larger id"
+            ));
+        }
+        println!("lifecycle: server {id} is above the refused start's server id {refused_id}");
         let phase = serde_json::to_value(&snapshot).map_err(|e| e.to_string())?["phase"].clone();
         if snapshot.id != id || phase != "stopped" {
             return Err(format!(
@@ -710,6 +769,129 @@ mod scenario {
             println!("  {call}");
         }
         Ok(())
+    }
+
+    /// One start while `gate` refuses at attach, after the spawn. The refusal
+    /// must leave `get_server_state`'s bytes unchanged, every preparation note
+    /// it pushed must carry one allocated `server_id` with `id` null, and no
+    /// engine process may survive it. Returns that server id.
+    fn refused_start(
+        runtime: &tokio::runtime::Runtime,
+        state: &AppState,
+        model: &Path,
+        gate: &Gate,
+    ) -> Result<u64, String> {
+        let state_bytes = || -> Result<String, String> {
+            let snapshot = runtime
+                .block_on(get_server_state(state.clone()))
+                .map_err(|e| format!("get_server_state: {e}"))?;
+            serde_json::to_string(&snapshot).map_err(|e| e.to_string())
+        };
+        let before = state_bytes()?;
+        let recorder = Arc::new(RecordingSink::default());
+        let sink: Arc<dyn EventSink> = recorder.clone();
+        match start(runtime, state, &sink, model)? {
+            StartStatus::Refused { decision }
+                if decision.source.as_deref() == Some(GATE) && !decision.transient => {}
+            other => {
+                return Err(format!(
+                    "expected the lifecycle provider's refusal, got {other:?}"
+                ))
+            }
+        }
+        let after = state_bytes()?;
+        if after != before {
+            return Err(format!(
+                "get_server_state changed across the refused start:\n  before {before}\n  after  {after}"
+            ));
+        }
+        let mut notes = Vec::new();
+        for event in recorder.events() {
+            match event {
+                HerdEvent::ServerLog(line) => {
+                    notes.push(serde_json::to_value(&line).map_err(|e| e.to_string())?)
+                }
+                other => return Err(format!("the refused start sent {}", other.name())),
+            }
+        }
+        let server_id = notes
+            .first()
+            .ok_or("the refused start pushed no preparation note")?["server_id"]
+            .as_u64()
+            .ok_or_else(|| format!("a preparation note without a server_id: {}", notes[0]))?;
+        if let Some(note) = notes
+            .iter()
+            .find(|note| !note["id"].is_null() || note["server_id"] != server_id)
+        {
+            return Err(format!(
+                "a preparation note of the refused start is not id null and server_id {server_id}: {note}"
+            ));
+        }
+        let pids = gate.pids.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let [pid] = pids[..] else {
+            return Err(format!(
+                "expected the one engine pid the refusing provider saw, got {pids:?}"
+            ));
+        };
+        if !gone_within(pid, GONE_LIMIT) {
+            return Err(format!(
+                "engine pid {pid} is still running {GONE_LIMIT:?} after the refused start"
+            ));
+        }
+        println!(
+            "lifecycle: refused start: server id {server_id} on {} note(s), server state unchanged, engine pid {pid} is gone",
+            notes.len()
+        );
+        Ok(server_id)
+    }
+
+    /// One `start_server` call on a free loopback port, retried once with a
+    /// new port when another process takes the port first. A refusal by this
+    /// computer's machine launch policy is an environment failure.
+    fn start(
+        runtime: &tokio::runtime::Runtime,
+        state: &AppState,
+        sink: &Arc<dyn EventSink>,
+        model: &Path,
+    ) -> Result<StartStatus, String> {
+        let mut retried = false;
+        loop {
+            let port = free_port()?;
+            let config = server_config(model, port)?;
+            let started: HerdResult<StartStatus> = runtime.block_on(start_server(
+                state.clone(),
+                sink.clone(),
+                config,
+                None,
+                None,
+            ));
+            match started {
+                Ok(StartStatus::Refused { decision })
+                    if decision.headline.starts_with(MACHINE_POLICY) =>
+                {
+                    let text = serde_json::to_string(&decision).unwrap_or_default();
+                    return Err(format!("environment failure: this computer's machine launch policy refused the start: {text}"));
+                }
+                Ok(status) => {
+                    let outcome = serde_json::to_value(&status).map_err(|e| e.to_string())?;
+                    println!(
+                        "lifecycle: start on 127.0.0.1:{port}{}: {}",
+                        if retried {
+                            " (after one port retry)"
+                        } else {
+                            ""
+                        },
+                        outcome["status"]
+                    );
+                    return Ok(status);
+                }
+                Err(error) if port_taken(&error) && !retried => {
+                    println!("lifecycle: port {port} was taken; retrying once with a new port");
+                    retried = true;
+                }
+                Err(error) => return Err(format!("start_server failed: {error}")),
+            }
+        }
     }
 
     fn server_config(model: &Path, port: u16) -> Result<ServerConfig, String> {

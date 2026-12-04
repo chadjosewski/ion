@@ -166,6 +166,7 @@ fn server_log_with_a_null_id() {
         stream: "stdout".into(),
         message: "[herd] preparing launch".into(),
         seq: 1,
+        server_id: 3,
     };
     check(
         &event,
@@ -181,6 +182,7 @@ fn server_log_with_a_numbered_id() {
         stream: "stderr".into(),
         message: "example engine line".into(),
         seq: 42,
+        server_id: 3,
     };
     check(
         &event,
@@ -467,6 +469,7 @@ fn every_event_has_its_inventory_name_and_its_payload_bytes() {
                 stream: "stdout".into(),
                 message: "[herd] preparing launch".into(),
                 seq: 1,
+                server_id: 3,
             }),
             golden!("server-log.id-null.min.json"),
         ),
@@ -587,7 +590,7 @@ fn only_event(sink: &RecordingSink) -> (&'static str, String) {
 fn a_log_clear_reaches_the_sink_as_its_golden() {
     let log = LogBuffer::default();
     for i in 0..42 {
-        log.push(server_log::herd_event(Some(3), &i.to_string()));
+        log.push(server_log::herd_event(3, &i.to_string()));
     }
     let sink = RecordingSink::default();
     server_log::clear_log(&log, &sink);
@@ -601,7 +604,9 @@ fn a_log_clear_reaches_the_sink_as_its_golden() {
     assert!(log.snapshot().is_empty());
 }
 
-/// A `[herd]` note is kept in the log, then sent through the sink.
+/// A `[herd]` preparation note, written before its server exists, is kept in
+/// the log, then sent through the sink with `id` null and its start's
+/// `server_id`.
 #[test]
 fn a_herd_note_reaches_the_sink_as_its_golden() {
     let log = LogBuffer::default();
@@ -609,7 +614,13 @@ fn a_herd_note_reaches_the_sink_as_its_golden() {
     server_log::push(
         &log,
         &sink,
-        server_log::herd_event(None, "preparing launch"),
+        LogEvent {
+            id: None,
+            stream: "stdout".into(),
+            message: "[herd] preparing launch".into(),
+            seq: 0,
+            server_id: 3,
+        },
     );
     assert_eq!(
         only_event(&sink),

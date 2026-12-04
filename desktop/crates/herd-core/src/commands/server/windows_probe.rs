@@ -492,6 +492,7 @@ mod tests {
         let (exited, receiver) = watch::channel(false);
         let slot = ServerSlot {
             last_id: 1,
+            next_generation: 0,
             last_stop: None,
             current: Some(ServerHandle {
                 id: 1,

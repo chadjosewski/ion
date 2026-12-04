@@ -116,6 +116,9 @@ pub struct LogEvent {
     /// The line's place in Herd's log, from 1: the log buffer numbers each line as it records it,
     /// so windows order and deduplicate lines by it. A clear does not reuse numbers. 0 until recorded.
     pub seq: u64,
+    /// The server the line belongs to: the id its start took before the
+    /// preparation notes, so those notes carry it too.
+    pub server_id: u64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -526,6 +529,9 @@ pub async fn start_server(
     if let Some(reason) = slot.start_blocker() {
         return Err(HerdError::conflict(reason.into()));
     }
+    // Taken before the notes, which carry it. A start refused from here on
+    // leaves the server state as it was.
+    let id = slot.allocate_generation();
 
     for note in &resolved.notes {
         server_log::push(
@@ -536,6 +542,7 @@ pub async fn start_server(
                 stream: "stdout".into(),
                 message: crate::engine::launch::note_line(note),
                 seq: 0,
+                server_id: id,
             },
         );
     }
@@ -565,7 +572,7 @@ pub async fn start_server(
         .stderr
         .take()
         .ok_or_else(|| HerdError::internal("Cannot capture engine error output. Restart Herd and try again.".into()))?;
-    let id = slot.next_id();
+    slot.record_start(id);
     let pid = child.id();
     let windows_creation_time = child.windows_creation_time();
     #[cfg(target_os = "linux")]
@@ -603,7 +610,7 @@ pub async fn start_server(
     server_log::push(
         &state.log,
         &*sink,
-        server_log::herd_event(Some(id), "server process started"),
+        server_log::herd_event(id, "server process started"),
     );
     if let Some(advanced) = config.advanced.as_deref() {
         if let Ok(fields) = serde_json::to_string(advanced) {
@@ -612,7 +619,7 @@ pub async fn start_server(
                 server_log::push(
                     &state.log,
                     &*sink,
-                    server_log::herd_event(Some(id), &message),
+                    server_log::herd_event(id, &message),
                 );
             }
         }
@@ -1141,7 +1148,7 @@ fn emit_stopping(sink: &dyn EventSink, log: &LogBuffer, slot: &ServerSlot) {
     let state = slot.snapshot();
     sink.emit(HerdEvent::ServerStopping(state.clone()));
     let message = state.stop_error.as_deref().unwrap_or("stopping server");
-    server_log::push(log, sink, server_log::herd_event(Some(state.id), message));
+    server_log::push(log, sink, server_log::herd_event(state.id, message));
 }
 
 async fn wait_exited(exited: &mut watch::Receiver<bool>, limit: Duration) -> bool {
@@ -1200,7 +1207,7 @@ fn spawn_exit_watcher(
         };
         sink.emit(HerdEvent::ServerExited(exit.clone()));
         for line in exit_lines(&exit) {
-            server_log::push(&state.log, &*sink, server_log::herd_event(Some(id), &line));
+            server_log::push(&state.log, &*sink, server_log::herd_event(id, &line));
         }
     });
 }
@@ -1284,7 +1291,7 @@ fn readiness_failure_event(end: &ReadyEnd, id: u64, slot: &ServerSlot) -> Option
         ReadyEnd::ClientUnavailable => "Readiness checks could not initialize the HTTP client. Stop the server, restart Herd and try again; if this repeats, check Doctor and the server log.",
         _ => return None,
     };
-    Some(server_log::herd_event(Some(id), message))
+    Some(server_log::herd_event(id, message))
 }
 
 /// The one-token request that proves a model serves.
@@ -1419,7 +1426,7 @@ fn spawn_readiness_probe(
                     server_log::push(
                         &state.log,
                         &*sink,
-                        server_log::herd_event(Some(id), "server ready"),
+                        server_log::herd_event(id, "server ready"),
                     );
                 }
             }
@@ -1449,6 +1456,7 @@ fn emit_server_log(log: &LogBuffer, sink: &dyn EventSink, id: u64, stream: &str,
             stream: stream.to_owned(),
             message,
             seq: 0,
+            server_id: id,
         },
     );
 }
@@ -2493,6 +2501,49 @@ mod tests {
         assert_eq!(lines, ["first", "\u{FFFD}\u{FFFD} bad", "last"]);
     }
 
+    /// Engine output reaches the sink as `server://log` lines that carry
+    /// their server's id as `server_id`.
+    #[tokio::test]
+    async fn engine_output_lines_carry_the_server_id() {
+        use tokio::io::AsyncWriteExt;
+        let (_root_dir, root) =
+            crate::paths::root_tests::temp_root("engine_output_lines_carry_the_server_id");
+        let state = AppState::with_data_root(crate::launch_policy::Extensions::none(), root);
+        let recorder = Arc::new(crate::events::RecordingSink::default());
+        let (mut engine, reader) = tokio::io::duplex(256);
+        spawn_log_reader(recorder.clone(), state.clone(), 3, "stderr", reader);
+        engine
+            .write_all(b"first line\nsecond line\n")
+            .await
+            .unwrap();
+        drop(engine);
+        let mut events = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while events.len() < 2 && tokio::time::Instant::now() < deadline {
+            events.extend(recorder.take());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let lines: Vec<serde_json::Value> = events
+            .iter()
+            .map(|event| {
+                assert_eq!(event.name(), "server://log");
+                serde_json::to_value(event).unwrap()
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "both lines arrived: {lines:?}");
+        for (line, message) in lines.iter().zip(["first line", "second line"]) {
+            assert_eq!(
+                (&line["message"], &line["id"], &line["stream"]),
+                (
+                    &serde_json::json!(message),
+                    &serde_json::json!(3),
+                    &serde_json::json!("stderr")
+                )
+            );
+            assert_eq!(line["server_id"], 3, "{line}");
+        }
+    }
+
     #[test]
     fn an_exit_logs_how_it_ended_and_who_stopped_it() {
         let exit = |stop_reason| ExitEvent { id: 1, code: Some(0), signal: None, message: "exited with code 0".into(), stop_reason };
@@ -2638,6 +2689,7 @@ mod tests {
         let record = crate::engine::launch::assemble(&crate::engine::launch::test_resolved()).record;
         let slot = ServerSlot {
             last_id: 7,
+            next_generation: 0,
             current: Some(ServerHandle {
                 id: 7, pid: Some(4242), windows_creation_time: None,
                 #[cfg(target_os = "linux")]

@@ -94,6 +94,10 @@ pub struct ServerState {
 pub struct ServerSlot {
     /// Id of the newest server started (0 before the first start).
     pub last_id: u64,
+    /// The lowest id the next start may take. A start takes its id before
+    /// its preparation notes; one refused after that leaves a gap, because
+    /// `last_id` changes only when a server is spawned.
+    pub(crate) next_generation: u64,
     pub current: Option<ServerHandle>,
     /// The id and policy stop reason of the last server to exit, when a
     /// launch policy stopped it, kept until the next server starts.
@@ -151,12 +155,20 @@ impl ServerSlot {
         }
     }
 
-    /// Id for a server that has just been spawned. The last server's policy
-    /// stop reason is dropped.
-    pub fn next_id(&mut self) -> u64 {
-        self.last_id += 1;
+    /// The id for a start, taken under the slot lock before its preparation
+    /// notes: above every id taken or started before. What `snapshot`
+    /// reports changes only at `record_start`.
+    pub fn allocate_generation(&mut self) -> u64 {
+        let id = self.next_generation.max(self.last_id + 1);
+        self.next_generation = id + 1;
+        id
+    }
+
+    /// Server `id` has just been spawned: it becomes the last id, and the
+    /// last server's policy stop reason is dropped.
+    pub fn record_start(&mut self, id: u64) {
+        self.last_id = id;
         self.last_stop = None;
-        self.last_id
     }
 
     /// Whether server `id` is current and still waiting to become ready.
@@ -310,7 +322,8 @@ mod tests {
         let (kill_tx, kill_rx) = oneshot::channel::<StopMode>();
         let (exited_tx, exited) = watch::channel(false);
         let mut slot = ServerSlot::default();
-        let id = slot.next_id();
+        let id = slot.allocate_generation();
+        slot.record_start(id);
         slot.current = Some(ServerHandle {
             id,
             pid: Some(4242),
@@ -408,7 +421,11 @@ mod tests {
         assert_eq!(slot.finish(2), None);
         assert!(slot.current.is_some());
         assert_eq!(slot.finish(1), Some(ServerPhase::Starting));
-        assert_eq!(slot.next_id(), 2, "ids keep growing after an exit");
+        assert_eq!(
+            slot.allocate_generation(),
+            2,
+            "ids keep growing after an exit"
+        );
     }
 
     #[test]
@@ -431,10 +448,49 @@ mod tests {
         assert!(slot.begin_policy_stop(1, reason.clone()).is_none(), "already stopping");
         assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
         assert_eq!(slot.snapshot().stop_reason, Some(reason), "kept for a reload");
-        slot.next_id();
+        let id = slot.allocate_generation();
+        slot.record_start(id);
         assert_eq!(slot.snapshot().stop_reason, None);
         assert_eq!(serde_json::to_value(ServerSlot::default().snapshot()).unwrap(),
             serde_json::json!({"id":0,"phase":"stopped","config":null,"pid":null,"stop_error":null}));
+    }
+
+    /// A start refused after its id was allocated leaves the state
+    /// `get_server_state` reports unchanged, byte for byte: the last id and
+    /// the last policy stop stay. A later start gets a larger id; gaps are
+    /// allowed.
+    #[test]
+    fn a_refused_start_keeps_its_allocated_id_out_of_the_server_state() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        let reason = StopReason::new("Stopped by policy: example.");
+        slot.begin_policy_stop(1, reason).unwrap();
+        assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
+        let before = serde_json::to_string(&slot.snapshot()).unwrap();
+        let refused = slot.allocate_generation();
+        assert_eq!(refused, 2);
+        assert_eq!(
+            serde_json::to_string(&slot.snapshot()).unwrap(),
+            before,
+            "a refused start changes nothing"
+        );
+        let started = slot.allocate_generation();
+        assert_eq!(started, 3, "a refused start's id is not reused");
+        slot.record_start(started);
+        let state = slot.snapshot();
+        assert_eq!(
+            (state.id, state.stop_reason),
+            (3, None),
+            "a started server replaces the last id and stop"
+        );
+        let mut fixture = ServerSlot {
+            last_id: 7,
+            ..ServerSlot::default()
+        };
+        assert_eq!(
+            fixture.allocate_generation(),
+            8,
+            "never at or below a server's id"
+        );
     }
 
     #[test]
