@@ -169,6 +169,7 @@ pub(crate) mod windows {
     use super::*;
     use crate::commands::presets::{self, Preset};
     use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::paths::DataRoot;
     use crate::state::{AppState, ServerPhase};
     use serde::{Deserialize, Serialize};
     use std::fs;
@@ -347,12 +348,12 @@ $state=[int]$task.State; $enginePids=$null;
             .map_err(|_| internal_problem("invalid Task Scheduler response"))
     }
 
-    fn data_dir() -> HerdResult<PathBuf> {
-        crate::paths::local_data_dir()
+    fn data_dir(root: &DataRoot) -> HerdResult<PathBuf> {
+        root.local_data_dir()
     }
 
-    fn read_binding() -> HerdResult<Option<Binding>> {
-        let path = data_dir()?.join("autostart.json");
+    fn read_binding(root: &DataRoot) -> HerdResult<Option<Binding>> {
+        let path = data_dir(root)?.join("autostart.json");
         match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
                 internal_problem("autostart.json is invalid; inspect it before changing the task")
@@ -363,14 +364,14 @@ $state=[int]$task.State; $enginePids=$null;
     }
 
     /// Advisory model-use lookup; never performs a Task Scheduler mutation.
-    pub(crate) fn bound_preset_id() -> HerdResult<Option<String>> {
-        Ok(read_binding()?.map(|binding| binding.preset_id))
+    pub(crate) fn bound_preset_id(root: &DataRoot) -> HerdResult<Option<String>> {
+        Ok(read_binding(root)?.map(|binding| binding.preset_id))
     }
 
     /// The bound preset's id and the launcher program the task runs, from
     /// the binding file. Asks no scheduler and changes nothing.
-    pub(crate) fn bound_launcher() -> HerdResult<Option<(String, String)>> {
-        Ok(read_binding()?.map(|binding| (binding.preset_id, binding.exe_path)))
+    pub(crate) fn bound_launcher(root: &DataRoot) -> HerdResult<Option<(String, String)>> {
+        Ok(read_binding(root)?.map(|binding| (binding.preset_id, binding.exe_path)))
     }
 
     /// The process of the one running instance of Herd's own task: the
@@ -390,7 +391,7 @@ $state=[int]$task.State; $enginePids=$null;
 
     /// `task_engine` for the registered task, read within `timeout`, which
     /// bounds the identity read and the scheduler's together. Changes nothing.
-    pub(crate) fn owned_task_engine(timeout: Duration) -> HerdResult<Option<u32>> {
+    pub(crate) fn owned_task_engine(root: &DataRoot, timeout: Duration) -> HerdResult<Option<u32>> {
         let deadline = Instant::now() + timeout;
         let identity = identity_within(timeout)?;
         let name = task_name(&identity.username)?;
@@ -399,7 +400,7 @@ $state=[int]$task.State; $enginePids=$null;
             return Err(internal_problem("cannot read the task's running instance"));
         }
         let info = query_with(&name, left, true)?;
-        let binding = read_binding()?;
+        let binding = read_binding(root)?;
         task_engine(&info, binding.as_ref(), &identity)
     }
 
@@ -425,16 +426,17 @@ $state=[int]$task.State; $enginePids=$null;
         Err(internal_problem(&format!("schtasks failed with exit code {:?}; check Task Scheduler permissions and the task configuration", output.status.code())))
     }
 
-    fn snapshot() -> HerdResult<(Identity, String, TaskInfo, Option<Binding>)> {
+    fn snapshot(root: &DataRoot) -> HerdResult<(Identity, String, TaskInfo, Option<Binding>)> {
         let identity = identity()?;
         let name = task_name(&identity.username)?;
         let info = query(&name)?;
-        let binding = read_binding()?;
+        let binding = read_binding(root)?;
         Ok((identity, name, info, binding))
     }
 
-    pub(crate) async fn status() -> HerdResult<AutostartStatus> {
-        let (identity, name, info, binding) = blocking(snapshot).await?;
+    pub(crate) async fn status(root: &DataRoot) -> HerdResult<AutostartStatus> {
+        let root = root.clone();
+        let (identity, name, info, binding) = blocking(move || snapshot(&root)).await?;
         if info.exists
             && !binding
                 .as_ref()
@@ -462,8 +464,8 @@ $state=[int]$task.State; $enginePids=$null;
         })
     }
 
-    fn default_preset() -> HerdResult<Preset> {
-        let store = presets::list_presets_readonly()?;
+    fn default_preset(root: &DataRoot) -> HerdResult<Preset> {
+        let store = presets::list_presets_readonly(root)?;
         let id = store
             .default_id
             .ok_or_else(|| HerdError::validation("Windows auto-start: choose a default preset in Herd before enabling auto-start.".into()))?;
@@ -474,8 +476,8 @@ $state=[int]$task.State; $enginePids=$null;
             .ok_or_else(|| HerdError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Herd.".into()))
     }
 
-    fn install_binding(preset: &Preset) -> HerdResult<String> {
-        let (identity, name, before, previous_binding) = snapshot()?;
+    fn install_binding(root: &DataRoot, preset: &Preset) -> HerdResult<String> {
+        let (identity, name, before, previous_binding) = snapshot(root)?;
         if before.exists {
             if !previous_binding
                 .as_ref()
@@ -501,7 +503,7 @@ $state=[int]$task.State; $enginePids=$null;
         };
         let bytes = serde_json::to_vec_pretty(&binding)
             .map_err(|_| internal_problem("cannot serialize task binding"))?;
-        let directory = data_dir()?;
+        let directory = data_dir(root)?;
         fs::create_dir_all(&directory).map_err(|e| HerdError::io(&directory, e))?;
         let saved_xml = directory.join("autostart-task.xml");
         let previous_xml = match fs::read(&saved_xml) {
@@ -562,11 +564,13 @@ $state=[int]$task.State; $enginePids=$null;
 
     pub(crate) async fn install(state: &AppState) -> HerdResult<AutostartInstall> {
         let _mutation = MUTATION.lock().await;
+        let root = state.data_root.clone();
         let preset = tokio::time::timeout(
             Duration::from_secs(10),
-            blocking(|| {
-                let preset = default_preset()?;
+            blocking(move || {
+                let preset = default_preset(&root)?;
                 crate::net::validate_preset_for_autostart(
+                    &root,
                     &preset,
                     &preset.server_config(),
                 )?;
@@ -579,7 +583,8 @@ $state=[int]$task.State; $enginePids=$null;
         let taken =
             !herd_server && crate::commands::server::port_in_use(&preset.host, preset.port).await;
         let preset_name = preset.name.clone();
-        let name = blocking(move || install_binding(&preset)).await?;
+        let root = state.data_root.clone();
+        let name = blocking(move || install_binding(&root, &preset)).await?;
         let mut note = if herd_server || taken {
             format!("Installed without starting now: {}. It starts at your next sign-in. Stop the existing server first to run the task sooner.", if herd_server { "Herd's server is running" } else { "the preset endpoint is already in use" })
         } else {
@@ -589,7 +594,7 @@ $state=[int]$task.State; $enginePids=$null;
                 Err(error) => format!("Installed, but the immediate start request failed: {error}. The sign-in trigger remains installed; inspect Task Scheduler before retrying."),
             }
         };
-        let autostart = match status().await {
+        let autostart = match status(&state.data_root).await {
             Ok(status) => status,
             Err(_) => {
                 note.push_str(" Task status could not be refreshed; the task and its binding were saved. Refresh status to check its current state.");
@@ -646,8 +651,8 @@ $state=[int]$task.State; $enginePids=$null;
         })
     }
 
-    fn stop_owned() -> HerdResult<()> {
-        let (identity, name, info, binding) = snapshot()?;
+    fn stop_owned(root: &DataRoot) -> HerdResult<()> {
+        let (identity, name, info, binding) = snapshot(root)?;
         if !info.exists || !matches!(info.state, 2 | 4) {
             return Ok(());
         }
@@ -664,15 +669,18 @@ $state=[int]$task.State; $enginePids=$null;
         )
     }
 
-    pub(crate) async fn stop() -> HerdResult<()> {
+    pub(crate) async fn stop(root: &DataRoot) -> HerdResult<()> {
         let _mutation = MUTATION.lock().await;
-        blocking(stop_owned).await
+        let root = root.clone();
+        blocking(move || stop_owned(&root)).await
     }
 
-    pub(crate) async fn uninstall() -> HerdResult<AutostartStatus> {
+    pub(crate) async fn uninstall(root: &DataRoot) -> HerdResult<AutostartStatus> {
         let _mutation = MUTATION.lock().await;
-        blocking(|| {
-            let (identity, name, info, binding) = snapshot()?;
+        let blocking_root = root.clone();
+        blocking(move || {
+            let root = &blocking_root;
+            let (identity, name, info, binding) = snapshot(root)?;
             if info.exists {
                 if !binding
                     .as_ref()
@@ -692,7 +700,7 @@ $state=[int]$task.State; $enginePids=$null;
                     return Err(HerdError::conflict("Windows auto-start: task still exists after removal. Check Task Scheduler and try again.".into()));
                 }
             }
-            let directory = data_dir()?;
+            let directory = data_dir(root)?;
             for filename in ["autostart.json", "autostart-task.xml"] {
                 match fs::remove_file(directory.join(filename)) {
                     Ok(()) => {}
@@ -703,12 +711,35 @@ $state=[int]$task.State; $enginePids=$null;
             Ok(())
         })
         .await?;
-        status().await
+        status(root).await
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn the_binding_read_finds_a_planted_binding_under_a_fixed_root() {
+            let (dir, root) = crate::paths::root_tests::temp_root("root-task-binding");
+            let state = AppState::with_data_root(crate::Extensions::none(), root);
+            assert_eq!(bound_preset_id(&state.data_root).unwrap(), None);
+            let local = state.data_root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let binding = Binding {
+                task_name: "Herd fixture".into(),
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                exe_path: r"C:\Herd\herd.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            fs::write(local.join("autostart.json"), serde_json::to_vec_pretty(&binding).unwrap()).unwrap();
+            assert_eq!(bound_preset_id(&state.data_root).unwrap().as_deref(), Some("preset-1"));
+            assert_eq!(
+                bound_launcher(&state.data_root).unwrap(),
+                Some(("preset-1".into(), r"C:\Herd\herd.exe".into()))
+            );
+            assert_eq!(crate::paths::root_tests::files(dir.path()), ["local/autostart.json"]);
+        }
 
         #[test]
         fn native_account_principals_resolve_to_sid_without_accepting_another_user() {

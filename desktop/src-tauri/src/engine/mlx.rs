@@ -6,20 +6,21 @@ use super::{InferenceEngine, Readiness};
 use crate::commands::models::{CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::Provenance;
+use crate::paths::DataRoot;
 use crate::{HerdError, HerdResult};
 
 pub struct Mlx;
 
 /// A configured environment fails closed; without one, preserve mac/setup.zsh's path.
-pub fn try_venv_dir() -> HerdResult<Option<PathBuf>> {
-    let configured = crate::paths::configured()?.and_then(|paths| paths.venv_path);
+pub fn try_venv_dir(root: &DataRoot) -> HerdResult<Option<PathBuf>> {
+    let configured = crate::paths::configured(root)?.and_then(|paths| paths.venv_path);
     resolve_venv_dir(configured.map(PathBuf::from), dirs::home_dir())
 }
 
 /// The Python environment's `bin/python`, which must exist.
 #[cfg(target_os = "macos")]
-pub(crate) fn venv_python() -> HerdResult<PathBuf> {
-    let venv_python = try_venv_dir()?
+pub(crate) fn venv_python(root: &DataRoot) -> HerdResult<PathBuf> {
+    let venv_python = try_venv_dir(root)?
         .ok_or_else(|| HerdError::dependency(
             "MLX has no Python environment and Herd could not locate your home directory. Set the environment path in Settings.".into(),
         ))?
@@ -143,10 +144,11 @@ pub(super) fn advanced_catalog(python: &Path) -> HerdResult<super::advanced::Cat
 impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
-    fn resolve_launch(config: &ServerConfig, _options: ResolveOptions) -> HerdResult<Resolved> {
-        let venv_python = venv_python()?;
+    fn resolve_launch(config: &ServerConfig, options: ResolveOptions) -> HerdResult<Resolved> {
+        let root = &options.root;
+        let venv_python = venv_python(root)?;
 
-        let settings = crate::commands::settings::get_settings_sync()?;
+        let settings = crate::commands::settings::get_settings_sync(root)?;
         let (settings_extra, launch_extra) = super::mlx_options::split(
             settings.extra_args.as_deref(),
             config.extra_args.as_deref(),
@@ -194,7 +196,7 @@ impl InferenceEngine for Mlx {
             }
         }
         Ok(Resolved {
-            preset: crate::commands::presets::recorded_preset(config),
+            preset: crate::commands::presets::recorded_preset(root, config),
             engine: Self::KIND,
             program: venv_python,
             program_source: Some("MLX Python environment".into()),

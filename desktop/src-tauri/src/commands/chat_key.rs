@@ -7,6 +7,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::commands::server::ServerConfig;
+use crate::paths::DataRoot;
 use crate::{AppState, HerdError, HerdResult};
 
 /// What Copy API key did. It carries no key bytes.
@@ -59,32 +60,32 @@ fn passes_own_key(settings_extra: Option<&str>, launch: Option<&ServerConfig>) -
 /// (`managed`), or else the preset Herd's sign-in task is bound to, which is
 /// the preset that task launches.
 #[cfg(any(windows, target_os = "linux"))]
-fn running_launch(managed: Option<ServerConfig>) -> HerdResult<Option<ServerConfig>> {
+fn running_launch(root: &DataRoot, managed: Option<ServerConfig>) -> HerdResult<Option<ServerConfig>> {
     if managed.is_some() {
         return Ok(managed);
     }
-    let Some(id) = crate::commands::settings::autostart_bound_preset_id()? else { return Ok(None) };
-    let store = crate::commands::presets::list_presets_readonly()?;
+    let Some(id) = crate::commands::settings::autostart_bound_preset_id(root)? else { return Ok(None) };
+    let store = crate::commands::presets::list_presets_readonly(root)?;
     Ok(store.presets.into_iter().find(|preset| preset.id == id).map(|preset| preset.server_config()))
 }
 
 /// How the running server's key is read.
-type ReadKey = fn() -> HerdResult<Option<String>>;
+type ReadKey = fn(&DataRoot) -> HerdResult<Option<String>>;
 
 /// `(own_key, read)` for the running server: whether its launch passes its own
 /// key option, and how Herd's key file is read.
 #[cfg(any(windows, target_os = "linux"))]
-fn key_source(managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
-    let settings = crate::commands::settings::get_settings_sync()?;
-    let launch = running_launch(managed)?;
+fn key_source(root: &DataRoot, managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
+    let settings = crate::commands::settings::get_settings_sync(root)?;
+    let launch = running_launch(root, managed)?;
     let own_key = passes_own_key(settings.extra_args.as_deref(), launch.as_ref())?;
     Ok((own_key, crate::engine_key::read_existing_key))
 }
 
 /// MLX serves without an engine key, so there is none to copy.
 #[cfg(not(any(windows, target_os = "linux")))]
-fn key_source(_managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
-    fn no_key() -> HerdResult<Option<String>> {
+fn key_source(_root: &DataRoot, _managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
+    fn no_key(_root: &DataRoot) -> HerdResult<Option<String>> {
         Ok(None)
     }
     Ok((false, no_key))
@@ -97,9 +98,10 @@ fn key_source(_managed: Option<ServerConfig>) -> HerdResult<(bool, ReadKey)> {
 pub async fn copy_engine_key(app: AppHandle, state: State<'_, AppState>) -> HerdResult<CopyKeyStatus> {
     // The slot lock is released before any file is read.
     let managed = state.server.lock().await.current.as_ref().map(|server| server.config.clone());
+    let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
-        let (own_key, read) = key_source(managed)?;
-        copy_key_with(read, own_key, |key| {
+        let (own_key, read) = key_source(&root, managed)?;
+        copy_key_with(|| read(&root), own_key, |key| {
             app.clipboard()
                 .write_text(key)
                 .map_err(|_| HerdError::internal("Herd could not use the clipboard. Check clipboard access and try Copy API key again.".into()))

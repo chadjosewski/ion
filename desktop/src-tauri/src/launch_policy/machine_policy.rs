@@ -457,14 +457,16 @@ mod tests {
     }
     #[tokio::test]
     async fn the_machine_policy_applies_without_providers() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("the_machine_policy_applies_without_providers");
         fn refusing(_: &BTreeSet<String>) -> Option<Decision> { Some(crate::launch_policy::decision::missing_extension("example.other")) }
         let ext = Extensions { machine_policy: Some(refusing), ..Extensions::none() };
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        let d = crate::commands::server::check_config(&ext, config, Purpose::Check, None).await.unwrap();
+        let d = crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None).await.unwrap();
         assert!(d.is_refusal() && d.headline.contains("example.other"));
     }
     #[tokio::test]
     async fn starts_refuse_under_the_machine_policy_and_saves_skip_it() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("starts_refuse_under_the_machine_policy_and_saves_skip_it");
         use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
         fn refusing(_: &BTreeSet<String>) -> Option<Decision> { Some(crate::launch_policy::decision::missing_extension("example.other")) }
         let ext = Extensions { machine_policy: Some(refusing), ..Extensions::none() };
@@ -473,7 +475,7 @@ mod tests {
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let verdict = admit_by(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("example.other")), "a start with no providers is refused");
-        let save = crate::commands::server::check_config(&ext, config, Purpose::Save, None).await.unwrap();
+        let save = crate::commands::server::check_config(&ext, &root, config, Purpose::Save, None).await.unwrap();
         assert_eq!(save, Decision::admit(), "a save skips the machine policy, which never blocks saving");
     }
     fn panics(_: &BTreeSet<String>) -> Option<Decision> { panic!("conformance: machine policy panic") }
@@ -500,6 +502,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly");
         use crate::launch_policy::pipeline::{admit_staged, Request, Verdict};
         use crate::logging::RefusalStage;
         let ext = Extensions { machine_policy: Some(requires_example_policy), ..Extensions::none().with_admission(std::sync::Arc::new(TooNew)) };
@@ -510,7 +513,7 @@ mod tests {
         let (verdict, stage) = admit_staged(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("registered incorrectly")), "Start");
         assert!(matches!(stage, RefusalStage::Registration), "{stage:?}");
-        let check = crate::commands::server::check_config(&ext, config, Purpose::Check, None).await.unwrap();
+        let check = crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None).await.unwrap();
         assert!(check.headline.contains("registered incorrectly"), "Check: {check:?}");
     }
     #[test]

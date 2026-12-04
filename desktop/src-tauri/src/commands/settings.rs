@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tauri::State;
 
 use crate::commands::presets;
-use crate::paths::{self, PathSettings};
+use crate::paths::{self, DataRoot, PathSettings};
 use crate::state::AppState;
 use crate::{HerdError, HerdResult};
 
@@ -646,25 +646,25 @@ fn settings_from_text(text: Option<&str>, configured: Option<&PathSettings>) -> 
     Ok(settings)
 }
 
-fn settings_location() -> HerdResult<(PathBuf, Option<PathSettings>)> {
-    let configured = paths::configured()?;
+fn settings_location(root: &DataRoot) -> HerdResult<(PathBuf, Option<PathSettings>)> {
+    let configured = paths::configured(root)?;
     let path = match &configured {
         Some(configured) => PathBuf::from(&configured.settings_path),
-        None => paths::default_config_dir()?.join("settings.json"),
+        None => root.config_dir()?.join("settings.json"),
     };
     Ok((path, configured))
 }
 
-fn load_settings_internal() -> HerdResult<Settings> {
-    let (path, configured) = settings_location()?;
+fn load_settings_internal(root: &DataRoot) -> HerdResult<Settings> {
+    let (path, configured) = settings_location(root)?;
     load_settings_at(&path, configured.as_ref())
 }
 
 /// Saves and returns what the file then holds; the caller holds the storage guard.
-fn save_settings_internal(diagnostics: &mut SettingsDiagnostics, s: &Settings, drop_markers: &[String]) -> HerdResult<Settings> {
-    let (path, configured) = settings_location()?;
+fn save_settings_internal(root: &DataRoot, diagnostics: &mut SettingsDiagnostics, s: &Settings, drop_markers: &[String]) -> HerdResult<Settings> {
+    let (path, configured) = settings_location(root)?;
     if configured.is_none() {
-        let dir = paths::default_config_dir()?;
+        let dir = root.config_dir()?;
         fs::create_dir_all(&dir).map_err(|e| HerdError::io(&dir, e))?;
     }
     save_and_reload_at(diagnostics, &path, configured.as_ref(), s, drop_markers)
@@ -743,11 +743,11 @@ fn rewrite_markers_at(
     herd_defaults_at(path, configured)
 }
 
-fn rewrite_markers(rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>) -> HerdResult<HerdDefaults> {
+fn rewrite_markers(root: &DataRoot, rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>) -> HerdResult<HerdDefaults> {
     with_settings_storage(|diagnostics| {
-        let (path, configured) = settings_location()?;
+        let (path, configured) = settings_location(root)?;
         if configured.is_none() {
-            let dir = paths::default_config_dir()?;
+            let dir = root.config_dir()?;
             fs::create_dir_all(&dir).map_err(|e| HerdError::io(&dir, e))?;
         }
         rewrite_markers_at(diagnostics, &path, configured.is_some(), rewrite)
@@ -801,21 +801,37 @@ mod extension_tests {
     }
 }
 
+#[cfg(test)]
+mod data_root_tests {
+    use crate::paths::root_tests::{files, temp_root};
+
+    #[test]
+    fn settings_save_under_a_fixed_root() {
+        let (dir, root) = temp_root("root-settings");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let settings = super::Settings { default_port: 8123, ..super::Settings::default() };
+        super::with_settings_storage(|diagnostics| super::save_settings_internal(&state.data_root, diagnostics, &settings, &[])).unwrap();
+        assert_eq!(super::get_settings_sync(&state.data_root).unwrap().default_port, 8123);
+        assert_eq!(files(dir.path()), ["config/settings.json"]);
+    }
+}
+
 // ========================================================================
 // Settings commands
 // ========================================================================
 
-pub fn get_settings_sync() -> HerdResult<Settings> {
+pub fn get_settings_sync(root: &DataRoot) -> HerdResult<Settings> {
     let _storage = paths::storage_mutex().lock()
         .map_err(storage_lock_error)?;
-    load_settings_internal()
+    load_settings_internal(root)
 }
 
 /// The desktop's settings load recovers corrupt data and records Herd defaults.
 #[tauri::command]
-pub async fn get_settings() -> HerdResult<Settings> {
-    blocking(|| with_settings_storage(|diagnostics| {
-        let (path, configured) = settings_location()?;
+pub async fn get_settings(state: State<'_, AppState>) -> HerdResult<Settings> {
+    let root = state.data_root.clone();
+    blocking(move || with_settings_storage(|diagnostics| {
+        let (path, configured) = settings_location(&root)?;
         prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
         load_settings_at(&path, configured.as_ref())
     })).await
@@ -829,8 +845,9 @@ pub async fn get_settings() -> HerdResult<Settings> {
 /// the ids it did not send.
 #[tauri::command]
 pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: State<'_, AppState>) -> HerdResult<Settings> {
+    let root = state.data_root.clone();
     let saved = blocking(move || with_settings_storage(|diagnostics| {
-        save_settings_internal(diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())
+        save_settings_internal(&root, diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())
     })).await;
     forget_sign_in_after(saved, |_| true, &state.sign_in)
 }
@@ -850,9 +867,10 @@ fn forget_sign_in_after<T>(
 }
 
 #[tauri::command]
-pub async fn get_herd_defaults() -> HerdResult<HerdDefaults> {
-    blocking(|| with_settings_storage(|diagnostics| {
-        let (path, configured) = settings_location()?;
+pub async fn get_herd_defaults(state: State<'_, AppState>) -> HerdResult<HerdDefaults> {
+    let root = state.data_root.clone();
+    blocking(move || with_settings_storage(|diagnostics| {
+        let (path, configured) = settings_location(&root)?;
         prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
         herd_defaults_at(&path, configured.is_some())
     })).await
@@ -860,19 +878,22 @@ pub async fn get_herd_defaults() -> HerdResult<HerdDefaults> {
 
 /// Keep: the field's current value becomes the user's; its value is unchanged.
 #[tauri::command]
-pub async fn keep_setting_value(field: String) -> HerdResult<HerdDefaults> {
-    blocking(move || rewrite_markers(|text| kept_document(text, &field))).await
+pub async fn keep_setting_value(state: State<'_, AppState>, field: String) -> HerdResult<HerdDefaults> {
+    let root = state.data_root.clone();
+    blocking(move || rewrite_markers(&root, |text| kept_document(text, &field))).await
 }
 
 /// Use Herd default: the field gets this platform's shipped value back.
 #[tauri::command]
-pub async fn use_herd_default(field: String) -> HerdResult<HerdDefaults> {
-    blocking(move || rewrite_markers(|text| restored_document(text, &field))).await
+pub async fn use_herd_default(state: State<'_, AppState>, field: String) -> HerdResult<HerdDefaults> {
+    let root = state.data_root.clone();
+    blocking(move || rewrite_markers(&root, |text| restored_document(text, &field))).await
 }
 
 #[tauri::command]
-pub async fn dismiss_defaults_notice() -> HerdResult<HerdDefaults> {
-    blocking(|| rewrite_markers(dismissed_document)).await
+pub async fn dismiss_defaults_notice(state: State<'_, AppState>) -> HerdResult<HerdDefaults> {
+    let root = state.data_root.clone();
+    blocking(move || rewrite_markers(&root, dismissed_document)).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> HerdResult<T> + Send + 'static) -> HerdResult<T> {
@@ -881,29 +902,30 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> HerdResult<T> + Send
 }
 
 /// Does not access the selected model directory, so an offline share remains editable.
-fn get_paths_internal() -> HerdResult<PathSettings> {
-    if let Some(configured) = paths::configured()? {
+fn get_paths_internal(root: &DataRoot) -> HerdResult<PathSettings> {
+    if let Some(configured) = paths::configured(root)? {
         return Ok(configured);
     }
     let home = dirs::home_dir().ok_or_else(|| HerdError::internal("The home directory is unavailable. Check your user profile and reopen Herd.".into()))?;
-    let defaults = paths::default_config_dir()?;
+    let defaults = root.config_dir()?;
     // Preserve first-run creation of the fixed bootstrap parent only.
     fs::create_dir_all(&defaults).map_err(|e| HerdError::io(&defaults, e))?;
     Ok(PathSettings {
         models_dir: home.join("models").to_string_lossy().into_owned(),
         venv_path: None,
-        llama_server_path: load_settings_internal()?.llama_server_path,
+        llama_server_path: load_settings_internal(root)?.llama_server_path,
         presets_path: defaults.join("presets.json").to_string_lossy().into_owned(),
         settings_path: defaults.join("settings.json").to_string_lossy().into_owned(),
     })
 }
 
 #[tauri::command]
-pub async fn get_paths() -> HerdResult<PathSettings> {
-    blocking(|| {
+pub async fn get_paths(state: State<'_, AppState>) -> HerdResult<PathSettings> {
+    let root = state.data_root.clone();
+    blocking(move || {
         let _storage = paths::storage_mutex().lock()
             .map_err(storage_lock_error)?;
-        get_paths_internal()
+        get_paths_internal(&root)
     }).await
 }
 
@@ -923,17 +945,18 @@ fn unused_engine_path_in(text: Option<&str>, configured: &PathSettings) -> HerdR
 
 /// `unused_engine_path_at` for the files in use, read under the storage lock
 /// like `get_settings_sync`. The caller must not hold the lock.
-pub(crate) fn unused_engine_path_sync() -> HerdResult<Option<String>> {
+pub(crate) fn unused_engine_path_sync(root: &DataRoot) -> HerdResult<Option<String>> {
     let _storage = paths::storage_mutex().lock()
         .map_err(storage_lock_error)?;
-    let configured = paths::configured()?;
-    unused_engine_path_at(&paths::settings_path()?, configured.as_ref())
+    let configured = paths::configured(root)?;
+    unused_engine_path_at(&paths::settings_path(root)?, configured.as_ref())
 }
 
 /// What `unused_engine_path_at` finds; Settings offers Save paths to adopt it.
 #[tauri::command]
-pub async fn get_unused_engine_path() -> HerdResult<Option<String>> {
-    blocking(unused_engine_path_sync).await
+pub async fn get_unused_engine_path(state: State<'_, AppState>) -> HerdResult<Option<String>> {
+    let root = state.data_root.clone();
+    blocking(move || unused_engine_path_sync(&root)).await
 }
 
 /// Removes only the `llama_server_path` entry from settings.json, and only
@@ -963,12 +986,13 @@ fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, 
 /// Forget stored path: the explicit removal of the engine path the notice
 /// names. A Save never removes or changes it.
 #[tauri::command]
-pub async fn forget_unused_engine_path(stored: String) -> HerdResult<()> {
+pub async fn forget_unused_engine_path(state: State<'_, AppState>, stored: String) -> HerdResult<()> {
+    let root = state.data_root.clone();
     blocking(move || {
         let _storage = paths::storage_mutex().lock()
             .map_err(storage_lock_error)?;
-        let configured = paths::configured()?;
-        forget_unused_engine_path_at(&paths::settings_path()?, configured.as_ref(), &stored)
+        let configured = paths::configured(&root)?;
+        forget_unused_engine_path_at(&paths::settings_path(&root)?, configured.as_ref(), &stored)
     }).await
 }
 
@@ -985,6 +1009,7 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: S
     if state.server.lock().await.start_blocker().is_some() {
         return Err(HerdError::conflict("Stop the server before changing paths.".into()));
     }
+    let root = state.data_root.clone();
     let update = blocking(move || {
         // Keep admission locked even if the invoking window disappears during I/O.
         let _admission = admission;
@@ -993,23 +1018,24 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: S
         if crate::commands::models::any_download_active() {
             return Err(HerdError::conflict("Wait for downloads to finish before changing paths.".into()));
         }
-        let paths = crate::paths::validate_paths(paths)?;
-        if !confirm_migration && crate::paths::migration_required(&paths)? {
+        let paths = crate::paths::validate_paths(&root, paths)?;
+        if !confirm_migration && crate::paths::migration_required(&root, &paths)? {
             return Ok(PathsUpdate::ConfirmMigration { paths });
         }
-        Ok(PathsUpdate::Saved { paths: crate::paths::save_paths(paths)? })
+        Ok(PathsUpdate::Saved { paths: crate::paths::save_paths(&root, paths)? })
     }).await;
     forget_sign_in_after(update, |update| matches!(update, PathsUpdate::Saved { .. }), &state.sign_in)
 }
 
 #[tauri::command]
-pub async fn get_environment_info() -> HerdResult<EnvironmentInfo> {
-    blocking(|| {
+pub async fn get_environment_info(state: State<'_, AppState>) -> HerdResult<EnvironmentInfo> {
+    let root = state.data_root.clone();
+    blocking(move || {
         let log_dir = crate::logging::log_dir().to_string_lossy().into_owned();
         let file_log = crate::logging::file_log();
         let _storage = paths::storage_mutex().lock()
             .map_err(storage_lock_error)?;
-        let paths = get_paths_internal()?;
+        let paths = get_paths_internal(&root)?;
         #[cfg(target_os = "macos")]
         let venv_path = paths.venv_path.clone().or_else(|| dirs::home_dir()
             .map(|h| h.join("traveller-referee-env").to_string_lossy().into_owned()));
@@ -1018,7 +1044,7 @@ pub async fn get_environment_info() -> HerdResult<EnvironmentInfo> {
         #[cfg(target_os = "macos")]
         let llama_server_path = None;
         #[cfg(not(target_os = "macos"))]
-        let llama_server_path = crate::engine::llamacpp::find_llama_server(paths.llama_server_path.as_deref())
+        let llama_server_path = crate::engine::llamacpp::find_llama_server(&root, paths.llama_server_path.as_deref())
             .map(|p| p.to_string_lossy().into_owned());
         Ok(EnvironmentInfo {
             models_dir: paths.models_dir,
@@ -1103,8 +1129,9 @@ pub async fn clear_hf_token() -> HerdResult<crate::hf_auth::AuthStatus> {
 }
 
 #[tauri::command]
-pub async fn clear_all_presets() -> HerdResult<()> {
-    blocking(presets::clear_store).await
+pub async fn clear_all_presets(state: State<'_, AppState>) -> HerdResult<()> {
+    let root = state.data_root.clone();
+    blocking(move || presets::clear_store(&root)).await
 }
 
 // ========================================================================
@@ -1118,7 +1145,7 @@ pub async fn clear_all_presets() -> HerdResult<()> {
 pub async fn get_autostart_status(state: State<'_, AppState>) -> HerdResult<AutostartStatus> {
     #[cfg(windows)]
     {
-        let mut status = autostart_status().await?;
+        let mut status = autostart_status(&state.data_root).await?;
         if state.server.lock().await.snapshot().phase != crate::state::ServerPhase::Stopped {
             status.loaded = false;
         }
@@ -1126,8 +1153,7 @@ pub async fn get_autostart_status(state: State<'_, AppState>) -> HerdResult<Auto
     }
     #[cfg(not(windows))]
     {
-        let _ = state;
-        autostart_status().await
+        autostart_status(&state.data_root).await
     }
 }
 
@@ -1138,34 +1164,36 @@ pub async fn install_autostart(
 ) -> HerdResult<AutostartInstall> {
     // Every platform applies the persisted bind confirmation before writing or
     // registering an auto-start job. Every launcher repeats it at sign-in.
-    let config = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
-        let store = presets::list_presets_readonly()?;
+    let root = state.data_root.clone();
+    let config = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(move || {
+        let store = presets::list_presets_readonly(&root)?;
         let id = store.default_id.ok_or_else(|| HerdError::not_found("There is no default preset. Set a default preset before installing auto-start.".into()))?;
         let preset = store.presets.into_iter().find(|preset| preset.id == id)
             .ok_or_else(|| HerdError::not_found("The default preset is missing. Choose an existing preset as the default and try again.".into()))?;
         let config = preset.server_config();
-        crate::net::validate_preset_for_autostart(&preset, &config)?;
+        crate::net::validate_preset_for_autostart(&root, &preset, &config)?;
         Ok(config)
     })).await.map_err(|_| HerdError::internal("The auto-start bind check timed out. Check that the presets file is accessible and try again.".into()))??;
     // Outside the timeout above: a check may take PREPARE_TIMEOUT plus PROVIDER_TIMEOUT.
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();
-    if let Some(decision) = blocking(move || crate::commands::server::save_gate(&handle, &ext, &config)).await? {
-        return Ok(refused_install(decision, autostart_status().await));
+    let root = state.data_root.clone();
+    if let Some(decision) = blocking(move || crate::commands::server::save_gate(&handle, &ext, &root, &config)).await? {
+        return Ok(refused_install(decision, autostart_status(&state.data_root).await));
     }
     install_autostart_impl(&state, confirm_conflict).await
 }
 
 #[tauri::command]
-pub async fn uninstall_autostart() -> HerdResult<AutostartStatus> {
-    uninstall_autostart_impl().await
+pub async fn uninstall_autostart(state: State<'_, AppState>) -> HerdResult<AutostartStatus> {
+    uninstall_autostart_impl(&state.data_root).await
 }
 
 /// Stop the auto-start job's server. It stays installed, so it starts again
 /// at the next login.
 #[tauri::command]
-pub async fn stop_autostart_server() -> HerdResult<()> {
-    stop_autostart_impl().await
+pub async fn stop_autostart_server(state: State<'_, AppState>) -> HerdResult<()> {
+    stop_autostart_impl(&state.data_root).await
 }
 
 /// Bytes read from the end of the auto-start log; it rotates at 10 MiB.
@@ -1175,8 +1203,8 @@ const AUTOSTART_LOG_LINES: usize = 500;
 /// The last lines of the preset launcher's log (its engine's output too).
 /// Read-only; a missing log is no lines, and a non-regular file is refused.
 #[tauri::command]
-pub async fn read_autostart_log() -> HerdResult<Vec<String>> {
-    let path = crate::paths::local_data_dir()?.join("logs").join("autostart.log");
+pub async fn read_autostart_log(state: State<'_, AppState>) -> HerdResult<Vec<String>> {
+    let path = state.data_root.local_data_dir()?.join("logs").join("autostart.log");
     tokio::task::spawn_blocking(move || read_log_tail(&path, AUTOSTART_LOG_TAIL, AUTOSTART_LOG_LINES))
         .await
         .map_err(|_| HerdError::internal("Reading the auto-start log stopped. Restart Herd and try again.".into()))?
@@ -1211,21 +1239,21 @@ fn read_log_tail(path: &std::path::Path, bytes: u64, lines: usize) -> HerdResult
 /// The preset launcher is the native main PID, while its engine owns the socket,
 /// so Linux matches the listening socket's owner to the owned unit's cgroup.
 /// macOS has no equivalent proof yet and reports no auto-start server.
-pub(crate) async fn autostart_serving(peer: SocketAddr) -> Option<AutostartServer> {
+pub(crate) async fn autostart_serving(root: &DataRoot, peer: SocketAddr) -> Option<AutostartServer> {
     #[cfg(target_os = "linux")]
     {
-        crate::unix_autostart::serving(peer).await
+        crate::unix_autostart::serving(root, peer).await
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = peer;
+        let _ = (root, peer);
         None
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
-    crate::unix_autostart::status().await
+pub(crate) async fn autostart_status(root: &DataRoot) -> HerdResult<AutostartStatus> {
+    crate::unix_autostart::status(root).await
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1234,23 +1262,23 @@ async fn install_autostart_impl(state: &AppState, confirm_conflict: bool) -> Her
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
-    crate::unix_autostart::uninstall().await
+async fn uninstall_autostart_impl(root: &DataRoot) -> HerdResult<AutostartStatus> {
+    crate::unix_autostart::uninstall(root).await
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn stop_autostart_impl() -> HerdResult<()> {
-    crate::unix_autostart::stop().await
+pub(crate) async fn stop_autostart_impl(root: &DataRoot) -> HerdResult<()> {
+    crate::unix_autostart::stop(root).await
 }
 
 /// Read-only advisory reference lookup; no service-manager calls or side effects.
-pub(crate) fn autostart_bound_preset_id() -> HerdResult<Option<String>> {
+pub(crate) fn autostart_bound_preset_id(root: &DataRoot) -> HerdResult<Option<String>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    { crate::unix_autostart::bound_preset_id() }
+    { crate::unix_autostart::bound_preset_id(root) }
     #[cfg(windows)]
-    { crate::task::windows::bound_preset_id() }
+    { crate::task::windows::bound_preset_id(root) }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    Ok(None)
+    { let _ = root; Ok(None) }
 }
 
 /// Legacy definitions contain a model path. New definitions contain only the
@@ -1559,8 +1587,8 @@ pub(crate) mod unit {
 // ------------------------------------------------------------------------
 
 #[cfg(windows)]
-pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
-    crate::task::windows::status().await
+pub(crate) async fn autostart_status(root: &DataRoot) -> HerdResult<AutostartStatus> {
+    crate::task::windows::status(root).await
 }
 
 #[cfg(windows)]
@@ -1569,18 +1597,18 @@ async fn install_autostart_impl(state: &AppState, _confirm_conflict: bool) -> He
 }
 
 #[cfg(windows)]
-async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
-    crate::task::windows::uninstall().await
+async fn uninstall_autostart_impl(root: &DataRoot) -> HerdResult<AutostartStatus> {
+    crate::task::windows::uninstall(root).await
 }
 
 #[cfg(windows)]
-async fn stop_autostart_impl() -> HerdResult<()> {
-    crate::task::windows::stop().await
+pub(crate) async fn stop_autostart_impl(root: &DataRoot) -> HerdResult<()> {
+    crate::task::windows::stop(root).await
 }
 
 // Other platforms: not supported.
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub(crate) async fn autostart_status() -> HerdResult<AutostartStatus> {
+pub(crate) async fn autostart_status(_root: &DataRoot) -> HerdResult<AutostartStatus> {
     Ok(AutostartStatus {
         kind: "unsupported".into(),
         installed: false,
@@ -1606,12 +1634,12 @@ async fn install_autostart_impl(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
-    autostart_status().await
+async fn uninstall_autostart_impl(root: &DataRoot) -> HerdResult<AutostartStatus> {
+    autostart_status(root).await
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-async fn stop_autostart_impl() -> HerdResult<()> {
+pub(crate) async fn stop_autostart_impl(_root: &DataRoot) -> HerdResult<()> {
     Err(HerdError::validation(
         "Auto-start is not supported on this platform. Stop the server from Home.".into(),
     ))
@@ -2192,7 +2220,7 @@ mod tests {
     fn a_save_drops_the_kept_sign_in_answer_and_a_refused_one_keeps_it() {
         use crate::commands::server::sign_in::{Proof, SignIn};
         fn kept_after<T>(update: crate::HerdResult<T>, saved: impl FnOnce(&T) -> bool, answer: Option<Proof>) -> Option<Proof> {
-            let sign_in = SignIn::System { proof: std::sync::Mutex::new(answer), asking: tokio::sync::Mutex::new(()) };
+            let sign_in = SignIn::System { root: crate::paths::root_tests::fixed(std::path::Path::new("herd-test-unused")), proof: std::sync::Mutex::new(answer), asking: tokio::sync::Mutex::new(()) };
             let _ = super::forget_sign_in_after(update, saved, &sign_in);
             match &sign_in {
                 SignIn::System { proof, .. } => *proof.lock().unwrap(),

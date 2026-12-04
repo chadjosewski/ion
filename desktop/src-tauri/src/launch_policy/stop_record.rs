@@ -61,8 +61,8 @@ impl From<StoredPolicyStop> for PolicyStop {
 }
 
 /// Where the record lives.
-pub(crate) fn record_path() -> HerdResult<PathBuf> {
-    Ok(crate::paths::local_data_dir()?.join(STOP_RECORD))
+pub(crate) fn record_path(root: &crate::paths::DataRoot) -> HerdResult<PathBuf> {
+    Ok(root.local_data_dir()?.join(STOP_RECORD))
 }
 
 /// The record at `path`, or None when nothing is there. Every other read or
@@ -183,6 +183,18 @@ mod tests {
         }
         let stop = PolicyStop { version: 1, fingerprint: settings, stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
         assert!(matches!(latch(Ok(Some(stop)), &launch_fingerprint(&with(Provenance::HerdDefault), &none, &none)), Latch::Stopped(_)));
+    }
+
+    #[test]
+    fn a_stop_record_lands_under_a_fixed_root() {
+        let (dir, root) = crate::paths::root_tests::temp_root("root-stop-record");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let path = record_path(&state.data_root).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        write_at(&path, &stop).unwrap();
+        assert_eq!(read_at(&path), Ok(Some(stop)));
+        assert_eq!(crate::paths::root_tests::files(dir.path()), ["local/policy-stop.json"]);
     }
 
     #[test]

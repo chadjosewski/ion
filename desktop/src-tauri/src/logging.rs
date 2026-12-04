@@ -151,7 +151,7 @@ enum Platform {
 }
 
 /// `%LOCALAPPDATA%` when it is set to an absolute path, else the Local
-/// AppData known folder, which is where `paths::local_data_dir` keeps
+/// AppData known folder, which is where `DataRoot::KnownFolders` keeps
 /// `autostart.log`. An unset or relative variable no longer disables the
 /// file log. The variable still wins when set, so a deliberately overridden
 /// environment, as tests use, keeps its own folder.
@@ -165,6 +165,9 @@ fn windows_local_root(
 }
 
 fn default_log_dir() -> PathBuf {
+    if std::env::var_os("HERD_DENY_KNOWN_FOLDERS").is_some_and(|v| v == "1") {
+        panic!("herd: known-folder lookup denied (HERD_DENY_KNOWN_FOLDERS=1)");
+    }
     if cfg!(windows) {
         let local = windows_local_root(
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from),

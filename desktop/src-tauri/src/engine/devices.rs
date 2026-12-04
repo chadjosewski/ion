@@ -220,15 +220,18 @@ pub(super) fn qualified_tensor_split(bin: &Path) -> HerdResult<bool> {
 }
 
 #[tauri::command]
-pub(crate) async fn get_engine_devices() -> HerdResult<EngineDevices> {
+pub(crate) async fn get_engine_devices(state: tauri::State<'_, crate::AppState>) -> HerdResult<EngineDevices> {
     #[cfg(target_os = "macos")]
     {
+        let _ = state;
         Err(error("Engine device selection is unavailable for MLX. Use MLX's automatic device placement."))
     }
     #[cfg(not(target_os = "macos"))]
-    tokio::task::spawn_blocking(|| {
-        let settings = crate::commands::settings::get_settings_sync()?;
-        let binary = super::llamacpp::resolve_llama_server(settings.llama_server_path.as_deref())?;
+    let root = state.data_root.clone();
+    #[cfg(not(target_os = "macos"))]
+    tokio::task::spawn_blocking(move || {
+        let settings = crate::commands::settings::get_settings_sync(&root)?;
+        let binary = super::llamacpp::resolve_llama_server(&root, settings.llama_server_path.as_deref())?;
         probe(&binary.path, &[], None, Duration::from_secs(5))
     })
     .await

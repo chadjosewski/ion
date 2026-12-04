@@ -16,6 +16,7 @@ use tracing::Level;
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
+use crate::paths::DataRoot;
 use crate::launch_policy::pipeline::{self, Request, Verdict};
 #[cfg(all(test, unix))]
 use crate::launch_policy::pipeline::Admitted;
@@ -151,6 +152,7 @@ pub async fn check_server_status(
     // Herd's own server is not the auto-start job: skip the lookup.
     let managed = state.server.lock().await.snapshot();
     probe_server(
+        &state.data_root,
         host,
         port,
         managed.phase == ServerPhase::Stopped,
@@ -172,6 +174,7 @@ pub(crate) fn managed_probe_matches(managed: &ServerState, host: &str, port: u16
 /// The probe behind `check_server_status`. `find_autostart` looks up whether
 /// Herd's auto-start job is the server answering.
 pub(crate) async fn probe_server(
+    root: &DataRoot,
     host: String,
     port: u16,
     find_autostart: bool,
@@ -179,7 +182,7 @@ pub(crate) async fn probe_server(
 ) -> HerdResult<ServerStatus> {
     #[cfg(windows)]
     if let Some(slot) = managed {
-        if let Some(reply) = windows_probe::probe(&host, port, slot).await {
+        if let Some(reply) = windows_probe::probe(root, &host, port, slot).await {
             let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
             let model_id = if (200..300).contains(&reply.status) {
                 model_id_from_bytes(&reply.body)?
@@ -196,7 +199,7 @@ pub(crate) async fn probe_server(
     }
     #[cfg(target_os = "linux")]
     if let Some(slot) = managed {
-        if let Some(reply) = linux_probe::probe(&host, port, slot).await {
+        if let Some(reply) = linux_probe::probe(root, &host, port, slot).await {
             let running = (200..300).contains(&reply.status) || matches!(reply.status, 401 | 403);
             let model_id = if (200..300).contains(&reply.status) {
                 model_id_from_bytes(&reply.body)?
@@ -212,17 +215,18 @@ pub(crate) async fn probe_server(
         }
     }
     #[cfg(target_os = "macos")]
-    { probe_mlx_server(host, port, find_autostart, managed).await }
+    { probe_mlx_server(root, host, port, find_autostart, managed).await }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = managed;
     // A failed ownership proof never falls back to a reconnect carrying a key.
     // Public 401/403 responses still identify a running protected endpoint.
     #[cfg(not(target_os = "macos"))]
-    probe_server_public(host, port, find_autostart).await
+    probe_server_public(root, host, port, find_autostart).await
 }
 
 #[cfg(target_os = "macos")]
 async fn probe_mlx_server(
+    root: &DataRoot,
     host: String,
     port: u16,
     find_autostart: bool,
@@ -257,6 +261,7 @@ async fn probe_mlx_server(
         None
     };
     let mut status = probe_server_public_with_model(
+        root,
         host.clone(),
         port,
         find_autostart,
@@ -290,14 +295,16 @@ fn same_mlx_model_generation(
 
 #[cfg(any(not(target_os = "macos"), test))]
 async fn probe_server_public(
+    root: &DataRoot,
     host: String,
     port: u16,
     find_autostart: bool,
 ) -> HerdResult<ServerStatus> {
-    probe_server_public_with_model(host, port, find_autostart, None, None).await
+    probe_server_public_with_model(root, host, port, find_autostart, None, None).await
 }
 
 async fn probe_server_public_with_model(
+    root: &DataRoot,
     host: String,
     port: u16,
     find_autostart: bool,
@@ -328,7 +335,7 @@ async fn probe_server_public_with_model(
             let code = response.status().as_u16();
             if code == 200 || code == 503 {
                 if let Some(peer) = autostart_peer(&host, port, response.remote_addr()) {
-                    if let Some(autostart) = autostart_serving(peer).await {
+                    if let Some(autostart) = autostart_serving(root, peer).await {
                         // 503 while the model loads: not serving yet.
                         return Ok(ServerStatus {
                             running: code == 200,
@@ -392,7 +399,7 @@ async fn probe_server_public_with_model(
 
     // The job serves this machine only.
     let autostart = if let Some(peer) = peer.filter(|_| find_autostart) {
-        autostart_serving(peer).await
+        autostart_serving(root, peer).await
     } else {
         None
     };
@@ -465,8 +472,9 @@ pub async fn start_server(
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
     let guard_config = config.clone();
+    let guard_root = state.data_root.clone();
     let decision = tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || {
-        crate::net::validate_launch(&guard_config, confirmed.unwrap_or(false))
+        crate::net::validate_launch(&guard_root, &guard_config, confirmed.unwrap_or(false))
     }))
     .await
     .map_err(|_| HerdError::upstream("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into(), true))?
@@ -487,8 +495,9 @@ pub async fn start_server(
     // on the lock.
     let launch_config = config.clone();
     let want_grammar = state.extensions.wants_grammar();
+    let root = state.data_root.clone();
     let (_paths_stable, resolved) = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
-        let resolved = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start, want_grammar });
+        let resolved = ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root });
         (admission, resolved)
     }))
     .await
@@ -608,11 +617,12 @@ pub async fn start_server(
     drop(slot);
 
     if let Some(watches) = watches {
-        spawn_watch_stop(app.clone(), id, watches);
+        spawn_watch_stop(app.clone(), state.inner().clone(), id, watches);
     }
-    spawn_readiness_probe(app.clone(), state.server.clone(), id, config.clone());
+    spawn_readiness_probe(app.clone(), state.inner().clone(), id, config.clone());
     // The server has started, so a record that cannot be written costs only Home's memory of it.
-    let record = move || crate::commands::presets::record_last_used(&config, preset_id);
+    let root = state.data_root.clone();
+    let record = move || crate::commands::presets::record_last_used(&root, &config, preset_id);
     if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
         emit_server_log(&app, id, "stderr", line);
     }
@@ -663,7 +673,7 @@ async fn last_used_failure(limit: Duration, record: impl FnOnce() -> HerdResult<
 
 /// Stops server `id` for the first stop its watches ask for, or that Herd
 /// makes because one of them failed. Waiting holds no lock.
-fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
+fn spawn_watch_stop(app: AppHandle, state: AppState, id: u64, mut watches: WatchSet) {
     tokio::spawn(async move {
         let stop = watches
             .next_stop_with_warnings(|message| emit_server_log(&app, id, "stderr", message))
@@ -671,7 +681,6 @@ fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
         let Some(reason) = stop.map(|event| event.reason) else {
             return;
         };
-        let state = app.state::<AppState>();
         // A stop that gives up records why in the server state.
         let _ = stop_with(&app, &state, StopRequest::Policy { id, reason }).await;
     });
@@ -685,11 +694,12 @@ fn spawn_watch_stop(app: AppHandle, id: u64, mut watches: WatchSet) {
 /// admission providers it then admits without resolving the launch.
 pub(crate) async fn check_config(
     ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
     config: ServerConfig,
     purpose: Purpose,
     replacing: Option<ReplacedServer>,
 ) -> HerdResult<Decision> {
-    Ok(check_config_detailed(ext, config, purpose, replacing).await?.decision)
+    Ok(check_config_detailed(ext, root, config, purpose, replacing).await?.decision)
 }
 
 /// `check_config`, also returning what the desktop shows beside the
@@ -702,6 +712,7 @@ fn requires_placement_resolution(config: &ServerConfig, purpose: Purpose) -> boo
 
 pub(crate) async fn check_config_detailed(
     ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
     config: ServerConfig,
     purpose: Purpose,
     replacing: Option<ReplacedServer>,
@@ -718,14 +729,16 @@ pub(crate) async fn check_config_detailed(
     }
     if !ext.wants_grammar() && !requires_placement_resolution(&config, purpose) {
         if config.advanced.is_some() {
-            tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&config))
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || crate::engine::advanced::validate_saved(&root, &config))
                 .await.map_err(|e| HerdError::internal(format!("Option check stopped: {e}. Reopen Options and try again.")))??;
         }
         return Ok(pipeline::Checked::only(Decision::admit()));
     }
     let launch_config = config.clone();
+    let root = root.clone();
     let resolved = tokio::time::timeout(PREPARE_TIMEOUT, tokio::task::spawn_blocking(move || {
-        ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true })
+        ActiveEngine::resolve_launch(&launch_config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root })
     }))
     .await
     .map_err(|_| HerdError::upstream(PREPARE_TIMED_OUT.into(), true))?
@@ -750,13 +763,14 @@ pub(crate) fn blocking_save_decision(decision: Decision) -> Option<Decision> {
 pub(crate) fn save_gate(
     handle: &tokio::runtime::Handle,
     ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
     config: &ServerConfig,
 ) -> HerdResult<Option<Decision>> {
-    crate::engine::advanced::validate_saved(config)?;
+    crate::engine::advanced::validate_saved(root, config)?;
     if !ext.wants_grammar() {
         return Ok(None);
     }
-    match handle.block_on(check_config(ext, config.clone(), Purpose::Save, None)) {
+    match handle.block_on(check_config(ext, root, config.clone(), Purpose::Save, None)) {
         Ok(decision) => Ok(blocking_save_decision(decision)),
         Err(_) => {
             // A preparation error can contain paths or credentials. Keep the
@@ -806,6 +820,7 @@ pub(crate) fn replacement(
 /// read is no switch target. It only reads; nothing starts or stops.
 pub(crate) async fn check_launch_in(
     ext: &crate::launch_policy::Extensions,
+    root: &DataRoot,
     slot: &Mutex<ServerSlot>,
     setup: &setup::Setup,
     sign_in: &sign_in::SignIn,
@@ -818,11 +833,11 @@ pub(crate) async fn check_launch_in(
     } else {
         None
     };
-    if let Some(refusal) = setup.refusal(&config, slot, signed_in.as_ref()).await? {
+    if let Some(refusal) = setup.refusal(root, &config, slot, signed_in.as_ref()).await? {
         return Ok(pipeline::Checked::only(refusal).into());
     }
     let replacing = replacement(own, signed_in.as_ref());
-    Ok(check_config_detailed(ext, config, Purpose::Check, replacing).await?.into())
+    Ok(check_config_detailed(ext, root, config, Purpose::Check, replacing).await?.into())
 }
 
 /// What starting `config` would decide, for the UI to show while the user
@@ -837,6 +852,7 @@ pub async fn check_launch(
 ) -> HerdResult<LaunchCheck> {
     check_launch_in(
         &state.extensions,
+        &state.data_root,
         &state.server,
         &state.setup,
         &state.sign_in,
@@ -884,7 +900,7 @@ pub(crate) async fn sign_in_server_in(
 /// free. Refused while Herd's own server is in its slot.
 #[tauri::command]
 pub async fn stop_sign_in_server(state: State<'_, AppState>) -> HerdResult<()> {
-    stop_sign_in_server_in(&state.server, &state.sign_in, sign_in::stop).await
+    stop_sign_in_server_in(&state.server, &state.sign_in, |sign_in| sign_in::stop(&state.data_root, sign_in)).await
 }
 
 /// `stop_sign_in_server` for `slot` and `sign_in`, ending the task with
@@ -986,11 +1002,11 @@ impl EngineReads {
 /// The engine program a launch would run now, as its path, size and
 /// modification time, so that a new build in its place checks launches
 /// again; None when it cannot be found or read.
-fn engine_revision() -> Option<String> {
+fn engine_revision(root: &DataRoot) -> Option<String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let settings = crate::commands::settings::get_settings_sync().ok()?;
-        let path = crate::engine::llamacpp::find_llama_server(settings.llama_server_path.as_deref())?;
+        let settings = crate::commands::settings::get_settings_sync(root).ok()?;
+        let path = crate::engine::llamacpp::find_llama_server(root, settings.llama_server_path.as_deref())?;
         let metadata = std::fs::metadata(&path).ok()?;
         let modified = metadata.modified().ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
@@ -999,6 +1015,7 @@ fn engine_revision() -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = root;
         None
     }
 }
@@ -1028,7 +1045,8 @@ pub(crate) async fn launch_recheck_by(
 #[tauri::command]
 pub async fn launch_recheck(state: State<'_, AppState>) -> HerdResult<LaunchRecheck> {
     let deadline = tokio::time::Instant::now() + pipeline::TOKEN_TIMEOUT;
-    Ok(launch_recheck_by(&state.extensions, &state.engine_reads, engine_revision, deadline).await)
+    let root = state.data_root.clone();
+    Ok(launch_recheck_by(&state.extensions, &state.engine_reads, move || engine_revision(&root), deadline).await)
 }
 
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
@@ -1386,11 +1404,12 @@ where
 /// answers 503 is stopped with a Herd reason.
 fn spawn_readiness_probe(
     app: AppHandle,
-    slot: Arc<Mutex<ServerSlot>>,
+    state: AppState,
     id: u64,
     config: ServerConfig,
 ) {
     tokio::spawn(async move {
+        let slot = state.server.clone();
         let end = wait_until_ready(
             ActiveEngine::readiness(),
             &server_url(&config.host, config.port),
@@ -1417,7 +1436,7 @@ fn spawn_readiness_probe(
             ReadyEnd::Failed => {
                 logging::event(Level::WARN, Component::Server, "Server readiness failed.", Some(id));
                 let reason = crate::launch_policy::decision::engine_cannot_serve();
-                let _ = stop_with(&app, &app.state::<AppState>(), StopRequest::Policy { id, reason }).await;
+                let _ = stop_with(&app, &state, StopRequest::Policy { id, reason }).await;
             }
             ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
                 let slot = slot.lock().await;
@@ -1994,9 +2013,10 @@ mod tests {
 
     #[test]
     fn saves_and_installs_run_no_check_without_providers() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("saves_and_installs_run_no_check_without_providers");
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/none.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        assert_eq!(save_gate(runtime.handle(), &crate::launch_policy::Extensions::none(), &config).unwrap(), None);
+        assert_eq!(save_gate(runtime.handle(), &crate::launch_policy::Extensions::none(), &root, &config).unwrap(), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -2092,6 +2112,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_probe_recognizes_auth_denials_without_parsing_html() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("http_probe_recognizes_auth_denials_without_parsing_html");
         for status in ["401 Unauthorized", "403 Forbidden"] {
             let (port, request) = http_probe_fixture(
                 status,
@@ -2099,7 +2120,7 @@ mod tests {
                 "Content-Type: text/html\r\n",
             )
             .await;
-            let status = probe_server_public("127.0.0.1".into(), port, false)
+            let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
                 .await
                 .unwrap();
             assert!(status.running);
@@ -2114,8 +2135,9 @@ mod tests {
 
     #[tokio::test]
     async fn http_probe_distinguishes_unavailable_and_public_models_response() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("http_probe_distinguishes_unavailable_and_public_models_response");
         let (port, request) = http_probe_fixture("503 Service Unavailable", "loading", "").await;
-        let status = probe_server_public("127.0.0.1".into(), port, false)
+        let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
             .await
             .unwrap();
         assert!(!status.running);
@@ -2128,7 +2150,7 @@ mod tests {
             "Content-Type: application/json\r\n",
         )
         .await;
-        let status = probe_server_public("127.0.0.1".into(), port, false)
+        let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
             .await
             .unwrap();
         assert!(status.running);
@@ -2145,13 +2167,14 @@ mod tests {
 
     #[tokio::test]
     async fn http_probe_does_not_follow_redirects_or_forward_credentials() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("http_probe_does_not_follow_redirects_or_forward_credentials");
         let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let headers = format!(
             "Location: http://127.0.0.1:{}/v1/models\r\n",
             target.local_addr().unwrap().port()
         );
         let (port, request) = http_probe_fixture("302 Found", "", &headers).await;
-        let status = probe_server_public("127.0.0.1".into(), port, false)
+        let status = probe_server_public(&root, "127.0.0.1".into(), port, false)
             .await
             .unwrap();
         assert!(!status.running);
@@ -2266,7 +2289,9 @@ mod tests {
             "Content-Type: application/json\r\n",
         )
         .await;
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("mlx-http-probe");
         let status = probe_server_public_with_model(
+            &root,
             "127.0.0.1".into(),
             port,
             false,
@@ -2578,13 +2603,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_restart_preview_reads_the_running_server_and_changes_nothing() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_restart_preview_reads_the_running_server_and_changes_nothing");
         let (slot, mut kill_rx, _exited) = running_slot();
         let before = serde_json::to_value(slot.lock().await.snapshot()).unwrap();
         let config = slot.lock().await.current.as_ref().unwrap().config.clone();
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         for replacing in [true, false] {
             // Herd's own server holds 8080, so the port is not probed.
-            let check = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config.clone(), replacing).await.unwrap();
+            let check = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config.clone(), replacing).await.unwrap();
             // With no provider nothing is resolved: free Herd shows nothing new.
             assert_eq!(serde_json::to_value(&check).unwrap(),
                 serde_json::json!({"outcome": "admit", "transient": false, "blocks_save": false, "headline": "", "findings": [], "actions": [], "working": [], "applied": []}));
@@ -2610,17 +2636,18 @@ mod tests {
 
     #[tokio::test]
     async fn free_herd_checks_the_setup_and_admits_a_clean_one() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("free_herd_checks_the_setup_and_admits_a_clean_one");
         let _no_forks = FORKS.write().await;
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         let slot = Mutex::new(ServerSlot::default());
         let port = free_port();
-        let clean = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        let clean = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
         assert_eq!(clean.decision, Decision::admit());
         let missing = setup::Setup::new(setup::SetupReads {
-            engine: |_| Ok(Some(setup::Problem::Engine { field: "engine", text: "llama-server not found.".into() })),
+            engine: |_, _| Ok(Some(setup::Problem::Engine { field: "engine", text: "llama-server not found.".into() })),
             ..setup::SetupReads::fine()
         });
-        let check = check_launch_in(&ext, &slot, &missing, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        let check = check_launch_in(&ext, &root, &slot, &missing, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
         assert!(check.decision.is_refusal() && !check.decision.transient && !check.decision.blocks_save);
         assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
         assert_eq!(check.decision.findings[0].text, "llama-server not found.");
@@ -2638,11 +2665,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_setup_problem_refuses_before_any_provider_is_asked() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_setup_problem_refuses_before_any_provider_is_asked");
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let ext = crate::launch_policy::Extensions::none().without_machine_policy().with_admission(Arc::new(Counts(calls.clone())));
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port();
-        let check = check_launch_in(&ext, &Mutex::new(ServerSlot::default()), &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        let check = check_launch_in(&ext, &root, &Mutex::new(ServerSlot::default()), &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
         assert_eq!(check.decision.findings[0].field, "port");
         assert_eq!(check.decision.findings[0].value.as_deref(), Some(format!("127.0.0.1:{port}").as_str()));
         assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP));
@@ -2651,49 +2679,51 @@ mod tests {
 
     #[tokio::test]
     async fn the_port_of_herds_own_server_is_never_a_setup_problem() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("the_port_of_herds_own_server_is_never_a_setup_problem");
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let (slot, _kill, _exited) = running_slot();
         slot.lock().await.current.as_mut().unwrap().config.port = port;
         for replacing in [true, false] {
-            let check = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), replacing).await.unwrap();
+            let check = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), replacing).await.unwrap();
             assert_eq!(check.decision, Decision::admit(), "replacing {replacing}");
         }
         let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = other.local_addr().unwrap().port();
-        let check = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
+        let check = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
         assert_eq!(setup_limit(&check), Some(crate::launch_policy::LIMIT_SETUP), "another program's port still is");
     }
 
     #[tokio::test]
     async fn setup_checks_report_the_first_problem_a_start_would_meet() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("setup_checks_report_the_first_problem_a_start_would_meet");
         let _no_forks = FORKS.write().await;
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         let slot = Mutex::new(ServerSlot::default());
-        let key: fn(&ServerConfig) -> HerdResult<Option<setup::Problem>> = |_| Ok(Some(setup::Problem::Key { field: "extra_args", text: "key".into() }));
-        let engine: fn(&ServerConfig) -> HerdResult<Option<setup::Problem>> = |_| Ok(Some(setup::Problem::Engine { field: "engine", text: "engine".into() }));
+        let key: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<setup::Problem>> = |_, _| Ok(Some(setup::Problem::Key { field: "extra_args", text: "key".into() }));
+        let engine: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<setup::Problem>> = |_, _| Ok(Some(setup::Problem::Engine { field: "engine", text: "engine".into() }));
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port();
         let text = |check: LaunchCheck| check.decision.findings[0].text.clone();
         let both = setup::Setup::new(setup::SetupReads { remote_key: key, engine });
-        assert_eq!(text(check_launch_in(&ext, &slot, &both, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "key");
+        assert_eq!(text(check_launch_in(&ext, &root, &slot, &both, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "key");
         let engine_only = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
-        let check = check_launch_in(&ext, &slot, &engine_only, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
+        let check = check_launch_in(&ext, &root, &slot, &engine_only, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap();
         assert_eq!(check.decision.findings[0].field, "port", "the port comes before the engine");
         drop(taken);
         let after = setup::Setup::new(setup::SetupReads { engine, ..setup::SetupReads::fine() });
-        assert_eq!(text(check_launch_in(&ext, &slot, &after, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "engine");
+        assert_eq!(text(check_launch_in(&ext, &root, &slot, &after, &no_sign_in(), config_on("127.0.0.1", port), false).await.unwrap()), "engine");
         let unsplittable = setup::Setup::new(setup::SetupReads {
-            engine: |_| Err(HerdError::validation("Extra arguments in Settings have an unclosed quote.".into())),
+            engine: |_, _| Err(HerdError::validation("Extra arguments in Settings have an unclosed quote.".into())),
             ..setup::SetupReads::fine()
         });
-        assert!(check_launch_in(&ext, &slot, &unsplittable, &no_sign_in(), config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");
-        let remote = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("0.0.0.0", free_port()), false).await.unwrap();
+        assert!(check_launch_in(&ext, &root, &slot, &unsplittable, &no_sign_in(), config_on("127.0.0.1", free_port()), false).await.is_err(), "a configuration error stays an error");
+        let remote = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("0.0.0.0", free_port()), false).await.unwrap();
         assert_eq!(remote.decision.is_refusal(), cfg!(target_os = "macos"), "MLX serves only on loopback");
         // 192.0.2.0/24 is TEST-NET-1 (RFC 5737): no computer has it. On macOS
         // the loopback-only rule refuses it first, on the same field.
-        let away = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("192.0.2.1", free_port()), false).await.unwrap();
+        let away = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("192.0.2.1", free_port()), false).await.unwrap();
         assert_eq!(setup_limit(&away), Some(crate::launch_policy::LIMIT_SETUP));
         let finding = &away.decision.findings[0];
         assert_eq!((finding.field.as_str(), finding.value.as_deref()), ("host", Some("192.0.2.1")));
@@ -2710,32 +2740,33 @@ mod tests {
     // checks read no Settings and need no engine program on the test machine.
     #[tokio::test]
     async fn a_replacing_check_with_an_empty_slot_skips_only_the_sign_in_engines_address() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_replacing_check_with_an_empty_slot_skips_only_the_sign_in_engines_address");
         let _no_forks = FORKS.write().await;
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         let slot = Mutex::new(ServerSlot::default());
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let limit = crate::launch_policy::LIMIT_SETUP;
-        let switch = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        let switch = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
         assert_eq!(switch.decision, Decision::admit(), "the sign-in engine's port is no setup problem for a switch");
-        let plain = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), false).await.unwrap();
+        let plain = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), false).await.unwrap();
         assert_eq!(setup_limit(&plain), Some(limit), "a plain Start there would fail");
-        let unknown = check_launch_in(&ext, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
+        let unknown = check_launch_in(&ext, &root, &slot, &fine_setup(), &no_sign_in(), config_on("127.0.0.1", port), true).await.unwrap();
         assert_eq!(setup_limit(&unknown), Some(limit), "a holder Herd does not recognise stays a setup problem");
-        let unreadable = check_launch_in(&ext, &slot, &fine_setup(), &sign_in::SignIn::unreadable(), config_on("127.0.0.1", port), true).await.unwrap();
+        let unreadable = check_launch_in(&ext, &root, &slot, &fine_setup(), &sign_in::SignIn::unreadable(), config_on("127.0.0.1", port), true).await.unwrap();
         assert_eq!(setup_limit(&unreadable), Some(limit), "a sign-in server Herd cannot read is no switch target");
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let elsewhere = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", taken.local_addr().unwrap().port()), true).await.unwrap();
+        let elsewhere = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.1", taken.local_addr().unwrap().port()), true).await.unwrap();
         assert_eq!(setup_limit(&elsewhere), Some(limit), "another program's port still is");
         // Herd's own server is on 8080: a switch stops that server, not the sign-in engine.
         let (own, _kill, _exited) = running_slot();
-        let beside_own = check_launch_in(&ext, &own, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
+        let beside_own = check_launch_in(&ext, &root, &own, &fine_setup(), &signed_in(port), config_on("127.0.0.1", port), true).await.unwrap();
         assert_eq!(setup_limit(&beside_own), Some(limit), "with Herd's own server in its slot, the sign-in engine's port stays a setup problem");
         // 127.0.0.2 is a loopback address on Windows and Linux; macOS has only 127.0.0.1 unless configured.
         #[cfg(not(target_os = "macos"))]
         {
             let beside = std::net::TcpListener::bind(("127.0.0.2", port)).unwrap();
-            let other_address = check_launch_in(&ext, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.2", port), true).await.unwrap();
+            let other_address = check_launch_in(&ext, &root, &slot, &fine_setup(), &signed_in(port), config_on("127.0.0.2", port), true).await.unwrap();
             assert_eq!(setup_limit(&other_address), Some(limit), "the same port on another address is not the sign-in engine's");
             drop(beside);
         }
@@ -2878,7 +2909,8 @@ mod tests {
 
     #[tokio::test]
     async fn checking_with_no_policy_providers_resolves_nothing() {
+        let (_root_dir, root) = crate::paths::root_tests::temp_root("checking_with_no_policy_providers_resolves_nothing");
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        assert_eq!(check_config(&crate::launch_policy::Extensions::none().without_machine_policy(), config, Purpose::Check, None).await.unwrap(), Decision::admit());
+        assert_eq!(check_config(&crate::launch_policy::Extensions::none().without_machine_policy(), &root, config, Purpose::Check, None).await.unwrap(), Decision::admit());
     }
 }

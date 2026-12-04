@@ -202,6 +202,7 @@ mod runtime {
     use super::*;
     use crate::commands::presets;
     use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::paths::DataRoot;
     use crate::state::{AppState, ServerPhase};
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
@@ -229,8 +230,8 @@ mod runtime {
         // getuid has no failure or pointer arguments.
         unsafe { libc::getuid() }
     }
-    fn binding_path() -> HerdResult<PathBuf> {
-        Ok(crate::paths::local_data_dir()?.join("autostart-unix.json"))
+    fn binding_path(root: &DataRoot) -> HerdResult<PathBuf> {
+        Ok(root.local_data_dir()?.join("autostart-unix.json"))
     }
     fn service_path() -> HerdResult<PathBuf> {
         #[cfg(target_os = "linux")]
@@ -290,8 +291,8 @@ mod runtime {
         }
         Ok(Some(bytes))
     }
-    fn read_binding() -> HerdResult<Option<Binding>> {
-        let path = binding_path()?;
+    fn read_binding(root: &DataRoot) -> HerdResult<Option<Binding>> {
+        let path = binding_path(root)?;
         read_file(&path)?.map(|bytes| {
             let binding: Binding = serde_json::from_slice(&bytes).map_err(|_| HerdError::conflict(format!(
                 "The saved service binding at {} is invalid. Inspect the file before changing the service.", path.display()
@@ -314,8 +315,8 @@ mod runtime {
             )))
     }
 
-    pub(crate) fn bound_preset_id() -> HerdResult<Option<String>> {
-        Ok(read_binding()?.map(|binding| binding.preset_id))
+    pub(crate) fn bound_preset_id(root: &DataRoot) -> HerdResult<Option<String>> {
+        Ok(read_binding(root)?.map(|binding| binding.preset_id))
     }
     pub(crate) fn legacy_text() -> Option<String> {
         let bytes = read_file(&service_path().ok()?).ok()??;
@@ -490,10 +491,11 @@ mod runtime {
         }
     }
 
-    async fn snapshot() -> HerdResult<(Option<Binding>, Native)> {
-        let (binding, file, path) = blocking(|| {
+    async fn snapshot(root: &DataRoot) -> HerdResult<(Option<Binding>, Native)> {
+        let root = root.clone();
+        let (binding, file, path) = blocking(move || {
             Ok((
-                read_binding()?,
+                read_binding(&root)?,
                 read_file(&service_path()?)?,
                 service_path()?,
             ))
@@ -532,8 +534,8 @@ mod runtime {
         })
     }
 
-    pub(crate) async fn status() -> HerdResult<AutostartStatus> {
-        let (binding, native) = snapshot().await?;
+    pub(crate) async fn status(root: &DataRoot) -> HerdResult<AutostartStatus> {
+        let (binding, native) = snapshot(root).await?;
         make_status(binding.as_ref(), Some(&native))
     }
 
@@ -542,9 +544,10 @@ mod runtime {
     /// main PID is the launcher; its engine child owns the socket.
     #[cfg(target_os = "linux")]
     pub(crate) async fn serving(
+        root: &DataRoot,
         peer: std::net::SocketAddr,
     ) -> Option<crate::commands::settings::AutostartServer> {
-        let (binding, native) = snapshot().await.ok()?;
+        let (binding, native) = snapshot(root).await.ok()?;
         let binding = binding?;
         if !native.running {
             return None;
@@ -660,20 +663,21 @@ mod runtime {
         Ok(())
     }
 
-    async fn save_new(binding: Binding) -> HerdResult<Binding> {
+    async fn save_new(root: &DataRoot, binding: Binding) -> HerdResult<Binding> {
+        let root = root.clone();
         blocking(move || {
             let bytes = binding_bytes(&binding)?;
             let service = service_path()?;
-            publish_service_pair(&service, binding.definition.as_bytes(), binding_path, &bytes, remove_matching)?;
+            publish_service_pair(&service, binding.definition.as_bytes(), || binding_path(&root), &bytes, remove_matching)?;
             Ok(binding)
         })
         .await
     }
 
-    async fn verify_stopped() -> HerdResult<()> {
+    async fn verify_stopped(root: &DataRoot) -> HerdResult<()> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let (_, native) = tokio::time::timeout_at(deadline, snapshot()).await
+            let (_, native) = tokio::time::timeout_at(deadline, snapshot(root)).await
                 .map_err(|_| HerdError::conflict("The owned service did not stop within five seconds. Check the native service before retrying.".into()))??;
             if !native.running && (platform() == Platform::Linux || !native.exists) {
                 return Ok(());
@@ -682,8 +686,8 @@ mod runtime {
         }
     }
 
-    async fn stop_locked() -> HerdResult<()> {
-        let (binding, native) = snapshot().await?;
+    async fn stop_locked(root: &DataRoot) -> HerdResult<()> {
+        let (binding, native) = snapshot(root).await?;
         if binding.is_none() || !native.exists {
             return Ok(());
         }
@@ -691,20 +695,21 @@ mod runtime {
         manager_ok(&["stop", platform().label()]).await?;
         #[cfg(target_os = "macos")]
         manager_ok(&["bootout", &format!("gui/{}/{}", uid(), platform().label())]).await?;
-        verify_stopped().await
+        verify_stopped(root).await
     }
-    pub(crate) async fn stop() -> HerdResult<()> {
+    pub(crate) async fn stop(root: &DataRoot) -> HerdResult<()> {
         let _mutation = MUTATION.lock().await;
-        stop_locked().await
+        stop_locked(root).await
     }
 
-    async fn remove_locked() -> HerdResult<()> {
+    async fn remove_locked(root: &DataRoot) -> HerdResult<()> {
         // A previous removal may have deleted the definition and verified the
         // native job absent, then failed to remove its metadata. Permit a retry
         // to clear only that exact owned metadata; never adopt an unbound job.
-        let orphan = blocking(|| {
+        let orphan_root = root.clone();
+        let orphan = blocking(move || {
             if read_file(&service_path()?)?.is_none() {
-                read_binding()
+                read_binding(&orphan_root)
             } else {
                 Ok(None)
             }
@@ -713,6 +718,7 @@ mod runtime {
         if let Some(binding) = orphan {
             if !query().await?.exists {
                 let bytes = binding_bytes(&binding)?;
+                let root = root.clone();
                 return blocking(move || {
                     let path = service_path()?;
                     if read_file(&path)?.is_some() {
@@ -720,16 +726,16 @@ mod runtime {
                             "The service definition at {} reappeared. Inspect it and the retained binding before retrying.", path.display()
                         )));
                     }
-                    remove_matching(&binding_path()?, &bytes)
+                    remove_matching(&binding_path(&root)?, &bytes)
                 })
                 .await;
             }
         }
-        let (binding, _) = snapshot().await?;
+        let (binding, _) = snapshot(root).await?;
         let Some(binding) = binding else {
             return Ok(());
         };
-        stop_locked().await?;
+        stop_locked(root).await?;
         #[cfg(target_os = "linux")]
         manager_ok(&["disable", platform().label()]).await?;
         let removal = binding.clone();
@@ -751,12 +757,13 @@ mod runtime {
             }
         }
         let bytes = binding_bytes(&binding)?;
-        blocking(move || remove_matching(&binding_path()?, &bytes)).await
+        let root = root.clone();
+        blocking(move || remove_matching(&binding_path(&root)?, &bytes)).await
     }
-    pub(crate) async fn uninstall() -> HerdResult<AutostartStatus> {
+    pub(crate) async fn uninstall(root: &DataRoot) -> HerdResult<AutostartStatus> {
         let _mutation = MUTATION.lock().await;
-        remove_locked().await?;
-        status().await
+        remove_locked(root).await?;
+        status(root).await
     }
 
     pub(crate) async fn install(
@@ -764,10 +771,11 @@ mod runtime {
         confirm_conflict: bool,
     ) -> HerdResult<AutostartInstall> {
         let _mutation = MUTATION.lock().await;
+        let root = state.data_root.clone();
         let preset = tokio::time::timeout(
             Duration::from_secs(10),
-            blocking(|| {
-                let store = presets::list_presets_readonly()?;
+            blocking(move || {
+                let store = presets::list_presets_readonly(&root)?;
                 let id = store
                     .default_id
                     .ok_or_else(|| HerdError::not_found("There is no default preset. Choose one before installing auto-start.".into()))?;
@@ -776,13 +784,14 @@ mod runtime {
                     .into_iter()
                     .find(|preset| preset.id == id)
                     .ok_or_else(|| HerdError::not_found("The default preset was not found. Choose an existing preset and retry.".into()))?;
-                crate::net::validate_preset_for_autostart(&preset, &preset.server_config())?;
+                crate::net::validate_preset_for_autostart(&root, &preset, &preset.server_config())?;
                 Ok(preset)
             }),
         )
         .await
         .map_err(|_| HerdError::internal("Preset validation timed out. Check that the preset's model and engine paths are available, then retry.".into()))??;
-        let (before, native) = snapshot().await?;
+        let root = &state.data_root;
+        let (before, native) = snapshot(root).await?;
         if let Some(binding) = before.as_ref() {
             return Ok(AutostartInstall::Installed { autostart: make_status(Some(binding), Some(&native))?, note: Some("Already installed. Remove this owned service before changing its bound preset or executable, then install again.".into()) });
         }
@@ -819,7 +828,7 @@ mod runtime {
             installed_at: chrono::Utc::now().to_rfc3339(),
         };
         binding.validate(platform(), uid())?;
-        let binding = save_new(binding).await?;
+        let binding = save_new(root, binding).await?;
         #[cfg(target_os = "linux")]
         let registered = async {
             manager_ok(&["daemon-reload"]).await?;
@@ -829,7 +838,7 @@ mod runtime {
         #[cfg(target_os = "macos")]
         let registered = Ok::<(), HerdError>(()); // The owned plist is loaded at next login.
         if let Err(error) = registered {
-            if remove_locked().await.is_err() {
+            if remove_locked(root).await.is_err() {
                 return Err(HerdError::internal("Auto-start registration and rollback could not be verified. Inspect the retained definition and binding before retrying.".into()));
             }
             return Err(error);
@@ -851,7 +860,7 @@ mod runtime {
                 Err(error) => format!("Installed, but the immediate start request failed: {error}. The service definition and binding remain saved for next sign-in."),
             }
         };
-        let autostart = match status().await {
+        let autostart = match status(root).await {
             Ok(status) => status,
             Err(_) => {
                 note.push_str(" Native status could not be refreshed; inspect it before changing the service.");
@@ -869,6 +878,30 @@ mod runtime {
         use super::*;
         use crate::commands::models::test_dirs::TempDir;
         use std::os::unix::fs::{symlink, PermissionsExt};
+
+        #[test]
+        fn the_binding_read_finds_a_planted_binding_under_a_fixed_root() {
+            let (dir, root) = crate::paths::root_tests::temp_root("root-unix-binding");
+            let state = AppState::with_data_root(crate::Extensions::none(), root);
+            assert_eq!(bound_preset_id(&state.data_root).unwrap(), None);
+            let executable = "/opt/Herd/herd".to_owned();
+            let binding = Binding {
+                version: 1,
+                platform: platform(),
+                uid: uid(),
+                definition: definition(platform(), &executable, "preset-1").unwrap(),
+                executable,
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let path = binding_path(&state.data_root).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, binding_bytes(&binding).unwrap()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(bound_preset_id(&state.data_root).unwrap().as_deref(), Some("preset-1"));
+            assert_eq!(crate::paths::root_tests::files(dir.path()), ["local/autostart-unix.json"]);
+        }
 
         #[test]
         fn fr10_final_service_path_failure_publishes_nothing() {

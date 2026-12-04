@@ -22,6 +22,7 @@ use crate::commands::models::{
 use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, Settings};
 use crate::launch_policy::Provenance;
+use crate::paths::DataRoot;
 use crate::{HerdError, HerdResult};
 
 pub struct LlamaCpp;
@@ -133,13 +134,13 @@ impl fmt::Display for ServerBinary {
 /// below it on the way, or the binary is world-writable or owned by another
 /// user, so a binary planted under /tmp (where an AppImage mounts) is never
 /// picked.
-pub fn resolve_llama_server(configured: Option<&str>) -> HerdResult<ServerBinary> {
-    resolve_in(configured, &SearchEnv::current())
+pub fn resolve_llama_server(root: &DataRoot, configured: Option<&str>) -> HerdResult<ServerBinary> {
+    resolve_in(configured, &SearchEnv::current(root))
 }
 
 /// The path `resolve_llama_server` finds, or None (also for a bad Settings path).
-pub fn find_llama_server(configured: Option<&str>) -> Option<PathBuf> {
-    resolve_llama_server(configured).ok().map(|b| b.path)
+pub fn find_llama_server(root: &DataRoot, configured: Option<&str>) -> Option<PathBuf> {
+    resolve_llama_server(root, configured).ok().map(|b| b.path)
 }
 
 /// What the search looks at, so tests can point it at temp folders.
@@ -155,11 +156,13 @@ struct SearchEnv {
 }
 
 impl SearchEnv {
-    fn current() -> Self {
+    fn current(root: &DataRoot) -> Self {
+        #[cfg(not(windows))]
+        let _ = root;
         Self {
             home: dirs::home_dir(),
             #[cfg(windows)]
-            local_data: crate::paths::local_data_dir().ok(),
+            local_data: root.local_data_dir().ok(),
             exe: env::current_exe().ok(),
             cwd: env::current_dir().ok(),
             path_var: env::var_os("PATH"),
@@ -1110,8 +1113,9 @@ impl InferenceEngine for LlamaCpp {
     const KIND: &'static str = "llamacpp";
 
     fn resolve_launch(config: &ServerConfig, options: ResolveOptions) -> HerdResult<Resolved> {
-        let settings = settings::get_settings_sync()?;
-        let binary = resolve_llama_server(settings.llama_server_path.as_deref())?;
+        let root = &options.root;
+        let settings = settings::get_settings_sync(root)?;
+        let binary = resolve_llama_server(root, settings.llama_server_path.as_deref())?;
         check_split_complete(Path::new(&config.model_path))?;
         let (groups, grammar) =
             server_groups(config, &settings, &binary.path, options.want_grammar)?;
@@ -1132,10 +1136,10 @@ impl InferenceEngine for LlamaCpp {
             KeyPlan::None
         } else {
             KeyPlan::Inject(match options.mode {
-                ResolveMode::Start => crate::engine_key::ensure_key()?,
-                ResolveMode::Check => match crate::engine_key::inspect_key()? {
+                ResolveMode::Start => crate::engine_key::ensure_key(root)?,
+                ResolveMode::Check => match crate::engine_key::inspect_key(root)? {
                     Some(path) => path,
-                    None => crate::paths::local_data_dir()?.join("engine.key"),
+                    None => root.local_data_dir()?.join("engine.key"),
                 },
             })
         };
@@ -1151,7 +1155,7 @@ impl InferenceEngine for LlamaCpp {
             })
             .collect();
         Ok(Resolved {
-            preset: crate::commands::presets::recorded_preset(config),
+            preset: crate::commands::presets::recorded_preset(root, config),
             engine: Self::KIND,
             program: binary.path,
             program_source: Some(binary.source.label().into()),
@@ -1885,6 +1889,38 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_start_resolve_creates_the_engine_key_under_a_fixed_root() {
+        let (dir, root) = crate::paths::root_tests::temp_root("root-start-key");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let files = TempDir::new("root-start-key-files");
+        let bin = files.path().join(SERVER_EXE);
+        fs::write(&bin, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let model = files.path().join("model.gguf");
+        fs::write(&model, b"fixture").unwrap();
+        let config_dir = state.data_root.config_dir().unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("settings.json"),
+            serde_json::to_vec(&serde_json::json!({ "llama_server_path": bin, "recommended_flags": false })).unwrap(),
+        )
+        .unwrap();
+        let mut config = server_config(None);
+        config.model_path = model.to_string_lossy().into_owned();
+        let options = ResolveOptions { mode: ResolveMode::Start, want_grammar: false, root: state.data_root.clone() };
+        let resolved = LlamaCpp::resolve_launch(&config, options).unwrap();
+        let key = state.data_root.local_data_dir().unwrap().join("engine.key");
+        assert_eq!(resolved.key, KeyPlan::Inject(key.clone()));
+        assert!(key.is_file());
+        assert_eq!(crate::paths::root_tests::files(dir.path()), ["config/settings.json", "local/engine.key"]);
+    }
+
     #[test]
     fn launch_args_order_herd_recommended_settings_preset() {
         let settings = Settings {
@@ -2358,7 +2394,7 @@ mod tests {
         let dir = TempDir::new("exe-roots");
         let repo = dir.path().join("data/Llama-Manager");
         let mut search = search_from(&dir.path().join("home"));
-        search.exe = Some(repo.join("desktop/src-tauri/target/release/herd"));
+        search.exe = Some(repo.join("desktop/target/release/herd"));
         let built = repo.join("Linux-AMD/build/bin").join(SERVER_EXE);
         plant(&built);
         assert_eq!(resolve_in(None, &search).unwrap().path, built);
@@ -2544,8 +2580,12 @@ mod tests {
         fn check_resolution_plans_keys_without_creating_them_and_locates_extra_arguments() {
             const MARKER: &str = "HERD_CHECK_RESOLUTION_TEST_ROOT";
             if let Some(root) = env::var_os(MARKER).map(PathBuf::from) {
-                let settings_path = crate::paths::settings_path().unwrap();
-                let key_path = crate::paths::local_data_dir().unwrap().join("engine.key");
+                let data_root = crate::paths::DataRoot::Fixed {
+                    config: root.join("config").join("com.herd.app"),
+                    local_data: root.join("data").join("com.herd.app"),
+                };
+                let settings_path = crate::paths::settings_path(&data_root).unwrap();
+                let key_path = data_root.local_data_dir().unwrap().join("engine.key");
                 let mut config = server_config(None);
                 config.model_path = root.join("model.gguf").to_string_lossy().into_owned();
                 for (settings_extra, launch_extra, first_source) in [
@@ -2559,7 +2599,7 @@ mod tests {
                         "extra_args": settings_extra,
                     })).unwrap()).unwrap();
                     config.extra_args = launch_extra.map(String::from);
-                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true }).unwrap();
+                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root: data_root.clone() }).unwrap();
                     assert_eq!(resolved.groups.get(resolved.extra_at).map(|group| group.provenance), first_source);
                     if first_source.is_none() { assert_eq!(resolved.extra_at, resolved.groups.len()); }
                     assert_eq!(resolved.key, KeyPlan::Inject(key_path.clone()));
@@ -2571,16 +2611,16 @@ mod tests {
                     ("--api-key synthetic-only", true),
                 ] {
                     config.extra_args = Some(extra.into());
-                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true }).unwrap();
+                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root: data_root.clone() }).unwrap();
                     assert_eq!(resolved.key == KeyPlan::None, own_key, "{extra}");
                     assert!(!key_path.exists());
                     let assembled = super::super::super::launch::assemble(&resolved);
                     assert!(Arc::ptr_eq(assembled.grammar.as_ref().unwrap(), resolved.grammar.as_ref().unwrap()));
                 }
                 config.extra_args = None;
-                let existing = crate::engine_key::ensure_key().unwrap();
+                let existing = crate::engine_key::ensure_key(&data_root).unwrap();
                 let before = fs::read(&existing).unwrap();
-                let checked = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true }).unwrap();
+                let checked = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root: data_root.clone() }).unwrap();
                 assert_eq!(checked.key, KeyPlan::Inject(existing.clone()));
                 assert_eq!(fs::read(existing).unwrap(), before);
                 return;

@@ -17,6 +17,7 @@ use crate::launch_policy::decision::{
     setup_bind_unavailable, setup_engine_unavailable, setup_key_unverified, setup_port_taken,
 };
 use crate::launch_policy::Decision;
+use crate::paths::DataRoot;
 use crate::state::ServerSlot;
 use crate::{HerdError, HerdResult};
 
@@ -49,10 +50,10 @@ impl Problem {
 #[derive(Clone, Copy)]
 pub(crate) struct SetupReads {
     /// The launch's own API key option, for a launch beyond loopback.
-    pub(crate) remote_key: fn(&ServerConfig) -> HerdResult<Option<Problem>>,
+    pub(crate) remote_key: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<Problem>>,
     /// The engine program, then Herd's own key file when the launch has no
     /// key option of its own.
-    pub(crate) engine: fn(&ServerConfig) -> HerdResult<Option<Problem>>,
+    pub(crate) engine: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<Problem>>,
 }
 
 impl SetupReads {
@@ -64,7 +65,7 @@ impl SetupReads {
     /// Reads that find nothing wrong.
     #[cfg(test)]
     pub(crate) fn fine() -> Self {
-        SetupReads { remote_key: |_| Ok(None), engine: |_| Ok(None) }
+        SetupReads { remote_key: |_, _| Ok(None), engine: |_, _| Ok(None) }
     }
 }
 
@@ -87,6 +88,7 @@ impl Setup {
     /// engine program and Herd's own key file. `None` when there is none.
     pub(crate) async fn refusal(
         &self,
+        root: &DataRoot,
         config: &ServerConfig,
         slot: &Mutex<ServerSlot>,
         sign_in: Option<&SignInEngine>,
@@ -94,13 +96,13 @@ impl Setup {
         if let Some(text) = crate::net::bind_problem(&config.host) {
             return Ok(Some(setup_bind_unavailable(&config.host, &text)));
         }
-        if let Some(problem) = blocking_read(self.reads.remote_key, config).await? {
+        if let Some(problem) = blocking_read(self.reads.remote_key, root, config).await? {
             return Ok(Some(problem.refusal()));
         }
         if let Some(refusal) = self.port_refusal(config, slot, sign_in).await {
             return Ok(Some(refusal));
         }
-        Ok(blocking_read(self.reads.engine, config).await?.map(Problem::refusal))
+        Ok(blocking_read(self.reads.engine, root, config).await?.map(Problem::refusal))
     }
 
     /// The port step. Herd's own server, in any phase, holds its port: a
@@ -197,11 +199,12 @@ fn holds_address(engine: &SignInEngine, host: &str, port: u16) -> bool {
 
 /// Runs `read` on a blocking thread, bounded by `BIND_GUARD_TIMEOUT`.
 async fn blocking_read(
-    read: fn(&ServerConfig) -> HerdResult<Option<Problem>>,
+    read: fn(&DataRoot, &ServerConfig) -> HerdResult<Option<Problem>>,
+    root: &DataRoot,
     config: &ServerConfig,
 ) -> HerdResult<Option<Problem>> {
-    let config = config.clone();
-    tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || read(&config)))
+    let (root, config) = (root.clone(), config.clone());
+    tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || read(&root, &config)))
         .await
         .map_err(|_| HerdError::upstream(SETUP_TIMED_OUT.into(), true))?
         .map_err(|e| HerdError::internal(format!("Setup check stopped: {e}. Restart Herd and try again.")))?
@@ -209,11 +212,11 @@ async fn blocking_read(
 
 /// The launch's own key option, as a remote start checks it. Loopback reads
 /// no Settings, as a start does.
-fn system_remote_key(config: &ServerConfig) -> HerdResult<Option<Problem>> {
+fn system_remote_key(root: &DataRoot, config: &ServerConfig) -> HerdResult<Option<Problem>> {
     if crate::net::is_loopback(&config.host) {
         return Ok(None);
     }
-    let settings = crate::commands::settings::get_settings_sync()?;
+    let settings = crate::commands::settings::get_settings_sync(root)?;
     Ok(crate::net::remote_key_problem(config, settings.extra_args.as_deref())?
         .map(|text| Problem::Key { field: "extra_args", text }))
 }
@@ -221,15 +224,15 @@ fn system_remote_key(config: &ServerConfig) -> HerdResult<Option<Problem>> {
 /// llama-server as a start resolves it, then Herd's own key file when the
 /// Extra arguments carry no key option, read without creating it.
 #[cfg(not(target_os = "macos"))]
-fn system_engine(config: &ServerConfig) -> HerdResult<Option<Problem>> {
-    let settings = crate::commands::settings::get_settings_sync()?;
+fn system_engine(root: &DataRoot, config: &ServerConfig) -> HerdResult<Option<Problem>> {
+    let settings = crate::commands::settings::get_settings_sync(root)?;
     let configured = settings.llama_server_path.as_deref();
-    if let Err(e) = crate::engine::llamacpp::resolve_llama_server(configured) {
+    if let Err(e) = crate::engine::llamacpp::resolve_llama_server(root, configured) {
         return Ok(Some(Problem::Engine { field: engine_field(configured), text: e.detail() }));
     }
     #[cfg(any(windows, target_os = "linux"))]
     if crate::net::explicit_key_args(config, settings.extra_args.as_deref())?.is_none() {
-        if let Err(e) = crate::engine_key::inspect_key() {
+        if let Err(e) = crate::engine_key::inspect_key(root) {
             return Ok(Some(Problem::Key { field: "engine", text: e.detail() }));
         }
     }
@@ -251,8 +254,8 @@ fn engine_field(configured: Option<&str>) -> &'static str {
 
 /// MLX's Python environment.
 #[cfg(target_os = "macos")]
-fn system_engine(_config: &ServerConfig) -> HerdResult<Option<Problem>> {
-    Ok(crate::engine::mlx::venv_python()
+fn system_engine(root: &DataRoot, _config: &ServerConfig) -> HerdResult<Option<Problem>> {
+    Ok(crate::engine::mlx::venv_python(root)
         .err()
         .map(|e| Problem::Engine { field: "engine", text: e.detail() }))
 }
@@ -290,14 +293,15 @@ mod tests {
         // A child another test forked meanwhile would keep `held` bound after the drop.
         let _no_forks = super::super::FORKS.write().await;
         let setup = Setup::new(SetupReads::fine());
+        let (_dir, root) = crate::paths::root_tests::temp_root("setup-free-port");
         let slot = Mutex::new(ServerSlot::default());
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
-        assert!(setup.refusal(&config, &slot, None).await.unwrap().is_some(), "a taken port is a setup problem");
+        assert!(setup.refusal(&root, &config, &slot, None).await.unwrap().is_some(), "a taken port is a setup problem");
         assert!(!setup.free_at("127.0.0.1", port, Instant::now()), "a taken port is not remembered as free");
         drop(held);
-        assert!(setup.refusal(&config, &slot, None).await.unwrap().is_none());
+        assert!(setup.refusal(&root, &config, &slot, None).await.unwrap().is_none());
         assert!(setup.free_at("127.0.0.1", port, Instant::now()), "a port that accepted nothing is remembered, briefly");
     }
 

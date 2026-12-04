@@ -7,6 +7,7 @@ use crate::commands::server::sign_in::SignIn;
 use crate::commands::server::ServerConfig;
 use crate::commands::server_log::LogBuffer;
 use crate::launch_policy::{Extensions, LaunchRecord, ReplacedServer, StopReason};
+use crate::paths::DataRoot;
 
 /// How a stop ends the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,7 +236,12 @@ impl ServerSlot {
     }
 }
 
-pub struct AppState {
+/// Herd's shared state: a cheap handle, so spawned tasks clone it instead of
+/// looking it up again. Fields are reached through `Deref`.
+#[derive(Clone)]
+pub struct AppState(Arc<AppStateInner>);
+
+pub struct AppStateInner {
     pub server: Arc<Mutex<ServerSlot>>,
     /// Serialize path commits with server admission, without blocking Stop/state reads.
     pub path_change_lock: Arc<Mutex<()>>,
@@ -253,21 +259,38 @@ pub struct AppState {
     pub(crate) log: Arc<LogBuffer>,
     /// The pop-out log window's logical size when it was last closed in this run.
     pub(crate) log_window_size: std::sync::Mutex<Option<(f64, f64)>>,
+    /// Where configuration and local data live.
+    pub(crate) data_root: DataRoot,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = AppStateInner;
+
+    fn deref(&self) -> &AppStateInner {
+        &self.0
+    }
 }
 
 impl AppState {
+    /// Herd's state on the platform's known folders.
     pub fn new(extensions: Extensions) -> Self {
-        Self {
+        Self::with_data_root(extensions, DataRoot::KnownFolders)
+    }
+
+    /// Herd's state on `data_root`.
+    pub fn with_data_root(extensions: Extensions, data_root: DataRoot) -> Self {
+        Self(Arc::new(AppStateInner {
             server: Arc::new(Mutex::new(ServerSlot::default())),
             path_change_lock: Arc::new(Mutex::new(())),
             stop_lock: Mutex::new(()),
             extensions,
             engine_reads: Arc::default(),
             setup: Setup::new(SetupReads::system()),
-            sign_in: SignIn::system(),
+            sign_in: SignIn::system(data_root.clone()),
             log: Arc::default(),
             log_window_size: std::sync::Mutex::new(None),
-        }
+            data_root,
+        }))
     }
 }
 

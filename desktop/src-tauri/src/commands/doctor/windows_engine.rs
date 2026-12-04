@@ -179,10 +179,13 @@ fn key_check(state: KeyState, overrides: Result<Vec<String>, String>) -> CheckRe
 }
 
 #[cfg(windows)]
-pub(super) fn checks(settings: &crate::commands::settings::Settings) -> Vec<CheckResult> {
+pub(super) fn checks(
+    root: &crate::paths::DataRoot,
+    settings: &crate::commands::settings::Settings,
+) -> Vec<CheckResult> {
     use crate::engine::llamacpp::{ServerSource, PINNED_BUILD};
 
-    let found = super::resolve_server(settings);
+    let found = super::resolve_server(root, settings);
     let (binary, cuda) = match found {
         Ok(binary) => {
             let version = match super::server_version(&binary.path) {
@@ -212,13 +215,16 @@ pub(super) fn checks(settings: &crate::commands::settings::Settings) -> Vec<Chec
             cuda_check(Probe::Failed("Cannot check CUDA devices without a resolved engine".into())),
         ),
     };
-    vec![binary, cuda, credential_check(settings)]
+    vec![binary, cuda, credential_check(root, settings)]
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-pub(super) fn credential_check(settings: &crate::commands::settings::Settings) -> CheckResult {
+pub(super) fn credential_check(
+    root: &crate::paths::DataRoot,
+    settings: &crate::commands::settings::Settings,
+) -> CheckResult {
     use crate::engine::llamacpp::parse_extra_args;
-    let key = match crate::engine_key::inspect_key() {
+    let key = match crate::engine_key::inspect_key(root) {
         Ok(Some(path)) => KeyState::Present(path.to_string_lossy().into_owned()),
         Ok(None) => KeyState::Missing,
         Err(error) => KeyState::Invalid(super::error_text(&error)),
@@ -231,7 +237,7 @@ pub(super) fn credential_check(settings: &crate::commands::settings::Settings) -
         if let Some(option) = authentication_override(&settings_args) {
             sources.push(format!("Settings ({option})"));
         }
-        let store = crate::commands::presets::list_presets_readonly().map_err(|_| {
+        let store = crate::commands::presets::list_presets_readonly(root).map_err(|_| {
             "Cannot read presets to check their authentication arguments".to_string()
         })?;
         for preset in store.presets {

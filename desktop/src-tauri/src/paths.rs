@@ -1,7 +1,10 @@
 //! Path overrides live at the fixed legacy config location. Callers serialize
 //! path changes, settings/preset writes and download admission with STORAGE.
 //! Getters deliberately do not lock, so a guarded mutation may call them.
+mod data_root;
 pub(crate) mod recovery;
+#[cfg(test)]
+pub(crate) mod root_tests;
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -13,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::commands::{presets::PresetStore, settings::{self, Settings}};
 use crate::{HerdError, HerdResult};
+pub use data_root::DataRoot;
 
 static STORAGE: Mutex<()> = Mutex::new(());
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -32,31 +36,12 @@ pub fn storage_mutex() -> &'static Mutex<()> {
     &STORAGE
 }
 
-/// Resolve, but never create, the original platform-specific config directory.
-pub fn default_config_dir() -> HerdResult<PathBuf> {
-    dirs::config_dir()
-        .map(|p| p.join("com.herd.app"))
-        .ok_or_else(|| HerdError::internal("The configuration directory is unavailable. Check your user profile and reopen Herd.".into()))
+pub fn configured(root: &DataRoot) -> HerdResult<Option<PathSettings>> {
+    configured_at(&root.config_dir()?)
 }
 
-/// Machine-local engine assets and credentials. This is deliberately separate
-/// from the fixed legacy bootstrap and the user's chosen settings/preset paths.
-pub(crate) fn local_data_dir() -> HerdResult<PathBuf> {
-    #[cfg(windows)]
-    let base = dirs::config_local_dir();
-    #[cfg(not(windows))]
-    let base = dirs::data_local_dir();
-    base
-        .map(|p| p.join("com.herd.app"))
-        .ok_or_else(|| HerdError::internal("The local application data directory is unavailable. Check your user profile and reopen Herd.".into()))
-}
-
-pub fn configured() -> HerdResult<Option<PathSettings>> {
-    configured_at(&default_config_dir()?)
-}
-
-pub fn settings_path() -> HerdResult<PathBuf> {
-    let dir = default_config_dir()?;
+pub fn settings_path(root: &DataRoot) -> HerdResult<PathBuf> {
+    let dir = root.config_dir()?;
     Ok(configured_at(&dir)?
         .map(|p| PathBuf::from(p.settings_path))
         .unwrap_or_else(|| dir.join("settings.json")))
@@ -429,12 +414,12 @@ fn destination_exists(path: &Path) -> HerdError {
 }
 
 /// Read-only preflight. Caller holds storage_mutex when coordinating with writes.
-pub fn validate_paths(paths: PathSettings) -> HerdResult<PathSettings> {
-    Ok(prepare(&default_config_dir()?, paths)?.paths)
+pub fn validate_paths(root: &DataRoot, paths: PathSettings) -> HerdResult<PathSettings> {
+    Ok(prepare(&root.config_dir()?, paths)?.paths)
 }
 
-pub fn migration_required(paths: &PathSettings) -> HerdResult<bool> {
-    Ok(prepare(&default_config_dir()?, paths.clone())?.migration)
+pub fn migration_required(root: &DataRoot, paths: &PathSettings) -> HerdResult<bool> {
+    Ok(prepare(&root.config_dir()?, paths.clone())?.migration)
 }
 
 struct OwnedCopy {
@@ -525,8 +510,8 @@ impl OwnedCopy {
 }
 
 /// Caller MUST hold storage_mutex and reject active downloads before saving.
-pub fn save_paths(paths: PathSettings) -> HerdResult<PathSettings> {
-    save_paths_at(&default_config_dir()?, paths, atomic_write)
+pub fn save_paths(root: &DataRoot, paths: PathSettings) -> HerdResult<PathSettings> {
+    save_paths_at(&root.config_dir()?, paths, atomic_write)
 }
 
 fn save_paths_at(

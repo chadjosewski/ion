@@ -10,6 +10,7 @@ use crate::launch_policy::stop_record::{self, PolicyStop};
 use crate::launch_policy::watch::{StopKind, WatchSet, WatchStop};
 use crate::launch_policy::{Extensions, StopReason};
 use crate::logging::{self, Component, RefusalStage};
+use crate::paths::DataRoot;
 use tracing::Level;
 
 pub(crate) const FILE_WAIT_SECS: u64 = 300;
@@ -111,7 +112,10 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
     if mode == Mode::Desktop {
         return None;
     }
-    let mut log = match crate::paths::local_data_dir()
+    // The launcher's only data root: the platform's known folders.
+    let root = DataRoot::KnownFolders;
+    let mut log = match root
+        .local_data_dir()
         .map_err(|_| io::Error::other("local data folder unavailable"))
         .and_then(|dir| open_log(&dir.join("logs"), LOG_LIMIT))
     {
@@ -123,7 +127,7 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
 
     };
     if mode == Mode::AcknowledgePolicyStop {
-        let cleared = stop_record::record_path().and_then(|path| stop_record::clear_at(&path));
+        let cleared = stop_record::record_path(&root).and_then(|path| stop_record::clear_at(&path));
         if cleared.is_err() {
             launcher_event(Level::ERROR, "Could not remove the policy stop record.");
             return Some(1);
@@ -146,7 +150,7 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
             return Some(1);
         }
     };
-    let code = runtime.block_on(run_launcher(id, &log, extensions));
+    let code = runtime.block_on(run_launcher(&root, id, &log, extensions));
     let _ = log.flush();
     // A disconnected NAS can leave a blocking filesystem call outstanding.
     // Do not wait without a deadline while shutting down the launcher runtime.
@@ -247,7 +251,7 @@ where
     }
 }
 
-async fn run_launcher(id: String, log: &File, ext: &Extensions) -> i32 {
+async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions) -> i32 {
     let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
     #[cfg(unix)]
     let signals = {
@@ -289,7 +293,7 @@ async fn run_launcher(id: String, log: &File, ext: &Extensions) -> i32 {
         if *stop.borrow() {
             break 0;
         }
-        let code = serve(id.clone(), log, &mut stop, ext).await;
+        let code = serve(root, id.clone(), log, &mut stop, ext).await;
         completed += 1;
         if !retry_allowed(completed, limit, code, *stop.borrow()) {
             break code;
@@ -332,7 +336,7 @@ fn windows_stop_request(
     }
 }
 
-async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32 {
+async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32 {
     use crate::commands::presets;
     use crate::engine::launch::{assemble, ResolveMode, ResolveOptions};
     use crate::engine::{ActiveEngine, InferenceEngine};
@@ -358,11 +362,12 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
     if let Some(code) = machine_policy_step(ext, stop, machine_policy::READ_TIMEOUT).await {
         return code;
     }
+    let preset_root = root.clone();
     let preset = match cancellable(stop, async {
         tokio::time::timeout(
             Duration::from_secs(FILE_WAIT_SECS),
             tokio::task::spawn_blocking(move || {
-                presets::list_presets_readonly()
+                presets::list_presets_readonly(&preset_root)
                     .map(|store| store.presets.into_iter().find(|preset| preset.id == id))
             }),
         )
@@ -379,11 +384,12 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
     };
     let config = preset.server_config();
     let guard_config = config.clone();
+    let guard_root = root.clone();
     let admitted = cancellable(stop, async {
         tokio::time::timeout(
             Duration::from_secs(10),
             tokio::task::spawn_blocking(move || {
-                crate::net::validate_preset_for_autostart(&preset, &guard_config)
+                crate::net::validate_preset_for_autostart(&guard_root, &preset, &guard_config)
             }),
         )
         .await
@@ -400,10 +406,11 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
     launcher_event(Level::INFO, "Waiting for the engine and model files.");
     loop {
         let model = config.model_path.clone();
+        let files_root = root.clone();
         let available = cancellable(stop, async {
             tokio::time::timeout_at(
                 deadline,
-                tokio::task::spawn_blocking(move || files_available(&model)),
+                tokio::task::spawn_blocking(move || files_available(&files_root, &model)),
             )
             .await
         })
@@ -445,11 +452,12 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
     }
     let build_config = config.clone();
     let want_grammar = ext.wants_grammar();
+    let build_root = root.clone();
     let resolved = cancellable(stop, async {
         tokio::time::timeout(
             Duration::from_secs(30),
             tokio::task::spawn_blocking(move || {
-                ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start, want_grammar })
+                ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root: build_root })
             }),
         )
         .await
@@ -466,7 +474,7 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
     // A launch that was stopped by policy stays refused until the stop is
     // acknowledged. It is compared as configured, without proposals.
     let fp = launch_fingerprint(&assemble(&resolved).record, &config.extensions, &resolved.settings_extensions);
-    let record = record_path().map_err(|e| e.to_string()).and_then(|p| read_at(&p));
+    let record = record_path(root).map_err(|e| e.to_string()).and_then(|p| read_at(&p));
     if let Some(code) = latch_step(record, &fp) {
         return code;
     }
@@ -479,6 +487,7 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
     let mut admitted = match admit_with_recheck(stop, ext.recheck_window(), RECHECK_INTERVAL, |boot_deadline| {
         let refresh = !std::mem::replace(&mut first, false);
         let request = request.clone();
+        let root = root.clone();
         let (latest, crash, refused_at) = (&latest, &crash, &refused_at);
         // A window that closes mid-attempt is an admission timeout, not the
         // previous attempt's stage.
@@ -488,8 +497,9 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
             // also observes a changed engine path/settings during this window.
             let resolved = if refresh {
                 let config = request.config.clone();
+                let resolve_root = root.clone();
                 match tokio::time::timeout(Duration::from_secs(30), tokio::task::spawn_blocking(move || {
-                    ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Start, want_grammar })
+                    ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root: resolve_root })
                 })).await {
                     Ok(Ok(Ok(resolved))) => Arc::new(resolved),
                     _ => return Verdict::PrepareTimedOut,
@@ -499,7 +509,7 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
             };
             let fingerprint = launch_fingerprint(&assemble(&resolved).record, &request.config.extensions, &resolved.settings_extensions);
             let set_stage = |stage| *refused_at.lock().unwrap_or_else(|e| e.into_inner()) = stage;
-            let path = match record_path() {
+            let path = match record_path(&root) {
                 Ok(path) => path,
                 Err(_) => {
                     set_stage(RefusalStage::PolicyStop);
@@ -581,7 +591,7 @@ async fn serve(id: String, log: &File, stop: &mut Stop, ext: &Extensions) -> i32
             stopped_at: chrono::Utc::now().to_rfc3339(),
             reason,
         };
-        if record_path().and_then(|path| write_at(&path, &stopped)).is_err() {
+        if record_path(root).and_then(|path| write_at(&path, &stopped)).is_err() {
             launcher_event(Level::ERROR, "Could not record the policy stop.");
         }
     }
@@ -677,19 +687,19 @@ fn next_server_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn files_available(model: &str) -> Option<()> {
+fn files_available(root: &DataRoot, model: &str) -> Option<()> {
     #[cfg(target_os = "macos")]
     {
         // MLX stores a model as a directory. Its configured environment can be
         // on a volume that appears after login, just like a GGUF mount.
-        let environment = crate::engine::mlx::try_venv_dir().ok()??;
+        let environment = crate::engine::mlx::try_venv_dir(root).ok()??;
         (environment.join("bin/python").is_file() && Path::new(model).is_dir()).then_some(())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let settings = crate::commands::settings::get_settings_sync().ok()?;
+        let settings = crate::commands::settings::get_settings_sync(root).ok()?;
         let binary =
-            crate::engine::llamacpp::find_llama_server(settings.llama_server_path.as_deref())?;
+            crate::engine::llamacpp::find_llama_server(root, settings.llama_server_path.as_deref())?;
         (binary.is_file() && Path::new(model).is_file()).then_some(())
     }
 }
@@ -1050,7 +1060,8 @@ mod tests {
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         // No preset has this id, so a launcher that read the presets first
         // would exit 2.
-        let code = serve("conformance-no-such-preset".into(), &log, &mut stop, &ext).await;
+        let root = crate::paths::root_tests::fixed(dir.path());
+        let code = serve(&root, "conformance-no-such-preset".into(), &log, &mut stop, &ext).await;
         assert_eq!(code, EXIT_REFUSED);
         assert_eq!(messages(dir.path()), ["Launcher started.", "Launch refused."]);
         assert_eq!(refusals(dir.path()), [serde_json::json!({"stage": "machine_policy", "extension": false, "transient": false, "sources": []})]);
@@ -1073,7 +1084,8 @@ mod tests {
         let path = dir.path().join("autostart.log");
         let log = File::create(&path).unwrap();
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
-        assert_eq!(serve("conformance-no-such-preset".into(), &log, &mut stop, &ext).await, EXIT_REFUSED);
+        let root = crate::paths::root_tests::fixed(dir.path());
+        assert_eq!(serve(&root, "conformance-no-such-preset".into(), &log, &mut stop, &ext).await, EXIT_REFUSED);
         assert_eq!(messages(dir.path()), [
             "Launcher started.", "Launch policy provider registration failed.", "Launch refused.",
         ]);

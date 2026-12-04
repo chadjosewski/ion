@@ -179,9 +179,15 @@ fn owns_connection(pid: u32, local: SocketAddr, peer: SocketAddr) -> bool {
     false
 }
 
-pub(super) async fn probe(host: &str, port: u16, slot: Arc<Mutex<ServerSlot>>) -> Option<Reply> {
+pub(super) async fn probe(
+    root: &crate::paths::DataRoot,
+    host: &str,
+    port: u16,
+    slot: Arc<Mutex<ServerSlot>>,
+) -> Option<Reply> {
+    let root = root.clone();
     probe_with_key_source(host, port, slot, async {
-        tokio::task::spawn_blocking(crate::engine_key::read_existing_key)
+        tokio::task::spawn_blocking(move || crate::engine_key::read_existing_key(&root))
             .await
             .ok()
             .and_then(Result::ok)
@@ -200,13 +206,15 @@ async fn probe_with_key_source(
 }
 
 pub(super) async fn observe_slots(
+    root: &crate::paths::DataRoot,
     host: &str,
     port: u16,
     slot: Arc<Mutex<ServerSlot>>,
     server_id: u64,
 ) -> Option<Reply> {
+    let root = root.clone();
     probe_target_with_key_source(host, port, slot, Some(server_id), Target::Slots, async {
-        tokio::task::spawn_blocking(crate::engine_key::read_existing_key)
+        tokio::task::spawn_blocking(move || crate::engine_key::read_existing_key(&root))
             .await
             .ok()?
             .ok()

@@ -629,21 +629,21 @@ thread_local! {
 }
 
 /// Called only for Start when no explicit API-key argument is present.
-pub(crate) fn ensure_key() -> HerdResult<PathBuf> {
-    ensure_at(&crate::paths::local_data_dir()?)
+pub(crate) fn ensure_key(root: &crate::paths::DataRoot) -> HerdResult<PathBuf> {
+    ensure_at(&root.local_data_dir()?)
 }
 
 /// Backend-only: no creation, permission changes, repair, or rotation.
-pub(crate) fn read_existing_key() -> HerdResult<Option<String>> {
-    Ok(read_at(&crate::paths::local_data_dir()?)?.map(|value| {
+pub(crate) fn read_existing_key(root: &crate::paths::DataRoot) -> HerdResult<Option<String>> {
+    Ok(read_at(&root.local_data_dir()?)?.map(|value| {
         // Validated ASCII. The caller must not expose this value through IPC/logs.
         String::from_utf8_lossy(&value.0).into_owned()
     }))
 }
 
 /// Doctor receives a path only after the contents and owner-only ACL pass.
-pub(crate) fn inspect_key() -> HerdResult<Option<PathBuf>> {
-    let dir = crate::paths::local_data_dir()?;
+pub(crate) fn inspect_key(root: &crate::paths::DataRoot) -> HerdResult<Option<PathBuf>> {
+    let dir = root.local_data_dir()?;
     Ok(read_at(&dir)?.map(|_| dir.join(KEY_FILE)))
 }
 

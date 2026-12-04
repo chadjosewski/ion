@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::{Decision, ExtensionValues};
+use crate::paths::DataRoot;
 use crate::{HerdError, HerdResult};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -94,12 +95,13 @@ fn record_confirmation(preset: &mut Preset, confirmed: bool) {
 }
 
 fn create_preset_at(
+    root: &DataRoot,
     location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
     mut preset: Preset,
     confirmed: bool,
     gate: impl FnOnce(&crate::commands::server::ServerConfig) -> HerdResult<Option<Decision>>,
 ) -> HerdResult<PresetWriteResult> {
-    if crate::net::validate_launch(&preset.server_config(), confirmed)?
+    if crate::net::validate_launch(root, &preset.server_config(), confirmed)?
         == crate::net::GuardDecision::ConfirmNonloopback
     {
         return Ok(confirm_result());
@@ -118,7 +120,9 @@ fn create_preset_at(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_preset_at(
+    root: &DataRoot,
     location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
     id: String,
     name: String,
@@ -127,7 +131,7 @@ fn update_preset_at(
     confirmed: bool,
     gate: impl FnOnce(&crate::commands::server::ServerConfig) -> HerdResult<Option<Decision>>,
 ) -> HerdResult<PresetWriteResult> {
-    if crate::net::validate_launch(&config, confirmed)?
+    if crate::net::validate_launch(root, &config, confirmed)?
         == crate::net::GuardDecision::ConfirmNonloopback
     {
         return Ok(confirm_result());
@@ -225,11 +229,11 @@ fn lenient_last_used<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
 // Storage helpers
 // ========================================================================
 
-fn store_location() -> HerdResult<(PathBuf, bool)> {
-    if let Some(paths) = crate::paths::configured()? {
+fn store_location(root: &DataRoot) -> HerdResult<(PathBuf, bool)> {
+    if let Some(paths) = crate::paths::configured(root)? {
         return Ok((PathBuf::from(paths.presets_path), false));
     }
-    let dir = crate::paths::default_config_dir()?;
+    let dir = root.config_dir()?;
     fs::create_dir_all(&dir).map_err(|error| HerdError::io(&dir, error))?;
     Ok((dir.join("presets.json"), true))
 }
@@ -348,8 +352,8 @@ fn mutate_store<T>(
 }
 
 /// Settings uses this on a blocking worker; it owns the same lock as preset CRUD.
-pub(crate) fn clear_store() -> HerdResult<()> {
-    clear_store_at(store_location)
+pub(crate) fn clear_store(root: &DataRoot) -> HerdResult<()> {
+    clear_store_at(|| store_location(root))
 }
 
 /// "Clear all presets": the presets and the default go, and `last_used`
@@ -367,8 +371,8 @@ fn clear_store_at(location: impl FnOnce() -> HerdResult<(PathBuf, bool)>) -> Her
 
 /// Records `config` as the last started configuration, and its options as
 /// the ones last started with its model. Only the desktop app's start calls it.
-pub(crate) fn record_last_used(config: &ServerConfig, preset_id: Option<String>) -> HerdResult<()> {
-    record_last_used_at(store_location, config, preset_id)
+pub(crate) fn record_last_used(root: &DataRoot, config: &ServerConfig, preset_id: Option<String>) -> HerdResult<()> {
+    record_last_used_at(|| store_location(root), config, preset_id)
 }
 
 /// The record keeps no engine API key: the extra arguments of its config
@@ -478,25 +482,26 @@ fn now_secs() -> u64 {
 // ========================================================================
 
 #[tauri::command]
-pub async fn list_presets() -> HerdResult<PresetStore> {
-    tokio::task::spawn_blocking(list_presets_recovering_sync)
+pub async fn list_presets(state: tauri::State<'_, crate::state::AppState>) -> HerdResult<PresetStore> {
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || list_presets_recovering_sync(&root))
         .await
         .map_err(|e| HerdError::internal(format!("Preset read stopped: {e}. Restart Herd and try again.")))?
 }
 
-fn list_presets_recovering_sync() -> HerdResult<PresetStore> {
+fn list_presets_recovering_sync(root: &DataRoot) -> HerdResult<PresetStore> {
     with_preset_storage(|recovered| {
-        let (path, allow_missing) = store_location()?;
+        let (path, allow_missing) = store_location(root)?;
         load_store_recovering_at(&path, allow_missing, recovered)
     })
 }
 
 /// Unattended startup and diagnostics only read the preset store.
-pub(crate) fn list_presets_readonly() -> HerdResult<PresetStore> {
-    if let Some(paths) = crate::paths::configured()? {
+pub(crate) fn list_presets_readonly(root: &DataRoot) -> HerdResult<PresetStore> {
+    if let Some(paths) = crate::paths::configured(root)? {
         load_store_at(Path::new(&paths.presets_path), false)
     } else {
-        load_store_at(&crate::paths::default_config_dir()?.join("presets.json"), true)
+        load_store_at(&root.config_dir()?.join("presets.json"), true)
     }
 }
 
@@ -518,6 +523,7 @@ pub async fn create_preset(
 ) -> HerdResult<PresetWriteResult> {
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();
+    let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let preset = Preset {
             id: new_id(), name, model_path, host, port, created_at: now_secs(),
@@ -525,8 +531,8 @@ pub async fn create_preset(
             nonloopback_confirmed_at: None, nonloopback_confirmed_host: None,
             extensions: extensions.unwrap_or_default(), other: Default::default(),
         };
-        create_preset_at(store_location, preset, confirmed.unwrap_or(false), |config| {
-            crate::commands::server::save_gate(&handle, &ext, config)
+        create_preset_at(&root, || store_location(&root), preset, confirmed.unwrap_or(false), |config| {
+            crate::commands::server::save_gate(&handle, &ext, &root, config)
         })
     })
     .await
@@ -552,13 +558,14 @@ pub async fn update_preset(
 ) -> HerdResult<PresetWriteResult> {
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();
+    let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let config = crate::commands::server::ServerConfig {
             preset_id: None, model_path, host, port, ctx_size, n_gpu_layers, threads, extra_args, advanced,
             extensions: ExtensionValues::new(),
         };
-        update_preset_at(store_location, id, name, config, extensions, confirmed.unwrap_or(false), |config| {
-            crate::commands::server::save_gate(&handle, &ext, config)
+        update_preset_at(&root, || store_location(&root), id, name, config, extensions, confirmed.unwrap_or(false), |config| {
+            crate::commands::server::save_gate(&handle, &ext, &root, config)
         })
     })
     .await
@@ -566,8 +573,9 @@ pub async fn update_preset(
 }
 
 #[tauri::command]
-pub async fn delete_preset(id: String) -> HerdResult<()> {
-    tokio::task::spawn_blocking(move || delete_preset_at(store_location, &id))
+pub async fn delete_preset(state: tauri::State<'_, crate::state::AppState>, id: String) -> HerdResult<()> {
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || delete_preset_at(|| store_location(&root), &id))
         .await
         .map_err(|e| HerdError::internal(format!("Preset deletion stopped: {e}. Restart Herd and check your presets before retrying.")))?
 }
@@ -584,9 +592,10 @@ fn delete_preset_at(location: impl FnOnce() -> HerdResult<(PathBuf, bool)>, id: 
 }
 
 #[tauri::command]
-pub async fn set_default_preset(id: Option<String>) -> HerdResult<()> {
+pub async fn set_default_preset(state: tauri::State<'_, crate::state::AppState>, id: Option<String>) -> HerdResult<()> {
+    let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
-        mutate_store(store_location, |store| {
+        mutate_store(|| store_location(&root), |store| {
             if let Some(ref target_id) = id {
                 if !store.presets.iter().any(|p| &p.id == target_id) {
                     return Err(preset_not_found(target_id));
@@ -617,12 +626,34 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_preset_lands_under_a_fixed_root() {
+        let (dir, root) = crate::paths::root_tests::temp_root("root-preset");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let root = &state.data_root;
+        create_preset_at(root, || store_location(root), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        assert_eq!(list_presets_readonly(root).unwrap().presets.len(), 1);
+        assert_eq!(crate::paths::root_tests::files(dir.path()), ["config/presets.json"]);
+    }
+
+    #[test]
+    fn the_last_used_record_lands_under_a_fixed_root() {
+        let (dir, root) = crate::paths::root_tests::temp_root("root-last-used");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        record_last_used(&state.data_root, &fixture("127.0.0.1").server_config(), Some("fixture".into())).unwrap();
+        let store = list_presets_readonly(&state.data_root).unwrap();
+        assert_eq!(store.last_used.and_then(|last| last.preset_id).as_deref(), Some("fixture"));
+        assert_eq!(crate::paths::root_tests::files(dir.path()), ["config/presets.json"]);
+    }
+
+    #[test]
     fn fr10_store_missing_preset_update() {
         let dir = TempDir::new("preset-missing-update");
         let path = dir.path().join("presets.json");
         let before = br#"{"presets":[],"default_id":null,"future":true}"#;
         fs::write(&path, before).unwrap();
+        let root = crate::paths::root_tests::fixed(dir.path());
         let error = update_preset_at(
+            &root,
             at(&path),
             "deleted".into(),
             "New name".into(),
@@ -657,16 +688,17 @@ mod tests {
         let dir = TempDir::new("preset-bind-refusal");
         let path = dir.path().join("presets.json");
         let location = || Ok((path.clone(), true));
-        let result = create_preset_at(location, fixture("0.0.0.0"), false, |_| Ok(None));
+        let root = crate::paths::root_tests::fixed(dir.path());
+        let result = create_preset_at(&root, location, fixture("0.0.0.0"), false, |_| Ok(None));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
         #[cfg(target_os = "macos")]
         assert!(result.is_err());
         assert!(!path.exists());
 
-        create_preset_at(location, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(&root, location, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
         let before = fs::read(&path).unwrap();
-        let result = update_preset_at(location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), None, false, |_| Ok(None));
+        let result = update_preset_at(&root, location, "fixture".into(), "changed".into(), fixture("0.0.0.0").server_config(), None, false, |_| Ok(None));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), serde_json::json!({"status":"confirm_nonloopback"}));
         #[cfg(target_os = "macos")]
@@ -680,16 +712,17 @@ mod tests {
         let dir = TempDir::new("preset-gate");
         let path = dir.path().join("presets.json");
         let loc = || Ok((path.clone(), true));
+        let root = crate::paths::root_tests::fixed(dir.path());
         let block = |_: &crate::commands::server::ServerConfig| Ok(Some(Decision::refuse("Refused by policy: example.").blocking_save()));
-        assert_eq!(serde_json::to_value(create_preset_at(loc, fixture("127.0.0.1"), false, block).unwrap()).unwrap()["status"], "refused");
+        assert_eq!(serde_json::to_value(create_preset_at(&root, loc, fixture("127.0.0.1"), false, block).unwrap()).unwrap()["status"], "refused");
         assert!(!path.exists());
-        assert!(matches!(create_preset_at(loc, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap(), PresetWriteResult::Saved(_)));
+        assert!(matches!(create_preset_at(&root, loc, fixture("127.0.0.1"), false, |_| Ok(None)).unwrap(), PresetWriteResult::Saved(_)));
         let bytes = fs::read(&path).unwrap();
-        let refused = update_preset_at(loc, "fixture".into(), "n".into(), fixture("127.0.0.1").server_config(), None, false, block).unwrap();
+        let refused = update_preset_at(&root, loc, "fixture".into(), "n".into(), fixture("127.0.0.1").server_config(), None, false, block).unwrap();
         assert!(matches!(refused, PresetWriteResult::Refused(_)) && fs::read(&path).unwrap() == bytes);
         let sent: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "plain"}))].into();
         let sees_sent = |c: &crate::commands::server::ServerConfig| { assert_eq!(c.extensions, sent, "the gate checks the values being saved"); Ok(None) };
-        assert!(matches!(update_preset_at(loc, "fixture".into(), "n".into(), fixture("127.0.0.1").server_config(), Some(sent.clone()), false, sees_sent).unwrap(),
+        assert!(matches!(update_preset_at(&root, loc, "fixture".into(), "n".into(), fixture("127.0.0.1").server_config(), Some(sent.clone()), false, sees_sent).unwrap(),
             PresetWriteResult::Saved(_)));
         assert_eq!(serde_json::to_string(&PresetWriteResult::Refused(PresetRefusal::Refused { decision: Decision::refuse("No.") })).unwrap(),
             r#"{"status":"refused","decision":{"outcome":"refuse","transient":false,"blocks_save":false,"headline":"No.","findings":[],"actions":[],"working":[]}}"#);
@@ -701,16 +734,17 @@ mod tests {
         let path = dir.path().join("presets.json");
         fs::write(&path, r#"{"presets":[{"id":"a","name":"A","model_path":"/m/a.gguf","host":"127.0.0.1","port":8080,"created_at":1,"future_field":{"x":1},"extensions":{"example.policy":{"flavor":"plain"}}},{"id":"b","name":"B","model_path":"/m/b.gguf","host":"127.0.0.1","port":8081,"created_at":2,"other_future":[1]}],"default_id":"a","future_top":true}"#).unwrap();
         let loc = || Ok((path.clone(), false));
+        let root = crate::paths::root_tests::fixed(dir.path());
         let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap();
         let config = fixture("127.0.0.1").server_config();
-        update_preset_at(loc, "a".into(), "A2".into(), config.clone(), None, false, |_| Ok(None)).unwrap();
+        update_preset_at(&root, loc, "a".into(), "A2".into(), config.clone(), None, false, |_| Ok(None)).unwrap();
         mutate_store(loc, |store| { store.default_id = Some("b".into()); Ok(()) }).unwrap();
         let saved = read();
         assert_eq!((saved["presets"][0]["name"].as_str(), saved["presets"][0]["future_field"]["x"].as_i64()), (Some("A2"), Some(1)));
         assert_eq!(saved["presets"][0]["extensions"]["example.policy"]["flavor"], "plain");
         assert_eq!((saved["presets"][1]["other_future"][0].as_i64(), saved["future_top"].as_bool()), (Some(1), Some(true)));
         let replaced: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "fancy"}))].into();
-        update_preset_at(loc, "a".into(), "A2".into(), config, Some(replaced), false, |_| Ok(None)).unwrap();
+        update_preset_at(&root, loc, "a".into(), "A2".into(), config, Some(replaced), false, |_| Ok(None)).unwrap();
         assert_eq!(read()["presets"][0]["extensions"]["example.policy"]["flavor"], "fancy");
     }
 
@@ -752,7 +786,7 @@ mod tests {
         }).to_string()).unwrap();
         assert!(load_store_at(&path, false).unwrap().last_used.is_none(), "an old file loads");
         record_last_used_at(at(&path), &config_for("a.gguf", serde_json::json!({})), Some("fixture".into())).unwrap();
-        create_preset_at(|| Ok((path.clone(), true)), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(&crate::paths::root_tests::fixed(dir.path()), || Ok((path.clone(), true)), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
         assert!(load_store_at(&path, false).unwrap().last_used.is_some(), "a preset create keeps it");
         clear_store_at(|| Ok((path.clone(), true))).unwrap();
         let store = load_store_at(&path, false).unwrap();
@@ -769,7 +803,7 @@ mod tests {
     fn deleting_one_preset_keeps_last_used() {
         let dir = TempDir::new("last-used-delete");
         let path = dir.path().join("presets.json");
-        create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
         record_last_used_at(at(&path), &config_for("a.gguf", serde_json::json!({"ctx_size": 4096})), Some("fixture".into())).unwrap();
         delete_preset_at(at(&path), "fixture").unwrap();
         let store = load_store_at(&path, false).unwrap();
@@ -913,7 +947,7 @@ mod tests {
             assert_eq!(archives.len(), 1);
             assert_eq!(fs::read(&archives[0]).unwrap(), corrupt);
 
-            create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+            create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
             assert_eq!(load_store_at(&path, false).unwrap().default_id.as_deref(), Some("fixture"));
             assert_eq!(crate::paths::recovery::archives_at(&path).unwrap(), archives);
             assert_eq!(fs::read(&archives[0]).unwrap(), corrupt);
@@ -964,12 +998,12 @@ mod tests {
         let path = dir.path().join("presets.json");
         let corrupt = b"broken";
         fs::write(&path, corrupt).unwrap();
-        let bind = create_preset_at(at(&path), fixture("0.0.0.0"), false, |_| Ok(None));
+        let bind = create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("0.0.0.0"), false, |_| Ok(None));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(serde_json::to_value(bind.unwrap()).unwrap()["status"], "confirm_nonloopback");
         #[cfg(target_os = "macos")]
         assert!(bind.is_err());
-        let blocked = create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| {
+        let blocked = create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("127.0.0.1"), false, |_| {
             Ok(Some(Decision::refuse("Refused by policy: example.").blocking_save()))
         }).unwrap();
         assert!(matches!(blocked, PresetWriteResult::Refused(_)));
@@ -992,12 +1026,12 @@ mod tests {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(&path)
             .unwrap();
-        assert!(create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).is_err());
+        assert!(create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         drop(held);
-        create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
         assert_eq!(load_store_at(&path, false).unwrap().default_id.as_deref(), Some("fixture"));
     }
 
@@ -1077,7 +1111,7 @@ mod tests {
         let corrupt = b"{\"presets\":";
         fs::write(&path, corrupt).unwrap();
         set(&path, 0o600);
-        create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        create_preset_at(&crate::paths::root_tests::fixed(dir.path()), at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
         let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
         assert_eq!((mode(&path), mode(&archive)), (0o600, 0o600), "create after recovery");
         assert_eq!(fs::read(&archive).unwrap(), corrupt);
@@ -1100,9 +1134,10 @@ mod tests {
 
 /// Verify preset membership from the store on every independent resolution.
 pub(crate) fn recorded_preset(
+    root: &DataRoot,
     config: &ServerConfig,
 ) -> Option<crate::launch_policy::RecordedPreset> {
-    recorded_preset_from(config, list_presets_readonly)
+    recorded_preset_from(config, || list_presets_readonly(root))
 }
 
 fn recorded_preset_from(

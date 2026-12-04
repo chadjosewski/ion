@@ -53,19 +53,19 @@ fn stop_applicability(stop: &PolicyStop, fingerprint: Option<&str>) -> StopAppli
     }
 }
 
-fn current_autostart_fingerprint(want_grammar: bool) -> HerdResult<Option<String>> {
+fn current_autostart_fingerprint(root: &crate::paths::DataRoot, want_grammar: bool) -> HerdResult<Option<String>> {
     use crate::engine::launch::{ResolveMode, ResolveOptions};
     use crate::engine::{ActiveEngine, InferenceEngine};
-    let Some(id) = super::settings::autostart_bound_preset_id()? else { return Ok(None) };
-    let store = super::presets::list_presets_readonly()?;
+    let Some(id) = super::settings::autostart_bound_preset_id(root)? else { return Ok(None) };
+    let store = super::presets::list_presets_readonly(root)?;
     let Some(preset) = store.presets.into_iter().find(|preset| preset.id == id) else { return Ok(None) };
     let config = preset.server_config();
     let grammar_required = ActiveEngine::KIND == "llamacpp"
         && (want_grammar || !crate::net::is_loopback(&config.host)
-            || super::settings::get_settings_sync()?.recommended_flags);
+            || super::settings::get_settings_sync(root)?.recommended_flags);
     // Check neither creates a key nor calls an extension. The key's path is
     // redacted in the record identically to Start, including when it is absent.
-    let resolved = ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar })?;
+    let resolved = ActiveEngine::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar, root: root.clone() })?;
     Ok(resolved_fingerprint(&resolved, &config.extensions, grammar_required))
 }
 
@@ -100,9 +100,10 @@ async fn stop_status_by(
 /// failed comparison keeps the record visible and reports Unknown.
 #[tauri::command]
 pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<PolicyStopStatus>> {
+    let root = state.data_root.clone();
     let stop = tokio::time::timeout(std::time::Duration::from_secs(5),
-        tokio::task::spawn_blocking(|| {
-            let path = record_path()?;
+        tokio::task::spawn_blocking(move || {
+            let path = record_path(&root)?;
             read_at(&path).map_err(|_| HerdError::internal(format!("Cannot read the policy stop record at {}. Inspect the file before acknowledging the stop in Settings.", path.display())))
         }))
         .await.map_err(|_| HerdError::internal("Reading the policy stop record timed out. Check the data folder and refresh Settings.".into()))?
@@ -110,8 +111,9 @@ pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<Po
     let Some(stop) = stop else { return Ok(None) };
     let want_grammar = state.extensions.wants_grammar();
     let deadline = Instant::now() + super::server::PREPARE_TIMEOUT;
+    let root = state.data_root.clone();
     Ok(Some(stop_status_by(stop, async move {
-        tokio::task::spawn_blocking(move || current_autostart_fingerprint(want_grammar))
+        tokio::task::spawn_blocking(move || current_autostart_fingerprint(&root, want_grammar))
             .await.map_err(|_| HerdError::internal("Comparing the auto-start launch stopped. Refresh Settings and try again.".into()))?
     }, deadline).await))
 }
@@ -119,8 +121,9 @@ pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<Po
 /// Acknowledges the policy stop, so the auto-start launcher starts that
 /// launch again. It succeeds when there is no stop to acknowledge.
 #[tauri::command]
-pub async fn acknowledge_policy_stop() -> HerdResult<()> {
-    tokio::task::spawn_blocking(|| clear_at(&record_path()?).map(|_| ()))
+pub async fn acknowledge_policy_stop(state: State<'_, AppState>) -> HerdResult<()> {
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || clear_at(&record_path(&root)?).map(|_| ()))
         .await
         .map_err(|_| HerdError::internal("Removing the policy stop record stopped. Refresh Settings and retry acknowledgement.".into()))?
 }

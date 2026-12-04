@@ -14,6 +14,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::error::is_file_in_use;
+use crate::paths::DataRoot;
 use crate::state::{AppState, ServerPhase, ServerState};
 use crate::{HerdError, HerdResult};
 
@@ -291,8 +292,8 @@ pub(crate) fn is_downloading(path: &Path) -> bool {
     !set.is_empty() && canonical_name(path).is_some_and(|key| set.contains(&key))
 }
 
-pub(crate) fn models_dir() -> HerdResult<PathBuf> {
-    let configured = crate::paths::configured()?.map(|paths| PathBuf::from(paths.models_dir));
+pub(crate) fn models_dir(root: &DataRoot) -> HerdResult<PathBuf> {
+    let configured = crate::paths::configured(root)?.map(|paths| PathBuf::from(paths.models_dir));
     resolve_models_dir(configured, || {
         dirs::home_dir()
             .map(|home| home.join("models"))
@@ -556,14 +557,15 @@ fn file_len(path: &Path) -> Option<u64> {
 /// Every model on disk, largest first, including incomplete ones (see
 /// `ModelEntry::incomplete`).
 #[tauri::command]
-pub async fn list_models() -> HerdResult<Vec<ModelEntry>> {
-    tokio::task::spawn_blocking(list_models_sync)
+pub async fn list_models(state: State<'_, AppState>) -> HerdResult<Vec<ModelEntry>> {
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || list_models_sync(&root))
         .await
         .map_err(|_| HerdError::internal("The model scan stopped. Restart Herd and refresh the model list.".into()))?
 }
 
-pub(crate) fn list_models_sync() -> HerdResult<Vec<ModelEntry>> {
-    model_inventory().map(|(_, mut models)| {
+pub(crate) fn list_models_sync(root: &DataRoot) -> HerdResult<Vec<ModelEntry>> {
+    model_inventory(root).map(|(_, mut models)| {
         for model in &mut models {
             if model.incomplete.is_none() && !model.downloading {
                 model.context_length = crate::model_context::read_context_length(Path::new(&model.path));
@@ -575,8 +577,8 @@ pub(crate) fn list_models_sync() -> HerdResult<Vec<ModelEntry>> {
     })
 }
 
-pub(crate) fn model_inventory() -> HerdResult<(PathBuf, Vec<ModelEntry>)> {
-    let dir = models_dir()?;
+pub(crate) fn model_inventory(root: &DataRoot) -> HerdResult<(PathBuf, Vec<ModelEntry>)> {
+    let dir = models_dir(root)?;
     let mut out = ActiveEngine::discover_all(&dir)?;
     out.sort_by_key(|m| Reverse(m.size_bytes));
     Ok((dir, out))
@@ -586,15 +588,16 @@ pub(crate) fn model_inventory() -> HerdResult<(PathBuf, Vec<ModelEntry>)> {
 pub async fn delete_model(state: State<'_, AppState>, path: String) -> HerdResult<()> {
     let admission = state.path_change_lock.clone().lock_owned().await;
     let herd = state.server.lock().await.snapshot();
+    let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
-        delete_model_sync(&path, &herd)
+        delete_model_sync(&root, &path, &herd)
     })
         .await
         .map_err(|_| HerdError::internal("Model deletion stopped. Refresh the model list and check whether the model is still present.".into()))?
 }
 
-fn delete_model_sync(path: &str, herd: &ServerState) -> HerdResult<()> {
+fn delete_model_sync(root: &DataRoot, path: &str, herd: &ServerState) -> HerdResult<()> {
     let _storage = crate::paths::storage_mutex()
         .lock()
         .map_err(|_| HerdError::internal("path storage lock is poisoned; restart Herd".into()))?;
@@ -602,7 +605,7 @@ fn delete_model_sync(path: &str, herd: &ServerState) -> HerdResult<()> {
         return Err(HerdError::conflict("Wait for the active download to finish or cancel before deleting a model.".into()));
     }
     refuse_serving_model(path, herd, &running_model_processes(herd.pid))?;
-    let dir = models_dir()?;
+    let dir = models_dir(root)?;
     let listed = ActiveEngine::discover_all(&dir)?;
     delete_listed_model(&dir, path, &listed)
 }
@@ -613,18 +616,19 @@ fn delete_model_sync(path: &str, herd: &ServerState) -> HerdResult<()> {
 #[tauri::command]
 pub async fn model_usage(state: State<'_, AppState>, path: String) -> HerdResult<Vec<String>> {
     let herd = state.server.lock().await.snapshot();
-    tokio::task::spawn_blocking(move || model_usage_sync(&path, &herd))
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || model_usage_sync(&root, &path, &herd))
         .await
         .map_err(|_| HerdError::internal("The model usage check stopped. Restart Herd and try again.".into()))?
 }
 
-fn model_usage_sync(path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
+fn model_usage_sync(root: &DataRoot, path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
     // Advisory read-only snapshot. Deletion rechecks active use under its
     // own lock before touching files.
     let target = Path::new(&path);
     let mut uses = serving_model_uses(target, herd, &running_model_processes(herd.pid));
 
-    let store = crate::commands::presets::list_presets_readonly()?;
+    let store = crate::commands::presets::list_presets_readonly(root)?;
     for preset in &store.presets {
         if same_model(Path::new(&preset.model_path), target) {
             let default = store.default_id.as_deref() == Some(preset.id.as_str());
@@ -636,7 +640,7 @@ fn model_usage_sync(path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
         }
     }
 
-    let bound = crate::commands::settings::autostart_bound_preset_id()?;
+    let bound = crate::commands::settings::autostart_bound_preset_id(root)?;
     if autostart_references_model(bound.as_deref(), &store, target)
         || (bound.is_none() && crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)))
     {
@@ -1098,6 +1102,7 @@ pub async fn check_hf_auth() -> HerdResult<bool> {
 #[tauri::command]
 pub async fn download_model(
     app: AppHandle,
+    state: State<'_, AppState>,
     repo_id: String,
     quant: Option<String>,
     confirm_all: Option<bool>,
@@ -1110,7 +1115,7 @@ pub async fn download_model(
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let result = do_download(&app, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
+    let result = do_download(&app, &state.data_root, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
     if let Err(HerdError::Cancelled) = result {
         let _ = app.emit("download://cancelled", download_cancelled_payload(&repo_id, request_id.as_deref()));
         return Ok(DownloadOutcome::Cancelled);
@@ -1286,6 +1291,7 @@ impl Progress<'_> {
 /// destination capacity before creating a download folder or file.
 async fn do_download(
     app: &AppHandle,
+    root: &DataRoot,
     repo_id: &str,
     quant: Option<&str>,
     confirm_all: bool,
@@ -1294,7 +1300,8 @@ async fn do_download(
 ) -> HerdResult<DownloadOutcome> {
     check_cancel(cancel)?;
     let checked = ActiveEngine::KIND == "llamacpp";
-    let models = tokio::task::spawn_blocking(models_dir)
+    let root = root.clone();
+    let models = tokio::task::spawn_blocking(move || models_dir(&root))
         .await
         .map_err(|_| HerdError::internal("The models folder check stopped. Restart Herd and check the folder in Settings.".into()))??;
     let target = if checked {

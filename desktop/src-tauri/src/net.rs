@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use crate::commands::presets::Preset;
 use crate::commands::server::ServerConfig;
 use crate::engine::option_grammar::OptionGrammar;
+use crate::paths::DataRoot;
 use crate::{HerdError, HerdResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,14 +47,16 @@ fn admission(host: &str, confirmed: bool, mlx: bool) -> HerdResult<GuardDecision
 
 /// This must precede state changes, port probes and command preparation.
 /// An unconfirmed request reads no settings and creates no key or files.
-pub(crate) fn validate_launch(config: &ServerConfig, confirmed: bool) -> HerdResult<GuardDecision> {
+pub(crate) fn validate_launch(root: &DataRoot, config: &ServerConfig, confirmed: bool) -> HerdResult<GuardDecision> {
     let decision = admission(&config.host, confirmed, cfg!(target_os = "macos"))?;
     if decision == GuardDecision::ConfirmNonloopback || is_loopback(&config.host) {
         return Ok(decision);
     }
+    #[cfg(target_os = "macos")]
+    let _ = root;
     #[cfg(not(target_os = "macos"))]
     {
-        let settings = crate::commands::settings::get_settings_sync()?;
+        let settings = crate::commands::settings::get_settings_sync(root)?;
         if let Some(args) = explicit_key_args(config, settings.extra_args.as_deref())? {
             require_key(&args, None)?;
         }
@@ -146,6 +149,7 @@ pub(crate) fn validate_prepared_command(
 /// Autostart cannot ask a user at sign-in. Re-read the preset and require its
 /// persisted confirmation to match the host being launched on every run.
 pub(crate) fn validate_preset_for_autostart(
+    root: &DataRoot,
     preset: &Preset,
     config: &ServerConfig,
 ) -> HerdResult<()> {
@@ -159,7 +163,7 @@ pub(crate) fn validate_preset_for_autostart(
             "Non-loopback preset has no confirmation for this host. Open the preset in Herd and confirm the bind before enabling autostart.".into(),
         ));
     }
-    match validate_launch(config, true)? {
+    match validate_launch(root, config, true)? {
         GuardDecision::Allowed => Ok(()),
         GuardDecision::ConfirmNonloopback => Err(HerdError::validation(
             "Non-loopback confirmation is required. Open the preset in Herd and confirm its host.".into(),
@@ -540,15 +544,37 @@ mod tests {
 
     #[test]
     fn first_remote_launch_is_rejected_before_reading_settings_or_model_files() {
-        let result = validate_launch(&config("0.0.0.0"), false);
+        let (dir, root) = crate::paths::root_tests::temp_root("first-remote-launch");
+        let result = validate_launch(&root, &config("0.0.0.0"), false);
         #[cfg(not(target_os = "macos"))]
         assert_eq!(result.unwrap(), GuardDecision::ConfirmNonloopback);
         #[cfg(target_os = "macos")]
         assert!(result.is_err());
         assert_eq!(
-            validate_launch(&config("127.0.0.1"), false).unwrap(),
+            validate_launch(&root, &config("127.0.0.1"), false).unwrap(),
             GuardDecision::Allowed
         );
+        assert!(crate::paths::root_tests::files(dir.path()).is_empty());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_confirmed_remote_launch_reads_settings_under_a_fixed_root() {
+        let (dir, root) = crate::paths::root_tests::temp_root("root-validate-launch");
+        let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
+        let root = &state.data_root;
+        assert_eq!(validate_launch(root, &config("0.0.0.0"), true).unwrap(), GuardDecision::Allowed);
+        let missing = dir.path().join("missing.key");
+        std::fs::create_dir_all(root.config_dir().unwrap()).unwrap();
+        let extra = format!("--api-key-file {}", missing.display());
+        std::fs::write(
+            crate::paths::settings_path(root).unwrap(),
+            serde_json::to_vec(&serde_json::json!({ "extra_args": extra })).unwrap(),
+        )
+        .unwrap();
+        let error = validate_launch(root, &config("0.0.0.0"), true).unwrap_err();
+        assert_eq!(serde_json::to_value(error).unwrap()["error"]["code"], "dependency.missing");
+        assert_eq!(crate::paths::root_tests::files(dir.path()), ["config/settings.json"]);
     }
 
     #[test]
@@ -731,15 +757,16 @@ mod tests {
             "host":"0.0.0.0", "port":8080, "created_at":0
         }))
         .unwrap();
+        let (_dir, root) = crate::paths::root_tests::temp_root("persisted-confirmation");
         assert!(!preset_confirmation_matches(&preset));
-        assert!(validate_preset_for_autostart(&preset, &preset.server_config()).is_err());
+        assert!(validate_preset_for_autostart(&root, &preset, &preset.server_config()).is_err());
         preset.nonloopback_confirmed_at = Some("2026-11-06T12:00:00Z".into());
         assert!(!preset_confirmation_matches(&preset));
         preset.nonloopback_confirmed_host = Some(preset.host.clone());
         assert!(preset_confirmation_matches(&preset));
         preset.host = "192.0.2.15".into();
         assert!(!preset_confirmation_matches(&preset));
-        assert!(validate_preset_for_autostart(&preset, &preset.server_config()).is_err());
+        assert!(validate_preset_for_autostart(&root, &preset, &preset.server_config()).is_err());
         preset.nonloopback_confirmed_host = Some(preset.host.clone());
         preset.nonloopback_confirmed_at = Some("not-a-timestamp".into());
         assert!(!preset_confirmation_matches(&preset));

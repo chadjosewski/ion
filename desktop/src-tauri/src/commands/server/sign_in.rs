@@ -188,6 +188,9 @@ pub(crate) enum SignIn {
     /// `asking` is held for a whole read, so a poll and a check never ask
     /// the scheduler twice; `proof` is never held across an await.
     System {
+        /// Where the binding, presets and settings the reads use live.
+        #[cfg_attr(not(windows), allow(dead_code))]
+        root: crate::paths::DataRoot,
         proof: std::sync::Mutex<Option<Proof>>,
         asking: tokio::sync::Mutex<()>,
     },
@@ -200,8 +203,8 @@ pub(crate) enum SignIn {
 }
 
 impl SignIn {
-    pub(crate) fn system() -> Self {
-        SignIn::System { proof: std::sync::Mutex::new(None), asking: tokio::sync::Mutex::new(()) }
+    pub(crate) fn system(root: crate::paths::DataRoot) -> Self {
+        SignIn::System { root, proof: std::sync::Mutex::new(None), asking: tokio::sync::Mutex::new(()) }
     }
 
     #[cfg(test)]
@@ -230,10 +233,11 @@ impl SignIn {
     pub(crate) async fn current(&self) -> HerdResult<Option<SignInEngine>> {
         match self {
             #[cfg(windows)]
-            SignIn::System { proof, asking } => {
+            SignIn::System { root, proof, asking } => {
                 let _asking = asking.lock().await;
                 let previous = *kept(proof);
-                let (answer, keep) = tokio::task::spawn_blocking(move || system::read(previous, Instant::now()))
+                let root = root.clone();
+                let (answer, keep) = tokio::task::spawn_blocking(move || system::read(&root, previous, Instant::now()))
                     .await
                     .map_err(|_| unreadable())?;
                 *kept(proof) = keep;
@@ -260,18 +264,19 @@ fn kept(proof: &std::sync::Mutex<Option<Proof>>) -> std::sync::MutexGuard<'_, Op
 /// the engine it recognised to exit and for the bound preset's port to be
 /// free. Only a binding or store that cannot be read stops nothing.
 #[cfg(windows)]
-pub(crate) async fn stop(sign_in: &SignIn) -> HerdResult<()> {
+pub(crate) async fn stop(root: &crate::paths::DataRoot, sign_in: &SignIn) -> HerdResult<()> {
     use super::windows_probe::ProcessPin;
     use super::{bind_probe, host_port, BindProbe};
 
-    let bound = tokio::task::spawn_blocking(system::bound).await.map_err(|_| unreadable())??;
+    let bound_root = root.clone();
+    let bound = tokio::task::spawn_blocking(move || system::bound(&bound_root)).await.map_err(|_| unreadable())??;
     let address = bound.map(|bound| (bound.host, bound.port));
     // A read that fails pins nothing; the task is stopped all the same.
     let engine = sign_in.current().await.ok().flatten();
     let pin = engine.as_ref().and_then(|engine| {
         ProcessPin::open(engine.pid).filter(|pin| pin.birth() == engine.windows_creation_time)
     });
-    crate::commands::settings::stop_autostart_server().await?;
+    crate::commands::settings::stop_autostart_impl(root).await?;
     let address = &address;
     let released = wait_released(
         tokio::time::Instant::now() + SIGN_IN_STOP_WAIT,
@@ -299,7 +304,7 @@ pub(crate) async fn stop(sign_in: &SignIn) -> HerdResult<()> {
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn stop(_sign_in: &SignIn) -> HerdResult<()> {
+pub(crate) async fn stop(_root: &crate::paths::DataRoot, _sign_in: &SignIn) -> HerdResult<()> {
     Err(HerdError::validation("Herd recognises the sign-in task's server only on Windows. Use this platform's auto-start controls instead.".into()))
 }
 
@@ -308,6 +313,7 @@ pub(crate) async fn stop(_sign_in: &SignIn) -> HerdResult<()> {
 mod system {
     use super::super::windows_probe::{listener_owner, parent_pid, ProcessPin};
     use super::*;
+    use crate::paths::DataRoot;
 
     /// The preset Herd's task is bound to (rule 1), and the launcher program
     /// its binding records.
@@ -319,11 +325,11 @@ mod system {
     }
 
     /// The bound preset, when the binding names one that is still saved.
-    pub(super) fn bound() -> HerdResult<Option<Bound>> {
-        let Some((preset_id, launcher)) = crate::task::windows::bound_launcher()? else {
+    pub(super) fn bound(root: &DataRoot) -> HerdResult<Option<Bound>> {
+        let Some((preset_id, launcher)) = crate::task::windows::bound_launcher(root)? else {
             return Ok(None);
         };
-        let store = crate::commands::presets::list_presets_readonly()?;
+        let store = crate::commands::presets::list_presets_readonly(root)?;
         Ok(store.presets.into_iter().find(|preset| preset.id == preset_id).map(|preset| Bound {
             preset_id,
             host: preset.host,
@@ -333,13 +339,13 @@ mod system {
     }
 
     /// One read, given the kept answer: the engine, and the answer to keep.
-    pub(super) fn read(mut kept: Option<Proof>, now: Instant) -> (HerdResult<Option<SignInEngine>>, Option<Proof>) {
-        let answer = read_kept(&mut kept, now);
+    pub(super) fn read(root: &DataRoot, mut kept: Option<Proof>, now: Instant) -> (HerdResult<Option<SignInEngine>>, Option<Proof>) {
+        let answer = read_kept(root, &mut kept, now);
         (answer, kept)
     }
 
-    fn read_kept(kept: &mut Option<Proof>, now: Instant) -> HerdResult<Option<SignInEngine>> {
-        let Some(bound) = bound().map_err(|_| unreadable())? else {
+    fn read_kept(root: &DataRoot, kept: &mut Option<Proof>, now: Instant) -> HerdResult<Option<SignInEngine>> {
+        let Some(bound) = bound(root).map_err(|_| unreadable())? else {
             return Ok(None);
         };
         let Some(pid) = listener_owner(&bound.host, bound.port).map_err(|_| unreadable())? else {
@@ -353,7 +359,7 @@ mod system {
         };
         let proof = match reuse(*kept, pid, birth, now) {
             Some(proof) => proof,
-            None => match ask(&bound, pid, birth, &pin, now)? {
+            None => match ask(root, &bound, pid, birth, &pin, now)? {
                 Some(proof) => {
                     *kept = Some(proof);
                     proof
@@ -376,10 +382,10 @@ mod system {
 
     /// Rules 3 to 5 for the listening process `pid`, pinned by `pin`. None
     /// when Settings resolve no engine program.
-    fn ask(bound: &Bound, pid: u32, birth: u64, pin: &ProcessPin, now: Instant) -> HerdResult<Option<Proof>> {
+    fn ask(root: &DataRoot, bound: &Bound, pid: u32, birth: u64, pin: &ProcessPin, now: Instant) -> HerdResult<Option<Proof>> {
         let image = pin.image().ok_or_else(unreadable)?;
-        let settings = crate::commands::settings::get_settings_sync().map_err(|_| unreadable())?;
-        let Some(program) = crate::engine::llamacpp::find_llama_server(settings.llama_server_path.as_deref()) else {
+        let settings = crate::commands::settings::get_settings_sync(root).map_err(|_| unreadable())?;
+        let Some(program) = crate::engine::llamacpp::find_llama_server(root, settings.llama_server_path.as_deref()) else {
             return Ok(None);
         };
         // The parent's pin stays open until the scheduler has answered, so its
@@ -403,7 +409,7 @@ mod system {
             &listener,
             &expected,
             now,
-            || crate::task::windows::owned_task_engine(SIGN_IN_QUERY_TIMEOUT).ok(),
+            || crate::task::windows::owned_task_engine(root, SIGN_IN_QUERY_TIMEOUT).ok(),
             || parent.as_ref().is_some_and(|(_, pin)| pin.running()),
         ))
     }

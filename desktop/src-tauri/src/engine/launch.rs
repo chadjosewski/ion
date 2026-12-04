@@ -28,7 +28,7 @@ pub(crate) enum ResolveMode {
     Check,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ResolveOptions {
     #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server's resolve reads it
     pub(crate) mode: ResolveMode,
@@ -36,6 +36,8 @@ pub(crate) struct ResolveOptions {
     /// `--help` (Recommended flags off, a loopback host).
     #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX has no --help grammar
     pub(crate) want_grammar: bool,
+    /// Where the settings, presets and engine key the launch reads live.
+    pub(crate) root: crate::paths::DataRoot,
 }
 
 /// Arguments from one source, in launch order.

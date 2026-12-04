@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::commands::{models, presets, server, settings, system};
 #[cfg(not(target_os = "macos"))]
 use crate::engine::llamacpp::ServerBinary;
+use crate::paths::DataRoot;
 use crate::{paths, HerdError, HerdResult};
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -54,20 +55,21 @@ pub async fn run_doctor_checks(
     state: tauri::State<'_, crate::AppState>,
 ) -> HerdResult<DoctorReport> {
     // Store reads, vulkaninfo, llama-server probes and model scans can block.
+    let root = state.data_root.clone();
     let (app_settings, storage, hardware, dependencies, models) =
-        tokio::task::spawn_blocking(|| {
-            let (app_settings, storage) = inspect_storage();
+        tokio::task::spawn_blocking(move || {
+            let (app_settings, storage) = inspect_storage(&root);
             // One fresh vulkaninfo run feeds both the hardware and the Vulkan checks.
             #[cfg(target_os = "linux")]
             system::refresh_vulkan_probe();
             #[cfg(windows)]
             system::nvidia::cached(true);
-            let dependencies = check_dependencies(app_settings.as_ref());
+            let dependencies = check_dependencies(&root, app_settings.as_ref());
             #[cfg(not(target_os = "macos"))]
             let dependencies = match &app_settings {
                 Some(settings) => with_unused_engine_path(
                     dependencies,
-                    settings::unused_engine_path_sync()
+                    settings::unused_engine_path_sync(&root)
                         .ok()
                         .flatten()
                         .as_deref(),
@@ -80,7 +82,7 @@ pub async fn run_doctor_checks(
                 storage,
                 check_hardware(),
                 dependencies,
-                check_models(),
+                check_models(&root),
             )
         })
         .await
@@ -90,7 +92,7 @@ pub async fn run_doctor_checks(
             ))
         })?;
 
-    let server = check_server(app_settings.as_ref(), state.server.clone()).await;
+    let server = check_server(&state.data_root, app_settings.as_ref(), state.server.clone()).await;
     Ok(doctor_report(
         storage,
         hardware,
@@ -199,9 +201,13 @@ fn error_text(e: &HerdError) -> String {
 
 type StoreInspection = (Option<settings::Settings>, Vec<CheckResult>);
 
-fn inspect_storage() -> StoreInspection {
-    let inspection =
-        inspect_storage_with(paths::storage_mutex(), paths::configured, inspect_stores_at);
+fn inspect_storage(root: &DataRoot) -> StoreInspection {
+    let inspection = inspect_storage_with(
+        paths::storage_mutex(),
+        root,
+        || paths::configured(root),
+        inspect_stores_at,
+    );
     match inspection {
         Ok(stores) => stores,
         Err(error) => (None, vec![check(
@@ -217,6 +223,7 @@ fn inspect_storage() -> StoreInspection {
 
 fn inspect_storage_with(
     storage: &std::sync::Mutex<()>,
+    root: &DataRoot,
     resolve: impl FnOnce() -> HerdResult<Option<paths::PathSettings>>,
     inspect: impl FnOnce(&Path, &Path, Option<&paths::PathSettings>) -> StoreInspection,
 ) -> HerdResult<StoreInspection> {
@@ -234,7 +241,7 @@ fn inspect_storage_with(
             PathBuf::from(&paths.presets_path),
         ),
         None => {
-            let directory = paths::default_config_dir()?;
+            let directory = root.config_dir()?;
             (
                 directory.join("settings.json"),
                 directory.join("presets.json"),
@@ -547,11 +554,11 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
 // ========================================================================
 
 #[cfg(target_os = "macos")]
-fn check_dependencies(_app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(root: &DataRoot, _app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     use std::path::Path;
 
     let mut checks = Vec::new();
-    let (venv, venv_error) = match crate::engine::mlx::try_venv_dir() {
+    let (venv, venv_error) = match crate::engine::mlx::try_venv_dir(root) {
         Ok(venv) => (venv, None),
         Err(error) => (None, Some(error.to_string())),
     };
@@ -623,7 +630,7 @@ fn check_dependencies(_app_settings: Option<&settings::Settings>) -> Vec<CheckRe
 }
 
 #[cfg(target_os = "linux")]
-fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // dnf
@@ -644,7 +651,7 @@ fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckRes
         checks.extend(linux::checks_without_settings(&probe));
         return checks;
     };
-    let server = resolve_server(app_settings);
+    let server = resolve_server(root, app_settings);
     let listed = match &server {
         Ok(bin) => list_server_devices(&bin.path),
         Err(_) => linux::ServerDevices::NotRun,
@@ -654,14 +661,14 @@ fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckRes
     checks.push(linux::radv_check(&probe, &listed));
 
     checks.push(llama_server_check(app_settings, &server));
-    checks.push(windows_engine::credential_check(app_settings));
+    checks.push(windows_engine::credential_check(root, app_settings));
     checks
 }
 
 #[cfg(windows)]
-fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     match app_settings {
-        Some(settings) => windows_engine::checks(settings),
+        Some(settings) => windows_engine::checks(root, settings),
         None => vec![unavailable_settings_check(
             "configured_engine",
             "Configured llama-server and credentials",
@@ -670,9 +677,9 @@ fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckRes
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn check_dependencies(app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
     match app_settings {
-        Some(settings) => vec![llama_server_check(settings, &resolve_server(settings))],
+        Some(settings) => vec![llama_server_check(settings, &resolve_server(root, settings))],
         None => vec![unavailable_settings_check(
             "configured_engine",
             "Configured llama-server",
@@ -721,8 +728,8 @@ const SERVER_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The llama-server Start would launch, found by the same resolver.
 #[cfg(not(target_os = "macos"))]
-fn resolve_server(app_settings: &settings::Settings) -> HerdResult<ServerBinary> {
-    crate::engine::llamacpp::resolve_llama_server(app_settings.llama_server_path.as_deref())
+fn resolve_server(root: &DataRoot, app_settings: &settings::Settings) -> HerdResult<ServerBinary> {
+    crate::engine::llamacpp::resolve_llama_server(root, app_settings.llama_server_path.as_deref())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -889,10 +896,10 @@ fn list_server_devices(bin: &Path) -> linux::ServerDevices {
 // Models
 // ========================================================================
 
-fn check_models() -> Vec<CheckResult> {
+fn check_models(root: &DataRoot) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
-    match models::model_inventory() {
+    match models::model_inventory(root) {
         Ok((models_dir, list)) => {
             let total_gb: u64 = list.iter().map(|m| m.size_bytes).sum::<u64>() / 1024 / 1024 / 1024;
             if list.is_empty() {
@@ -960,6 +967,7 @@ fn check_models() -> Vec<CheckResult> {
 // ========================================================================
 
 async fn check_server_endpoint(
+    root: &DataRoot,
     app_settings: Option<&settings::Settings>,
     managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>,
 ) -> CheckResult {
@@ -970,7 +978,7 @@ async fn check_server_endpoint(
     // The endpoint is host:port as server.rs formats it, IPv6 bracketed.
     let host = app_settings.default_host.clone();
     let port = app_settings.default_port;
-    match server::probe_server(host.clone(), port, false, Some(managed)).await {
+    match server::probe_server(root, host.clone(), port, false, Some(managed)).await {
         Ok(s) if s.running => CheckResult {
             id: "server_health".into(),
             label: "Server endpoint".into(),
@@ -998,13 +1006,14 @@ async fn check_server_endpoint(
 }
 
 async fn check_server(
+    root: &DataRoot,
     app_settings: Option<&settings::Settings>,
     managed: std::sync::Arc<tokio::sync::Mutex<crate::state::ServerSlot>>,
 ) -> Vec<CheckResult> {
-    let mut checks = vec![check_server_endpoint(app_settings, managed.clone()).await];
+    let mut checks = vec![check_server_endpoint(root, app_settings, managed.clone()).await];
 
     // Auto-start is reported by the platform's installed job mechanism.
-    match settings::autostart_status().await {
+    match settings::autostart_status(root).await {
         Ok(status) => {
             #[cfg(windows)]
             let status = {
@@ -1619,8 +1628,9 @@ mod tests {
                 presets_path: dir.join("presets.json").display().to_string(),
             };
             let mutex = paths::storage_mutex();
+            let root = crate::paths::root_tests::fixed(&dir);
             let (settings, rows) =
-                inspect_storage_with(mutex, || Ok(Some(configured)), inspect_stores_at).unwrap();
+                inspect_storage_with(mutex, &root, || Ok(Some(configured)), inspect_stores_at).unwrap();
             assert!(mutex.try_lock().is_ok(), "Doctor released the storage mutex");
             assert_eq!(settings.is_some(), store == "presets");
             let report = doctor_report(
@@ -1712,8 +1722,10 @@ mod tests {
         };
         let mut location_reads = 0;
 
+        let root = crate::paths::root_tests::fixed(&fixture.0);
         let (loaded, rows) = inspect_storage_with(
             &mutex,
+            &root,
             || {
                 assert_locked();
                 location_reads += 1;
@@ -1899,11 +1911,12 @@ mod tests {
         fs::write(fixture.0.join("presets.json"), VALID_PRESETS).unwrap();
         let (settings, rows) = fixture.inspect();
         assert!(settings.is_none());
-        let endpoint = check_server_endpoint(settings.as_ref(), Default::default()).await;
+        let root = crate::paths::root_tests::fixed(&fixture.0);
+        let endpoint = check_server_endpoint(&root, settings.as_ref(), Default::default()).await;
         assert_eq!(endpoint.status, CheckStatus::Warn);
         assert!(endpoint.detail.contains("Unavailable"));
         #[cfg(windows)]
-        let dependencies = check_dependencies(settings.as_ref());
+        let dependencies = check_dependencies(&root, settings.as_ref());
         #[cfg(not(windows))]
         let dependencies: Vec<CheckResult> = vec![];
         assert!(dependencies

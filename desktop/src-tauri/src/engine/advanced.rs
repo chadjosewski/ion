@@ -884,7 +884,10 @@ impl AdvancedOptions {
     }
 }
 
-pub(crate) fn validate_saved(config: &crate::commands::server::ServerConfig) -> HerdResult<()> {
+pub(crate) fn validate_saved(
+    root: &crate::paths::DataRoot,
+    config: &crate::commands::server::ServerConfig,
+) -> HerdResult<()> {
     let Some(options) = config
         .advanced
         .as_deref()
@@ -892,10 +895,10 @@ pub(crate) fn validate_saved(config: &crate::commands::server::ServerConfig) -> 
     else {
         return Ok(());
     };
-    let settings = crate::commands::settings::get_settings_sync()?;
+    let settings = crate::commands::settings::get_settings_sync(root)?;
     #[cfg(not(target_os = "macos"))]
     let (catalog, extras) = {
-        let bin = super::llamacpp::resolve_llama_server(settings.llama_server_path.as_deref())?;
+        let bin = super::llamacpp::resolve_llama_server(root, settings.llama_server_path.as_deref())?;
         (
             super::llamacpp::advanced_catalog(&bin.path)?,
             super::llamacpp::extra_lists(&settings, config)?,
@@ -903,7 +906,7 @@ pub(crate) fn validate_saved(config: &crate::commands::server::ServerConfig) -> 
     };
     #[cfg(target_os = "macos")]
     let (catalog, extras) = (
-        super::mlx::advanced_catalog(&super::mlx::venv_python()?)?,
+        super::mlx::advanced_catalog(&super::mlx::venv_python(root)?)?,
         super::mlx_options::split(settings.extra_args.as_deref(), config.extra_args.as_deref())?,
     );
     validate_saved_options(options, &catalog, [&extras.0, &extras.1])
@@ -920,16 +923,16 @@ fn validate_saved_options(
     Ok(())
 }
 
-async fn active_catalog() -> HerdResult<Catalog> {
-    tokio::task::spawn_blocking(|| {
+async fn active_catalog(root: crate::paths::DataRoot) -> HerdResult<Catalog> {
+    tokio::task::spawn_blocking(move || {
         #[cfg(not(target_os = "macos"))]
         let catalog = {
-            let settings = crate::commands::settings::get_settings_sync()?;
-            let bin = super::llamacpp::resolve_llama_server(settings.llama_server_path.as_deref())?;
+            let settings = crate::commands::settings::get_settings_sync(&root)?;
+            let bin = super::llamacpp::resolve_llama_server(&root, settings.llama_server_path.as_deref())?;
             super::llamacpp::advanced_catalog(&bin.path)?
         };
         #[cfg(target_os = "macos")]
-        let catalog = super::mlx::advanced_catalog(&super::mlx::venv_python()?)?;
+        let catalog = super::mlx::advanced_catalog(&super::mlx::venv_python(&root)?)?;
         Ok(catalog)
     })
     .await
@@ -944,13 +947,17 @@ async fn active_catalog() -> HerdResult<Catalog> {
 }
 
 #[tauri::command]
-pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
-    Ok(active_catalog().await?.public_fields())
+pub(crate) async fn get_advanced_capabilities(
+    state: tauri::State<'_, crate::AppState>,
+) -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+    Ok(active_catalog(state.data_root.clone()).await?.public_fields())
 }
 
 #[tauri::command]
-pub(crate) async fn get_advanced_details() -> HerdResult<BTreeMap<&'static str, AdvancedDetail>> {
-    Ok(active_catalog().await?.details)
+pub(crate) async fn get_advanced_details(
+    state: tauri::State<'_, crate::AppState>,
+) -> HerdResult<BTreeMap<&'static str, AdvancedDetail>> {
+    Ok(active_catalog(state.data_root.clone()).await?.details)
 }
 
 #[cfg(test)]
