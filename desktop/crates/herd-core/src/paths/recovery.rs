@@ -812,10 +812,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let name = archive_name(OsStr::from_bytes(b"store-\xff.json"), STAMP);
-        assert_eq!(
-            name.as_bytes(),
-            b"store-\xff.json.corrupt-20261203T123456Z"
-        );
+        assert_eq!(name.as_bytes(), b"store-\xff.json.corrupt-20261203T123456Z");
     }
 
     #[cfg(unix)]
