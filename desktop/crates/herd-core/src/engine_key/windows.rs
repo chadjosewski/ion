@@ -716,10 +716,18 @@ mod tests {
             .unwrap();
         let error = match read_at(&shared.0) {
             Err(error) => error,
-            Ok(value) => panic!(
-                "read access was blocked by sharing, but the read returned Ok (key present: {})",
-                value.is_some()
-            ),
+            Ok(value) => {
+                // Tell a filesystem that ignores the share mode from a read path that bypasses it.
+                let plain = fs::File::open(shared.0.join(KEY_FILE))
+                    .map(|_| ())
+                    .map_err(|error| error.raw_os_error());
+                panic!(
+                    "read access was blocked by sharing, but the read returned Ok (key present: {}; plain open: {:?}; temp: {})",
+                    value.is_some(),
+                    plain,
+                    shared.0.display()
+                )
+            }
         };
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["error"]["code"], "conflict");
