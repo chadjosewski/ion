@@ -7,7 +7,9 @@ import ts from "typescript";
 // No native settings or services are read or changed by this fixture.
 const source = ts.createSourceFile("Settings.tsx", readFileSync(new URL("../src/pages/Settings.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const effects = [];
+const pathRefreshes = [];
 function visit(node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === "refreshPathData") pathRefreshes.push(node.initializer);
   if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
       && node.arguments[0]?.getText(source).includes("api.listPresets()")) effects.push(node);
   ts.forEachChild(node, visit);
@@ -22,6 +24,11 @@ for (const dependency of ["pathsBusy", "pathsRevision", "presetReload", "setPres
 const body = ts.transpileModule(`(${effect.arguments[0].getText(source)})`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const errorModule = { exports: {} };
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL("../src/lib/errorText.ts", import.meta.url), "utf8"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { module: errorModule, exports: errorModule.exports, Error });
+const { formatError } = errorModule.exports;
 
 const persisted = { presets: [{ id: "saved-default", name: "Saved preset" }], default_id: "saved-default" };
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -32,6 +39,7 @@ function fixture({ busy = false } = {}) {
   const view = { loaded: true, error: "old error" };
   let calls = 0;
   const cleanup = vm.runInNewContext(body, {
+    formatError,
     pathsBusy: busy,
     pathsRevision: 1,
     api: { listPresets: () => { calls += 1; return request; } },
@@ -71,6 +79,11 @@ await settle();
 assert.equal(failed.view.loaded, false);
 assert.match(failed.view.error, /preset file unavailable/);
 assert.equal(failed.state.defaultPresetId, null);
+const structuredFailure = fixture();
+structuredFailure.reject({ error: { code: "internal", message: "Check the presets file, then try again.", retryable: false } });
+await settle();
+assert.equal(structuredFailure.view.error, "Check the presets file, then try again.");
+assert.equal(structuredFailure.view.loaded, false);
 failed.cleanup();
 const retry = fixture();
 retry.resolve(persisted);
@@ -96,4 +109,26 @@ assert.equal(busy.calls, 0);
 assert.equal(busy.view.loaded, false);
 assert.equal(busy.view.error, null);
 assert.equal(busy.cleanup, undefined);
+
+assert.equal(pathRefreshes.length, 1);
+const refreshSource = ts.transpileModule(`(${pathRefreshes[0].getText(source)})`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+for (const committed of [true, false]) {
+  const view = { loggingStatus: undefined, failed: false, error: null, note: null };
+  const api = Object.fromEntries(["getEnvironmentInfo", "getSettings", "listModels", "listPresets"].map(method =>
+    [method, () => Promise.reject({ error: { code: "internal", message: `${method} failed. Try again.`, retryable: false } })]));
+  const refresh = vm.runInNewContext(refreshSource, {
+    api, formatError, useAppStore: { getState: () => ({ pathsRevision: 1 }) },
+    setLoggingStatus: update => { view.loggingStatus = update(view.loggingStatus); },
+    setRefreshFailed: value => { view.failed = value; },
+    setPathError: value => { view.error = value; },
+    setPathNote: value => { view.note = value; },
+  });
+  await refresh(1, "", committed);
+  assert.equal(view.loggingStatus, null);
+  assert.equal(view.failed, true);
+  for (const method of Object.keys(api)) assert.ok(view.error.includes(`${method} failed. Try again.`));
+  assert.ok(!view.error.includes("[object Object]"));
+}
 console.log("Settings preset hydration passed: saved default, loading, failure/retry, unmount and path-revision cancellation, migration deferral.");

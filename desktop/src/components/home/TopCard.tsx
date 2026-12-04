@@ -17,6 +17,7 @@ import { ExtensionControlsView } from "../ExtensionControls";
 import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../HerdDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
 import { AdvancedOptionsFields } from "../AdvancedOptionsFields";
+import { ValueOrigin } from "../ValueOrigin";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
 import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
@@ -25,6 +26,7 @@ import { ServingDiagnostics } from "../ServingDiagnostics";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
+import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText } from "../../lib/fieldStates";
 import { switchTarget, type TopCard } from "../../lib/homeModel";
@@ -35,6 +37,7 @@ import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView }
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import { RecheckSlot } from "./RecheckSlot";
+import { RequestObservations } from "./RequestObservations";
 import { exitView, StartProgress, startStage } from "./StartProgress";
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
@@ -432,6 +435,15 @@ const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking:
 
 type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; name: string | null; revision: number };
 
+async function clearLogBeforeLaunch(): Promise<void> {
+  try {
+    await api.clearServerLog();
+  } catch {
+    // Log lines are scoped by server generation and sequence. A failed clear can leave old
+    // history visible, and the new launch still records its own lines.
+  }
+}
+
 /** The top card with its state: Start (a switch while a server Home
  *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
  *  Save Preset. The card's check is the queue's `"top"` entry. An Options edit is passed to
@@ -588,15 +600,24 @@ export function TopCardContainer(props: {
   // The exit of the server Herd last stopped, or started, as the card shows it.
   const stopRequested = useRef<number | null>(null);
   const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
+  const [exitError, setExitError] = useState<string | null>(null);
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | null = null;
-    events.onExited((evt) => {
+    const subscription = events.onExited((evt) => {
+      if (disposed) return;
       // A switch's own stop ends the server it replaces: the Start's steps go on.
       if (!inFlight.current) setRequest(null);
       setExit({ id: evt.id, view: exitView(evt, stopRequested.current === evt.id) });
-    }).then((un) => { if (disposed) un(); else unlisten = un; }).catch(() => {});
-    return () => { disposed = true; unlisten?.(); };
+    });
+    void subscription.catch((e) => {
+      if (!disposed) setExitError(errorText(e, "Open Home again to reconnect."));
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {
+        // Setup already reports registration failures. Late callbacks are ignored after disposal.
+      });
+    };
   }, []);
 
   const checkOpts = { checksLaunches, revision, now };
@@ -692,7 +713,7 @@ export function TopCardContainer(props: {
     try {
       await queue.idle();
       const proceeds = confirmed || isLoopbackHost(config.host);
-      if (proceeds && !switching) await api.clearServerLog().catch(() => {});
+      if (proceeds && !switching) await clearLogBeforeLaunch();
       const outcome: PresetLaunchOutcome = await launchPreset(api, config, {
         confirmed,
         loopback: isLoopbackHost(config.host),
@@ -708,7 +729,7 @@ export function TopCardContainer(props: {
           setSwitchCheck(null);
           setStopping(switching === "sign_in" ? "Stopping the sign-in server…" : "Stopping the running server…");
           if (runningId !== null) stopRequested.current = runningId;
-          api.clearServerLog().catch(() => {});
+          void clearLogBeforeLaunch();
         },
         onStarting: () => {
           setStopping(null);
@@ -786,7 +807,7 @@ export function TopCardContainer(props: {
     queue.hold(true);
     try {
       await queue.idle();
-      if (confirmed || isLoopbackHost(prev.config.host)) await api.clearServerLog().catch(() => {});
+      if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
       if (outcome.kind === "confirm") {
         setConfirmation({ action: "previous", config: { ...prev.config }, name: null, revision: st.pathsRevision });
@@ -861,7 +882,11 @@ export function TopCardContainer(props: {
     setError(null);
     try {
       if (applied.settings.length > 0) {
-        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings), applied.settings.map((p) => p.field));
+        // Only the extension ids the patches change are sent; the save keeps the others as stored.
+        const stored = await api.getSettings();
+        const next = applyPatches(stored, applied.settings);
+        await api.updateSettings({ ...next, extensions: changedExtensions(next.extensions, stored.extensions) },
+          applied.settings.map((p) => p.field));
         bumpSettingsRevision();
       }
       // A failed Settings write must not partially apply the local patches;
@@ -949,6 +974,9 @@ export function TopCardContainer(props: {
   const isMlx = platform?.engine === "mlx";
   const isLlama = platform?.engine === "llamacpp";
   const hostMarked = !!marks.host && tone === "error";
+  const checkedPreset = check?.launch?.preset;
+  const sourcePending = editPending || unanswered || hasInvalid || pending || answer?.revision !== revision;
+  const presetSelected = current?.preset_id != null;
   const options = current === null ? null : (
     <div className="space-y-4">
       {canSetDefault && (
@@ -958,6 +986,7 @@ export function TopCardContainer(props: {
       )}
       {isLlama && <HerdDefaultsNotice />}
       {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}>{marks.model_path}</div>}
+      <div className="text-[11px] text-zinc-500">Connection · needs restart</div>
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label htmlFor="top-card-host" className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
@@ -965,11 +994,13 @@ export function TopCardContainer(props: {
             disabled={locked} aria-invalid={hostMarked}
             className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${hostMarked ? "border-rose-500/50" : "border-zinc-800"}`} />
           {marks.host && <div className={`text-[10px] mt-1 ${hostMarked ? "text-rose-400" : "text-zinc-400"}`}>{marks.host}</div>}
+          <ValueOrigin field="host" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
         <div>
           <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
           <IntField name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
             onValidity={reportValidity} disabled={locked} mark={marks.port} tone={tone} />
+          <ValueOrigin field="port" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
       </div>
       <NonLoopbackWarning host={current.host} isMlx={isMlx} />
@@ -977,14 +1008,15 @@ export function TopCardContainer(props: {
       {isLlama && (
         <LlamaOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked}
           note={blankFieldsNote("Blank fields use the defaults from Settings. Saved with setups.", features)}
-          marks={marks} hints={hints} tone={tone} />
+          marks={marks} hints={hints} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       )}
-      {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />}
+      {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />}
       {(isLlama || isMlx) && (
         <AdvancedOptionsFields key={JSON.stringify([rowId, pathsRevision, engine])}
           value={current.advanced} onChange={(advanced) => editConfig({ advanced })}
-          onValidity={reportValidity} disabled={locked} />
+          onValidity={reportValidity} disabled={locked} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       )}
+      <p className="text-[11px] text-zinc-500">Override sources describe the values in this form. Extra arguments can change the effective settings.</p>
       <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
         onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
     </div>
@@ -993,7 +1025,8 @@ export function TopCardContainer(props: {
   const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
   const model = current ? models.find((m) => m.path === current.model_path) : undefined;
   const exitShown = exit !== null && exit.id === server.id && server.phase === "stopped" ? exit.view : null;
-  const shownError = error ?? server.stop_error;
+  const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
+    .filter(Boolean).join(" ");
 
   return (
     <TopCardView
@@ -1051,6 +1084,7 @@ export function TopCardContainer(props: {
       )}
       {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
       {card.kind === "running" && owner === "managed" && <ServingDiagnostics />}
+      {owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready" && <RequestObservations serverId={server.id} />}
     </TopCardView>
   );
 }

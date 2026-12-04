@@ -133,6 +133,13 @@ pub(crate) enum StartError {
     Process(io::Error),
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("engine exited with {status} before its process identity could be read: {source}")]
+pub(crate) struct EngineExited {
+    status: std::process::ExitStatus,
+    source: io::Error,
+}
+
 fn checked_refusal(id: &str, mut reason: Decision) -> Decision {
     reason.source = Some(id.to_owned());
     if !reason.is_refusal() || reason.validate().is_err() {
@@ -469,7 +476,7 @@ pub(crate) async fn spawn_prepared(
     #[cfg(windows)]
     let view = admitted.launch();
     guards.set(LaunchEnd::Unconfirmed(None));
-    let child = match crate::process::spawn_classified(admitted).await {
+    let child = match crate::process::spawn_engine(admitted).await {
         Ok(child) => child,
         Err(error) => {
             if error
@@ -490,6 +497,10 @@ pub(crate) async fn spawn_prepared(
     let identity = match EngineProcess::read(&engine) {
         Ok(identity) => identity,
         Err(error) => {
+            let error = match engine.try_wait() {
+                Ok(Some(status)) => io::Error::other(EngineExited { status, source: error }),
+                _ => error,
+            };
             engine.stop(true).await;
             return Err(StartError::Process(error));
         }

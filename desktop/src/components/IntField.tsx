@@ -6,6 +6,7 @@ export interface IntBounds {
   max: number;
   required?: boolean;
   allowFraction?: boolean;
+  float32?: boolean;
   excludeZero?: boolean;
 }
 
@@ -22,9 +23,10 @@ export const THREADS: IntBounds = { min: 1, max: INT_MAX };
 const NOT_WHOLE = "Whole numbers only";
 
 /** Why `value` cannot be saved, or null when it can. */
-function boundsError(value: number | null, { min, max, required, allowFraction, excludeZero }: IntBounds): string | null {
+function boundsError(value: number | null, { min, max, required, allowFraction, excludeZero, float32 }: IntBounds): string | null {
   if (value === null) return required ? "Required" : null;
   if (!Number.isFinite(value)) return "Enter a finite number";
+  if (float32 && value !== 0 && Math.fround(value) === 0) return "Value is too small for this engine";
   if (excludeZero && value === 0) return "Use −1 or a positive number";
   if (!allowFraction && !Number.isInteger(value)) return NOT_WHOLE;
   if (value < min) return `At least ${min}`;

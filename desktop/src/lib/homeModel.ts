@@ -147,7 +147,9 @@ export function topCard(
   if (last && lastModel) {
     const setup = last.preset_id ? rows.find((r) => r.id === `setup:${last.preset_id}`) : undefined;
     const c = last.config;
-    return configCard(setup ?? lastModel, "Last used", launchConfig(c.model_path, c.host, c.port, c));
+    const config = launchConfig(c.model_path, c.host, c.port, c);
+    if (setup?.preset) config.preset_id = setup.preset.id;
+    return configCard(setup ?? lastModel, "Last used", config);
   }
   const defaultRow = store.default_id ? rows.find((r) => r.id === `setup:${store.default_id}` && !r.model.incomplete) : undefined;
   if (defaultRow) return configCard(defaultRow, "Sign-in default");

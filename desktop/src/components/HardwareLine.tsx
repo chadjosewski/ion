@@ -1,5 +1,6 @@
 import { useEffect, useState, type JSX } from "react";
 import { api, type HardwareInfo } from "../api/tauri";
+import { formatError } from "../lib/errorText";
 import { serverDisplay, useAppStore } from "../store/appStore";
 
 export const HARDWARE_POLL_MS = 5000;
@@ -19,10 +20,11 @@ export function hardwareLine(hw: HardwareInfo | null): string {
 }
 
 /** The hardware line, read again every few seconds and when the server starts, stops or
- *  another one appears. A failed read keeps the last reading. */
+ *  another one appears. A failed read labels the last reading as stale. */
 export function HardwareLine(): JSX.Element {
   const display = useAppStore((s) => serverDisplay(s.server, s.serverStatus));
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -33,9 +35,13 @@ export function HardwareLine(): JSX.Element {
       api
         .getHardwareInfo()
         .then((info) => {
-          if (!cancelled) setHardware(info);
+          if (cancelled) return;
+          setHardware(info);
+          setError(null);
         })
-        .catch(() => {})
+        .catch((e) => {
+          if (!cancelled) setError(formatError(e, "Herd will retry shortly."));
+        })
         .finally(() => {
           inFlight = false;
         });
@@ -48,5 +54,11 @@ export function HardwareLine(): JSX.Element {
     };
   }, [display]);
 
-  return <div className="text-xs text-zinc-400 mono">{hardwareLine(hardware)}</div>;
+  return (
+    <div className="text-xs text-zinc-400 mono">
+      {error && <div className="text-orange-400" role="status">Hardware reading unavailable. {error}</div>}
+      {hardware && error && <span>Last reading · </span>}
+      {(hardware || !error) && hardwareLine(hardware)}
+    </div>
+  );
 }

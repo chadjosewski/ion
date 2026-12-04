@@ -93,7 +93,9 @@ assert.deepEqual(setupBadges(badgeRows, []), {}, "free Herd: no badge");
 // a started setup is the running row, not its model row with the same options
 const started = { ...store, last_used: { config: rows[1].config, preset_id: "p1", per_model: { "/m/a.gguf": {} } } };
 const startedRows = homeRows(models, started, defaults);
-assert.deepEqual(startedRows[0].config, startedRows[1].config, "the model row holds the options the setup started with");
+const { preset_id: selectedPreset, ...startedOptions } = startedRows[1].config;
+assert.equal(selectedPreset, "p1", "a preset row selects its saved origin");
+assert.deepEqual(startedRows[0].config, startedOptions, "the model row holds the same options without inheriting a preset selector");
 const fromRust = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null };
 assert.equal(topCard(startedRows, started, { ...ready, config: fromRust }, null, null).rowId, "setup:p1", "the setup last started wins among matching rows");
 assert.equal(topCard(startedRows, { ...started, last_used: { ...started.last_used, preset_id: null } }, { ...ready, config: fromRust }, null, null).rowId,

@@ -203,8 +203,8 @@ async fn blocking_read(
     let config = config.clone();
     tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || read(&config)))
         .await
-        .map_err(|_| HerdError::Server(SETUP_TIMED_OUT.into()))?
-        .map_err(|e| HerdError::Server(format!("setup check stopped: {e}")))?
+        .map_err(|_| HerdError::upstream(SETUP_TIMED_OUT.into(), true))?
+        .map_err(|e| HerdError::internal(format!("Setup check stopped: {e}. Restart Herd and try again.")))?
 }
 
 /// The launch's own key option, as a remote start checks it. Loopback reads

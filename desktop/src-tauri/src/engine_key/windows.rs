@@ -13,8 +13,9 @@ use std::ptr::{null, null_mut};
 use std::sync::{atomic, Mutex};
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
-    ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE,
+    GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -45,29 +46,47 @@ const KEY_FILE: &str = "engine.key";
 const ACCESS_ALLOWED_ACE_KIND: u8 = 0; // ACCESS_ALLOWED_ACE_TYPE in winnt.h.
 static ACCESS: Mutex<()> = Mutex::new(());
 
-fn problem(message: &str) -> HerdError {
-    HerdError::System(format!("Engine key: {message}"))
-}
-
 fn windows_error(operation: &str, code: u32) -> HerdError {
     // Never include file content, SID, token, or arguments in an error.
-    problem(&format!("{operation} failed (Windows error {code})"))
+    HerdError::internal(format!(
+        "{operation} failed (Windows error {code}). Check Windows permissions and reopen Herd."
+    ))
 }
 
 fn last_error(operation: &str) -> HerdError {
     windows_error(operation, unsafe { GetLastError() })
 }
 
+fn file_error(operation: &str, path: &str, code: u32) -> HerdError {
+    // Use logical paths here so the error envelope and logs omit the user path.
+    let source = std::io::Error::from_raw_os_error(code as i32);
+    if crate::error::is_file_in_use(&source) {
+        return HerdError::conflict(format!(
+            "{path} is in use. Close the process using it and retry."
+        ));
+    }
+    windows_error(&format!("{operation} ({path})"), code)
+}
+
+fn unusable_key(reason: &str) -> HerdError {
+    HerdError::dependency(format!(
+        "engine.key {reason}. Inspect it before retrying Start."
+    ))
+}
+
 fn access_lock() -> HerdResult<std::sync::MutexGuard<'static, ()>> {
-    ACCESS
-        .lock()
-        .map_err(|_| problem("credential lock is unavailable"))
+    ACCESS.lock().map_err(|_| {
+        HerdError::internal("The credential lock is unavailable. Reopen Herd and retry.".into())
+    })
 }
 
 fn wide(path: &Path) -> HerdResult<Vec<u16>> {
     let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
     if value.contains(&0) {
-        return Err(problem("path contains a null character"));
+        return Err(HerdError::validation(
+            "The credential path contains a null character. Use a valid local path and retry."
+                .into(),
+        ));
     }
     value.push(0);
     Ok(value)
@@ -100,10 +119,15 @@ impl CurrentUser {
             GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut bytes)
         };
         if sized != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
-            return Err(problem("cannot size the current-user token"));
+            return Err(HerdError::internal(
+                "Cannot determine the current-user token size. Reopen Herd in a valid Windows session.".into(),
+            ));
         }
         if bytes < size_of::<TOKEN_USER>() as u32 || bytes > 64 * 1024 {
-            return Err(problem("unexpected current-user token size"));
+            return Err(HerdError::internal(
+                "Windows returned an unexpected current-user token size. Reopen Herd and retry."
+                    .into(),
+            ));
         }
         let mut storage = vec![0usize; (bytes as usize).div_ceil(size_of::<usize>())];
         if unsafe {
@@ -120,7 +144,7 @@ impl CurrentUser {
         }
         let sid = unsafe { (*(storage.as_ptr().cast::<TOKEN_USER>())).User.Sid };
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-            return Err(problem("current-user SID is invalid"));
+            return Err(HerdError::internal("Windows returned an invalid current-user SID. Reopen Herd in a valid Windows session.".into()));
         }
         Ok(Self {
             _storage: storage,
@@ -139,10 +163,17 @@ impl CurrentUser {
             length += 1;
         }
         if length == 256 {
-            return Err(problem("unexpected SID encoding length"));
+            return Err(HerdError::internal(
+                "Windows returned an unexpected current-user SID length. Reopen Herd and retry."
+                    .into(),
+            ));
         }
-        String::from_utf16(unsafe { std::slice::from_raw_parts(raw, length) })
-            .map_err(|_| problem("current-user SID encoding is invalid"))
+        String::from_utf16(unsafe { std::slice::from_raw_parts(raw, length) }).map_err(|_| {
+            HerdError::internal(
+                "Windows returned an invalid current-user SID encoding. Reopen Herd and retry."
+                    .into(),
+            )
+        })
     }
 
     pub(crate) fn sid(&self) -> PSID {
@@ -184,18 +215,22 @@ impl Descriptor {
     }
 }
 
-fn information(handle: HANDLE) -> HerdResult<BY_HANDLE_FILE_INFORMATION> {
+fn information(handle: HANDLE, path: &str) -> HerdResult<BY_HANDLE_FILE_INFORMATION> {
     if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
-        return Err(problem("credential path must be on a disk filesystem"));
+        return Err(HerdError::dependency(format!(
+            "{path} must be on a disk filesystem. Inspect the credential location and retry."
+        )));
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
-        return Err(last_error("inspecting the opened filesystem object"));
+        return Err(file_error("Inspecting the opened object", path, unsafe {
+            GetLastError()
+        }));
     }
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(problem(
-            "reparse points are not allowed in the credential path",
-        ));
+        return Err(HerdError::dependency(format!(
+            "{path} uses a reparse point. Inspect the credential location and retry with a local directory and regular key file."
+        )));
     }
     Ok(info)
 }
@@ -205,8 +240,8 @@ fn information(handle: HANDLE) -> HerdResult<BY_HANDLE_FILE_INFORMATION> {
 /// A missing path is reported without creating it when `create` is absent.
 fn directories(dir: &Path, create: Option<&Descriptor>) -> HerdResult<Option<Vec<OwnedHandle>>> {
     if !dir.is_absolute() {
-        return Err(problem(
-            "credential directory must be an absolute local path",
+        return Err(HerdError::validation(
+            "The credential directory must use an absolute local path. Check your Windows profile and retry.".into(),
         ));
     }
     let mut current = PathBuf::new();
@@ -215,7 +250,9 @@ fn directories(dir: &Path, create: Option<&Descriptor>) -> HerdResult<Option<Vec
         match component {
             Component::Prefix(prefix) => {
                 if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
-                    return Err(problem("credential directory must use a local drive path"));
+                    return Err(HerdError::validation(
+                        "The credential directory must use a local drive. Check your Windows profile and retry.".into(),
+                    ));
                 }
                 current.push(prefix.as_os_str());
                 continue;
@@ -224,13 +261,15 @@ fn directories(dir: &Path, create: Option<&Descriptor>) -> HerdResult<Option<Vec
             Component::Normal(name) => {
                 let text = name.to_string_lossy();
                 if text.contains(':') || text.ends_with('.') || text.ends_with(' ') {
-                    return Err(problem("credential path contains an ambiguous component"));
+                    return Err(HerdError::validation(
+                        "The credential directory contains an ambiguous path component. Check your Windows profile and retry.".into(),
+                    ));
                 }
                 current.push(name);
             }
             _ => {
-                return Err(problem(
-                    "credential path may not contain relative components",
+                return Err(HerdError::validation(
+                    "The credential directory contains a relative path component. Check your Windows profile and retry.".into(),
                 ))
             }
         }
@@ -253,7 +292,11 @@ fn directories(dir: &Path, create: Option<&Descriptor>) -> HerdResult<Option<Vec
         if raw == INVALID_HANDLE_VALUE {
             let code = unsafe { GetLastError() };
             if code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND {
-                return Err(windows_error("opening a credential directory", code));
+                return Err(file_error(
+                    "Opening a directory",
+                    "credential directory",
+                    code,
+                ));
             }
             let Some(descriptor) = create else {
                 return Ok(None);
@@ -262,17 +305,30 @@ fn directories(dir: &Path, create: Option<&Descriptor>) -> HerdResult<Option<Vec
             if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
                 let code = unsafe { GetLastError() };
                 if code != ERROR_ALREADY_EXISTS {
-                    return Err(windows_error("creating the credential directory", code));
+                    return Err(file_error(
+                        "Creating a directory",
+                        "credential directory",
+                        code,
+                    ));
                 }
             }
             raw = open();
             if raw == INVALID_HANDLE_VALUE {
-                return Err(last_error("opening the created credential directory"));
+                return Err(file_error(
+                    "Opening the created directory",
+                    "credential directory",
+                    unsafe { GetLastError() },
+                ));
             }
         }
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-        if information(handle.as_raw_handle())?.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
-            return Err(problem("credential parent is not a directory"));
+        if information(handle.as_raw_handle(), "credential directory")?.dwFileAttributes
+            & FILE_ATTRIBUTE_DIRECTORY
+            == 0
+        {
+            return Err(HerdError::dependency(
+                "The credential directory path refers to a file. Inspect the credential location and retry.".into(),
+            ));
         }
         handles.push(handle);
     }
@@ -297,16 +353,24 @@ fn validate_acl(handle: HANDLE, user: &CurrentUser) -> HerdResult<()> {
     };
     if status != 0 {
         return Err(windows_error(
-            "reading the credential security descriptor",
+            "Reading the security descriptor for engine.key",
             status,
         ));
     }
     let _allocation = LocalAllocation(descriptor);
     let mut control = 0;
     let mut revision = 0;
-    if descriptor.is_null()
-        || unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0
-        || control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != (SE_DACL_PRESENT | SE_DACL_PROTECTED)
+    if descriptor.is_null() {
+        return Err(HerdError::internal(
+            "Windows returned no security descriptor for engine.key. Check Windows permissions and retry.".into(),
+        ));
+    }
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(last_error(
+            "Inspecting the security descriptor for engine.key",
+        ));
+    }
+    if control & (SE_DACL_PRESENT | SE_DACL_PROTECTED) != (SE_DACL_PRESENT | SE_DACL_PROTECTED)
         || owner.is_null()
         || unsafe { IsValidSid(owner) } == 0
         || unsafe { EqualSid(owner, user.sid) } == 0
@@ -314,29 +378,28 @@ fn validate_acl(handle: HANDLE, user: &CurrentUser) -> HerdResult<()> {
         || unsafe { IsValidAcl(dacl) } == 0
         || unsafe { (*dacl).AceCount } != 1
     {
-        return Err(problem(
-            "existing file must have the current user as owner and a protected owner-only DACL",
+        return Err(unusable_key(
+            "must have the current user as owner and a protected owner-only DACL",
         ));
     }
     let mut raw_ace = null_mut();
     if unsafe { GetAce(dacl, 0, &mut raw_ace) } == 0 || raw_ace.is_null() {
-        return Err(problem("cannot validate the credential access entry"));
+        return Err(HerdError::internal(
+            "Cannot inspect the access entry for engine.key. Check Windows permissions and retry."
+                .into(),
+        ));
     }
     let header = unsafe { &*raw_ace.cast::<ACE_HEADER>() };
     if header.AceType != ACCESS_ALLOWED_ACE_KIND
         || header.AceFlags != 0
         || (header.AceSize as usize) < offset_of!(ACCESS_ALLOWED_ACE, SidStart) + 8
     {
-        return Err(problem(
-            "credential access entry must grant only the current user access",
-        ));
+        return Err(unusable_key("must grant only the current user access"));
     }
     let ace = unsafe { &*raw_ace.cast::<ACCESS_ALLOWED_ACE>() };
     let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
     if ace.Mask & FILE_READ_DATA == 0 {
-        return Err(problem(
-            "credential access entry does not grant read access",
-        ));
+        return Err(unusable_key("does not grant the current user read access"));
     }
     let sid: PSID = unsafe { raw_ace.cast::<u8>().add(sid_offset).cast() };
     // A SID has an eight-byte header followed by DWORD subauthorities. Bound
@@ -347,8 +410,8 @@ fn validate_acl(handle: HANDLE, user: &CurrentUser) -> HerdResult<()> {
         || sid_offset + unsafe { GetLengthSid(sid) } as usize > ace.Header.AceSize as usize
         || unsafe { EqualSid(sid, user.sid) } == 0
     {
-        return Err(problem(
-            "credential access entry belongs to another principal",
+        return Err(unusable_key(
+            "has an access entry that does not match the current user",
         ));
     }
     Ok(())
@@ -365,25 +428,25 @@ impl<const N: usize> Drop for Secret<N> {
 }
 
 fn validate_object(file: &File, user: &CurrentUser) -> HerdResult<()> {
-    let info = information(file.as_raw_handle())?;
+    let info = information(file.as_raw_handle(), KEY_FILE)?;
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 || info.nNumberOfLinks != 1 {
-        return Err(problem("credential must be a regular file with one link"));
+        return Err(unusable_key("must be a regular file with one link"));
     }
     validate_acl(file.as_raw_handle(), user)
 }
 
 fn read_value(file: &mut File) -> HerdResult<Secret<64>> {
-    let info = information(file.as_raw_handle())?;
+    let info = information(file.as_raw_handle(), KEY_FILE)?;
     if info.nFileSizeHigh != 0 || info.nFileSizeLow != 64 {
-        return Err(problem("existing credential must contain exactly 64 hexadecimal characters; it was not changed"));
+        return Err(unusable_key(
+            "must contain exactly 64 hexadecimal characters",
+        ));
     }
     let mut value = Secret([0u8; 64]);
     file.read_exact(&mut value.0)
-        .map_err(|_| problem("reading the credential failed"))?;
+        .map_err(|error| HerdError::io(Path::new(KEY_FILE), error))?;
     if !value.0.iter().all(u8::is_ascii_hexdigit) {
-        return Err(problem(
-            "existing credential is malformed; it was not changed",
-        ));
+        return Err(unusable_key("contains non-hexadecimal characters"));
     }
     Ok(value)
 }
@@ -405,8 +468,16 @@ fn read_file(path: &Path, user: &CurrentUser) -> HerdResult<Option<Secret<64>>> 
         let code = unsafe { GetLastError() };
         return if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
             Ok(None)
+        } else if code == ERROR_ACCESS_DENIED {
+            Err(HerdError::dependency(
+                "The current user cannot read engine.key. Inspect its ownership and owner-only permissions before retrying.".into(),
+            ))
         } else {
-            Err(windows_error("opening the existing credential", code))
+            Err(file_error(
+                "Opening the existing credential",
+                KEY_FILE,
+                code,
+            ))
         };
     }
     let mut file = unsafe { File::from_raw_handle(raw) };
@@ -430,8 +501,10 @@ impl CreatedFile {
             )
         } == 0
         {
-            return Err(last_error(
-                "removing only the newly created incomplete credential",
+            return Err(file_error(
+                "Removing the newly created incomplete credential",
+                KEY_FILE,
+                unsafe { GetLastError() },
             ));
         }
         Ok(())
@@ -456,7 +529,9 @@ fn random_key() -> HerdResult<Secret<64>> {
         )
     };
     if status < 0 {
-        return Err(problem("the system cryptographic random generator failed"));
+        return Err(HerdError::internal(
+            "The Windows cryptographic random generator failed to create a value for engine.key. Reopen Herd and retry.".into(),
+        ));
     }
     let mut encoded = Secret([0u8; 64]);
     const HEX: &[u8] = b"0123456789abcdef";
@@ -495,10 +570,16 @@ fn ensure_at(dir: &Path) -> HerdResult<PathBuf> {
             return if read_file(&path, &user)?.is_some() {
                 Ok(path)
             } else {
-                Err(problem("credential changed during creation; retry Start"))
+                Err(HerdError::conflict(
+                    "engine.key changed during creation. Retry Start.".into(),
+                ))
             };
         }
-        return Err(windows_error("creating the owner-only credential", code));
+        return Err(file_error(
+            "Creating the owner-only credential",
+            KEY_FILE,
+            code,
+        ));
     }
     let mut created = CreatedFile {
         file: unsafe { File::from_raw_handle(raw) },
@@ -511,11 +592,11 @@ fn ensure_at(dir: &Path) -> HerdResult<PathBuf> {
         created
             .file
             .write_all(&value.0)
-            .map_err(|_| problem("writing the new credential failed"))?;
+            .map_err(|error| HerdError::io(Path::new(KEY_FILE), error))?;
         created
             .file
             .sync_all()
-            .map_err(|_| problem("flushing the new credential failed"))?;
+            .map_err(|error| HerdError::io(Path::new(KEY_FILE), error))?;
         Ok(())
     })();
     if let Err(error) = outcome {
@@ -585,6 +666,66 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     const SYNTHETIC: &[u8; 64] =
         b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn native_error_credential_redacts_path_and_content() {
+        let dir = Temp::new();
+        let descriptor = Descriptor::owner_only(&CurrentUser::get().unwrap()).unwrap();
+        fixture(&dir.0, b"synthetic-private-key-content", &descriptor);
+        let error = read_at(&dir.0)
+            .err()
+            .expect("a malformed credential is unusable");
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "dependency.missing");
+        let serialized = value.to_string();
+        assert!(serialized.contains("engine.key"));
+        assert!(!serialized.contains("herd-engine-key-test-"));
+        assert!(!serialized.contains("synthetic-private-key-content"));
+    }
+
+    #[test]
+    fn native_error_key_read_open_distinguishes_denial_from_sharing() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let user = CurrentUser::get().unwrap();
+        let sid = user.sid_text().unwrap();
+        let unreadable = Temp::new();
+        let descriptor =
+            Descriptor::from_sddl(&format!("O:{sid}D:P(D;;0x1;;;{sid})(A;;FA;;;{sid})")).unwrap();
+        fixture(&unreadable.0, SYNTHETIC, &descriptor);
+        let error = read_at(&unreadable.0)
+            .err()
+            .expect("read access was denied");
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "dependency.missing");
+        let serialized = value.to_string();
+        assert!(serialized.contains(KEY_FILE));
+        assert!(!serialized.contains("herd-engine-key-test-"));
+        assert!(!serialized.contains(&sid));
+
+        let shared = Temp::new();
+        fixture(
+            &shared.0,
+            SYNTHETIC,
+            &Descriptor::owner_only(&user).unwrap(),
+        );
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(shared.0.join(KEY_FILE))
+            .unwrap();
+        let error = match read_at(&shared.0) {
+            Err(error) => error,
+            Ok(value) => panic!(
+                "read access was blocked by sharing, but the read returned Ok (key present: {})",
+                value.is_some()
+            ),
+        };
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+        assert!(!value.to_string().contains("herd-engine-key-test-"));
+    }
 
     struct Temp(PathBuf);
     impl Temp {

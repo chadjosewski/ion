@@ -186,6 +186,7 @@ impl LaunchView {
             None => assemble_with(&resolved_from_view(self), &applied),
         };
         let mut record = resolved.map(|launch| launch.record).map_err(error)?;
+        record.preset = None;
         // Described as an advisor at this version is given launch records.
         if version < REPLACES_HERD_DEFAULTS {
             record.herd_defaults_as_settings();
@@ -199,18 +200,19 @@ impl LaunchView {
     /// in `record` and in the replaced server's record, is the Settings group
     /// it is: the provider sees what it saw before Herd recorded defaults.
     pub(crate) fn for_surface(view: &Arc<LaunchView>, version: u32) -> Arc<LaunchView> {
-        if version >= REPLACES_HERD_DEFAULTS {
-            return Arc::clone(view);
+        let mut exposed = LaunchView::clone(view);
+        let mut changed = exposed.config.preset_id.take().is_some();
+        changed |= exposed.record.preset.take().is_some();
+        if let Some(record) = exposed.replacing.as_mut().and_then(|server| server.record.as_mut()) {
+            changed |= record.preset.take().is_some();
+            if version < REPLACES_HERD_DEFAULTS {
+                changed |= record.herd_defaults_as_settings();
+            }
         }
-        let mut older = LaunchView::clone(view);
-        let in_record = older.record.herd_defaults_as_settings();
-        let replaced = older.replacing.as_mut().and_then(|server| server.record.as_mut());
-        let in_replaced = replaced.is_some_and(LaunchRecord::herd_defaults_as_settings);
-        if in_record || in_replaced {
-            Arc::new(older)
-        } else {
-            Arc::clone(view)
+        if version < REPLACES_HERD_DEFAULTS {
+            changed |= exposed.record.herd_defaults_as_settings();
         }
+        if changed { Arc::new(exposed) } else { Arc::clone(view) }
     }
 
     /// This view, previewing proposals on `resolved`, the launch Herd
@@ -230,6 +232,7 @@ impl LaunchView {
         mut config: ServerConfig,
         record: LaunchRecord,
     ) -> Self {
+        config.preset_id = None;
         // Use the already-redacted effective words rather than parsing the
         // config again: a secret option in Settings may consume the first
         // launch-specific word. The original config and command stay private
@@ -910,5 +913,38 @@ mod tests {
             r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null}"#);
         assert_eq!(serde_json::to_string(&plain.as_badge()).unwrap(),
             r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null,"badge":true}"#);
+    }
+}
+
+#[cfg(test)]
+mod preset_display_boundary_tests {
+    use super::*;
+    #[test]
+    fn preset_display_metadata_never_reaches_provider_views() {
+        let mut view = LaunchView::for_test();
+        let baseline = view.record.clone();
+        view.config.preset_id = Some("fixture".into());
+        view.record.preset = Some(crate::launch_policy::RecordedPreset {
+            id: "fixture".into(), name: "Fixture".into(), fields: vec!["host".into()],
+        });
+        view.replacing = Some(ReplacedServer::new(1, None, Some(view.record.clone())));
+        let mut resolved = crate::engine::launch::test_resolved();
+        resolved.preset = view.record.preset.clone();
+        view = view.with_assembly(Arc::new(resolved.clone()));
+        struct Observer;
+        impl Provider for Observer {
+            fn extension_id(&self) -> &str { "example.preset-preview" }
+            fn surface_version(&self) -> u32 { 3 }
+        }
+        let preview = view.preview(&Observer, &[]).unwrap();
+        assert!(preview.preset.is_none());
+        assert_eq!(preview.args, crate::engine::launch::assemble(&resolved).record.args);
+        for version in [1, 3] {
+            let exposed = LaunchView::for_surface(&Arc::new(view.clone()), version);
+            assert!(exposed.config.preset_id.is_none());
+            assert!(exposed.record.preset.is_none());
+            assert!(exposed.replacing.as_ref().unwrap().record.as_ref().unwrap().preset.is_none());
+            assert_eq!(exposed.record.args, baseline.args);
+        }
     }
 }

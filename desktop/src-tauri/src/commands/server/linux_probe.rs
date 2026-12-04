@@ -1,7 +1,7 @@
 //! Linux credentials are sent only on the established stream proven to belong
 //! to the retained process identity. A PID/listening port alone is insufficient.
-use super::pinned_http::send_on_stream;
 pub(super) use super::pinned_http::Reply;
+use super::pinned_http::{send_target, Target};
 use crate::state::ServerSlot;
 use std::fs::{self, File};
 use std::future::Future;
@@ -196,6 +196,33 @@ async fn probe_with_key_source(
     slot: Arc<Mutex<ServerSlot>>,
     key_source: impl Future<Output = Option<String>>,
 ) -> Option<Reply> {
+    probe_target_with_key_source(host, port, slot, None, Target::Models, key_source).await
+}
+
+pub(super) async fn observe_slots(
+    host: &str,
+    port: u16,
+    slot: Arc<Mutex<ServerSlot>>,
+    server_id: u64,
+) -> Option<Reply> {
+    probe_target_with_key_source(host, port, slot, Some(server_id), Target::Slots, async {
+        tokio::task::spawn_blocking(crate::engine_key::read_existing_key)
+            .await
+            .ok()?
+            .ok()
+            .flatten()
+    })
+    .await
+}
+
+async fn probe_target_with_key_source(
+    host: &str,
+    port: u16,
+    slot: Arc<Mutex<ServerSlot>>,
+    server_id: Option<u64>,
+    target: Target,
+    key_source: impl Future<Output = Option<String>>,
+) -> Option<Reply> {
     tokio::time::timeout(PROBE_TIMEOUT, async {
         let (expected, process) = {
             let guard = slot.lock().await;
@@ -204,6 +231,9 @@ async fn probe_with_key_source(
                 guard.current.as_ref()?.process_pin.clone()?,
             )
         };
+        if server_id.is_some_and(|id| id != expected.generation) {
+            return None;
+        }
         if process.pid != expected.pid || !process.running() {
             return None;
         }
@@ -251,7 +281,11 @@ async fn probe_with_key_source(
         if !process.running() || identity(&*slot.lock().await, host, port) != Some(expected) {
             return None;
         }
-        send_on_stream(stream, host, port, &key).await
+        let reply = send_target(stream, host, port, &key, target).await?;
+        if !process.running() || identity(&*slot.lock().await, host, port) != Some(expected) {
+            return None;
+        }
+        Some(reply)
     })
     .await
     .ok()
@@ -288,6 +322,7 @@ mod tests {
                 exited: receiver,
                 launch: None,
                 config: ServerConfig {
+                    preset_id: None,
                     model_path: "fixture.gguf".into(),
                     host: address.ip().to_string(),
                     port: address.port(),
@@ -570,5 +605,97 @@ mod tests {
         let text = format!("123 (fixture (name)) S {} 98765", vec!["0"; 18].join(" "));
         assert_eq!(stat_start(&text), Some(98765));
         assert_eq!(stat_start("invalid"), None);
+    }
+    #[tokio::test]
+    async fn slot_observation_requires_requested_generation_before_key_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (slot, _alive) = serving(std::process::id(), address);
+        assert!(probe_target_with_key_source(
+            "127.0.0.1",
+            address.port(),
+            slot,
+            Some(999),
+            Target::Slots,
+            async { panic!("stale generation must not read a key") }
+        )
+        .await
+        .is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err(),
+            "a stale generation must be rejected before connecting"
+        );
+    }
+
+    #[tokio::test]
+    async fn slots_use_owned_connection_and_discard_generation_changed_during_response() {
+        for change_generation in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (slot, _alive) = serving(std::process::id(), address);
+            let changed = slot.clone();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 8192 {
+                    let mut byte = [0];
+                    if stream.read(&mut byte).await.unwrap_or(0) != 1 {
+                        break;
+                    }
+                    bytes.push(byte[0]);
+                }
+                if change_generation {
+                    changed.lock().await.current.as_mut().unwrap().id += 1;
+                }
+                stream.write_all(&response("[]")).await.unwrap();
+                String::from_utf8(bytes).unwrap()
+            });
+            let reply = probe_target_with_key_source(
+                "127.0.0.1",
+                address.port(),
+                slot,
+                Some(1),
+                Target::Slots,
+                async { Some("fixture-secret".into()) },
+            )
+            .await;
+            let request = server.await.unwrap();
+            assert!(request.starts_with("GET /slots HTTP/1.1"));
+            assert!(request
+                .to_lowercase()
+                .contains("authorization: bearer fixture-secret"));
+            assert_eq!(reply.is_some(), !change_generation);
+        }
+    }
+
+    #[tokio::test]
+    async fn slots_responses_enforce_size_and_never_follow_redirects() {
+        let redirected = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_address = redirected.local_addr().unwrap();
+        for payload in [
+            response(&"x".repeat(super::super::pinned_http::SLOTS_LIMIT + 1)),
+            format!("HTTP/1.1 302 Found\r\nLocation: http://{redirect_address}/slots\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (slot, _alive) = serving(std::process::id(), address);
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                capture(stream, payload).await
+            });
+            let reply = probe_target_with_key_source("127.0.0.1", address.port(), slot, Some(1),
+                Target::Slots, async { Some("fixture-secret".into()) }).await;
+            assert!(reply.is_none_or(|r| r.status != 200 && r.body.is_empty()));
+            assert!(server.await.unwrap().starts_with("GET /slots HTTP/1.1"));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), redirected.accept())
+                .await
+                .is_err(),
+            "the authenticated probe must never connect to a redirect target"
+        );
     }
 }

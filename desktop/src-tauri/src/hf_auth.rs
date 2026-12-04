@@ -27,14 +27,10 @@ struct Inputs {
     environment: Option<(String, &'static str)>,
 }
 
-fn error(message: impl Into<String>) -> HerdError {
-    HerdError::System(message.into())
-}
-
 fn lock() -> HerdResult<MutexGuard<'static, ()>> {
     AUTH_LOCK
         .lock()
-        .map_err(|_| error("Hugging Face credential lock is poisoned; restart Herd"))
+        .map_err(|_| HerdError::internal("Hugging Face credential storage is unavailable. Restart Herd.".into()))
 }
 
 fn token_value(raw: &str) -> HerdResult<String> {
@@ -44,21 +40,22 @@ fn token_value(raw: &str) -> HerdResult<String> {
             !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())
         });
     if !valid {
-        return Err(error("Enter a Hugging Face access token beginning with hf_ in Settings. It must contain no spaces or control characters."));
+        return Err(HerdError::validation("Enter a Hugging Face access token beginning with hf_ in Settings. It must contain no spaces or control characters.".into()));
     }
     Ok(token.to_string())
 }
 
 fn inputs(env: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> HerdResult<Inputs> {
     let nonempty = |name| env(name).filter(|v| !v.is_empty());
+    let no_home = || HerdError::internal(
+        "Cannot resolve the home directory for Hugging Face token storage. Set HF_TOKEN_PATH and restart Herd.".into()
+    );
     let expand = |value: OsString| -> HerdResult<PathBuf> {
         let path = PathBuf::from(value);
         if let Ok(rest) = path.strip_prefix("~") {
             Ok(home
                 .as_ref()
-                .ok_or_else(|| {
-                    error("Cannot resolve home directory for Hugging Face token storage")
-                })?
+                .ok_or_else(no_home)?
                 .join(rest))
         } else {
             Ok(path)
@@ -71,17 +68,18 @@ fn inputs(env: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> Herd
     } else if let Some(path) = nonempty("XDG_CACHE_HOME") {
         expand(path)?.join("huggingface/token")
     } else {
-        home.ok_or_else(|| error("Cannot resolve home directory for Hugging Face token storage"))?
+        home.ok_or_else(no_home)?
             .join(".cache/huggingface/token")
     };
     let mut environment = None;
     for name in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"] {
         if let Some(value) = nonempty(name) {
-            let raw = value.to_str().ok_or_else(|| error(format!("{name} is not a valid Hugging Face token; update the environment and restart Herd")))?;
+            let invalid_env = || HerdError::validation(format!(
+                "{name} is not a valid Hugging Face token. Update or remove that environment variable and restart Herd. A token saved in Settings cannot override it."
+            ));
+            let raw = value.to_str().ok_or_else(invalid_env)?;
             if !raw.trim().is_empty() {
-                let token = token_value(raw).map_err(|_| error(format!(
-                    "{name} is not a valid Hugging Face token. Update or remove that environment variable and restart Herd; a token saved in Settings cannot override it."
-                )))?;
+                let token = token_value(raw).map_err(|_| invalid_env())?;
                 environment = Some((token, name));
             }
             // HF_TOKEN's presence also masks the legacy variable when its
@@ -105,9 +103,11 @@ fn resolve(input: &Inputs) -> HerdResult<Option<String>> {
     }
     match fs::read_to_string(&input.token_path) {
         Ok(raw) if raw.trim().is_empty() => Ok(None),
-        Ok(raw) => token_value(&raw).map(Some),
+        Ok(raw) => token_value(&raw).map(Some).map_err(|_| HerdError::validation(format!(
+            "The Hugging Face token file {} contains an invalid token. Replace it in Settings.", input.token_path.display()
+        ))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(error(format!("Cannot read Hugging Face token file {}: {e}. Check access or save a token in Settings.", input.token_path.display()))),
+        Err(e) => Err(HerdError::io(&input.token_path, e)),
     }
 }
 
@@ -156,19 +156,24 @@ fn clear_file(path: &Path) -> HerdResult<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(error(format!(
-            "Cannot clear Hugging Face token file {}: {e}",
-            path.display()
-        ))),
+        Err(e) => Err(HerdError::io(path, e)),
     }
 }
 
 fn write_private(path: &Path, token: &str) -> HerdResult<()> {
+    write_private_with_cleanup(path, token, |path| fs::remove_file(path))
+}
+
+fn write_private_with_cleanup(
+    path: &Path,
+    token: &str,
+    remove_temp: impl FnOnce(&Path) -> io::Result<()>,
+) -> HerdResult<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    fs::create_dir_all(parent).map_err(|e| HerdError::io(parent, e))?;
     let mut created = None;
     for _ in 0..16 {
         let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -186,32 +191,60 @@ fn write_private(path: &Path, token: &str) -> HerdResult<()> {
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(HerdError::io(&temp, e)),
         }
     }
-    let (temp, mut file) =
-        created.ok_or_else(|| error("Cannot create a private Hugging Face token file"))?;
+    let (temp, mut file) = created.ok_or_else(|| HerdError::internal(format!(
+        "Cannot create a temporary Hugging Face token file in {}. Check access and try again.", parent.display()
+    )))?;
     // On Windows the file inherits its destination directory's ACL. No claim
     // of owner-only access is made for user-selected or shared cache folders.
     let written = file
         .write_all(token.as_bytes())
-        .and_then(|_| file.sync_all());
+        .and_then(|_| file.sync_all())
+        .map_err(|e| (temp.as_path(), e));
     drop(file);
-    let result = written.and_then(|_| fs::rename(&temp, path));
-    if let Err(e) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(error(format!(
-            "Cannot save Hugging Face token file {}: {e}",
-            path.display()
-        )));
+    let result = written.and_then(|_| fs::rename(&temp, path).map_err(|e| (path, e)));
+    let Err((failed_path, source)) = result else {
+        return Ok(());
+    };
+    match remove_temp(&temp) {
+        Err(cleanup) if cleanup.kind() != io::ErrorKind::NotFound => Err(HerdError::internal(format!(
+            "Could not save the Hugging Face token at {}: {source}. Could not remove the temporary token file {}: {cleanup}. Remove the temporary file before retrying.",
+            failed_path.display(), temp.display()
+        ))),
+        _ => Err(HerdError::io(failed_path, source)),
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::TempDir;
+
+    #[test]
+    fn fr10_failed_token_save_reports_retained_temporary_file() {
+        let dir = TempDir::new("hf-retained-temporary");
+        let target = dir.path().join("token");
+        fs::create_dir(&target).unwrap();
+        let token = "hf_RetainedFixture";
+        let mut retained = None;
+        let error = write_private_with_cleanup(&target, token, |temp| {
+            retained = Some(temp.to_path_buf());
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture cleanup access denied"))
+        }).unwrap_err();
+
+        let retained = retained.unwrap();
+        assert!(retained.is_file());
+        let message = error.detail();
+        assert!(message.contains(&*target.to_string_lossy()), "{message}");
+        assert!(message.contains(&*retained.to_string_lossy()), "{message}");
+        assert!(message.contains("fixture cleanup access denied"), "{message}");
+        let payload = serde_json::to_value(&error).unwrap();
+        assert_eq!(payload["error"]["code"], "internal", "{payload}");
+        assert_eq!(payload["error"]["retryable"], false, "{payload}");
+        assert!(!payload.to_string().contains(token));
+    }
 
     fn fixture_inputs(home: &Path, pairs: &[(&str, &str)]) -> Inputs {
         inputs(
@@ -336,16 +369,21 @@ mod tests {
             "hf_bad\r\nInjected",
             "hf_",
         ] {
-            let message = token_value(raw).unwrap_err().to_string();
-            assert!(message.contains("Settings"));
+            let payload = serde_json::to_value(token_value(raw).unwrap_err()).unwrap();
+            assert_eq!(payload["error"]["code"], "validation.failed");
+            assert!(payload["error"]["message"].as_str().unwrap().contains("Settings"));
             if raw.len() > 5 {
-                assert!(!message.contains(raw));
+                assert!(!payload.to_string().contains(raw));
             }
         }
         let dir = TempDir::new("hf-read-fail");
         let input = fixture_inputs(dir.path(), &[]);
         fs::create_dir_all(&input.token_path).unwrap();
-        assert!(resolve(&input).is_err());
+        let error = resolve(&input).unwrap_err();
+        assert!(error.detail().contains(&*input.token_path.to_string_lossy()));
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "internal");
+        assert_eq!(payload["error"]["details"]["path"], input.token_path.to_string_lossy().as_ref());
         let result = inputs(
             |name| (name == "HF_TOKEN").then(|| OsString::from("invalid-secret-fixture")),
             Some(dir.path().to_path_buf()),

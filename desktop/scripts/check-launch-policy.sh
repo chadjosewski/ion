@@ -34,6 +34,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
 import signal
 import subprocess
 import sys
@@ -42,6 +43,7 @@ import time
 
 TARGET = Path(sys.argv[1])
 MAC = sys.platform == "darwin"
+ENGINE_LINE = "[herd] raw fixture engine HF_TOKEN=output-canary"
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 # Reap the real engine after an aborted launcher instead of leaving it to an
 # arbitrary container/service PID 1. No process outside this harness is adopted.
@@ -96,6 +98,7 @@ class Case:
         self.task_home = Path(self.folder.name)
         self.children = []
         self.engine = None
+        self.event_offsets = {}
         # No client connects to this fake engine. Port zero lets Herd's bind
         # check ask the OS for an ephemeral port, avoiding both collisions with
         # a held reservation and a choose-then-release free-port race.
@@ -111,9 +114,13 @@ class Case:
         self.record = self.data / "policy-stop.json"
         self.pidfile = self.task_home / "engine.pid"
         self.log = self.data / "logs/autostart.log"
+        self.json_dir = (self.task_home / "Library/Logs/com.herd.app" if MAC else
+                         self.task_home / "state/com.herd.app/logs")
         self.env = dict(os.environ, HOME=str(self.task_home),
                         XDG_CONFIG_HOME=str(self.task_home / "config"),
                         XDG_DATA_HOME=str(self.task_home / "data"),
+                        XDG_STATE_HOME=str(self.task_home / "state"),
+                        HERD_FAKE_ENGINE_LINE=ENGINE_LINE,
                         PYTHONPATH=str(self.task_home / "py"),
                         HERD_FAKE_ENGINE_PID=str(self.pidfile))
         for key in ("HERD_FAKE_ENGINE_EXIT", "HERD_FAKE_HELP_READY", "HERD_FAKE_HELP_CALLS",
@@ -132,6 +139,7 @@ class Case:
             (package / "server.py").write_text(
                 "import os, sys, time\n"
                 "if '--help' in sys.argv: print('--model MODEL --host HOST --port PORT'); sys.exit(0)\n"
+                "print(os.environ['HERD_FAKE_ENGINE_LINE'], flush=True)\n"
                 "with open(os.environ['HERD_FAKE_ENGINE_PID'], 'w') as out: out.write(str(os.getpid()))\n"
                 "time.sleep(300)\n")
             model = self.task_home / "model"
@@ -139,7 +147,16 @@ class Case:
         else:
             model = self.task_home / "model.gguf"
             model.touch()
-            settings["llama_server_path"] = str(TARGET / profile / "examples/fake_engine")
+            engine = self.task_home / "llama-server"
+            self.env["HERD_REAL_FAKE_ENGINE"] = str(TARGET / profile / "examples/fake_engine")
+            engine.write_text(
+                '#!/bin/sh\n'
+                'case "${1-}" in --help|--version|--list-devices) '
+                'exec "$HERD_REAL_FAKE_ENGINE" "$@";; esac\n'
+                'printf "%s\\n" "$HERD_FAKE_ENGINE_LINE"\n'
+                'exec "$HERD_REAL_FAKE_ENGINE" "$@"\n')
+            engine.chmod(0o700)
+            settings["llama_server_path"] = str(engine)
         (self.cfg / "settings.json").write_text(json.dumps(settings))
         (self.cfg / "presets.json").write_text(json.dumps({"presets": [{
             "id": "check", "name": "check", "model_path": str(model),
@@ -174,7 +191,14 @@ class Case:
                     print(cleanup_error, file=sys.stderr)
         if error is not None and self.log.exists():
             print(self.log.read_text(errors="replace")[-4000:], file=sys.stderr)
-        self.folder.cleanup()
+        try:
+            if error is None:
+                self.events()
+                if self.log.exists():
+                    require(all(line == ENGINE_LINE for line in self.log.read_text().splitlines()),
+                            "autostart.log contained bytes other than fixture engine output")
+        finally:
+            self.folder.cleanup()
 
     def update(self, settings=None, preset=None):
         """Change the saved settings or the saved preset before a launch."""
@@ -188,6 +212,7 @@ class Case:
     def launch(self, mode, *args, version=2):
         # The same providers, declaring surface version 2 or 3.
         command = [str(TARGET / self.profile / f"examples/launch_policy_conformance_v{version}")]
+        self.event_offsets = {path: len(entries) for path, entries in self.all_events().items()}
         self.last_stderr = self.task_home / f"launcher-{len(self.children)}.stderr"
         with self.last_stderr.open("wb") as stderr:
             child = subprocess.Popen(command + list(args or ("--serve-preset", "check")),
@@ -199,6 +224,7 @@ class Case:
 
     def run(self, mode, *args, seconds=20, version=2):
         status = self.launch(mode, *args, version=version).wait(timeout=seconds)
+        self.events()
         return 128 - status if status < 0 else status
 
     def observe_engine(self):
@@ -232,8 +258,33 @@ class Case:
         child.terminate()
         require(child.wait(timeout=10) == 0, "graceful launcher stop did not exit 0")
 
-    def logged(self, text):
-        return self.log.exists() and text in self.log.read_text(errors="replace")
+    def all_events(self):
+        live = any(child.poll() is None for child in self.children)
+        events = {}
+        for path in sorted(self.json_dir.glob("herd.*.jsonl")):
+            if not path.is_file() or not re.fullmatch(r"herd\.\d{4}-\d{2}-\d{2}\.jsonl", path.name):
+                continue
+            data = path.read_bytes()
+            lines = data.split(b"\n")
+            if lines.pop():
+                require(live, f"incomplete diagnostic line after exit in {path.name}")
+            events[path] = [json.loads(line) for line in lines]
+            for event in events[path]:
+                require(isinstance(event, dict)
+                        and {"ts", "level", "component", "message"} <= event.keys()
+                        and event.keys() <= {"ts", "level", "component", "message", "server_id", "fields"},
+                        f"unexpected diagnostic schema in {path.name}")
+                require("output-canary" not in json.dumps(event), "raw engine output entered JSON diagnostics")
+        return events
+
+    def events(self):
+        return [event for path, events in self.all_events().items()
+                for event in events[self.event_offsets.get(path, 0):]]
+
+    def logged(self, message, **fields):
+        return any(event["message"] == message
+                   and all(event.get("fields", {}).get(key) == value for key, value in fields.items())
+                   for event in self.events())
 
     def check_record(self):
         require(self.record.exists(), "no policy-stop record")
@@ -252,24 +303,40 @@ class Case:
         self.pidfile.unlink(missing_ok=True)
         self.engine = None
         require(self.run(mode) == 6, "recorded stop did not refuse the same launch")
+        require(self.logged("Launch refused.", stage="policy_stop"), "recorded stop did not produce a refusal event")
         require(not self.pidfile.exists(), "recorded stop allowed an engine to start")
         require(self.record.read_bytes() == original, "retry replaced the stop record")
 
     def retry_and_acknowledge(self, mode):
         self.retry_is_refused(mode)
         require(self.run(mode, "--acknowledge-policy-stop") == 0, "acknowledgement failed")
+        require(self.logged("Policy stop acknowledged."), "acknowledgement event missing")
         require(not self.record.exists(), "acknowledgement did not remove the stop")
 
 
 try:
+    with Case("debug") as case:
+        command = TARGET / "debug/examples/launch_policy_conformance_v2"
+        # The fixture's provider dispatch panics on an unknown mode before
+        # run_with, so name the no-provider mode explicitly.
+        diagnostic = subprocess.run([str(command), "--herd-draft-vocab-check-v1"],
+                                    env=dict(case.env, HERD_CONFORMANCE="none"),
+                                    capture_output=True, timeout=5)
+        require(diagnostic.returncode == 2 and not diagnostic.stderr, "diagnostic protocol status changed")
+        require(json.loads(diagnostic.stdout) == {
+            "protocol": 1, "revision": "cd959bae99ff4bed22bef2604f45241c09bbb8c8",
+            "status": "unavailable", "reason": "arguments",
+        }, "diagnostic protocol output changed")
+        require(not case.json_dir.exists() and not case.log.exists(), "diagnostic initialized logging")
     for version in (2, 3):
         for mode in ("refuse", "malformed", "panic-admission"):
             with Case("debug") as case:
                 require(case.run(mode, version=version) == 6, f"v{version} {mode} did not refuse with exit 6")
                 require(not case.pidfile.exists(), f"v{version} {mode} started an engine")
+                require(case.logged("Launch refused.", stage="admission"), f"v{version} {mode} produced no refusal event")
     with Case("debug") as case:
         child = case.launch("slow")
-        until(lambda: case.logged("A launch policy extension did not answer in time."), 45,
+        until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 45,
               "slow provider did not log its refusal within 45 seconds", child)
         require(not case.pidfile.exists(), "slow provider allowed an engine to start")
         case.stop(child)
@@ -308,10 +375,19 @@ try:
                 expected = -signal.SIGABRT if profile == "release" and mode == "watch-panic" else 7
                 require(status == expected, f"{profile} {mode}: exit {status}, expected {expected}")
                 case.engine_gone()
+                if profile == "release" and mode == "watch-panic":
+                    require(case.logged("Launch policy extension panicked.", stop_record="persisted"),
+                            "provider panic outcome missing")
+                else:
+                    require(case.logged("Engine stopped by launch policy."), "policy stop event missing")
                 case.retry_and_acknowledge(mode)
         with Case(profile) as case:
             child = case.launch("none")
             case.wait_engine(child)
+            # Runs on every platform. Both fakes print the line before writing
+            # the pid file that wait_engine waits for.
+            require(case.log.read_text().splitlines() == [ENGINE_LINE],
+                    "engine output did not reach autostart.log")
             case.stop(child)
             case.engine_gone()
             require(not case.record.exists(), "no providers wrote a policy-stop record")
@@ -321,7 +397,7 @@ try:
                 calls = case.task_home / "help-calls"
                 case.env["HERD_FAKE_HELP_CALLS"] = str(calls)
                 child = case.launch("help-recovery")
-                until(lambda: case.logged("[herd] Not started yet:"), 15,
+                until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 15,
                       "failed help probe did not produce a transient refusal", child)
                 require(calls.exists() and len(calls.read_text().splitlines()) == 1,
                         "expected exactly one initially failed help probe")
@@ -342,19 +418,27 @@ try:
                     if version == 2:
                         require(case.run("propose", version=2) == 6, "a version-2 advisor replaced a Herd default")
                         require(not case.pidfile.exists(), "a refused proposal started an engine")
-                        require(case.logged("already set by this launch (conformance.check)."),
-                                "the version-2 refusal does not name the set option")
+                        require(case.logged("Launch refused.", stage="admission"), "version-2 refusal event missing")
                         continue
                     child = case.launch("propose", version=3)
                     case.wait_engine(child)
                     words = engine_args.read_text().splitlines()
                     require(words.count("--ctx-size") == 1 and words[words.index("--ctx-size") + 1] == "4096",
                             f"the version-3 proposal did not replace the Herd default: {words}")
-                    require(case.logged("Arguments from launch policy extension: --ctx-size 4096")
-                            and case.logged("(replaces Herd default --ctx-size "),
-                            "the launch record does not show the replaced Herd default")
-                    require(not case.logged("Arguments from Herd default: --ctx-size"),
-                            "the replaced Herd default is still in the launch record")
+                    require(case.logged("Engine launch arguments."), "projected launch arguments missing")
+                    reviewed = {"--api-key", "--api-key-file", "--hf-token", "--hf_token",
+                                "--port", "--host", "--ctx-size", "[redacted]"}
+                    projected = [event["fields"]["args"] for event in case.events()
+                                 if event["message"] == "Engine launch arguments."]
+                    require(projected and all(set(args) <= reviewed for args in projected),
+                            f"launch arguments carried an unreviewed word: {projected}")
+                    sources = [event["fields"]["sources"] for event in case.events()
+                               if event["message"] == "Engine launch arguments."]
+                    require(all(len(source) == len(args) and "extension" in source
+                                for source, args in zip(sources, projected)),
+                            f"launch argument sources do not show the extension's words: {sources}")
+                    require(not any("4096" in json.dumps(event.get("fields", {})) for event in case.events()),
+                            "proposed argument value entered JSON diagnostics")
                     case.stop(child)
                     case.engine_gone()
                     require(not case.record.exists(), "an admitted proposal wrote a stop record")
@@ -371,37 +455,37 @@ try:
                     words = engine_args.read_text().splitlines()
                     require("--threads" in words and "--ctx-size" in words,
                             f"the version-{version} proposal for an unset option was not applied: {words}")
-                    require(case.logged("Arguments from Herd default: --ctx-size"),
-                            "the launch record does not show the context as a Herd default")
+                    require(case.logged("Engine launch arguments."), "projected launch arguments missing")
                     case.stop(child)
                     case.engine_gone()
                     require(not case.record.exists(), "an admitted proposal wrote a stop record")
             # Every other source of a set option is refused at both versions.
-            set_option = "already set by this launch (conformance.check)."
             sources = [
-                ("this launch", "--ctx-size 4096", {}, {"ctx_size": 8192}, {}, set_option, set_option),
-                ("Settings", "--ctx-size 4096", {"ctx_size": 12345, "herd_defaults": {}}, {}, {}, set_option, set_option),
-                ("Extra arguments in Settings", "--ctx-size 4096", {"extra_args": "-c 2048"}, {}, {}, set_option, set_option),
-                ("Extra arguments", "--ctx-size 4096", {}, {"extra_args": "-c 2048"}, {}, set_option, set_option),
-                ("environment", "--ctx-size 4096", {}, {}, {"LLAMA_ARG_CTX_SIZE": "2048"}, set_option,
-                 "already set by this launch's environment (conformance.check)."),
-                ("Recommended flags", "--log-prefix", {"recommended_flags": True}, {}, {}, set_option, set_option),
-                ("Herd", "--port 1", {}, {}, {}, "managed by Herd (conformance.check).",
-                 "managed by Herd (conformance.check)."),
+                ("this launch", "--ctx-size 4096", {}, {"ctx_size": 8192}, {}),
+                ("Settings", "--ctx-size 4096", {"ctx_size": 12345, "herd_defaults": {}}, {}, {}),
+                ("Extra arguments in Settings", "--ctx-size 4096", {"extra_args": "-c 2048"}, {}, {}),
+                ("Extra arguments", "--ctx-size 4096", {}, {"extra_args": "-c 2048"}, {}),
+                ("environment", "--ctx-size 4096", {}, {}, {"LLAMA_ARG_CTX_SIZE": "2048"}),
+                ("Recommended flags", "--log-prefix", {"recommended_flags": True}, {}, {}),
+                ("Herd", "--port 1", {}, {}, {}),
             ]
-            for source, proposal, settings, preset, env, why_v2, why_v3 in sources:
-                for version, why in ((2, why_v2), (3, why_v3)):
+            for source, proposal, settings, preset, env in sources:
+                for version in (2, 3):
                     with Case(profile) as case:
                         case.update(settings=settings, preset=preset)
                         case.env.update(env, HERD_CONFORMANCE_PROPOSAL=proposal)
                         require(case.run("propose", version=version) == 6,
                                 f"a version-{version} advisor replaced a value from {source}")
                         require(not case.pidfile.exists(), f"a refused proposal over {source} started an engine")
-                        require(case.logged(why), f"the version-{version} refusal over {source} does not say: {why}")
+                        require(case.logged("Launch refused.", stage="admission", transient=False),
+                                f"refusal event missing for {source}")
     if not MAC:  # macOS intentionally retries engine failure at 60-second intervals.
         with Case("debug") as case:
             case.env["HERD_FAKE_ENGINE_EXIT"] = "23"
             require(case.run("none") == 1, "engine exit 23 was not remapped to exit 1")
+            require(case.logged("Engine exited.", exit_code=23), "raw numeric engine exit 23 missing")
+            require(case.logged("Launcher exited.", exit_code=1), "mapped launcher exit 1 missing")
+            require(case.log.read_text().splitlines() == [ENGINE_LINE], "raw engine line was changed")
             case.engine_gone()
     with Case("release") as case:
         require(case.run("panic-admission") == 134, "release admission panic did not abort")
@@ -409,7 +493,7 @@ try:
         case.retry_and_acknowledge("panic-admission")
     with Case("release") as case:
         child = case.launch("slow-panic")
-        until(lambda: case.logged("A launch policy extension did not answer in time."), 40,
+        until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 40,
               "delayed panic did not first time out during admission", child)
         require(child.wait(timeout=20) == -signal.SIGABRT, "timed-out provider did not abort")
         require(not case.pidfile.exists(), "timed-out provider started an engine")
@@ -420,8 +504,9 @@ try:
         require(case.record.is_dir(), "fixture did not block the stop-record destination")
         require(not case.pidfile.exists(), "record-write failure allowed an engine to start")
         stderr = case.last_stderr.read_text()
-        require("Could not record the launch policy extension crash." in stderr,
-                "record-write failure did not emit its generic diagnostic")
+        panics = [event for event in case.events() if event["message"] == "Launch policy extension panicked."]
+        require(len(panics) == 1 and panics[0].get("fields", {}).get("stop_record") == "failed",
+                "record-write failure did not emit one failed provider panic outcome")
         require("conformance: stop destination" not in stderr, "provider panic payload leaked")
         require(case.run("panic-record-failure") == 6, "unreadable stop destination did not refuse")
         require(not case.pidfile.exists(), "unreadable stop destination allowed an engine to start")

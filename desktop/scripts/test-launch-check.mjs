@@ -133,13 +133,14 @@ assert.doesNotMatch(card, /blocksSave\(check\)/, "no preview blocks a save");
 assert.match(card, /context=\{preview && startDecision === null \? RESTART_CONTEXT : undefined\}/, "a refused preview says that it concerns a restart");
 const actionHandler = section("const handleAction", "const handleSave");
 const { applyAction, applyPatches, stableKey } = await load("src/lib/launchPolicy.ts");
+const { changedExtensions } = await load("src/lib/extensionChanges.ts");
 const action = { label: "Apply", patch: [{ field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }] };
 for (const mode of ["success", "failure", "newer-edit"]) {
   const order = [], errors = [], changes = [];
   const state = { serverBusy: false, pathsBusy: false, pathsRevision: 0 };
   const currentRef = { current: pinned };
   await vm.runInNewContext(compile(`${actionHandler}\nhandleAction(action);`), {
-    action, current: pinned, currentRef, useAppStore: { getState: () => state }, applyAction, applyPatches, stableKey,
+    action, current: pinned, currentRef, useAppStore: { getState: () => state }, applyAction, applyPatches, stableKey, changedExtensions,
     setServerBusy: b => { state.serverBusy = b; }, setError: e => errors.push(e), errorText: (e, fallback) => e instanceof Error ? e.message : fallback,
     editConfig: c => { order.push("config"); changes.push(c); }, patchOutcome() {},
     bumpSettingsRevision: () => order.push("revision"),
@@ -162,5 +163,32 @@ for (const mode of ["success", "failure", "newer-edit"]) {
     assert.equal(changes.length, 0, `${mode} does not overwrite the form`);
     if (mode === "failure") assert.match(errors.at(-1), /write failed/);
   }
+}
+// A Settings save replaces each extension id it sends, so an action sends only the ids its
+// patch changes: an untouched id, whose numbers were rounded when Settings were read, stays
+// as stored. A patched id goes whole, its other fields kept, with the same marker argument.
+for (const [patch, sent, markers] of [
+  [[{ field: "settings/ctx_size", value: 4096 }], {}, ["ctx_size"]],
+  [[{ field: "settings/extensions/edit.b/mode", value: "slow" }], { "edit.b": { mode: "slow", level: 1 } }, ["extensions/edit.b/mode"]],
+]) {
+  const payloads = [];
+  const state = { serverBusy: false, pathsBusy: false, pathsRevision: 0 };
+  await vm.runInNewContext(compile(`${actionHandler}\nhandleAction(action);`), {
+    action: { label: "Apply", patch }, current: pinned, currentRef: { current: pinned }, useAppStore: { getState: () => state },
+    applyAction, applyPatches, stableKey, changedExtensions,
+    setServerBusy: b => { state.serverBusy = b; }, setError() {}, errorText: (e) => { throw e; },
+    editConfig() {}, patchOutcome() {}, bumpSettingsRevision() {},
+    api: {
+      async getSettings() {
+        return { ctx_size: 8192, extensions: JSON.parse('{"opaque.a":{"big":12345678901234567890,"ratio":0.1},"edit.b":{"mode":"fast","level":1}}') };
+      },
+      async updateSettings(value, dropMarkers) { payloads.push({ value, dropMarkers }); },
+    },
+  });
+  assert.equal(payloads.length, 1);
+  const [{ value, dropMarkers }] = payloads;
+  assert.deepEqual({ ...value.extensions }, sent, `${patch[0].field} sends only the extension ids it changes`);
+  assert.equal(value.ctx_size, patch[0].field === "settings/ctx_size" ? 4096 : 8192);
+  assert.deepEqual([...dropMarkers], markers, "the marker argument is the action's Settings fields");
 }
 console.log("launch check checks passed");

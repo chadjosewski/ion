@@ -2,8 +2,8 @@
 //! pure; Windows operations use hidden, bounded System32 tools only.
 use crate::{HerdError, HerdResult};
 
-fn invalid(message: &str) -> HerdError {
-    HerdError::System(format!("Windows auto-start: {message}"))
+fn internal_problem(message: &str) -> HerdError {
+    HerdError::internal(format!("Windows auto-start: {message}. Check Task Scheduler and try again."))
 }
 
 pub(crate) fn task_name(username: &str) -> HerdResult<String> {
@@ -13,14 +13,14 @@ pub(crate) fn task_name(username: &str) -> HerdResult<String> {
             .chars()
             .any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?'))
     {
-        return Err(invalid("invalid current-user name"));
+        return Err(HerdError::internal("Windows auto-start: invalid current-user name. Check Task Scheduler and try again.".into()));
     }
     Ok(format!("Herd Server ({username})"))
 }
 
 fn xml_escape(text: &str) -> HerdResult<String> {
     if text.chars().any(|c| c.is_control()) {
-        return Err(invalid("task fields cannot contain control characters"));
+        return Err(HerdError::validation("Windows auto-start: task fields cannot contain control characters. Check Task Scheduler and try again.".into()));
     }
     Ok(text
         .replace('&', "&amp;")
@@ -54,7 +54,7 @@ fn quote_argument(value: &str) -> String {
 
 pub(crate) fn launcher_arguments(preset_id: &str) -> HerdResult<String> {
     if !crate::launcher::valid_preset_id(preset_id) {
-        return Err(invalid("invalid preset identifier"));
+        return Err(HerdError::validation("Windows auto-start: invalid preset identifier. Check Task Scheduler and try again.".into()));
     }
     Ok(format!("--serve-preset {}", quote_argument(preset_id)))
 }
@@ -66,7 +66,7 @@ pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> HerdResult<St
             .skip(1)
             .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(invalid("invalid current-user SID"));
+        return Err(HerdError::internal("Windows auto-start: invalid current-user SID. Check Task Scheduler and try again.".into()));
     }
     // This builder is also exercised on Unix; Windows drive/UNC paths are
     // checked by the caller from current_exe, not using the host's Path rules.
@@ -124,7 +124,7 @@ pub(crate) fn stop_in_order(
     if stopped_within(END_WAIT)? {
         return Ok(StopPath::Ended);
     }
-    Err(invalid("the task has not stopped within five seconds; its binding was retained. Refresh status before retrying"))
+    Err(HerdError::conflict("Windows auto-start: the task has not stopped within five seconds; its binding was retained. Refresh status before retrying.".into()))
 }
 
 const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -155,7 +155,7 @@ pub(crate) fn poll_until_stopped(
             Ok(TaskPoll::Stopped) => return Ok(true),
             Ok(TaskPoll::Running) => {}
             Ok(TaskPoll::NotOwned) => {
-                return Err(invalid("the task ownership changed while stopping; inspect Task Scheduler before retrying"));
+                return Err(HerdError::conflict("Windows auto-start: the task ownership changed while stopping; inspect Task Scheduler before retrying.".into()));
             }
             Err(_) if now() >= deadline => return Ok(false),
             Err(error) => return Err(error),
@@ -221,7 +221,7 @@ pub(crate) mod windows {
     ) -> HerdResult<T> {
         tokio::task::spawn_blocking(work)
             .await
-            .map_err(|_| invalid("helper worker stopped"))?
+            .map_err(|_| internal_problem("helper worker stopped"))?
     }
 
     fn run(tool: &str, args: &[&str]) -> HerdResult<Output> {
@@ -229,11 +229,11 @@ pub(crate) mod windows {
     }
 
     fn run_timed(tool: &str, args: &[&str], timeout: Duration) -> HerdResult<Output> {
-        let executable = crate::process::system32(tool)?;
-        let mut command = Command::new(executable);
+        let executable = crate::process::system32(tool).map_err(|_| HerdError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart Herd.".into()))?;
+        let mut command = Command::new(&executable);
         command.args(args);
-        crate::commands::system::run_with_timeout(&mut command, timeout)?
-            .ok_or_else(|| invalid("System32 helper timed out; check Task Scheduler service"))
+        crate::commands::system::run_with_timeout(&mut command, timeout).map_err(|e| HerdError::io(&executable, e))?
+            .ok_or_else(|| internal_problem("System32 helper timed out; check Task Scheduler service"))
     }
 
     #[cfg(test)]
@@ -254,7 +254,7 @@ pub(crate) mod windows {
             timeout,
         )?;
         if !output.status.success() || output.stdout.len() > 1024 * 1024 {
-            return Err(invalid(
+            return Err(internal_problem(
                 "cannot query the current-user Task Scheduler state",
             ));
         }
@@ -277,7 +277,7 @@ pub(crate) mod windows {
             if !identity.sid.starts_with("S-1-") { return Err("invalid current-user SID".into()); }
             Ok(identity)
         })
-        .map_err(|message| invalid(&message))
+        .map_err(|message| internal_problem(&message))
     }
 
     /// The identity kept in `cell`, or `read`'s, which is kept only when it
@@ -344,7 +344,7 @@ $state=[int]$task.State; $enginePids=$null;
 "#
         );
         serde_json::from_slice(&powershell_timed(&script, timeout)?)
-            .map_err(|_| invalid("invalid Task Scheduler response"))
+            .map_err(|_| internal_problem("invalid Task Scheduler response"))
     }
 
     fn data_dir() -> HerdResult<PathBuf> {
@@ -355,10 +355,10 @@ $state=[int]$task.State; $enginePids=$null;
         let path = data_dir()?.join("autostart.json");
         match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
-                invalid("autostart.json is invalid; inspect it before changing the task")
+                internal_problem("autostart.json is invalid; inspect it before changing the task")
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(HerdError::io(&path, e)),
         }
     }
 
@@ -382,7 +382,7 @@ $state=[int]$task.State; $enginePids=$null;
             return Ok(None);
         }
         match info.engine_pids.as_deref() {
-            None => Err(invalid("cannot read the task's running instance")),
+            None => Err(internal_problem("cannot read the task's running instance")),
             Some([pid]) if *pid != 0 => Ok(Some(*pid)),
             Some(_) => Ok(None),
         }
@@ -396,7 +396,7 @@ $state=[int]$task.State; $enginePids=$null;
         let name = task_name(&identity.username)?;
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(invalid("cannot read the task's running instance"));
+            return Err(internal_problem("cannot read the task's running instance"));
         }
         let info = query_with(&name, left, true)?;
         let binding = read_binding()?;
@@ -422,7 +422,7 @@ $state=[int]$task.State; $enginePids=$null;
             return Ok(());
         }
         // Do not return arbitrary tool output, which can include account paths.
-        Err(invalid(&format!("schtasks failed with exit code {:?}; check Task Scheduler permissions and the task configuration", output.status.code())))
+        Err(internal_problem(&format!("schtasks failed with exit code {:?}; check Task Scheduler permissions and the task configuration", output.status.code())))
     }
 
     fn snapshot() -> HerdResult<(Identity, String, TaskInfo, Option<Binding>)> {
@@ -440,7 +440,7 @@ $state=[int]$task.State; $enginePids=$null;
                 .as_ref()
                 .is_some_and(|binding| owned(&info, binding, &identity))
         {
-            return Err(invalid("the registered task does not match its Herd binding; inspect it in Task Scheduler before changing it"));
+            return Err(HerdError::conflict("Windows auto-start: the registered task does not match its Herd binding; inspect it in Task Scheduler before changing it.".into()));
         }
         Ok(AutostartStatus {
             kind: "scheduledtask".into(),
@@ -466,12 +466,12 @@ $state=[int]$task.State; $enginePids=$null;
         let store = presets::list_presets_readonly()?;
         let id = store
             .default_id
-            .ok_or_else(|| invalid("choose a default preset first"))?;
+            .ok_or_else(|| HerdError::validation("Windows auto-start: choose a default preset in Herd before enabling auto-start.".into()))?;
         store
             .presets
             .into_iter()
             .find(|preset| preset.id == id)
-            .ok_or_else(|| invalid("default preset was not found"))
+            .ok_or_else(|| HerdError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Herd.".into()))
     }
 
     fn install_binding(preset: &Preset) -> HerdResult<String> {
@@ -481,17 +481,15 @@ $state=[int]$task.State; $enginePids=$null;
                 .as_ref()
                 .is_some_and(|binding| owned(&before, binding, &identity))
             {
-                return Err(invalid("a task with Herd's name exists without a matching ownership record; inspect it in Task Scheduler first"));
+                return Err(HerdError::conflict("Windows auto-start: a task with Herd's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
             }
             if matches!(before.state, 2 | 4) {
-                return Err(invalid(
-                    "stop the existing auto-start server before changing its binding",
-                ));
+                return Err(HerdError::conflict("Windows auto-start: stop the existing auto-start server before changing its binding.".into()));
             }
         }
-        let executable = std::env::current_exe()?;
+        let executable = std::env::current_exe().map_err(|e| HerdError::internal(format!("Cannot resolve the running Herd executable: {e}. Reopen the installed app and try again.")))?;
         if !executable.is_absolute() || !executable.is_file() {
-            return Err(invalid("current executable is not an absolute file"));
+            return Err(internal_problem("current executable is not an absolute file"));
         }
         let xml = xml(&executable.to_string_lossy(), &preset.id, &identity.sid)?;
         let binding = Binding {
@@ -502,14 +500,14 @@ $state=[int]$task.State; $enginePids=$null;
             installed_at: chrono::Utc::now().to_rfc3339(),
         };
         let bytes = serde_json::to_vec_pretty(&binding)
-            .map_err(|_| invalid("cannot serialize task binding"))?;
+            .map_err(|_| internal_problem("cannot serialize task binding"))?;
         let directory = data_dir()?;
-        fs::create_dir_all(&directory)?;
+        fs::create_dir_all(&directory).map_err(|e| HerdError::io(&directory, e))?;
         let saved_xml = directory.join("autostart-task.xml");
         let previous_xml = match fs::read(&saved_xml) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(HerdError::io(&saved_xml, error)),
         };
         let staging = directory.join(format!(".autostart-task-{}.xml", std::process::id()));
         crate::paths::atomic_write(&staging, &utf16_file(&xml))?;
@@ -549,12 +547,12 @@ $state=[int]$task.State; $enginePids=$null;
                 None => match fs::remove_file(&saved_xml) {
                     Ok(()) => Ok(()),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(HerdError::io(&saved_xml, error)),
                 },
             };
             let _ = fs::remove_file(&staging);
             if rollback.is_err() || restore_xml.is_err() {
-                return Err(invalid("binding write and task rollback failed; inspect the named Herd task before retrying"));
+                return Err(internal_problem("binding write and task rollback failed; inspect the named Herd task before retrying"));
             }
             return Err(error);
         }
@@ -576,7 +574,7 @@ $state=[int]$task.State; $enginePids=$null;
             }),
         )
         .await
-        .map_err(|_| invalid("bind check timed out; no task was changed"))??;
+        .map_err(|_| internal_problem("bind check timed out; no task was changed"))??;
         let herd_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
         let taken =
             !herd_server && crate::commands::server::port_in_use(&preset.host, preset.port).await;
@@ -657,9 +655,7 @@ $state=[int]$task.State; $enginePids=$null;
             .as_ref()
             .is_some_and(|binding| owned(&info, binding, &identity))
         {
-            return Err(invalid(
-                "refusing to end a task without a matching Herd ownership record",
-            ));
+            return Err(HerdError::conflict("Windows auto-start: refusing to end a task without a matching Herd ownership record. Check Task Scheduler and try again.".into()));
         }
         end_and_wait(
             &name,
@@ -682,9 +678,7 @@ $state=[int]$task.State; $enginePids=$null;
                     .as_ref()
                     .is_some_and(|binding| owned(&info, binding, &identity))
                 {
-                    return Err(invalid(
-                        "refusing to remove a task without a matching Herd ownership record",
-                    ));
+                    return Err(HerdError::conflict("Windows auto-start: refusing to remove a task without a matching Herd ownership record. Check Task Scheduler and try again.".into()));
                 }
                 if matches!(info.state, 2 | 4) {
                     end_and_wait(
@@ -695,7 +689,7 @@ $state=[int]$task.State; $enginePids=$null;
                 }
                 task_ok(&["/delete", "/tn", &name, "/f"])?;
                 if query(&name)?.exists {
-                    return Err(invalid("task still exists after removal"));
+                    return Err(HerdError::conflict("Windows auto-start: task still exists after removal. Check Task Scheduler and try again.".into()));
                 }
             }
             let directory = data_dir()?;
@@ -703,7 +697,7 @@ $state=[int]$task.State; $enginePids=$null;
                 match fs::remove_file(directory.join(filename)) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(HerdError::io(&directory.join(filename), e)),
                 }
             }
             Ok(())
@@ -898,6 +892,14 @@ $state={state}; $enginePids=$null;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr10_lifecycle_stop_timeout_is_conflict() {
+        let error = super::stop_in_order(|| Ok(false), |_| Ok(false), || Ok(())).unwrap_err();
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+    }
+
     use super::*;
     #[test]
     fn task_xml_has_all_logon_lifetime_settings_and_no_model_arguments() {
@@ -989,7 +991,7 @@ mod tests {
     }
     #[test]
     fn no_event_or_a_failed_signal_ends_the_task_at_once() {
-        for signal in [Ok(false), Err(invalid("x"))] {
+        for signal in [Ok(false), Err(internal_problem("x"))] {
             let (path, waits, ended) = stop_with(signal, &[true], Ok(()));
             assert_eq!(path.unwrap(), StopPath::Ended);
             assert_eq!(waits, [S5]);
@@ -1002,7 +1004,7 @@ mod tests {
         let path = stop_in_order(
             || Ok(true),
             |_| {
-                Err(invalid("the task ownership changed while stopping; inspect Task Scheduler before retrying"))
+                Err(HerdError::conflict("Windows auto-start: the task ownership changed while stopping; inspect Task Scheduler before retrying.".into()))
             },
             || {
                 ended = true;
@@ -1017,7 +1019,7 @@ mod tests {
         let (path, waits, _) = stop_with(
             Ok(true),
             &[false],
-            Err(invalid("schtasks failed with exit code Some(1)")),
+            Err(internal_problem("schtasks failed with exit code Some(1)")),
         );
         assert!(path.unwrap_err().to_string().contains("schtasks failed"));
         assert_eq!(waits, [S12]);
@@ -1058,7 +1060,7 @@ mod tests {
     }
 
     fn timed_out() -> HerdResult<TaskPoll> {
-        Err(invalid(
+        Err(internal_problem(
             "System32 helper timed out; check Task Scheduler service",
         ))
     }

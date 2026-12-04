@@ -32,8 +32,8 @@ fn admission(host: &str, confirmed: bool, mlx: bool) -> HerdResult<GuardDecision
         return Ok(GuardDecision::Allowed);
     }
     if mlx {
-        return Err(HerdError::Server(
-            "MLX serving is limited to loopback because its server has no engine API-key option."
+        return Err(HerdError::validation(
+            "MLX serving is limited to loopback because its server has no engine API-key option. Set the host to localhost or a loopback IP address."
                 .into(),
         ));
     }
@@ -134,8 +134,8 @@ pub(crate) fn validate_prepared_command(
         .get_args()
         .map(|arg| {
             arg.to_str().map(str::to_owned).ok_or_else(|| {
-                HerdError::Server(
-                    "Cannot verify authentication for non-UTF-8 engine arguments.".into(),
+                HerdError::validation(
+                    "Cannot verify authentication for non-UTF-8 engine arguments. Use valid UTF-8 for paths and launch options.".into(),
                 )
             })
         })
@@ -150,19 +150,19 @@ pub(crate) fn validate_preset_for_autostart(
     config: &ServerConfig,
 ) -> HerdResult<()> {
     if preset.host != config.host {
-        return Err(HerdError::Server(
-            "The launch host differs from its bound preset.".into(),
+        return Err(HerdError::validation(
+            "The launch host differs from its bound preset. Open the preset in Herd and save it with the intended host.".into(),
         ));
     }
     if !is_loopback(&config.host) && !preset_confirmation_matches(preset) {
-        return Err(HerdError::Server(
+        return Err(HerdError::validation(
             "Non-loopback preset has no confirmation for this host. Open the preset in Herd and confirm the bind before enabling autostart.".into(),
         ));
     }
     match validate_launch(config, true)? {
         GuardDecision::Allowed => Ok(()),
-        GuardDecision::ConfirmNonloopback => Err(HerdError::Server(
-            "Non-loopback confirmation is required.".into(),
+        GuardDecision::ConfirmNonloopback => Err(HerdError::validation(
+            "Non-loopback confirmation is required. Open the preset in Herd and confirm its host.".into(),
         )),
     }
 }
@@ -179,25 +179,32 @@ fn require_key(args: &[String], grammar: Option<&OptionGrammar>) -> HerdResult<(
     use std::io::Read;
     const MAX_KEY_FILE: u64 = 1024 * 1024;
     let missing = || {
-        HerdError::Server(
-        "Non-loopback serving requires a verifiable engine API key. Configure --api-key-file with a readable key file containing at least one nonblank line that does not start with '#', or use a loopback host.".into(),
-    )
+        HerdError::dependency(
+            "Non-loopback serving requires a verifiable engine API key. Configure --api-key-file with a readable key file containing at least one nonblank line that does not start with '#', or use a loopback host.".into(),
+        )
     };
     // Name the option the binary refuses, never a value: a value may be a key.
     let keys = scan_keys(args, grammar).map_err(|error| match error {
-        KeyScanError::Unknown { option, inline_value: false } => HerdError::Server(format!(
+        KeyScanError::Unknown { option, inline_value: false } => HerdError::validation(format!(
             "Cannot verify the engine key: this llama-server does not accept {option}. Review the engine version and launch options."
         )),
-        KeyScanError::Unknown { option, inline_value: true } => HerdError::Server(format!(
+        KeyScanError::Unknown { option, inline_value: true } => HerdError::validation(format!(
             "Cannot verify the engine key: this llama-server does not accept {option}=... Write the option and its value as two words."
         )),
-        KeyScanError::Incomplete => missing(),
+        KeyScanError::Incomplete => HerdError::validation(
+            "Cannot verify the engine key with incomplete or unsupported launch options. Check that every option is supported and has its required value.".into(),
+        ),
     })?;
     // Restrict remote admission to one authentication option. A CSV literal
     // still supports multiple keys; mixed/repeated file or literal options
     // otherwise need engine-version-specific precedence guarantees.
-    if keys.len() != 1 {
+    if keys.is_empty() {
         return Err(missing());
+    }
+    if keys.len() > 1 {
+        return Err(HerdError::validation(
+            "Non-loopback serving requires one authentication option. Keep a single --api-key or --api-key-file in the launch options.".into(),
+        ));
     }
     for (option, value) in keys {
         if option == "--api-key" {
@@ -458,6 +465,7 @@ mod tests {
 
     fn config(host: &str) -> ServerConfig {
         ServerConfig {
+            preset_id: None,
             model_path: "missing-test-model.gguf".into(),
             host: host.into(),
             port: 8080,
@@ -569,7 +577,10 @@ mod tests {
         let dir = TempDir::new("bind-key");
         let path = dir.path().join("key.txt");
         let args = words(&["--api-key-file", path.to_str().unwrap()]);
-        assert!(require_key(&args, None).is_err());
+        let envelope = serde_json::to_value(require_key(&args, None).unwrap_err()).unwrap();
+        assert_eq!(envelope["error"]["code"], "dependency.missing");
+        let message = envelope["error"]["message"].as_str().unwrap();
+        assert!(!message.contains(path.to_str().unwrap()));
         std::fs::write(&path, "\n \n").unwrap();
         assert!(require_key(&args, None).is_err());
         std::fs::write(&path, "synthetic-only\n").unwrap();
@@ -624,7 +635,9 @@ mod tests {
             ]),
             words(&["--api-key=synthetic-one", "--api-key=synthetic-two"]),
         ] {
-            assert!(require_key(&args, None).is_err());
+            let envelope = serde_json::to_value(require_key(&args, None).unwrap_err()).unwrap();
+            assert_eq!(envelope["error"]["code"], "validation.failed");
+            assert!(!envelope["error"]["message"].as_str().unwrap().contains("synthetic"));
         }
         assert!(require_key(&words(&["--api-key=synthetic-one,synthetic-two"]), None).is_ok());
     }

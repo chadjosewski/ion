@@ -1,6 +1,6 @@
 import { useEffect, useState, type JSX } from "react";
 import { api, type CheckStatus, type DoctorReport, type HardwareInfo } from "../api/tauri";
-import { errorText } from "../lib/errorText";
+import { formatError } from "../lib/errorText";
 import { useAppStore } from "../store/appStore";
 
 function StatusIcon({ status }: { status: CheckStatus }) {
@@ -84,8 +84,8 @@ export function Doctor() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastRunAt, setLastRunAt] = useState<Date | null>(null);
-  // The Linux checks' long details (paths, grubby commands) wrap at the
-  // right; macOS keeps its one-line details as they were.
+  // Allow long command details to wrap on Linux and Windows. Storage paths
+  // wrap on every platform.
   const wrapDetails = useAppStore((s) => s.platform?.os !== "macos");
   const engine = useAppStore((s) => s.platform?.engine);
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
@@ -98,7 +98,7 @@ export function Doctor() {
         setHardware(info);
         setHardwareError(null);
       })
-      .catch((e) => setHardwareError(errorText(e, "Herd could not read this computer's hardware.")));
+      .catch((e) => setHardwareError(formatError(e, "Herd could not read this computer's hardware.")));
   };
 
   const runChecks = async () => {
@@ -109,7 +109,7 @@ export function Doctor() {
       setReport(r);
       setLastRunAt(new Date());
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not run Doctor. Try again."));
     } finally {
       setLoading(false);
     }
@@ -246,7 +246,9 @@ export function Doctor() {
                       <div className="flex-1 text-sm">{check.label}</div>
                       <div
                         className={`text-xs mono ${
-                          wrapDetails ? "text-right min-w-0 max-w-[65%] wrap-anywhere " : ""
+                          wrapDetails || section.title === "Storage"
+                            ? "text-right min-w-0 max-w-[65%] wrap-anywhere "
+                            : ""
                         }${
                           check.status === "pass"
                             ? "text-zinc-400"

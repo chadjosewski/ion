@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::State;
 
 use crate::commands::presets;
@@ -118,7 +118,7 @@ fn known_default_field(field: &str) -> HerdResult<()> {
     if herd_default_fields().contains(&field) {
         Ok(())
     } else {
-        Err(HerdError::System(format!("{field} has no Herd default on this platform.")))
+        Err(HerdError::validation(format!("{field} has no Herd default on this platform. Choose a field listed under Herd defaults.")))
     }
 }
 
@@ -127,6 +127,7 @@ fn known_default_field(field: &str) -> HerdResult<()> {
 /// the entries it sets, so other keys keep their order and their values keep
 /// their text (large or exponent numbers too); only the spacing between
 /// entries is rewritten.
+#[derive(Default)]
 struct RawDocument(Vec<(String, Box<serde_json::value::RawValue>)>);
 
 impl<'de> Deserialize<'de> for RawDocument {
@@ -149,19 +150,38 @@ impl<'de> Deserialize<'de> for RawDocument {
     }
 }
 
+impl Serialize for RawDocument {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut object = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            object.serialize_entry(key, value)?;
+        }
+        object.end()
+    }
+}
+
 impl RawDocument {
     fn parse(text: &str) -> HerdResult<Self> {
-        serde_json::from_str(text).map_err(|e| HerdError::System(format!("settings parse error: {e}")))
+        serde_json::from_str(text).map_err(settings_parse_error)
     }
 
     fn contains_key(&self, key: &str) -> bool {
         self.0.iter().any(|(k, _)| k == key)
     }
 
-    /// The parsed value of `key`; the last one wins, as for any JSON reader.
+    fn raw(&self, key: &str) -> Option<&str> {
+        self.0.iter().rev().find(|(k, _)| k == key).map(|(_, raw)| raw.get())
+    }
+
+    /// The parsed value of a known key. The last occurrence wins.
     fn value(&self, key: &str) -> Option<serde_json::Value> {
-        self.0.iter().rev().find(|(k, _)| k == key)
-            .and_then(|(_, raw)| serde_json::from_str(raw.get()).ok())
+        self.raw(key).and_then(|raw| serde_json::from_str(raw).ok())
+    }
+
+    fn nested_object(&self, key: &str) -> Option<Self> {
+        self.raw(key).and_then(|raw| serde_json::from_str(raw).ok())
     }
 
     /// Sets `key` in place of its first entry, or adds it at the end, and
@@ -171,8 +191,11 @@ impl RawDocument {
         if self.value(key).as_ref() == Some(value) && self.0.iter().filter(|(k, _)| k == key).count() == 1 {
             return Ok(());
         }
-        let raw = serde_json::value::to_raw_value(value)
-            .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
+        self.replace_raw(key, value)
+    }
+
+    fn replace_raw(&mut self, key: &str, value: &impl Serialize) -> HerdResult<()> {
+        let raw = serde_json::value::to_raw_value(value).map_err(settings_serialization_error)?;
         match self.0.iter().position(|(k, _)| k == key) {
             Some(first) => {
                 self.0[first].1 = raw;
@@ -191,7 +214,7 @@ impl RawDocument {
         let mut entries = Vec::with_capacity(self.0.len());
         for (key, raw) in &self.0 {
             let key = serde_json::to_string(key)
-                .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
+                .map_err(settings_serialization_error)?;
             entries.push(format!("  {key}: {}", raw.get()));
         }
         Ok(format!("{{\n{}\n}}", entries.join(",\n")).into_bytes())
@@ -206,13 +229,19 @@ struct Previous {
 }
 
 impl Previous {
+    fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        Ok(Self {
+            typed: serde_json::from_str(text)?,
+            document: serde_json::from_str(text)?,
+            existed: true,
+        })
+    }
+
     fn read(text: Option<&str>) -> HerdResult<Self> {
-        let typed = parse_settings(text)?;
-        let document = match text {
-            None => RawDocument(Vec::new()),
-            Some(text) => RawDocument::parse(text)?,
-        };
-        Ok(Self { typed, document, existed: text.is_some() })
+        match text {
+            Some(text) => Self::parse(text).map_err(settings_parse_error),
+            None => Ok(Self { typed: Settings::default(), document: RawDocument(Vec::new()), existed: false }),
+        }
     }
 
     /// The fields holding Herd's shipped default, with their values. An
@@ -224,14 +253,15 @@ impl Previous {
     /// answer without writing.
     fn marks(&self) -> Marks {
         let shipped = Settings::default();
-        let record = self.document.value(HERD_DEFAULTS);
+        let record = self.document.nested_object(HERD_DEFAULTS);
         herd_default_fields().iter().filter_map(|&field| {
             let value = self.typed.field_value(field)?;
-            let marked = !self.document.contains_key(field) || match &record {
-                None => shipped.field_value(field).as_ref() == Some(&value),
-                Some(serde_json::Value::Object(record)) => record.get(field) == Some(&value),
-                Some(_) => false,
-            };
+            let marked = !self.document.contains_key(field)
+                || if self.document.contains_key(HERD_DEFAULTS) {
+                    record.as_ref().and_then(|record| record.value(field)).as_ref() == Some(&value)
+                } else {
+                    shipped.field_value(field).as_ref() == Some(&value)
+                };
             marked.then(|| (field.to_string(), value))
         }).collect()
     }
@@ -249,24 +279,26 @@ impl Previous {
     /// replaced by `marks`. Entries for fields this build or platform does not
     /// know stay, so a settings file shared with another platform or build
     /// keeps them.
-    fn record(&self, marks: &Marks) -> serde_json::Value {
-        let mut record = match self.document.value(HERD_DEFAULTS) {
-            Some(serde_json::Value::Object(record)) => record,
-            _ => serde_json::Map::new(),
-        };
+    fn record(&self, marks: &Marks) -> HerdResult<RawDocument> {
+        let mut record = self.document.nested_object(HERD_DEFAULTS).unwrap_or_default();
         for &field in herd_default_fields() {
             match marks.get(field) {
-                Some(value) => record.insert(field.to_string(), value.clone()),
-                None => record.remove(field),
-            };
+                Some(value) => record.set(field, value)?,
+                None => record.0.retain(|(key, _)| key != field),
+            }
         }
-        serde_json::Value::Object(record)
+        Ok(record)
     }
 }
 
+/// Check the same document format used by Settings reads without writing.
+pub(crate) fn validate_settings_document(text: &str) -> Result<(), serde_json::Error> {
+    Previous::parse(text).map(drop)
+}
+
 /// `document` with only the two marker keys set.
-fn with_markers(mut document: RawDocument, record: serde_json::Value, notice: bool) -> HerdResult<Vec<u8>> {
-    document.set(HERD_DEFAULTS, &record)?;
+fn with_markers(mut document: RawDocument, record: RawDocument, notice: bool) -> HerdResult<Vec<u8>> {
+    document.replace_raw(HERD_DEFAULTS, &record)?;
     document.set(DEFAULTS_NOTICE, &serde_json::Value::Bool(notice))?;
     document.to_bytes()
 }
@@ -283,7 +315,7 @@ fn migrated_document(contents: &str) -> Option<Vec<u8>> {
         return None;
     }
     let marks = previous.marks();
-    let record = previous.record(&marks);
+    let record = previous.record(&marks).ok()?;
     with_markers(previous.document, record, !marks.is_empty()).ok()
 }
 
@@ -295,10 +327,10 @@ fn saved_document(text: Option<&str>, settings: &Settings, drop: &[String]) -> H
     let notice = previous.notice(&marks);
     marks.retain(|field, _| !drop.iter().any(|d| d == field)
         && previous.typed.field_value(field) == settings.field_value(field));
-    let merged = merge_settings(text, settings)?;
-    let document = RawDocument::parse(std::str::from_utf8(&merged)
-        .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?)?;
-    with_markers(document, previous.record(&marks), notice)
+    let record = previous.record(&marks)?;
+    let mut document = previous.document;
+    merge_settings(&mut document, settings)?;
+    with_markers(document, record, notice)
 }
 
 /// Keep: `field` becomes the user's value. An absent key is written out, so
@@ -311,7 +343,7 @@ fn kept_document(text: Option<&str>, field: &str) -> HerdResult<Option<Vec<u8>>>
     if marks.remove(field).is_none() {
         return Ok(None);
     }
-    let record = previous.record(&marks);
+    let record = previous.record(&marks)?;
     let mut document = previous.document;
     if !document.contains_key(field) {
         if let Some(value) = previous.typed.field_value(field) {
@@ -325,17 +357,17 @@ fn kept_document(text: Option<&str>, field: &str) -> HerdResult<Option<Vec<u8>>>
 fn restored_document(text: Option<&str>, field: &str) -> HerdResult<Option<Vec<u8>>> {
     known_default_field(field)?;
     let shipped = Settings::default().field_value(field)
-        .ok_or_else(|| HerdError::System(format!("{field} has no Herd default on this platform.")))?;
+        .ok_or_else(|| HerdError::internal(format!("Herd's shipped default for {field} is unavailable. Restart Herd and try again.")))?;
     let previous = Previous::read(text)?;
     let mut marks = previous.marks();
     let notice = previous.notice(&marks);
-    let recorded = matches!(previous.document.value(HERD_DEFAULTS),
-        Some(serde_json::Value::Object(record)) if record.get(field) == Some(&shipped));
+    let recorded = previous.document.nested_object(HERD_DEFAULTS)
+        .and_then(|record| record.value(field)).as_ref() == Some(&shipped);
     if text.is_none() || (marks.get(field) == Some(&shipped) && recorded) {
         return Ok(None);
     }
     marks.insert(field.into(), shipped.clone());
-    let record = previous.record(&marks);
+    let record = previous.record(&marks)?;
     let mut document = previous.document;
     document.set(field, &shipped)?;
     with_markers(document, record, notice).map(Some)
@@ -348,7 +380,7 @@ fn dismissed_document(text: Option<&str>) -> HerdResult<Option<Vec<u8>>> {
     if !previous.notice(&marks) {
         return Ok(None);
     }
-    let record = previous.record(&marks);
+    let record = previous.record(&marks)?;
     with_markers(previous.document, record, false).map(Some)
 }
 
@@ -428,66 +460,227 @@ pub struct EnvironmentInfo {
     pub presets_path: String,
     pub settings_path: String,
     pub app_version: String,
+    pub log_dir: String,
+    /// Whether the file sink is currently available.
+    pub file_log: bool,
+}
+
+#[cfg(test)]
+#[test]
+fn environment_info_keeps_existing_fields_and_adds_logging_status() {
+    let info = EnvironmentInfo {
+        models_dir: "models".into(),
+        venv_path: Some("venv".into()),
+        llama_server_path: None,
+        presets_path: "presets.json".into(),
+        settings_path: "settings.json".into(),
+        app_version: "1.2.3".into(),
+        log_dir: "logs".into(),
+        file_log: true,
+    };
+    assert_eq!(serde_json::to_value(info).unwrap(), serde_json::json!({
+        "models_dir": "models", "venv_path": "venv", "llama_server_path": null,
+        "presets_path": "presets.json", "settings_path": "settings.json",
+        "app_version": "1.2.3", "log_dir": "logs", "file_log": true,
+    }));
 }
 
 // ========================================================================
 // Storage helpers
 // ========================================================================
 
-/// The file's text; None when an unconfigured (original) file is missing or
-/// blank, which reads as defaults. A configured file must exist and load.
-fn read_settings_text(path: &Path, configured: bool) -> HerdResult<Option<String>> {
-    match fs::read_to_string(path) {
+#[derive(Default)]
+struct SettingsDiagnostics {
+    recovered: bool,
+    defaults_failed: bool,
+}
+
+fn with_settings_storage<T>(
+    operation: impl FnOnce(&mut SettingsDiagnostics) -> HerdResult<T>,
+) -> HerdResult<T> {
+    use crate::logging::{event, Component};
+    use tracing::Level;
+    let mut diagnostics = SettingsDiagnostics::default();
+    let result = {
+        let _storage = paths::storage_mutex().lock().map_err(storage_lock_error)?;
+        operation(&mut diagnostics)
+    };
+    if diagnostics.recovered {
+        event(Level::WARN, Component::Settings, "Recovered corrupt settings.", None);
+    }
+    if diagnostics.defaults_failed {
+        event(Level::WARN, Component::Settings, "Could not record Herd defaults in settings.", None);
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_records_a_static_settings_warning() {
+    use crate::commands::models::test_dirs::TempDir;
+    use crate::logging::tests::{test_events, test_logs};
+
+    let temp = TempDir::new("fr13-settings-recovery");
+    let logs = temp.path().join("logs");
+    let _logs = test_logs(&logs);
+    let settings = temp.path().join("settings-private-name.json");
+    fs::write(&settings, b"{invalid private-settings-content").unwrap();
+    with_settings_storage(|diagnostics| prepare_desktop_settings_at(diagnostics, &settings, true)).unwrap();
+    with_settings_storage(|diagnostics| prepare_desktop_settings_at(diagnostics, &settings, true)).unwrap();
+    let events = test_events(&logs);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["message"], "Recovered corrupt settings.");
+    assert_eq!(events[0]["component"], "settings");
+    assert!(!events[0].to_string().contains("private"));
+}
+
+#[cfg(test)]
+#[test]
+fn a_failed_defaults_record_is_reported_once_after_the_storage_guard() {
+    use crate::commands::models::test_dirs::TempDir;
+    use crate::logging::tests::{test_events, test_logs};
+
+    let temp = TempDir::new("fr13-settings-defaults");
+    let logs = temp.path().join("logs");
+    let _logs = test_logs(&logs);
+    // The warning follows the operation's outcome: once on success, once on
+    // a later error, and never when the record succeeded.
+    with_settings_storage(|diagnostics| {
+        diagnostics.defaults_failed = true;
+        // The storage guard is still held here, so nothing is logged yet.
+        assert!(test_events(&logs).is_empty());
+        Ok(())
+    })
+    .unwrap();
+    let failed: HerdResult<()> = with_settings_storage(|diagnostics| {
+        diagnostics.defaults_failed = true;
+        Err(HerdError::internal("private-defaults-error-canary".into()))
+    });
+    assert!(failed.is_err());
+    with_settings_storage(|_| Ok(())).unwrap();
+    let events = test_events(&logs);
+    let messages: Vec<_> = events.iter().map(|event| event["message"].as_str().unwrap()).collect();
+    assert_eq!(messages, ["Could not record Herd defaults in settings.", "Could not record Herd defaults in settings."]);
+    assert!(events.iter().all(|event| event["component"] == "settings" && event["level"] == "WARN"));
+    assert!(!format!("{events:?}").contains("canary"));
+}
+
+/// Only a missing unconfigured file is treated as absent.
+fn read_settings_bytes(path: &Path, configured: bool) -> HerdResult<Option<Vec<u8>>> {
+    match paths::read_store(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !configured => Ok(None),
-        Err(e) => Err(HerdError::System(format!("Cannot read settings at {}: {e}", path.display()))),
-        Ok(contents) if contents.trim().is_empty() && !configured => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(HerdError::not_found(format!(
+            "The configured settings file {} is missing. Reconnect its drive or restore the file.",
+            path.display()
+        ))),
+        Err(e) => Err(HerdError::io(path, e)),
         Ok(contents) => Ok(Some(contents)),
     }
+}
+
+/// Strict text read. An unconfigured blank file reads like an absent file.
+fn read_settings_text(path: &Path, configured: bool) -> HerdResult<Option<String>> {
+    let text = read_settings_bytes(path, configured)?
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|error| HerdError::io(path, std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())))?;
+    Ok(text.filter(|text| configured || !text.trim().is_empty()))
+}
+
+/// The caller holds the storage mutex. Only a complete read followed by a
+/// decode failure can authorize quarantining the file.
+fn read_settings_text_recovering(diagnostics: &mut SettingsDiagnostics, path: &Path, configured: bool) -> HerdResult<Option<String>> {
+    let Some(bytes) = read_settings_bytes(path, configured)? else { return Ok(None) };
+    let corrupt = match String::from_utf8(bytes) {
+        Ok(text) => {
+            if !configured && text.trim().is_empty() {
+                return Ok(None);
+            }
+            if Previous::read(Some(&text)).is_ok() {
+                return Ok(Some(text));
+            }
+            text.into_bytes()
+        }
+        Err(error) => error.into_bytes(),
+    };
+    let replacement = saved_document(None, &Settings::default(), &[])?;
+    paths::recovery::recover_at(path, &corrupt, &replacement)?;
+    diagnostics.recovered = true;
+    read_settings_text(path, configured)
 }
 
 fn parse_settings(text: Option<&str>) -> HerdResult<Settings> {
     match text {
         None => Ok(Settings::default()),
-        Some(text) => serde_json::from_str(text)
-            .map_err(|e| HerdError::System(format!("settings parse error: {e}"))),
+        Some(text) => serde_json::from_str(text).map_err(settings_parse_error),
     }
+}
+
+fn settings_parse_error(error: serde_json::Error) -> HerdError {
+    HerdError::internal(format!("Cannot read settings JSON: {error}. Correct the settings file or restore it from a backup."))
+}
+
+fn settings_serialization_error(error: impl std::fmt::Display) -> HerdError {
+    HerdError::internal(format!("Cannot encode settings: {error}. Restart Herd and try again."))
 }
 
 /// Read-only for every caller, the sign-in launcher included. The fields
 /// that hold Herd defaults are worked out in memory by the rule the
 /// desktop's record follows (`Previous::marks`), so the launcher gets the
 /// same answer without writing.
-fn load_settings_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Settings> {
+/// This does not acquire the storage mutex. Callers taking a multi-store
+/// snapshot hold it across location selection and reads.
+pub(crate) fn load_settings_at(path: &Path, configured: Option<&PathSettings>) -> HerdResult<Settings> {
     let text = read_settings_text(path, configured.is_some())?;
-    let mut settings = parse_settings(text.as_deref())?;
-    settings.held_defaults = Previous::read(text.as_deref())
-        .map(|previous| previous.marks().into_keys().collect())
-        .unwrap_or_default();
+    settings_from_text(text.as_deref(), configured)
+}
+
+fn settings_from_text(text: Option<&str>, configured: Option<&PathSettings>) -> HerdResult<Settings> {
+    let previous = Previous::read(text)?;
+    let held_defaults = previous.marks().into_keys().collect();
+    let mut settings = previous.typed;
+    settings.held_defaults = held_defaults;
     if let Some(configured) = configured {
         settings.llama_server_path = configured.llama_server_path.clone();
     }
     Ok(settings)
 }
 
+fn settings_location() -> HerdResult<(PathBuf, Option<PathSettings>)> {
+    let configured = paths::configured()?;
+    let path = match &configured {
+        Some(configured) => PathBuf::from(&configured.settings_path),
+        None => paths::default_config_dir()?.join("settings.json"),
+    };
+    Ok((path, configured))
+}
+
 fn load_settings_internal() -> HerdResult<Settings> {
-    let configured = paths::configured()?;
-    load_settings_at(&paths::settings_path()?, configured.as_ref())
+    let (path, configured) = settings_location()?;
+    load_settings_at(&path, configured.as_ref())
 }
 
-fn save_settings_internal(s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
-    let configured = paths::configured()?;
+/// Saves and returns what the file then holds; the caller holds the storage guard.
+fn save_settings_internal(diagnostics: &mut SettingsDiagnostics, s: &Settings, drop_markers: &[String]) -> HerdResult<Settings> {
+    let (path, configured) = settings_location()?;
     if configured.is_none() {
-        fs::create_dir_all(paths::default_config_dir()?)?;
+        let dir = paths::default_config_dir()?;
+        fs::create_dir_all(&dir).map_err(|e| HerdError::io(&dir, e))?;
     }
-    save_settings_at(&paths::settings_path()?, configured.as_ref(), s, drop_markers)
+    save_and_reload_at(diagnostics, &path, configured.as_ref(), s, drop_markers)
 }
 
-fn save_settings_at(path: &Path, configured: Option<&PathSettings>, s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
-    if s.llama_server_path != load_settings_at(path, configured)?.llama_server_path {
-        return Err(HerdError::System("The engine path changed. Reload Settings and use Save paths to change it.".into()));
+fn save_and_reload_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configured: Option<&PathSettings>, s: &Settings, drop_markers: &[String]) -> HerdResult<Settings> {
+    save_settings_at(diagnostics, path, configured, s, drop_markers)?;
+    load_settings_at(path, configured)
+}
+
+fn save_settings_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configured: Option<&PathSettings>, s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
+    let previous = read_settings_text_recovering(diagnostics, path, configured.is_some())?;
+    if s.llama_server_path != settings_from_text(previous.as_deref(), configured)?.llama_server_path {
+        return Err(HerdError::conflict("The engine path changed. Reload Settings and use Save paths to change it.".into()));
     }
-    let previous = read_settings_text(path, configured.is_some())?;
-    paths::atomic_write(path, &saved_document(previous.as_deref(), s, drop_markers)?)
+    paths::atomic_write_store(path, &saved_document(previous.as_deref(), s, drop_markers)?)
 }
 
 /// The desktop's one-time record of Herd defaults in an existing file. A
@@ -497,29 +690,33 @@ fn save_settings_at(path: &Path, configured: Option<&PathSettings>, s: &Settings
 /// Loading writes nothing the user asked for, so it must not overwrite a
 /// change made by another program in the meantime, nor a file the user made
 /// read-only: the file is re-read just before it is replaced, the record is
-/// skipped if anything changed, and the original permissions are restored.
+/// skipped if anything changed, and the original permissions are kept. On
+/// Unix the replacement is created with at most the original read and write
+/// bits; restoring the full mode afterwards would copy execute bits back.
 fn record_herd_defaults_at(path: &Path) -> HerdResult<bool> {
     let Ok(metadata) = fs::metadata(path) else { return Ok(false) };
     let permissions = metadata.permissions();
     if permissions.readonly() {
         return Ok(false);
     }
-    let Ok(contents) = fs::read_to_string(path) else { return Ok(false) };
-    let Some(bytes) = migrated_document(&contents) else { return Ok(false) };
-    if fs::read_to_string(path).ok().as_deref() != Some(contents.as_str()) {
+    let Ok(contents) = paths::read_store(path) else { return Ok(false) };
+    let Ok(text) = std::str::from_utf8(&contents) else { return Ok(false) };
+    let Some(bytes) = migrated_document(text) else { return Ok(false) };
+    if paths::read_store(path).ok().as_deref() != Some(contents.as_slice()) {
         return Ok(false);
     }
-    paths::atomic_write(path, &bytes)?;
+    paths::atomic_write_store(path, &bytes)?;
+    #[cfg(not(unix))]
     let _ = fs::set_permissions(path, permissions);
     Ok(true)
 }
 
-/// Desktop only: a failed record leaves the in-memory answer unchanged, so
-/// loading continues.
-fn record_herd_defaults() {
-    if let Err(e) = paths::settings_path().and_then(|path| record_herd_defaults_at(&path)) {
-        eprintln!("[herd] Could not record Herd defaults in settings: {e}");
-    }
+/// Desktop only: recover before recording defaults. A failed marker write
+/// still leaves the file available to load.
+fn prepare_desktop_settings_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configured: bool) -> HerdResult<()> {
+    read_settings_text_recovering(diagnostics, path, configured)?;
+    diagnostics.defaults_failed = record_herd_defaults_at(path).is_err();
+    Ok(())
 }
 
 /// Read-only: the Herd-default answer for the file as it stands.
@@ -534,59 +731,52 @@ fn herd_defaults_at(path: &Path, configured: bool) -> HerdResult<HerdDefaults> {
 /// A marker write: `rewrite` gets the current text and returns the new file,
 /// or None to leave it as it is.
 fn rewrite_markers_at(
+    diagnostics: &mut SettingsDiagnostics,
     path: &Path,
     configured: bool,
     rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>,
 ) -> HerdResult<HerdDefaults> {
-    let text = read_settings_text(path, configured)?;
+    let text = read_settings_text_recovering(diagnostics, path, configured)?;
     if let Some(bytes) = rewrite(text.as_deref())? {
-        paths::atomic_write(path, &bytes)?;
+        paths::atomic_write_store(path, &bytes)?;
     }
     herd_defaults_at(path, configured)
 }
 
 fn rewrite_markers(rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>) -> HerdResult<HerdDefaults> {
-    let _storage = paths::storage_mutex().lock()
-        .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
-    let configured = paths::configured()?;
-    if configured.is_none() {
-        fs::create_dir_all(paths::default_config_dir()?)?;
-    }
-    rewrite_markers_at(&paths::settings_path()?, configured.is_some(), rewrite)
+    with_settings_storage(|diagnostics| {
+        let (path, configured) = settings_location()?;
+        if configured.is_none() {
+            let dir = paths::default_config_dir()?;
+            fs::create_dir_all(&dir).map_err(|e| HerdError::io(&dir, e))?;
+        }
+        rewrite_markers_at(diagnostics, &path, configured.is_some(), rewrite)
+    })
 }
 
-fn merge_settings(previous: Option<&str>, settings: &Settings) -> HerdResult<Vec<u8>> {
-    let mut document = match previous.filter(|s| !s.trim().is_empty()) {
-        Some(json) => serde_json::from_str::<serde_json::Value>(json)
-            .map_err(|e| HerdError::System(format!("settings parse error: {e}")))?,
-        None => serde_json::json!({}),
+fn merge_settings(document: &mut RawDocument, settings: &Settings) -> HerdResult<()> {
+    let mut updates = match serde_json::to_value(settings).map_err(settings_serialization_error)? {
+        serde_json::Value::Object(updates) => updates,
+        _ => return Err(settings_serialization_error("expected a settings object")),
     };
-    let object = document.as_object_mut()
-        .ok_or_else(|| HerdError::System("settings must contain a JSON object".into()))?;
-    let updates = serde_json::to_value(settings)
-        .map_err(|e| HerdError::System(format!("settings serialization: {e}")))?;
-    if let Some(updates) = updates.as_object() {
-        let mut updates = updates.clone();
-        // The engine path changes only through Save paths, so a Save keeps
-        // the file's entry as written, also where paths.json overrides it.
-        updates.remove("llama_server_path");
-        // Replace only the extension ids this save sends; others stay.
-        if let Some(sent) = updates.remove("extensions").and_then(|v| match v {
-            serde_json::Value::Object(map) => Some(map),
-            _ => None,
-        }) {
-            let kept = object.entry("extensions").or_insert_with(|| serde_json::json!({}));
-            if !kept.is_object() {
-                *kept = serde_json::json!({});
-            }
-            if let Some(kept) = kept.as_object_mut() {
-                kept.extend(sent);
-            }
+    // Save paths owns the engine path. Keep the stored entry even when
+    // paths.json overrides it.
+    updates.remove("llama_server_path");
+    if let Some(serde_json::Value::Object(sent)) = updates.remove("extensions") {
+        let mut extensions = document.nested_object("extensions").unwrap_or_default();
+        for (id, value) in sent {
+            extensions.replace_raw(&id, &value)?;
         }
-        object.extend(updates);
+        document.replace_raw("extensions", &extensions)?;
     }
-    serde_json::to_vec_pretty(&document)
-        .map_err(|e| HerdError::System(format!("settings serialization: {e}")))
+    for (key, value) in updates {
+        document.set(&key, &value)?;
+    }
+    Ok(())
+}
+
+fn storage_lock_error(_: std::sync::PoisonError<std::sync::MutexGuard<'_, ()>>) -> HerdError {
+    HerdError::internal("Settings storage is unavailable. Restart Herd and try again.".into())
 }
 
 #[cfg(test)]
@@ -595,7 +785,11 @@ mod extension_tests {
     fn settings_saves_replace_only_the_extension_ids_they_send() {
         let mut settings = super::Settings::default();
         settings.extensions.insert("example.b".into(), serde_json::json!({"v": 2}));
-        let merged = |previous: &str, s: &super::Settings| serde_json::from_slice::<serde_json::Value>(&super::merge_settings(Some(previous), s).unwrap()).unwrap();
+        let merged = |previous: &str, s: &super::Settings| {
+            let mut document = super::RawDocument::parse(previous).unwrap();
+            super::merge_settings(&mut document, s).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&document.to_bytes().unwrap()).unwrap()
+        };
         assert_eq!(merged(r#"{"extensions":{"example.a":{"v":1},"example.b":{"v":1}}}"#, &settings)["extensions"], serde_json::json!({"example.a":{"v":1},"example.b":{"v":2}}));
         assert_eq!(merged(r#"{"extensions":{"example.a":{"v":1}}}"#, &super::Settings::default())["extensions"], serde_json::json!({"example.a":{"v":1}}));
         for value in [serde_json::json!(null), serde_json::json!([]), serde_json::json!("invalid"), serde_json::json!(42)] {
@@ -613,32 +807,31 @@ mod extension_tests {
 
 pub fn get_settings_sync() -> HerdResult<Settings> {
     let _storage = paths::storage_mutex().lock()
-        .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        .map_err(storage_lock_error)?;
     load_settings_internal()
 }
 
-/// The desktop's settings load: records Herd defaults once, then reads.
+/// The desktop's settings load recovers corrupt data and records Herd defaults.
 #[tauri::command]
 pub async fn get_settings() -> HerdResult<Settings> {
-    blocking(|| {
-        let _storage = paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
-        record_herd_defaults();
-        load_settings_internal()
-    }).await
+    blocking(|| with_settings_storage(|diagnostics| {
+        let (path, configured) = settings_location()?;
+        prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
+        load_settings_at(&path, configured.as_ref())
+    })).await
 }
 
 /// A Save drops the Herd-default record of each field whose value it changes.
 /// `drop_markers` names fields whose record it drops even at an unchanged
-/// value, as for a decision action's Settings patch.
+/// value, as for a decision action's Settings patch. The reply is what the
+/// file holds afterwards, read under the same storage guard: a save sends only
+/// changed extension ids, and one that recovered a corrupt file keeps none of
+/// the ids it did not send.
 #[tauri::command]
 pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: State<'_, AppState>) -> HerdResult<Settings> {
-    let saved = blocking(move || {
-        let _storage = paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
-        save_settings_internal(&settings, drop_markers.as_deref().unwrap_or_default())?;
-        Ok(settings)
-    }).await;
+    let saved = blocking(move || with_settings_storage(|diagnostics| {
+        save_settings_internal(diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())
+    })).await;
     forget_sign_in_after(saved, |_| true, &state.sign_in)
 }
 
@@ -658,13 +851,11 @@ fn forget_sign_in_after<T>(
 
 #[tauri::command]
 pub async fn get_herd_defaults() -> HerdResult<HerdDefaults> {
-    blocking(|| {
-        let _storage = paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
-        record_herd_defaults();
-        let configured = paths::configured()?;
-        herd_defaults_at(&paths::settings_path()?, configured.is_some())
-    }).await
+    blocking(|| with_settings_storage(|diagnostics| {
+        let (path, configured) = settings_location()?;
+        prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
+        herd_defaults_at(&path, configured.is_some())
+    })).await
 }
 
 /// Keep: the field's current value becomes the user's; its value is unchanged.
@@ -686,7 +877,7 @@ pub async fn dismiss_defaults_notice() -> HerdResult<HerdDefaults> {
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> HerdResult<T> + Send + 'static) -> HerdResult<T> {
     tokio::task::spawn_blocking(work).await
-        .map_err(|e| HerdError::System(format!("settings operation failed: {e}")))?
+        .map_err(|e| HerdError::internal(format!("Settings operation stopped: {e}. Restart Herd and check Settings before retrying.")))?
 }
 
 /// Does not access the selected model directory, so an offline share remains editable.
@@ -694,10 +885,10 @@ fn get_paths_internal() -> HerdResult<PathSettings> {
     if let Some(configured) = paths::configured()? {
         return Ok(configured);
     }
-    let home = dirs::home_dir().ok_or_else(|| HerdError::System("no home dir".into()))?;
+    let home = dirs::home_dir().ok_or_else(|| HerdError::internal("The home directory is unavailable. Check your user profile and reopen Herd.".into()))?;
     let defaults = paths::default_config_dir()?;
     // Preserve first-run creation of the fixed bootstrap parent only.
-    fs::create_dir_all(&defaults)?;
+    fs::create_dir_all(&defaults).map_err(|e| HerdError::io(&defaults, e))?;
     Ok(PathSettings {
         models_dir: home.join("models").to_string_lossy().into_owned(),
         venv_path: None,
@@ -711,7 +902,7 @@ fn get_paths_internal() -> HerdResult<PathSettings> {
 pub async fn get_paths() -> HerdResult<PathSettings> {
     blocking(|| {
         let _storage = paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+            .map_err(storage_lock_error)?;
         get_paths_internal()
     }).await
 }
@@ -734,7 +925,7 @@ fn unused_engine_path_in(text: Option<&str>, configured: &PathSettings) -> HerdR
 /// like `get_settings_sync`. The caller must not hold the lock.
 pub(crate) fn unused_engine_path_sync() -> HerdResult<Option<String>> {
     let _storage = paths::storage_mutex().lock()
-        .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+        .map_err(storage_lock_error)?;
     let configured = paths::configured()?;
     unused_engine_path_at(&paths::settings_path()?, configured.as_ref())
 }
@@ -752,7 +943,7 @@ pub async fn get_unused_engine_path() -> HerdResult<Option<String>> {
 /// checked. Every other entry keeps its place and its text; paths.json and the
 /// presets are not touched.
 fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, stored: &str) -> HerdResult<()> {
-    let refuse = |why: &str| Err(HerdError::System(format!("{why} Nothing was changed.")));
+    let refuse = |why: &str| Err(HerdError::conflict(format!("{why} Nothing was changed. Refresh Settings before retrying.")));
     let Some(configured) = configured else {
         return refuse("Without a paths file the stored engine path is the one in use.");
     };
@@ -766,7 +957,7 @@ fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, 
     }
     let mut document = RawDocument::parse(&text)?;
     document.0.retain(|(key, _)| key != "llama_server_path");
-    paths::atomic_write(path, &document.to_bytes()?)
+    paths::atomic_write_store(path, &document.to_bytes()?)
 }
 
 /// Forget stored path: the explicit removal of the engine path the notice
@@ -775,7 +966,7 @@ fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, 
 pub async fn forget_unused_engine_path(stored: String) -> HerdResult<()> {
     blocking(move || {
         let _storage = paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+            .map_err(storage_lock_error)?;
         let configured = paths::configured()?;
         forget_unused_engine_path_at(&paths::settings_path()?, configured.as_ref(), &stored)
     }).await
@@ -792,15 +983,15 @@ pub enum PathsUpdate {
 pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: State<'_, AppState>) -> HerdResult<PathsUpdate> {
     let admission = state.path_change_lock.clone().lock_owned().await;
     if state.server.lock().await.start_blocker().is_some() {
-        return Err(HerdError::System("Stop the server before changing paths.".into()));
+        return Err(HerdError::conflict("Stop the server before changing paths.".into()));
     }
     let update = blocking(move || {
         // Keep admission locked even if the invoking window disappears during I/O.
         let _admission = admission;
         let _storage = crate::paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+            .map_err(storage_lock_error)?;
         if crate::commands::models::any_download_active() {
-            return Err(HerdError::System("Wait for downloads to finish before changing paths.".into()));
+            return Err(HerdError::conflict("Wait for downloads to finish before changing paths.".into()));
         }
         let paths = crate::paths::validate_paths(paths)?;
         if !confirm_migration && crate::paths::migration_required(&paths)? {
@@ -814,8 +1005,10 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: S
 #[tauri::command]
 pub async fn get_environment_info() -> HerdResult<EnvironmentInfo> {
     blocking(|| {
+        let log_dir = crate::logging::log_dir().to_string_lossy().into_owned();
+        let file_log = crate::logging::file_log();
         let _storage = paths::storage_mutex().lock()
-            .map_err(|_| HerdError::System("storage lock unavailable".into()))?;
+            .map_err(storage_lock_error)?;
         let paths = get_paths_internal()?;
         #[cfg(target_os = "macos")]
         let venv_path = paths.venv_path.clone().or_else(|| dirs::home_dir()
@@ -834,6 +1027,8 @@ pub async fn get_environment_info() -> HerdResult<EnvironmentInfo> {
             presets_path: paths.presets_path,
             settings_path: paths.settings_path,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
+            log_dir,
+            file_log,
         })
     }).await
 }
@@ -945,13 +1140,13 @@ pub async fn install_autostart(
     // registering an auto-start job. Every launcher repeats it at sign-in.
     let config = tokio::time::timeout(std::time::Duration::from_secs(10), blocking(|| {
         let store = presets::list_presets_readonly()?;
-        let id = store.default_id.ok_or_else(|| HerdError::System("no default preset set".into()))?;
+        let id = store.default_id.ok_or_else(|| HerdError::not_found("There is no default preset. Set a default preset before installing auto-start.".into()))?;
         let preset = store.presets.into_iter().find(|preset| preset.id == id)
-            .ok_or_else(|| HerdError::System("default preset not found".into()))?;
+            .ok_or_else(|| HerdError::not_found("The default preset is missing. Choose an existing preset as the default and try again.".into()))?;
         let config = preset.server_config();
         crate::net::validate_preset_for_autostart(&preset, &config)?;
         Ok(config)
-    })).await.map_err(|_| HerdError::System("auto-start bind check timed out; no job was changed".into()))??;
+    })).await.map_err(|_| HerdError::internal("The auto-start bind check timed out. Check that the presets file is accessible and try again.".into()))??;
     // Outside the timeout above: a check may take PREPARE_TIMEOUT plus PROVIDER_TIMEOUT.
     let handle = tokio::runtime::Handle::current();
     let ext = state.extensions.clone();
@@ -984,7 +1179,7 @@ pub async fn read_autostart_log() -> HerdResult<Vec<String>> {
     let path = crate::paths::local_data_dir()?.join("logs").join("autostart.log");
     tokio::task::spawn_blocking(move || read_log_tail(&path, AUTOSTART_LOG_TAIL, AUTOSTART_LOG_LINES))
         .await
-        .map_err(|_| HerdError::System("reading the auto-start log stopped".into()))?
+        .map_err(|_| HerdError::internal("Reading the auto-start log stopped. Restart Herd and try again.".into()))?
 }
 
 fn read_log_tail(path: &std::path::Path, bytes: u64, lines: usize) -> HerdResult<Vec<String>> {
@@ -992,16 +1187,16 @@ fn read_log_tail(path: &std::path::Path, bytes: u64, lines: usize) -> HerdResult
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(HerdError::io(path, e)),
     };
     if !meta.file_type().is_file() {
-        return Err(HerdError::System("the auto-start log is not a regular file".into()));
+        return Err(HerdError::internal(format!("The auto-start log {} must be a regular file. Move the existing item before trying again.", path.display())));
     }
-    let mut file = fs::File::open(path)?;
-    let start = file.metadata()?.len().saturating_sub(bytes);
-    file.seek(SeekFrom::Start(start))?;
+    let mut file = fs::File::open(path).map_err(|e| HerdError::io(path, e))?;
+    let start = file.metadata().map_err(|e| HerdError::io(path, e))?.len().saturating_sub(bytes);
+    file.seek(SeekFrom::Start(start)).map_err(|e| HerdError::io(path, e))?;
     let mut buf = Vec::new();
-    file.take(bytes).read_to_end(&mut buf)?;
+    file.take(bytes).read_to_end(&mut buf).map_err(|e| HerdError::io(path, e))?;
     let text = String::from_utf8_lossy(&buf);
     let mut all: Vec<&str> = text.lines().collect();
     // A tail that starts mid-file starts mid-line.
@@ -1262,15 +1457,15 @@ pub(crate) mod unit {
             _ => None,
         });
         if let Some(what) = refused {
-            return Err(HerdError::System(format!(
+            return Err(HerdError::validation(format!(
                 "Auto-start cannot use {path:?} as the program of a systemd unit: it contains \
                  {what}. Move llama-server to a path without quotes, backslashes, control \
                  characters, whitespace or * ? [, and set that path in Settings."
             )));
         }
         if !path.starts_with('/') {
-            return Err(HerdError::System(format!(
-                "Auto-start needs an absolute llama-server path, not {path:?}."
+            return Err(HerdError::validation(format!(
+                "Auto-start needs an absolute llama-server path. Replace {path:?} with the full path in Settings."
             )));
         }
         Ok(path.replace('%', "%%"))
@@ -1303,9 +1498,9 @@ pub(crate) mod unit {
     /// so one inside a value would start a directive of its own: refuse it.
     fn single_line<'a>(s: &'a str, what: &str) -> HerdResult<&'a str> {
         if s.contains(['\n', '\r', '\0']) {
-            return Err(HerdError::System(format!(
+            return Err(HerdError::validation(format!(
                 "Auto-start cannot write this {what} into a systemd unit, because it contains \
-                 a line break or a NUL byte: {s:?}"
+                 a line break or a NUL byte. Remove the character and try again."
             )));
         }
         Ok(s)
@@ -1405,8 +1600,8 @@ async fn install_autostart_impl(
     _state: &AppState,
     _confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
-    Err(HerdError::System(
-        "Auto-start is not supported on this platform.".into(),
+    Err(HerdError::validation(
+        "Auto-start is not supported on this platform. Start the server from Home.".into(),
     ))
 }
 
@@ -1417,8 +1612,8 @@ async fn uninstall_autostart_impl() -> HerdResult<AutostartStatus> {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 async fn stop_autostart_impl() -> HerdResult<()> {
-    Err(HerdError::System(
-        "Auto-start is not supported on this platform.".into(),
+    Err(HerdError::validation(
+        "Auto-start is not supported on this platform. Stop the server from Home.".into(),
     ))
 }
 
@@ -1538,7 +1733,7 @@ mod tests {
         let v = serde_json::to_value(super::refused_install(crate::launch_policy::Decision::refuse("No."), Ok(autostart))).unwrap();
         assert_eq!((v["status"].as_str(), v["autostart"]["kind"].as_str()), (Some("refused"), Some("systemd")));
         assert_eq!(v["decision"], serde_json::to_value(crate::launch_policy::Decision::refuse("No.")).unwrap());
-        let failed = serde_json::to_value(super::refused_install(crate::launch_policy::Decision::refuse("No."), Err(crate::HerdError::System("private diagnostic".into())))).unwrap();
+        let failed = serde_json::to_value(super::refused_install(crate::launch_policy::Decision::refuse("No."), Err(crate::HerdError::internal("private diagnostic".into())))).unwrap();
         assert_eq!(failed["status"], "refused");
         assert_eq!(failed["decision"], v["decision"]);
         assert!(failed["autostart"].is_null());
@@ -1612,6 +1807,143 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn fr11_settings_save_archives_corruption_and_reloads_the_configured_engine() {
+        let _storage = crate::paths::storage_mutex().lock().unwrap();
+        let dir = Dir::new();
+        let path = dir.file();
+        let corrupt = b"{\"default_port\": \"not a port\"}";
+        let configured = crate::paths::PathSettings {
+            models_dir: String::new(),
+            venv_path: None,
+            llama_server_path: Some(dir.0.join("engine").to_string_lossy().into_owned()),
+            presets_path: String::new(),
+            settings_path: path.to_string_lossy().into_owned(),
+        };
+        let mut settings = super::Settings {
+            llama_server_path: configured.llama_server_path.clone(),
+            ..super::Settings::default()
+        };
+        std::fs::write(&path, corrupt).unwrap();
+        super::save_settings_at(&mut Default::default(), &path, Some(&configured), &settings, &[]).unwrap();
+
+        let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
+        assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
+        let reloaded = super::load_settings_at(&path, Some(&configured)).unwrap();
+        assert_eq!(reloaded.default_port, settings.default_port);
+        assert_eq!(reloaded.llama_server_path, configured.llama_server_path);
+        assert!(super::parse_settings(Some(&std::fs::read_to_string(&path).unwrap()))
+            .unwrap().llama_server_path.is_none());
+        assert_eq!(super::herd_defaults_at(&path, true).unwrap().fields, super::shipped_values());
+
+        settings.default_port = 8123;
+        super::save_settings_at(&mut Default::default(), &path, Some(&configured), &settings, &[]).unwrap();
+        assert_eq!(super::load_settings_at(&path, Some(&configured)).unwrap().default_port, 8123);
+        assert_eq!(crate::paths::recovery::archives_at(&path).unwrap(), vec![archive.clone()]);
+        assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn fr11_desktop_settings_read_recovers_and_keeps_missing_custom_store_strict() {
+        let dir = Dir::new();
+        let path = dir.file();
+        let corrupt = b"{\"default_port\":";
+        std::fs::write(&path, corrupt).unwrap();
+        let prepare = || {
+            let _storage = crate::paths::storage_mutex().lock().unwrap();
+            super::prepare_desktop_settings_at(&mut Default::default(), &path, true)
+        };
+        prepare().unwrap();
+        let defaults = super::Settings::default();
+        let expected = super::saved_document(None, &defaults, &[]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, defaults.default_port);
+        let archives = crate::paths::recovery::archives_at(&path).unwrap();
+        assert_eq!(archives.len(), 1);
+        assert_eq!(std::fs::read(&archives[0]).unwrap(), corrupt);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(prepare().is_err());
+        assert!(!path.exists());
+        std::fs::create_dir(&path).unwrap();
+        assert!(prepare().is_err());
+        assert!(path.is_dir());
+        assert_eq!(crate::paths::recovery::archives_at(&path).unwrap(), archives);
+        assert_eq!(std::fs::read(&archives[0]).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn fr11_settings_marker_actions_distinguish_invalid_utf8_whitespace_and_missing() {
+        let _storage = crate::paths::storage_mutex().lock().unwrap();
+        for (corrupt, configured) in [(&b"\xff \t"[..], false), (&b" \t\r\n"[..], true)] {
+            let dir = Dir::new();
+            let path = dir.file();
+            std::fs::write(&path, corrupt).unwrap();
+            let defaults = super::rewrite_markers_at(&mut Default::default(), &path, configured, super::dismissed_document).unwrap();
+            assert_eq!(defaults.fields, super::shipped_values());
+            assert!(!defaults.notice);
+            let archives = crate::paths::recovery::archives_at(&path).unwrap();
+            assert_eq!(archives.len(), 1);
+            assert_eq!(std::fs::read(&archives[0]).unwrap(), corrupt);
+        }
+
+        let dir = Dir::new();
+        let path = dir.file();
+        assert!(super::rewrite_markers_at(&mut Default::default(), &path, true, super::dismissed_document).is_err());
+        assert!(dir.names().is_empty());
+        std::fs::write(&path, b" \t\r\n").unwrap();
+        let defaults = super::rewrite_markers_at(&mut Default::default(), &path, false, super::dismissed_document).unwrap();
+        assert_eq!(defaults.fields, super::shipped_values());
+        assert_eq!(dir.names(), vec!["settings.json"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b" \t\r\n");
+    }
+
+    #[test]
+    fn fr11_settings_strict_readers_and_forget_leave_corruption_intact() {
+        let dir = Dir::new();
+        let path = dir.file();
+        let configured = crate::paths::PathSettings {
+            models_dir: String::new(),
+            venv_path: None,
+            llama_server_path: None,
+            presets_path: String::new(),
+            settings_path: path.to_string_lossy().into_owned(),
+        };
+        for corrupt in [&b"{\"llama_server_path\": \"engine\",broken"[..], &b"\xff"[..]] {
+            std::fs::write(&path, corrupt).unwrap();
+            assert!(super::load_settings_at(&path, Some(&configured)).is_err());
+            assert!(super::unused_engine_path_at(&path, Some(&configured)).is_err());
+            assert!(super::forget_unused_engine_path_at(&path, Some(&configured), "engine").is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+            assert_eq!(dir.names(), vec!["settings.json"]);
+        }
+    }
+
+    #[test]
+    fn fr10_store_unknown_settings_default() {
+        let error = super::kept_document(None, "no_such_field").unwrap_err();
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "validation.failed");
+        assert_eq!(payload["error"]["retryable"], false);
+    }
+
+    #[test]
+    fn fr10_store_stale_engine_path() {
+        let dir = Dir::new();
+        let path = dir.file();
+        let before = br#"{"default_port":8123,"future":true}"#;
+        std::fs::write(&path, before).unwrap();
+        let attempted = super::Settings {
+            llama_server_path: Some("stale-engine-path".into()),
+            ..Default::default()
+        };
+        let error = super::save_settings_at(&mut Default::default(), &path, None, &attempted, &[]).unwrap_err();
+        let payload = serde_json::to_value(error).unwrap();
+        assert_eq!(payload["error"]["code"], "conflict");
+        assert_eq!(payload["error"]["retryable"], true);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     fn shipped(field: &str) -> serde_json::Value {
@@ -1822,8 +2154,8 @@ mod tests {
         assert_eq!(std::fs::read(dir.file()).unwrap(), b" \n");
         std::fs::remove_file(dir.file()).unwrap();
         // Keep or dismiss with nothing to change writes nothing either.
-        super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
-        super::rewrite_markers_at(&dir.file(), false, |t| super::restored_document(t, "ctx_size")).unwrap();
+        super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, super::dismissed_document).unwrap();
+        super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, |t| super::restored_document(t, "ctx_size")).unwrap();
         assert!(dir.names().is_empty());
         // A configured file must exist; it is never created by a load.
         assert!(super::load_settings_at(&dir.file(), Some(&crate::paths::PathSettings {
@@ -1871,10 +2203,10 @@ mod tests {
         let dir = Dir::new();
         std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
         let loaded = super::load_settings_at(&dir.file(), None).unwrap();
-        let saved = super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]);
+        let saved = super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]);
         assert!(saved.is_ok());
         assert_eq!(kept_after(saved, |_| true, answer), None, "a Settings save drops the kept answer");
-        let refused = super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: Some(r"D:\e\llama-server.exe".into()), ..loaded }, &[]);
+        let refused = super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { llama_server_path: Some(r"D:\e\llama-server.exe".into()), ..loaded }, &[]);
         assert!(refused.is_err(), "Settings refuse an engine path change");
         assert_eq!(kept_after(refused, |_| true, answer), answer, "a refused save keeps it");
         let paths = crate::paths::PathSettings { models_dir: String::new(), venv_path: None, llama_server_path: Some(r"D:\e\llama-server.exe".into()),
@@ -1882,7 +2214,202 @@ mod tests {
         let saved_paths = |update: &super::PathsUpdate| matches!(update, super::PathsUpdate::Saved { .. });
         assert_eq!(kept_after(Ok(super::PathsUpdate::Saved { paths: paths.clone() }), saved_paths, answer), None, "Save paths, which changes the engine path, drops it");
         assert_eq!(kept_after(Ok(super::PathsUpdate::ConfirmMigration { paths }), saved_paths, answer), answer, "a migration still to confirm saved nothing");
-        assert_eq!(kept_after::<super::PathsUpdate>(Err(crate::HerdError::System("no".into())), saved_paths, answer), answer);
+        assert_eq!(kept_after::<super::PathsUpdate>(Err(crate::HerdError::internal("no".into())), saved_paths, answer), answer);
+    }
+
+    #[test]
+    fn fr11_settings_save_keeps_unsent_raw_fields_and_marker_rules() {
+        let dir = Dir::new();
+        let path = dir.file();
+        let number = "18446744073709551617";
+        let raw_extension = format!(r#"{{"limit":{number}}}"#);
+        let engine = serde_json::json!("legacy-engine");
+        let ctx_size = super::Settings::default().ctx_size.unwrap();
+        let before = format!(
+            r#"{{"llama_server_path":{engine},"ctx_size":{ctx_size},"herd_defaults":{{"ctx_size":{ctx_size},"future_field":{number}}},"defaults_notice":true,"future":{number},"extensions":{{"future.policy":{raw_extension},"known.policy":{{"v":1}}}}}}"#,
+        );
+        std::fs::write(&path, before).unwrap();
+        let configured = crate::paths::PathSettings {
+            models_dir: String::new(),
+            venv_path: None,
+            llama_server_path: Some("configured-engine".into()),
+            presets_path: String::new(),
+            settings_path: path.to_string_lossy().into_owned(),
+        };
+        let mut incoming = super::load_settings_at(&path, Some(&configured)).unwrap();
+        assert_eq!(incoming.llama_server_path, configured.llama_server_path);
+        incoming.default_port = 9090;
+        incoming.extensions.remove("future.policy");
+        incoming.extensions.insert("known.policy".into(), serde_json::json!({"v":2}));
+
+        super::save_settings_at(&mut Default::default(), &path, Some(&configured), &incoming, &[]).unwrap();
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved = super::RawDocument::parse(&saved).unwrap();
+        let raw = |key: &str| saved.0.iter().find(|(name, _)| name == key).unwrap().1.get();
+        assert_eq!(raw("future"), number);
+        let extensions = super::RawDocument::parse(raw("extensions")).unwrap();
+        let unsent = extensions.0.iter().find(|(name, _)| name == "future.policy").unwrap();
+        assert_eq!(unsent.1.get(), raw_extension);
+        assert_eq!(extensions.value("known.policy"), Some(serde_json::json!({"v":2})));
+        assert_eq!(saved.value("default_port"), Some(serde_json::json!(9090)));
+        assert_eq!(saved.value("llama_server_path"), Some(engine));
+        assert_eq!(saved.value("defaults_notice"), Some(serde_json::json!(true)));
+        let marks = saved.nested_object("herd_defaults").unwrap();
+        assert_eq!(marks.value("ctx_size"), Some(serde_json::json!(ctx_size)));
+        assert_eq!(marks.raw("future_field"), Some(number));
+        assert!(crate::paths::recovery::archives_at(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fr11_sparse_settings_payload_keeps_unsent_extension_text_exactly() {
+        let dir = Dir::new();
+        let path = dir.file();
+        let opaque = r#"{"limit":18446744073709551617,"ratio":0.1000000000000000055511151231257827}"#;
+        std::fs::write(&path, format!(
+            r#"{{"default_port":8123,"extensions":{{"opaque.a":{opaque},"edited.b":{{"old":true,"v":1}},"cleared.c":{{"v":1}}}}}}"#,
+        )).unwrap();
+        let loaded = super::load_settings_at(&path, None).unwrap();
+        // Decoding rounds the opaque value, so the UI must not send it back.
+        assert_ne!(serde_json::to_string(&loaded.extensions["opaque.a"]).unwrap(), opaque);
+        let extensions = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            super::RawDocument::parse(&text).unwrap().nested_object("extensions").unwrap()
+        };
+        let save = |sent: serde_json::Value, port: u16| {
+            let payload = super::Settings {
+                default_port: port,
+                extensions: serde_json::from_value(sent).unwrap(),
+                ..loaded.clone()
+            };
+            super::save_settings_at(&mut Default::default(), &path, None, &payload, &[]).unwrap();
+        };
+
+        // A port-only payload omits every ID: each keeps its exact text.
+        save(serde_json::json!({}), 9090);
+        let after = extensions();
+        assert_eq!(after.raw("opaque.a"), Some(opaque));
+        assert_eq!(after.raw("edited.b"), Some(r#"{"old":true,"v":1}"#));
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, 9090);
+
+        // A submitted ID is replaced whole, never merged; an explicit null replaces too.
+        save(serde_json::json!({"edited.b": {"v": 2}, "cleared.c": null}), 9091);
+        let after = extensions();
+        assert_eq!(after.raw("opaque.a"), Some(opaque));
+        assert_eq!(after.value("edited.b"), Some(serde_json::json!({"v": 2})));
+        assert_eq!(after.raw("cleared.c"), Some("null"));
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, 9091);
+    }
+
+    /// The save reply is what the file holds, so the page's comparison baseline
+    /// follows it: unsent ids it kept, and none after a save recovered the file.
+    #[test]
+    fn fr11_settings_save_replies_with_the_stored_extensions() {
+        let dir = Dir::new();
+        let path = dir.file();
+        std::fs::write(&path, r#"{"default_port":8123,"extensions":{"kept.a":{"v":1},"edited.b":{"v":1}}}"#).unwrap();
+        let loaded = super::load_settings_at(&path, None).unwrap();
+        let sparse = super::Settings {
+            default_port: 9090,
+            extensions: serde_json::from_value(serde_json::json!({"edited.b": {"v": 2}})).unwrap(),
+            ..loaded.clone()
+        };
+        let reply = super::save_and_reload_at(&mut Default::default(), &path, None, &sparse, &[]).unwrap();
+        assert_eq!(reply.default_port, 9090);
+        assert_eq!(
+            serde_json::to_value(&reply.extensions).unwrap(),
+            serde_json::json!({"kept.a": {"v": 1}, "edited.b": {"v": 2}}),
+        );
+
+        // A save that recovers a corrupt file keeps only the ids it sent.
+        std::fs::write(&path, b"{\"default_port\":").unwrap();
+        let mut diagnostics = super::SettingsDiagnostics::default();
+        let reply = super::save_and_reload_at(&mut diagnostics, &path, None, &sparse, &[]).unwrap();
+        assert!(diagnostics.recovered);
+        assert_eq!(
+            serde_json::to_value(&reply.extensions).unwrap(),
+            serde_json::json!({"edited.b": {"v": 2}}),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fr11_settings_writes_keep_private_modes_under_permissive_umask() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        const MARKER: &str = "HERD_TEST_SETTINGS_MODE_MARKER";
+        let Some(marker) = std::env::var_os(MARKER) else {
+            let dir = Dir::new();
+            let marker = dir.0.join("child-done");
+            crate::paths::bounded_child(
+                "commands::settings::tests::fr11_settings_writes_keep_private_modes_under_permissive_umask",
+                &[(MARKER, marker.as_os_str())],
+                &marker,
+            ).unwrap();
+            return;
+        };
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let set = |path: &std::path::Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        // The test child runs only this fixture. Keep the parent's umask untouched.
+        let previous_umask = unsafe { libc::umask(0) };
+
+        // A save immediately after recovering a corrupt private file.
+        let dir = Dir::new();
+        let path = dir.file();
+        let corrupt = b"{\"default_port\":";
+        std::fs::write(&path, corrupt).unwrap();
+        set(&path, 0o600);
+        let saved = super::Settings { default_port: 9123, ..super::Settings::default() };
+        super::save_settings_at(&mut Default::default(), &path, None, &saved, &[]).unwrap();
+        let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
+        assert_eq!((mode(&path), mode(&archive)), (0o600, 0o600), "save after recovery");
+        assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, 9123);
+
+        // A marker write immediately after recovery, at another restricted mode.
+        let dir = Dir::new();
+        let path = dir.file();
+        std::fs::write(&path, corrupt).unwrap();
+        set(&path, 0o640);
+        super::rewrite_markers_at(&mut Default::default(), &path, false, |t| super::kept_document(t, "ctx_size")).unwrap();
+        let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
+        assert_eq!((mode(&path), mode(&archive)), (0o640, 0o640), "marker write after recovery");
+        assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
+        assert!(!marks_of(&std::fs::read(&path).unwrap()).contains_key("ctx_size"));
+
+        // The one-time record never restores execute bits.
+        let dir = Dir::new();
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        set(&dir.file(), 0o750);
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        assert_eq!(mode(&dir.file()), 0o640, "one-time record");
+
+        // Forget keeps a private file private.
+        let dir = Dir::new();
+        std::fs::write(dir.file(), r#"{"default_port":8123,"llama_server_path":"/e/llama-server"}"#).unwrap();
+        set(&dir.file(), 0o600);
+        let configured = crate::paths::PathSettings { models_dir: String::new(), venv_path: None,
+            llama_server_path: Some("/f/llama-server".into()), presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() };
+        super::forget_unused_engine_path_at(&dir.file(), Some(&configured), "/e/llama-server").unwrap();
+        assert_eq!(mode(&dir.file()), 0o600, "forget");
+        assert!(!parsed(&std::fs::read(dir.file()).unwrap()).contains_key("llama_server_path"));
+
+        // A link to a private file publishes at its target.
+        let dir = Dir::new();
+        let target = dir.0.join("target.json");
+        std::fs::write(&target, r#"{"default_port":8123}"#).unwrap();
+        set(&target, 0o600);
+        symlink(&target, dir.file()).unwrap();
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        assert!(std::fs::symlink_metadata(dir.file()).unwrap().is_symlink());
+        assert_eq!(mode(&target), 0o600, "linked target");
+        assert_eq!(parsed(&std::fs::read(&target).unwrap())["default_port"], 9000);
+        assert_eq!(dir.names(), vec!["settings.json", "target.json"]);
+
+        unsafe { libc::umask(previous_umask) };
+        std::fs::write(marker, b"").unwrap();
     }
 
     #[test]
@@ -1900,7 +2427,7 @@ mod tests {
         let ctx_only = ["ctx_size".to_string()];
         let drops: [&[String]; 2] = [&[], &ctx_only];
         for drop in drops {
-            super::save_settings_at(&dir.file(), Some(&configured), &super::Settings { ctx_size: Some(12000), ..loaded.clone() }, drop).unwrap();
+            super::save_settings_at(&mut Default::default(), &dir.file(), Some(&configured), &super::Settings { ctx_size: Some(12000), ..loaded.clone() }, drop).unwrap();
             let file = parsed(&std::fs::read(dir.file()).unwrap());
             assert_eq!(file["llama_server_path"], engine, "a Save never clears a set engine path");
             assert_eq!(file["ctx_size"], 12000);
@@ -1908,23 +2435,23 @@ mod tests {
         // paths.json with another path: the stored one is not overwritten either.
         let other = crate::paths::PathSettings { llama_server_path: Some(r"D:\f\llama-server.exe".into()), ..configured };
         let loaded = super::load_settings_at(&dir.file(), Some(&other)).unwrap();
-        super::save_settings_at(&dir.file(), Some(&other), &loaded, &[]).unwrap();
+        super::save_settings_at(&mut Default::default(), &dir.file(), Some(&other), &loaded, &[]).unwrap();
         assert_eq!(parsed(&std::fs::read(dir.file()).unwrap())["llama_server_path"], engine);
         // Without paths.json the stored path is the one in effect, and a Save
         // that sends none is refused and writes nothing.
         let loaded = super::load_settings_at(&dir.file(), None).unwrap();
         assert_eq!(loaded.llama_server_path.as_deref(), Some(engine));
         let before = std::fs::read(dir.file()).unwrap();
-        assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: None, ..loaded.clone() }, &[]).is_err());
+        assert!(super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { llama_server_path: None, ..loaded.clone() }, &[]).is_err());
         assert_eq!(std::fs::read(dir.file()).unwrap(), before);
-        super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
         assert_eq!(parsed(&std::fs::read(dir.file()).unwrap())["llama_server_path"], engine);
         // Without paths.json an absent key stays absent, and a change is still refused.
         std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
         let loaded = super::load_settings_at(&dir.file(), None).unwrap();
-        super::save_settings_at(&dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]).unwrap();
+        super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { default_port: 9000, ..loaded.clone() }, &[]).unwrap();
         assert!(!parsed(&std::fs::read(dir.file()).unwrap()).contains_key("llama_server_path"));
-        assert!(super::save_settings_at(&dir.file(), None, &super::Settings { llama_server_path: Some(engine.into()), ..loaded }, &[]).is_err());
+        assert!(super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { llama_server_path: Some(engine.into()), ..loaded }, &[]).is_err());
     }
 
     #[test]
@@ -2025,7 +2552,7 @@ mod tests {
         assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
         assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
         let forget = body("fn forget_unused_engine_path_at(");
-        assert!(forget.contains("paths::atomic_write("));
+        assert!(forget.contains("paths::atomic_write_store("));
         // One read: the entry removed is the one checked.
         assert_eq!(forget.matches("read_settings_text(").count(), 1);
         // Its own name only: no second read through unused_engine_path_at.
@@ -2044,7 +2571,7 @@ mod tests {
             settings_path: dir.file().to_string_lossy().into_owned() };
         super::forget_unused_engine_path_at(&dir.file(), Some(&configured), engine).unwrap();
         let loaded = super::load_settings_at(&dir.file(), Some(&configured)).unwrap();
-        super::save_settings_at(&dir.file(), Some(&configured), &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        super::save_settings_at(&mut Default::default(), &dir.file(), Some(&configured), &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
         let file = parsed(&std::fs::read(dir.file()).unwrap());
         assert!(!file.contains_key("llama_server_path"), "{file:?}");
         assert_eq!(file["default_port"], 9000);
@@ -2096,7 +2623,7 @@ mod tests {
         assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
         let field = "ctx_size";
 
-        let kept = super::rewrite_markers_at(&dir.file(), false, |t| super::kept_document(t, field)).unwrap();
+        let kept = super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, |t| super::kept_document(t, field)).unwrap();
         assert!(!kept.fields.contains_key(field));
         let file = parsed(&std::fs::read(dir.file()).unwrap());
         assert_eq!(file[field], shipped(field), "Keep writes an absent value out unchanged");
@@ -2105,14 +2632,14 @@ mod tests {
         assert!(!marks_of(&std::fs::read(dir.file()).unwrap()).contains_key(field));
         // Keeping again changes nothing.
         let bytes = std::fs::read(dir.file()).unwrap();
-        super::rewrite_markers_at(&dir.file(), false, |t| super::kept_document(t, field)).unwrap();
+        super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, |t| super::kept_document(t, field)).unwrap();
         assert_eq!(std::fs::read(dir.file()).unwrap(), bytes);
 
         // Use Herd default after a user edit restores the value and its record.
         let edited = super::saved_document(Some(std::str::from_utf8(&bytes).unwrap()),
             &super::Settings { ctx_size: Some(12345), ..settings.clone() }, &[]).unwrap();
         std::fs::write(dir.file(), &edited).unwrap();
-        let restored = super::rewrite_markers_at(&dir.file(), false, |t| super::restored_document(t, field)).unwrap();
+        let restored = super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, |t| super::restored_document(t, field)).unwrap();
         assert_eq!(restored.fields.get(field), Some(&shipped(field)));
         let mut file = parsed(&std::fs::read(dir.file()).unwrap());
         assert_eq!(file[field], shipped(field));
@@ -2134,11 +2661,11 @@ mod tests {
 
         // The notice is shown once.
         assert!(restored.notice);
-        let dismissed = super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
+        let dismissed = super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, super::dismissed_document).unwrap();
         assert!(!dismissed.notice);
         assert_eq!(dismissed.fields, restored.fields);
         let bytes = std::fs::read(dir.file()).unwrap();
-        super::rewrite_markers_at(&dir.file(), false, super::dismissed_document).unwrap();
+        super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, super::dismissed_document).unwrap();
         assert_eq!(std::fs::read(dir.file()).unwrap(), bytes);
         assert_eq!(dir.names(), vec!["settings.json"]);
     }
@@ -2177,9 +2704,9 @@ mod tests {
         now(Provenance::HerdDefault); // read before the one-time record
         assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
         now(Provenance::HerdDefault);
-        super::rewrite_markers_at(&dir.file(), false, |t| super::kept_document(t, "ctx_size")).unwrap();
+        super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, |t| super::kept_document(t, "ctx_size")).unwrap();
         now(Provenance::Settings);
-        super::rewrite_markers_at(&dir.file(), false, |t| super::restored_document(t, "ctx_size")).unwrap();
+        super::rewrite_markers_at(&mut Default::default(), &dir.file(), false, |t| super::restored_document(t, "ctx_size")).unwrap();
         now(Provenance::HerdDefault);
     }
 
@@ -2207,7 +2734,7 @@ mod tests {
             let text = std::fs::read_to_string(dir.file()).unwrap();
             let current: super::Settings = serde_json::from_str(&text).unwrap();
             let next = super::Settings { default_port: port, ..current };
-            if super::save_settings_at(&dir.file(), None, &next, &[]).is_ok() {
+            if super::save_settings_at(&mut Default::default(), &dir.file(), None, &next, &[]).is_ok() {
                 last = Some(port);
             }
         }
@@ -2224,12 +2751,12 @@ mod tests {
     #[test]
     fn saving_defaults_preserves_unknown_settings_after_migration() {
         let settings = super::Settings { default_port: 9090, ..Default::default() };
-        let bytes = super::merge_settings(Some(r#"{"default_port":8080,"future_option":{"enabled":true}}"#), &settings).unwrap();
+        let bytes = super::saved_document(Some(r#"{"default_port":8080,"future_option":{"enabled":true}}"#), &settings, &[]).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved["default_port"], 9090);
         assert_eq!(saved["future_option"]["enabled"], true);
-        assert!(super::merge_settings(Some("[]"), &settings).is_err());
-        assert!(super::merge_settings(Some("broken json"), &settings).is_err());
+        assert!(super::saved_document(Some("[]"), &settings, &[]).is_err());
+        assert!(super::saved_document(Some("broken json"), &settings, &[]).is_err());
     }
 
     use super::serving::{cgroup_in_unit, launchctl_pid, listen_inodes, lsof_listens_on, socket_inode};

@@ -1,5 +1,4 @@
 //! Typed per-launch engine options. An absent field emits no argument.
-#[cfg(any(not(target_os = "macos"), test))]
 use super::option_grammar::definition;
 use super::option_grammar::OptionGrammar;
 use crate::{HerdError, HerdResult};
@@ -36,12 +35,137 @@ pub struct AdvancedOptions {
     pub seed: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ram_mib: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_checkpoints: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_strings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_unified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_unified_per_slot: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_moe: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_cpu_moe: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tensor_split: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_gpu: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Catalog {
     fields: BTreeMap<&'static str, Parameter>,
     llama_grammar: Option<Arc<OptionGrammar>>,
+    details: BTreeMap<&'static str, AdvancedDetail>,
+    #[cfg(any(not(target_os = "macos"), test))]
+    pub(super) placement_failure: Option<HerdError>,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) const QUALIFIED_PLACEMENT_OPTIONS: [(&str, &str); 4] = [
+    ("devices", "--device"),
+    ("tensor_split", "--tensor-split"),
+    ("main_gpu", "--main-gpu"),
+    ("n_cpu_moe", "--n-cpu-moe"),
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AdvancedDetail {
+    description: String,
+    server_default: Option<String>,
+    source: &'static str,
+    needs_restart: bool,
+}
+
+fn detail(help: &str, flag: &str) -> AdvancedDetail {
+    let lines = description(help, flag);
+    let first = lines
+        .first()
+        .and_then(|line| definition(line))
+        .map(|(_, rest)| rest.trim());
+    let text = first
+        .map(|rest| {
+            rest.split_once("  ")
+                .map_or("", |(_, description)| description.trim())
+        })
+        .into_iter()
+        .chain(lines.iter().skip(1).map(|line| line.trim()))
+        .filter(|line| !line.is_empty() && !line.starts_with("(env:"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let candidates = text
+        .split('(')
+        .skip(1)
+        .filter_map(|part| {
+            let parenthesis = part.split_once(')')?.0;
+            let value = parenthesis
+                .strip_prefix("default:")
+                .or_else(|| {
+                    parenthesis
+                        .split_once(", default:")
+                        .and_then(|(choices, value)| {
+                            choices
+                                .split(',')
+                                .all(|choice| {
+                                    let choice =
+                                        choice.trim().strip_prefix("or ").unwrap_or(choice.trim());
+                                    choice.starts_with('\'')
+                                        && choice.ends_with('\'')
+                                        && choice.len() > 2
+                                })
+                                .then_some(value)
+                        })
+                })?
+                .trim();
+            let value = match value.split_once(',') {
+                Some((value, explanation))
+                    if explanation.trim().split_once(" = ").is_some_and(
+                        |(sentinel, meaning)| {
+                            sentinel.parse::<f64>().is_ok_and(|n| n.is_finite())
+                                && matches!(meaning, "disabled" | "auto" | "infinity")
+                        },
+                    ) || explanation.trim()
+                        == format!("use random seed for {}", value.trim()) =>
+                {
+                    value.trim()
+                }
+                Some(_) => return None,
+                None => value,
+            };
+            let value = value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+                .unwrap_or(value);
+            (!value.is_empty()
+                && !value.contains(char::is_whitespace)
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c)))
+            .then(|| value.to_owned())
+        })
+        .collect::<Vec<_>>();
+    let server_default = if text.matches("default:").count() == 1 && candidates.len() == 1 {
+        Some(candidates[0].clone())
+    } else {
+        None
+    };
+    AdvancedDetail {
+        description: text,
+        server_default,
+        source: "engine_default",
+        needs_restart: true,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,15 +192,22 @@ const LLAMA_PARAMS: &[(&str, &str)] = &[
     ("repeat_penalty", "--repeat-penalty"),
     ("seed", "--seed"),
     ("max_tokens", "--predict"),
+    ("presence_penalty", "--presence-penalty"),
+    ("frequency_penalty", "--frequency-penalty"),
+    ("cache_ram_mib", "--cache-ram"),
+    ("context_checkpoints", "--ctx-checkpoints"),
+    ("stop_strings", "--reverse-prompt"),
+    ("kv_unified_per_slot", "--kv-unified-per-slot"),
+    ("split_mode", "--split-mode"),
+    ("cpu_moe", "--cpu-moe"),
 ];
 
 fn invalid(field: &str, message: &str) -> HerdError {
-    HerdError::Server(format!("Advanced option {field} {message}"))
+    HerdError::validation(format!("Advanced option {field} {message}"))
 }
 
 /// Only inspect the definition and its wrapped description. Examples in other
 /// parts of --help are not evidence that a value is available here.
-#[cfg(any(not(target_os = "macos"), test))]
 fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
     let mut lines = help.lines();
     let Some(first) =
@@ -90,6 +221,37 @@ fn description<'a>(help: &'a str, flag: &str) -> Vec<&'a str> {
 }
 
 impl Catalog {
+    /// Device storage and tensor-split bounds are qualified for observed b12110.
+    #[cfg(any(not(target_os = "macos"), test))]
+    pub(super) fn qualify_tensor_split(&mut self, help: &str, qualified: bool) {
+        if !qualified {
+            return;
+        }
+        for (key, flag) in QUALIFIED_PLACEMENT_OPTIONS {
+            let Some(spec) = self
+                .llama_grammar
+                .as_ref()
+                .and_then(|grammar| grammar.lookup(flag))
+                .filter(|spec| spec.arity == 1)
+            else {
+                continue;
+            };
+            self.fields.insert(
+                key,
+                Parameter {
+                    flag: flag.into(),
+                    aliases: spec.names.clone(),
+                    values: Vec::new(),
+                    switch: false,
+                },
+            );
+            self.details.insert(key, detail(help, flag));
+            if key == "n_cpu_moe" {
+                self.details.get_mut(key).unwrap().description.push_str(" Expert weights in the first N model layers. Zero appends no mappings and does not undo inherited CPU placement. Positive values require a verified model layer count.");
+            }
+        }
+    }
+
     #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn llama(help: &str, grammar: Arc<OptionGrammar>) -> Self {
         let mut catalog = Self::default();
@@ -138,6 +300,24 @@ impl Catalog {
                         collecting = text.trim_end().ends_with(',');
                     }
                 }
+                "cpu_moe" => values.push("true".into()),
+                "split_mode" => {
+                    if let Some(hint) = lines
+                        .first()
+                        .and_then(|line| definition(line))
+                        .and_then(|(_, rest)| rest.split_whitespace().next())
+                        .and_then(|hint| hint.strip_prefix('{'))
+                        .and_then(|hint| hint.strip_suffix('}'))
+                    {
+                        values.extend(
+                            hint.split(',')
+                                .filter(|value| {
+                                    matches!(*value, "none" | "layer" | "row" | "tensor")
+                                })
+                                .map(String::from),
+                        );
+                    }
+                }
                 "load_mode" => {
                     values.extend(lines.iter().filter_map(|line| {
                         line.trim()
@@ -150,12 +330,15 @@ impl Catalog {
             }
             if matches!(
                 key,
-                "flash_attention" | "cache_type_k" | "cache_type_v" | "load_mode"
+                "flash_attention" | "cache_type_k" | "cache_type_v" | "load_mode" | "split_mode"
             ) && values.is_empty()
             {
                 continue;
             }
-            if spec.arity != 1 && !(key == "flash_attention" && spec.arity == 0) {
+            if (key == "cpu_moe" && spec.arity != 0)
+                || (spec.arity != 1
+                    && !(matches!(key, "flash_attention" | "cpu_moe") && spec.arity == 0))
+            {
                 continue;
             }
             catalog.fields.insert(
@@ -189,6 +372,36 @@ impl Catalog {
                 );
             }
         }
+        if let (Some(enabled), Some(disabled)) = (
+            grammar
+                .lookup("--kv-unified")
+                .filter(|spec| spec.arity == 0),
+            grammar
+                .lookup("--no-kv-unified")
+                .filter(|spec| spec.arity == 0),
+        ) {
+            let mut aliases = enabled.names.clone();
+            aliases.extend(disabled.names.iter().cloned());
+            aliases.sort();
+            aliases.dedup();
+            catalog.fields.insert(
+                "kv_unified",
+                Parameter {
+                    flag: "--kv-unified".into(),
+                    aliases,
+                    values: vec!["true".into(), "false".into()],
+                    switch: true,
+                },
+            );
+        }
+        catalog.details = catalog
+            .fields
+            .iter()
+            .map(|(&key, parameter)| (key, detail(help, &parameter.flag)))
+            .collect();
+        if let Some(metadata) = catalog.details.get_mut("cpu_moe") {
+            metadata.description.push_str(" Enable only: leaving this unset preserves inherited engine settings. There is no disable switch. Tensor buffer overrides are applied in order; the first matching override wins.");
+        }
         catalog.llama_grammar = Some(grammar);
         catalog
     }
@@ -221,6 +434,11 @@ impl Catalog {
                 );
             }
         }
+        catalog.details = catalog
+            .fields
+            .iter()
+            .map(|(&key, parameter)| (key, detail(help, &parameter.flag)))
+            .collect();
         catalog
     }
 
@@ -261,39 +479,264 @@ impl Catalog {
 }
 
 pub(super) fn load_option(name: &str) -> bool {
-    matches!(name, "--load-mode" | "-lm" | "--no-mmap" | "--mmap" | "--mlock")
+    matches!(
+        name,
+        "--load-mode" | "-lm" | "--no-mmap" | "--mmap" | "--mlock"
+    )
+}
+
+fn tensor_override_option(catalog: &Catalog, flag: &str) -> bool {
+    matches!(flag, "--override-tensor" | "-ot")
+        || catalog
+            .llama_grammar
+            .as_ref()
+            .and_then(|grammar| grammar.lookup("--override-tensor"))
+            .is_some_and(|spec| spec.names.iter().any(|name| name == flag))
+}
+
+/// CPU MoE appends a tensor mapping. Earlier inherited mappings win, so
+/// do not promise the typed placement when their effect cannot be established.
+pub(crate) fn validate_placement_inheritance(
+    resolved: &super::launch::Resolved,
+    config: &crate::commands::server::ServerConfig,
+) -> HerdResult<()> {
+    use super::launch::EnvChange;
+    if resolved.engine != "llamacpp"
+        || config
+            .advanced
+            .as_deref()
+            .and_then(|options| options.cpu_moe)
+            != Some(true)
+    {
+        return Ok(());
+    }
+    if resolved.config_files.iter().any(|(_, present)| *present) {
+        return Err(invalid("cpu_moe", "cannot verify earlier tensor mappings in an inherited engine configuration file. Leave CPU MoE unset to retain the engine's own placement precedence."));
+    }
+    let matches = |name: &str| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case("LLAMA_ARG_OVERRIDE_TENSOR")
+        } else {
+            name == "LLAMA_ARG_OVERRIDE_TENSOR"
+        }
+    };
+    let mut value = resolved
+        .inherited
+        .iter()
+        .find(|(name, _)| matches(name))
+        .map(|(_, value)| value.as_str());
+    for change in &resolved.env {
+        match change {
+            EnvChange::Set(name, next) if matches(name) => value = Some(next),
+            EnvChange::Remove(name) if matches(name) => value = None,
+            _ => {}
+        }
+    }
+    if value.is_some_and(|value| !value.is_empty()) {
+        return Err(invalid("cpu_moe", "overlaps inherited tensor buffer overrides. Leave CPU MoE unset or remove the inherited tensor overrides."));
+    }
+    Ok(())
+}
+
+/// Check the final assembled argv, including advisor proposals and later Extra
+/// arguments. This guard diagnoses a proven incompatible combination; it does
+/// not rewrite options or pretend to resolve engine-owned INI contents.
+pub(crate) fn validate_placement_command(
+    resolved: &super::launch::Resolved,
+    prepared: &super::launch::PreparedLaunch,
+) -> HerdResult<()> {
+    use super::launch::EnvChange;
+    if resolved.engine != "llamacpp" {
+        return Ok(());
+    }
+    let Some(grammar) = prepared.grammar.as_deref() else {
+        return Ok(());
+    };
+    let environment = |expected: &str| {
+        let matches = |name: &str| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case(expected)
+            } else {
+                name == expected
+            }
+        };
+        let mut value = resolved
+            .inherited
+            .iter()
+            .find(|(name, _)| matches(name))
+            .map(|(_, value)| value.as_str());
+        for change in &resolved.env {
+            match change {
+                EnvChange::Set(name, next) if matches(name) => value = Some(next.as_str()),
+                EnvChange::Remove(name) if matches(name) => value = None,
+                _ => {}
+            }
+        }
+        value
+    };
+    let Some(words) = prepared
+        .command
+        .as_std()
+        .get_args()
+        .map(|word| word.to_str())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(());
+    };
+    validate_placement_words(
+        grammar,
+        &words,
+        environment("LLAMA_ARG_SPLIT_MODE"),
+        environment("LLAMA_ARG_FLASH_ATTN"),
+        environment("LLAMA_ARG_CACHE_TYPE_V"),
+        resolved.config_files.iter().any(|(_, present)| *present),
+    )
+}
+
+/// Engine input order is INI, environment, then argv. A portable saved option
+/// check supplies no machine inheritance; the final launch check supplies its
+/// captured environment and marks uninspected INI files.
+fn validate_placement_words(
+    grammar: &OptionGrammar,
+    words: &[&str],
+    split: Option<&str>,
+    flash: Option<&str>,
+    cache_v: Option<&str>,
+    unknown_ini: bool,
+) -> HerdResult<()> {
+    // Keep states owned because argv and inherited values have separate lifetimes.
+    let mut split_value = split.map(str::to_owned);
+    let mut flash_value = flash.map(str::to_owned);
+    let mut cache_v_value = cache_v.map(str::to_owned);
+    let mut at = 0;
+    while at < words.len() {
+        let Some(spec) = grammar.lookup(words[at]) else {
+            // Unknown arity prevents interpreting later words, but must not
+            // erase an already established incompatibility.
+            break;
+        };
+        let after = at + 1 + usize::from(spec.arity);
+        if after > words.len() {
+            break;
+        }
+        if spec.names.iter().any(|name| name == "--split-mode") && spec.arity == 1 {
+            split_value = Some(words[at + 1].to_owned());
+        }
+        if spec.names.iter().any(|name| name == "--flash-attn") {
+            flash_value = if spec.arity == 0 {
+                Some("on".into())
+            } else if spec.arity == 1 {
+                Some(words[at + 1].to_owned())
+            } else {
+                None
+            };
+        }
+        if spec.names.iter().any(|name| name == "--cache-type-v") && spec.arity == 1 {
+            cache_v_value = Some(words[at + 1].to_owned());
+        }
+        at = after;
+    }
+    let tensor = split_value.as_deref() == Some("tensor");
+    let disabled = flash_value
+        .as_deref()
+        .is_some_and(|value| matches!(value, "off" | "disabled" | "false" | "0"));
+    if tensor && disabled {
+        return Err(invalid("split_mode", "tensor requires Flash Attention on or auto. Change the final Flash Attention setting or use another split mode."));
+    }
+    let quantized_v = cache_v_value.as_deref().is_some_and(|value| {
+        matches!(value, "q8_0" | "q4_0" | "q4_1" | "iq4_nl" | "q5_0" | "q5_1")
+    });
+    if quantized_v && disabled {
+        return Err(invalid("cache_type_v", "quantized V cache requires Flash Attention on or auto. Change the final Flash Attention setting or use a non-quantized V cache type."));
+    }
+    if unknown_ini && ((tensor && flash_value.is_none()) || (disabled && split_value.is_none())) {
+        return Err(invalid("split_mode", "cannot verify tensor split and Flash Attention compatibility in inherited engine configuration. Set an explicit split mode and Flash Attention value."));
+    }
+    Ok(())
+}
+
+fn representable_float(value: f64) -> bool {
+    value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
 }
 
 impl AdvancedOptions {
+    pub(crate) fn needs_placement_check(&self) -> bool {
+        self.n_cpu_moe.is_some_and(|value| value > 0)
+            || self.cache_type_v.is_some()
+            || self.flash_attention.is_some()
+            || self.devices.is_some()
+            || self.tensor_split.is_some()
+            || self.main_gpu.is_some()
+            || self.split_mode.is_some()
+            || self.cpu_moe.is_some()
+    }
+
     pub(crate) fn words(
         &self,
         catalog: &Catalog,
         extras: [&[String]; 2],
     ) -> HerdResult<Vec<String>> {
         let extra_flags = extras.map(|list| catalog.extra_flags(list));
+        if self.n_cpu_moe.is_some_and(|value| value > 0) {
+            if self.cpu_moe == Some(true) {
+                return Err(invalid(
+                    "n_cpu_moe",
+                    "overlaps CPU MoE; select one expert placement control.",
+                ));
+            }
+            if extra_flags.iter().flatten().any(|flag| {
+                tensor_override_option(catalog, flag)
+                    || super::moe::alternate_model_source(flag)
+                    || matches!(flag.as_str(), "--cpu-moe" | "-cmoe" | "--override-kv")
+            }) {
+                return Err(invalid("n_cpu_moe", "conflicts with Extra arguments placement, metadata overrides, or alternate model sources. Remove the overlapping arguments or clear this option."));
+            }
+        }
+
         let mut words = Vec::new();
         let mut add = |key: &str, value: String, valid: bool| -> HerdResult<()> {
             let param = catalog
                 .fields
                 .get(key)
-                .ok_or_else(|| invalid(key, "is unavailable for this engine build."))?;
+                .ok_or_else(|| {
+                    #[cfg(any(not(target_os = "macos"), test))]
+                    if let (Some(error), Some(grammar)) =
+                        (&catalog.placement_failure, &catalog.llama_grammar)
+                    {
+                        if QUALIFIED_PLACEMENT_OPTIONS.iter().any(|(field, flag)| {
+                            *field == key && grammar.lookup(flag).is_some_and(|spec| spec.arity == 1)
+                        }) {
+                            return error.clone();
+                        }
+                    }
+                    invalid(key, "is unavailable for this engine build. Clear the option or select a compatible engine build.")
+                })?;
             if !valid || (!param.values.is_empty() && !param.values.contains(&value)) {
-                return Err(invalid(key, "has an unsupported value."));
+                return Err(invalid(key, "has an unsupported value. Choose a value offered by this engine build."));
             }
             for (source, list) in ["Settings", "this launch"].into_iter().zip(&extra_flags) {
                 for flag in list {
                     if param.aliases.contains(flag)
-                        || (key == "load_mode"
-                            && load_option(flag))
+                        || (key == "load_mode" && load_option(flag))
+                        || (key == "cpu_moe" && tensor_override_option(catalog, flag))
                     {
                         return Err(invalid(
                             key,
-                            &format!("also appears in Extra arguments in {source}."),
+                            &format!("also appears in Extra arguments in {source}. Remove one of the settings."),
                         ));
                     }
                 }
             }
-            if param.flag.is_empty() {
+            if key == "kv_unified" {
+                words.push(
+                    if value == "true" {
+                        "--kv-unified"
+                    } else {
+                        "--no-kv-unified"
+                    }
+                    .into(),
+                );
+            } else if param.flag.is_empty() {
                 words.push(format!("--{value}"));
             } else {
                 words.push(param.flag.clone());
@@ -303,6 +746,46 @@ impl AdvancedOptions {
             }
             Ok(())
         };
+        if let Some(count) = self.n_cpu_moe {
+            add("n_cpu_moe", count.to_string(), (0..=512).contains(&count))?;
+        }
+        if let Some(devices) = &self.devices {
+            let mut unique = std::collections::BTreeSet::new();
+            let valid = !devices.is_empty()
+                && devices.len() <= 16
+                && devices
+                    .iter()
+                    .all(|name| super::devices::valid_name(name) && unique.insert(name))
+                && (!devices.iter().any(|name| name == "none") || devices.len() == 1);
+            add("devices", devices.join(","), valid)?;
+        }
+        if let Some(weights) = &self.tensor_split {
+            let mut sum = 0.0f32;
+            let valid = !weights.is_empty()
+                && weights.len() < 16
+                && weights.iter().all(|value| {
+                    sum += *value as f32;
+                    *value >= 0.0 && representable_float(*value) && sum.is_finite()
+                });
+            add(
+                "tensor_split",
+                weights
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                valid,
+            )?;
+        }
+        if let Some(index) = self.main_gpu {
+            add("main_gpu", index.to_string(), true)?;
+        }
+        if let Some(v) = &self.split_mode {
+            add("split_mode", v.clone(), true)?;
+        }
+        if let Some(v) = self.cpu_moe {
+            add("cpu_moe", v.to_string(), v)?;
+        }
         if let Some(v) = self.batch_size {
             add("batch_size", v.to_string(), v > 0 && v <= i32::MAX as u32)?;
         }
@@ -319,7 +802,7 @@ impl AdvancedOptions {
             add("cache_type_v", v.clone(), true)?;
         }
         if let Some(v) = self.parallel {
-            add("parallel", v.to_string(), v == -1 || v > 0)?;
+            add("parallel", v.to_string(), v != 0)?;
         }
         if let Some(v) = &self.load_mode {
             add("load_mode", v.clone(), true)?;
@@ -328,23 +811,31 @@ impl AdvancedOptions {
             add(
                 "temperature",
                 v.to_string(),
-                v.is_finite() && v >= 0.0 && v <= f32::MAX as f64,
+                representable_float(v) && v >= 0.0,
             )?;
         }
         if let Some(v) = self.top_p {
-            add("top_p", v.to_string(), (0.0..=1.0).contains(&v))?;
+            add(
+                "top_p",
+                v.to_string(),
+                representable_float(v) && (0.0..=1.0).contains(&v),
+            )?;
         }
         if let Some(v) = self.top_k {
             add("top_k", v.to_string(), v >= 0)?;
         }
         if let Some(v) = self.min_p {
-            add("min_p", v.to_string(), (0.0..=1.0).contains(&v))?;
+            add(
+                "min_p",
+                v.to_string(),
+                representable_float(v) && (0.0..=1.0).contains(&v),
+            )?;
         }
         if let Some(v) = self.repeat_penalty {
             add(
                 "repeat_penalty",
                 v.to_string(),
-                v.is_finite() && v >= 0.0 && v <= f32::MAX as f64,
+                representable_float(v) && v > 0.0 && (1.0 / v as f32).is_finite(),
             )?;
         }
         if let Some(v) = self.seed {
@@ -352,6 +843,42 @@ impl AdvancedOptions {
         }
         if let Some(v) = self.max_tokens {
             add("max_tokens", v.to_string(), v >= -1)?;
+        }
+        if let Some(v) = self.presence_penalty {
+            add("presence_penalty", v.to_string(), representable_float(v))?;
+        }
+        if let Some(v) = self.frequency_penalty {
+            add("frequency_penalty", v.to_string(), representable_float(v))?;
+        }
+        if let Some(v) = self.cache_ram_mib {
+            add("cache_ram_mib", v.to_string(), v >= -1)?;
+        }
+        if let Some(v) = self.context_checkpoints {
+            add("context_checkpoints", v.to_string(), true)?;
+        }
+        if let Some(stops) = &self.stop_strings {
+            for stop in stops {
+                add("stop_strings", stop.clone(), !stop.contains('\0'))?;
+            }
+        }
+        if let Some(value) = self.kv_unified {
+            add("kv_unified", value.to_string(), true)?;
+        }
+        if let Some(value) = self.kv_unified_per_slot {
+            add("kv_unified_per_slot", value.to_string(), true)?;
+        }
+        if let Some(grammar) = &catalog.llama_grammar {
+            let ordered = words
+                .iter()
+                .chain(extras[0])
+                .chain(extras[1])
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            validate_placement_words(grammar, &ordered, None, None, None, false)?;
+            if self.needs_placement_check() {
+                let ordered = ordered.into_iter().map(str::to_owned).collect::<Vec<_>>();
+                super::devices::validate_portable(&ordered, grammar, self)?;
+            }
         }
         Ok(words)
     }
@@ -379,12 +906,21 @@ pub(crate) fn validate_saved(config: &crate::commands::server::ServerConfig) -> 
         super::mlx::advanced_catalog(&super::mlx::venv_python()?)?,
         super::mlx_options::split(settings.extra_args.as_deref(), config.extra_args.as_deref())?,
     );
-    options.words(&catalog, [&extras.0, &extras.1])?;
+    validate_saved_options(options, &catalog, [&extras.0, &extras.1])
+}
+
+/// The portable saved-options validation also used by free Check. Discovery is
+/// separate so deterministic option failures can be exercised without a model.
+fn validate_saved_options(
+    options: &AdvancedOptions,
+    catalog: &Catalog,
+    extras: [&[String]; 2],
+) -> HerdResult<()> {
+    options.words(catalog, extras)?;
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+async fn active_catalog() -> HerdResult<Catalog> {
     tokio::task::spawn_blocking(|| {
         #[cfg(not(target_os = "macos"))]
         let catalog = {
@@ -394,25 +930,773 @@ pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static 
         };
         #[cfg(target_os = "macos")]
         let catalog = super::mlx::advanced_catalog(&super::mlx::venv_python()?)?;
-        Ok(catalog.public_fields())
+        Ok(catalog)
     })
     .await
-    .map_err(|e| HerdError::System(format!("Engine option discovery stopped: {e}")))?
+    .map_err(|error| {
+        let message = "Engine option discovery stopped. Retry discovery or restart Herd.".into();
+        if error.is_cancelled() {
+            HerdError::upstream(message, true)
+        } else {
+            HerdError::internal(message)
+        }
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn get_advanced_capabilities() -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+    Ok(active_catalog().await?.public_fields())
+}
+
+#[tauri::command]
+pub(crate) async fn get_advanced_details() -> HerdResult<BTreeMap<&'static str, AdvancedDetail>> {
+    Ok(active_catalog().await?.details)
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn portable_saved_options_refuse_quantized_v_with_flash_off() {
+        let catalog = llama_catalog(HELP);
+        let options = AdvancedOptions {
+            cache_type_v: Some("q8_0".into()),
+            flash_attention: Some("off".into()),
+            ..Default::default()
+        };
+        let error = super::validate_saved_options(&options, &catalog, [&[], &[]])
+            .expect_err("quantized V cannot start with Flash Attention off");
+        assert!(error
+            .to_string()
+            .contains("quantized V cache requires Flash Attention"));
+        for value in ["q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"] {
+            let options = AdvancedOptions {
+                cache_type_v: Some(value.into()),
+                ..Default::default()
+            };
+            let off = vec!["-fa".into(), "off".into()];
+            assert!(super::validate_saved_options(&options, &catalog, [&off, &[]]).is_err());
+            for enabled in ["on", "auto"] {
+                let later = vec!["--flash-attn".into(), enabled.into()];
+                assert!(super::validate_saved_options(&options, &catalog, [&off, &later]).is_ok());
+            }
+        }
+        let off = AdvancedOptions {
+            flash_attention: Some("off".into()),
+            ..Default::default()
+        };
+        let quantized = vec!["-ctv".into(), "q8_0".into()];
+        for value in ["f32", "f16", "bf16"] {
+            let later = vec!["--cache-type-v".into(), value.into()];
+            assert!(super::validate_saved_options(&off, &catalog, [&quantized, &later]).is_ok());
+        }
+        let opaque = vec!["--alias".into(), "--cache-type-v".into()];
+        assert!(super::validate_saved_options(&off, &catalog, [&[], &opaque]).is_ok());
+    }
+
+    #[test]
+    fn portable_saved_options_reject_known_tensor_flash_conflicts() {
+        let catalog = llama_catalog(HELP);
+        let tensor = AdvancedOptions {
+            split_mode: Some("tensor".into()),
+            ..Default::default()
+        };
+        let off = AdvancedOptions {
+            flash_attention: Some("off".into()),
+            ..Default::default()
+        };
+        let both = AdvancedOptions {
+            flash_attention: Some("off".into()),
+            ..tensor.clone()
+        };
+        assert!(super::validate_saved_options(&both, &catalog, [&[], &[]]).is_err());
+        assert!(super::validate_saved_options(
+            &both,
+            &catalog,
+            [&[], &["--unknown-option".into()]]
+        )
+        .is_err());
+        for slot in 0..2 {
+            let flash = vec!["-fa".into(), "off".into()];
+            let split = vec!["-sm".into(), "tensor".into()];
+            let mut extras: [&[String]; 2] = [&[], &[]];
+            extras[slot] = &flash;
+            assert!(super::validate_saved_options(&tensor, &catalog, extras).is_err());
+            extras[slot] = &split;
+            assert!(super::validate_saved_options(&off, &catalog, extras).is_err());
+        }
+        for later in ["on", "auto"] {
+            let settings = vec!["-fa".into(), "off".into()];
+            let launch = vec!["--flash-attn".into(), later.into()];
+            assert!(super::validate_saved_options(&tensor, &catalog, [&settings, &launch]).is_ok());
+        }
+        let settings = vec!["-sm".into(), "tensor".into()];
+        let launch = vec!["--split-mode".into(), "layer".into()];
+        assert!(super::validate_saved_options(&off, &catalog, [&settings, &launch]).is_ok());
+        // Portable save does not invent inherited host values.
+        assert!(super::validate_saved_options(&tensor, &catalog, [&[], &[]]).is_ok());
+        assert!(super::validate_saved_options(&off, &catalog, [&[], &[]]).is_ok());
+    }
+
+    #[test]
+    fn device_fields_are_optional_qualified_and_preserve_order() {
+        let mut catalog = llama_catalog(HELP);
+        let options = AdvancedOptions {
+            devices: Some(vec!["CUDA1".into(), "CUDA0".into()]),
+            tensor_split: Some(vec![3.0, 1.0]),
+            ..Default::default()
+        };
+        assert!(options.words(&catalog, [&[], &[]]).is_err());
+        catalog.qualify_tensor_split(HELP, true);
+        for (count, accepted) in [(16, true), (17, false)] {
+            let device_list = AdvancedOptions {
+                devices: Some((0..count).map(|i| format!("CUDA{i}")).collect()),
+                ..Default::default()
+            };
+            assert_eq!(device_list.words(&catalog, [&[], &[]]).is_ok(), accepted);
+        }
+
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            ["--device", "CUDA1,CUDA0", "--tensor-split", "3,1"]
+        );
+        assert_eq!(
+            serde_json::from_value::<AdvancedOptions>(serde_json::to_value(&options).unwrap())
+                .unwrap(),
+            options
+        );
+        for weights in [
+            vec![],
+            vec![-1.0],
+            vec![1e-300],
+            vec![f32::MAX as f64, f32::MAX as f64],
+            vec![1.0; 16],
+        ] {
+            let options = AdvancedOptions {
+                tensor_split: Some(weights),
+                ..Default::default()
+            };
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        for devices in [
+            vec![],
+            vec!["none", "CUDA0"],
+            vec!["CUDA0", "CUDA0"],
+            vec!["CUDA0,CUDA1"],
+            vec![""],
+        ] {
+            let options = AdvancedOptions {
+                devices: Some(devices.into_iter().map(String::from).collect()),
+                ..Default::default()
+            };
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        for alias in ["-dev", "--device", "-ts", "--tensor-split"] {
+            assert!(options
+                .words(&catalog, [&[alias.into(), "value".into()], &[]])
+                .is_err());
+        }
+        let main = AdvancedOptions {
+            main_gpu: Some(-1),
+            ..Default::default()
+        };
+        assert_eq!(
+            main.words(&catalog, [&[], &[]]).unwrap(),
+            ["--main-gpu", "-1"]
+        );
+        for alias in ["-mg", "--main-gpu"] {
+            assert!(main
+                .words(&catalog, [&[alias.into(), "0".into()], &[]])
+                .is_err());
+        }
+        assert!(options.words(&Catalog::mlx(HELP), [&[], &[]]).is_err());
+        let mut unqualified = llama_catalog(HELP);
+        unqualified.qualify_tensor_split(HELP, false);
+        assert!(!unqualified.fields.contains_key("tensor_split"));
+    }
+
+    #[test]
+    fn portable_device_contradictions_fail_without_hardware_or_inherited_assumptions() {
+        let mut catalog = llama_catalog(HELP);
+        catalog.qualify_tensor_split(HELP, true);
+        for (fields, extra, accepted) in [
+            (
+                serde_json::json!({"tensor_split":[1.0],"split_mode":"none"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"main_gpu":0,"split_mode":"layer"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["none"],"split_mode":"tensor","flash_attention":"auto"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"main_gpu":-1,"split_mode":"row"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["CUDA0"],"main_gpu":1,"split_mode":"none"}),
+                vec![],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["CUDA0"]}),
+                vec!["-mg", "1", "-sm", "none"],
+                false,
+            ),
+            (
+                serde_json::json!({"devices":["CUDA0"]}),
+                vec!["-mg", "1", "-sm", "none", "-mg", "0"],
+                true,
+            ),
+            (serde_json::json!({"devices":["CUDA0"]}), vec![], true),
+            (serde_json::json!({"main_gpu":0}), vec![], true),
+            (serde_json::json!({"tensor_split":[0.0]}), vec![], true),
+        ] {
+            let options: AdvancedOptions = serde_json::from_value(fields).unwrap();
+            let extra = extra.into_iter().map(String::from).collect::<Vec<_>>();
+            assert_eq!(
+                super::validate_saved_options(&options, &catalog, [&[], &extra]).is_ok(),
+                accepted,
+                "{options:?} {extra:?}"
+            );
+        }
+        for options in [
+            AdvancedOptions {
+                devices: Some(vec!["none".into()]),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                tensor_split: Some(vec![0.0]),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                main_gpu: Some(0),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                split_mode: Some("layer".into()),
+                ..Default::default()
+            },
+            AdvancedOptions {
+                cpu_moe: Some(true),
+                ..Default::default()
+            },
+        ] {
+            assert!(options.needs_placement_check());
+        }
+        assert!(!AdvancedOptions::default().needs_placement_check());
+        assert!(!AdvancedOptions {
+            temperature: Some(0.7),
+            ..Default::default()
+        }
+        .needs_placement_check());
+    }
+
+    #[test]
+    fn review_round_one_qualification_keeps_the_cached_cause_for_affected_fields() {
+        let mut catalog = llama_catalog(HELP);
+        let settings = [&[][..], &[][..]];
+        let fields = [
+            serde_json::json!({"devices":["none"]}),
+            serde_json::json!({"tensor_split":[1.0]}),
+            serde_json::json!({"main_gpu":0}),
+            serde_json::json!({"n_cpu_moe":2}),
+        ];
+        let timeout = "Reading the engine build timed out. Retry discovery.";
+        for value in fields {
+            let options: AdvancedOptions = serde_json::from_value(value).unwrap();
+            catalog.placement_failure = None;
+            let unavailable = serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
+            assert_eq!(unavailable["error"]["code"], "validation.failed");
+            catalog.placement_failure = Some(HerdError::upstream(timeout.into(), true));
+            let failed = serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
+            assert_eq!(failed["error"]["code"], "upstream.unavailable");
+            assert_eq!(failed["error"]["retryable"], true);
+            assert_eq!(failed["error"]["message"], timeout);
+        }
+        let unaffected = AdvancedOptions {
+            flash_attention: Some("auto".into()),
+            ..Default::default()
+        };
+        assert!(unaffected.words(&catalog, settings).is_ok());
+    }
+
+    #[test]
+    fn n_cpu_moe_is_qualified_bounded_append_only_and_portable() {
+        let mut catalog = llama_catalog(HELP);
+        let mut options = AdvancedOptions {
+            n_cpu_moe: Some(2),
+            ..Default::default()
+        };
+        assert!(options.words(&catalog, [&[], &[]]).is_err());
+        catalog.qualify_tensor_split(HELP, true);
+        for count in [0, 1, 512] {
+            options.n_cpu_moe = Some(count);
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--n-cpu-moe".to_string(), count.to_string()]
+            );
+            assert_eq!(
+                serde_json::from_value::<AdvancedOptions>(serde_json::to_value(&options).unwrap())
+                    .unwrap(),
+                options
+            );
+        }
+        for count in [-1, 513, i32::MAX] {
+            options.n_cpu_moe = Some(count);
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        options.n_cpu_moe = Some(2);
+        for extra in [
+            vec!["-cmoe"],
+            vec!["-ot", ".*=CPU"],
+            vec!["--override-kv", "llama.block_count=int:1"],
+            vec!["-ncmoe", "0"],
+        ] {
+            let extra = extra.into_iter().map(String::from).collect::<Vec<_>>();
+            assert!(options.words(&catalog, [&extra, &[]]).is_err());
+            assert!(options.words(&catalog, [&[], &extra]).is_err());
+        }
+        assert!(options
+            .words(&catalog, [&[], &["--alias".into(), "-cmoe".into()]])
+            .is_ok());
+        assert!(options
+            .words(&catalog, [&[], &["-hf".into(), "other-model".into()]])
+            .is_err());
+        options.n_cpu_moe = Some(0);
+        assert!(options
+            .words(&catalog, [&[], &["-hf".into(), "other-model".into()]])
+            .is_ok());
+        options.n_cpu_moe = Some(2);
+        options.cpu_moe = Some(true);
+        assert!(options.words(&catalog, [&[], &[]]).is_err());
+        options.n_cpu_moe = Some(0);
+        assert!(options.words(&catalog, [&[], &[]]).is_ok());
+        options.cpu_moe = None;
+        assert!(
+            !options.needs_placement_check(),
+            "zero needs no model facts"
+        );
+        assert!(options.words(&Catalog::mlx(HELP), [&[], &[]]).is_err());
+    }
+
+    const PLACEMENT_HELP: &str = "-sm, --split-mode {none,layer,row,tensor}  Split placement\n-cmoe, --cpu-moe  Keep experts on CPU\n-ot, --override-tensor PATTERN  Tensor mappings\n--alias NAME  Alias\n";
+
+    #[test]
+    fn placement_uses_advertised_choices_and_enable_only_switch() {
+        let catalog = llama_catalog(PLACEMENT_HELP);
+        for mode in ["none", "layer", "row", "tensor"] {
+            let options = AdvancedOptions {
+                split_mode: Some(mode.into()),
+                cpu_moe: Some(true),
+                ..Default::default()
+            };
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--split-mode", mode, "--cpu-moe"]
+            );
+            let roundtrip: AdvancedOptions =
+                serde_json::from_value(serde_json::to_value(&options).unwrap()).unwrap();
+            assert_eq!(options, roundtrip);
+        }
+        assert_eq!(catalog.fields["cpu_moe"].values, ["true"]);
+        assert!(catalog.details["cpu_moe"]
+            .description
+            .contains("first matching override wins"));
+        assert_eq!(catalog.details["cpu_moe"].server_default, None);
+        assert!(AdvancedOptions::default()
+            .words(&catalog, [&[], &[]])
+            .unwrap()
+            .is_empty());
+        let disabled = AdvancedOptions {
+            cpu_moe: Some(false),
+            ..Default::default()
+        };
+        assert!(disabled.words(&catalog, [&[], &[]]).is_err());
+        let options = AdvancedOptions {
+            split_mode: Some("tensor".into()),
+            ..Default::default()
+        };
+        assert!(options
+            .words(
+                &llama_catalog("-sm, --split-mode {none,layer}  Split"),
+                [&[], &[]]
+            )
+            .is_err());
+        assert!(options
+            .words(&llama_catalog("-sm, --split-mode MODE  Split"), [&[], &[]])
+            .is_err());
+        assert!(options
+            .words(&Catalog::mlx(PLACEMENT_HELP), [&[], &[]])
+            .is_err());
+        let enabled = AdvancedOptions {
+            cpu_moe: Some(true),
+            ..Default::default()
+        };
+        assert!(enabled
+            .words(&llama_catalog("--cpu-moe N  Not a switch"), [&[], &[]])
+            .is_err());
+        assert!(enabled
+            .words(&Catalog::mlx(PLACEMENT_HELP), [&[], &[]])
+            .is_err());
+    }
+
+    #[test]
+    fn placement_conflicts_use_grammar_and_both_extra_sources() {
+        let catalog = llama_catalog(PLACEMENT_HELP);
+        let options = AdvancedOptions {
+            cpu_moe: Some(true),
+            split_mode: Some("layer".into()),
+            ..Default::default()
+        };
+        for flag in [
+            "-cmoe",
+            "--cpu-moe",
+            "-ot",
+            "--override-tensor",
+            "--override_tensor",
+            "-sm",
+            "--split-mode",
+        ] {
+            let extra = vec![flag.to_owned(), "value".into()];
+            assert!(options.words(&catalog, [&extra, &[]]).is_err(), "{flag}");
+            assert!(options.words(&catalog, [&[], &extra]).is_err(), "{flag}");
+        }
+        // An option-shaped alias value is not a tensor mapping.
+        assert!(options
+            .words(&catalog, [&["--alias".into(), "-ot".into()], &[]])
+            .is_ok());
+    }
+
+    #[test]
+    fn placement_inheritance_is_checked_without_changing_engine_inputs() {
+        use super::super::launch::{test_resolved, EnvChange};
+        let mut resolved = test_resolved();
+        resolved.engine = "llamacpp";
+        resolved.inherited.clear();
+        resolved.env.clear();
+        resolved.config_files.clear();
+        let mut config: crate::commands::server::ServerConfig = serde_json::from_value(
+            serde_json::json!({"model_path":"model.gguf","host":"127.0.0.1","port":8080}),
+        )
+        .unwrap();
+        config.advanced = Some(Box::new(AdvancedOptions {
+            cpu_moe: Some(true),
+            ..Default::default()
+        }));
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_ok());
+        resolved
+            .inherited
+            .push(("LLAMA_ARG_OVERRIDE_TENSOR".into(), ".*=CPU".into()));
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_err());
+        resolved
+            .env
+            .push(EnvChange::Remove("LLAMA_ARG_OVERRIDE_TENSOR".into()));
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_ok());
+        resolved.env.push(EnvChange::Set(
+            "LLAMA_ARG_OVERRIDE_TENSOR".into(),
+            ".*=CPU".into(),
+        ));
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_err());
+        resolved.inherited.clear();
+        resolved.env.clear();
+        resolved
+            .config_files
+            .push(("/example/config.ini".into(), false));
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_ok());
+        resolved.config_files[0].1 = true;
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_err());
+        config.advanced.as_mut().unwrap().cpu_moe = None;
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_ok());
+        config.advanced.as_mut().unwrap().cpu_moe = Some(true);
+        resolved.engine = "mlx";
+        assert!(super::validate_placement_inheritance(&resolved, &config).is_ok());
+    }
+    #[test]
+    fn details_keep_wrapped_help_and_only_unambiguous_defaults() {
+        let help = "--temp N  Sampling temperature
+          for generation (default: 0.8)
+--top-p N  Probability
+";
+        let found = super::detail(help, "--temp");
+        assert_eq!(found.server_default.as_deref(), Some("0.8"));
+        assert!(found
+            .description
+            .contains("Sampling temperature for generation"));
+        assert!(found.needs_restart);
+        for (flag, default, explanation) in [
+            ("--top-p", "0.95", "1.0 = disabled"),
+            ("--repeat-penalty", "1.0", "1.0 = disabled"),
+            ("--predict", "-1", "-1 = infinity"),
+            ("--parallel", "-1", "-1 = auto"),
+        ] {
+            let help = format!("{flag} N  Setting (default: {default}, {explanation})");
+            assert_eq!(
+                super::detail(&help, flag).server_default.as_deref(),
+                Some(default)
+            );
+        }
+
+        assert_eq!(
+            super::detail("--flash-attn [on|off|auto]  set Flash Attention use ('on', 'off', or 'auto', default: 'auto')", "--flash-attn").server_default.as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            super::detail(
+                "--seed SEED  RNG seed (default: -1, use random seed for -1)",
+                "--seed"
+            )
+            .server_default
+            .as_deref(),
+            Some("-1")
+        );
+        assert_eq!(
+            super::detail("--seed SEED  example default: -1", "--seed").server_default,
+            None
+        );
+        assert_eq!(
+            super::detail(
+                "--temp N  Temperature (default: 1, if mode = fast)",
+                "--temp"
+            )
+            .server_default,
+            None
+        );
+        assert_eq!(
+            super::detail("--top-k N  Top k (default: 40, 0 = disabled)", "--top-k")
+                .server_default
+                .as_deref(),
+            Some("40")
+        );
+        assert_eq!(
+            super::detail(
+                "--temp N  Value (default: 8192, 0 for some models)",
+                "--temp"
+            )
+            .server_default,
+            None
+        );
+        assert_eq!(super::detail(help, "--top-p").server_default, None);
+        assert_eq!(
+            super::detail("--temp N  Value (default: model dependent)", "--temp").server_default,
+            None
+        );
+        assert_eq!(
+            super::detail("--temp N  Value (default: 1) (default: 2)", "--temp").server_default,
+            None
+        );
+    }
+
     use super::*;
 
+    #[test]
+    fn repeat_penalty_must_have_a_finite_positive_float_reciprocal() {
+        let catalog = llama_catalog(HELP);
+        for value in [0.0, -0.1, f64::MIN_POSITIVE, f64::INFINITY] {
+            let options = AdvancedOptions {
+                repeat_penalty: Some(value),
+                ..Default::default()
+            };
+            assert!(options.words(&catalog, [&[], &[]]).is_err());
+        }
+        let options = AdvancedOptions {
+            repeat_penalty: Some(1.0),
+            ..Default::default()
+        };
+        assert!(options.words(&catalog, [&[], &[]]).is_ok());
+    }
+
+    #[test]
+    fn penalties_and_prompt_cache_round_trip_and_reject_conflicts() {
+        let fields = serde_json::json!({
+            "presence_penalty": -0.5, "frequency_penalty": 1.25,
+            "cache_ram_mib": -1, "context_checkpoints": -1
+        });
+        let options: AdvancedOptions = serde_json::from_value(fields.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&options).unwrap(), fields);
+        let catalog = llama_catalog(HELP);
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            [
+                "--presence-penalty",
+                "-0.5",
+                "--frequency-penalty",
+                "1.25",
+                "--cache-ram",
+                "-1",
+                "--ctx-checkpoints",
+                "-1"
+            ]
+        );
+        for extra in [
+            "--presence-penalty=0",
+            "--frequency-penalty=0",
+            "--cache-ram=0",
+            "--swa-checkpoints=0",
+        ] {
+            assert!(
+                options.words(&catalog, [&[], &[extra.into()]]).is_err(),
+                "{extra}"
+            );
+        }
+        assert!(options
+            .words(&Catalog::mlx("  --temp TEMP  Temperature"), [&[], &[]])
+            .is_err());
+        assert_eq!(
+            serde_json::from_str::<AdvancedOptions>("{}").unwrap(),
+            AdvancedOptions::default()
+        );
+        for key in ["presence_penalty", "frequency_penalty"] {
+            let mut invalid = fields.clone();
+            invalid[key] = serde_json::json!(f64::MAX);
+            assert!(serde_json::from_value::<AdvancedOptions>(invalid)
+                .unwrap()
+                .words(&catalog, [&[], &[]])
+                .is_err());
+        }
+        let invalid = AdvancedOptions {
+            cache_ram_mib: Some(-2),
+            ..Default::default()
+        };
+        assert!(invalid.words(&catalog, [&[], &[]]).is_err());
+    }
+
+    #[test]
+    fn float_controls_reject_underflow_but_accept_zero_and_subnormal_values() {
+        let catalog = llama_catalog(HELP);
+        for key in [
+            "temperature",
+            "top_p",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+        ] {
+            for value in [1e-300, -1e-300] {
+                let options: AdvancedOptions =
+                    serde_json::from_value(serde_json::json!({ key: value })).unwrap();
+                assert!(
+                    options.words(&catalog, [&[], &[]]).is_err(),
+                    "{key} {value}"
+                );
+            }
+            for value in [0.0, 1e-40] {
+                let options: AdvancedOptions =
+                    serde_json::from_value(serde_json::json!({ key: value })).unwrap();
+                assert!(options.words(&catalog, [&[], &[]]).is_ok(), "{key} {value}");
+            }
+        }
+        for key in ["presence_penalty", "frequency_penalty"] {
+            let options: AdvancedOptions =
+                serde_json::from_value(serde_json::json!({ key: -1e-40 })).unwrap();
+            assert!(options.words(&catalog, [&[], &[]]).is_ok());
+        }
+    }
+
+    #[test]
+    fn stop_strings_preserve_each_argv_value_and_reject_alias_conflicts() {
+        let fields = serde_json::json!({"stop_strings": ["  END\n", "", "  END\n"]});
+        let options: AdvancedOptions = serde_json::from_value(fields.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&options).unwrap(), fields);
+        let catalog = llama_catalog(HELP);
+        assert_eq!(
+            options.words(&catalog, [&[], &[]]).unwrap(),
+            [
+                "--reverse-prompt",
+                "  END\n",
+                "--reverse-prompt",
+                "",
+                "--reverse-prompt",
+                "  END\n"
+            ]
+        );
+        assert!(options
+            .words(&catalog, [&["-r".into(), "other".into()], &[]])
+            .is_err());
+        assert!(options
+            .words(&catalog, [&[], &["--reverse-prompt=other".into()]])
+            .is_err());
+        assert!(options
+            .words(&Catalog::mlx("  --temp TEMP  Temperature"), [&[], &[]])
+            .is_err());
+        let nul = AdvancedOptions {
+            stop_strings: Some(vec!["a\0b".into()]),
+            ..Default::default()
+        };
+        assert!(nul.words(&catalog, [&[], &[]]).is_err());
+    }
+
+    #[test]
+    fn unified_kv_preserves_false_and_requires_both_switches() {
+        let catalog = llama_catalog(HELP);
+        for (value, flag) in [(true, "--kv-unified"), (false, "--no-kv-unified")] {
+            let options = AdvancedOptions {
+                kv_unified: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(options.words(&catalog, [&[], &[]]).unwrap(), [flag]);
+            assert_eq!(serde_json::to_value(&options).unwrap()["kv_unified"], value);
+            for alias in ["--kv-unified", "--no-kv-unified", "-kvu", "-no-kvu"] {
+                assert!(options.words(&catalog, [&[], &[alias.into()]]).is_err());
+            }
+            assert!(options
+                .words(&Catalog::mlx("  --temp TEMP  Temperature"), [&[], &[]])
+                .is_err());
+        }
+        let incomplete = HELP.replace(", -no-kvu, --no-kv-unified", "");
+        assert!(!llama_catalog(&incomplete).fields.contains_key("kv_unified"));
+        assert!(AdvancedOptions::default()
+            .words(&catalog, [&[], &[]])
+            .unwrap()
+            .is_empty());
+        for value in [i32::MIN, -1, 0, 1, i32::MAX] {
+            let options = AdvancedOptions {
+                kv_unified_per_slot: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--kv-unified-per-slot".to_string(), value.to_string()]
+            );
+            assert!(options
+                .words(&catalog, [&["--kv-unified-per-slot=32".into()], &[]])
+                .is_err());
+        }
+        for value in [i32::MIN, -2, -1, 1, i32::MAX] {
+            let options = AdvancedOptions {
+                parallel: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(
+                options.words(&catalog, [&[], &[]]).unwrap(),
+                ["--parallel".to_string(), value.to_string()]
+            );
+        }
+    }
+
     fn llama_catalog(help: &str) -> Catalog {
-        Catalog::llama(help, Arc::new(OptionGrammar::from_help(help).unwrap()))
+        Catalog::llama(
+            help,
+            Arc::new(
+                OptionGrammar::from_help(&format!(
+                    "{help}\n--model PATH  Model\n--host HOST  Host\n--port PORT  Port\n"
+                ))
+                .unwrap(),
+            ),
+        )
     }
     const HELP: &str = include_str!("fixtures/llama-server-help-master.txt");
 
     #[test]
     fn installed_definitions_supply_enum_values_and_all_parameters() {
         let catalog = llama_catalog(HELP);
-        assert_eq!(catalog.fields.len(), 14);
+        assert_eq!(catalog.fields.len(), 23);
         assert_eq!(
             catalog.fields["load_mode"].values,
             ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"]

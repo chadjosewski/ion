@@ -6,6 +6,7 @@ import {
   type PathSettings,
   type HfAuthStatus,
   type Settings as AppSettings,
+  type ExtensionValues,
   type Decision,
   type PolicyStopStatus,
   type UnitState,
@@ -20,7 +21,8 @@ import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
 import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
-import { herdErrorDetail } from "../lib/errorText";
+import { formatError, herdErrorDetail } from "../lib/errorText";
+import { changedExtensions } from "../lib/extensionChanges";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -33,7 +35,16 @@ import { useAppStore } from "../store/appStore";
 
 export function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  // The extension values as loaded or last saved, against which a save sends only
+  // the changed ids. Set from the first draft, which is the loaded Settings; later
+  // reloads keep the draft and so do not set it.
+  const savedExtensions = useRef<ExtensionValues | null>(null);
+  if (settings && savedExtensions.current === null) savedExtensions.current = settings.extensions ?? {};
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
+  // Logging lasts for the session, including across path changes. Undefined
+  // means the first environment read is pending, and null means it failed,
+  // so the status is unknown: the same path read can fail while logging works.
+  const [loggingStatus, setLoggingStatus] = useState<Pick<EnvironmentInfo, "log_dir" | "file_log"> | null>();
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -104,7 +115,7 @@ export function Settings() {
       if (valid() && setPresetStore(store.presets, store.default_id, pathsRevision)) {
         setPresetsLoaded(true);
       }
-    }).catch((e) => { if (valid()) setPresetError(String(e)); });
+    }).catch((e) => { if (valid()) setPresetError(formatError(e, "Herd could not read presets. Try again.")); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, presetReload, setPresetStore]);
 
@@ -112,7 +123,7 @@ export function Settings() {
     let current = true;
     api.getHfAuthStatus().then((status) => {
       if (current) { setHfStatus(status); setHfAuthed(status.configured); }
-    }).catch((e) => { if (current) setAuthError(String(e)); });
+    }).catch((e) => { if (current) setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again.")); });
     return () => { current = false; };
   }, [setHfAuthed]);
 
@@ -122,15 +133,27 @@ export function Settings() {
     const revision = useAppStore.getState().pathsRevision;
     const valid = () => current && revision === useAppStore.getState().pathsRevision;
     api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
-      .catch((e) => { if (valid()) setError(String(e)); });
-    api.getEnvironmentInfo().then((e) => { if (valid()) setEnv(e); })
-      .catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
+      .catch((e) => { if (valid()) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
+    api.getEnvironmentInfo().then((environment) => {
+      if (valid()) {
+        setEnv(environment);
+        setLoggingStatus({ log_dir: environment.log_dir, file_log: environment.file_log });
+      }
+    })
+      .catch((e) => {
+        if (valid()) {
+          setLoggingStatus((previous) => previous ?? null);
+          setPathError(formatError(e, "Herd could not complete the path action. Try again."));
+          setRefreshFailed(true);
+        }
+      });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
-      .catch((e) => { if (current) setError(String(e)); });
+      .catch((e) => { if (current) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
-    }).catch((e) => { if (valid()) { setPathError(String(e)); setRefreshFailed(true); } });
-    // Settings and Doctor report read failures; the notice then stays hidden.
+    }).catch((e) => { if (valid()) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); setRefreshFailed(true); } });
+    // This optional recovery read can only offer Forget for a verified stored path.
+    // Settings and Doctor report the primary path and engine diagnostics independently.
     // A fresh answer also closes a Forget confirmation and its refusal, so the
     // notice never comes back already asking.
     const showUnusedEngine = (stored: string | null) => {
@@ -150,23 +173,31 @@ export function Settings() {
     api.getPolicyStop().then((stop) => {
       if (current) { setPolicyStop(stop); setPolicyStopError(null); }
     }).catch((e) => {
-      if (current) { setPolicyStop(null); setPolicyStopError(String(e)); }
+      if (current) { setPolicyStop(null); setPolicyStopError(formatError(e, "Herd could not read the last stop. Try again.")); }
     }).finally(() => { if (current) setPolicyStopRefreshing(false); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, settingsRevision, presets, agent, acknowledging, policyStopReload]);
 
   const handleSaveServerDefaults = async () => {
     if (!settings || savingDefaults || useAppStore.getState().pathsBusy) return;
+    // The full extension map as of this click; the request carries only its changed ids.
+    const extensions = settings.extensions ?? {};
     setSavingDefaults(true);
     try {
-      const saved = await api.updateSettings(settings);
+      const saved = await api.updateSettings({ ...settings, extensions: changedExtensions(extensions, savedExtensions.current ?? {}) });
+      // The baseline is this click's map, not a newer edit, restricted to the ids the
+      // file still holds (the reply). An id a recovered file dropped, or one removed
+      // from the file, is sent next time; an untouched id whose stored value differs
+      // from the page's is still not sent.
+      const held = saved.extensions ?? {};
+      savedExtensions.current = Object.fromEntries(Object.entries(extensions).filter(([id]) => Object.hasOwn(held, id)));
       // Preserve edits made while the request was in flight; only synchronize
       // the path field, whose editor lives in the separate Paths form.
       setSettings((draft) => draft && { ...draft, llama_server_path: saved.llama_server_path });
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       setSavingDefaults(false);
     }
@@ -203,23 +234,29 @@ export function Settings() {
     ]);
     if (revision !== useAppStore.getState().pathsRevision) return;
     const problems: string[] = [];
-    if (environment.status === "fulfilled") setEnv(environment.value);
-    else problems.push(`environment: ${String(environment.reason)}`);
+    if (environment.status === "fulfilled") {
+      const { log_dir, file_log } = environment.value;
+      setEnv(environment.value);
+      setLoggingStatus({ log_dir, file_log });
+    } else {
+      setLoggingStatus((previous) => previous ?? null);
+      problems.push(`environment: ${formatError(environment.reason, "Could not refresh the environment. Try again.")}`);
+    }
     if (persisted.status === "fulfilled") {
       setSettings((draft) => draft
         ? { ...draft, llama_server_path: persisted.value.llama_server_path }
         : persisted.value);
-    } else problems.push(`settings: ${String(persisted.reason)}`);
+    } else problems.push(`settings: ${formatError(persisted.reason, "Could not refresh Settings. Try again.")}`);
     const store = useAppStore.getState();
     if (models.status === "fulfilled") {
       store.setModels(models.value, revision);
       if (!store.serverConfig.model_path && models.value.some((m) => m.path === selectedModel)) {
         store.setServerConfig({ model_path: selectedModel });
       }
-    } else problems.push(`models: ${String(models.reason)}`);
+    } else problems.push(`models: ${formatError(models.reason, "Could not refresh models. Try again.")}`);
     if (presetStore.status === "fulfilled") {
       store.setPresetStore(presetStore.value.presets, presetStore.value.default_id, revision);
-    } else problems.push(`presets: ${String(presetStore.reason)}`);
+    } else problems.push(`presets: ${formatError(presetStore.reason, "Could not refresh presets. Try again.")}`);
     setRefreshFailed(problems.length > 0);
     setPathError(problems.length ? `${committed ? "Paths saved, but refreshing failed." : "Refreshing paths failed."} ${problems.join("; ")}` : null);
     setPathNote(problems.length ? null : `${committed ? "Paths saved. " : ""}Model and preset lists refreshed.`);
@@ -255,7 +292,7 @@ export function Settings() {
       await refreshPathData(revision, selectedModel);
       return true;
     } catch (e) {
-      setPathError(String(e));
+      setPathError(formatError(e, "Herd could not complete the path action. Try again."));
       setConfirmPaths(null);
       return false;
     } finally {
@@ -328,7 +365,7 @@ export function Settings() {
         setSavedPaths(loaded);
       }
       await refreshPathData(store.pathsRevision, store.serverConfig.model_path, pathsCommitted);
-    } catch (e) { setPathError(String(e)); }
+    } catch (e) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); }
     finally { pathOperation.current = false; store.setPathsBusy(false); }
   };
 
@@ -363,7 +400,7 @@ export function Settings() {
         setInstallNote(outcome.status_error);
       }
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -379,7 +416,7 @@ export function Settings() {
       setPolicyStop(null);
       setPolicyStopError(null);
     } catch (e) {
-      setAcknowledgeError(String(e));
+      setAcknowledgeError(formatError(e, "Herd could not acknowledge the last stop. Try again."));
     } finally {
       setAcknowledging(false);
     }
@@ -391,7 +428,10 @@ export function Settings() {
     if (!unitFailing) { setLauncherRefusal(null); return; }
     let current = true;
     api.readAutostartLog().then((lines) => { if (current) setLauncherRefusal(lastLauncherRefusal(lines)); })
-      .catch(() => { if (current) setLauncherRefusal(null); });
+      .catch(() => {
+        // The unit's known failure stays visible without optional context from its log.
+        if (current) setLauncherRefusal(null);
+      });
     return () => { current = false; };
   }, [unitFailing, agent, policyStopReload]);
 
@@ -406,7 +446,7 @@ export function Settings() {
       const status = await api.uninstallAutostart();
       setAgent(status);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -425,7 +465,7 @@ export function Settings() {
       }
       setAgent(await api.getAutostartStatus());
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -446,7 +486,7 @@ export function Settings() {
       setPendingClearToken(false);
       setAuthNote("Token saved.");
     } catch (e) {
-      setAuthError(String(e));
+      setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -468,7 +508,7 @@ export function Settings() {
         ? "Saved token cleared. The environment token is still active."
         : "Saved token cleared.");
     } catch (e) {
-      setAuthError(String(e));
+      setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -484,7 +524,7 @@ export function Settings() {
       setHfStatus(status);
       setHfAuthed(status.configured);
       setAuthError(null);
-    } catch (e) { setAuthError(String(e)); }
+    } catch (e) { setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again.")); }
     finally { authOperation.current = false; setAuthBusy(false); }
   };
 
@@ -497,7 +537,7 @@ export function Settings() {
       setPresetStore(store.presets, store.default_id, revision);
       setError(null);
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
     }
   };
 
@@ -880,6 +920,18 @@ export function Settings() {
           {pathNote && <div className="text-xs text-cyan-300 mt-3" role="status">{pathNote}</div>}
           {(refreshFailed || (!paths && pathError)) && <button disabled={pathsBusy} onClick={retryPathRefresh}
             className="text-xs text-sky-400 hover:text-sky-300 mt-2 disabled:opacity-50">Retry refresh</button>}
+          <div className="mt-4 border-t border-zinc-800/60 pt-3 space-y-1">
+            {loggingStatus?.log_dir ? (
+              <dl>
+                <dt className="text-[11px] text-zinc-400">Log folder</dt>
+                <dd className="text-xs text-zinc-300 mono break-all select-text">{loggingStatus.log_dir}</dd>
+              </dl>
+            ) : <div className="text-xs text-zinc-500">{loggingStatus === undefined ? "Loading log folder…"
+              : loggingStatus === null ? "Log folder status could not be read." : "Log folder unavailable."}</div>}
+            {loggingStatus?.file_log === false && (
+              <div className="text-[11px] text-orange-400" role="status">File logging is unavailable for this session.</div>
+            )}
+          </div>
         </div>
 
         {/* Hugging Face */}

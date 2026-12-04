@@ -27,7 +27,7 @@ fn result(
 /// Upstream reports either a numeric/b-prefixed build or a semantic version
 /// followed by `(build N, commit hash)`. Only inspect a `version:` line, never
 /// a directory, driver number or an unrelated line of diagnostic output.
-fn build_number(text: &str) -> Option<u32> {
+pub(super) fn build_number(text: &str) -> Option<u32> {
     let version = text
         .lines()
         .map(str::trim)
@@ -231,7 +231,7 @@ pub(super) fn credential_check(settings: &crate::commands::settings::Settings) -
         if let Some(option) = authentication_override(&settings_args) {
             sources.push(format!("Settings ({option})"));
         }
-        let store = crate::commands::presets::list_presets_sync().map_err(|_| {
+        let store = crate::commands::presets::list_presets_readonly().map_err(|_| {
             "Cannot read presets to check their authentication arguments".to_string()
         })?;
         for preset in store.presets {

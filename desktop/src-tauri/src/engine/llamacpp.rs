@@ -195,13 +195,22 @@ impl SearchEnv {
 fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<ServerBinary> {
     if let Some(p) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         let path = PathBuf::from(p);
-        if !path.is_file() {
-            return Err(HerdError::Server(format!(
-                "llama-server not found at {p} (set in Settings)."
+        let metadata = fs::metadata(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                HerdError::dependency(format!(
+                    "llama-server not found at {p} (set in Settings). Install the engine or correct its path in Settings."
+                ))
+            } else {
+                HerdError::io(&path, error)
+            }
+        })?;
+        if !metadata.is_file() {
+            return Err(HerdError::validation(format!(
+                "The llama-server path in Settings points to {p}. Select the llama-server binary file."
             )));
         }
-        if !is_executable(&path) {
-            return Err(HerdError::Server(format!(
+        if !is_executable_file(&metadata) {
+            return Err(HerdError::validation(format!(
                 "{p} (set in Settings) is not executable. Run chmod +x on it, or pick the \
                  llama-server binary."
             )));
@@ -215,11 +224,13 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
 
     let mut skipped = Vec::new();
     #[cfg(windows)]
+    let mut inspection_error = None;
+    #[cfg(windows)]
     {
         let local = search.local_data.as_ref().ok_or_else(|| {
-            HerdError::Server("Cannot locate LocalAppData for Herd's engine search; set an explicit engine path in Settings.".into())
+            HerdError::upstream("Cannot locate LocalAppData for Herd's engine search. Set an explicit engine path in Settings.".into(), false)
         })?;
-        if let Some((path, build)) = installed_windows_engine(local, &mut skipped) {
+        if let Some((path, build)) = installed_windows_engine(local, &mut skipped, &mut inspection_error) {
             return Ok(ServerBinary {
                 path,
                 source: ServerSource::Engines { build },
@@ -255,6 +266,10 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
             });
         }
     }
+    #[cfg(windows)]
+    if let Some(error) = inspection_error {
+        return Err(error);
+    }
 
     #[cfg(not(windows))]
     let mut msg = String::from(
@@ -274,11 +289,15 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
             skipped.join("; ")
         ));
     }
-    Err(HerdError::Server(msg))
+    Err(HerdError::dependency(msg))
 }
 
 #[cfg(windows)]
-fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(PathBuf, u32)> {
+fn installed_windows_engine(
+    local: &Path,
+    skipped: &mut Vec<String>,
+    inspection_error: &mut Option<HerdError>,
+) -> Option<(PathBuf, u32)> {
     let root = local.join("engines/llama.cpp");
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
@@ -288,6 +307,7 @@ fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(
                 "{}: cannot inspect engines folder: {e}",
                 root.display()
             ));
+            *inspection_error = Some(HerdError::io(&root, e));
             return None;
         }
     };
@@ -300,6 +320,7 @@ fn installed_windows_engine(local: &Path, skipped: &mut Vec<String>) -> Option<(
                     "{}: cannot inspect build entry: {e}",
                     root.display()
                 ));
+                inspection_error.get_or_insert_with(|| HerdError::io(&root, e));
                 continue;
             }
         };
@@ -405,15 +426,18 @@ fn current_uid() -> u32 {
     unsafe { geteuid() }
 }
 
-#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    fs::metadata(path).is_ok_and(|metadata| is_executable_file(&metadata))
 }
 
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+fn is_executable_file(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    metadata.is_file()
 }
 
 /// The first executable llama-server in an absolute PATH entry. Empty and
@@ -468,7 +492,9 @@ fn server_groups(
     let mut probe = probe_for(settings, config, bin, want_grammar || advanced.is_some());
     let mut typed = Vec::new();
     if let Some(options) = advanced {
-        if probe.grammar.is_none() { return Err(HerdError::Server("Could not read this llama-server's supported options.".into())); }
+        if probe.grammar.is_none() {
+            return Err(probe.options_error());
+        }
         typed = options.words(&probe.catalog, [&settings_extra, &launch_extra])?;
         // A typed value owns its option. Remove just that recommended option
         // and its value, respecting bare switches on older builds.
@@ -645,23 +671,35 @@ fn check_split_complete(model: &Path) -> HerdResult<()> {
     else {
         return Ok(());
     };
-    let Some(Ok(entries)) = model.parent().map(fs::read_dir) else {
-        return Ok(());
-    };
-    let present: BTreeSet<u32> = entries
-        .flatten()
-        .filter(|e| e.path().is_file())
-        .filter_map(|e| {
-            let name = e.file_name();
-            let other = split_shard(name.to_str()?)?;
-            (other.base == shard.base && other.total == shard.total).then_some(other.index)
-        })
-        .collect();
+    let dir = model
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut present = BTreeSet::new();
+    for entry in fs::read_dir(dir).map_err(|error| HerdError::io(dir, error))? {
+        let entry = entry.map_err(|error| HerdError::io(dir, error))?;
+        let name = entry.file_name();
+        let Some(other) = name.to_str().and_then(split_shard) else {
+            continue;
+        };
+        if other.base != shard.base || other.total != shard.total {
+            continue;
+        }
+        let path = entry.path();
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                present.insert(other.index);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(HerdError::io(&path, error)),
+        }
+    }
     let missing: Vec<u32> = (1..=shard.total).filter(|i| !present.contains(i)).collect();
     if missing.is_empty() {
         return Ok(());
     }
-    Err(HerdError::Server(format!(
+    Err(HerdError::validation(format!(
         "{} is incomplete ({}). Finish its download, or delete it under Your models on Home.",
         shard.base,
         describe_missing(&missing, shard.total)
@@ -727,6 +765,35 @@ struct Probe {
     catalog: super::advanced::Catalog,
     flags: HelpFlags,
     grammar: Option<Arc<OptionGrammar>>,
+    help_failure: Option<HelpFailure>,
+}
+
+impl Probe {
+    fn options_error(&self) -> HerdError {
+        let (message, retryable) = match self.help_failure {
+            Some(HelpFailure::TimedOut) => (
+                "Reading llama-server's supported options timed out. Retry discovery, or run Doctor if it persists.",
+                true,
+            ),
+            Some(HelpFailure::Interrupted) => (
+                "Reading llama-server's supported options was interrupted. Retry discovery, or run Doctor if it persists.",
+                true,
+            ),
+            Some(HelpFailure::CannotRun) => (
+                "Could not run llama-server to read its supported options. Run Doctor to check the selected engine and its runtime.",
+                false,
+            ),
+            Some(HelpFailure::FailedExit) => (
+                "llama-server exited with an error while reporting its supported options. Run Doctor to check the engine and its runtime.",
+                false,
+            ),
+            None => (
+                "Could not read this llama-server's supported options. Run Doctor or select a compatible engine build.",
+                false,
+            ),
+        };
+        HerdError::upstream(message.into(), retryable)
+    }
 }
 
 /// What a launch of `bin` reads from its `--help` (`probed`). It runs only
@@ -737,7 +804,9 @@ struct Probe {
 /// --log-prefix included.
 pub(super) fn advanced_catalog(bin: &Path) -> HerdResult<super::advanced::Catalog> {
     let probe=probed(bin);
-    if probe.grammar.is_none() { return Err(HerdError::Server("Could not read this llama-server's supported options.".into())); }
+    if probe.grammar.is_none() {
+        return Err(probe.options_error());
+    }
     Ok(probe.catalog)
 }
 
@@ -745,12 +814,11 @@ fn probe_for(settings: &Settings, config: &ServerConfig, bin: &Path, want_gramma
     if !(settings.recommended_flags || !crate::net::is_loopback(&config.host) || want_grammar) {
         return Probe::default();
     }
-    let Probe { flags, grammar, catalog } = probed(bin);
-    Probe {
-        catalog,
-        flags: if settings.recommended_flags { flags } else { HelpFlags::default() },
-        grammar,
+    let mut probe = probed(bin);
+    if !settings.recommended_flags {
+        probe.flags = HelpFlags::default();
     }
+    probe
 }
 
 /// `--help` results per binary, with the mtime and size they were read at
@@ -787,16 +855,28 @@ fn probed(bin: &Path) -> Probe {
         }
     }
     let help = blocking(|| help_text(bin, HELP_TIMEOUT));
-    let probe = help
-        .map(|help| {
+    let probe = match help {
+        Ok(help) => {
             let grammar=OptionGrammar::from_help(&help).map(Arc::new);
-            let catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
-            Probe { flags:help_flags(&help), grammar, catalog }
-        })
-        .unwrap_or_default();
+            let mut catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
+            if grammar.as_ref().is_some_and(|grammar| {
+                super::advanced::QUALIFIED_PLACEMENT_OPTIONS
+                    .iter()
+                    .any(|(_, flag)| grammar.lookup(flag).is_some())
+            }) {
+                match blocking(|| super::devices::qualified_tensor_split(bin)) {
+                    Ok(qualified) => catalog.qualify_tensor_split(&help, qualified),
+                    Err(error) => catalog.placement_failure = Some(error),
+                }
+            }
+            Probe { flags: help_flags(&help), grammar, catalog, help_failure: None }
+        }
+        Err(failure) => Probe { help_failure: Some(failure), ..Probe::default() },
+    };
     // Startup errors may print nonempty text. That is not a successful help
     // probe and must expire so a repaired runtime can be rediscovered.
-    let failed_at = probe.grammar.is_none().then(Instant::now);
+    let failed_at = (probe.grammar.is_none() || probe.catalog.placement_failure.is_some())
+        .then(Instant::now);
     lock().insert(bin.to_path_buf(), (mtime, size, probe.clone(), failed_at));
     probe
 }
@@ -818,14 +898,26 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
 /// right after a rebuild.
 const TEXT_FILE_BUSY: i32 = 26;
 
-/// stdout and stderr of `bin --help`, or None if it cannot run or takes
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelpFailure {
+    CannotRun,
+    FailedExit,
+    Interrupted,
+    TimedOut,
+}
+
+/// stdout and stderr of `bin --help`, or an error if it cannot run or takes
 /// longer than `timeout` (it is killed then).
-fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
+fn help_text(bin: &Path, timeout: Duration) -> Result<String, HelpFailure> {
     let mut cmd = std::process::Command::new(bin);
+    cmd.arg("--help");
+    read_help(cmd, timeout)
+}
+
+fn read_help(mut cmd: std::process::Command, timeout: Duration) -> Result<String, HelpFailure> {
     crate::process::hide_console(&mut cmd);
     apply_platform_env(&mut cmd);
-    cmd.arg("--help")
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut busy_retries = 5;
@@ -838,16 +930,17 @@ fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
-        break spawned.ok()?;
+        break spawned.map_err(|error| {
+            use std::io::ErrorKind;
+            if busy || matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) {
+                HelpFailure::Interrupted
+            } else {
+                HelpFailure::CannotRun
+            }
+        })?;
     };
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            bytes
-        })
+        std::thread::spawn(move || read_help_pipe(pipe.ok_or(HelpFailure::Interrupted)?))
     };
     let out = drain(
         child
@@ -865,18 +958,32 @@ fn help_text(bin: &Path, timeout: Duration) -> Option<String> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Err(HelpFailure::FailedExit),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
+            outcome => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(if outcome.is_ok() {
+                    HelpFailure::TimedOut
+                } else {
+                    HelpFailure::Interrupted
+                });
             }
         }
     }
-    let mut text = String::from_utf8_lossy(&out.join().ok()?).into_owned();
-    text.push_str(&String::from_utf8_lossy(&err.join().ok()?));
-    Some(text)
+    let mut text = String::from_utf8_lossy(&out.join().map_err(|_| HelpFailure::Interrupted)??)
+        .into_owned();
+    text.push_str(&String::from_utf8_lossy(
+        &err.join().map_err(|_| HelpFailure::Interrupted)??,
+    ));
+    Ok(text)
+}
+
+fn read_help_pipe(mut pipe: impl Read) -> Result<Vec<u8>, HelpFailure> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).map_err(|_| HelpFailure::Interrupted)?;
+    Ok(bytes)
 }
 
 /// Option definitions in llama.cpp `--help` text (as
@@ -1044,6 +1151,7 @@ impl InferenceEngine for LlamaCpp {
             })
             .collect();
         Ok(Resolved {
+            preset: crate::commands::presets::recorded_preset(config),
             engine: Self::KIND,
             program: binary.path,
             program_source: Some(binary.source.label().into()),
@@ -1269,8 +1377,58 @@ impl InferenceEngine for LlamaCpp {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn fr10_final_help_rejects_options_from_failed_process() {
+        let _forks = crate::commands::server::FORKS.blocking_read();
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = std::process::Command::new(crate::process::system32("cmd.exe").unwrap());
+            cmd.args(["/D", "/C", "echo --host HOST  bind address & exit /b 23"]);
+            cmd
+        };
+        #[cfg(unix)]
+        let cmd = {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", "printf '%s\\n' '--host HOST  bind address'; exit 23"]);
+            cmd
+        };
+        assert_eq!(read_help(cmd, Duration::from_secs(5)), Err(HelpFailure::FailedExit));
+    }
+
+    #[test]
+    fn fr10_final_help_rejects_partial_output_from_failed_pipe() {
+        struct BrokenPipe;
+        impl Read for BrokenPipe {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("fixture pipe failure"))
+            }
+        }
+
+        let partial = &b"--host HOST  bind address\n"[..];
+        assert_eq!(read_help_pipe(partial.chain(BrokenPipe)), Err(HelpFailure::Interrupted));
+    }
     use super::*;
     use crate::commands::models::test_dirs::{write_file, TempDir};
+
+    #[test]
+    fn engine_input_and_dependency_error_codes() {
+        let dir = TempDir::new("missing-engine-error-code");
+        let missing = dir.path().join(SERVER_EXE);
+        let errors = [
+            crate::engine::arguments::parse_extra_args("--port=8081", "Settings").unwrap_err(),
+            resolve_in(Some(missing.to_str().unwrap()), &search_from(dir.path())).unwrap_err(),
+        ];
+        let codes =
+            errors.map(|error| serde_json::to_value(error).unwrap()["error"]["code"].clone());
+        assert_eq!(
+            codes,
+            [
+                serde_json::json!("validation.failed"),
+                serde_json::json!("dependency.missing"),
+            ]
+        );
+    }
 
     #[test]
     fn a_failed_probe_is_kept_for_30_seconds_and_a_read_one_for_good() {
@@ -1582,7 +1740,7 @@ mod tests {
         // whitespace only; splitting now would strip its double quotes. The
         // message names no part of the JSON, which may hold a key, a URL's
         // user information or a character a message cannot show.
-        let refused = "server request failed: Extra arguments in Home's Options or a saved setup have JSON outside \
+        let refused = "Extra arguments in Home's Options or a saved setup have JSON outside \
              single quotes, so its double quotes would be removed. Wrap it in single quotes, e.g. \
              '{\"enable_thinking\":false}'.";
         let wrong: Vec<String> = [
@@ -1929,6 +2087,18 @@ mod tests {
     }
 
     #[test]
+    fn review_round_one_split_check_reports_directory_io() {
+        let dir = TempDir::new("split-check-directory-io");
+        let parent = dir.path().join("not-a-directory");
+        write_file(&parent, 1);
+        let model = parent.join("m-00001-of-00002.gguf");
+        let error = check_split_complete(&model).unwrap_err();
+        let envelope = serde_json::to_value(error).unwrap();
+        assert_eq!(envelope["error"]["code"], "internal");
+        assert_eq!(envelope["error"]["details"]["path"], parent.to_str().unwrap());
+    }
+
+    #[test]
     fn discovery_groups_split_sets_and_never_loads_partials() {
         let dir = TempDir::new("discover");
         let models = dir.path();
@@ -2252,7 +2422,7 @@ mod tests {
             let help = dir.path().join("help.txt");
             fs::write(&help, MASTER_HELP).unwrap();
             let bin = dir.path().join("bin").join(SERVER_EXE);
-            let script = format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display());
+            let script = format!("if [ \"$1\" = \"--version\" ]; then echo 'version: 12110'; exit 0; fi\necho run >> '{}'\ncat '{}'", runs.display(), help.display());
             fake_server(&bin, &script);
             let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
 
@@ -2275,6 +2445,50 @@ mod tests {
             // A --help that fails and prints nothing gives no flags at all.
             fake_server(&bin, "exit 1");
             assert_eq!(probed(&bin).flags, HelpFlags::default());
+        }
+
+        #[test]
+        fn failed_version_qualification_expires_without_binary_change() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("version-retry");
+            let version = dir.path().join("version.txt");
+            let help = dir.path().join("help.txt");
+            fs::write(&help, include_str!("fixtures/llama-server-help-master.txt")).unwrap();
+            let bin = dir.path().join(SERVER_EXE);
+            fake_server(&bin, &format!("if [ \"$1\" = \"--version\" ]; then cat '{}'; else cat '{}'; fi", version.display(), help.display()));
+            let options = crate::engine::advanced::AdvancedOptions { devices: Some(vec!["none".into()]), ..Default::default() };
+            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err());
+            assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_some());
+            fs::write(&version, "version: 12110\n").unwrap();
+            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err(), "failure remains briefly cached");
+            FLAG_CACHE.get().unwrap().lock().unwrap().get_mut(&bin).unwrap().3 = Some(Instant::now() - FAILED_PROBE_LIFETIME);
+            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_ok());
+            assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_none());
+        }
+
+        #[test]
+        fn review_round_one_version_timeout_reaches_affected_typed_launches() {
+            let _forking = FORKS.blocking_read();
+            let dir = TempDir::new("version-timeout");
+            let help = dir.path().join("help.txt");
+            fs::write(&help, include_str!("fixtures/llama-server-help-master.txt")).unwrap();
+            let bin = dir.path().join(SERVER_EXE);
+            fake_server(&bin, &format!(
+                "if [ \"$1\" = \"--version\" ]; then exec sleep 30; else cat '{}'; fi",
+                help.display()
+            ));
+            let settings = Settings::default();
+            let mut config = server_config(None);
+            config.advanced = Some(Box::new(super::super::super::advanced::AdvancedOptions {
+                devices: Some(vec!["none".into()]),
+                ..Default::default()
+            }));
+            let error = server_groups(&config, &settings, &bin, false).unwrap_err();
+            let envelope = serde_json::to_value(error).unwrap();
+            assert_eq!(envelope["error"]["code"], "upstream.unavailable");
+            assert_eq!(envelope["error"]["retryable"], true);
+            config.advanced = None;
+            assert!(server_groups(&config, &settings, &bin, false).is_ok());
         }
 
         #[test]
@@ -2454,7 +2668,10 @@ mod tests {
             let bin = dir.path().join(SERVER_EXE);
             fake_server(&bin, "exec sleep 30");
             let started = Instant::now();
-            assert_eq!(help_text(&bin, Duration::from_millis(300)), None);
+            assert_eq!(
+                help_text(&bin, Duration::from_millis(300)),
+                Err(HelpFailure::TimedOut)
+            );
             assert!(started.elapsed() < Duration::from_secs(10));
         }
 

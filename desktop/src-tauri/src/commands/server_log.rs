@@ -117,8 +117,8 @@ pub async fn clear_server_log(app: AppHandle, state: State<'_, AppState>) -> Her
 pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
     if let Some(window) = app.get_webview_window(LOG_WINDOW) {
         let _ = window.unminimize();
-        window.show()?;
-        window.set_focus()?;
+        window.show().map_err(|_| crate::HerdError::internal("Cannot show the server log window. Close it and try Pop out again.".into()))?;
+        window.set_focus().map_err(|_| crate::HerdError::internal("Cannot focus the server log window. Select it from the taskbar or reopen it.".into()))?;
         return Ok(());
     }
     let (width, height) = log_window_size(*remembered_size(&state));
@@ -134,11 +134,11 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> Herd
         // was registered: the window it lost to is the one to focus.
         Err(e) => {
             let Some(window) = app.get_webview_window(LOG_WINDOW) else {
-                return Err(e.into());
+                return Err(crate::HerdError::internal(format!("Cannot open the server log window: {e}. Restart Herd and try again.")));
             };
             let _ = window.unminimize();
-            window.show()?;
-            window.set_focus()?;
+            window.show().map_err(|_| crate::HerdError::internal("Cannot show the server log window. Close it and try Pop out again.".into()))?;
+            window.set_focus().map_err(|_| crate::HerdError::internal("Cannot focus the server log window. Select it from the taskbar or reopen it.".into()))?;
             return Ok(());
         }
     };

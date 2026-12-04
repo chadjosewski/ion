@@ -101,15 +101,18 @@ async fn stop_status_by(
 #[tauri::command]
 pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<PolicyStopStatus>> {
     let stop = tokio::time::timeout(std::time::Duration::from_secs(5),
-        tokio::task::spawn_blocking(|| read_at(&record_path()?).map_err(HerdError::System)))
-        .await.map_err(|_| HerdError::System("reading the policy stop record timed out".into()))?
-        .map_err(|_| HerdError::System("reading the policy stop record stopped".into()))??;
+        tokio::task::spawn_blocking(|| {
+            let path = record_path()?;
+            read_at(&path).map_err(|_| HerdError::internal(format!("Cannot read the policy stop record at {}. Inspect the file before acknowledging the stop in Settings.", path.display())))
+        }))
+        .await.map_err(|_| HerdError::internal("Reading the policy stop record timed out. Check the data folder and refresh Settings.".into()))?
+        .map_err(|_| HerdError::internal("Reading the policy stop record stopped. Refresh Settings or restart Herd.".into()))??;
     let Some(stop) = stop else { return Ok(None) };
     let want_grammar = state.extensions.wants_grammar();
     let deadline = Instant::now() + super::server::PREPARE_TIMEOUT;
     Ok(Some(stop_status_by(stop, async move {
         tokio::task::spawn_blocking(move || current_autostart_fingerprint(want_grammar))
-            .await.map_err(|_| HerdError::System("comparing the auto-start launch stopped".into()))?
+            .await.map_err(|_| HerdError::internal("Comparing the auto-start launch stopped. Refresh Settings and try again.".into()))?
     }, deadline).await))
 }
 
@@ -119,7 +122,7 @@ pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<Po
 pub async fn acknowledge_policy_stop() -> HerdResult<()> {
     tokio::task::spawn_blocking(|| clear_at(&record_path()?).map(|_| ()))
         .await
-        .map_err(|_| HerdError::System("removing the policy stop record stopped".into()))?
+        .map_err(|_| HerdError::internal("Removing the policy stop record stopped. Refresh Settings and retry acknowledgement.".into()))?
 }
 
 /// One extension's controls for a scope.
@@ -245,13 +248,13 @@ pub(crate) async fn invoke_ext(
     args: serde_json::Value,
     deadline: Instant,
 ) -> HerdResult<serde_json::Value> {
-    let unknown = || HerdError::Server(format!("unknown extension command {name}"));
-    let late = || HerdError::Server(format!("the launch policy extension did not answer {name} in time"));
-    let failed = || HerdError::Server(format!("the launch policy extension failed while running {name}"));
-    let not_called = || HerdError::Server(format!("the deadline passed before the launch policy extension could be called for {name}"));
-    let cancelled = || HerdError::Server(format!("the task for extension command {name} was cancelled before it ran"));
+    let unknown = || HerdError::not_found(format!("Unknown extension command {name}. Refresh the available controls."));
+    let late = || HerdError::upstream(format!("The launch policy extension did not answer {name} in time. Check its status before retrying."), true);
+    let failed = || HerdError::upstream(format!("The launch policy extension failed while running {name}. Check its status before retrying."), false);
+    let not_called = || HerdError::upstream(format!("The deadline passed before the launch policy extension could be called for {name}. Try again."), true);
+    let cancelled = || HerdError::internal(format!("The task for extension command {name} was cancelled before it ran. Try again."));
     if !valid_command_name(name) {
-        return Err(unknown());
+        return Err(HerdError::validation("Invalid extension command name. Refresh the available controls.".into()));
     }
     let declared = call_each(&ext.commands, deadline, |p| p.commands()).await;
     let Some(index) = declared.iter().position(|(_, call)| {
@@ -275,7 +278,7 @@ pub(crate) async fn invoke_ext(
     let command = name.to_string();
     let mut answers = call_each(&owner, deadline, move |p| p.invoke(&command, args.clone())).await;
     match answers.pop().map(|(_, call)| call) {
-        Some(Call::Done(answer)) => answer.map_err(HerdError::Server),
+        Some(Call::Done(answer)) => answer.map_err(|message| HerdError::upstream(message, false)),
         Some(Call::TimedOut | Call::Busy) => Err(late()),
         Some(Call::DeadlineElapsed) => Err(not_called()),
         Some(Call::Cancelled) => Err(cancelled()),
@@ -379,7 +382,7 @@ mod tests {
         let stop = stopped_launch();
         let missing = stop_status_by(stop.clone(), async { Ok(None) }, soon()).await;
         assert_eq!(missing.applicability, StopApplicability::Unknown);
-        let failed = stop_status_by(stop.clone(), async { Err(HerdError::System("probe failed".into())) }, soon()).await;
+        let failed = stop_status_by(stop.clone(), async { Err(HerdError::internal("probe failed".into())) }, soon()).await;
         assert_eq!(failed.applicability, StopApplicability::Unknown);
         let late = tokio::time::timeout(Duration::from_secs(1), stop_status_by(stop.clone(),
             std::future::pending(), Instant::now() + Duration::from_millis(5))).await.unwrap();
@@ -555,7 +558,11 @@ mod tests {
         let ext = Extensions::none().with_commands(Arc::new(Ext("ok")));
         assert_eq!(invoke_ext(&ext, "ext.example.echo", json!({"a": 1}), soon()).await.unwrap(), json!({"a": 1}));
         for name in ["ext.example.other", "example.echo", "ext."] { assert!(invoke_ext(&ext, name, json!(null), soon()).await.is_err(), "{name}"); }
-        assert!(invoke_ext(&ext, "ext.example.other", json!(null), soon()).await.unwrap_err().to_string().contains("unknown extension command ext.example.other"));
+        let missing = serde_json::to_value(invoke_ext(&ext, "ext.example.other", json!(null), soon()).await.unwrap_err()).unwrap();
+        assert_eq!(missing["error"]["code"], "not_found");
+        assert!(missing["error"]["message"].as_str().unwrap().contains("Unknown extension command ext.example.other"));
+        let invalid = serde_json::to_value(invoke_ext(&ext, "ext.", json!(null), soon()).await.unwrap_err()).unwrap();
+        assert_eq!(invalid["error"]["code"], "validation.failed");
         let failed = invoke_ext(&Extensions::none().with_commands(Arc::new(Ext("panic"))), "ext.example.echo", json!(null), soon()).await;
         assert!(failed.unwrap_err().to_string().contains("failed while running ext.example.echo"));
     }

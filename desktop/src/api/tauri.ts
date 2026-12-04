@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+export type HerdErrorCode = "validation.failed" | "not_found" | "conflict"
+  | "upstream.unavailable" | "dependency.missing" | "internal";
+
+/** In-process error envelope. HTTP request correlation belongs to the HTTP adapter. */
+export interface HerdErrorEnvelope {
+  error: {
+    code: HerdErrorCode;
+    message: string;
+    retryable: boolean;
+    details?: Record<string, unknown>;
+  };
+}
+
 export interface GpuInfo {
   index: number;
   name: string;
@@ -83,7 +96,15 @@ export interface AdvancedOptions {
   cache_type_k?: string;
   cache_type_v?: string;
   parallel?: number;
+  kv_unified?: boolean;
+  kv_unified_per_slot?: number;
   load_mode?: string;
+  split_mode?: string;
+  cpu_moe?: boolean;
+  n_cpu_moe?: number;
+  devices?: string[];
+  tensor_split?: number[];
+  main_gpu?: number;
   temperature?: number;
   top_p?: number;
   top_k?: number;
@@ -91,9 +112,25 @@ export interface AdvancedOptions {
   repeat_penalty?: number;
   seed?: number;
   max_tokens?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  cache_ram_mib?: number;
+  context_checkpoints?: number;
+  stop_strings?: string[];
 }
 
 /** Only flags supported by the active engine appear; enumerations carry their allowed values. */
+export interface AdvancedDetail {
+  description: string;
+  server_default: string | null;
+  source: "engine_default";
+  needs_restart: boolean;
+}
+export type AdvancedDetails = Partial<Record<keyof AdvancedOptions, AdvancedDetail>>;
+
+export interface EngineDevice { name: string; description: string }
+export interface EngineDevices { devices: EngineDevice[] }
+
 export type AdvancedCapabilities = Partial<Record<keyof AdvancedOptions, string[]>>;
 
 export interface LlamaOptions {
@@ -109,6 +146,8 @@ export interface LlamaOptions {
 }
 
 export interface ServerConfig extends LlamaOptions {
+  /** Selects a saved preset for backend-verified display provenance only. */
+  preset_id?: string | null;
   model_path: string;
   host: string;
   port: number;
@@ -231,7 +270,15 @@ export interface StopReason {
   source?: string;
 }
 
+export interface RecordedPreset {
+  id: string;
+  name: string;
+  /** Configured fields matching the saved preset, not effective precedence. */
+  fields: string[];
+}
+
 export interface LaunchRecord {
+  preset?: RecordedPreset | null;
   engine: string;
   program: string;
   program_source: string | null;
@@ -239,6 +286,31 @@ export interface LaunchRecord {
   env: { name: string; action: "set" | "removed" | "inherited"; value: string | null }[];
   config_files: { path: string; present: boolean }[];
 }
+
+/** Request parameters reported by the owned running server; sentinels may refer
+ *  to server defaults. Does not prove that a client explicitly supplied them. */
+export interface ObservedRequestValues {
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+  min_p?: number;
+  repeat_penalty?: number;
+  presence_penalty?: number;
+  frequency_penalty?: number;
+  seed?: number;
+  max_tokens?: number;
+}
+
+export interface ObservedRequestSlot {
+  id: number;
+  context_size: number;
+  state: "active" | "previous" | "unused";
+  values: ObservedRequestValues;
+}
+
+export type RequestObservations =
+  | { status: "available"; server_id: number; slots: ObservedRequestSlot[] }
+  | { status: "unavailable"; server_id: number; reason: string };
 
 /** The launch the auto-start launcher refuses until it is acknowledged. */
 export interface PolicyStop {
@@ -460,6 +532,8 @@ export interface EnvironmentInfo {
   presets_path: string;
   settings_path: string;
   app_version: string;
+  log_dir: string;
+  file_log: boolean;
 }
 
 export interface PathSettings {
@@ -589,7 +663,10 @@ export const api = {
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
+  getAdvancedDetails: () => invoke<AdvancedDetails>("get_advanced_details"),
+  getEngineDevices: () => invoke<EngineDevices>("get_engine_devices"),
   getAdvancedCapabilities: () => invoke<AdvancedCapabilities>("get_advanced_capabilities"),
+  getRequestObservations: (serverId: number) => invoke<RequestObservations>("get_request_observations", { serverId }),
 
   listPresets: () => invoke<PresetStore>("list_presets"),
 
@@ -646,7 +723,7 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   /** A Save drops the Herd-default record of each field whose value it changes; `dropMarkers`
    *  names fields whose record it drops even at an unchanged value, as a decision action's
-   *  Settings patch does. */
+   *  Settings patch does. Resolves to the Settings the file holds after the save. */
   updateSettings: (settings: Settings, dropMarkers?: string[]) =>
     invoke<Settings>("update_settings", dropMarkers ? { settings, dropMarkers } : { settings }),
   getHerdDefaults: () => invoke<HerdDefaults>("get_herd_defaults"),

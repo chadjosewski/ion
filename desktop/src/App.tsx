@@ -1,11 +1,12 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Home } from "./pages/Home";
 import { Doctor } from "./pages/Doctor";
 import { Settings } from "./pages/Settings";
-import { formatEndpoint, useAppStore, type LogLine } from "./store/appStore";
+import { useAppStore, type LogLine } from "./store/appStore";
 import { api, events } from "./api/tauri";
 import { holdLiveLog, loadLogBacklog } from "./lib/serverLog";
+import { formatError } from "./lib/errorText";
 
 export default function App() {
   const page = useAppStore((s) => s.page);
@@ -23,12 +24,19 @@ export default function App() {
   const platformError = useAppStore((s) => s.platformError);
   const setPlatformError = useAppStore((s) => s.setPlatformError);
 
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
   // Platform drives engine-specific labels and the title bar layout
   useEffect(() => {
-    api
-      .getPlatformInfo()
-      .then(setPlatform)
-      .catch((e) => setPlatformError(String(e)));
+    let disposed = false;
+    api.getPlatformInfo().then((info) => {
+      if (!disposed) setPlatform(info);
+    }).catch((e) => {
+      if (!disposed) setPlatformError(formatError(e, "Herd could not read the platform. Quit and reopen Herd to try again."));
+    });
+    return () => { disposed = true; };
   }, [setPlatform, setPlatformError]);
 
   // Poll the port every 3s: Herd's own server state comes from the lifecycle
@@ -50,15 +58,14 @@ export default function App() {
       const current = () => !cancelled && useAppStore.getState().statusEpoch === epoch;
       try {
         const status = await api.checkServerStatus(pollHost, pollPort);
-        if (current()) setServerStatus(status);
-      } catch {
         if (current()) {
-          setServerStatus({
-            running: false,
-            endpoint: formatEndpoint(pollHost, pollPort),
-            model_id: null,
-            autostart: null,
-          });
+          setServerStatus(status);
+          setStatusError(null);
+        }
+      } catch (e) {
+        if (current()) {
+          setServerStatus(null);
+          setStatusError(formatError(e, "Herd will check again shortly."));
         }
       } finally {
         inFlight = false;
@@ -85,42 +92,55 @@ export default function App() {
     // Live lines wait until the backlog is in, so each line shows once and in order.
     const live = holdLiveLog(append);
 
-    unlisteners.push(events.onLog((evt) => live.log(evt)));
+    const applyState = (state: Parameters<typeof applyServerState>[0]) => {
+      if (!disposed) applyServerState(state);
+    };
+    unlisteners.push(events.onLog((evt) => { if (!disposed) live.log(evt); }));
     // A Clear in any window clears the backend's log and every window's lines.
-    unlisteners.push(events.onLogCleared((through) => clearLogs(through)));
-    unlisteners.push(events.onLogCleared((through) => live.cleared(through)));
-    unlisteners.push(events.onStarted((state) => void applyServerState(state)));
-    unlisteners.push(events.onReady((state) => void applyServerState(state)));
-    unlisteners.push(events.onStopping((state) => void applyServerState(state)));
-    unlisteners.push(events.onExited((evt) => void applyServerExit(evt)));
+    unlisteners.push(events.onLogCleared((through) => {
+      if (disposed) return;
+      clearLogs(through);
+      live.cleared(through);
+    }));
+    unlisteners.push(events.onStarted(applyState));
+    unlisteners.push(events.onReady(applyState));
+    unlisteners.push(events.onStopping(applyState));
+    unlisteners.push(events.onExited((evt) => { if (!disposed) applyServerExit(evt); }));
 
     // Resync once the listeners are in place, so no transition is missed
     // (e.g. after a webview reload while the server keeps running). The
     // backlog follows the server state, so the current server's lines stay.
     Promise.all(unlisteners)
-      .then(() => api.getServerState())
-      .then((state) => {
+      .then(async () => {
+        if (disposed) return;
+        const state = await api.getServerState();
         if (disposed) return;
         if (applyServerState(state) && state.config) setServerConfig({ advanced: null, ...state.config });
         return loadLogBacklog(api, append, Date.now, live);
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!disposed) setServerError(formatError(e, "Quit and reopen Herd to reconnect."));
+      })
       .finally(() => live.release([]));
 
     return () => {
       disposed = true;
       unlisteners.forEach((p) => {
-        p.then((unlisten) => unlisten()).catch(() => {});
+        void p.then((unlisten) => unlisten()).catch(() => {
+          // Setup already reports registration failures. This effect is disposed.
+        });
       });
     };
   }, [appendLog, clearLogs, applyServerState, applyServerExit, setServerConfig]);
 
   // Subscribe to download events
   useEffect(() => {
+    let disposed = false;
     const unlisteners: Array<Promise<() => void>> = [];
 
     unlisteners.push(
       events.onDownloadStarted((evt) => {
+        if (disposed) return;
         patchDownload(evt.request_id, {
           repo_id: evt.repo_id,
           total_files: evt.total_files,
@@ -133,6 +153,7 @@ export default function App() {
 
     unlisteners.push(
       events.onDownloadProgress((evt) => {
+        if (disposed) return;
         patchDownload(evt.request_id, {
           stage: "transferring",
           current_file: evt.current_file,
@@ -148,25 +169,35 @@ export default function App() {
 
     unlisteners.push(
       events.onDownloadFinished((evt) => {
+        if (disposed) return;
         patchDownload(evt.request_id, { status: "finished", already_present: evt.already_present });
       })
     );
 
     unlisteners.push(
       events.onDownloadError((evt) => {
+        if (disposed) return;
         patchDownload(evt.request_id, { status: "error", error: evt.message });
       })
     );
 
     unlisteners.push(
       events.onDownloadCancelled((evt) => {
+        if (disposed) return;
         patchDownload(evt.request_id, { status: "cancelled" });
       })
     );
 
+    Promise.all(unlisteners).catch((e) => {
+      if (!disposed) setDownloadError(formatError(e, "Quit and reopen Herd to reconnect."));
+    });
+
     return () => {
+      disposed = true;
       unlisteners.forEach((p) => {
-        p.then((unlisten) => unlisten()).catch(() => {});
+        void p.then((unlisten) => unlisten()).catch(() => {
+          // Setup already reports registration failures. This effect is disposed.
+        });
       });
     };
   }, [patchDownload]);
@@ -198,6 +229,13 @@ export default function App() {
                 Herd could not detect the platform, so engine-specific labels and options are
                 hidden. Restart Herd to try again. ({platformError})
               </div>
+            </div>
+          )}
+          {(serverError || statusError || downloadError) && (
+            <div className="px-8 pt-6 space-y-2 text-xs text-rose-400" role="status">
+              {serverError && <p>Server updates may be incomplete. {serverError}</p>}
+              {statusError && <p>Server status unavailable. {statusError}</p>}
+              {downloadError && <p>Download updates may be incomplete. {downloadError}</p>}
             </div>
           )}
           {page === "home" && <Home />}

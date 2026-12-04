@@ -193,7 +193,7 @@ for (const signIn of [false, true]) {
   assert.deepEqual(order, [["start", true]]); }
 { const { api } = fake({ start: { status: "refused", decision: refuse } });
   assert.equal((await startPreviousConfig(api, previous, false)).kind, "refused"); }
-assert.deepEqual(config, { model_path: "/m.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
+assert.deepEqual(config, { preset_id: "p1", model_path: "/m.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
 const topCard = read("../src/components/home/TopCard.tsx");
 assert.match(topCard, /const decisionKey = checkKey\([^\n]*settingsRevision/, "a refused Start or save shows only until a Settings save");
 

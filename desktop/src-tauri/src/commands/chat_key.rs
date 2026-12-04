@@ -102,11 +102,11 @@ pub async fn copy_engine_key(app: AppHandle, state: State<'_, AppState>) -> Herd
         copy_key_with(read, own_key, |key| {
             app.clipboard()
                 .write_text(key)
-                .map_err(|_| HerdError::System("Herd could not use the clipboard.".into()))
+                .map_err(|_| HerdError::internal("Herd could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
         })
     })
     .await
-    .map_err(|e| HerdError::System(format!("key copy stopped: {e}")))?
+    .map_err(|e| HerdError::internal(format!("Key copy stopped: {e}. Try Copy API key again.")))?
 }
 
 #[cfg(test)]
@@ -132,15 +132,16 @@ mod tests {
         let own = copy_key_with(|| panic!("the key file is not read"), true, |_| panic!("nothing is written"));
         assert_eq!(own.unwrap(), CopyKeyStatus::OwnKey);
         let failed = copy_key_with(|| Ok(Some("synthetic-key-0123".into())), false, |_| {
-            Err(HerdError::System("Herd could not use the clipboard.".into()))
+            Err(HerdError::internal("Herd could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
         });
-        assert_eq!(failed.unwrap_err().detail(), "Herd could not use the clipboard.");
+        assert_eq!(failed.unwrap_err().detail(), "Herd could not use the clipboard. Check clipboard access and try Copy API key again.");
     }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn the_own_key_option_is_read_from_settings_then_the_launch() {
         let launch = |extra: Option<&str>| ServerConfig {
+            preset_id: None,
             model_path: "/m/a.gguf".into(),
             host: "127.0.0.1".into(),
             port: 8080,

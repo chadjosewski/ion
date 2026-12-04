@@ -47,6 +47,19 @@ root and rejects rooted or traversing tool paths. RADV's `AMD_VULKAN_ICD` overri
 is set only on Linux. Linux's existing parent-death handling and macOS's existing
 process path are unchanged.
 
+The draft-vocabulary diagnostic uses a separate child and a separate, parent-owned
+kill-on-close Job with a 256 MiB committed-memory limit. Native model inspection
+waits for a start message after Job assignment; trusted application startup
+precedes that assignment. The parent allows three seconds for the diagnostic,
+followed by at most two seconds for cleanup, and accepts only the fixed protocol
+with bounded output. Diagnostic modes dispatch before the launcher or desktop.
+
+This diagnostic is qualified only for the exact Windows x64 b12110 server and
+library bytes recorded with its native bridge. Other targets report unavailable.
+A vocabulary match does not establish model readiness, memory fit or admission.
+File locks cover comparison only; they do not protect a later engine launch.
+The diagnostic currently has no connection to launch admission or draft controls.
+
 ## Verification
 
 Run from `desktop/src-tauri/`:
