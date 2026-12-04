@@ -807,13 +807,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn archive_name_keeps_non_utf8_leaf_bytes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let name = archive_name(OsStr::from_bytes(b"store-\xff.json"), STAMP);
+        assert_eq!(
+            name.as_bytes(),
+            b"store-\xff.json.corrupt-20261203T123456Z"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn archive_keeps_non_utf8_leaf_bytes() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
 
         let f = Fixture::new();
         let active = f.dir.join(OsStr::from_bytes(b"store-\xff.json"));
-        fs::rename(&f.active, &active).unwrap();
+        if let Err(error) = fs::rename(&f.active, &active) {
+            #[cfg(target_os = "macos")]
+            if error.raw_os_error() == Some(libc::EILSEQ) {
+                eprintln!("filesystem does not support non-UTF-8 filenames");
+                return;
+            }
+            panic!("could not create non-UTF-8 fixture: {error}");
+        }
         let archive =
             recover_with(&active, OBSERVED, REPLACEMENT, STAMP, rename_noreplace).unwrap();
         assert_eq!(
