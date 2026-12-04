@@ -236,8 +236,10 @@ startup is skipped and the saved registration waits for the next login.
 Service-running status is separate from model/API readiness.
 
 The launcher waits up to 300 seconds for its configured model and engine, and
-writes `logs/autostart.log` beneath the platform's local `com.herd.app` data
-directory. macOS permits four total attempts, 60 seconds apart, with launchd
+writes the engine's output to `logs/autostart.log` beneath the platform's local
+`com.herd.app` data directory. Its own messages go to Herd's JSON log, in
+`~/Library/Logs/com.herd.app` on macOS and `$XDG_STATE_HOME/com.herd.app/logs`
+(or `~/.local/state/com.herd.app/logs`) on Linux. macOS permits four total attempts, 60 seconds apart, with launchd
 KeepAlive disabled. Stop, invalid configuration, refused binding, uncertain
 engine cleanup, a refusal before start (exit 6) and a stop by policy (exit 7)
 prevent retries; any other engine exit is reported as exit 1 and retried within

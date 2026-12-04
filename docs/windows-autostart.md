@@ -77,9 +77,9 @@ stop event in the signed-in session's namespace, named for the user's SID. Its
 access list grants only that user the right to signal it. Herd signals it and
 waits about 12 seconds; a status check that starts just before the 12 seconds
 are up may take up to 3 seconds more. A launcher stopped this way ends its
-engine, lets launch policy extensions finish their end-of-launch work, logs
-`[herd] Stop requested; launcher exiting with code N.` and exits with that
-code. The code is 0, unless the engine's cleanup cannot be confirmed within
+engine, lets launch policy extensions finish their end-of-launch work,
+records `Launcher stop requested.` in Herd's log and exits with the code
+below, which the `Launcher exited.` record carries. The code is 0, unless the engine's cleanup cannot be confirmed within
 five seconds (code 5) or the launch had already ended when the stop arrived
 (the code it would have exited with anyway, such as 1 after an engine
 failure). Every other `--serve-preset` launcher that the same user runs in
@@ -93,10 +93,10 @@ the same allowance of up to 3 seconds for a last status check, when:
 - the launcher is still running when the 12 seconds are up.
 
 If the task is still running when that wait is up, Herd reports an error
-and keeps the task binding. A launcher that cannot set up its stop event logs
-`[herd] Graceful stop unavailable; Stop task will end the launcher.` at start;
-Stop task then ends it through Task Scheduler. An ended launcher writes no
-exit line, and its extensions get no end-of-launch call. The task stays
+and keeps the task binding. A launcher that cannot set up its stop event records
+`Graceful launcher stop is unavailable.` in Herd's log at start; Stop task then
+ends it through Task Scheduler. An ended launcher writes no `Launcher exited.`
+record, and its extensions get no end-of-launch call. The task stays
 registered for the next sign-in. Starting another model or setup on Home
 while the task's server runs ends the task by Stop task first, once that
 launch's check admits it. The task then stays stopped until the next sign-in.
@@ -125,16 +125,29 @@ relocate user data.
 | Default settings and presets | `%APPDATA%\com.herd.app\settings.json` and `presets.json`, or the selected relocated files |
 | Task ownership record | `%LOCALAPPDATA%\com.herd.app\autostart.json` |
 | Saved task definition | `%LOCALAPPDATA%\com.herd.app\autostart-task.xml` |
-| Launcher and engine output | `%LOCALAPPDATA%\com.herd.app\logs\autostart.log` |
-| Previous launcher log | `autostart.1.log` in the same logs folder |
+| Engine output | `%LOCALAPPDATA%\com.herd.app\logs\autostart.log` |
+| Previous engine output | `autostart.1.log` in the same logs folder |
+| Herd's log, including the launcher's own messages | `herd.YYYY-MM-DD.jsonl` in the same logs folder, one file per UTC day |
 | Engine API key | `%LOCALAPPDATA%\com.herd.app\engine.key` by default |
 | Models and explicit engine binary | Existing configured locations; they are not bundled or relocated by the installer |
 
-The log appends launcher messages and engine output. At the next launcher
+`autostart.log` holds only the engine's own output. At the next launcher
 start, a current log larger than 10 MiB replaces the single previous log.
 This is rotation at startup, not a size limit on a running engine's output.
-Logs can contain local paths or model output; inspect them locally and redact
-private details before sharing. The Hugging Face token remains separate from
+Engine output can contain local paths or model output; inspect it locally and
+redact private details before sharing.
+
+Herd's log holds one JSON record per line, and Herd keeps the newest 14 daily
+files. Settings shows its folder. The launcher's messages go there: start,
+waits, refusals, retries, stops and the engine's numeric exit code or signal.
+A `Launch refused.` record names the check that refused the launch (`stage`),
+whether it names one launch policy extension as its source and the sources of the values
+involved, never the policy's own text or which extension. A refusal by the
+preset binding check or an occupied endpoint has its own message instead. The launch
+arguments record keeps a few reviewed option names, such as `--port` and
+`--ctx-size`, and each word's source, and writes every other word as
+`[redacted]`. Herd's log never holds an API key, a token, a prompt,
+a file path or engine output. The Hugging Face token remains separate from
 the engine API key and follows the [token settings guide](settings-and-paths.md#hugging-face-tokens).
 
 ## Upgrade and uninstall

@@ -123,7 +123,11 @@ fn mode(args: &[OsString]) -> Option<Mode> {
 /// fall through into an application window or settings access.
 pub(crate) fn dispatch() -> Option<i32> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let selected = mode(&args)?;
+    dispatch_args(&args)
+}
+
+pub(crate) fn dispatch_args(args: &[OsString]) -> Option<i32> {
+    let selected = mode(args)?;
     #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
     {
         Some(windows::dispatch(selected))

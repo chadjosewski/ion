@@ -8,6 +8,7 @@ pub mod launch_policy;
 mod launcher;
 #[cfg(windows)]
 mod launcher_stop;
+mod logging;
 mod net;
 mod model_context;
 mod paths;
@@ -31,12 +32,11 @@ pub fn run() {
 /// Runs Herd with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
-    if let Some(code) = engine::draft_vocab::dispatch() {
-        std::process::exit(code);
-    }
-    if let Some(code) = launcher::dispatch(&extensions) {
-        std::process::exit(code);
-    }
+    let mut guard = match startup(&extensions, engine::draft_vocab::dispatch) {
+        Ok(guard) => guard,
+        Err(code) => std::process::exit(code),
+    };
+    logging::event(tracing::Level::INFO, logging::Component::App, "Herd started.", None);
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -102,10 +102,37 @@ pub fn run_with(extensions: Extensions) {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Herd")
-        .run(|app, event| {
+        .run(move |app, event| {
             // The managed server must not outlive Herd.
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(commands::server::stop_on_exit(app));
+                logging::event(tracing::Level::INFO, logging::Component::App, "Herd shut down.", None);
+                drop(guard.take());
             }
         });
+}
+
+fn startup(
+    extensions: &Extensions,
+    diagnostic: impl FnOnce() -> Option<i32>,
+) -> Result<Option<logging::LogGuard>, i32> {
+    if let Some(code) = diagnostic() {
+        return Err(code);
+    }
+    let guard = logging::init(logging::LogOptions {
+        dir: logging::log_dir(),
+        stdout: false,
+        level: tracing::Level::INFO,
+    })
+    .ok();
+    if let Some(code) = launcher::dispatch(extensions) {
+        return Err(finish_launcher(code, guard));
+    }
+    Ok(guard)
+}
+
+fn finish_launcher(code: i32, guard: Option<logging::LogGuard>) -> i32 {
+    logging::launcher_exit(code);
+    drop(guard);
+    code
 }

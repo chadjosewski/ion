@@ -319,12 +319,13 @@ async function runEffect(answer) {
   const context = vm.createContext({
     pathsBusy: false, useAppStore: { getState: () => store },
     setSettings: () => {}, setError: () => {}, setEnv: () => {}, setPathError: () => {}, setRefreshFailed: () => {},
-    setAgent: () => {}, setPaths: () => {}, setSavedPaths: () => {},
+    setAgent: () => {}, setPaths: () => {}, setSavedPaths: () => {}, setLoggingStatus: () => {},
     setUnusedEngine: (value) => { state.unusedEngine = value; },
     setConfirmForget: (value) => { state.confirmForget = value; },
     setForgetError: (value) => { state.forgetError = value; },
     api: {
-      getSettings: resolved({}), getEnvironmentInfo: resolved({}), getAutostartStatus: resolved({}), getPaths: resolved({}),
+      getSettings: resolved({}), getEnvironmentInfo: resolved({ log_dir: "/fixture/logs", file_log: true }),
+      getAutostartStatus: resolved({}), getPaths: resolved({}),
       getUnusedEnginePath: async () => { state.asked += 1; return answer(); },
     },
   });

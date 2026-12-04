@@ -532,6 +532,8 @@ export interface EnvironmentInfo {
   presets_path: string;
   settings_path: string;
   app_version: string;
+  log_dir: string;
+  file_log: boolean;
 }
 
 export interface PathSettings {

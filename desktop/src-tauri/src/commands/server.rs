@@ -11,6 +11,8 @@ use tokio::process::Child;
 use tokio::sync::{oneshot, watch, Mutex};
 
 use crate::commands::server_log;
+use crate::logging::{self, Component, RefusalStage};
+use tracing::Level;
 use crate::commands::settings::{autostart_serving, AutostartServer};
 use crate::engine::launch::{ResolveMode, ResolveOptions};
 use crate::engine::{ActiveEngine, InferenceEngine, Readiness};
@@ -495,11 +497,21 @@ pub async fn start_server(
     let resolved = Arc::new(resolved?);
     // Also before the lock: providers may take up to PROVIDER_TIMEOUT.
     let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
-    let mut admitted = match pipeline::admit(&state.extensions, Arc::clone(&resolved), request).await {
+    let (verdict, stage) = pipeline::admit_with_stage(&state.extensions, Arc::clone(&resolved), request).await;
+    let mut admitted = match verdict {
         Verdict::Admitted(admitted) => admitted,
-        Verdict::Refused(decision) => return Ok(StartStatus::Refused { decision }),
-        Verdict::Failed(e) => return Err(e),
-        Verdict::PrepareTimedOut => return Err(HerdError::upstream(PREPARE_TIMED_OUT.into(), true)),
+        Verdict::Refused(decision) => {
+            logging::launch_refused(Component::Server, None, "Server launch refused.", stage, Some(&decision));
+            return Ok(StartStatus::Refused { decision });
+        }
+        Verdict::Failed(e) => {
+            logging::event(Level::ERROR, Component::Server, "Server launch could not be prepared.", None);
+            return Err(e);
+        }
+        Verdict::PrepareTimedOut => {
+            logging::event(Level::ERROR, Component::Server, "Server launch preparation timed out.", None);
+            return Err(HerdError::upstream(PREPARE_TIMED_OUT.into(), true));
+        }
     };
 
     // Held until the handle is in place, so the exit watcher always finds it.
@@ -522,12 +534,19 @@ pub async fn start_server(
     }
     admitted.set_stdio(None, Stdio::piped(), Stdio::piped());
     let launch = admitted.launch();
+    logging::launch_arguments(Component::Server, None, &launch.record.args);
     let decision = admitted.decision().clone();
     use crate::launch_policy::lifecycle::{self, StartError};
     let mut child = match lifecycle::start(&state.extensions, admitted).await {
         Ok(child) => child,
-        Err(StartError::Refused(decision)) => return Ok(StartStatus::Refused { decision }),
-        Err(StartError::Process(error)) => return Err(engine_start_error(&resolved.program, error)),
+        Err(StartError::Refused(decision)) => {
+            logging::launch_refused(Component::Server, None, "Server launch refused.", RefusalStage::Start, Some(&decision));
+            return Ok(StartStatus::Refused { decision });
+        }
+        Err(StartError::Process(error)) => {
+            logging::event(Level::ERROR, Component::Server, "Server process could not be started.", None);
+            return Err(engine_start_error(&resolved.program, error));
+        }
     };
 
     // Capture streams for background readers.
@@ -573,6 +592,7 @@ pub async fn start_server(
         exited,
     });
     let _ = app.emit("server://started", slot.snapshot());
+    logging::event(Level::INFO, Component::Server, "Server started.", Some(id));
     server_log::push(&app, server_log::herd_event(Some(id), "server process started"));
     if let Some(advanced) = config.advanced.as_deref() {
         if let Ok(fields) = serde_json::to_string(advanced) {
@@ -741,7 +761,7 @@ pub(crate) fn save_gate(
         Err(_) => {
             // A preparation error can contain paths or credentials. Keep the
             // diagnostic fixed; a failed check is never a refusal to save.
-            eprintln!("[herd] Could not check launch policy while saving; save continues. Run Check again before starting.");
+            logging::event(Level::WARN, Component::Server, "Could not check launch policy while saving.", None);
             Ok(None)
         }
     }
@@ -1034,11 +1054,8 @@ pub async fn stop_on_exit(app: &AppHandle) {
     .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => eprintln!("herd: {e}"),
-        Err(_) => eprintln!(
-            "herd: gave up stopping the server after {} s",
-            EXIT_STOP_BUDGET.as_secs()
-        ),
+        Ok(Err(_)) => logging::event(Level::WARN, Component::Server, "Server shutdown failed.", None),
+        Err(_) => logging::event(Level::WARN, Component::Server, "Server shutdown timed out.", None),
     }
 }
 
@@ -1110,6 +1127,7 @@ async fn stop_with(app: &AppHandle, state: &AppState, request: StopRequest) -> H
         return Ok(());
     }
     emit_stopping(app, &slot);
+    logging::event(Level::ERROR, Component::Server, "Server stop could not be confirmed.", Some(ticket.id));
     Err(HerdError::conflict(message))
 }
 
@@ -1163,10 +1181,12 @@ fn spawn_exit_watcher(
         // server's `started` from overtaking this `exited`.
         let mut slot = slot.lock().await;
         let stop_requested = slot.finish(id) == Some(ServerPhase::Stopping);
-        if let Some(end) = &end {
-            end.signal();
-        }
-        let _ = exited_tx.send(true);
+        record_server_exit(id, status, code, signal, stop_requested, || {
+            if let Some(end) = &end {
+                end.signal();
+            }
+            let _ = exited_tx.send(true);
+        });
         let exit = ExitEvent {
             id,
             code,
@@ -1179,6 +1199,31 @@ fn spawn_exit_watcher(
             server_log::push(&app, server_log::herd_event(Some(id), &line));
         }
     });
+}
+
+/// Records how a server ended, then runs `announce`, which ends its watches
+/// and releases `stop_with`. The records must come first: on quit,
+/// `stop_on_exit` returns once `exited` flips and Herd then drops its log
+/// guard, which discards any record written after that.
+fn record_server_exit(
+    id: u64,
+    status: Option<std::process::ExitStatus>,
+    code: Option<i32>,
+    signal: Option<i32>,
+    stop_requested: bool,
+    announce: impl FnOnce(),
+) {
+    if status.is_some() {
+        logging::engine_exit(Component::Server, Some(id), code, signal);
+    } else {
+        logging::event(Level::WARN, Component::Server, "Server exit status was unavailable.", Some(id));
+    }
+    if stop_requested {
+        logging::event(Level::INFO, Component::Server, "Server stopped.", Some(id));
+    } else if status.is_some_and(|status| !status.success()) {
+        logging::event(Level::WARN, Component::Server, "Server exited unsuccessfully.", Some(id));
+    }
+    announce();
 }
 
 /// Herd's log lines for an exit: how it ended, then who stopped it when a stop reason is recorded.
@@ -1365,16 +1410,19 @@ fn spawn_readiness_probe(
                 let mut slot = slot.lock().await;
                 if slot.mark_ready(id) {
                     let _ = app.emit("server://ready", slot.snapshot());
+                    logging::event(Level::INFO, Component::Server, "Server ready.", Some(id));
                     server_log::push(&app, server_log::herd_event(Some(id), "server ready"));
                 }
             }
             ReadyEnd::Failed => {
+                logging::event(Level::WARN, Component::Server, "Server readiness failed.", Some(id));
                 let reason = crate::launch_policy::decision::engine_cannot_serve();
                 let _ = stop_with(&app, &app.state::<AppState>(), StopRequest::Policy { id, reason }).await;
             }
             ReadyEnd::GaveUp | ReadyEnd::ClientUnavailable => {
                 let slot = slot.lock().await;
                 if let Some(event) = readiness_failure_event(&end, id, &slot) {
+                    logging::event(Level::WARN, Component::Server, "Server readiness could not be confirmed.", Some(id));
                     server_log::push(&app, event);
                 }
             }
@@ -1688,6 +1736,49 @@ fn engine_start_error(program: &std::path::Path, error: std::io::Error) -> HerdE
 
 #[cfg(test)]
 mod tests {
+    /// Quit drops the log guard as soon as `exited` flips, so every exit
+    /// record must already be written when the exit is announced.
+    #[test]
+    fn exit_records_are_written_before_the_exit_is_announced() {
+        use crate::commands::models::test_dirs::TempDir;
+        use crate::logging::tests::{test_events, test_logs};
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        #[cfg(unix)]
+        let exited_23 = std::process::ExitStatus::from_raw(23 << 8);
+        #[cfg(windows)]
+        let exited_23 = std::process::ExitStatus::from_raw(23);
+        let succeeded = std::process::ExitStatus::from_raw(0);
+        let cases: [(_, _, _, &[&str]); 3] = [
+            (Some(exited_23), Some(23), false, &["Engine exited.", "Server exited unsuccessfully."]),
+            (Some(succeeded), Some(0), true, &["Engine exited.", "Server stopped."]),
+            (None, None, false, &["Server exit status was unavailable."]),
+        ];
+        for (index, (status, code, stop_requested, expected)) in cases.into_iter().enumerate() {
+            let dir = TempDir::new("fr13-server-exit-records");
+            let _logs = test_logs(dir.path());
+            let id = 40 + index as u64;
+            let (exited_tx, exited) = tokio::sync::watch::channel(false);
+            let mut announced = false;
+            super::record_server_exit(id, status, code, None, stop_requested, || {
+                let events = test_events(dir.path());
+                let messages: Vec<_> = events.iter().map(|event| event["message"].as_str().unwrap()).collect();
+                assert_eq!(messages, expected);
+                assert!(events.iter().all(|event| event["server_id"] == id && event["component"] == "server"));
+                if let Some(code) = code {
+                    assert_eq!(events[0]["fields"]["exit_code"], code);
+                }
+                let _ = exited_tx.send(true);
+                announced = true;
+            });
+            assert!(announced && *exited.borrow());
+            assert_eq!(test_events(dir.path()).len(), expected.len());
+        }
+    }
+
     #[tokio::test]
     async fn fr10_final_missing_spawn_executable_is_dependency() {
         use crate::launch_policy::{lifecycle, pipeline::Admitted, Extensions};

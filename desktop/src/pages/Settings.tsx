@@ -34,6 +34,10 @@ import { useAppStore } from "../store/appStore";
 export function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
+  // Logging lasts for the session, including across path changes. Undefined
+  // means the first environment read is pending, and null means it failed,
+  // so the status is unknown: the same path read can fail while logging works.
+  const [loggingStatus, setLoggingStatus] = useState<Pick<EnvironmentInfo, "log_dir" | "file_log"> | null>();
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -123,8 +127,19 @@ export function Settings() {
     const valid = () => current && revision === useAppStore.getState().pathsRevision;
     api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
       .catch((e) => { if (valid()) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
-    api.getEnvironmentInfo().then((e) => { if (valid()) setEnv(e); })
-      .catch((e) => { if (valid()) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); setRefreshFailed(true); } });
+    api.getEnvironmentInfo().then((environment) => {
+      if (valid()) {
+        setEnv(environment);
+        setLoggingStatus({ log_dir: environment.log_dir, file_log: environment.file_log });
+      }
+    })
+      .catch((e) => {
+        if (valid()) {
+          setLoggingStatus((previous) => previous ?? null);
+          setPathError(formatError(e, "Herd could not complete the path action. Try again."));
+          setRefreshFailed(true);
+        }
+      });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
       .catch((e) => { if (current) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
     api.getPaths().then((p) => {
@@ -204,8 +219,14 @@ export function Settings() {
     ]);
     if (revision !== useAppStore.getState().pathsRevision) return;
     const problems: string[] = [];
-    if (environment.status === "fulfilled") setEnv(environment.value);
-    else problems.push(`environment: ${formatError(environment.reason, "Could not refresh the environment. Try again.")}`);
+    if (environment.status === "fulfilled") {
+      const { log_dir, file_log } = environment.value;
+      setEnv(environment.value);
+      setLoggingStatus({ log_dir, file_log });
+    } else {
+      setLoggingStatus((previous) => previous ?? null);
+      problems.push(`environment: ${formatError(environment.reason, "Could not refresh the environment. Try again.")}`);
+    }
     if (persisted.status === "fulfilled") {
       setSettings((draft) => draft
         ? { ...draft, llama_server_path: persisted.value.llama_server_path }
@@ -884,6 +905,18 @@ export function Settings() {
           {pathNote && <div className="text-xs text-cyan-300 mt-3" role="status">{pathNote}</div>}
           {(refreshFailed || (!paths && pathError)) && <button disabled={pathsBusy} onClick={retryPathRefresh}
             className="text-xs text-sky-400 hover:text-sky-300 mt-2 disabled:opacity-50">Retry refresh</button>}
+          <div className="mt-4 border-t border-zinc-800/60 pt-3 space-y-1">
+            {loggingStatus?.log_dir ? (
+              <dl>
+                <dt className="text-[11px] text-zinc-400">Log folder</dt>
+                <dd className="text-xs text-zinc-300 mono break-all select-text">{loggingStatus.log_dir}</dd>
+              </dl>
+            ) : <div className="text-xs text-zinc-500">{loggingStatus === undefined ? "Loading log folder…"
+              : loggingStatus === null ? "Log folder status could not be read." : "Log folder unavailable."}</div>}
+            {loggingStatus?.file_log === false && (
+              <div className="text-[11px] text-orange-400" role="status">File logging is unavailable for this session.</div>
+            )}
+          </div>
         </div>
 
         {/* Hugging Face */}

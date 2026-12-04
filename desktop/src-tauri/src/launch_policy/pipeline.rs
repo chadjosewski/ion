@@ -30,6 +30,7 @@ use crate::engine::launch::{
     NO_OPTION_LIST,
 };
 use crate::net::validate_prepared_command;
+use crate::logging::RefusalStage;
 use crate::HerdError;
 
 // Only the tests name these; they reach them through `use super::*`.
@@ -554,9 +555,25 @@ impl Admitted {
     }
 }
 
-/// `admit_by`, waiting for providers up to `PROVIDER_TIMEOUT` from now.
-pub(crate) async fn admit(ext: &Extensions, resolved: Arc<Resolved>, request: Request) -> Verdict {
-    admit_by(ext, resolved, request, Instant::now() + PROVIDER_TIMEOUT).await
+/// Admits `request`, waiting for providers up to `PROVIDER_TIMEOUT` from
+/// now, and names the check that refused, for Herd's log.
+pub(crate) async fn admit_with_stage(
+    ext: &Extensions,
+    resolved: Arc<Resolved>,
+    request: Request,
+) -> (Verdict, RefusalStage) {
+    admit_staged(ext, resolved, request, Instant::now() + PROVIDER_TIMEOUT).await
+}
+
+/// `admit_staged` without the stage.
+#[cfg(test)]
+pub(crate) async fn admit_by(
+    ext: &Extensions,
+    resolved: Arc<Resolved>,
+    request: Request,
+    deadline: Instant,
+) -> Verdict {
+    admit_staged(ext, resolved, request, deadline).await.0
 }
 
 /// Admits `request`'s launch, resolved as `resolved`, or says why it does
@@ -566,21 +583,32 @@ pub(crate) async fn admit(ext: &Extensions, resolved: Arc<Resolved>, request: Re
 /// Herd cannot apply refuses; the final command passes Herd's key check
 /// within `PREPARE_TIMEOUT`; the admission providers decide on the final
 /// launch. Providers are waited for until `deadline`, which their views
-/// carry.
-pub(crate) async fn admit_by(
+/// carry. The stage names the check that refused; it is `Admission` when
+/// nothing was refused.
+pub(crate) async fn admit_staged(
+    ext: &Extensions,
+    resolved: Arc<Resolved>,
+    request: Request,
+    deadline: Instant,
+) -> (Verdict, RefusalStage) {
+    // Registration comes first, as in check_config: the policy would call a
+    // required provider that failed registration missing from the build.
+    if let Some(problem) = ext.problems.first() {
+        return (Verdict::Refused(registration_problem(problem)), RefusalStage::Registration);
+    }
+    if let Some(refusal) = machine_policy::refusal(ext).await {
+        return (Verdict::Refused(refusal), RefusalStage::MachinePolicy);
+    }
+    (admit_after_policy(ext, resolved, request, deadline).await, RefusalStage::Admission)
+}
+
+/// The proposal, key-check and admission steps of `admit_staged`.
+async fn admit_after_policy(
     ext: &Extensions,
     resolved: Arc<Resolved>,
     request: Request,
     deadline: Instant,
 ) -> Verdict {
-    // Registration comes first, as in check_config: the policy would call a
-    // required provider that failed registration missing from the build.
-    if let Some(problem) = ext.problems.first() {
-        return Verdict::Refused(registration_problem(problem));
-    }
-    if let Some(refusal) = machine_policy::refusal(ext).await {
-        return Verdict::Refused(refusal);
-    }
     let Proposed { prepared, view: launch, .. } = match proposed_launch(ext, &resolved, &request, deadline).await {
         Ok(proposed) => proposed,
         Err(refusal) => return Verdict::Refused(refusal),
@@ -997,7 +1025,9 @@ pub(crate) mod tests {
         let by = || Instant::now() + Duration::from_millis(200);
         for ext in [ext(Fixed("example.deny", Decision::refuse("No."))), ext(Panics), ext(Fixed("example.bad", Decision::refuse(""))), ext(Slow(Duration::from_secs(2))),
             ext(Fixed("example.bad", Decision::admit_watched(""))).with_watch(Arc::new(Quiet))] {
-            assert!(matches!(admit_by(&ext, resolved.clone(), request(), by()).await, Verdict::Refused(_)));
+            let (verdict, stage) = admit_staged(&ext, resolved.clone(), request(), by()).await;
+            assert!(matches!(verdict, Verdict::Refused(_)));
+            assert!(matches!(stage, RefusalStage::Admission), "{stage:?}");
         }
         let Verdict::Admitted(admitted) = admit_by(&Extensions::none().without_machine_policy(), resolved, request(), by()).await else { panic!("expected a token") };
         assert!(admitted.decision() == &Decision::admit() && admitted.launch().record.argv().iter().any(|w| w == "--model"));
@@ -1098,11 +1128,13 @@ pub(crate) mod tests {
         let resolved = Arc::new(resolved);
         let mut request = start_request();
         request.config.host = "0.0.0.0".into();
-        let verdict = admit_by(&ext, resolved.clone(), request.clone(), Instant::now() + Duration::from_secs(5)).await;
+        let (verdict, stage) = admit_staged(&ext, resolved.clone(), request.clone(), Instant::now() + Duration::from_secs(5)).await;
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline == "Synthetic machine policy refusal."));
+        assert!(matches!(stage, RefusalStage::MachinePolicy), "{stage:?}");
         assert!(seen.lock().unwrap().is_empty(), "machine policy must run before providers");
-        let verdict = admit_by(&ext.without_machine_policy(), resolved, request, Instant::now() + Duration::from_secs(5)).await;
+        let (verdict, stage) = admit_staged(&ext.without_machine_policy(), resolved, request, Instant::now() + Duration::from_secs(5)).await;
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("cannot apply")), "proposal rejection must precede authentication and token issuance");
+        assert!(matches!(stage, RefusalStage::Admission), "{stage:?}");
         assert_eq!(*seen.lock().unwrap(), ["advisor"]);
     }
 

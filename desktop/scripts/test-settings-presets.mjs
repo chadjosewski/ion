@@ -115,16 +115,18 @@ const refreshSource = ts.transpileModule(`(${pathRefreshes[0].getText(source)})`
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 for (const committed of [true, false]) {
-  const view = { failed: false, error: null, note: null };
+  const view = { loggingStatus: undefined, failed: false, error: null, note: null };
   const api = Object.fromEntries(["getEnvironmentInfo", "getSettings", "listModels", "listPresets"].map(method =>
     [method, () => Promise.reject({ error: { code: "internal", message: `${method} failed. Try again.`, retryable: false } })]));
   const refresh = vm.runInNewContext(refreshSource, {
     api, formatError, useAppStore: { getState: () => ({ pathsRevision: 1 }) },
+    setLoggingStatus: update => { view.loggingStatus = update(view.loggingStatus); },
     setRefreshFailed: value => { view.failed = value; },
     setPathError: value => { view.error = value; },
     setPathNote: value => { view.note = value; },
   });
   await refresh(1, "", committed);
+  assert.equal(view.loggingStatus, null);
   assert.equal(view.failed, true);
   for (const method of Object.keys(api)) assert.ok(view.error.includes(`${method} failed. Try again.`));
   assert.ok(!view.error.includes("[object Object]"));

@@ -500,14 +500,16 @@ mod tests {
     }
     #[tokio::test]
     async fn a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly() {
-        use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
+        use crate::launch_policy::pipeline::{admit_staged, Request, Verdict};
+        use crate::logging::RefusalStage;
         let ext = Extensions { machine_policy: Some(requires_example_policy), ..Extensions::none().with_admission(std::sync::Arc::new(TooNew)) };
         assert!(ext.problems.len() == 1 && requires_example_policy(&ext.extension_ids()).is_some(), "both problems are present");
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let verdict = admit_by(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
+        let (verdict, stage) = admit_staged(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
         assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("registered incorrectly")), "Start");
+        assert!(matches!(stage, RefusalStage::Registration), "{stage:?}");
         let check = crate::commands::server::check_config(&ext, config, Purpose::Check, None).await.unwrap();
         assert!(check.headline.contains("registered incorrectly"), "Check: {check:?}");
     }

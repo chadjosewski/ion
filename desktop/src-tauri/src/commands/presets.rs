@@ -277,14 +277,14 @@ pub(crate) fn load_store_at(path: &Path, allow_missing: bool) -> HerdResult<Pres
 }
 
 /// The caller holds the storage mutex for location selection and recovery.
-fn load_store_recovering_at(path: &Path, allow_missing: bool) -> HerdResult<PresetStore> {
+fn load_store_recovering_at(path: &Path, allow_missing: bool, recovered: &mut bool) -> HerdResult<PresetStore> {
     let Some(contents) = read_store_bytes(path, allow_missing)? else { return Ok(PresetStore::default()) };
     if let Ok(store) = decode_store_at(path, &contents, allow_missing) {
         return Ok(store);
     }
     let replacement = encode_store_at(path, &PresetStore::default())?;
-    let archive = crate::paths::recovery::recover_at(path, &contents, &replacement)?;
-    eprintln!("[herd] Archived corrupt presets at {}", archive.display());
+    crate::paths::recovery::recover_at(path, &contents, &replacement)?;
+    *recovered = true;
     load_store_at(path, allow_missing)
 }
 
@@ -297,18 +297,54 @@ fn save_store_at(path: &Path, store: &PresetStore) -> HerdResult<()> {
     crate::paths::atomic_write(path, &encode_store_at(path, store)?)
 }
 
+fn with_preset_storage<T>(operation: impl FnOnce(&mut bool) -> HerdResult<T>) -> HerdResult<T> {
+    let mut recovered = false;
+    let result = {
+        let _storage = crate::paths::storage_mutex()
+            .lock()
+            .map_err(|_| HerdError::internal("Preset storage is unavailable. Restart Herd and try again.".into()))?;
+        operation(&mut recovered)
+    };
+    if recovered {
+        crate::logging::event(
+            tracing::Level::WARN, crate::logging::Component::Presets, "Recovered corrupt presets.", None,
+        );
+    }
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_records_a_static_presets_warning() {
+    use crate::commands::models::test_dirs::TempDir;
+    use crate::logging::tests::{test_events, test_logs};
+
+    let temp = TempDir::new("fr13-presets-recovery");
+    let logs = temp.path().join("logs");
+    let _logs = test_logs(&logs);
+    let presets = temp.path().join("presets-private-name.json");
+    std::fs::write(&presets, b"{invalid private-presets-content").unwrap();
+    for _ in 0..2 {
+        with_preset_storage(|recovered| load_store_recovering_at(&presets, false, recovered)).unwrap();
+    }
+    let events = test_events(&logs);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["message"], "Recovered corrupt presets.");
+    assert_eq!(events[0]["component"], "presets");
+    assert!(!events[0].to_string().contains("private"));
+}
+
 fn mutate_store<T>(
     location: impl FnOnce() -> HerdResult<(PathBuf, bool)>,
     update: impl FnOnce(&mut PresetStore) -> HerdResult<T>,
 ) -> HerdResult<T> {
-    let _storage = crate::paths::storage_mutex()
-        .lock()
-        .map_err(|_| HerdError::internal("Preset storage is unavailable. Restart Herd and try again.".into()))?;
-    let (path, allow_missing) = location()?;
-    let mut store = load_store_recovering_at(&path, allow_missing)?;
-    let result = update(&mut store)?;
-    save_store_at(&path, &store)?;
-    Ok(result)
+    with_preset_storage(|recovered| {
+        let (path, allow_missing) = location()?;
+        let mut store = load_store_recovering_at(&path, allow_missing, recovered)?;
+        let result = update(&mut store)?;
+        save_store_at(&path, &store)?;
+        Ok(result)
+    })
 }
 
 /// Settings uses this on a blocking worker; it owns the same lock as preset CRUD.
@@ -449,11 +485,10 @@ pub async fn list_presets() -> HerdResult<PresetStore> {
 }
 
 fn list_presets_recovering_sync() -> HerdResult<PresetStore> {
-    let _storage = crate::paths::storage_mutex()
-        .lock()
-        .map_err(|_| HerdError::internal("Preset storage is unavailable. Restart Herd and try again.".into()))?;
-    let (path, allow_missing) = store_location()?;
-    load_store_recovering_at(&path, allow_missing)
+    with_preset_storage(|recovered| {
+        let (path, allow_missing) = store_location()?;
+        load_store_recovering_at(&path, allow_missing, recovered)
+    })
 }
 
 /// Unattended startup and diagnostics only read the preset store.
@@ -891,7 +926,7 @@ mod tests {
         let path = dir.path().join("presets.json");
         let list = |allow_missing| {
             let _storage = crate::paths::storage_mutex().lock().unwrap();
-            load_store_recovering_at(&path, allow_missing)
+            load_store_recovering_at(&path, allow_missing, &mut false)
         };
         let blank = b" \t\n";
         fs::write(&path, blank).unwrap();
