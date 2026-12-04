@@ -3,7 +3,7 @@ patches/**/*.patch text eol=lf -whitespace
 # Technical-contract hashes identify portable LF content.
 docs/sdd/*.md text eol=lf
 # Pinned upstream inputs are verified by exact SHA-256, including line endings.
-desktop/src-tauri/native/draft-vocab/include/*.h text eol=lf
-desktop/src-tauri/native/draft-vocab/LICENSE.llama.cpp text eol=lf
+desktop/crates/herd-core/native/draft-vocab/include/*.h text eol=lf
+desktop/crates/herd-core/native/draft-vocab/LICENSE.llama.cpp text eol=lf
 # Golden characterisation files are compared byte for byte.
 desktop/golden/** eol=lf

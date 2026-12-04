@@ -1,57 +1,24 @@
+// The moved core modules that ipc/ and tauri_sink.rs use, under their old
+// crate paths.
 #[doc(hidden)]
-pub mod commands;
-#[doc(hidden)]
-pub mod engine;
-#[cfg(any(windows, target_os = "linux"))]
-#[doc(hidden)]
-pub mod engine_key;
-#[doc(hidden)]
-pub mod error;
-#[doc(hidden)]
-pub mod events;
-#[cfg(test)]
-mod golden_tests;
-#[doc(hidden)]
-pub mod hf_auth;
+pub use herd_core::{commands, engine, events, hf_auth, logging, paths, state};
 mod ipc;
-pub mod launch_policy;
-#[doc(hidden)]
-pub mod launcher;
-#[cfg(windows)]
-#[doc(hidden)]
-pub mod launcher_stop;
-#[doc(hidden)]
-pub mod logging;
-#[doc(hidden)]
-pub mod net;
-#[doc(hidden)]
-pub mod model_context;
-#[doc(hidden)]
-pub mod paths;
-#[doc(hidden)]
-pub mod process;
-#[doc(hidden)]
-pub mod state;
-#[cfg(any(windows, test))]
-#[doc(hidden)]
-pub mod task;
+pub use herd_core::launch_policy;
 mod tauri_sink;
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-#[doc(hidden)]
-pub mod unix_autostart;
 
-// The hidden reexports are for tests/lifecycle.rs: exactly the core items it drives.
+// Crate-root reexports of core items: ipc/ uses AppState, HerdError and
+// HerdResult, and the rest keep herd_lib's surface as it was before the move.
+pub use herd_core::launch_policy::Extensions;
 #[doc(hidden)]
-pub use commands::server::{get_server_state, start_server, stop_server, StartStatus};
+pub use herd_core::AppState;
 #[doc(hidden)]
-pub use error::{HerdError, HerdResult};
+pub use herd_core::DataRoot;
 #[doc(hidden)]
-pub use events::{EventSink, HerdEvent};
-pub use launch_policy::Extensions;
+pub use herd_core::{get_server_state, start_server, stop_server, StartStatus};
 #[doc(hidden)]
-pub use paths::DataRoot;
+pub use herd_core::{EventSink, HerdEvent};
 #[doc(hidden)]
-pub use state::AppState;
+pub use herd_core::{HerdError, HerdResult};
 
 /// Runs Herd without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -62,10 +29,11 @@ pub fn run() {
 /// Runs Herd with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
-    let mut guard = match launcher::startup(&extensions, engine::draft_vocab::dispatch) {
-        Ok(guard) => guard,
-        Err(code) => std::process::exit(code),
-    };
+    let mut guard =
+        match herd_core::launcher::startup(&extensions, herd_core::engine::draft_vocab::dispatch) {
+            Ok(guard) => guard,
+            Err(code) => std::process::exit(code),
+        };
     logging::event(tracing::Level::INFO, logging::Component::App, "Herd started.", None);
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())

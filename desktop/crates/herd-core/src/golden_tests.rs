@@ -29,16 +29,16 @@ macro_rules! golden {
     ($name:literal) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../golden/events/",
+            "/../../golden/events/",
             $name
         ))
     };
 }
 
-/// The event inventory, read through the same `/../golden/` prefix.
+/// The event inventory, read through the same `/../../golden/` prefix.
 const EVENT_INVENTORY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../golden/event-inventory.json"
+    "/../../golden/event-inventory.json"
 ));
 
 /// `value` serializes to the pretty golden's value and, byte for byte, to

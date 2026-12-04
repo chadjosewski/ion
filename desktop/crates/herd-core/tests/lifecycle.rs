@@ -375,8 +375,8 @@ mod scenario {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use herd_lib::launch_policy::ServerConfig;
-    use herd_lib::{
+    use herd_core::launch_policy::ServerConfig;
+    use herd_core::{
         get_server_state, start_server, stop_server, AppState, DataRoot, EventSink, Extensions,
         HerdError, HerdEvent, HerdResult, StartStatus,
     };

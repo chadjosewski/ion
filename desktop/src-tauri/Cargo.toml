@@ -10,41 +10,13 @@ rust-version = "1.88"
 name = "herd_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-[[test]]
-name = "lifecycle"
-path = "tests/lifecycle.rs"
-harness = false
-
 [build-dependencies]
-cc = "=1.2.60"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
 tauri-plugin-clipboard-manager = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+herd-core = { path = "../crates/herd-core" }
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
-sysinfo = "0.32"
-thiserror = "2"
-dirs = "5"
-futures-util = "0.3"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "json", "env-filter"] }
-tracing-appender = "=0.2.5"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# tests/lifecycle.rs checks the engine pid with OpenProcess, GetExitCodeProcess and CloseHandle.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }

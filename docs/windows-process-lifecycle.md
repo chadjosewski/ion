@@ -66,7 +66,7 @@ Run from `desktop/`:
 
 ```powershell
 cargo test --locked --workspace
-cargo test --locked -p herd --lib process:: -- --nocapture
+cargo test --locked -p herd-core --lib process:: -- --nocapture
 ```
 
 The Windows tests use short-lived fixtures, real process handles and bounded

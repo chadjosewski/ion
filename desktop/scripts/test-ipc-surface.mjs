@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 // Rust sources to read, relative to desktop/. A trailing /** takes every .rs
 // file below that folder.
-const SOURCES = ["src-tauri/src/**"];
+const SOURCES = ["src-tauri/src/**", "crates/herd-core/src/**"];
 // Parameters Tauri fills in itself; they are not IPC arguments.
 const INJECTED = new Set(["State", "AppHandle", "Window", "WebviewWindow"]);
 
