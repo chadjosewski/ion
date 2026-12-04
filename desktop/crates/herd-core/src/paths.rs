@@ -1,10 +1,13 @@
 //! Path overrides live at the fixed legacy config location. Callers serialize
 //! path changes, settings/preset writes and download admission with STORAGE.
 //! Getters deliberately do not lock, so a guarded mutation may call them.
+//! Settings and preset writers also hold a cross-process store lock
+//! (`store_lock`) across each read-modify-write.
 mod data_root;
 pub(crate) mod recovery;
 #[cfg(test)]
 pub(crate) mod root_tests;
+pub(crate) mod store_lock;
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};

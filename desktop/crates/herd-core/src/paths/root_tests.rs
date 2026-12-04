@@ -178,6 +178,7 @@ fn routed_storage_runs_with_known_folders_denied() {
     let mut expected = vec![
         "child-done",
         "config/presets.json",
+        "config/presets.lock",
         "local/policy-stop.json",
     ];
     if cfg!(any(windows, target_os = "linux")) {
