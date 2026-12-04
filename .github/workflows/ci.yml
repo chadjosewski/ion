@@ -117,6 +117,12 @@ jobs:
         working-directory: desktop
         run: cargo test --locked --workspace
 
+      # herd-core on its own resolves narrower features than the workspace
+      # does; this checks that it still builds and passes alone.
+      - name: cargo test --locked -p herd-core
+        working-directory: desktop
+        run: cargo test --locked -p herd-core
+
       # The conformance script needs Python 3.11 or later: older
       # datetime.fromisoformat rejects the nanosecond timestamps the launcher
       # writes, and ubuntu-22.04's python3 is 3.10. macOS keeps its image's
@@ -138,3 +144,7 @@ jobs:
       - name: cargo clippy --locked --workspace
         working-directory: desktop
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: cargo clippy --locked -p herd-core
+        working-directory: desktop
+        run: cargo clippy --locked -p herd-core --all-targets -- -D warnings

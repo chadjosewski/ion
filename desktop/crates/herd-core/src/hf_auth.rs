@@ -126,7 +126,7 @@ fn status_for(input: &Inputs) -> HerdResult<AuthStatus> {
     })
 }
 
-pub fn resolve_token() -> HerdResult<Option<String>> {
+pub(crate) fn resolve_token() -> HerdResult<Option<String>> {
     let _guard = lock()?;
     resolve(&current_inputs()?)
 }
