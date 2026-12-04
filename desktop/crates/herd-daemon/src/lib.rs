@@ -5,6 +5,9 @@
 //! listener before MS-4.
 
 use std::io::Write;
+use std::process::ExitCode;
+
+use herd_core::launch_policy::Extensions;
 
 /// The exit status of a refused invocation.
 pub const EXIT_REFUSED: i32 = 2;
@@ -19,14 +22,32 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 Err(_) => 1,
             }
         }
-        _ => {
-            let _ = writeln!(
-                err,
-                "herd-daemon: this build does not serve; the daemon serves from MS-4 onward"
-            );
-            EXIT_REFUSED
-        }
+        _ => refuse(err),
     }
+}
+
+/// Serves with the launch policy providers in `extensions`: the daemon
+/// composition root's entry point.
+///
+/// Before MS-4 it builds no listener and no core state, and refuses with
+/// exit status 2 (SDD-03 FR-3).
+///
+/// Note for MS-2: before serving, this entry must also call
+/// `herd_core::engine::draft_vocab::dispatch`, as the desktop `startup` does.
+pub fn serve_with(extensions: Extensions) -> ExitCode {
+    ExitCode::from(serve_status(extensions, &mut std::io::stderr().lock()))
+}
+
+fn serve_status(_extensions: Extensions, err: &mut dyn Write) -> u8 {
+    refuse(err) as u8
+}
+
+fn refuse(err: &mut dyn Write) -> i32 {
+    let _ = writeln!(
+        err,
+        "herd-daemon: this build does not serve; the daemon serves from MS-4 onward"
+    );
+    EXIT_REFUSED
 }
 
 #[cfg(test)]
@@ -57,6 +78,19 @@ mod tests {
         let (status, out, err) = invoke(&["serve"]);
         assert_eq!(status, EXIT_REFUSED);
         assert_eq!(out, "");
+        assert!(err.contains("does not serve"), "{err}");
+    }
+
+    #[test]
+    fn serve_with_refuses_with_exit_2_and_builds_no_core_state() {
+        // serve_with constructs no AppState before MS-2; any known-folder
+        // lookup in this process would panic instead of touching the
+        // user's folders.
+        std::env::set_var("HERD_DENY_KNOWN_FOLDERS", "1");
+        let mut err = Vec::new();
+        let status = serve_status(Extensions::none(), &mut err);
+        assert_eq!(i32::from(status), EXIT_REFUSED);
+        let err = String::from_utf8(err).unwrap();
         assert!(err.contains("does not serve"), "{err}");
     }
 

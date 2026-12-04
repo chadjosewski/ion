@@ -64,7 +64,7 @@ Herd (Tauri desktop app)
                      engine subprocess → http://localhost:8080/v1
 ```
 
-The `InferenceEngine` abstraction (`desktop/src-tauri/src/engine/`) is the seam for new engines; vLLM is next.
+The `InferenceEngine` abstraction (`desktop/crates/herd-core/src/engine/`) is the seam for new engines; vLLM is next.
 
 ## Repository layout
 

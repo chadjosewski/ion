@@ -44,19 +44,28 @@ aia-herd/
 │   │   ├── store/appStore.ts     # Zustand store (all app state)
 │   │   ├── components/           # Sidebar, HardwareLine, LogPanel, home/ (TopCard, ModelList)
 │   │   └── pages/                # Home, Doctor, Settings, LogWindow (pop-out log)
-│   ├── crates/                   # herd-core (shared logic, no Tauri), herd-daemon (headless server shell)
-│   └── src-tauri/                # Rust backend
-│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, tokio, reqwest, sysinfo, dirs, futures-util
+│   ├── crates/
+│   │   ├── herd-core/            # Shared Rust logic, no Tauri: reqwest, sysinfo, dirs, futures-util, tokio
+│   │   │   ├── build.rs          # Builds the draft-vocab bridge (native/draft-vocab)
+│   │   │   ├── tests/lifecycle.rs # Process lifecycle harness
+│   │   │   └── src/
+│   │   │       ├── lib.rs, error.rs, state.rs, events.rs
+│   │   │       ├── launch_policy/ # Launch policy extension surface: slots, decisions, admission
+│   │   │       ├── launcher.rs   # Shared --serve-preset dispatch before Tauri
+│   │   │       ├── task.rs       # Per-user Windows Task Scheduler ownership and controls
+│   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy
+│   │   └── herd-daemon/          # Headless server shell (refuses `serve` before MS-4)
+│   └── src-tauri/                # Tauri desktop package (herd)
+│       ├── Cargo.toml            # tauri, tauri-plugin-shell, tauri-plugin-clipboard-manager, herd-core, tokio
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer
 │       ├── capabilities/default.json
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
+│       ├── tests/reexports.rs    # The desktop reexports name herd-core's single definitions
 │       └── src/
-│           ├── main.rs, lib.rs, error.rs, state.rs
-│           ├── launch_policy/    # Launch policy extension surface: slots, decisions, admission
-│           ├── launcher.rs       # Shared --serve-preset dispatch before Tauri
-│           ├── task.rs           # Per-user Windows Task Scheduler ownership and controls
-│           └── commands/         # system, server, server_log, models, doctor, presets, settings, chat_key, policy
+│           ├── main.rs, lib.rs   # Composition root: run, run_with
+│           ├── tauri_sink.rs     # Tauri event emission for core events
+│           └── ipc/              # Tauri command wrappers over herd-core commands
 │
 ├── docs/                         # Desktop contracts, SDDs (sdd/), history.md (timeline, known issues)
 ├── mac/                          # Legacy Apple Silicon / MLX shell TUI (docs/legacy-shell-tuis.md)
