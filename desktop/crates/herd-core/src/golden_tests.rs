@@ -13,7 +13,9 @@ use crate::commands::models::{
     download_cancelled_payload, download_started_payload, DownloadErrorEvent, DownloadFinished,
     DownloadOutcome, DownloadProgress,
 };
-use crate::commands::server::{ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus};
+use crate::commands::server::{
+    stop_server, ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus,
+};
 use crate::commands::server_log::{self, LogBuffer, LogCleared};
 use crate::engine::advanced::AdvancedOptions;
 use crate::events::{HerdEvent, RecordingSink};
@@ -21,8 +23,8 @@ use crate::launch_policy::{
     Action, ConfigFile, Decision, EnvAction, Finding, LaunchRecord, Provenance, RecordedArgs,
     RecordedEnv, RecordedPreset, StopReason, WorkingTable, LIMIT_UNMEASURED,
 };
-use crate::state::{ServerPhase, ServerState};
-use crate::HerdError;
+use crate::state::{AppState, ServerHandle, ServerPhase, ServerState};
+use crate::{Extensions, HerdError};
 
 /// A golden file's text. Every golden is read through this one path prefix.
 macro_rules! golden {
@@ -634,13 +636,12 @@ fn a_herd_note_reaches_the_sink_as_its_golden() {
     assert_eq!(kept[0].seq, 1);
 }
 
-/// The envelope `stop_server` returns today when its server id is no longer
-/// the current server's. This test builds the error directly with the same
-/// constructor and message; it does not reach or pin the call site in
-/// `stop_with` (`commands/server.rs`), which no test drives yet.
+/// The envelope `stop_server` returns when its server id is no longer the
+/// current server's, built directly with the same constructor and message.
+/// The two tests below drive `stop_server` itself to it.
 #[test]
 fn stale_stop_error_envelope() {
-    let error = HerdError::conflict(
+    let error = HerdError::not_found(
         "The server changed during the replacement check. Review the current server and try again."
             .into(),
     );
@@ -649,4 +650,86 @@ fn stale_stop_error_envelope() {
         golden!("error.stale-stop.json"),
         golden!("error.stale-stop.min.json"),
     );
+}
+
+/// The bytes of `get_server_state` for `state`.
+async fn state_bytes(state: &AppState) -> String {
+    serde_json::to_string(&state.server.lock().await.snapshot()).unwrap()
+}
+
+/// `stop_server` with an id that is not the running server's answers the
+/// stale-stop golden and stops nothing.
+#[tokio::test]
+async fn a_stale_stop_while_another_server_runs_is_its_golden() {
+    let (_root_dir, root) =
+        crate::paths::root_tests::temp_root("a_stale_stop_while_another_server_runs");
+    let state = AppState::with_data_root(Extensions::none(), root);
+    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
+    let (_exited_tx, exited) = tokio::sync::watch::channel(false);
+    {
+        let mut slot = state.server.lock().await;
+        let id = slot.allocate_generation();
+        slot.record_start(id);
+        slot.current = Some(ServerHandle {
+            id,
+            pid: Some(4242),
+            windows_creation_time: None,
+            #[cfg(target_os = "linux")]
+            process_pin: None,
+            config: config_plain(),
+            launch: None,
+            phase: ServerPhase::Ready,
+            stop_error: None,
+            kill_tx: Some(kill_tx),
+            stop_reason: None,
+            exited,
+        });
+    }
+    let before = state_bytes(&state).await;
+    let sink = std::sync::Arc::new(RecordingSink::default());
+    let error = stop_server(state.clone(), sink.clone(), Some(2))
+        .await
+        .unwrap_err();
+    check(
+        &error,
+        golden!("error.stale-stop.json"),
+        golden!("error.stale-stop.min.json"),
+    );
+    assert!(sink.take().is_empty(), "no server://stopping");
+    assert_eq!(
+        state_bytes(&state).await,
+        before,
+        "the running server is untouched"
+    );
+    assert!(
+        matches!(
+            kill_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ),
+        "no stop was requested"
+    );
+}
+
+/// With no server running, `stop_server` with an id answers the stale-stop
+/// golden; without one it still succeeds.
+#[tokio::test]
+async fn a_stale_stop_with_no_server_running_is_its_golden() {
+    let (_root_dir, root) =
+        crate::paths::root_tests::temp_root("a_stale_stop_with_no_server_running");
+    let state = AppState::with_data_root(Extensions::none(), root);
+    let before = state_bytes(&state).await;
+    let sink = std::sync::Arc::new(RecordingSink::default());
+    let error = stop_server(state.clone(), sink.clone(), Some(1))
+        .await
+        .unwrap_err();
+    check(
+        &error,
+        golden!("error.stale-stop.json"),
+        golden!("error.stale-stop.min.json"),
+    );
+    stop_server(state.clone(), sink.clone(), None)
+        .await
+        .unwrap();
+    assert!(sink.take().is_empty(), "no server://stopping");
+    assert_eq!(state_bytes(&state).await, before);
 }

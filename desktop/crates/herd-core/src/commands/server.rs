@@ -1094,7 +1094,7 @@ async fn stop_with(sink: &dyn EventSink, state: &AppState, request: StopRequest)
         let ticket = match request {
             StopRequest::User { server_id } => {
                 if server_id.is_some_and(|id| slot.current.as_ref().map(|h| h.id) != Some(id)) {
-                    return Err(HerdError::conflict("The server changed during the replacement check. Review the current server and try again.".into()));
+                    return Err(HerdError::not_found("The server changed during the replacement check. Review the current server and try again.".into()));
                 }
                 slot.begin_stop()
             }

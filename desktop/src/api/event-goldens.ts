@@ -235,8 +235,8 @@ export const downloadOutcomeCancelled: DownloadOutcome = { status: "cancelled" }
 /** stop_server with a server id that is no longer current */
 export const staleStopError: HerdErrorEnvelope = {
   error: {
-    code: "conflict",
+    code: "not_found",
     message: "The server changed during the replacement check. Review the current server and try again.",
-    retryable: true,
+    retryable: false,
   },
 };
