@@ -91,7 +91,7 @@ An unavailable configured folder produces an error rather than falling back to a
 
 When Herd can read an entire settings or presets file but cannot decode it, opening **Settings** or **Home** can recover that store. Herd renames the original beside the active file with a UTC timestamp, for example `settings.json.corrupt-20261203T123456Z`. It then writes a replacement at the original path with Herd defaults or an empty preset list. Later saves leave the archived file in place.
 
-Automatic recovery leaves a deliberately read-only store in place. Close Herd and repair the file or restore a known-good copy manually. On Linux and macOS, the automatic replacement receives at most the archived file's read and write permissions.
+Automatic recovery leaves a deliberately read-only store in place. Close Herd and repair the file or restore a known-good copy manually. On Linux and macOS, the automatic replacement receives at most the archived file's read and write permissions. On those platforms an ordinary Settings or Presets save likewise gives the file at most its existing read and write permissions and never copies execute bits. A path change creates its copies with default permissions, so check a private store's permissions after relocating it.
 
 Doctor lists matching retained copies beside the active Settings and Presets paths, including after a save or restart. Doctor and the sign-in launcher read these stores without performing recovery.
 

@@ -660,13 +660,19 @@ fn load_settings_internal() -> HerdResult<Settings> {
     load_settings_at(&path, configured.as_ref())
 }
 
-fn save_settings_internal(diagnostics: &mut SettingsDiagnostics, s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
+/// Saves and returns what the file then holds; the caller holds the storage guard.
+fn save_settings_internal(diagnostics: &mut SettingsDiagnostics, s: &Settings, drop_markers: &[String]) -> HerdResult<Settings> {
     let (path, configured) = settings_location()?;
     if configured.is_none() {
         let dir = paths::default_config_dir()?;
         fs::create_dir_all(&dir).map_err(|e| HerdError::io(&dir, e))?;
     }
-    save_settings_at(diagnostics, &path, configured.as_ref(), s, drop_markers)
+    save_and_reload_at(diagnostics, &path, configured.as_ref(), s, drop_markers)
+}
+
+fn save_and_reload_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configured: Option<&PathSettings>, s: &Settings, drop_markers: &[String]) -> HerdResult<Settings> {
+    save_settings_at(diagnostics, path, configured, s, drop_markers)?;
+    load_settings_at(path, configured)
 }
 
 fn save_settings_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configured: Option<&PathSettings>, s: &Settings, drop_markers: &[String]) -> HerdResult<()> {
@@ -674,7 +680,7 @@ fn save_settings_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configur
     if s.llama_server_path != settings_from_text(previous.as_deref(), configured)?.llama_server_path {
         return Err(HerdError::conflict("The engine path changed. Reload Settings and use Save paths to change it.".into()));
     }
-    paths::atomic_write(path, &saved_document(previous.as_deref(), s, drop_markers)?)
+    paths::atomic_write_store(path, &saved_document(previous.as_deref(), s, drop_markers)?)
 }
 
 /// The desktop's one-time record of Herd defaults in an existing file. A
@@ -684,7 +690,9 @@ fn save_settings_at(diagnostics: &mut SettingsDiagnostics, path: &Path, configur
 /// Loading writes nothing the user asked for, so it must not overwrite a
 /// change made by another program in the meantime, nor a file the user made
 /// read-only: the file is re-read just before it is replaced, the record is
-/// skipped if anything changed, and the original permissions are restored.
+/// skipped if anything changed, and the original permissions are kept. On
+/// Unix the replacement is created with at most the original read and write
+/// bits; restoring the full mode afterwards would copy execute bits back.
 fn record_herd_defaults_at(path: &Path) -> HerdResult<bool> {
     let Ok(metadata) = fs::metadata(path) else { return Ok(false) };
     let permissions = metadata.permissions();
@@ -697,7 +705,8 @@ fn record_herd_defaults_at(path: &Path) -> HerdResult<bool> {
     if paths::read_store(path).ok().as_deref() != Some(contents.as_slice()) {
         return Ok(false);
     }
-    paths::atomic_write(path, &bytes)?;
+    paths::atomic_write_store(path, &bytes)?;
+    #[cfg(not(unix))]
     let _ = fs::set_permissions(path, permissions);
     Ok(true)
 }
@@ -729,7 +738,7 @@ fn rewrite_markers_at(
 ) -> HerdResult<HerdDefaults> {
     let text = read_settings_text_recovering(diagnostics, path, configured)?;
     if let Some(bytes) = rewrite(text.as_deref())? {
-        paths::atomic_write(path, &bytes)?;
+        paths::atomic_write_store(path, &bytes)?;
     }
     herd_defaults_at(path, configured)
 }
@@ -814,12 +823,14 @@ pub async fn get_settings() -> HerdResult<Settings> {
 
 /// A Save drops the Herd-default record of each field whose value it changes.
 /// `drop_markers` names fields whose record it drops even at an unchanged
-/// value, as for a decision action's Settings patch.
+/// value, as for a decision action's Settings patch. The reply is what the
+/// file holds afterwards, read under the same storage guard: a save sends only
+/// changed extension ids, and one that recovered a corrupt file keeps none of
+/// the ids it did not send.
 #[tauri::command]
 pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: State<'_, AppState>) -> HerdResult<Settings> {
     let saved = blocking(move || with_settings_storage(|diagnostics| {
-        save_settings_internal(diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())?;
-        Ok(settings)
+        save_settings_internal(diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())
     })).await;
     forget_sign_in_after(saved, |_| true, &state.sign_in)
 }
@@ -946,7 +957,7 @@ fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, 
     }
     let mut document = RawDocument::parse(&text)?;
     document.0.retain(|(key, _)| key != "llama_server_path");
-    paths::atomic_write(path, &document.to_bytes()?)
+    paths::atomic_write_store(path, &document.to_bytes()?)
 }
 
 /// Forget stored path: the explicit removal of the engine path the notice
@@ -2251,6 +2262,157 @@ mod tests {
     }
 
     #[test]
+    fn fr11_sparse_settings_payload_keeps_unsent_extension_text_exactly() {
+        let dir = Dir::new();
+        let path = dir.file();
+        let opaque = r#"{"limit":18446744073709551617,"ratio":0.1000000000000000055511151231257827}"#;
+        std::fs::write(&path, format!(
+            r#"{{"default_port":8123,"extensions":{{"opaque.a":{opaque},"edited.b":{{"old":true,"v":1}},"cleared.c":{{"v":1}}}}}}"#,
+        )).unwrap();
+        let loaded = super::load_settings_at(&path, None).unwrap();
+        // Decoding rounds the opaque value, so the UI must not send it back.
+        assert_ne!(serde_json::to_string(&loaded.extensions["opaque.a"]).unwrap(), opaque);
+        let extensions = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            super::RawDocument::parse(&text).unwrap().nested_object("extensions").unwrap()
+        };
+        let save = |sent: serde_json::Value, port: u16| {
+            let payload = super::Settings {
+                default_port: port,
+                extensions: serde_json::from_value(sent).unwrap(),
+                ..loaded.clone()
+            };
+            super::save_settings_at(&mut Default::default(), &path, None, &payload, &[]).unwrap();
+        };
+
+        // A port-only payload omits every ID: each keeps its exact text.
+        save(serde_json::json!({}), 9090);
+        let after = extensions();
+        assert_eq!(after.raw("opaque.a"), Some(opaque));
+        assert_eq!(after.raw("edited.b"), Some(r#"{"old":true,"v":1}"#));
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, 9090);
+
+        // A submitted ID is replaced whole, never merged; an explicit null replaces too.
+        save(serde_json::json!({"edited.b": {"v": 2}, "cleared.c": null}), 9091);
+        let after = extensions();
+        assert_eq!(after.raw("opaque.a"), Some(opaque));
+        assert_eq!(after.value("edited.b"), Some(serde_json::json!({"v": 2})));
+        assert_eq!(after.raw("cleared.c"), Some("null"));
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, 9091);
+    }
+
+    /// The save reply is what the file holds, so the page's comparison baseline
+    /// follows it: unsent ids it kept, and none after a save recovered the file.
+    #[test]
+    fn fr11_settings_save_replies_with_the_stored_extensions() {
+        let dir = Dir::new();
+        let path = dir.file();
+        std::fs::write(&path, r#"{"default_port":8123,"extensions":{"kept.a":{"v":1},"edited.b":{"v":1}}}"#).unwrap();
+        let loaded = super::load_settings_at(&path, None).unwrap();
+        let sparse = super::Settings {
+            default_port: 9090,
+            extensions: serde_json::from_value(serde_json::json!({"edited.b": {"v": 2}})).unwrap(),
+            ..loaded.clone()
+        };
+        let reply = super::save_and_reload_at(&mut Default::default(), &path, None, &sparse, &[]).unwrap();
+        assert_eq!(reply.default_port, 9090);
+        assert_eq!(
+            serde_json::to_value(&reply.extensions).unwrap(),
+            serde_json::json!({"kept.a": {"v": 1}, "edited.b": {"v": 2}}),
+        );
+
+        // A save that recovers a corrupt file keeps only the ids it sent.
+        std::fs::write(&path, b"{\"default_port\":").unwrap();
+        let mut diagnostics = super::SettingsDiagnostics::default();
+        let reply = super::save_and_reload_at(&mut diagnostics, &path, None, &sparse, &[]).unwrap();
+        assert!(diagnostics.recovered);
+        assert_eq!(
+            serde_json::to_value(&reply.extensions).unwrap(),
+            serde_json::json!({"edited.b": {"v": 2}}),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fr11_settings_writes_keep_private_modes_under_permissive_umask() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        const MARKER: &str = "HERD_TEST_SETTINGS_MODE_MARKER";
+        let Some(marker) = std::env::var_os(MARKER) else {
+            let dir = Dir::new();
+            let marker = dir.0.join("child-done");
+            crate::paths::bounded_child(
+                "commands::settings::tests::fr11_settings_writes_keep_private_modes_under_permissive_umask",
+                &[(MARKER, marker.as_os_str())],
+                &marker,
+            ).unwrap();
+            return;
+        };
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let set = |path: &std::path::Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        // The test child runs only this fixture. Keep the parent's umask untouched.
+        let previous_umask = unsafe { libc::umask(0) };
+
+        // A save immediately after recovering a corrupt private file.
+        let dir = Dir::new();
+        let path = dir.file();
+        let corrupt = b"{\"default_port\":";
+        std::fs::write(&path, corrupt).unwrap();
+        set(&path, 0o600);
+        let saved = super::Settings { default_port: 9123, ..super::Settings::default() };
+        super::save_settings_at(&mut Default::default(), &path, None, &saved, &[]).unwrap();
+        let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
+        assert_eq!((mode(&path), mode(&archive)), (0o600, 0o600), "save after recovery");
+        assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
+        assert_eq!(super::load_settings_at(&path, None).unwrap().default_port, 9123);
+
+        // A marker write immediately after recovery, at another restricted mode.
+        let dir = Dir::new();
+        let path = dir.file();
+        std::fs::write(&path, corrupt).unwrap();
+        set(&path, 0o640);
+        super::rewrite_markers_at(&mut Default::default(), &path, false, |t| super::kept_document(t, "ctx_size")).unwrap();
+        let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
+        assert_eq!((mode(&path), mode(&archive)), (0o640, 0o640), "marker write after recovery");
+        assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
+        assert!(!marks_of(&std::fs::read(&path).unwrap()).contains_key("ctx_size"));
+
+        // The one-time record never restores execute bits.
+        let dir = Dir::new();
+        std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
+        set(&dir.file(), 0o750);
+        assert!(super::record_herd_defaults_at(&dir.file()).unwrap());
+        assert_eq!(mode(&dir.file()), 0o640, "one-time record");
+
+        // Forget keeps a private file private.
+        let dir = Dir::new();
+        std::fs::write(dir.file(), r#"{"default_port":8123,"llama_server_path":"/e/llama-server"}"#).unwrap();
+        set(&dir.file(), 0o600);
+        let configured = crate::paths::PathSettings { models_dir: String::new(), venv_path: None,
+            llama_server_path: Some("/f/llama-server".into()), presets_path: String::new(),
+            settings_path: dir.file().to_string_lossy().into_owned() };
+        super::forget_unused_engine_path_at(&dir.file(), Some(&configured), "/e/llama-server").unwrap();
+        assert_eq!(mode(&dir.file()), 0o600, "forget");
+        assert!(!parsed(&std::fs::read(dir.file()).unwrap()).contains_key("llama_server_path"));
+
+        // A link to a private file publishes at its target.
+        let dir = Dir::new();
+        let target = dir.0.join("target.json");
+        std::fs::write(&target, r#"{"default_port":8123}"#).unwrap();
+        set(&target, 0o600);
+        symlink(&target, dir.file()).unwrap();
+        let loaded = super::load_settings_at(&dir.file(), None).unwrap();
+        super::save_settings_at(&mut Default::default(), &dir.file(), None, &super::Settings { default_port: 9000, ..loaded }, &[]).unwrap();
+        assert!(std::fs::symlink_metadata(dir.file()).unwrap().is_symlink());
+        assert_eq!(mode(&target), 0o600, "linked target");
+        assert_eq!(parsed(&std::fs::read(&target).unwrap())["default_port"], 9000);
+        assert_eq!(dir.names(), vec!["settings.json", "target.json"]);
+
+        unsafe { libc::umask(previous_umask) };
+        std::fs::write(marker, b"").unwrap();
+    }
+
+    #[test]
     fn a_save_never_clears_or_rewrites_the_engine_path_in_settings() {
         let dir = Dir::new();
         let engine = r"D:\e\llama-server.exe";
@@ -2390,7 +2552,7 @@ mod tests {
         assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
         assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
         let forget = body("fn forget_unused_engine_path_at(");
-        assert!(forget.contains("paths::atomic_write("));
+        assert!(forget.contains("paths::atomic_write_store("));
         // One read: the entry removed is the one checked.
         assert_eq!(forget.matches("read_settings_text(").count(), 1);
         // Its own name only: no second read through unused_engine_path_at.

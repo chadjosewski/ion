@@ -723,7 +723,7 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   /** A Save drops the Herd-default record of each field whose value it changes; `dropMarkers`
    *  names fields whose record it drops even at an unchanged value, as a decision action's
-   *  Settings patch does. */
+   *  Settings patch does. Resolves to the Settings the file holds after the save. */
   updateSettings: (settings: Settings, dropMarkers?: string[]) =>
     invoke<Settings>("update_settings", dropMarkers ? { settings, dropMarkers } : { settings }),
   getHerdDefaults: () => invoke<HerdDefaults>("get_herd_defaults"),

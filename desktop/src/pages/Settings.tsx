@@ -6,6 +6,7 @@ import {
   type PathSettings,
   type HfAuthStatus,
   type Settings as AppSettings,
+  type ExtensionValues,
   type Decision,
   type PolicyStopStatus,
   type UnitState,
@@ -21,6 +22,7 @@ import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
 import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
 import { formatError, herdErrorDetail } from "../lib/errorText";
+import { changedExtensions } from "../lib/extensionChanges";
 import {
   CTX_SIZE,
   GPU_LAYERS,
@@ -33,6 +35,11 @@ import { useAppStore } from "../store/appStore";
 
 export function Settings() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  // The extension values as loaded or last saved, against which a save sends only
+  // the changed ids. Set from the first draft, which is the loaded Settings; later
+  // reloads keep the draft and so do not set it.
+  const savedExtensions = useRef<ExtensionValues | null>(null);
+  if (settings && savedExtensions.current === null) savedExtensions.current = settings.extensions ?? {};
   const [env, setEnv] = useState<EnvironmentInfo | null>(null);
   // Logging lasts for the session, including across path changes. Undefined
   // means the first environment read is pending, and null means it failed,
@@ -173,9 +180,14 @@ export function Settings() {
 
   const handleSaveServerDefaults = async () => {
     if (!settings || savingDefaults || useAppStore.getState().pathsBusy) return;
+    // The request carries only the ids changed since the last load or save.
+    const extensions = settings.extensions ?? {};
     setSavingDefaults(true);
     try {
-      const saved = await api.updateSettings(settings);
+      const saved = await api.updateSettings({ ...settings, extensions: changedExtensions(extensions, savedExtensions.current ?? {}) });
+      // The reply is what the file now holds, not a newer edit. An id the
+      // save did not keep (a recovered file) differs from it and is sent next time.
+      savedExtensions.current = saved.extensions ?? {};
       // Preserve edits made while the request was in flight; only synchronize
       // the path field, whose editor lives in the separate Paths form.
       setSettings((draft) => draft && { ...draft, llama_server_path: saved.llama_server_path });

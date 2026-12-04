@@ -26,6 +26,7 @@ import { ServingDiagnostics } from "../ServingDiagnostics";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
+import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText } from "../../lib/fieldStates";
 import { switchTarget, type TopCard } from "../../lib/homeModel";
@@ -881,7 +882,11 @@ export function TopCardContainer(props: {
     setError(null);
     try {
       if (applied.settings.length > 0) {
-        await api.updateSettings(applyPatches(await api.getSettings(), applied.settings), applied.settings.map((p) => p.field));
+        // Only the extension ids the patches change are sent; the save keeps the others as stored.
+        const stored = await api.getSettings();
+        const next = applyPatches(stored, applied.settings);
+        await api.updateSettings({ ...next, extensions: changedExtensions(next.extensions, stored.extensions) },
+          applied.settings.map((p) => p.field));
         bumpSettingsRevision();
       }
       // A failed Settings write must not partially apply the local patches;

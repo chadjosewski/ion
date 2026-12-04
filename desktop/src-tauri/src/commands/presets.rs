@@ -294,7 +294,7 @@ fn encode_store_at(path: &Path, store: &PresetStore) -> HerdResult<Vec<u8>> {
 }
 
 fn save_store_at(path: &Path, store: &PresetStore) -> HerdResult<()> {
-    crate::paths::atomic_write(path, &encode_store_at(path, store)?)
+    crate::paths::atomic_write_store(path, &encode_store_at(path, store)?)
 }
 
 fn with_preset_storage<T>(operation: impl FnOnce(&mut bool) -> HerdResult<T>) -> HerdResult<T> {
@@ -1047,6 +1047,54 @@ mod tests {
             .presets
             .iter()
             .all(|preset| preset.model_path == r"\\server\models\model.gguf"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fr11_preset_writes_keep_private_modes_under_permissive_umask() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const MARKER: &str = "HERD_TEST_PRESETS_MODE_MARKER";
+        let Some(marker) = std::env::var_os(MARKER) else {
+            let dir = TempDir::new("presets-mode-parent");
+            let marker = dir.path().join("child-done");
+            crate::paths::bounded_child(
+                "commands::presets::tests::fr11_preset_writes_keep_private_modes_under_permissive_umask",
+                &[(MARKER, marker.as_os_str())],
+                &marker,
+            )
+            .unwrap();
+            return;
+        };
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let set = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        // The test child runs only this fixture. Keep the parent's umask untouched.
+        let previous_umask = unsafe { libc::umask(0) };
+
+        // A create immediately after recovering a corrupt private store.
+        let dir = TempDir::new("presets-mode-recover");
+        let path = dir.path().join("presets.json");
+        let corrupt = b"{\"presets\":";
+        fs::write(&path, corrupt).unwrap();
+        set(&path, 0o600);
+        create_preset_at(at(&path), fixture("127.0.0.1"), false, |_| Ok(None)).unwrap();
+        let archive = crate::paths::recovery::archives_at(&path).unwrap().pop().unwrap();
+        assert_eq!((mode(&path), mode(&archive)), (0o600, 0o600), "create after recovery");
+        assert_eq!(fs::read(&archive).unwrap(), corrupt);
+        assert_eq!(load_store_at(&path, false).unwrap().default_id.as_deref(), Some("fixture"));
+
+        // An ordinary write keeps another restricted mode.
+        let dir = TempDir::new("presets-mode-write");
+        let path = dir.path().join("presets.json");
+        fs::write(&path, br#"{"presets":[],"default_id":null}"#).unwrap();
+        set(&path, 0o640);
+        record_last_used_at(at(&path), &config_for("a.gguf", serde_json::json!({})), None).unwrap();
+        assert_eq!(mode(&path), 0o640, "last-used record");
+        assert!(load_store_at(&path, false).unwrap().last_used.is_some());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        unsafe { libc::umask(previous_umask) };
+        fs::write(marker, b"").unwrap();
     }
 }
 
