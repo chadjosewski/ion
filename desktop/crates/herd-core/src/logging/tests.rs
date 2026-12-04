@@ -1027,7 +1027,7 @@ fn panic_retention_failure_declines_creation_and_preserves_stdout() {
         })
     });
     assert!(result.is_err());
-    assert_eq!(attempted, [oldest.clone()]);
+    assert_eq!(attempted, std::slice::from_ref(&oldest));
     assert_eq!(fs::read(oldest).unwrap(), b"old");
     assert!(!temp.path().join(format!("herd.{second}.jsonl")).exists());
     assert!(state.sinks.lock().unwrap().file.is_none());
@@ -1486,7 +1486,7 @@ fn same_day_panic_fixture(dir: &Path) {
     assert!(file_log());
     assert_eq!(ORDINARY_OPENS.load(Ordering::Relaxed), 1);
     let target = daily_path(dir, day);
-    assert_eq!(daily_files(dir), [target.clone()]);
+    assert_eq!(daily_files(dir), std::slice::from_ref(&target));
     let content = fs::read_to_string(target).unwrap();
     assert!(content.ends_with('\n'));
     let entries = records(&content);

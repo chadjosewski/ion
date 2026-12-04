@@ -52,7 +52,7 @@ jobs:
       # The crate's rust-version; preserved until a toolchain change is verified.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
-          toolchain: 1.88.0
+          toolchain: 1.89.0
           components: clippy
 
       # Only main saves the cache; pull requests restore it without writing
