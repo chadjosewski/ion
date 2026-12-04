@@ -1,0 +1,31 @@
+{
+  "id": 3,
+  "code": null,
+  "signal": null,
+  "message": "stopped by a launch policy",
+  "stop_reason": {
+    "headline": "Example stop.",
+    "findings": [
+      {
+        "field": "engine",
+        "value": "example",
+        "provenance": "extension",
+        "limit": null,
+        "text": "Example finding."
+      }
+    ],
+    "working": [
+      {
+        "title": "Example table",
+        "rows": [
+          {
+            "label": "Used",
+            "value": "1 GiB"
+          }
+        ]
+      }
+    ],
+    "immediate": false,
+    "source": "example-extension"
+  }
+}

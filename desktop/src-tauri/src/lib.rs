@@ -3,6 +3,8 @@ mod engine;
 #[cfg(any(windows, target_os = "linux"))]
 mod engine_key;
 mod error;
+#[cfg(test)]
+mod golden_tests;
 mod hf_auth;
 pub mod launch_policy;
 mod launcher;

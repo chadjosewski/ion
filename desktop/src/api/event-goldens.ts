@@ -1,0 +1,201 @@
+// The desktop's wire values as typed literals, one per golden in
+// desktop/golden/events/. `tsc -b` checks each against the types in tauri.ts;
+// event-goldens.test.ts checks each against its JSON golden, which the Rust
+// golden tests produce byte for byte.
+import type {
+  DownloadErrorEvent,
+  DownloadFinished,
+  DownloadOutcome,
+  DownloadProgress,
+  DownloadStarted,
+  ExitEvent,
+  HerdErrorEnvelope,
+  LaunchRecord,
+  LogEvent,
+  ServerConfig,
+  ServerState,
+  StartStatus,
+  StopReason,
+  events,
+} from "./tauri";
+
+const configPlain: ServerConfig = {
+  model_path: "/models/example.gguf",
+  host: "127.0.0.1",
+  port: 8080,
+  ctx_size: 4096,
+  n_gpu_layers: null,
+  threads: 4,
+  extra_args: null,
+};
+
+const launchPlain: LaunchRecord = {
+  engine: "llamacpp",
+  program: "/engines/llama-server",
+  program_source: "Settings",
+  args: [
+    { provenance: "herd", words: ["--model", "/models/example.gguf"], note: null },
+    { provenance: "launch", words: ["--ctx-size", "4096"], note: "Example note." },
+  ],
+  env: [{ name: "EXAMPLE_VAR", action: "set", value: "[redacted]" }],
+  config_files: [{ path: "/models/config.ini", present: false }],
+};
+
+const stopReason: StopReason = {
+  headline: "Example stop.",
+  findings: [
+    { field: "engine", value: "example", provenance: "extension", limit: null, text: "Example finding." },
+  ],
+  working: [{ title: "Example table", rows: [{ label: "Used", value: "1 GiB" }] }],
+  immediate: false,
+  source: "example-extension",
+};
+
+/** server://log */
+export const logEventNull: LogEvent = { id: null, stream: "stdout", message: "[herd] preparing launch", seq: 1 };
+export const logEventNumber: LogEvent = { id: 3, stream: "stderr", message: "example engine line", seq: 42 };
+
+/** server://log-cleared. Its payload type is inline in `events.onLogCleared`'s `listen<…>` call,
+ *  and the handler only receives `through`, so `tsc` cannot tie this literal to that type. */
+export const logCleared: { through: number } = { through: 42 };
+
+/** server://started */
+export const serverStarted: ServerState = {
+  id: 3,
+  phase: "starting",
+  config: configPlain,
+  pid: 4242,
+  stop_error: null,
+  launch: launchPlain,
+};
+
+/** server://ready */
+export const serverReady: ServerState = {
+  id: 3,
+  phase: "ready",
+  config: {
+    preset_id: "preset-1",
+    model_path: "/models/example.gguf",
+    host: "127.0.0.1",
+    port: 8080,
+    ctx_size: null,
+    n_gpu_layers: 99,
+    threads: null,
+    extra_args: "--example-flag",
+    extensions: { "example.policy": { level: 2 } },
+  },
+  pid: 4242,
+  stop_error: null,
+  launch: {
+    preset: { id: "preset-1", name: "Example preset", fields: ["model_path", "n_gpu_layers"] },
+    engine: "llamacpp",
+    program: "/engines/llama-server",
+    program_source: null,
+    args: [{ provenance: "settings", words: ["--n-gpu-layers", "99"], note: null }],
+    env: [{ name: "EXAMPLE_REMOVED", action: "removed", value: null }],
+    config_files: [],
+  },
+};
+
+/** server://stopping */
+export const serverStopping: ServerState = {
+  id: 3,
+  phase: "stopping",
+  config: configPlain,
+  pid: 4242,
+  stop_error: "Example stop error.",
+  launch: launchPlain,
+  stop_reason: stopReason,
+};
+
+/** get_server_state with neither a launch nor a stop reason */
+export const serverStateStopped: ServerState = { id: 3, phase: "stopped", config: null, pid: null, stop_error: null };
+
+/** server://exited */
+export const serverExited: ExitEvent = { id: 3, code: 1, signal: null, message: "exited with code 1" };
+export const serverExitedStopReason: ExitEvent = {
+  id: 3,
+  code: null,
+  signal: null,
+  message: "stopped by a launch policy",
+  stop_reason: stopReason,
+};
+
+/** download://started */
+export const downloadStarted: DownloadStarted = {
+  overall_bytes_total: 4096,
+  repo_id: "example/repo",
+  request_id: "request-1",
+  total_files: 2,
+};
+
+/** download://progress */
+export const downloadProgress: DownloadProgress = {
+  request_id: "request-1",
+  repo_id: "example/repo",
+  current_file: "example-Q4_K_M.gguf",
+  file_index: 1,
+  total_files: 2,
+  bytes_done: 1024,
+  bytes_total: 2048,
+  overall_bytes_done: 1024,
+  overall_bytes_total: 4096,
+};
+
+/** download://finished */
+export const downloadFinished: DownloadFinished = {
+  request_id: null,
+  repo_id: "example/repo",
+  local_path: "/models/example__repo",
+  already_present: false,
+};
+
+/** download://error */
+export const downloadError: DownloadErrorEvent = {
+  request_id: "request-1",
+  repo_id: "example/repo",
+  message: "Example failure. Retry the download.",
+};
+
+/** download://cancelled, whose payload type is inline in `events.onDownloadCancelled`. */
+export const downloadCancelled: Parameters<Parameters<typeof events.onDownloadCancelled>[0]>[0] = {
+  repo_id: "example/repo",
+  request_id: "request-1",
+};
+
+/** start_server */
+export const startStatusStarted: StartStatus = { status: "started" };
+export const startStatusConfirmNonloopback: StartStatus = { status: "confirm_nonloopback" };
+export const startStatusRefused: StartStatus = {
+  status: "refused",
+  decision: {
+    outcome: "refuse",
+    transient: false,
+    blocks_save: false,
+    headline: "Example refusal.",
+    findings: [
+      { field: "ctx_size", value: "4096", provenance: "launch", limit: "unmeasured", text: "Example finding." },
+    ],
+    actions: [{ label: "Use 2048", patch: [{ field: "ctx_size", value: 2048 }] }],
+    working: [{ title: "Example table", rows: [{ label: "Needed", value: "2 GiB" }] }],
+    source: "example-extension",
+  },
+};
+
+/** download_model */
+export const downloadOutcomeFinished: DownloadOutcome = {
+  status: "finished",
+  local_path: "/models/example__repo",
+  already_present: true,
+};
+export const downloadOutcomeConfirmAll: DownloadOutcome = { status: "confirm_all", total_files: 3, total_bytes: 8192 };
+export const downloadOutcomeCancelled: DownloadOutcome = { status: "cancelled" };
+
+/** stop_server with a server id that is no longer current */
+export const staleStopError: HerdErrorEnvelope = {
+  error: {
+    code: "conflict",
+    message: "The server changed during the replacement check. Review the current server and try again.",
+    retryable: true,
+  },
+};

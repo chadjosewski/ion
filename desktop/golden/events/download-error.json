@@ -1,0 +1,5 @@
+{
+  "request_id": "request-1",
+  "repo_id": "example/repo",
+  "message": "Example failure. Retry the download."
+}

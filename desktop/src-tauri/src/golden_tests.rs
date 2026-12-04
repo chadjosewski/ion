@@ -1,0 +1,422 @@
+//! Golden characterisation of the desktop's wire values: every event payload,
+//! every `StartStatus` and `DownloadOutcome` variant, and the stale-stop
+//! error envelope. Each value is compared with its pretty golden through
+//! `serde_json::Value`, and byte for byte with its `.min.json` sibling, which
+//! pins field order. The goldens are shared with the frontend's type checks.
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::commands::models::{
+    download_cancelled_payload, download_started_payload, DownloadErrorEvent, DownloadFinished,
+    DownloadOutcome, DownloadProgress,
+};
+use crate::commands::server::{ExitEvent, LogEvent, ServerConfig, StartStatus};
+use crate::commands::server_log::LogCleared;
+use crate::launch_policy::{
+    Action, ConfigFile, Decision, EnvAction, Finding, LaunchRecord, Provenance, RecordedArgs,
+    RecordedEnv, RecordedPreset, StopReason, WorkingTable, LIMIT_UNMEASURED,
+};
+use crate::state::{ServerPhase, ServerState};
+use crate::HerdError;
+
+/// A golden file's text. Every golden is read through this one path prefix.
+macro_rules! golden {
+    ($name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../golden/events/",
+            $name
+        ))
+    };
+}
+
+/// `value` serializes to the pretty golden's value and, byte for byte, to
+/// the one-line golden followed by a single LF.
+fn check<T: Serialize>(value: &T, pretty: &str, min: &str) {
+    let expected: Value = serde_json::from_str(pretty).unwrap();
+    assert_eq!(serde_json::to_value(value).unwrap(), expected);
+    assert_eq!(format!("{}\n", serde_json::to_string(value).unwrap()), min);
+}
+
+fn config_plain() -> ServerConfig {
+    ServerConfig {
+        preset_id: None,
+        model_path: "/models/example.gguf".into(),
+        host: "127.0.0.1".into(),
+        port: 8080,
+        ctx_size: Some(4096),
+        n_gpu_layers: None,
+        threads: Some(4),
+        extra_args: None,
+        advanced: None,
+        extensions: Default::default(),
+    }
+}
+
+fn config_preset() -> ServerConfig {
+    ServerConfig {
+        preset_id: Some("preset-1".into()),
+        model_path: "/models/example.gguf".into(),
+        host: "127.0.0.1".into(),
+        port: 8080,
+        ctx_size: None,
+        n_gpu_layers: Some(99),
+        threads: None,
+        extra_args: Some("--example-flag".into()),
+        advanced: None,
+        extensions: [("example.policy".to_string(), json!({ "level": 2 }))].into(),
+    }
+}
+
+fn launch_plain() -> LaunchRecord {
+    let mut launch_args =
+        RecordedArgs::new(Provenance::Launch, vec!["--ctx-size".into(), "4096".into()]);
+    launch_args.note = Some("Example note.".into());
+    LaunchRecord {
+        preset: None,
+        engine: "llamacpp".into(),
+        program: "/engines/llama-server".into(),
+        program_source: Some("Settings".into()),
+        args: vec![
+            RecordedArgs::new(
+                Provenance::Herd,
+                vec!["--model".into(), "/models/example.gguf".into()],
+            ),
+            launch_args,
+        ],
+        env: vec![RecordedEnv::new(
+            "EXAMPLE_VAR",
+            EnvAction::Set,
+            Some("[redacted]".into()),
+        )],
+        config_files: vec![ConfigFile::new("/models/config.ini", false)],
+    }
+}
+
+fn launch_preset() -> LaunchRecord {
+    LaunchRecord {
+        preset: Some(RecordedPreset {
+            id: "preset-1".into(),
+            name: "Example preset".into(),
+            fields: vec!["model_path".into(), "n_gpu_layers".into()],
+        }),
+        engine: "llamacpp".into(),
+        program: "/engines/llama-server".into(),
+        program_source: None,
+        args: vec![RecordedArgs::new(
+            Provenance::Settings,
+            vec!["--n-gpu-layers".into(), "99".into()],
+        )],
+        env: vec![RecordedEnv::new(
+            "EXAMPLE_REMOVED",
+            EnvAction::Removed,
+            None,
+        )],
+        config_files: vec![],
+    }
+}
+
+fn stop_reason() -> StopReason {
+    let mut reason = StopReason::new("Example stop.")
+        .with_finding(
+            Finding::new("engine", "Example finding.")
+                .with_value("example")
+                .with_provenance(Provenance::Extension),
+        )
+        .with_working(WorkingTable::new("Example table").row("Used", "1 GiB"));
+    reason.source = Some("example-extension".into());
+    reason
+}
+
+fn server_state(phase: ServerPhase) -> ServerState {
+    ServerState {
+        id: 3,
+        phase,
+        config: Some(config_plain()),
+        pid: Some(4242),
+        stop_error: None,
+        launch: Some(launch_plain()),
+        stop_reason: None,
+    }
+}
+
+#[test]
+fn server_log_with_a_null_id() {
+    let event = LogEvent {
+        id: None,
+        stream: "stdout".into(),
+        message: "[herd] preparing launch".into(),
+        seq: 1,
+    };
+    check(
+        &event,
+        golden!("server-log.id-null.json"),
+        golden!("server-log.id-null.min.json"),
+    );
+}
+
+#[test]
+fn server_log_with_a_numbered_id() {
+    let event = LogEvent {
+        id: Some(3),
+        stream: "stderr".into(),
+        message: "example engine line".into(),
+        seq: 42,
+    };
+    check(
+        &event,
+        golden!("server-log.id-number.json"),
+        golden!("server-log.id-number.min.json"),
+    );
+}
+
+#[test]
+fn server_log_cleared() {
+    check(
+        &LogCleared { through: 42 },
+        golden!("server-log-cleared.json"),
+        golden!("server-log-cleared.min.json"),
+    );
+}
+
+#[test]
+fn server_started_with_a_launch_and_no_stop_reason() {
+    check(
+        &server_state(ServerPhase::Starting),
+        golden!("server-started.json"),
+        golden!("server-started.min.json"),
+    );
+}
+
+#[test]
+fn server_ready_with_a_preset_and_extension_values() {
+    let state = ServerState {
+        config: Some(config_preset()),
+        launch: Some(launch_preset()),
+        ..server_state(ServerPhase::Ready)
+    };
+    check(
+        &state,
+        golden!("server-ready.json"),
+        golden!("server-ready.min.json"),
+    );
+}
+
+#[test]
+fn server_stopping_with_a_launch_and_a_stop_reason() {
+    let state = ServerState {
+        stop_error: Some("Example stop error.".into()),
+        stop_reason: Some(stop_reason()),
+        ..server_state(ServerPhase::Stopping)
+    };
+    check(
+        &state,
+        golden!("server-stopping.json"),
+        golden!("server-stopping.min.json"),
+    );
+}
+
+#[test]
+fn server_state_stopped_without_a_launch_or_a_stop_reason() {
+    let state = ServerState {
+        id: 3,
+        phase: ServerPhase::Stopped,
+        config: None,
+        pid: None,
+        stop_error: None,
+        launch: None,
+        stop_reason: None,
+    };
+    check(
+        &state,
+        golden!("server-state.stopped.json"),
+        golden!("server-state.stopped.min.json"),
+    );
+}
+
+#[test]
+fn server_exited_without_a_stop_reason() {
+    let event = ExitEvent {
+        id: 3,
+        code: Some(1),
+        signal: None,
+        message: "exited with code 1".into(),
+        stop_reason: None,
+    };
+    check(
+        &event,
+        golden!("server-exited.json"),
+        golden!("server-exited.min.json"),
+    );
+}
+
+#[test]
+fn server_exited_with_a_stop_reason() {
+    let event = ExitEvent {
+        id: 3,
+        code: None,
+        signal: None,
+        message: "stopped by a launch policy".into(),
+        stop_reason: Some(stop_reason()),
+    };
+    check(
+        &event,
+        golden!("server-exited.stop-reason.json"),
+        golden!("server-exited.stop-reason.min.json"),
+    );
+}
+
+#[test]
+fn download_started() {
+    check(
+        &download_started_payload(Some("request-1"), "example/repo", 2, 4096),
+        golden!("download-started.json"),
+        golden!("download-started.min.json"),
+    );
+}
+
+#[test]
+fn download_progress() {
+    let event = DownloadProgress {
+        request_id: Some("request-1".into()),
+        repo_id: "example/repo".into(),
+        current_file: "example-Q4_K_M.gguf".into(),
+        file_index: 1,
+        total_files: 2,
+        bytes_done: 1024,
+        bytes_total: 2048,
+        overall_bytes_done: 1024,
+        overall_bytes_total: 4096,
+    };
+    check(
+        &event,
+        golden!("download-progress.json"),
+        golden!("download-progress.min.json"),
+    );
+}
+
+#[test]
+fn download_finished() {
+    let event = DownloadFinished {
+        request_id: None,
+        repo_id: "example/repo".into(),
+        local_path: "/models/example__repo".into(),
+        already_present: false,
+    };
+    check(
+        &event,
+        golden!("download-finished.json"),
+        golden!("download-finished.min.json"),
+    );
+}
+
+#[test]
+fn download_error() {
+    let event = DownloadErrorEvent {
+        request_id: Some("request-1".into()),
+        repo_id: "example/repo".into(),
+        message: "Example failure. Retry the download.".into(),
+    };
+    check(
+        &event,
+        golden!("download-error.json"),
+        golden!("download-error.min.json"),
+    );
+}
+
+#[test]
+fn download_cancelled() {
+    check(
+        &download_cancelled_payload("example/repo", Some("request-1")),
+        golden!("download-cancelled.json"),
+        golden!("download-cancelled.min.json"),
+    );
+}
+
+#[test]
+fn start_status_started() {
+    check(
+        &StartStatus::Started,
+        golden!("start-status.started.json"),
+        golden!("start-status.started.min.json"),
+    );
+}
+
+#[test]
+fn start_status_confirm_nonloopback() {
+    check(
+        &StartStatus::ConfirmNonloopback,
+        golden!("start-status.confirm-nonloopback.json"),
+        golden!("start-status.confirm-nonloopback.min.json"),
+    );
+}
+
+#[test]
+fn start_status_refused() {
+    let mut decision = Decision::refuse("Example refusal.")
+        .with_finding(
+            Finding::new("ctx_size", "Example finding.")
+                .with_value("4096")
+                .with_provenance(Provenance::Launch)
+                .with_limit(LIMIT_UNMEASURED),
+        )
+        .with_action(Action::new("Use 2048").set("ctx_size", json!(2048)))
+        .with_working(WorkingTable::new("Example table").row("Needed", "2 GiB"));
+    decision.source = Some("example-extension".into());
+    check(
+        &StartStatus::Refused { decision },
+        golden!("start-status.refused.json"),
+        golden!("start-status.refused.min.json"),
+    );
+}
+
+#[test]
+fn download_outcome_finished() {
+    let outcome = DownloadOutcome::Finished {
+        local_path: "/models/example__repo".into(),
+        already_present: true,
+    };
+    check(
+        &outcome,
+        golden!("download-outcome.finished.json"),
+        golden!("download-outcome.finished.min.json"),
+    );
+}
+
+#[test]
+fn download_outcome_confirm_all() {
+    let outcome = DownloadOutcome::ConfirmAll {
+        total_files: 3,
+        total_bytes: 8192,
+    };
+    check(
+        &outcome,
+        golden!("download-outcome.confirm-all.json"),
+        golden!("download-outcome.confirm-all.min.json"),
+    );
+}
+
+#[test]
+fn download_outcome_cancelled() {
+    check(
+        &DownloadOutcome::Cancelled,
+        golden!("download-outcome.cancelled.json"),
+        golden!("download-outcome.cancelled.min.json"),
+    );
+}
+
+/// The envelope `stop_server` returns today when its server id is no longer
+/// the current server's. Built here with the same constructor and message.
+#[test]
+fn stale_stop_error_envelope() {
+    let error = HerdError::conflict(
+        "The server changed during the replacement check. Review the current server and try again."
+            .into(),
+    );
+    check(
+        &error,
+        golden!("error.stale-stop.json"),
+        golden!("error.stale-stop.min.json"),
+    );
+}

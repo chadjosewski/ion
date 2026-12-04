@@ -1,0 +1,414 @@
+{
+  "commands": [
+    {
+      "name": "get_platform_info",
+      "async": false,
+      "args": [],
+      "returns": "PlatformInfo"
+    },
+    {
+      "name": "get_hardware_info",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<HardwareInfo>"
+    },
+    {
+      "name": "check_server_status",
+      "async": true,
+      "args": [
+        "host",
+        "port"
+      ],
+      "returns": "HerdResult<ServerStatus>"
+    },
+    {
+      "name": "get_server_state",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<ServerState>"
+    },
+    {
+      "name": "start_server",
+      "async": true,
+      "args": [
+        "config",
+        "confirmed",
+        "preset_id"
+      ],
+      "returns": "HerdResult<StartStatus>"
+    },
+    {
+      "name": "stop_server",
+      "async": true,
+      "args": [
+        "server_id"
+      ],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "check_launch",
+      "async": true,
+      "args": [
+        "config",
+        "replacing_current"
+      ],
+      "returns": "HerdResult<LaunchCheck>"
+    },
+    {
+      "name": "get_advanced_capabilities",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<BTreeMap<&'static str, Vec<String>>>"
+    },
+    {
+      "name": "get_advanced_details",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<BTreeMap<&'static str, AdvancedDetail>>"
+    },
+    {
+      "name": "get_engine_devices",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<EngineDevices>"
+    },
+    {
+      "name": "get_request_observations",
+      "async": true,
+      "args": [
+        "server_id"
+      ],
+      "returns": "HerdResult<RequestObservations>"
+    },
+    {
+      "name": "launch_recheck",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<LaunchRecheck>"
+    },
+    {
+      "name": "sign_in_server",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Option<SignInServer>>"
+    },
+    {
+      "name": "stop_sign_in_server",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "copy_engine_key",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<CopyKeyStatus>"
+    },
+    {
+      "name": "server_log",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Vec<LogEvent>>"
+    },
+    {
+      "name": "clear_server_log",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "open_log_window",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "get_launch_policy_features",
+      "async": false,
+      "args": [],
+      "returns": "LaunchPolicyFeatures"
+    },
+    {
+      "name": "list_models",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Vec<ModelEntry>>"
+    },
+    {
+      "name": "delete_model",
+      "async": true,
+      "args": [
+        "path"
+      ],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "model_usage",
+      "async": true,
+      "args": [
+        "path"
+      ],
+      "returns": "HerdResult<Vec<String>>"
+    },
+    {
+      "name": "list_model_catalog",
+      "async": false,
+      "args": [],
+      "returns": "Vec<CatalogEntry>"
+    },
+    {
+      "name": "check_hf_auth",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<bool>"
+    },
+    {
+      "name": "download_model",
+      "async": true,
+      "args": [
+        "repo_id",
+        "quant",
+        "confirm_all",
+        "request_id"
+      ],
+      "returns": "HerdResult<DownloadOutcome>"
+    },
+    {
+      "name": "cancel_download",
+      "async": false,
+      "args": [
+        "request_id"
+      ],
+      "returns": "bool"
+    },
+    {
+      "name": "run_doctor_checks",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<DoctorReport>"
+    },
+    {
+      "name": "list_presets",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<PresetStore>"
+    },
+    {
+      "name": "create_preset",
+      "async": true,
+      "args": [
+        "name",
+        "model_path",
+        "host",
+        "port",
+        "ctx_size",
+        "n_gpu_layers",
+        "threads",
+        "extra_args",
+        "advanced",
+        "extensions",
+        "confirmed"
+      ],
+      "returns": "HerdResult<PresetWriteResult>"
+    },
+    {
+      "name": "update_preset",
+      "async": true,
+      "args": [
+        "id",
+        "name",
+        "model_path",
+        "host",
+        "port",
+        "ctx_size",
+        "n_gpu_layers",
+        "threads",
+        "extra_args",
+        "advanced",
+        "extensions",
+        "confirmed"
+      ],
+      "returns": "HerdResult<PresetWriteResult>"
+    },
+    {
+      "name": "delete_preset",
+      "async": true,
+      "args": [
+        "id"
+      ],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "set_default_preset",
+      "async": true,
+      "args": [
+        "id"
+      ],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "get_settings",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Settings>"
+    },
+    {
+      "name": "update_settings",
+      "async": true,
+      "args": [
+        "settings",
+        "drop_markers"
+      ],
+      "returns": "HerdResult<Settings>"
+    },
+    {
+      "name": "get_herd_defaults",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<HerdDefaults>"
+    },
+    {
+      "name": "keep_setting_value",
+      "async": true,
+      "args": [
+        "field"
+      ],
+      "returns": "HerdResult<HerdDefaults>"
+    },
+    {
+      "name": "use_herd_default",
+      "async": true,
+      "args": [
+        "field"
+      ],
+      "returns": "HerdResult<HerdDefaults>"
+    },
+    {
+      "name": "dismiss_defaults_notice",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<HerdDefaults>"
+    },
+    {
+      "name": "get_paths",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<PathSettings>"
+    },
+    {
+      "name": "get_unused_engine_path",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Option<String>>"
+    },
+    {
+      "name": "forget_unused_engine_path",
+      "async": true,
+      "args": [
+        "stored"
+      ],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "update_paths",
+      "async": true,
+      "args": [
+        "paths",
+        "confirm_migration"
+      ],
+      "returns": "HerdResult<PathsUpdate>"
+    },
+    {
+      "name": "get_hf_auth_status",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<crate::hf_auth::AuthStatus>"
+    },
+    {
+      "name": "save_hf_token",
+      "async": true,
+      "args": [
+        "token"
+      ],
+      "returns": "HerdResult<crate::hf_auth::AuthStatus>"
+    },
+    {
+      "name": "get_environment_info",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<EnvironmentInfo>"
+    },
+    {
+      "name": "check_extra_args",
+      "async": false,
+      "args": [
+        "value"
+      ],
+      "returns": "ExtraArgsCheck"
+    },
+    {
+      "name": "clear_hf_token",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<crate::hf_auth::AuthStatus>"
+    },
+    {
+      "name": "clear_all_presets",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "get_autostart_status",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<AutostartStatus>"
+    },
+    {
+      "name": "install_autostart",
+      "async": true,
+      "args": [
+        "confirm_conflict"
+      ],
+      "returns": "HerdResult<AutostartInstall>"
+    },
+    {
+      "name": "uninstall_autostart",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<AutostartStatus>"
+    },
+    {
+      "name": "stop_autostart_server",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "read_autostart_log",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Vec<String>>"
+    },
+    {
+      "name": "get_policy_stop",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<Option<PolicyStopStatus>>"
+    },
+    {
+      "name": "acknowledge_policy_stop",
+      "async": true,
+      "args": [],
+      "returns": "HerdResult<()>"
+    },
+    {
+      "name": "list_controls",
+      "async": true,
+      "args": [
+        "scope"
+      ],
+      "returns": "HerdResult<Vec<ControlGroup>>"
+    }
+  ]
+}
