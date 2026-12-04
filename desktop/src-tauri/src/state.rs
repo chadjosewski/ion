@@ -272,7 +272,8 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
-    /// Herd's state on the platform's known folders.
+    /// Herd's state on the platform's known folders: desktop app only; the
+    /// daemon and tests use `with_data_root`.
     pub fn new(extensions: Extensions) -> Self {
         Self::with_data_root(extensions, DataRoot::KnownFolders)
     }

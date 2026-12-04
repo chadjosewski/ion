@@ -12,6 +12,7 @@ use crate::paths::DataRoot;
 
 const DENY: &str = "HERD_DENY_KNOWN_FOLDERS";
 const CHILD_DIR: &str = "HERD_DATA_ROOT_TEST_DIR";
+const LOOKUP: &str = "HERD_DATA_ROOT_TEST_LOOKUP";
 const DENIED_MESSAGE: &str = "herd: known-folder lookup denied (HERD_DENY_KNOWN_FOLDERS=1)";
 
 /// A `Fixed` root in a new temporary folder: `config/` and `local/` below it.
@@ -58,16 +59,22 @@ fn known_folders_equal_the_previous_lookups() {
     let local = dirs::data_local_dir().map(|p| p.join("com.herd.app"));
     assert_eq!(DataRoot::KnownFolders.config_dir().ok(), config);
     assert_eq!(DataRoot::KnownFolders.local_data_dir().ok(), local);
+    for path in [config.unwrap(), local.unwrap()] {
+        assert!(path.is_absolute(), "{}", path.display());
+        assert!(path.ends_with("com.herd.app"), "{}", path.display());
+    }
 }
 
-/// Runs `test` alone in a child with the deny variable set and `dir` passed,
-/// waiting at most 30 seconds. A timed-out child is killed and reaped.
-fn denied_child(test: &str, dir: &Path) -> (ExitStatus, String) {
+/// Runs `test` alone in a child with the deny variable set, `dir` passed and
+/// `lookup` as the lookup selector, waiting at most 30 seconds. A timed-out
+/// child is killed and reaped.
+fn denied_child(test: &str, dir: &Path, lookup: &str) -> (ExitStatus, String) {
     let _forks = crate::commands::server::FORKS.blocking_read();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads", "1"])
         .env(DENY, "1")
         .env(CHILD_DIR, dir)
+        .env(LOOKUP, lookup)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -138,6 +145,10 @@ fn routed_storage_child() {
             crate::net::GuardDecision::Allowed
         );
     }
+    // The MLX environment default reads only the home directory (hosted
+    // macOS runners only).
+    #[cfg(target_os = "macos")]
+    assert!(crate::engine::mlx::try_venv_dir(root).is_ok());
     // The key folder is created first, with its owner-only permissions.
     std::fs::create_dir_all(root.local_data_dir().unwrap()).unwrap();
     let stop = crate::launch_policy::stop_record::PolicyStop {
@@ -154,7 +165,11 @@ fn routed_storage_child() {
 #[test]
 fn routed_storage_runs_with_known_folders_denied() {
     let dir = TempDir::new("denied-routes");
-    let (status, stderr) = denied_child("paths::root_tests::routed_storage_child", dir.path());
+    let (status, stderr) = denied_child(
+        "paths::root_tests::routed_storage_child",
+        dir.path(),
+        "none",
+    );
     assert!(status.success(), "{stderr}");
     assert!(
         dir.path().join("child-done").exists(),
@@ -172,22 +187,46 @@ fn routed_storage_runs_with_known_folders_denied() {
     assert_eq!(files(dir.path()), expected);
 }
 
-/// The child half of `a_known_folder_lookup_panics_when_denied`.
+/// The child half of the denied-lookup tests: one known-folder lookup, chosen
+/// by the parent's selector (`config`, `local` or `log`).
 #[test]
 fn known_folders_denied_child() {
     if std::env::var_os(CHILD_DIR).is_none() {
         return;
     }
-    let _ = DataRoot::KnownFolders.config_dir();
+    match std::env::var(LOOKUP).as_deref() {
+        Ok("config") => drop(DataRoot::KnownFolders.config_dir()),
+        Ok("local") => drop(DataRoot::KnownFolders.local_data_dir()),
+        Ok("log") => drop(crate::logging::default_log_dir()),
+        other => panic!("unknown lookup selector {other:?}"),
+    }
     std::process::exit(0);
 }
 
-#[test]
-fn a_known_folder_lookup_panics_when_denied() {
-    let dir = TempDir::new("denied-lookup");
-    let (status, stderr) =
-        denied_child("paths::root_tests::known_folders_denied_child", dir.path());
-    assert!(!status.success(), "the lookup returned: {stderr}");
+/// The `lookup` child dies with the fixed message and leaves nothing behind.
+fn assert_lookup_denied(lookup: &str) {
+    let dir = TempDir::new(&format!("denied-{lookup}"));
+    let (status, stderr) = denied_child(
+        "paths::root_tests::known_folders_denied_child",
+        dir.path(),
+        lookup,
+    );
+    assert!(!status.success(), "the {lookup} lookup returned: {stderr}");
     assert!(stderr.contains(DENIED_MESSAGE), "{stderr}");
     assert!(files(dir.path()).is_empty());
+}
+
+#[test]
+fn a_config_folder_lookup_panics_when_denied() {
+    assert_lookup_denied("config");
+}
+
+#[test]
+fn a_local_data_folder_lookup_panics_when_denied() {
+    assert_lookup_denied("local");
+}
+
+#[test]
+fn a_log_folder_lookup_panics_when_denied() {
+    assert_lookup_denied("log");
 }

@@ -233,6 +233,10 @@ mod runtime {
     fn binding_path(root: &DataRoot) -> HerdResult<PathBuf> {
         Ok(root.local_data_dir()?.join("autostart-unix.json"))
     }
+    /// The OS service definition, outside the data root: read-only lookups
+    /// reachable from status, serving and model_usage; writes only on install
+    /// and uninstall; not Herd's folders. T3.6 never calls them, and the
+    /// harness redirects HOME/XDG_CONFIG_HOME.
     fn service_path() -> HerdResult<PathBuf> {
         #[cfg(target_os = "linux")]
         {

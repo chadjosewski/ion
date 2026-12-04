@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::commands::{presets::PresetStore, settings::{self, Settings}};
 use crate::{HerdError, HerdResult};
+pub(crate) use data_root::deny_known_folders;
 pub use data_root::DataRoot;
 
 static STORAGE: Mutex<()> = Mutex::new(());

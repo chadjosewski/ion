@@ -164,10 +164,8 @@ fn windows_local_root(
         .or_else(known_folder)
 }
 
-fn default_log_dir() -> PathBuf {
-    if std::env::var_os("HERD_DENY_KNOWN_FOLDERS").is_some_and(|v| v == "1") {
-        panic!("herd: known-folder lookup denied (HERD_DENY_KNOWN_FOLDERS=1)");
-    }
+pub(crate) fn default_log_dir() -> PathBuf {
+    crate::paths::deny_known_folders();
     if cfg!(windows) {
         let local = windows_local_root(
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
