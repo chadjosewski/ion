@@ -629,9 +629,9 @@ mod scenario {
         let recorder = Arc::new(RecordingSink::default());
         let sink: Arc<dyn EventSink> = recorder.clone();
         let started_at = Instant::now();
-        loop {
+        let started_id = loop {
             match start(&runtime, &state, &sink, &model)? {
-                StartStatus::Started { .. } => break,
+                StartStatus::Started { server_id } => break server_id,
                 // The provider may still be finishing the refused start.
                 StartStatus::Refused { decision }
                     if decision.transient
@@ -648,7 +648,7 @@ mod scenario {
                 }
                 other => return Err(format!("unexpected start status {other:?}")),
             }
-        }
+        };
 
         let ready = recorder.wait_for(READY_LIMIT, |e| {
             matches!(e, HerdEvent::ServerReady(_) | HerdEvent::ServerExited(_))
@@ -715,6 +715,30 @@ mod scenario {
             ));
         }
         println!("lifecycle: server {id} is above the refused start's server id {refused_id}");
+        if started_id != id {
+            return Err(format!(
+                "StartStatus::Started carried server_id {started_id}; the server events carry {id}"
+            ));
+        }
+        let logs: Vec<u64> = events
+            .iter()
+            .filter_map(|event| match event {
+                HerdEvent::ServerLog(line) => Some(line.server_id),
+                _ => None,
+            })
+            .collect();
+        if logs.is_empty() {
+            return Err("the run sent no server://log line".into());
+        }
+        if let Some(other) = logs.iter().find(|&&server_id| server_id != id) {
+            return Err(format!(
+                "a server://log line of the run carries server_id {other}, not {id}"
+            ));
+        }
+        println!(
+            "lifecycle: StartStatus::Started and all {} server://log line(s) carry server id {id}",
+            logs.len()
+        );
         let phase = serde_json::to_value(&snapshot).map_err(|e| e.to_string())?["phase"].clone();
         if snapshot.id != id || phase != "stopped" {
             return Err(format!(
