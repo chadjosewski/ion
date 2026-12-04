@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use crate::commands::presets;
+use crate::paths::store_lock::{lock_store, Store};
 use crate::paths::{self, DataRoot, PathSettings};
 use crate::state::AppState;
 use crate::{HerdError, HerdResult};
@@ -494,7 +495,10 @@ struct SettingsDiagnostics {
     defaults_failed: bool,
 }
 
+/// Runs `operation` under the storage mutex and `root`'s cross-process
+/// settings lock, taken before the settings location is resolved.
 fn with_settings_storage<T>(
+    root: &DataRoot,
     operation: impl FnOnce(&mut SettingsDiagnostics) -> HerdResult<T>,
 ) -> HerdResult<T> {
     use crate::logging::{event, Component};
@@ -502,6 +506,7 @@ fn with_settings_storage<T>(
     let mut diagnostics = SettingsDiagnostics::default();
     let result = {
         let _storage = paths::storage_mutex().lock().map_err(storage_lock_error)?;
+        let _settings = lock_store(root, Store::Settings)?;
         operation(&mut diagnostics)
     };
     if diagnostics.recovered {
@@ -524,8 +529,9 @@ fn recovery_records_a_static_settings_warning() {
     let _logs = test_logs(&logs);
     let settings = temp.path().join("settings-private-name.json");
     fs::write(&settings, b"{invalid private-settings-content").unwrap();
-    with_settings_storage(|diagnostics| prepare_desktop_settings_at(diagnostics, &settings, true)).unwrap();
-    with_settings_storage(|diagnostics| prepare_desktop_settings_at(diagnostics, &settings, true)).unwrap();
+    let root = crate::paths::root_tests::fixed(temp.path());
+    with_settings_storage(&root, |diagnostics| prepare_desktop_settings_at(diagnostics, &settings, true)).unwrap();
+    with_settings_storage(&root, |diagnostics| prepare_desktop_settings_at(diagnostics, &settings, true)).unwrap();
     let events = test_events(&logs);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["message"], "Recovered corrupt settings.");
@@ -544,19 +550,20 @@ fn a_failed_defaults_record_is_reported_once_after_the_storage_guard() {
     let _logs = test_logs(&logs);
     // The warning follows the operation's outcome: once on success, once on
     // a later error, and never when the record succeeded.
-    with_settings_storage(|diagnostics| {
+    let root = crate::paths::root_tests::fixed(temp.path());
+    with_settings_storage(&root, |diagnostics| {
         diagnostics.defaults_failed = true;
         // The storage guard is still held here, so nothing is logged yet.
         assert!(test_events(&logs).is_empty());
         Ok(())
     })
     .unwrap();
-    let failed: HerdResult<()> = with_settings_storage(|diagnostics| {
+    let failed: HerdResult<()> = with_settings_storage(&root, |diagnostics| {
         diagnostics.defaults_failed = true;
         Err(HerdError::internal("private-defaults-error-canary".into()))
     });
     assert!(failed.is_err());
-    with_settings_storage(|_| Ok(())).unwrap();
+    with_settings_storage(&root, |_| Ok(())).unwrap();
     let events = test_events(&logs);
     let messages: Vec<_> = events.iter().map(|event| event["message"].as_str().unwrap()).collect();
     assert_eq!(messages, ["Could not record Herd defaults in settings.", "Could not record Herd defaults in settings."]);
@@ -743,7 +750,7 @@ fn rewrite_markers_at(
 }
 
 fn rewrite_markers(root: &DataRoot, rewrite: impl FnOnce(Option<&str>) -> HerdResult<Option<Vec<u8>>>) -> HerdResult<HerdDefaults> {
-    with_settings_storage(|diagnostics| {
+    with_settings_storage(root, |diagnostics| {
         let (path, configured) = settings_location(root)?;
         if configured.is_none() {
             let dir = root.config_dir()?;
@@ -809,9 +816,37 @@ mod data_root_tests {
         let (dir, root) = temp_root("root-settings");
         let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
         let settings = super::Settings { default_port: 8123, ..super::Settings::default() };
-        super::with_settings_storage(|diagnostics| super::save_settings_internal(&state.data_root, diagnostics, &settings, &[])).unwrap();
+        super::with_settings_storage(&state.data_root, |diagnostics| super::save_settings_internal(&state.data_root, diagnostics, &settings, &[])).unwrap();
         assert_eq!(super::get_settings_sync(&state.data_root).unwrap().default_port, 8123);
-        assert_eq!(files(dir.path()), ["config/settings.json"]);
+        assert_eq!(files(dir.path()), ["config/settings.json", "config/settings.lock"]);
+    }
+
+    #[test]
+    fn a_settings_write_waits_for_another_writer_of_the_same_root() {
+        use crate::paths::store_lock::{lock_store, Store};
+        let (dir, root) = temp_root("root-settings-wait");
+        let held = lock_store(&root, Store::Settings).unwrap();
+        let writer = std::thread::spawn({
+            let root = root.clone();
+            move || {
+                let settings = super::Settings {
+                    default_port: 8124,
+                    ..super::Settings::default()
+                };
+                super::with_settings_storage(&root, |diagnostics| {
+                    super::save_settings_internal(&root, diagnostics, &settings, &[])
+                })
+                .map(|_| ())
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !dir.path().join("config").join("settings.json").exists(),
+            "the writer waits"
+        );
+        drop(held);
+        writer.join().unwrap().unwrap();
+        assert_eq!(super::get_settings_sync(&root).unwrap().default_port, 8124);
     }
 }
 
@@ -828,7 +863,7 @@ pub fn get_settings_sync(root: &DataRoot) -> HerdResult<Settings> {
 /// The desktop's settings load recovers corrupt data and records Herd defaults.
 pub async fn get_settings(state: AppState) -> HerdResult<Settings> {
     let root = state.data_root.clone();
-    blocking(move || with_settings_storage(|diagnostics| {
+    blocking(move || with_settings_storage(&root, |diagnostics| {
         let (path, configured) = settings_location(&root)?;
         prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
         load_settings_at(&path, configured.as_ref())
@@ -843,7 +878,7 @@ pub async fn get_settings(state: AppState) -> HerdResult<Settings> {
 /// the ids it did not send.
 pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: AppState) -> HerdResult<Settings> {
     let root = state.data_root.clone();
-    let saved = blocking(move || with_settings_storage(|diagnostics| {
+    let saved = blocking(move || with_settings_storage(&root, |diagnostics| {
         save_settings_internal(&root, diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())
     })).await;
     forget_sign_in_after(saved, |_| true, &state.sign_in)
@@ -865,7 +900,7 @@ fn forget_sign_in_after<T>(
 
 pub async fn get_herd_defaults(state: AppState) -> HerdResult<HerdDefaults> {
     let root = state.data_root.clone();
-    blocking(move || with_settings_storage(|diagnostics| {
+    blocking(move || with_settings_storage(&root, |diagnostics| {
         let (path, configured) = settings_location(&root)?;
         prepare_desktop_settings_at(diagnostics, &path, configured.is_some())?;
         herd_defaults_at(&path, configured.is_some())
@@ -981,6 +1016,7 @@ pub async fn forget_unused_engine_path(state: AppState, stored: String) -> HerdR
     blocking(move || {
         let _storage = paths::storage_mutex().lock()
             .map_err(storage_lock_error)?;
+        let _settings = lock_store(&root, Store::Settings)?;
         let configured = paths::configured(&root)?;
         forget_unused_engine_path_at(&paths::settings_path(&root)?, configured.as_ref(), &stored)
     }).await
@@ -1007,6 +1043,9 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: A
         if crate::commands::models::any_download_active() {
             return Err(HerdError::conflict("Wait for downloads to finish before changing paths.".into()));
         }
+        // A path change copies both stores and moves them: settings, then presets.
+        let _settings = lock_store(&root, Store::Settings)?;
+        let _presets = lock_store(&root, Store::Presets)?;
         let paths = crate::paths::validate_paths(&root, paths)?;
         if !confirm_migration && crate::paths::migration_required(&root, &paths)? {
             return Ok(PathsUpdate::ConfirmMigration { paths });
@@ -2549,6 +2588,9 @@ mod tests {
     #[test]
     fn the_engine_path_reader_and_forget_hold_the_storage_lock_and_forget_reads_once_and_writes_atomically() {
         let source = include_str!("settings.rs");
+        // Only the code before this test module, so a moved or renamed
+        // function cannot be found in this test's own string literals.
+        let source = &source[..source.find("\nmod tests {").expect("the test module")];
         // The body of a top-level function: from its signature to its closing brace at column 0.
         let body = |signature: &str| {
             let start = source.find(signature).unwrap_or_else(|| panic!("{signature} is defined"));
@@ -2557,6 +2599,42 @@ mod tests {
         };
         assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
         assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
+        // The cross-process locks, each bound for the whole scope (`let _ =`
+        // would drop it at once) and taken after the storage mutex: forget
+        // takes the settings lock; a path change takes settings, then
+        // presets, before it saves.
+        let settings_binding = "let _settings = lock_store(&root, Store::Settings)?";
+        let presets_binding = "let _presets = lock_store(&root, Store::Presets)?";
+        let forget_command = body("pub async fn forget_unused_engine_path(");
+        let forget_position = |needle: &str| {
+            forget_command
+                .find(needle)
+                .unwrap_or_else(|| panic!("forget_unused_engine_path calls {needle}"))
+        };
+        assert!(
+            forget_position("storage_mutex().lock()") < forget_position(settings_binding),
+            "forget takes the storage mutex before the settings lock"
+        );
+        let update = body("pub async fn update_paths(");
+        let position = |needle: &str| {
+            update
+                .find(needle)
+                .unwrap_or_else(|| panic!("update_paths calls {needle}"))
+        };
+        let settings_lock = position(settings_binding);
+        let presets_lock = position(presets_binding);
+        assert!(
+            position("storage_mutex().lock()") < settings_lock,
+            "update_paths takes the storage mutex before the settings lock"
+        );
+        assert!(
+            settings_lock < presets_lock,
+            "the settings lock comes first"
+        );
+        assert!(
+            presets_lock < position("save_paths("),
+            "both locks come before the save"
+        );
         let forget = body("fn forget_unused_engine_path_at(");
         assert!(forget.contains("paths::atomic_write_store("));
         // One read: the entry removed is the one checked.

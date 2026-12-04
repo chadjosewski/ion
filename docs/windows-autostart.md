@@ -123,6 +123,7 @@ relocate user data.
 | --- | --- |
 | Settings/preset locator | `%APPDATA%\com.herd.app\paths.json` |
 | Default settings and presets | `%APPDATA%\com.herd.app\settings.json` and `presets.json`, or the selected relocated files |
+| Settings and preset lock files | `%APPDATA%\com.herd.app\settings.lock` and `presets.lock`, also when the stores are relocated; Herd never deletes them |
 | Task ownership record | `%LOCALAPPDATA%\com.herd.app\autostart.json` |
 | Saved task definition | `%LOCALAPPDATA%\com.herd.app\autostart-task.xml` |
 | Engine output | `%LOCALAPPDATA%\com.herd.app\logs\autostart.log` |

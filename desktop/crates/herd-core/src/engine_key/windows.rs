@@ -658,11 +658,16 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use windows_sys::Win32::Foundation::LUID;
     use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
     use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, UNPROTECTED_DACL_SECURITY_INFORMATION,
+        AdjustTokenPrivileges, DuplicateTokenEx, GetSecurityDescriptorDacl, LookupPrivilegeValueW,
+        RevertToSelf, SecurityImpersonation, TokenImpersonation, LUID_AND_ATTRIBUTES,
+        SE_PRIVILEGE_REMOVED, TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE, TOKEN_IMPERSONATE,
+        TOKEN_PRIVILEGES, UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+    use windows_sys::Win32::System::Threading::SetThreadToken;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     const SYNTHETIC: &[u8; 64] =
         b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -687,6 +692,10 @@ mod tests {
     fn native_error_key_read_open_distinguishes_denial_from_sharing() {
         use std::os::windows::fs::OpenOptionsExt;
 
+        // read_file opens with backup semantics, which an enabled backup or
+        // restore privilege (an elevated hosted CI runner) lets past both the
+        // deny ACE and the share mode, so neither path below would be reached.
+        let _unprivileged = WithoutBackupPrivileges::new();
         let user = CurrentUser::get().unwrap();
         let sid = user.sid_text().unwrap();
         let unreadable = Temp::new();
@@ -699,6 +708,11 @@ mod tests {
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["error"]["code"], "dependency.missing");
         let serialized = value.to_string();
+        // The open itself was refused, not a later check of the descriptor.
+        assert!(
+            serialized.contains("cannot read engine.key"),
+            "{serialized}"
+        );
         assert!(serialized.contains(KEY_FILE));
         assert!(!serialized.contains("herd-engine-key-test-"));
         assert!(!serialized.contains(&sid));
@@ -733,6 +747,70 @@ mod tests {
         assert_eq!(value["error"]["code"], "conflict");
         assert_eq!(value["error"]["retryable"], true);
         assert!(!value.to_string().contains("herd-engine-key-test-"));
+    }
+
+    /// Runs the calling thread on a copy of the process token without the
+    /// backup and restore privileges, until dropped. Other test threads keep
+    /// the process token.
+    struct WithoutBackupPrivileges;
+    impl WithoutBackupPrivileges {
+        fn new() -> Self {
+            let mut process = null_mut();
+            let opened =
+                unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &mut process) };
+            assert_ne!(opened, 0, "open the process token");
+            let process = unsafe { OwnedHandle::from_raw_handle(process) };
+            let mut copy = null_mut();
+            let duplicated = unsafe {
+                DuplicateTokenEx(
+                    process.as_raw_handle(),
+                    TOKEN_IMPERSONATE | TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                    null(),
+                    SecurityImpersonation,
+                    TokenImpersonation,
+                    &mut copy,
+                )
+            };
+            assert_ne!(duplicated, 0, "copy the process token");
+            let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+            for name in ["SeBackupPrivilege", "SeRestorePrivilege"] {
+                let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                let mut luid = LUID::default();
+                assert_ne!(
+                    unsafe { LookupPrivilegeValueW(null(), name.as_ptr(), &mut luid) },
+                    0,
+                    "look up the privilege"
+                );
+                let removal = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: luid,
+                        Attributes: SE_PRIVILEGE_REMOVED,
+                    }],
+                };
+                // A token without the privilege succeeds with
+                // ERROR_NOT_ALL_ASSIGNED, which is the state wanted.
+                let adjusted = unsafe {
+                    AdjustTokenPrivileges(
+                        copy.as_raw_handle(),
+                        0,
+                        &removal,
+                        0,
+                        null_mut(),
+                        null_mut(),
+                    )
+                };
+                assert_ne!(adjusted, 0, "remove the privilege");
+            }
+            let set = unsafe { SetThreadToken(null(), copy.as_raw_handle()) };
+            assert_ne!(set, 0, "impersonate the copy");
+            Self
+        }
+    }
+    impl Drop for WithoutBackupPrivileges {
+        fn drop(&mut self) {
+            unsafe { RevertToSelf() };
+        }
     }
 
     struct Temp(PathBuf);

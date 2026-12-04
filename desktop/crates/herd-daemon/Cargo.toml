@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Herd's headless server"
 authors = ["Chad Josewski"]
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 
 [lib]
 name = "herd_daemon"

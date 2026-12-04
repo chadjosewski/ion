@@ -86,7 +86,7 @@ The shell TUIs predate the desktop app and are kept for reference; new work goes
 
 ## Running from source
 
-Requirements: Node 20+, Rust 1.88 or newer, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location Herd's Doctor reports.
+Requirements: Node 20+, Rust 1.89 or newer, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location Herd's Doctor reports.
 
 ```bash
 cd desktop

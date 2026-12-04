@@ -611,7 +611,10 @@ mod tests {
         assert!(interrupted.is_err());
         assert!(!f.active.exists());
         assert_eq!(fs::read(&f.archive).unwrap(), OBSERVED);
-        assert_eq!(archives_at(&f.active).unwrap(), [f.archive.clone()]);
+        assert_eq!(
+            archives_at(&f.active).unwrap(),
+            std::slice::from_ref(&f.archive)
+        );
     }
 
     #[test]
