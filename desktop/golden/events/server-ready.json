@@ -10,6 +10,19 @@
     "n_gpu_layers": 99,
     "threads": null,
     "extra_args": "--example-flag",
+    "advanced": {
+      "batch_size": 512,
+      "flash_attention": "on",
+      "temperature": 0.5,
+      "stop_strings": [
+        "END"
+      ],
+      "kv_unified": true,
+      "tensor_split": [
+        0.5,
+        0.5
+      ]
+    },
     "extensions": {
       "example.policy": {
         "level": 2

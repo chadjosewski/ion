@@ -322,7 +322,7 @@
       "name": "get_hf_auth_status",
       "async": true,
       "args": [],
-      "returns": "HerdResult<crate::hf_auth::AuthStatus>"
+      "returns": "HerdResult<AuthStatus>"
     },
     {
       "name": "save_hf_token",
@@ -330,7 +330,7 @@
       "args": [
         "token"
       ],
-      "returns": "HerdResult<crate::hf_auth::AuthStatus>"
+      "returns": "HerdResult<AuthStatus>"
     },
     {
       "name": "get_environment_info",
@@ -350,7 +350,7 @@
       "name": "clear_hf_token",
       "async": true,
       "args": [],
-      "returns": "HerdResult<crate::hf_auth::AuthStatus>"
+      "returns": "HerdResult<AuthStatus>"
     },
     {
       "name": "clear_all_presets",

@@ -4,28 +4,17 @@
   "signal": null,
   "message": "stopped by a launch policy",
   "stop_reason": {
-    "headline": "Example stop.",
+    "headline": "Example immediate stop.",
     "findings": [
       {
-        "field": "engine",
-        "value": "example",
-        "provenance": "extension",
+        "field": "ctx_size",
+        "value": "8192",
+        "provenance": "herd_default",
         "limit": null,
         "text": "Example finding."
       }
     ],
-    "working": [
-      {
-        "title": "Example table",
-        "rows": [
-          {
-            "label": "Used",
-            "value": "1 GiB"
-          }
-        ]
-      }
-    ],
-    "immediate": false,
-    "source": "example-extension"
+    "working": [],
+    "immediate": true
   }
 }

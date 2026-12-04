@@ -10,6 +10,7 @@ import type {
   DownloadStarted,
   ExitEvent,
   HerdErrorEnvelope,
+  LaunchCheck,
   LaunchRecord,
   LogEvent,
   ServerConfig,
@@ -82,6 +83,14 @@ export const serverReady: ServerState = {
     n_gpu_layers: 99,
     threads: null,
     extra_args: "--example-flag",
+    advanced: {
+      batch_size: 512,
+      flash_attention: "on",
+      temperature: 0.5,
+      stop_strings: ["END"],
+      kv_unified: true,
+      tensor_split: [0.5, 0.5],
+    },
     extensions: { "example.policy": { level: 2 } },
   },
   pid: 4242,
@@ -118,7 +127,14 @@ export const serverExitedStopReason: ExitEvent = {
   code: null,
   signal: null,
   message: "stopped by a launch policy",
-  stop_reason: stopReason,
+  stop_reason: {
+    headline: "Example immediate stop.",
+    findings: [
+      { field: "ctx_size", value: "8192", provenance: "herd_default", limit: null, text: "Example finding." },
+    ],
+    working: [],
+    immediate: true,
+  },
 };
 
 /** download://started */
@@ -180,6 +196,31 @@ export const startStatusRefused: StartStatus = {
     working: [{ title: "Example table", rows: [{ label: "Needed", value: "2 GiB" }] }],
     source: "example-extension",
   },
+};
+
+export const startStatusRefusedMinimal: StartStatus = {
+  status: "refused",
+  decision: {
+    outcome: "refuse",
+    transient: true,
+    blocks_save: false,
+    headline: "Example transient refusal.",
+    findings: [],
+    actions: [],
+    working: [],
+  },
+};
+
+/** check_launch */
+export const checkLaunchAdmitWatched: LaunchCheck = {
+  outcome: "admit_watched",
+  transient: false,
+  blocks_save: false,
+  headline: "Example watched admission.",
+  findings: [],
+  actions: [],
+  working: [],
+  applied: [],
 };
 
 /** download_model */

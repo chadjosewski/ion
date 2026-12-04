@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import * as literals from "./event-goldens";
+import checkLaunchAdmitWatched from "../../golden/events/check-launch.admit-watched.json";
 import downloadCancelled from "../../golden/events/download-cancelled.json";
 import downloadError from "../../golden/events/download-error.json";
 import downloadFinished from "../../golden/events/download-finished.json";
@@ -20,6 +21,7 @@ import serverStateStopped from "../../golden/events/server-state.stopped.json";
 import serverStopping from "../../golden/events/server-stopping.json";
 import startStatusConfirmNonloopback from "../../golden/events/start-status.confirm-nonloopback.json";
 import startStatusRefused from "../../golden/events/start-status.refused.json";
+import startStatusRefusedMinimal from "../../golden/events/start-status.refused.minimal.json";
 import startStatusStarted from "../../golden/events/start-status.started.json";
 
 const goldens: Record<keyof typeof literals, unknown> = {
@@ -40,6 +42,8 @@ const goldens: Record<keyof typeof literals, unknown> = {
   startStatusStarted,
   startStatusConfirmNonloopback,
   startStatusRefused,
+  startStatusRefusedMinimal,
+  checkLaunchAdmitWatched,
   downloadOutcomeFinished,
   downloadOutcomeConfirmAll,
   downloadOutcomeCancelled,

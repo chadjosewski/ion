@@ -2,57 +2,46 @@
   "events": [
     {
       "event": "server://log",
-      "payload": "LogEvent",
       "emitter": "commands::server_log::push"
     },
     {
       "event": "server://log-cleared",
-      "payload": "LogCleared",
       "emitter": "commands::server_log::clear_server_log"
     },
     {
       "event": "server://started",
-      "payload": "ServerState",
       "emitter": "commands::server::start_server"
     },
     {
       "event": "server://ready",
-      "payload": "ServerState",
       "emitter": "commands::server::spawn_readiness_probe"
     },
     {
       "event": "server://stopping",
-      "payload": "ServerState",
       "emitter": "commands::server::emit_stopping"
     },
     {
       "event": "server://exited",
-      "payload": "ExitEvent",
       "emitter": "commands::server::spawn_exit_watcher"
     },
     {
       "event": "download://started",
-      "payload": "serde_json::Value from download_started_payload",
       "emitter": "commands::models::do_download"
     },
     {
       "event": "download://progress",
-      "payload": "DownloadProgress",
       "emitter": "commands::models::Progress::emit"
     },
     {
       "event": "download://finished",
-      "payload": "DownloadFinished",
       "emitter": "commands::models::do_download"
     },
     {
       "event": "download://error",
-      "payload": "DownloadErrorEvent",
       "emitter": "commands::models::download_model"
     },
     {
       "event": "download://cancelled",
-      "payload": "serde_json::Value from download_cancelled_payload",
       "emitter": "commands::models::download_model"
     }
   ]

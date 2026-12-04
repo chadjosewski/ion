@@ -1,8 +1,9 @@
 //! Golden characterisation of the desktop's wire values: every event payload,
-//! every `StartStatus` and `DownloadOutcome` variant, and the stale-stop
-//! error envelope. Each value is compared with its pretty golden through
-//! `serde_json::Value`, and byte for byte with its `.min.json` sibling, which
-//! pins field order. The goldens are shared with the frontend's type checks.
+//! every `StartStatus` and `DownloadOutcome` variant, a `check_launch`
+//! answer and the stale-stop error envelope. Each value is compared with its
+//! pretty golden through `serde_json::Value`, and byte for byte with its
+//! `.min.json` sibling, which pins field order. The goldens are shared with
+//! the frontend's type checks.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -11,8 +12,9 @@ use crate::commands::models::{
     download_cancelled_payload, download_started_payload, DownloadErrorEvent, DownloadFinished,
     DownloadOutcome, DownloadProgress,
 };
-use crate::commands::server::{ExitEvent, LogEvent, ServerConfig, StartStatus};
+use crate::commands::server::{ExitEvent, LaunchCheck, LogEvent, ServerConfig, StartStatus};
 use crate::commands::server_log::LogCleared;
+use crate::engine::advanced::AdvancedOptions;
 use crate::launch_policy::{
     Action, ConfigFile, Decision, EnvAction, Finding, LaunchRecord, Provenance, RecordedArgs,
     RecordedEnv, RecordedPreset, StopReason, WorkingTable, LIMIT_UNMEASURED,
@@ -64,7 +66,15 @@ fn config_preset() -> ServerConfig {
         n_gpu_layers: Some(99),
         threads: None,
         extra_args: Some("--example-flag".into()),
-        advanced: None,
+        advanced: Some(Box::new(AdvancedOptions {
+            batch_size: Some(512),
+            flash_attention: Some("on".into()),
+            temperature: Some(0.5),
+            stop_strings: Some(vec!["END".into()]),
+            kv_unified: Some(true),
+            tensor_split: Some(vec![0.5, 0.5]),
+            ..AdvancedOptions::default()
+        })),
         extensions: [("example.policy".to_string(), json!({ "level": 2 }))].into(),
     }
 }
@@ -258,7 +268,15 @@ fn server_exited_with_a_stop_reason() {
         code: None,
         signal: None,
         message: "stopped by a launch policy".into(),
-        stop_reason: Some(stop_reason()),
+        stop_reason: Some(
+            StopReason::new("Example immediate stop.")
+                .immediate()
+                .with_finding(
+                    Finding::new("ctx_size", "Example finding.")
+                        .with_value("8192")
+                        .with_provenance(Provenance::HerdDefault),
+                ),
+        ),
     };
     check(
         &event,
@@ -372,6 +390,30 @@ fn start_status_refused() {
 }
 
 #[test]
+fn start_status_refused_without_a_source() {
+    let decision = Decision::refuse("Example transient refusal.").transient();
+    check(
+        &StartStatus::Refused { decision },
+        golden!("start-status.refused.minimal.json"),
+        golden!("start-status.refused.minimal.min.json"),
+    );
+}
+
+#[test]
+fn check_launch_admitted_and_watched() {
+    let check_result = LaunchCheck {
+        decision: Decision::admit_watched("Example watched admission."),
+        applied: vec![],
+        launch: None,
+    };
+    check(
+        &check_result,
+        golden!("check-launch.admit-watched.json"),
+        golden!("check-launch.admit-watched.min.json"),
+    );
+}
+
+#[test]
 fn download_outcome_finished() {
     let outcome = DownloadOutcome::Finished {
         local_path: "/models/example__repo".into(),
@@ -407,7 +449,9 @@ fn download_outcome_cancelled() {
 }
 
 /// The envelope `stop_server` returns today when its server id is no longer
-/// the current server's. Built here with the same constructor and message.
+/// the current server's. This test builds the error directly with the same
+/// constructor and message; it does not reach or pin the call site in
+/// `stop_with` (`commands/server.rs:1085`), which needs an `AppHandle`.
 #[test]
 fn stale_stop_error_envelope() {
     let error = HerdError::conflict(

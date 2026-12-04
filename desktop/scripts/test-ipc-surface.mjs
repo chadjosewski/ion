@@ -1,8 +1,8 @@
 // Checks the Rust IPC surface against golden/ipc-surface.json and every
-// app.emit("…") call site against golden/event-inventory.json, so a change to
-// a command's name, arguments, sync/async or return type, or to an event's
-// name or emitting function, shows up as a golden diff. Payload type names in
-// the inventory are for review; their wire form is pinned by the event goldens.
+// .emit("…") and .emit_to(…, "…") call site against golden/event-inventory.json,
+// so a change to a command's name, arguments, sync/async or return type, or to
+// an event's name or emitting function, shows up as a golden diff. The event
+// payloads' wire form is pinned by the event goldens.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 // Rust sources to read, relative to desktop/. A trailing /** takes every .rs
 // file below that folder.
-const SOURCES = ["src-tauri/src/lib.rs", "src-tauri/src/commands/**", "src-tauri/src/engine/**"];
+const SOURCES = ["src-tauri/src/**"];
 // Parameters Tauri fills in itself; they are not IPC arguments.
 const INJECTED = new Set(["State", "AppHandle", "Window", "WebviewWindow"]);
 
@@ -25,6 +25,63 @@ function* rustFiles(dir) {
   }
 }
 
+/** `text` with every `//` and `/* *\/` comment blanked out (newlines kept, so
+ *  offsets and line numbers stay put). String and character literals are kept. */
+function stripComments(text) {
+  const out = text.split("");
+  const blank = (from, to) => {
+    for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  const ident = (ch) => ch !== undefined && /[\w]/.test(ch);
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop);
+      i = stop;
+    } else if (ch === "/" && text[i + 1] === "*") {
+      // Rust block comments nest.
+      let depth = 0;
+      let j = i;
+      while (j < text.length) {
+        if (text[j] === "/" && text[j + 1] === "*") {
+          depth++;
+          j += 2;
+        } else if (text[j] === "*" && text[j + 1] === "/") {
+          j += 2;
+          if (--depth === 0) break;
+        } else j++;
+      }
+      blank(i, j);
+      i = j;
+    } else if ((ch === "r" || (ch === "b" && text[i + 1] === "r")) && !ident(text[i - 1])) {
+      // A raw string, r"…" or r#"…"#, possibly a byte string (br…).
+      const start = ch === "b" ? i + 2 : i + 1;
+      let hashes = 0;
+      while (text[start + hashes] === "#") hashes++;
+      if (text[start + hashes] === '"') {
+        const close = '"' + "#".repeat(hashes);
+        const end = text.indexOf(close, start + hashes + 1);
+        i = end === -1 ? text.length : end + close.length;
+      } else i++;
+    } else if (ch === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      i = j + 1;
+    } else if (ch === "'") {
+      // A character literal ('x', '\n', '\u{..}'), else a lifetime.
+      if (text[i + 1] === "\\") {
+        const end = text.indexOf("'", i + 2);
+        i = end === -1 ? text.length : end + 1;
+      } else if (text[i + 2] === "'") i += 3;
+      else i++;
+    } else i++;
+  }
+  return out.join("");
+}
+
 const files = [];
 for (const pattern of SOURCES) {
   const paths = pattern.endsWith("/**")
@@ -35,7 +92,7 @@ for (const pattern of SOURCES) {
     // The module path comes from the file's place under its crate's src/.
     const inSrc = rel.slice(rel.lastIndexOf("/src/") + 5).replace(/\.rs$/, "");
     const module = inSrc.split("/").filter((part, i, all) => !(i === all.length - 1 && ["lib", "mod"].includes(part))).join("::");
-    files.push({ rel, module, text: readFileSync(path, "utf8").replace(/\r\n/g, "\n") });
+    files.push({ rel, module, text: stripComments(readFileSync(path, "utf8").replace(/\r\n/g, "\n")) });
   }
 }
 
@@ -51,14 +108,15 @@ function balanced(text, open) {
   throw new Error(`unbalanced ${text[open]} at ${open}`);
 }
 
-/** Splits on commas outside brackets. */
+/** Splits on commas outside brackets; the `>` of `->` closes nothing. */
 function topLevel(list) {
   const parts = [];
   let depth = 0;
   let current = "";
-  for (const ch of list) {
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
     if ("<([".includes(ch)) depth++;
-    else if (">)]".includes(ch)) depth--;
+    else if (">)]".includes(ch) && !(ch === ">" && list[i - 1] === "-")) depth--;
     if (ch === "," && depth === 0) {
       parts.push(current);
       current = "";
@@ -69,12 +127,14 @@ function topLevel(list) {
 }
 
 const squash = (text) => text.replace(/\s+/g, " ").trim();
+/** A type as written, with each path reduced to its last segment (`crate::a::B` is `B`). */
+const typeText = (text) => squash(text).replace(/(?:\b\w+\s*::\s*)+(\w+)/g, "$1");
 
 // generate_handler! entries, by command name.
 const handlers = files.flatMap(({ text }) =>
   [...text.matchAll(/generate_handler!\s*\[/g)].map((m) => balanced(text, m.index + m[0].length - 1)));
 assert.equal(handlers.length, 1, "exactly one generate_handler! list");
-const registered = topLevel(handlers[0]).map((path) => path.split("::").at(-1));
+const registered = topLevel(handlers[0]).map((path) => path.split("::").at(-1).trim());
 
 // #[tauri::command] functions.
 const commands = new Map();
@@ -84,10 +144,10 @@ for (const { rel, text } of files) {
     if (text[at] === "<") at += balanced(text, at).length + 2;
     const params = balanced(text, at);
     const tail = text.slice(at + params.length + 2, text.indexOf("{", at + params.length + 2));
-    const returns = /->/.test(tail) ? squash(tail.replace(/^\s*->/, "").replace(/\bwhere\b[\s\S]*$/, "")) : "()";
+    const returns = /->/.test(tail) ? typeText(tail.replace(/^\s*->/, "").replace(/\bwhere\b[\s\S]*$/, "")) : "()";
     const args = topLevel(params)
       .map((param) => [param.slice(0, param.indexOf(":")), param.slice(param.indexOf(":") + 1)])
-      .filter(([, type]) => !INJECTED.has(type.trim().replace(/<[\s\S]*$/, "").split("::").at(-1)))
+      .filter(([, type]) => !INJECTED.has(typeText(type).replace(/<[\s\S]*$/, "")))
       .map(([pattern]) => pattern.replace(/^\s*mut\s+/, "").trim());
     assert.ok(!commands.has(m[2]), `${m[2]} is defined twice (${rel})`);
     commands.set(m[2], { name: m[2], async: Boolean(m[1]), args, returns });
@@ -106,10 +166,11 @@ for (const expected of surface) {
 const sites = [];
 for (const { rel, module, text } of files) {
   const lines = text.split("\n");
-  for (const m of text.matchAll(/\.emit\(\s*"([^"]+)"/g)) {
+  for (const m of text.matchAll(/\.emit\(\s*"([^"]+)"|\.emit_to\(\s*[^,()]*(?:\([^()]*\)[^,()]*)*,\s*"([^"]+)"/g)) {
+    const event = m[1] ?? m[2];
     const before = text.slice(0, m.index);
     const fn = [...before.matchAll(/\bfn\s+(\w+)/g)].at(-1)?.[1];
-    assert.ok(fn, `${rel}: emit of ${m[1]} outside a function`);
+    assert.ok(fn, `${rel}: emit of ${event} outside a function`);
     // Inside `impl Type` when that block opened after the last top-level fn.
     const row = before.split("\n").length - 1;
     let type = null;
@@ -121,15 +182,11 @@ for (const { rel, module, text } of files) {
         break;
       }
     }
-    sites.push({ event: m[1], emitter: [module, type, fn].filter(Boolean).join("::") });
+    sites.push({ event, emitter: [module, type, fn].filter(Boolean).join("::") });
   }
 }
 const order = (a, b) => (a.event + a.emitter).localeCompare(b.event + b.emitter);
 const inventory = golden("event-inventory.json").events;
-assert.deepEqual(
-  sites.sort(order),
-  inventory.map(({ event, emitter }) => ({ event, emitter })).sort(order),
-  "emit sites differ from event-inventory.json",
-);
+assert.deepEqual(sites.sort(order), [...inventory].sort(order), "emit sites differ from event-inventory.json");
 
 console.log(`ipc surface: ok (${surface.length} commands, ${sites.length} emit sites)`);
