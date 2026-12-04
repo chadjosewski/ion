@@ -24,6 +24,8 @@ The original config folder depends on the platform:
 
 These are reference abbreviations; the Settings page shows the resolved paths. Herd creates its original config folder on first use. A small `paths.json` locator remains there so Herd can find relocated settings and presets. It is not one of the editable destinations.
 
+Two empty lock files, `settings.lock` and `presets.lock`, also stay in that folder, beside `paths.json`, when the stores are relocated. Herd holds one while it changes settings or presets, so two Herd processes using the same data folder take turns instead of losing a change. A change that waits more than 10 seconds for another process stops with a message to try again. Herd never deletes the lock files. They serialize writers of one data folder only, and older Herd builds take no lock. Settings and presets therefore need a local folder that supports file locks and that you can write to.
+
 ## Save paths and copy settings or presets
 
 1. Stop Herd's managed server and wait for downloads to finish.
