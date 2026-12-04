@@ -158,7 +158,7 @@ impl ServerSlot {
     /// The id for a start, taken under the slot lock before its preparation
     /// notes: above every id taken or started before. What `snapshot`
     /// reports changes only at `record_start`.
-    pub fn allocate_generation(&mut self) -> u64 {
+    pub(crate) fn allocate_generation(&mut self) -> u64 {
         let id = self.next_generation.max(self.last_id + 1);
         self.next_generation = id + 1;
         id
@@ -166,7 +166,7 @@ impl ServerSlot {
 
     /// Server `id` has just been spawned: it becomes the last id, and the
     /// last server's policy stop reason is dropped.
-    pub fn record_start(&mut self, id: u64) {
+    pub(crate) fn record_start(&mut self, id: u64) {
         self.last_id = id;
         self.last_stop = None;
     }

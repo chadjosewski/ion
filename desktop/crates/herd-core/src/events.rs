@@ -93,7 +93,8 @@ pub struct BroadcastSink {
 }
 
 impl BroadcastSink {
-    /// A sink each of whose subscribers may fall `capacity` events behind.
+    /// A sink each of whose subscribers may fall at least `capacity` events
+    /// behind (tokio rounds `capacity` up to a power of two).
     /// Panics if `capacity` is 0, as `tokio::sync::broadcast::channel` does.
     pub fn new(capacity: usize) -> Self {
         let (sender, _) = tokio::sync::broadcast::channel(capacity);

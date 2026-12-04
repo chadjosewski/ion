@@ -617,11 +617,7 @@ pub async fn start_server(
         if let Ok(fields) = serde_json::to_string(advanced) {
             if fields != "{}" {
                 let message = format!("Advanced preset overrides: {fields}");
-                server_log::push(
-                    &state.log,
-                    &*sink,
-                    server_log::herd_event(id, &message),
-                );
+                server_log::push(&state.log, &*sink, server_log::herd_event(id, &message));
             }
         }
     }

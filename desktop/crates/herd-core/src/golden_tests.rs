@@ -193,6 +193,32 @@ fn server_log_with_a_numbered_id() {
     );
 }
 
+/// One element of the `server_log` backlog: a line kept by the log buffer,
+/// read back through the command itself, with its number and `server_id`.
+#[tokio::test]
+async fn a_server_log_backlog_element_is_its_golden() {
+    let (_root_dir, root) = crate::paths::root_tests::temp_root("a_server_log_backlog_element");
+    let state = AppState::with_data_root(Extensions::none(), root);
+    server_log::push(
+        &state.log,
+        &RecordingSink::default(),
+        LogEvent {
+            id: Some(3),
+            stream: "stderr".into(),
+            message: "example engine line".into(),
+            seq: 0,
+            server_id: 3,
+        },
+    );
+    let backlog = server_log::server_log(state).await.unwrap();
+    assert_eq!(backlog.len(), 1);
+    check(
+        &backlog[0],
+        golden!("server-log.backlog-element.json"),
+        golden!("server-log.backlog-element.min.json"),
+    );
+}
+
 #[test]
 fn server_log_cleared() {
     check(

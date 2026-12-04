@@ -55,6 +55,8 @@ const stopReason: StopReason = {
 /** server://log */
 export const logEventNull: LogEvent = { id: null, stream: "stdout", message: "[herd] preparing launch", seq: 1, server_id: 3 };
 export const logEventNumber: LogEvent = { id: 3, stream: "stderr", message: "example engine line", seq: 42, server_id: 3 };
+/** One element of the `server_log` command's backlog. */
+export const logBacklogElement: LogEvent = { id: 3, stream: "stderr", message: "example engine line", seq: 1, server_id: 3 };
 
 /** server://log-cleared. Its payload type is inline in `events.onLogCleared`'s `listen<…>` call,
  *  and the handler only receives `through`, so `tsc` cannot tie this literal to that type. */

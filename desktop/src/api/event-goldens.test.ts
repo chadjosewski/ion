@@ -13,6 +13,7 @@ import staleStopError from "../../golden/events/error.stale-stop.json";
 import serverExited from "../../golden/events/server-exited.json";
 import serverExitedStopReason from "../../golden/events/server-exited.stop-reason.json";
 import logCleared from "../../golden/events/server-log-cleared.json";
+import logBacklogElement from "../../golden/events/server-log.backlog-element.json";
 import logEventNull from "../../golden/events/server-log.id-null.json";
 import logEventNumber from "../../golden/events/server-log.id-number.json";
 import serverReady from "../../golden/events/server-ready.json";
@@ -27,6 +28,7 @@ import startStatusStarted from "../../golden/events/start-status.started.json";
 const goldens: Record<keyof typeof literals, unknown> = {
   logEventNull,
   logEventNumber,
+  logBacklogElement,
   logCleared,
   serverStarted,
   serverReady,
