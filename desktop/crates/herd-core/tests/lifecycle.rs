@@ -631,7 +631,7 @@ mod scenario {
         let started_at = Instant::now();
         loop {
             match start(&runtime, &state, &sink, &model)? {
-                StartStatus::Started => break,
+                StartStatus::Started { .. } => break,
                 // The provider may still be finishing the refused start.
                 StartStatus::Refused { decision }
                     if decision.transient

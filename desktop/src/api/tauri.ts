@@ -154,7 +154,7 @@ export interface ServerConfig extends LlamaOptions {
 }
 
 export type StartStatus =
-  | { status: "started" }
+  | { status: "started"; server_id: number }
   | { status: "confirm_nonloopback" }
   | { status: "refused"; decision: Decision };
 export type PresetWriteResult =

@@ -101,7 +101,8 @@ pub struct ServerConfig {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum StartStatus {
-    Started,
+    /// Server `server_id` was spawned; its events and log lines carry the id.
+    Started { server_id: u64 },
     ConfirmNonloopback,
     /// Refused before start; nothing was spawned.
     Refused { decision: Decision },
@@ -639,7 +640,7 @@ pub async fn start_server(
     if let Some(line) = last_used_failure(LAST_USED_DEADLINE, record).await {
         emit_server_log(&state.log, &*sink, id, "stderr", line);
     }
-    Ok(StartStatus::Started)
+    Ok(StartStatus::Started { server_id: id })
 }
 
 /// The config selector is the one preview checked. The older command argument
@@ -2123,7 +2124,7 @@ mod tests {
 
     #[test]
     fn start_status_golden_json() {
-        assert_eq!(serde_json::to_string(&StartStatus::Started).unwrap(), r#"{"status":"started"}"#);
+        assert_eq!(serde_json::to_string(&StartStatus::Started { server_id: 3 }).unwrap(), r#"{"status":"started","server_id":3}"#);
         assert_eq!(serde_json::to_string(&StartStatus::ConfirmNonloopback).unwrap(), r#"{"status":"confirm_nonloopback"}"#);
         assert_eq!(serde_json::to_string(&StartStatus::Refused { decision: Decision::refuse("No.") }).unwrap(),
             r#"{"status":"refused","decision":{"outcome":"refuse","transient":false,"blocks_save":false,"headline":"No.","findings":[],"actions":[],"working":[]}}"#);

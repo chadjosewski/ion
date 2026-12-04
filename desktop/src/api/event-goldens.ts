@@ -180,7 +180,7 @@ export const downloadCancelled: Parameters<Parameters<typeof events.onDownloadCa
 };
 
 /** start_server */
-export const startStatusStarted: StartStatus = { status: "started" };
+export const startStatusStarted: StartStatus = { status: "started", server_id: 3 };
 export const startStatusConfirmNonloopback: StartStatus = { status: "confirm_nonloopback" };
 export const startStatusRefused: StartStatus = {
   status: "refused",

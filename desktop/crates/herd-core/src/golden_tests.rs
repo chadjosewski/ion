@@ -365,7 +365,7 @@ fn download_cancelled() {
 #[test]
 fn start_status_started() {
     check(
-        &StartStatus::Started,
+        &StartStatus::Started { server_id: 3 },
         golden!("start-status.started.json"),
         golden!("start-status.started.min.json"),
     );
