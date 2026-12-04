@@ -662,7 +662,7 @@ mod tests {
     use windows_sys::Win32::Security::{
         GetSecurityDescriptorDacl, UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
-    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE, WRITE_DAC};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     const SYNTHETIC: &[u8; 64] =
         b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -702,6 +702,14 @@ mod tests {
         assert!(serialized.contains(KEY_FILE));
         assert!(!serialized.contains("herd-engine-key-test-"));
         assert!(!serialized.contains(&sid));
+        // DIAGNOSTIC (hosted Windows only fails here; remove once explained):
+        // whether the denial above came from the raw open itself.
+        let deny_probe = sharing_probe(
+            &unreadable.0.join(KEY_FILE),
+            FILE_GENERIC_READ | READ_CONTROL,
+            FILE_SHARE_READ,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        );
 
         let shared = Temp::new();
         fixture(
@@ -718,11 +726,68 @@ mod tests {
             Err(error) => error,
             Ok(value) => {
                 // Tell a filesystem that ignores the share mode from a read path that bypasses it.
-                let plain = fs::File::open(shared.0.join(KEY_FILE))
+                let path = shared.0.join(KEY_FILE);
+                let plain = fs::File::open(&path)
                     .map(|_| ())
                     .map_err(|error| error.raw_os_error());
+                // DIAGNOSTIC: replay read_file's exact open, then drop one
+                // difference from a plain open at a time.
+                let (reparse, backup) = (FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS);
+                let both = reparse | backup;
+                let read = FILE_GENERIC_READ | READ_CONTROL;
+                let share = FILE_SHARE_READ;
+                let all_share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+                let matrix = [
+                    ("exact", read, share, both),
+                    ("no backup", read, share, reparse),
+                    ("no reparse", read, share, backup),
+                    ("no flags", read, share, 0),
+                    ("no read_control", FILE_GENERIC_READ, share, both),
+                    ("share all", read, all_share, both),
+                    ("read_data only", FILE_READ_DATA, share, 0),
+                ]
+                .map(|(name, access, share, flags)| {
+                    format!("{name}: {}", sharing_probe(&path, access, share, flags))
+                })
+                .join("; ");
+                let held = information(_held.as_raw_handle(), KEY_FILE)
+                    .map(|info| {
+                        format!(
+                            "vol {:x} idx {:x}:{:x}",
+                            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+                        )
+                    })
+                    .unwrap_or_else(|_| "unknown".into());
+                let command = |program: &str, args: &[&str]| {
+                    std::process::Command::new(program)
+                        .args(args)
+                        .output()
+                        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                        .unwrap_or_else(|error| format!("{program} failed: {error}"))
+                };
+                let privileges = command("whoami", &["/priv"])
+                    .lines()
+                    .filter(|line| {
+                        line.contains("SeBackupPrivilege") || line.contains("SeRestorePrivilege")
+                    })
+                    .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let build = command("cmd", &["/c", "ver"]).trim().to_string();
+                let filters = command("fltmc", &["filters"])
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().next())
+                    .filter(|name| !name.is_empty() && !name.starts_with('-') && *name != "Filter")
+                    .collect::<Vec<_>>()
+                    .join(",");
                 panic!(
-                    "read access was blocked by sharing, but the read returned Ok (key present: {}; plain open: {:?}; temp: {})",
+                    "read access was blocked by sharing, but the read returned Ok (key present: {}; plain open: {:?}; temp: {})\n\
+                     DIAG matrix: {matrix}\n\
+                     DIAG held: {held}\n\
+                     DIAG deny fixture raw open: {deny_probe}\n\
+                     DIAG privileges: {privileges}\n\
+                     DIAG build: {build}\n\
+                     DIAG filters: {filters}",
                     value.is_some(),
                     plain,
                     shared.0.display()
@@ -733,6 +798,34 @@ mod tests {
         assert_eq!(value["error"]["code"], "conflict");
         assert_eq!(value["error"]["retryable"], true);
         assert!(!value.to_string().contains("herd-engine-key-test-"));
+    }
+
+    /// DIAGNOSTIC: one raw open of `path`; "ok" with the file's identity, or
+    /// the Windows error code.
+    fn sharing_probe(path: &Path, access: u32, share: u32, flags: u32) -> String {
+        let name = wide(path).unwrap();
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                access,
+                share,
+                null(),
+                OPEN_EXISTING,
+                flags,
+                null_mut(),
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            return format!("err {}", unsafe { GetLastError() });
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        match information(handle.as_raw_handle(), KEY_FILE) {
+            Ok(info) => format!(
+                "ok vol {:x} idx {:x}:{:x}",
+                info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+            ),
+            Err(_) => "ok (no identity)".into(),
+        }
     }
 
     struct Temp(PathBuf);
