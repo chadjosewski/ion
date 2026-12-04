@@ -1112,7 +1112,7 @@ pub async fn download_model(
         .filter(|q| !q.is_empty());
     let result = do_download(&app, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
     if let Err(HerdError::Cancelled) = result {
-        let _ = app.emit("download://cancelled", serde_json::json!({ "repo_id": repo_id, "request_id": request_id }));
+        let _ = app.emit("download://cancelled", download_cancelled_payload(&repo_id, request_id.as_deref()));
         return Ok(DownloadOutcome::Cancelled);
     }
     if let Err(e) = &result {
@@ -1126,6 +1126,11 @@ pub async fn download_model(
         );
     }
     result
+}
+
+/// The `download://cancelled` payload.
+pub(crate) fn download_cancelled_payload(repo_id: &str, request_id: Option<&str>) -> serde_json::Value {
+    serde_json::json!({ "repo_id": repo_id, "request_id": request_id })
 }
 
 /// Stop the running download, keeping what it has written.
@@ -1381,12 +1386,7 @@ async fn do_download(
 
     let _ = app.emit(
         "download://started",
-        serde_json::json!({
-            "request_id": request_id,
-            "repo_id": repo_id,
-            "total_files": total_files,
-            "overall_bytes_total": overall_total,
-        }),
+        download_started_payload(request_id, repo_id, total_files, overall_total),
     );
 
     // Use a separate client for the streaming downloads with no timeout
@@ -1435,6 +1435,21 @@ async fn do_download(
         },
     );
     Ok(DownloadOutcome::Finished { local_path, already_present })
+}
+
+/// The `download://started` payload.
+pub(crate) fn download_started_payload(
+    request_id: Option<&str>,
+    repo_id: &str,
+    total_files: usize,
+    overall_total: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "request_id": request_id,
+        "repo_id": repo_id,
+        "total_files": total_files,
+        "overall_bytes_total": overall_total,
+    })
 }
 
 fn create_download_target(target: &Path) -> HerdResult<()> {
@@ -2051,6 +2066,30 @@ pub(crate) mod test_dirs {
 mod tests {
     use super::test_dirs::{write_file, TempDir};
     use super::*;
+
+    #[test]
+    fn download_cancelled_payload_bytes_are_pinned() {
+        assert_eq!(
+            serde_json::to_string(&download_cancelled_payload("example/repo", None)).unwrap(),
+            r#"{"repo_id":"example/repo","request_id":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&download_cancelled_payload("example/repo", Some("request-1"))).unwrap(),
+            r#"{"repo_id":"example/repo","request_id":"request-1"}"#
+        );
+    }
+
+    #[test]
+    fn download_started_payload_bytes_are_pinned() {
+        assert_eq!(
+            serde_json::to_string(&download_started_payload(None, "example/repo", 2, 4096)).unwrap(),
+            r#"{"overall_bytes_total":4096,"repo_id":"example/repo","request_id":null,"total_files":2}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&download_started_payload(Some("request-1"), "example/repo", 2, 4096)).unwrap(),
+            r#"{"overall_bytes_total":4096,"repo_id":"example/repo","request_id":"request-1","total_files":2}"#
+        );
+    }
 
     #[test]
     fn fr10_final_default_models_root_rejects_regular_file() {
