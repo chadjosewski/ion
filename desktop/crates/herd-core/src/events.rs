@@ -83,6 +83,36 @@ pub trait EventSink: Send + Sync {
     fn emit(&self, event: HerdEvent);
 }
 
+/// A sink that sends every event to each current subscriber through a
+/// `tokio::sync::broadcast` channel. Sending never waits: a subscriber that
+/// falls more than the channel's capacity behind loses the oldest events and
+/// is told how many (`Lagged`). Nothing consumes it before the daemon's event
+/// stream.
+pub struct BroadcastSink {
+    sender: tokio::sync::broadcast::Sender<HerdEvent>,
+}
+
+impl BroadcastSink {
+    /// A sink each of whose subscribers may fall `capacity` events behind.
+    /// Panics if `capacity` is 0, as `tokio::sync::broadcast::channel` does.
+    pub fn new(capacity: usize) -> Self {
+        let (sender, _) = tokio::sync::broadcast::channel(capacity);
+        Self { sender }
+    }
+
+    /// A receiver of every event sent from now on.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<HerdEvent> {
+        self.sender.subscribe()
+    }
+}
+
+impl EventSink for BroadcastSink {
+    fn emit(&self, event: HerdEvent) {
+        // No subscriber is not a failure: the event is dropped.
+        let _ = self.sender.send(event);
+    }
+}
+
 /// A sink that keeps every event it is sent, for tests.
 #[cfg(test)]
 #[derive(Default)]
@@ -102,5 +132,66 @@ impl RecordingSink {
 impl EventSink for RecordingSink {
     fn emit(&self, event: HerdEvent) {
         self.events.lock().unwrap().push(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    use super::{BroadcastSink, HerdEvent};
+    use crate::commands::server_log::{self, LogBuffer};
+
+    /// Sends `count` lines through `sink` the way Herd does, numbered 1 up.
+    fn send(log: &LogBuffer, sink: &BroadcastSink, count: u64) {
+        for line in 0..count {
+            server_log::push(log, sink, server_log::herd_event(1, &line.to_string()));
+        }
+    }
+
+    /// An event's name and bytes.
+    fn wire(event: &HerdEvent) -> (&'static str, String) {
+        (event.name(), serde_json::to_string(event).unwrap())
+    }
+
+    #[test]
+    fn every_subscriber_receives_the_same_events_in_order() {
+        let sink = BroadcastSink::new(8);
+        let mut first = sink.subscribe();
+        let mut second = sink.subscribe();
+        let log = LogBuffer::default();
+        send(&log, &sink, 3);
+        let expected: Vec<_> = log
+            .snapshot()
+            .into_iter()
+            .map(|line| wire(&HerdEvent::ServerLog(line)))
+            .collect();
+        assert_eq!(expected.len(), 3);
+        for receiver in [&mut first, &mut second] {
+            let received: Vec<_> = (0..3)
+                .map(|_| wire(&receiver.try_recv().unwrap()))
+                .collect();
+            assert_eq!(received, expected);
+            assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn a_lagging_subscriber_is_told_and_emit_never_waits() {
+        let sink = BroadcastSink::new(2);
+        let mut lagging = sink.subscribe();
+        let log = LogBuffer::default();
+        // Five events into room for two: each emit returns at once.
+        send(&log, &sink, 5);
+        assert!(matches!(lagging.try_recv(), Err(TryRecvError::Lagged(3))));
+        let kept = log.snapshot();
+        for line in &kept[3..] {
+            let event = HerdEvent::ServerLog(line.clone());
+            assert_eq!(wire(&lagging.try_recv().unwrap()), wire(&event));
+        }
+        assert!(matches!(lagging.try_recv(), Err(TryRecvError::Empty)));
+        drop(lagging);
+        // With no subscriber left, an event is dropped and emit still returns.
+        send(&log, &sink, 1);
     }
 }
