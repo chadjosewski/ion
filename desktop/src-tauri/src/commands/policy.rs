@@ -1,7 +1,6 @@
 //! The policy stop that the auto-start launcher recorded, for Settings.
 
 use serde::Serialize;
-use tauri::State;
 use tokio::time::Instant;
 
 use std::collections::BTreeSet;
@@ -98,8 +97,7 @@ async fn stop_status_by(
 /// The retained stop and whether it matches the installed auto-start launch;
 /// None when no record exists. Reads and diagnostics have bounded waits. A
 /// failed comparison keeps the record visible and reports Unknown.
-#[tauri::command]
-pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<PolicyStopStatus>> {
+pub async fn get_policy_stop(state: AppState) -> HerdResult<Option<PolicyStopStatus>> {
     let root = state.data_root.clone();
     let stop = tokio::time::timeout(std::time::Duration::from_secs(5),
         tokio::task::spawn_blocking(move || {
@@ -120,8 +118,7 @@ pub async fn get_policy_stop(state: State<'_, AppState>) -> HerdResult<Option<Po
 
 /// Acknowledges the policy stop, so the auto-start launcher starts that
 /// launch again. It succeeds when there is no stop to acknowledge.
-#[tauri::command]
-pub async fn acknowledge_policy_stop(state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn acknowledge_policy_stop(state: AppState) -> HerdResult<()> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || clear_at(&record_path(&root)?).map(|_| ()))
         .await
@@ -310,17 +307,12 @@ pub(crate) fn features_of(ext: &Extensions) -> LaunchPolicyFeatures {
     }
 }
 
-#[tauri::command]
-pub fn get_launch_policy_features(state: State<'_, AppState>) -> LaunchPolicyFeatures {
+pub fn get_launch_policy_features(state: AppState) -> LaunchPolicyFeatures {
     features_of(&state.extensions)
 }
 
 /// The controls that launch policy extensions add, for a scope.
-#[tauri::command]
-pub async fn list_controls(
-    state: State<'_, AppState>,
-    scope: ControlScope,
-) -> HerdResult<Vec<ControlGroup>> {
+pub async fn list_controls(state: AppState, scope: ControlScope) -> HerdResult<Vec<ControlGroup>> {
     Ok(controls_for(&state.extensions, scope, Instant::now() + PROVIDER_TIMEOUT).await)
 }
 

@@ -3,7 +3,6 @@ use crate::state::AppState;
 use crate::HerdResult;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use tauri::State;
 
 const BODY_LIMIT: usize = 1024 * 1024;
 const SLOT_LIMIT: usize = 256;
@@ -44,9 +43,8 @@ fn unavailable(server_id: u64) -> RequestObservations {
     }
 }
 
-#[tauri::command]
-pub(crate) async fn get_request_observations(
-    state: State<'_, AppState>,
+pub async fn get_request_observations(
+    state: AppState,
     server_id: u64,
 ) -> HerdResult<RequestObservations> {
     #[cfg(not(any(windows, target_os = "linux")))]

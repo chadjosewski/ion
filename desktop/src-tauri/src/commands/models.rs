@@ -9,7 +9,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, State};
 use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
@@ -574,8 +573,7 @@ fn file_len(path: &Path) -> Option<u64> {
 
 /// Every model on disk, largest first, including incomplete ones (see
 /// `ModelEntry::incomplete`).
-#[tauri::command]
-pub async fn list_models(state: State<'_, AppState>) -> HerdResult<Vec<ModelEntry>> {
+pub async fn list_models(state: AppState) -> HerdResult<Vec<ModelEntry>> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || list_models_sync(&root))
         .await
@@ -602,8 +600,7 @@ pub(crate) fn model_inventory(root: &DataRoot) -> HerdResult<(PathBuf, Vec<Model
     Ok((dir, out))
 }
 
-#[tauri::command]
-pub async fn delete_model(state: State<'_, AppState>, path: String) -> HerdResult<()> {
+pub async fn delete_model(state: AppState, path: String) -> HerdResult<()> {
     let admission = state.path_change_lock.clone().lock_owned().await;
     let herd = state.server.lock().await.snapshot();
     let root = state.data_root.clone();
@@ -631,8 +628,7 @@ fn delete_model_sync(root: &DataRoot, path: &str, herd: &ServerState) -> HerdRes
 /// What uses the model at `path` now, for the delete confirm to name: Herd's
 /// server, any other server process started with it, presets, and the
 /// auto-start file. Empty when nothing does.
-#[tauri::command]
-pub async fn model_usage(state: State<'_, AppState>, path: String) -> HerdResult<Vec<String>> {
+pub async fn model_usage(state: AppState, path: String) -> HerdResult<Vec<String>> {
     let herd = state.server.lock().await.snapshot();
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || model_usage_sync(&root, &path, &herd))
@@ -1099,12 +1095,10 @@ fn collect_leftovers(
     true
 }
 
-#[tauri::command]
 pub fn list_model_catalog() -> Vec<CatalogEntry> {
     ActiveEngine::catalog()
 }
 
-#[tauri::command]
 pub async fn check_hf_auth() -> HerdResult<bool> {
     tokio::task::spawn_blocking(|| crate::hf_auth::status().map(|status| status.configured))
         .await
@@ -1117,16 +1111,14 @@ pub async fn check_hf_auth() -> HerdResult<bool> {
 
 /// Download a repo (see `do_download`). With no quant on llama.cpp the first
 /// call only reports the size; pass `confirm_all` to go ahead.
-#[tauri::command]
 pub async fn download_model(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    state: AppState,
+    sink: Arc<dyn EventSink>,
     repo_id: String,
     quant: Option<String>,
     confirm_all: Option<bool>,
     request_id: Option<String>,
 ) -> HerdResult<DownloadOutcome> {
-    let sink = crate::tauri_sink::sink(&app);
     let registration_id = request_id.clone();
     let download = tokio::task::spawn_blocking(move || DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref()))
         .await
@@ -1158,7 +1150,6 @@ pub(crate) fn download_cancelled_payload(repo_id: &str, request_id: Option<&str>
 }
 
 /// Stop the running download, keeping what it has written.
-#[tauri::command]
 pub fn cancel_download(request_id: Option<String>) -> bool {
     request_cancel(&DOWNLOADS, request_id.as_deref())
 }

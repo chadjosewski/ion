@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use tauri::State;
 
 use crate::commands::presets;
 use crate::paths::{self, DataRoot, PathSettings};
@@ -827,8 +826,7 @@ pub fn get_settings_sync(root: &DataRoot) -> HerdResult<Settings> {
 }
 
 /// The desktop's settings load recovers corrupt data and records Herd defaults.
-#[tauri::command]
-pub async fn get_settings(state: State<'_, AppState>) -> HerdResult<Settings> {
+pub async fn get_settings(state: AppState) -> HerdResult<Settings> {
     let root = state.data_root.clone();
     blocking(move || with_settings_storage(|diagnostics| {
         let (path, configured) = settings_location(&root)?;
@@ -843,8 +841,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> HerdResult<Settings> {
 /// file holds afterwards, read under the same storage guard: a save sends only
 /// changed extension ids, and one that recovered a corrupt file keeps none of
 /// the ids it did not send.
-#[tauri::command]
-pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: State<'_, AppState>) -> HerdResult<Settings> {
+pub async fn update_settings(settings: Settings, drop_markers: Option<Vec<String>>, state: AppState) -> HerdResult<Settings> {
     let root = state.data_root.clone();
     let saved = blocking(move || with_settings_storage(|diagnostics| {
         save_settings_internal(&root, diagnostics, &settings, drop_markers.as_deref().unwrap_or_default())
@@ -866,8 +863,7 @@ fn forget_sign_in_after<T>(
     update
 }
 
-#[tauri::command]
-pub async fn get_herd_defaults(state: State<'_, AppState>) -> HerdResult<HerdDefaults> {
+pub async fn get_herd_defaults(state: AppState) -> HerdResult<HerdDefaults> {
     let root = state.data_root.clone();
     blocking(move || with_settings_storage(|diagnostics| {
         let (path, configured) = settings_location(&root)?;
@@ -877,21 +873,18 @@ pub async fn get_herd_defaults(state: State<'_, AppState>) -> HerdResult<HerdDef
 }
 
 /// Keep: the field's current value becomes the user's; its value is unchanged.
-#[tauri::command]
-pub async fn keep_setting_value(state: State<'_, AppState>, field: String) -> HerdResult<HerdDefaults> {
+pub async fn keep_setting_value(state: AppState, field: String) -> HerdResult<HerdDefaults> {
     let root = state.data_root.clone();
     blocking(move || rewrite_markers(&root, |text| kept_document(text, &field))).await
 }
 
 /// Use Herd default: the field gets this platform's shipped value back.
-#[tauri::command]
-pub async fn use_herd_default(state: State<'_, AppState>, field: String) -> HerdResult<HerdDefaults> {
+pub async fn use_herd_default(state: AppState, field: String) -> HerdResult<HerdDefaults> {
     let root = state.data_root.clone();
     blocking(move || rewrite_markers(&root, |text| restored_document(text, &field))).await
 }
 
-#[tauri::command]
-pub async fn dismiss_defaults_notice(state: State<'_, AppState>) -> HerdResult<HerdDefaults> {
+pub async fn dismiss_defaults_notice(state: AppState) -> HerdResult<HerdDefaults> {
     let root = state.data_root.clone();
     blocking(move || rewrite_markers(&root, dismissed_document)).await
 }
@@ -919,8 +912,7 @@ fn get_paths_internal(root: &DataRoot) -> HerdResult<PathSettings> {
     })
 }
 
-#[tauri::command]
-pub async fn get_paths(state: State<'_, AppState>) -> HerdResult<PathSettings> {
+pub async fn get_paths(state: AppState) -> HerdResult<PathSettings> {
     let root = state.data_root.clone();
     blocking(move || {
         let _storage = paths::storage_mutex().lock()
@@ -953,8 +945,7 @@ pub(crate) fn unused_engine_path_sync(root: &DataRoot) -> HerdResult<Option<Stri
 }
 
 /// What `unused_engine_path_at` finds; Settings offers Save paths to adopt it.
-#[tauri::command]
-pub async fn get_unused_engine_path(state: State<'_, AppState>) -> HerdResult<Option<String>> {
+pub async fn get_unused_engine_path(state: AppState) -> HerdResult<Option<String>> {
     let root = state.data_root.clone();
     blocking(move || unused_engine_path_sync(&root)).await
 }
@@ -985,8 +976,7 @@ fn forget_unused_engine_path_at(path: &Path, configured: Option<&PathSettings>, 
 
 /// Forget stored path: the explicit removal of the engine path the notice
 /// names. A Save never removes or changes it.
-#[tauri::command]
-pub async fn forget_unused_engine_path(state: State<'_, AppState>, stored: String) -> HerdResult<()> {
+pub async fn forget_unused_engine_path(state: AppState, stored: String) -> HerdResult<()> {
     let root = state.data_root.clone();
     blocking(move || {
         let _storage = paths::storage_mutex().lock()
@@ -1003,8 +993,7 @@ pub enum PathsUpdate {
     ConfirmMigration { paths: PathSettings },
 }
 
-#[tauri::command]
-pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: State<'_, AppState>) -> HerdResult<PathsUpdate> {
+pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: AppState) -> HerdResult<PathsUpdate> {
     let admission = state.path_change_lock.clone().lock_owned().await;
     if state.server.lock().await.start_blocker().is_some() {
         return Err(HerdError::conflict("Stop the server before changing paths.".into()));
@@ -1027,8 +1016,7 @@ pub async fn update_paths(paths: PathSettings, confirm_migration: bool, state: S
     forget_sign_in_after(update, |update| matches!(update, PathsUpdate::Saved { .. }), &state.sign_in)
 }
 
-#[tauri::command]
-pub async fn get_environment_info(state: State<'_, AppState>) -> HerdResult<EnvironmentInfo> {
+pub async fn get_environment_info(state: AppState) -> HerdResult<EnvironmentInfo> {
     let root = state.data_root.clone();
     blocking(move || {
         let log_dir = crate::logging::log_dir().to_string_lossy().into_owned();
@@ -1084,7 +1072,6 @@ pub struct Resplit {
 /// typed and what was saved, so a value that worked before quotes were
 /// honoured (bare JSON) is flagged before a launch fails, and a saved one
 /// that splits otherwise now is pointed out.
-#[tauri::command]
 pub fn check_extra_args(value: String) -> ExtraArgsCheck {
     extra_args_check(&value)
 }
@@ -1113,23 +1100,19 @@ fn extra_args_check(value: &str) -> ExtraArgsCheck {
     }
 }
 
-#[tauri::command]
 pub async fn get_hf_auth_status() -> HerdResult<crate::hf_auth::AuthStatus> {
     blocking(crate::hf_auth::status).await
 }
 
-#[tauri::command]
 pub async fn save_hf_token(token: String) -> HerdResult<crate::hf_auth::AuthStatus> {
     blocking(move || crate::hf_auth::save_token(&token)).await
 }
 
-#[tauri::command]
 pub async fn clear_hf_token() -> HerdResult<crate::hf_auth::AuthStatus> {
     blocking(crate::hf_auth::clear_token).await
 }
 
-#[tauri::command]
-pub async fn clear_all_presets(state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn clear_all_presets(state: AppState) -> HerdResult<()> {
     let root = state.data_root.clone();
     blocking(move || presets::clear_store(&root)).await
 }
@@ -1141,8 +1124,7 @@ pub async fn clear_all_presets(state: State<'_, AppState>) -> HerdResult<()> {
 // Async, because systemctl and launchctl block: Tauri runs synchronous
 // commands on the main thread.
 
-#[tauri::command]
-pub async fn get_autostart_status(state: State<'_, AppState>) -> HerdResult<AutostartStatus> {
+pub async fn get_autostart_status(state: AppState) -> HerdResult<AutostartStatus> {
     #[cfg(windows)]
     {
         let mut status = autostart_status(&state.data_root).await?;
@@ -1157,9 +1139,8 @@ pub async fn get_autostart_status(state: State<'_, AppState>) -> HerdResult<Auto
     }
 }
 
-#[tauri::command]
 pub async fn install_autostart(
-    state: State<'_, AppState>,
+    state: AppState,
     confirm_conflict: bool,
 ) -> HerdResult<AutostartInstall> {
     // Every platform applies the persisted bind confirmation before writing or
@@ -1184,15 +1165,13 @@ pub async fn install_autostart(
     install_autostart_impl(&state, confirm_conflict).await
 }
 
-#[tauri::command]
-pub async fn uninstall_autostart(state: State<'_, AppState>) -> HerdResult<AutostartStatus> {
+pub async fn uninstall_autostart(state: AppState) -> HerdResult<AutostartStatus> {
     uninstall_autostart_impl(&state.data_root).await
 }
 
 /// Stop the auto-start job's server. It stays installed, so it starts again
 /// at the next login.
-#[tauri::command]
-pub async fn stop_autostart_server(state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn stop_autostart_server(state: AppState) -> HerdResult<()> {
     stop_autostart_impl(&state.data_root).await
 }
 
@@ -1202,8 +1181,7 @@ const AUTOSTART_LOG_LINES: usize = 500;
 
 /// The last lines of the preset launcher's log (its engine's output too).
 /// Read-only; a missing log is no lines, and a non-regular file is refused.
-#[tauri::command]
-pub async fn read_autostart_log(state: State<'_, AppState>) -> HerdResult<Vec<String>> {
+pub async fn read_autostart_log(state: AppState) -> HerdResult<Vec<String>> {
     let path = state.data_root.local_data_dir()?.join("logs").join("autostart.log");
     tokio::task::spawn_blocking(move || read_log_tail(&path, AUTOSTART_LOG_TAIL, AUTOSTART_LOG_LINES))
         .await

@@ -946,16 +946,14 @@ async fn active_catalog(root: crate::paths::DataRoot) -> HerdResult<Catalog> {
     })?
 }
 
-#[tauri::command]
-pub(crate) async fn get_advanced_capabilities(
-    state: tauri::State<'_, crate::AppState>,
+pub async fn get_advanced_capabilities(
+    state: crate::AppState,
 ) -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
     Ok(active_catalog(state.data_root.clone()).await?.public_fields())
 }
 
-#[tauri::command]
-pub(crate) async fn get_advanced_details(
-    state: tauri::State<'_, crate::AppState>,
+pub async fn get_advanced_details(
+    state: crate::AppState,
 ) -> HerdResult<BTreeMap<&'static str, AdvancedDetail>> {
     Ok(active_catalog(state.data_root.clone()).await?.details)
 }

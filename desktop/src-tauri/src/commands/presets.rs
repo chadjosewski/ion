@@ -481,8 +481,7 @@ fn now_secs() -> u64 {
 // Commands
 // ========================================================================
 
-#[tauri::command]
-pub async fn list_presets(state: tauri::State<'_, crate::state::AppState>) -> HerdResult<PresetStore> {
+pub async fn list_presets(state: crate::state::AppState) -> HerdResult<PresetStore> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || list_presets_recovering_sync(&root))
         .await
@@ -505,10 +504,9 @@ pub(crate) fn list_presets_readonly(root: &DataRoot) -> HerdResult<PresetStore> 
     }
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_preset(
-    state: tauri::State<'_, crate::state::AppState>,
+    state: crate::state::AppState,
     name: String,
     model_path: String,
     host: String,
@@ -539,10 +537,9 @@ pub async fn create_preset(
     .map_err(|e| HerdError::internal(format!("Preset creation stopped: {e}. Restart Herd and check your presets before retrying.")))?
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn update_preset(
-    state: tauri::State<'_, crate::state::AppState>,
+    state: crate::state::AppState,
     id: String,
     name: String,
     model_path: String,
@@ -572,8 +569,7 @@ pub async fn update_preset(
     .map_err(|e| HerdError::internal(format!("Preset update stopped: {e}. Restart Herd and check your presets before retrying.")))?
 }
 
-#[tauri::command]
-pub async fn delete_preset(state: tauri::State<'_, crate::state::AppState>, id: String) -> HerdResult<()> {
+pub async fn delete_preset(state: crate::state::AppState, id: String) -> HerdResult<()> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || delete_preset_at(|| store_location(&root), &id))
         .await
@@ -591,8 +587,7 @@ fn delete_preset_at(location: impl FnOnce() -> HerdResult<(PathBuf, bool)>, id: 
     })
 }
 
-#[tauri::command]
-pub async fn set_default_preset(state: tauri::State<'_, crate::state::AppState>, id: Option<String>) -> HerdResult<()> {
+pub async fn set_default_preset(state: crate::state::AppState, id: Option<String>) -> HerdResult<()> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         mutate_store(|| store_location(&root), |store| {

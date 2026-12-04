@@ -364,7 +364,7 @@ assert.deepEqual(ipc, [
   { command: "forget_unused_engine_path", args: { stored } },
 ]);
 const lib = read("../src-tauri/src/lib.rs");
-assert.match(lib, /commands::settings::get_unused_engine_path,/);
-assert.match(lib, /commands::settings::forget_unused_engine_path,/);
+assert.match(lib, /ipc::settings::get_unused_engine_path,/);
+assert.match(lib, /ipc::settings::forget_unused_engine_path,/);
 
 console.log("engine path notice checks passed");

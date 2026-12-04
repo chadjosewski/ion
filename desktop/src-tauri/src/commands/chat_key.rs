@@ -3,8 +3,6 @@
 //! crosses IPC: the webview gets only a status, and has no clipboard
 //! permission of its own.
 use serde::Serialize;
-use tauri::{AppHandle, State};
-use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::commands::server::ServerConfig;
 use crate::paths::DataRoot;
@@ -91,21 +89,19 @@ fn key_source(_root: &DataRoot, _managed: Option<ServerConfig>) -> HerdResult<(b
     Ok((false, no_key))
 }
 
-/// Puts Herd's own engine key on the system clipboard, unless the running
-/// launch passes its own key option or Herd has no key file yet, and returns
-/// only what it did.
-#[tauri::command]
-pub async fn copy_engine_key(app: AppHandle, state: State<'_, AppState>) -> HerdResult<CopyKeyStatus> {
+/// Hands Herd's own engine key to `write` (the desktop's clipboard writer),
+/// unless the running launch passes its own key option or Herd has no key
+/// file yet, and returns only what it did, never the key.
+pub async fn copy_engine_key(
+    state: AppState,
+    write: impl FnOnce(&str) -> HerdResult<()> + Send + 'static,
+) -> HerdResult<CopyKeyStatus> {
     // The slot lock is released before any file is read.
     let managed = state.server.lock().await.current.as_ref().map(|server| server.config.clone());
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let (own_key, read) = key_source(&root, managed)?;
-        copy_key_with(|| read(&root), own_key, |key| {
-            app.clipboard()
-                .write_text(key)
-                .map_err(|_| HerdError::internal("Herd could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
-        })
+        copy_key_with(|| read(&root), own_key, move |key| write(&key))
     })
     .await
     .map_err(|e| HerdError::internal(format!("Key copy stopped: {e}. Try Copy API key again.")))?

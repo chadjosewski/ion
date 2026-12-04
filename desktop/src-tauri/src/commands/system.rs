@@ -79,7 +79,6 @@ struct PlatformDetails {
     gpu_integrated: Option<bool>,
 }
 
-#[tauri::command]
 pub fn get_platform_info() -> PlatformInfo {
     PlatformInfo {
         os: std::env::consts::OS.to_string(),
@@ -87,7 +86,6 @@ pub fn get_platform_info() -> PlatformInfo {
     }
 }
 
-#[tauri::command]
 pub async fn get_hardware_info() -> HerdResult<HardwareInfo> {
     // vulkaninfo (Linux) and sysctl (macOS) block. Tauri runs synchronous
     // commands on the main thread, so this one is async and blocks elsewhere.

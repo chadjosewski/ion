@@ -50,10 +50,7 @@ pub struct DoctorReport {
     pub fail_count: u32,
 }
 
-#[tauri::command]
-pub async fn run_doctor_checks(
-    state: tauri::State<'_, crate::AppState>,
-) -> HerdResult<DoctorReport> {
+pub async fn run_doctor_checks(state: crate::AppState) -> HerdResult<DoctorReport> {
     // Store reads, vulkaninfo, llama-server probes and model scans can block.
     let root = state.data_root.clone();
     let (app_settings, storage, hardware, dependencies, models) =

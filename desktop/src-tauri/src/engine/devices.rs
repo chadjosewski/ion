@@ -219,8 +219,7 @@ pub(super) fn qualified_tensor_split(bin: &Path) -> HerdResult<bool> {
     Ok(build == 12110)
 }
 
-#[tauri::command]
-pub(crate) async fn get_engine_devices(state: tauri::State<'_, crate::AppState>) -> HerdResult<EngineDevices> {
+pub async fn get_engine_devices(state: crate::AppState) -> HerdResult<EngineDevices> {
     #[cfg(target_os = "macos")]
     {
         let _ = state;

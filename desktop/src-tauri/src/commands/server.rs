@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::TcpSocket;
 use tokio::process::Child;
@@ -44,7 +43,7 @@ const MODEL_LIST_LIMIT: usize = 64 * 1024;
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Upper bound for the stop while Herd exits: both grace periods plus slack.
-const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
+pub(crate) const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
 
 /// Large models can take many minutes to load from disk.
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -144,9 +143,8 @@ pub struct ServerStatus {
 
 /// HTTP probe — returns whether the endpoint responds to /v1/models.
 /// Works regardless of whether Herd manages the process.
-#[tauri::command]
 pub async fn check_server_status(
-    state: State<'_, AppState>,
+    state: AppState,
     host: String,
     port: u16,
 ) -> HerdResult<ServerStatus> {
@@ -451,8 +449,7 @@ fn mlx_model_id_from_bytes(
 
 /// Lifecycle of the server Herd manages. The UI calls this on mount to
 /// resync, then follows the `server://*` events.
-#[tauri::command]
-pub async fn get_server_state(state: State<'_, AppState>) -> HerdResult<ServerState> {
+pub async fn get_server_state(state: AppState) -> HerdResult<ServerState> {
     Ok(state.server.lock().await.snapshot())
 }
 
@@ -461,15 +458,13 @@ pub async fn get_server_state(state: State<'_, AppState>) -> HerdResult<ServerSt
 /// Lifecycle events all carry the server id: `server://started`,
 /// `server://ready` (readiness endpoint answered) and `server://stopping` send
 /// the ServerState; `server://exited` (child reaped) sends an ExitEvent.
-#[tauri::command]
 pub async fn start_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    state: AppState,
+    sink: Arc<dyn EventSink>,
     mut config: ServerConfig,
     confirmed: Option<bool>,
     preset_id: Option<String>,
 ) -> HerdResult<StartStatus> {
-    let sink = crate::tauri_sink::sink(&app);
     let preset_id = select_preset(&mut config, preset_id);
     // A first remote-bound request must not stop/replace a running engine,
     // probe a port, create a credential, or change the managed server state.
@@ -581,7 +576,7 @@ pub async fn start_server(
     let (exited_tx, exited) = watch::channel(false);
     spawn_exit_watcher(
         sink.clone(),
-        state.inner().clone(),
+        state.clone(),
         id,
         child,
         kill_rx,
@@ -623,14 +618,14 @@ pub async fn start_server(
         }
     }
     // Publish lifecycle ownership before output can arrive at the frontend.
-    spawn_log_reader(sink.clone(), state.inner().clone(), id, "stdout", stdout);
-    spawn_log_reader(sink.clone(), state.inner().clone(), id, "stderr", stderr);
+    spawn_log_reader(sink.clone(), state.clone(), id, "stdout", stdout);
+    spawn_log_reader(sink.clone(), state.clone(), id, "stderr", stderr);
     drop(slot);
 
     if let Some(watches) = watches {
-        spawn_watch_stop(sink.clone(), state.inner().clone(), id, watches);
+        spawn_watch_stop(sink.clone(), state.clone(), id, watches);
     }
-    spawn_readiness_probe(sink.clone(), state.inner().clone(), id, config.clone());
+    spawn_readiness_probe(sink.clone(), state.clone(), id, config.clone());
     // The server has started, so a record that cannot be written costs only Home's memory of it.
     let root = state.data_root.clone();
     let record = move || crate::commands::presets::record_last_used(&root, &config, preset_id);
@@ -857,9 +852,8 @@ pub(crate) async fn check_launch_in(
 /// edits it. With `replacing_current` set, the running server counts as the
 /// one the launch replaces: a preview of what a restart or a switch would
 /// choose. Changes nothing.
-#[tauri::command]
 pub async fn check_launch(
-    state: State<'_, AppState>,
+    state: AppState,
     config: ServerConfig,
     replacing_current: Option<bool>,
 ) -> HerdResult<LaunchCheck> {
@@ -888,8 +882,7 @@ pub struct SignInServer {
 
 /// The sign-in task's server Herd recognises, or null: always null while
 /// Herd's own server is in its slot, and on Linux and macOS.
-#[tauri::command]
-pub async fn sign_in_server(state: State<'_, AppState>) -> HerdResult<Option<SignInServer>> {
+pub async fn sign_in_server(state: AppState) -> HerdResult<Option<SignInServer>> {
     sign_in_server_in(&state.server, &state.sign_in).await
 }
 
@@ -911,8 +904,7 @@ pub(crate) async fn sign_in_server_in(
 /// Stops the sign-in task's server: ends the task by the existing Stop task
 /// path, then waits up to 10 s for its engine to exit and its port to be
 /// free. Refused while Herd's own server is in its slot.
-#[tauri::command]
-pub async fn stop_sign_in_server(state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn stop_sign_in_server(state: AppState) -> HerdResult<()> {
     stop_sign_in_server_in(&state.server, &state.sign_in, |sign_in| sign_in::stop(&state.data_root, sign_in)).await
 }
 
@@ -1055,8 +1047,7 @@ pub(crate) async fn launch_recheck_by(
 /// once more when the Herd window regains focus, and check again when `key`
 /// changes. Changes nothing; a slow provider answer never makes that
 /// provider busy for launches.
-#[tauri::command]
-pub async fn launch_recheck(state: State<'_, AppState>) -> HerdResult<LaunchRecheck> {
+pub async fn launch_recheck(state: AppState) -> HerdResult<LaunchRecheck> {
     let deadline = tokio::time::Instant::now() + pipeline::TOKEN_TIMEOUT;
     let root = state.data_root.clone();
     Ok(launch_recheck_by(&state.extensions, &state.engine_reads, move || engine_revision(&root), deadline).await)
@@ -1064,36 +1055,12 @@ pub async fn launch_recheck(state: State<'_, AppState>) -> HerdResult<LaunchRech
 
 /// Stop the managed server: SIGTERM, wait, then force-kill. No-op if nothing
 /// is running under our control. `server://exited` is emitted by the watcher.
-#[tauri::command]
 pub async fn stop_server(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    state: AppState,
+    sink: Arc<dyn EventSink>,
     server_id: Option<u64>,
 ) -> HerdResult<()> {
-    stop_with(
-        &*crate::tauri_sink::sink(&app),
-        &state,
-        StopRequest::User { server_id },
-    )
-    .await
-}
-
-/// Stop the managed server while Herd exits (RunEvent::Exit). tao ends the
-/// process with exit(), so the child's kill_on_drop would never run and the
-/// server would keep the port and the model's memory.
-pub async fn stop_on_exit(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let sink = crate::tauri_sink::sink(app);
-    match tokio::time::timeout(
-        EXIT_STOP_BUDGET,
-        stop_with(&*sink, &state, StopRequest::User { server_id: None }),
-    )
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(_)) => logging::event(Level::WARN, Component::Server, "Server shutdown failed.", None),
-        Err(_) => logging::event(Level::WARN, Component::Server, "Server shutdown timed out.", None),
-    }
+    stop_with(&*sink, &state, StopRequest::User { server_id }).await
 }
 
 /// Which server a stop is for, and why.
