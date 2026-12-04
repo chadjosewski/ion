@@ -83,10 +83,9 @@ mod tests {
 
     #[test]
     fn serve_with_refuses_with_exit_2_and_builds_no_core_state() {
-        // serve_with constructs no AppState before MS-2; any known-folder
-        // lookup in this process would panic instead of touching the
-        // user's folders.
-        std::env::set_var("HERD_DENY_KNOWN_FOLDERS", "1");
+        // serve_status constructs no AppState before MS-2. The spawn test in
+        // tests/serve.rs runs `herd-daemon serve` with known-folder lookups
+        // denied.
         let mut err = Vec::new();
         let status = serve_status(Extensions::none(), &mut err);
         assert_eq!(i32::from(status), EXIT_REFUSED);

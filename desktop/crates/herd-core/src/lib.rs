@@ -61,4 +61,5 @@ pub use state::AppState;
 
 /// herd-core's package version. The app version Settings reports comes from
 /// this package, so it must equal the desktop package's version.
+#[doc(hidden)]
 pub const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
