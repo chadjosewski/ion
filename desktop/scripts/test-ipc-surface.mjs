@@ -2,10 +2,9 @@
 // event emit site against golden/event-inventory.json, so a change to a
 // command's name, arguments, sync/async or return type, or to an event's name
 // or emitting function, shows up as a golden diff. An emit site is a
-// `.emit(HerdEvent::Variant(…))` call, whose event name comes from
-// `HerdEvent::name()`'s match arms, or, until every emit goes through an
-// EventSink, a Tauri `.emit("…")` or `.emit_to(…, "…")` call. The event
-// payloads' wire form is pinned by the event goldens.
+// `.emit(HerdEvent::Variant(…))` call on an EventSink, whose event name
+// comes from `HerdEvent::name()`'s match arms. The event payloads' wire form
+// is pinned by the event goldens.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -199,14 +198,14 @@ assert.deepEqual([...eventNames.keys()].sort(), [...variants].sort(), "HerdEvent
 assert.equal(new Set(eventNames.values()).size, eventNames.size, "two HerdEvent variants share an event name");
 
 // Emit sites: event name and emitting function. Every `.emit(` must be one
-// of: a sink's `.emit(HerdEvent::Variant(`; Tauri's `.emit("…"` (other types
-// have an emit method too); the downloads `progress.emit(` helper, whose own
-// body is a sink emit; or the Tauri sink itself. Every `.emit_to(` is
-// Tauri's, and its second argument must be the event name as a literal.
+// of: a sink's `.emit(HerdEvent::Variant(`; the downloads `progress.emit(`
+// helper, whose own body is a sink emit; or the Tauri sink itself, which
+// sends every event under its name. No other code emits Tauri events: a
+// string-named `.emit("…"` or any `.emit_to(` fails.
 const sites = [];
 for (const { rel, module, text } of files) {
   const lines = text.split("\n");
-  const found = [...text.matchAll(/\.emit\(\s*"([^"]+)"/g)].map((m) => [m.index, m[1]]);
+  const found = [];
   if (rel !== eventFile.rel) {
     for (const m of text.matchAll(/\.emit\(\s*HerdEvent::(\w+)\s*\(/g)) {
       assert.ok(eventNames.has(m[1]), `${rel}: an .emit of HerdEvent::${m[1]}, which name() does not name`);
@@ -218,13 +217,11 @@ for (const { rel, module, text } of files) {
       || /\bprogress$/.test(text.slice(0, m.index))
       || rel.endsWith("/tauri_sink.rs");
     const line = text.slice(0, m.index).split("\n").length;
-    assert.ok(known, `${rel}:${line}: an .emit( call that is neither a HerdEvent nor a named event`);
+    assert.ok(known, `${rel}:${line}: an .emit( call that does not send a HerdEvent through a sink`);
   }
   for (const m of text.matchAll(/\.emit_to\(/g)) {
-    const args = topLevel(balanced(text, m.index + m[0].length - 1));
-    const event = /^"([^"]+)"$/.exec(args[1] ?? "");
-    assert.ok(event, `${rel}: an .emit_to( call has no literal event name: ${squash(args.join(", "))}`);
-    found.push([m.index, event[1]]);
+    const line = text.slice(0, m.index).split("\n").length;
+    assert.fail(`${rel}:${line}: an .emit_to( call; events go through an EventSink`);
   }
   for (const [index, event] of found) {
     const before = text.slice(0, index);
