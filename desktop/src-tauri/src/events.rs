@@ -1,6 +1,6 @@
 //! The events Herd sends to its windows, free of Tauri: each `HerdEvent`
 //! holds its payload and knows its name, and an `EventSink` delivers it. The
-//! desktop's sink is `tauri_sink::TauriSink`.
+//! desktop app's sink sends each event to its windows.
 
 use serde::{Serialize, Serializer};
 
@@ -28,19 +28,14 @@ pub enum HerdEvent {
     /// `server://exited`: the server process was reaped.
     ServerExited(ExitEvent),
     /// `download://started`.
-    #[cfg_attr(not(test), expect(dead_code))]
     DownloadStarted(DownloadStarted),
     /// `download://progress`.
-    #[cfg_attr(not(test), expect(dead_code))]
     DownloadProgress(DownloadProgress),
     /// `download://finished`.
-    #[cfg_attr(not(test), expect(dead_code))]
     DownloadFinished(DownloadFinished),
     /// `download://error`.
-    #[cfg_attr(not(test), expect(dead_code))]
     DownloadError(DownloadErrorEvent),
     /// `download://cancelled`.
-    #[cfg_attr(not(test), expect(dead_code))]
     DownloadCancelled(DownloadCancelled),
 }
 

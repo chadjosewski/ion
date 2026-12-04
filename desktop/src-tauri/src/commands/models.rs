@@ -9,11 +9,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::error::is_file_in_use;
+use crate::events::{EventSink, HerdEvent};
 use crate::paths::DataRoot;
 use crate::state::{AppState, ServerPhase, ServerState};
 use crate::{HerdError, HerdResult};
@@ -1125,6 +1126,7 @@ pub async fn download_model(
     confirm_all: Option<bool>,
     request_id: Option<String>,
 ) -> HerdResult<DownloadOutcome> {
+    let sink = crate::tauri_sink::sink(&app);
     let registration_id = request_id.clone();
     let download = tokio::task::spawn_blocking(move || DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref()))
         .await
@@ -1132,20 +1134,20 @@ pub async fn download_model(
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let result = do_download(&app, &state.data_root, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
+    let result = do_download(&*sink, &state.data_root, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
     if let Err(HerdError::Cancelled) = result {
-        let _ = app.emit("download://cancelled", download_cancelled_payload(&repo_id, request_id.as_deref()));
+        sink.emit(HerdEvent::DownloadCancelled(download_cancelled_payload(
+            &repo_id,
+            request_id.as_deref(),
+        )));
         return Ok(DownloadOutcome::Cancelled);
     }
     if let Err(e) = &result {
-        let _ = app.emit(
-            "download://error",
-            DownloadErrorEvent {
-                request_id: request_id.clone(),
-                repo_id: repo_id.clone(),
-                message: e.detail(),
-            },
-        );
+        sink.emit(HerdEvent::DownloadError(DownloadErrorEvent {
+            request_id: request_id.clone(),
+            repo_id: repo_id.clone(),
+            message: e.detail(),
+        }));
     }
     result
 }
@@ -1269,7 +1271,7 @@ struct PlannedFile<'a> {
 
 /// Download progress across all files, reported as `download://progress`.
 struct Progress<'a> {
-    app: &'a AppHandle,
+    sink: &'a dyn EventSink,
     request_id: Option<&'a str>,
     repo_id: &'a str,
     total_files: usize,
@@ -1279,9 +1281,8 @@ struct Progress<'a> {
 
 impl Progress<'_> {
     fn emit(&self, file: &str, index: usize, done: u64, total: u64) {
-        let _ = self.app.emit(
-            "download://progress",
-            DownloadProgress {
+        self.sink
+            .emit(HerdEvent::DownloadProgress(DownloadProgress {
                 request_id: self.request_id.map(str::to_owned),
                 repo_id: self.repo_id.to_string(),
                 current_file: file.to_string(),
@@ -1291,8 +1292,7 @@ impl Progress<'_> {
                 bytes_total: total,
                 overall_bytes_done: self.overall_done,
                 overall_bytes_total: self.overall_total,
-            },
-        );
+            }));
     }
 }
 
@@ -1307,7 +1307,7 @@ impl Progress<'_> {
 /// (`fetch_direct`). Both engines require known write sizes and verified
 /// destination capacity before creating a download folder or file.
 async fn do_download(
-    app: &AppHandle,
+    sink: &dyn EventSink,
     root: &DataRoot,
     repo_id: &str,
     quant: Option<&str>,
@@ -1408,10 +1408,12 @@ async fn do_download(
     check_cancel(cancel)?;
     create_download_target(&target)?;
 
-    let _ = app.emit(
-        "download://started",
-        download_started_payload(request_id, repo_id, total_files, overall_total),
-    );
+    sink.emit(HerdEvent::DownloadStarted(download_started_payload(
+        request_id,
+        repo_id,
+        total_files,
+        overall_total,
+    )));
 
     // Use a separate client for the streaming downloads with no timeout
     // (individual files can be tens of GB).
@@ -1420,7 +1422,7 @@ async fn do_download(
         .map_err(|_| HerdError::internal("Could not initialize the Hugging Face download client. Restart Herd and retry.".into()))?;
 
     let mut progress = Progress {
-        app,
+        sink,
         request_id,
         repo_id,
         total_files,
@@ -1449,15 +1451,12 @@ async fn do_download(
 
     check_cancel(cancel)?;
     let local_path = target.to_string_lossy().into_owned();
-    let _ = app.emit(
-        "download://finished",
-        DownloadFinished {
-            request_id: request_id.map(str::to_owned),
-            repo_id: repo_id.to_string(),
-            local_path: local_path.clone(),
-            already_present,
-        },
-    );
+    sink.emit(HerdEvent::DownloadFinished(DownloadFinished {
+        request_id: request_id.map(str::to_owned),
+        repo_id: repo_id.to_string(),
+        local_path: local_path.clone(),
+        already_present,
+    }));
     Ok(DownloadOutcome::Finished { local_path, already_present })
 }
 
