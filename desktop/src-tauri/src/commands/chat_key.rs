@@ -11,7 +11,7 @@ use crate::{AppState, HerdError, HerdResult};
 /// What Copy API key did. It carries no key bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum CopyKeyStatus {
+pub enum CopyKeyStatus {
     /// Herd's own engine key is on the clipboard.
     Copied,
     /// The launch passes its own API key option, so Herd's key is not the

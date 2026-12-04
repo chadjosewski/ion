@@ -10,7 +10,7 @@ const SLOT_LIMIT: usize = 256;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum RequestObservations {
+pub enum RequestObservations {
     Available {
         server_id: u64,
         slots: Vec<SlotObservation>,
@@ -22,7 +22,7 @@ pub(crate) enum RequestObservations {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct SlotObservation {
+pub struct SlotObservation {
     id: u64,
     context_size: u64,
     state: &'static str,

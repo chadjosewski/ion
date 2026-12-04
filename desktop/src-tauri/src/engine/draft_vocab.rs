@@ -121,7 +121,7 @@ fn mode(args: &[OsString]) -> Option<Mode> {
 
 /// Called before launcher or Tauri startup; recognized malformed modes never
 /// fall through into an application window or settings access.
-pub(crate) fn dispatch() -> Option<i32> {
+pub fn dispatch() -> Option<i32> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     dispatch_args(&args)
 }

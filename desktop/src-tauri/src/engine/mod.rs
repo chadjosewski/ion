@@ -10,9 +10,9 @@ use crate::commands::server::ServerConfig;
 use crate::HerdResult;
 use launch::{ResolveOptions, Resolved};
 
-pub(crate) mod advanced;
-pub(crate) mod devices;
-pub(crate) mod draft_vocab;
+pub mod advanced;
+pub mod devices;
+pub mod draft_vocab;
 pub(crate) mod moe;
 pub(crate) mod context_pool;
 pub(crate) mod arguments;

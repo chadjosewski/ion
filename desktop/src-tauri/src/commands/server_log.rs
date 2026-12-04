@@ -14,11 +14,11 @@ use crate::{AppState, HerdResult};
 pub const LOG_CAPACITY: usize = 500;
 
 /// The pop-out log window's label; the capabilities file names it too.
-pub(crate) const LOG_WINDOW: &str = "log";
+pub const LOG_WINDOW: &str = "log";
 /// The main window's label: Tauri's default for the window the config declares.
 const MAIN_WINDOW: &str = "main";
 const LOG_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
-pub(crate) const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
+pub const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
 
 /// The last `LOG_CAPACITY` log lines, engine output and Herd's own `[herd]`
 /// lines alike, oldest first.
@@ -83,7 +83,7 @@ pub(crate) fn herd_event(id: Option<u64>, message: &str) -> LogEvent {
 }
 
 /// The pop-out window's size: the one it had when it was last closed in this run, else 900×600.
-pub(crate) fn log_window_size(remembered: Option<(f64, f64)>) -> (f64, f64) {
+pub fn log_window_size(remembered: Option<(f64, f64)>) -> (f64, f64) {
     remembered.unwrap_or(LOG_WINDOW_SIZE)
 }
 
@@ -113,13 +113,13 @@ pub(crate) fn clear_log(log: &LogBuffer, sink: &dyn EventSink) {
     sink.emit(HerdEvent::ServerLogCleared(LogCleared { through }));
 }
 
-pub(crate) fn remembered_size<'a>(state: &'a AppState) -> std::sync::MutexGuard<'a, Option<(f64, f64)>> {
+pub fn remembered_size<'a>(state: &'a AppState) -> std::sync::MutexGuard<'a, Option<(f64, f64)>> {
     state.log_window_size.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Whether a close request on the window labelled `label` also closes the
 /// log window: only the main window's does.
-pub(crate) fn closes_log_window(label: &str, close_requested: bool) -> bool {
+pub fn closes_log_window(label: &str, close_requested: bool) -> bool {
     close_requested && label == MAIN_WINDOW
 }
 

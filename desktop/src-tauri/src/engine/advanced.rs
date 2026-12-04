@@ -81,7 +81,7 @@ pub(super) const QUALIFIED_PLACEMENT_OPTIONS: [(&str, &str); 4] = [
 ];
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct AdvancedDetail {
+pub struct AdvancedDetail {
     description: String,
     server_default: Option<String>,
     source: &'static str,

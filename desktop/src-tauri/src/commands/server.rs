@@ -30,7 +30,7 @@ pub(crate) mod linux_probe;
 #[cfg(any(windows, target_os = "linux"))]
 mod pinned_http;
 pub(crate) mod setup;
-pub(crate) mod observations;
+pub mod observations;
 pub(crate) mod sign_in;
 #[cfg(windows)]
 mod windows_probe;
@@ -43,7 +43,7 @@ const MODEL_LIST_LIMIT: usize = 64 * 1024;
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Upper bound for the stop while Herd exits: both grace periods plus slack.
-pub(crate) const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
+pub const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
 
 /// Large models can take many minutes to load from disk.
 const READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -797,7 +797,7 @@ pub struct LaunchCheck {
     pub decision: Decision,
     /// The advisors' proposals Herd applied, in launch order; Herd fills
     /// this list, not a provider.
-    pub applied: Vec<pipeline::ShownProposal>,
+    pub(crate) applied: Vec<pipeline::ShownProposal>,
     /// The launch the admission providers decided on, secrets redacted;
     /// absent when no provider checks launches or the check ended earlier.
     #[serde(skip_serializing_if = "Option::is_none")]

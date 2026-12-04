@@ -29,7 +29,7 @@ pub(crate) struct LogOptions {
     pub level: Level,
 }
 
-pub(crate) struct LogGuard {
+pub struct LogGuard {
     sinks: Arc<Mutex<Sinks>>,
 }
 
@@ -210,7 +210,7 @@ fn resolve_log_dir(
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Component {
+pub enum Component {
     App,
     Server,
     #[allow(dead_code, reason = "Reserved component in the FR-13 JSON schema")]
@@ -290,12 +290,7 @@ impl Record {
 }
 
 /// Record a reviewed application message literal.
-pub(crate) fn event(
-    level: Level,
-    component: Component,
-    message: &'static str,
-    server_id: Option<u64>,
-) {
+pub fn event(level: Level, component: Component, message: &'static str, server_id: Option<u64>) {
     emit(Record {
         level,
         component,

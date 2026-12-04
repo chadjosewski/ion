@@ -50,7 +50,7 @@ pub struct ServerHandle {
     pub stop_error: Option<String>,
     /// Fire to ask the retained-child watcher to stop and reap the child in
     /// that mode; dropping it asks for a graceful stop.
-    pub kill_tx: Option<oneshot::Sender<StopMode>>,
+    pub(crate) kill_tx: Option<oneshot::Sender<StopMode>>,
     /// Why a launch policy stopped this server, once one has.
     pub(crate) stop_reason: Option<StopReason>,
     /// Turns true once the watcher has reaped the child.
@@ -62,10 +62,10 @@ pub struct StopTicket {
     pub id: u64,
     pub pid: Option<u32>,
     /// None when an earlier stop already asked for the force-kill.
-    pub kill_tx: Option<oneshot::Sender<StopMode>>,
+    pub(crate) kill_tx: Option<oneshot::Sender<StopMode>>,
     pub exited: watch::Receiver<bool>,
     /// How this stop ends the server.
-    pub mode: StopMode,
+    pub(crate) mode: StopMode,
 }
 
 /// Managed-server state for `get_server_state` and the lifecycle events.

@@ -17,8 +17,8 @@ pub(crate) struct EngineDevice {
     pub description: String,
 }
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct EngineDevices {
-    pub devices: Vec<EngineDevice>,
+pub struct EngineDevices {
+    pub(crate) devices: Vec<EngineDevice>,
 }
 
 fn error(message: &str) -> HerdError {

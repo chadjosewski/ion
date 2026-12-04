@@ -1,28 +1,44 @@
-mod commands;
-mod engine;
+#[doc(hidden)]
+pub mod commands;
+#[doc(hidden)]
+pub mod engine;
 #[cfg(any(windows, target_os = "linux"))]
-mod engine_key;
-mod error;
-mod events;
+#[doc(hidden)]
+pub mod engine_key;
+#[doc(hidden)]
+pub mod error;
+#[doc(hidden)]
+pub mod events;
 #[cfg(test)]
 mod golden_tests;
-mod hf_auth;
+#[doc(hidden)]
+pub mod hf_auth;
 mod ipc;
 pub mod launch_policy;
-mod launcher;
+#[doc(hidden)]
+pub mod launcher;
 #[cfg(windows)]
-mod launcher_stop;
-mod logging;
-mod net;
-mod model_context;
-mod paths;
-mod process;
-mod state;
+#[doc(hidden)]
+pub mod launcher_stop;
+#[doc(hidden)]
+pub mod logging;
+#[doc(hidden)]
+pub mod net;
+#[doc(hidden)]
+pub mod model_context;
+#[doc(hidden)]
+pub mod paths;
+#[doc(hidden)]
+pub mod process;
+#[doc(hidden)]
+pub mod state;
 #[cfg(any(windows, test))]
-mod task;
+#[doc(hidden)]
+pub mod task;
 mod tauri_sink;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
-mod unix_autostart;
+#[doc(hidden)]
+pub mod unix_autostart;
 
 // The hidden reexports are for tests/lifecycle.rs: exactly the core items it drives.
 #[doc(hidden)]
