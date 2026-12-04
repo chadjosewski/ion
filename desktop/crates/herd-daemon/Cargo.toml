@@ -1,0 +1,18 @@
+[package]
+name = "herd-daemon"
+version = "0.1.0"
+description = "Herd's headless server"
+authors = ["Chad Josewski"]
+edition = "2021"
+rust-version = "1.88"
+
+[lib]
+name = "herd_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "herd-daemon"
+path = "src/main.rs"
+
+[dependencies]
+herd-core = { path = "../herd-core" }

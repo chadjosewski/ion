@@ -80,6 +80,24 @@ jobs:
         working-directory: desktop
         run: npm run build
 
+      # The daemon package builds on its own. It has no listener yet.
+      - name: cargo build --locked -p herd-daemon
+        working-directory: desktop
+        run: cargo build --locked -p herd-daemon
+
+      # herd-core must never depend on Tauri, for any runner's target. The
+      # per-triple form matches the local gates.
+      - name: herd-core has no Tauri dependency
+        working-directory: desktop
+        run: |
+          for triple in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+            tree=$(cargo tree --locked -p herd-core -e normal --target "$triple" --prefix none)
+            if grep -E '^tauri' <<<"$tree"; then
+              echo "herd-core depends on Tauri for $triple" >&2
+              exit 1
+            fi
+          done
+
       - name: npm test
         working-directory: desktop
         run: npm test
