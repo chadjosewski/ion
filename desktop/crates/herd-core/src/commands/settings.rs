@@ -2588,6 +2588,9 @@ mod tests {
     #[test]
     fn the_engine_path_reader_and_forget_hold_the_storage_lock_and_forget_reads_once_and_writes_atomically() {
         let source = include_str!("settings.rs");
+        // Only the code before this test module, so a moved or renamed
+        // function cannot be found in this test's own string literals.
+        let source = &source[..source.find("\nmod tests {").expect("the test module")];
         // The body of a top-level function: from its signature to its closing brace at column 0.
         let body = |signature: &str| {
             let start = source.find(signature).unwrap_or_else(|| panic!("{signature} is defined"));
@@ -2596,18 +2599,34 @@ mod tests {
         };
         assert!(body("fn unused_engine_path_sync(").contains("storage_mutex().lock()"));
         assert!(body("pub async fn forget_unused_engine_path(").contains("storage_mutex().lock()"));
-        // The cross-process locks: forget takes the settings lock; a path
-        // change takes settings, then presets, before it saves.
-        assert!(body("pub async fn forget_unused_engine_path(")
-            .contains("lock_store(&root, Store::Settings)"));
+        // The cross-process locks, each bound for the whole scope (`let _ =`
+        // would drop it at once) and taken after the storage mutex: forget
+        // takes the settings lock; a path change takes settings, then
+        // presets, before it saves.
+        let settings_binding = "let _settings = lock_store(&root, Store::Settings)?";
+        let presets_binding = "let _presets = lock_store(&root, Store::Presets)?";
+        let forget_command = body("pub async fn forget_unused_engine_path(");
+        let forget_position = |needle: &str| {
+            forget_command
+                .find(needle)
+                .unwrap_or_else(|| panic!("forget_unused_engine_path calls {needle}"))
+        };
+        assert!(
+            forget_position("storage_mutex().lock()") < forget_position(settings_binding),
+            "forget takes the storage mutex before the settings lock"
+        );
         let update = body("pub async fn update_paths(");
         let position = |needle: &str| {
             update
                 .find(needle)
                 .unwrap_or_else(|| panic!("update_paths calls {needle}"))
         };
-        let settings_lock = position("lock_store(&root, Store::Settings)");
-        let presets_lock = position("lock_store(&root, Store::Presets)");
+        let settings_lock = position(settings_binding);
+        let presets_lock = position(presets_binding);
+        assert!(
+            position("storage_mutex().lock()") < settings_lock,
+            "update_paths takes the storage mutex before the settings lock"
+        );
         assert!(
             settings_lock < presets_lock,
             "the settings lock comes first"

@@ -62,8 +62,17 @@ pub(crate) static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// excluding each other, which some network filesystems do not guarantee.
 pub(crate) fn lock_store(root: &DataRoot, store: Store) -> HerdResult<StoreLock> {
     let dir = root.config_dir()?;
-    fs::create_dir_all(&dir).map_err(|e| lock_error(&dir, e))?;
-    lock_at(&dir.join(store.file_name()), store, WAIT)
+    let path = dir.join(store.file_name());
+    // A folder Herd cannot create names the lock file it was for, so the
+    // message asks the user to check the folder itself, not its parent.
+    fs::create_dir_all(&dir).map_err(|e| {
+        if lock_unavailable(&e) {
+            lock_error(&path, e)
+        } else {
+            HerdError::io(&dir, e)
+        }
+    })?;
+    lock_at(&path, store, WAIT)
 }
 
 fn lock_at(path: &Path, store: Store, wait: Duration) -> HerdResult<StoreLock> {
@@ -310,8 +319,26 @@ pub(crate) mod tests {
         assert!(message.contains("can write to"), "{message}");
     }
 
+    /// Root ignores read-only modes, so the permission tests have nothing to
+    /// refuse there.
+    fn running_as_root() -> bool {
+        #[cfg(unix)]
+        {
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            unsafe { libc::geteuid() == 0 }
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     #[test]
     fn a_lock_file_the_user_cannot_write_needs_a_writable_folder() {
+        if running_as_root() {
+            eprintln!("skipped: root ignores read-only files");
+            return;
+        }
         let dir = TempDir::new("store-lock-readonly");
         let root = fixed(dir.path());
         let path = lock_path(&root, Store::Settings);
@@ -332,6 +359,10 @@ pub(crate) mod tests {
     #[test]
     fn a_config_folder_the_user_cannot_write_needs_a_writable_folder() {
         use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            eprintln!("skipped: root ignores read-only folders");
+            return;
+        }
         let dir = TempDir::new("store-lock-readonly-folder");
         let root = fixed(dir.path());
         let config = root.config_dir().unwrap();
@@ -350,13 +381,17 @@ pub(crate) mod tests {
             path,
             std::io::Error::from(std::io::ErrorKind::Unsupported),
         ));
+        // ENOTSUP and EOPNOTSUPP differ on macOS, so each is checked.
         #[cfg(unix)]
-        assert_needs_a_lockable_folder(lock_error(
-            path,
-            std::io::Error::from_raw_os_error(libc::ENOLCK),
-        ));
+        let codes = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOLCK];
         #[cfg(windows)]
-        assert_needs_a_lockable_folder(lock_error(path, std::io::Error::from_raw_os_error(1)));
+        let codes = [1, 50];
+        for raw in codes {
+            assert_needs_a_lockable_folder(lock_error(
+                path,
+                std::io::Error::from_raw_os_error(raw),
+            ));
+        }
         // Any other failure keeps the io error's classification.
         let other = lock_error(path, std::io::Error::other("disk failure"));
         assert_eq!(code(other), "internal");
