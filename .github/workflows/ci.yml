@@ -1,8 +1,8 @@
 name: CI
 
 # The desktop checks from CLAUDE.md "Testing Strategy", plus clippy, on hosted
-# Windows, Linux and macOS runners. No secrets are used and the token is
-# read-only.
+# Windows, Linux and macOS runners, and the dependency policy checks in a
+# separate Linux job. No secrets are used and the token is read-only.
 
 on:
   pull_request:
@@ -83,38 +83,9 @@ jobs:
 
       # Before any cargo step: tauri.conf.json's frontendDist (../dist) must exist
       # for the crate to compile.
-      # Runtime packages only; build tools are not shipped (SDD-02 FR-3).
-      - name: npm audit --omit=dev --audit-level=high
-        if: runner.os == 'Linux'
-        working-directory: desktop
-        run: npm audit --omit=dev --audit-level=high
-
       - name: npm run build
         working-directory: desktop
         run: npm run build
-
-      # Dependency policy (SDD-02 FR-3, desktop/deny.toml). The config names the
-      # three shipped triples, so one runner checks them all. 0.21.0 is the
-      # newest cargo-deny that builds with Rust 1.89; rust-cache keeps the binary.
-      - name: Install cargo-deny
-        if: runner.os == 'Linux'
-        run: cargo install --locked cargo-deny@0.21.0
-
-      - name: cargo deny check advisories bans sources
-        if: runner.os == 'Linux'
-        working-directory: desktop
-        run: cargo deny --locked check advisories bans sources
-
-      # Non-blocking until the maintainer decides on the license ids outside
-      # the C-4 allowlist that the shipped graph still carries: Zlib (foldhash,
-      # on Linux; SDD-02 D-02.15), BSL-1.0 (clipboard-win, error-code, on
-      # Windows) and, at build time only, Apache-2.0 WITH LLVM-exception
-      # (target-lexicon). The step still reports them.
-      - name: cargo deny check licenses (non-blocking)
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        working-directory: desktop
-        run: cargo deny --locked check licenses
 
       # The daemon package builds on its own. It has no listener yet.
       - name: cargo build --locked -p herd-daemon
@@ -184,3 +155,56 @@ jobs:
       - name: cargo clippy --locked -p herd-core
         working-directory: desktop
         run: cargo clippy --locked -p herd-core --all-targets -- -D warnings
+
+  # Dependency policy (SDD-02 FR-3, desktop/deny.toml), in its own job so that a
+  # new advisory fails this job without hiding the desktop jobs' build and test
+  # results. Nothing here builds Herd: deny.toml names the three shipped
+  # triples, so one Linux runner checks them all, and npm audit reads only
+  # package-lock.json.
+  policy:
+    name: Dependency policy
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.89.0
+          components: clippy, rustfmt
+
+      # Keeps the cargo-deny binary between runs; only main saves.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # No npm cache: nothing is installed, so there is no cache to save.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Runtime packages only; build tools are not shipped (SDD-02 FR-3).
+      - name: npm audit --omit=dev --audit-level=high
+        working-directory: desktop
+        run: npm audit --omit=dev --audit-level=high
+
+      # 0.21.0 is the newest cargo-deny that builds with Rust 1.89.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny@0.21.0
+
+      - name: cargo deny check advisories bans sources
+        working-directory: desktop
+        run: cargo deny --locked check advisories bans sources
+
+      # Non-blocking until the maintainer decides on the license ids outside
+      # the C-4 allowlist that the shipped graph still carries (SDD-02 D-02.15):
+      # Zlib (foldhash, on Linux), BSL-1.0 (clipboard-win, error-code, on
+      # Windows) and, at build time only, Apache-2.0 WITH LLVM-exception
+      # (target-lexicon). The step still reports them.
+      - name: cargo deny check licenses (non-blocking)
+        continue-on-error: true
+        working-directory: desktop
+        run: cargo deny --locked check licenses
