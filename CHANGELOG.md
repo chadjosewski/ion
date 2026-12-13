@@ -41,3 +41,10 @@ first public commit.
   this repository.
 - The Rust code is formatted with `cargo fmt`, and the minimum Rust version is
   1.89.
+
+### Removed
+
+- The Tauri shell plugin (`tauri-plugin-shell`, `@tauri-apps/plugin-shell`)
+  and its `shell:allow-open` permission (SDD-02 FR-6). **Open chat** opens the
+  browser through a backend command that accepts only `https://huggingface.co/`
+  pages and loopback `http://` addresses.

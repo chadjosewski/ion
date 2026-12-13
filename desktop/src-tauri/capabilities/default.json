@@ -5,7 +5,6 @@
   "windows": ["main", "log"],
   "permissions": [
     "core:default",
-    "core:window:allow-start-dragging",
-    "shell:allow-open"
+    "core:window:allow-start-dragging"
   ]
 }

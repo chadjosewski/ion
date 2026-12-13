@@ -1,11 +1,11 @@
-import { open } from "@tauri-apps/plugin-shell";
 import { useState } from "react";
+import { api } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 import { formatError } from "../lib/errorText";
 
 /** The browser URL of a server endpoint (host:port). A wildcard bind address
- *  is not one a browser can reach, so it becomes loopback; `localhost` for
- *  IPv6 loopback, since the shell plugin's default scope accepts hostname URLs. */
+ *  is not one a browser can reach, so it becomes loopback; IPv6 loopback
+ *  becomes `localhost`. The backend opener accepts only loopback http:// URLs. */
 export function chatUrl(endpoint: string): string {
   const url = new URL(`http://${endpoint}/`);
   if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
@@ -30,7 +30,7 @@ export function OpenChatButton({ endpoint, className, engine: given }: { endpoin
     setError(null);
     setOpening(true);
     try {
-      await open(chatUrl(endpoint));
+      await api.openExternalUrl(chatUrl(endpoint));
     } catch (e) {
       setError(`Could not open chat: ${formatError(e, "Try opening the server address in your browser.")}`);
     } finally {

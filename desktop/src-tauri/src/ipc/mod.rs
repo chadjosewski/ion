@@ -8,6 +8,7 @@ pub(crate) mod chat_key;
 pub(crate) mod doctor;
 pub(crate) mod engine;
 pub(crate) mod models;
+pub(crate) mod open_url;
 pub(crate) mod policy;
 pub(crate) mod presets;
 pub(crate) mod server;

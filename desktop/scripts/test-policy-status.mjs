@@ -25,9 +25,9 @@ async function load(entry) {
     plugins: [{
       name: "stub-tauri-ipc",
       setup(builder) {
-        builder.onResolve({ filter: /^@tauri-apps\/(api\/|plugin-shell$)/ }, ({ path }) => ({ path, namespace: "fixture" }));
+        builder.onResolve({ filter: /^@tauri-apps\/api\// }, ({ path }) => ({ path, namespace: "fixture" }));
         builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-          contents: "export const invoke = async () => null; export const listen = async () => () => {}; export const open = async () => {};",
+          contents: "export const invoke = async () => null; export const listen = async () => () => {};",
         }));
       },
     }],

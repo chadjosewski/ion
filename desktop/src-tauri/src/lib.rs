@@ -41,7 +41,6 @@ pub fn run_with(extensions: Extensions) {
         None,
     );
     tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new(extensions))
         .on_window_event(ipc::server_log::close_log_window_with_main)
@@ -61,6 +60,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::server::sign_in_server,
             ipc::server::stop_sign_in_server,
             ipc::chat_key::copy_engine_key,
+            ipc::open_url::open_external_url,
             ipc::server_log::server_log,
             ipc::server_log::clear_server_log,
             ipc::server_log::open_log_window,
