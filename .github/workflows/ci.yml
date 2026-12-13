@@ -203,12 +203,9 @@ jobs:
         working-directory: desktop
         run: cargo deny --locked check advisories bans sources
 
-      # Non-blocking until the maintainer decides on the license ids outside
-      # the C-4 allowlist that the shipped graph still carries (SDD-02 D-02.15):
-      # Zlib (foldhash, on Linux), BSL-1.0 (clipboard-win, error-code, on
-      # Windows) and, at build time only, Apache-2.0 WITH LLVM-exception
-      # (target-lexicon). The step still reports them.
-      - name: cargo deny check licenses (non-blocking)
-        continue-on-error: true
+      # Blocking. The four license ids outside the C-4 allowlist that the
+      # shipped graph carries are named exceptions in deny.toml (SDD-02
+      # D-02.15, decided 2026-12-13); any other id, GPL included, fails.
+      - name: cargo deny check licenses
         working-directory: desktop
         run: cargo deny --locked check licenses
