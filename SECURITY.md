@@ -29,7 +29,9 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
   your account (`%LOCALAPPDATA%\com.herd.app\engine.key`;
   `~/.local/share/com.herd.app/engine.key` on Linux) and passes it to every
   llama-server it starts with `--api-key-file`, so every request needs it. A
-  key option in Extra arguments replaces Herd's key.
+  key option in Extra arguments replaces Herd's key; Herd refuses a blank
+  `--api-key` value but does not read a key file you name, so that file's
+  contents are yours to check.
 - To reach an engine from another machine, prefer an SSH forward to the
   loopback port over binding to `0.0.0.0`.
 

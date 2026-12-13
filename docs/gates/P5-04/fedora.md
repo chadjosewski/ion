@@ -71,7 +71,7 @@ During one model download:
 ## 9. What remains after uninstall
 
 - [ ] `~/.config/com.herd.app` contents: ______
-- [ ] `~/.local/share/com.herd.app` contents: ______
+- [ ] `~/.local/share/com.herd.app` contents: ______ (expect `engine.key` among them)
 - [ ] `~/.local/state/com.herd.app/logs` contents: ______
 - [ ] `~/.local/share/io.github.cjosewski.herd`, `~/.cache/io.github.cjosewski.herd`: ______
 - [ ] `~/.config/systemd/user/herd-server.service` exists: yes / no (expect no)
