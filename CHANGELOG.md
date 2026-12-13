@@ -41,6 +41,10 @@ first public commit.
   this repository.
 - The Rust code is formatted with `cargo fmt`, and the minimum Rust version is
   1.89.
+- Linux no longer searches `~/Llama-Manager` for llama-server; the
+  folders above Herd's executable and working directory are still searched,
+  and Doctor names such a binary's source "legacy build tree". Setup hints
+  point at `docs/install.md` instead of the legacy shell scripts (SDD-02 FR-8).
 
 ### Removed
 
