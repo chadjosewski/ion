@@ -91,9 +91,15 @@ const npm = Object.entries(lock.packages)
   })
   .sort((a, b) => cmp(a.name, b.name) || cmp(a.version, b.version));
 
-const llamaLicense = lf(
-  fs.readFileSync(path.join(desktop, "crates/herd-core/native/draft-vocab/LICENSE.llama.cpp"), "utf8"),
-);
+const draftVocab = path.join(desktop, "crates/herd-core/native/draft-vocab");
+const llamaLicense = lf(fs.readFileSync(path.join(draftVocab, "LICENSE.llama.cpp"), "utf8"));
+// The pinned llama.cpp build: its tag, revision and upstream repository.
+const provenance = JSON.parse(fs.readFileSync(path.join(draftVocab, "provenance.json"), "utf8"));
+for (const field of ["tag", "revision", "upstream"]) {
+  if (typeof provenance[field] !== "string" || provenance[field] === "") {
+    throw new Error(`notices: draft-vocab/provenance.json has no ${field}`);
+  }
+}
 
 const out = [];
 out.push("# Third-party notices", "");
@@ -123,7 +129,7 @@ out.push("## Vendored source", "");
 out.push(
   "| Component | Version | License | Source |",
   "| --- | --- | --- | --- |",
-  "| llama.cpp headers (`desktop/crates/herd-core/native/draft-vocab/include`) | b12110 (cd959bae99ff4bed22bef2604f45241c09bbb8c8) | MIT | https://github.com/ggml-org/llama.cpp |",
+  `| llama.cpp headers (\`desktop/crates/herd-core/native/draft-vocab/include\`) | ${cell(provenance.tag)} (${cell(provenance.revision)}) | MIT | ${cell(provenance.upstream)} |`,
   "",
 );
 out.push("## License texts", "");

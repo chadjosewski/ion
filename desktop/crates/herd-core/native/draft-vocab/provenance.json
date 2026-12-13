@@ -1,5 +1,6 @@
 {
   "revision": "cd959bae99ff4bed22bef2604f45241c09bbb8c8",
+  "tag": "b12110",
   "libraries": {
     "libomp.dll": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c",
     "ggml-base.dll": "3a0399fa51102a86824255beda9d021ea7e8cd2bd8ca448a43a9a80aa4829290",
