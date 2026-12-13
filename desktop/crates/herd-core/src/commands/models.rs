@@ -3191,11 +3191,13 @@ mod tests {
                 }
             })
             .await;
+            // Metadata URLs carry a query; whoami must not.
+            let api_url = format!("{url}?recursive=true");
             let mut errors = Vec::new();
             for call in 0..3 {
                 let started = Instant::now();
                 let error = match call {
-                    0 => hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup")
+                    0 => hf_api_get(&client, token, &api_url, "fixture/repo", "fixture lookup")
                         .await
                         .unwrap_err(),
                     have => open_from(&client, &url, token, have - 1, "model.gguf")
