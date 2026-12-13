@@ -19,9 +19,6 @@ yanked = "deny"
 # Each entry has a reason and a review date. Advisories that an in-range
 # update fixes are fixed in Cargo.lock instead.
 ignore = [
-    # quick-xml 0.38.4 reaches only the macOS build, through tauri's plist 1.8.0.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml through plist on macOS parses only the bundle's own Info.plist; no fixed version within plist's requirement. Review 2027-03-12." },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml through plist on macOS parses only the bundle's own Info.plist; no fixed version within plist's requirement. Review 2027-03-12." },
     # A direct dependency, not a transitive one: herd-core's log and file timestamps.
     { id = "RUSTSEC-2026-0543", reason = "chrono, a direct herd-core dependency, is unmaintained with no safe upgrade; replacing it is a maintainer decision. Review 2027-03-12." },
 ]
