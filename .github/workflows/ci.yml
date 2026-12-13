@@ -83,9 +83,38 @@ jobs:
 
       # Before any cargo step: tauri.conf.json's frontendDist (../dist) must exist
       # for the crate to compile.
+      # Runtime packages only; build tools are not shipped (SDD-02 FR-3).
+      - name: npm audit --omit=dev --audit-level=high
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: npm audit --omit=dev --audit-level=high
+
       - name: npm run build
         working-directory: desktop
         run: npm run build
+
+      # Dependency policy (SDD-02 FR-3, desktop/deny.toml). The config names the
+      # three shipped triples, so one runner checks them all. 0.21.0 is the
+      # newest cargo-deny that builds with Rust 1.89; rust-cache keeps the binary.
+      - name: Install cargo-deny
+        if: runner.os == 'Linux'
+        run: cargo install --locked cargo-deny@0.21.0
+
+      - name: cargo deny check advisories bans sources
+        if: runner.os == 'Linux'
+        working-directory: desktop
+        run: cargo deny --locked check advisories bans sources
+
+      # Non-blocking until the maintainer decides on the license ids outside
+      # the C-4 allowlist that the shipped graph still carries: Zlib (foldhash,
+      # on Linux; SDD-02 D-02.15), BSL-1.0 (clipboard-win, error-code, on
+      # Windows) and, at build time only, Apache-2.0 WITH LLVM-exception
+      # (target-lexicon). The step still reports them.
+      - name: cargo deny check licenses (non-blocking)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        working-directory: desktop
+        run: cargo deny --locked check licenses
 
       # The daemon package builds on its own. It has no listener yet.
       - name: cargo build --locked -p herd-daemon
