@@ -5,7 +5,8 @@ name: Release
 # the smoke checklists in docs/gates/P5-04/ pass.
 #
 #   guard    the tag names a commit on main whose CI run on main succeeded,
-#            and the tag equals the Cargo version
+#            the tag equals the Cargo version, and CHANGELOG.md has that
+#            version's dated section
 #   notices  regenerates THIRD-PARTY-NOTICES.md once, for every build leg
 #   build    one read-only leg per OS: NSIS, dmg, deb and rpm
 #   publish  the only job with a write token; runs no build code: it writes
@@ -91,7 +92,9 @@ jobs:
             exit 1
           fi
 
-      - name: The tag equals the Cargo version
+      # check-versions.mjs also requires CHANGELOG.md's "## [X.Y.Z] -
+      # YYYY-MM-DD" section, which the release commit adds (SDD-02 FR-16).
+      - name: The tag equals the Cargo version and has a changelog section
         id: version
         env:
           TAG: ${{ github.ref_name }}

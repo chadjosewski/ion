@@ -3,7 +3,9 @@
 // package takes it with `version.workspace = true`, tauri.conf.json and the
 // per-OS files Tauri merges over it set no version of their own, and desktop/package.json and package-lock.json carry the
 // same value. With `--tag vX.Y.Z` it also checks that the tag names that
-// version, which the release workflow runs before it builds anything.
+// version and that CHANGELOG.md has its dated section, `## [X.Y.Z] -
+// YYYY-MM-DD` (Keep a Changelog), which the release workflow runs before it
+// builds anything. The release commit moves the [Unreleased] entries there.
 //
 // Run from anywhere: node desktop/scripts/check-versions.mjs [--tag v0.1.0]
 // It prints each problem and exits 1, or prints the version and exits 0.
@@ -23,6 +25,9 @@ export const TAURI_CONFIGS = [
   "src-tauri/tauri.macos.conf.json",
   "src-tauri/tauri.linux.conf.json",
 ];
+
+// The repository's changelog, relative to desktop/.
+export const CHANGELOG = "../CHANGELOG.md";
 
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/;
 
@@ -97,7 +102,20 @@ export function versionProblems(files, tag) {
   if (tag !== undefined && version && tag !== `v${version}`) {
     problems.push(`The tag ${tag} does not name the Cargo version ${version}; tag v${version}.`);
   }
+  if (tag !== undefined && version && !changelogSection(files[CHANGELOG] ?? "", version)) {
+    problems.push(
+      `CHANGELOG.md has no "## [${version}] - YYYY-MM-DD" section; move the [Unreleased] entries under it before tagging.`,
+    );
+  }
   return problems;
+}
+
+/** Whether `text` has the dated Keep a Changelog heading for `version`. */
+function changelogSection(text, version) {
+  const heading = `## [${version}] - `;
+  return text
+    .split(/\r?\n/)
+    .some((line) => line.startsWith(heading) && /^\d{4}-\d{2}-\d{2}$/.test(line.slice(heading.length).trimEnd()));
 }
 
 /** The files versionProblems reads, from the desktop/ folder `desktop`. */
@@ -108,6 +126,7 @@ export function readVersionFiles(desktop) {
     ...TAURI_CONFIGS,
     "package.json",
     "package-lock.json",
+    CHANGELOG,
   ];
   return Object.fromEntries(names.map((name) => [name, readFileSync(join(desktop, name), "utf8")]));
 }

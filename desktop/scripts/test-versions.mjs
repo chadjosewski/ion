@@ -1,10 +1,10 @@
 // Tests scripts/check-versions.mjs (SDD-02 FR-16): the repository's own
-// version fields agree, and each kind of drift, and a tag that names another
-// version, is reported.
+// version fields agree, and each kind of drift, a tag that names another
+// version and a tag without its dated CHANGELOG.md section, is reported.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { MEMBERS, readVersionFiles, TAURI_CONFIGS, versionProblems } from "./check-versions.mjs";
+import { CHANGELOG, MEMBERS, readVersionFiles, TAURI_CONFIGS, versionProblems } from "./check-versions.mjs";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("check-versions.mjs", import.meta.url));
@@ -18,6 +18,7 @@ function fixture(version = "1.2.3") {
     "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Herd", identifier: "x.y" }),
     "package.json": JSON.stringify({ name: "herd", version }),
     "package-lock.json": JSON.stringify({ name: "herd", version, packages: { "": { name: "herd", version } } }),
+    [CHANGELOG]: `# Changelog\n\n## [Unreleased]\n\n## [${version}] - 2026-12-14\n\n### Added\n\n- Herd.\n`,
   };
 }
 
@@ -79,6 +80,27 @@ for (const path of TAURI_CONFIGS.slice(1)) {
 assert.match(one(fixture("1.2")), /not a SemVer version/);
 assert.match(one(fixture(), "v1.2.4"), /tag v1\.2\.4 does not name the Cargo version 1\.2\.3/);
 assert.match(one(fixture(), "1.2.3"), /tag 1\.2\.3 does not name/);
+
+// A tag needs the version's dated changelog section; without a tag it is not
+// checked, so main's CI passes while the entries are still under [Unreleased].
+for (const changelog of [
+  "# Changelog\n\n## [Unreleased]\n\n- Herd.\n",
+  "# Changelog\n\n## [1.2.3]\n\n- Herd.\n",
+  "# Changelog\n\n## [1.2.3] - Unreleased\n\n- Herd.\n",
+  "# Changelog\n\n## [1.2.30] - 2026-12-14\n\n- Herd.\n",
+  "# Changelog\n\n### [1.2.3] - 2026-12-14\n\n- Herd.\n",
+]) {
+  const files = { ...fixture(), [CHANGELOG]: changelog };
+  assert.equal(
+    one(files, "v1.2.3"),
+    'CHANGELOG.md has no "## [1.2.3] - YYYY-MM-DD" section; move the [Unreleased] entries under it before tagging.',
+  );
+  assert.deepEqual(versionProblems(files), []);
+}
+assert.deepEqual(
+  versionProblems({ ...fixture(), [CHANGELOG]: "# Changelog\r\n\r\n## [1.2.3] - 2026-12-14\r\n" }, "v1.2.3"),
+  [],
+);
 
 // The CLI fails on a tag that names another version, and on bad arguments.
 const wrongTag = spawnSync(process.execPath, [script, "--tag", "v999.0.0"], { encoding: "utf8" });
