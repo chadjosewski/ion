@@ -6,10 +6,9 @@ All notable changes to Herd are recorded here. The format follows
 
 ## [Unreleased]
 
-No version has been released yet. This section summarizes the work since the
-first public commit. The v0.1.0 release commit moves it under
-`## [0.1.0] - <date>`; the release workflow refuses a tag whose version has no
-dated section here.
+## [0.1.0] - 2026-12-13
+
+The first release. It summarizes the work since the first public commit.
 
 ### Added
 
