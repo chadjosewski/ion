@@ -101,6 +101,11 @@ npm run tauri dev      # Vite on :1420, Rust backend with hot reload
 npm run tauri build    # platform bundle
 ```
 
+On macOS, when the selected Xcode's SDK and the Command Line Tools' SDK differ,
+Rust links fail with `tapi error ... unknown architecture arm64e.x1-macos`. Run
+`export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)` before building, or select
+matching tools with `xcode-select`.
+
 Checks: from `desktop/`, `cargo test --locked --workspace`, `npm run build` and `npm test`.
 
 Windows builds use the NSIS `currentUser` installer configuration. Run the
