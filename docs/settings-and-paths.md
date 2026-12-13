@@ -7,7 +7,7 @@ Settings has separate actions for **Save defaults**, **Save paths**, and **Save 
 | Field | What to enter | Default or blank behavior |
 | --- | --- | --- |
 | Models folder | An existing, readable folder. Downloads also need write access. Windows UNC folders are supported when accessible to the account running Herd. | Your home directory's `models` folder. |
-| Python venv folder — macOS | An existing Python environment containing `bin/python`; install MLX in that environment before using it. | Leave blank to use `~/traveller-referee-env`. |
+| Python venv folder — macOS | An existing Python environment containing `bin/python`; install MLX in that environment before using it. | Leave blank to use `~/.herd/mlx-venv`, or `~/traveller-referee-env` while only that environment has `bin/python`. |
 | llama-server binary — Linux and Windows | The full path to the platform's existing `llama-server` executable. | Leave blank to use Herd's automatic discovery. The resolved binary appears below the field. |
 | Presets file | The full filename for the preset JSON store. | `presets.json` in Herd's original config folder. |
 | Settings file | The full filename for server defaults. | `settings.json` in Herd's original config folder. |

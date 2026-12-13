@@ -11,7 +11,24 @@ use crate::{HerdError, HerdResult};
 
 pub struct Mlx;
 
-/// A configured environment fails closed; without one, preserve mac/setup.zsh's path.
+/// The Python environment MLX uses when Settings names none, under the home folder.
+const DEFAULT_VENV: [&str; 2] = [".herd", "mlx-venv"];
+/// The environment the legacy macOS scripts created, used while it is the only one.
+const LEGACY_VENV: &str = "traveller-referee-env";
+
+/// `~/.herd/mlx-venv`, unless only the legacy environment (`LEGACY_VENV`)
+/// has a `bin/python`.
+pub(crate) fn default_venv_dir(home: &Path) -> PathBuf {
+    let default = home.join(DEFAULT_VENV[0]).join(DEFAULT_VENV[1]);
+    let legacy = home.join(LEGACY_VENV);
+    if !default.join("bin/python").is_file() && legacy.join("bin/python").is_file() {
+        legacy
+    } else {
+        default
+    }
+}
+
+/// A configured environment fails closed; without one, `default_venv_dir`.
 pub fn try_venv_dir(root: &DataRoot) -> HerdResult<Option<PathBuf>> {
     let configured = crate::paths::configured(root)?.and_then(|paths| paths.venv_path);
     resolve_venv_dir(configured.map(PathBuf::from), dirs::home_dir())
@@ -70,7 +87,7 @@ fn resolve_venv_dir(
         fs::read_dir(&dir).map_err(|error| HerdError::io(&dir, error))?;
         return Ok(Some(dir));
     }
-    Ok(home.map(|h| h.join("traveller-referee-env")))
+    Ok(home.map(|h| default_venv_dir(&h)))
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -343,9 +360,40 @@ mod tests {
         );
         assert_eq!(
             resolve_venv_dir(None, home).unwrap(),
-            Some(fixture.path().join("traveller-referee-env"))
+            Some(fixture.path().join(".herd").join("mlx-venv"))
         );
         assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
         assert!(resolve_venv_dir(None, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_default_environment_is_herds_then_the_legacy_one() {
+        let fixture = TempDir::new("mlx-venv-order");
+        let home = fixture.path();
+        let herd = home.join(".herd").join("mlx-venv");
+        let legacy = home.join("traveller-referee-env");
+        let python = |dir: &Path| {
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            fs::write(dir.join("bin/python"), "fixture only").unwrap();
+        };
+        // Neither exists: Herd's own, which setup creates.
+        assert_eq!(default_venv_dir(home), herd);
+        // A legacy folder without bin/python does not count.
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(default_venv_dir(home), herd);
+        // Only the legacy environment exists.
+        python(&legacy);
+        assert_eq!(default_venv_dir(home), legacy);
+        assert_eq!(
+            resolve_venv_dir(None, Some(home.to_path_buf())).unwrap(),
+            Some(legacy)
+        );
+        // Both exist: Herd's own wins.
+        python(&herd);
+        assert_eq!(default_venv_dir(home), herd);
+        assert_eq!(
+            resolve_venv_dir(None, Some(home.to_path_buf())).unwrap(),
+            Some(herd)
+        );
     }
 }

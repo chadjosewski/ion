@@ -1309,7 +1309,7 @@ pub async fn get_environment_info(state: AppState) -> HerdResult<EnvironmentInfo
         #[cfg(target_os = "macos")]
         let venv_path = paths.venv_path.clone().or_else(|| {
             dirs::home_dir().map(|h| {
-                h.join("traveller-referee-env")
+                crate::engine::mlx::default_venv_dir(&h)
                     .to_string_lossy()
                     .into_owned()
             })

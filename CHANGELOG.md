@@ -45,6 +45,9 @@ first public commit.
   folders above Herd's executable and working directory are still searched,
   and Doctor names such a binary's source "legacy build tree". Setup hints
   point at `docs/install.md` instead of the legacy shell scripts (SDD-02 FR-8).
+- MLX's default Python environment is `~/.herd/mlx-venv`; Herd uses the
+  legacy `~/traveller-referee-env` while it is the only one with `bin/python`
+  (SDD-02 FR-8).
 
 ### Removed
 
