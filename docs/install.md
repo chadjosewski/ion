@@ -185,13 +185,17 @@ MLX runs from a Python virtual environment that you create once.
    install Python 3.12 or later from [python.org](https://www.python.org/downloads/macos/)
    or Homebrew (`brew install python@3.12`), open a new Terminal window and
    check again.
-2. Create the environment and install `mlx-lm` at the version the smoke test
-   records (v0.1.0: `0.31.2`):
+2. Create the environment and install `mlx-lm` and `mlx` at the versions the
+   smoke test records (v0.1.0: `mlx-lm` 0.31.2 with `mlx` 0.31.1):
 
    ```bash
    python3 -m venv ~/.herd/mlx-venv
-   ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==0.31.2'
+   ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==0.31.2' 'mlx==0.31.1'
    ```
+
+   Pin `mlx` too: on its own, `mlx-lm==0.31.2` installs the newest `mlx`
+   (0.32.5 at the time of writing), and with it every chat request fails with
+   "There is no Stream(gpu, 0) in current thread" and never answers.
 
 3. Herd uses `~/.herd/mlx-venv` while **Settings → Paths → Python venv
    folder** is empty, so leave it empty. If you created the environment
