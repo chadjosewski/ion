@@ -78,7 +78,7 @@ Saved setups, the sign-in default and the last started configuration. Shape:
     {
       "id": "p-1734000000",
       "name": "Qwen3 8B",
-      "model_path": "C:\\Users\\me\\models\\qwen3-8b\\Qwen3-8B-Q4_K_M.gguf",
+      "model_path": "D:\\models\\qwen3-8b\\Qwen3-8B-Q4_K_M.gguf",
       "host": "127.0.0.1",
       "port": 8080,
       "created_at": 1734000000,
@@ -145,7 +145,7 @@ engine; no shell runs and nothing is expanded.
 Herd reads one models folder (**Settings → Paths → Models folder**). To keep
 the default `~/models` while the files live elsewhere, link it:
 
-- Linux and macOS: `ln -s /mnt/big/models ~/models`. A dangling link (the
+- Linux and macOS: `ln -s <folder on the other drive> ~/models`. A dangling link (the
   drive is not mounted) counts as a missing folder; Herd does not fall back
   to another one.
 - Windows: `mklink /J "%USERPROFILE%\models" "D:\models"` in Command Prompt

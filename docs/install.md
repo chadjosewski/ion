@@ -187,8 +187,8 @@ MLX runs from a Python virtual environment that you create once.
    ```
 
 3. In Herd, open **Settings → Paths**, enter the environment's full path in
-   **Python venv folder**, for example `/Users/<you>/.herd/mlx-venv` (the
-   field does not expand `~`), and choose **Save paths**.
+   **Python venv folder**: the absolute path that `echo ~/.herd/mlx-venv`
+   prints (the field does not expand `~`). Choose **Save paths**.
 
 MLX has no API key option, so an MLX server always listens on loopback only.
 
@@ -265,8 +265,8 @@ run the same `git` and `cmake` commands.
 
 Fedora also ships an older `llama-server` in `/usr/bin`, which Herd would
 find on `PATH` first. Point Herd at your build: in **Settings → Paths**, set
-**llama-server binary** to `/home/<you>/llama.cpp/build/bin/llama-server`
-and choose **Save paths**. Doctor shows the resolved binary and its version.
+**llama-server binary** to the absolute path that
+`echo ~/llama.cpp/build/bin/llama-server` prints, and choose **Save paths**. Doctor shows the resolved binary and its version.
 
 ### Engine API key
 
