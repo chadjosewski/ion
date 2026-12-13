@@ -894,6 +894,12 @@ mod tests {
         assert!(!preset_confirmation_matches(&preset));
         preset.nonloopback_confirmed_host = Some(preset.host.clone());
         assert!(preset_confirmation_matches(&preset));
+        // Confirmed, it passes on Windows and Linux, where Herd adds its own
+        // key; MLX never leaves loopback.
+        assert_eq!(
+            validate_preset_for_autostart(&root, &preset, &preset.server_config()).is_ok(),
+            !cfg!(target_os = "macos")
+        );
         preset.host = "192.0.2.15".into();
         assert!(!preset_confirmation_matches(&preset));
         assert!(validate_preset_for_autostart(&root, &preset, &preset.server_config()).is_err());
