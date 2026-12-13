@@ -34,7 +34,10 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
 
 ## Secrets
 
-- Herd stores no secret except the Windows engine key.
+- Herd's own secret is the Windows engine key. **Save token** in Settings
+  also writes a Hugging Face token you paste into the token file that other
+  Hugging Face tools share (owner-only on Linux and macOS; on Windows it
+  takes the folder's permissions).
 - The Hugging Face token comes from `HF_TOKEN` or the Hugging Face token file
   that other Hugging Face tools share; only whether one exists reaches the
   window. **Clear token** deletes that shared file, which signs every

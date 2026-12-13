@@ -11,7 +11,7 @@ v0.1.0 is the first packaged release. A platform is listed as released only afte
 | Platform | Package | Engine | v0.1.0 |
 | --- | --- | --- | --- |
 | Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | pending smoke test |
-| macOS 11 or later (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | pending smoke test |
+| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | pending smoke test |
 | Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | pending smoke test |
 | Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | pending smoke test |
 | Linux (NVIDIA) | – | vLLM | planned; not in v0.1.0 |

@@ -19,7 +19,7 @@ connect to it directly. Every setting and file mentioned here is described in
    | Platform | File |
    | --- | --- |
    | Windows 10 or 11, x64 | `Herd_<version>_x64-setup.exe` |
-   | macOS 11 or later, Apple Silicon | `Herd_<version>_aarch64.dmg` |
+   | macOS, Apple Silicon | `Herd_<version>_aarch64.dmg` |
    | Fedora and other rpm distributions, x86_64 | `Herd-<version>-1.x86_64.rpm` |
    | Debian, Ubuntu and other deb distributions, x86_64 | `Herd_<version>_amd64.deb` |
 
@@ -197,8 +197,7 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 1. Open **Doctor** and work through any failing row.
 2. On **Home**, download a small MLX model with **+ Download**, select it and
    choose **Start server**.
-3. Send one request. Do not judge readiness by the Ready state alone (see
-   [Known issues](#known-issues)); a completion shows the model loaded:
+3. Send one request:
 
    ```bash
    curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
@@ -341,10 +340,6 @@ Herd sends no telemetry and has no update check.
 
 ## Known issues
 
-- **MLX Ready is not proof of a loaded model.** Herd marks an MLX server Ready
-  when `/v1/models` answers, which `mlx_lm.server` does from a cache scan
-  before the model loads. Send a completion to check. Fixed by SDD-02 FR-21
-  (later release).
 - **MLX downloads are not pinned or resumable.** MLX model downloads fetch
   the repository's current files rather than a fixed commit, and an
   interrupted MLX download starts over. GGUF downloads are pinned and resume.

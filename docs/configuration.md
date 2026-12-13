@@ -26,6 +26,7 @@ web data.
 | Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
 | MLX environment | the Python venv folder in Settings, else `~/traveller-referee-env` | – | – |
+| Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.herd.app/policy-stop.json` | `$XDG_DATA_HOME/com.herd.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.herd.app\policy-stop.json` |
 | Launch policy file, writable only by administrators | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramFiles%\Herd\required-extensions.json` |
 
 The Settings page shows the resolved paths. `settings.json` and `presets.json`
@@ -76,7 +77,7 @@ Saved setups, the sign-in default and the last started configuration. Shape:
 {
   "presets": [
     {
-      "id": "p-1734000000",
+      "id": "p1734000000000000000",
       "name": "Qwen3 8B",
       "model_path": "D:\\models\\qwen3-8b\\Qwen3-8B-Q4_K_M.gguf",
       "host": "127.0.0.1",
@@ -89,10 +90,10 @@ Saved setups, the sign-in default and the last started configuration. Shape:
       "advanced": { "flash_attention": "on", "temperature": 0.7 }
     }
   ],
-  "default_id": "p-1734000000",
+  "default_id": "p1734000000000000000",
   "last_used": {
     "config": { "model_path": "…", "host": "127.0.0.1", "port": 8080 },
-    "preset_id": "p-1734000000",
+    "preset_id": "p1734000000000000000",
     "per_model": { "…": { "ctx_size": 16384 } }
   }
 }
@@ -108,7 +109,7 @@ Each setup:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `id` | string | Unique id. Autostart refers to the setup by it. |
+| `id` | string | Unique id (`p` and the creation time in nanoseconds). Autostart refers to the setup by it. |
 | `name` | string | The name Home shows. |
 | `model_path` | string | The model file (GGUF) or folder (MLX). |
 | `host`, `port` | string, number | The address the engine binds to. |
