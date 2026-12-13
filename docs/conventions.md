@@ -129,3 +129,49 @@ shell issues included long log/LaunchAgent output, first-run Ctrl+C/trap handlin
 and an unterminated final preset line. These are not claims about desktop tests.
 The former handoff file was removed during earlier desktop documentation work;
 its useful conventions and verification record are retained here.
+
+## Release-hardening details (SDD-02 C-8 to C-12)
+
+These add the details the application contracts above leave out
+(SDD-02 C-7). Home replaced the Dashboard and StatusHero the SDD cites; the
+rules apply to Home and its components.
+
+- **C-8 Confirmation.** A confirmation is two inline clicks, never
+  `window.confirm`: the first click arms the control (rose fill, a
+  "Confirm …" label, a Cancel button), the second acts. Model and saved-setup
+  deletion in `components/home/ModelList.tsx` and the Settings page
+  (`pages/Settings.tsx`) are the reference. This applies to confirmations
+  that destroy nothing, too. The backend mirrors it with two-phase commands
+  that return a `confirm_*` status or take a `confirm_*` argument
+  (`confirm_nonloopback` for a start or a setup save beyond loopback,
+  `confirm_conflict` for autostart, `confirm_migration` for path changes,
+  `confirm_all` for a download); later two-phase commands follow the same
+  form.
+- **C-9 UI details.** Error banner
+  `bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3`;
+  section label `text-xs uppercase tracking-wider text-zinc-500`; page title
+  `text-2xl font-semibold tracking-tight`; page padding `px-8 py-6`; system UI
+  fonts (`index.css`); `.mono` for paths, endpoints and logs; the running
+  indicator dot is `#22d3ee` (`index.css`). Drag regions are inline
+  `WebkitAppRegion` styles (`App.tsx`, `components/Sidebar.tsx`), never a CSS
+  class, because Tailwind v4's layer ordering drops it.
+- **C-10 Log lines.** `classifyLine` (`lib/logClass.ts`) decides a line's
+  level from its content, never from stdout or stderr: a level the line
+  states wins (llama.cpp's `I`/`W`/`E`/`D` marker, the Python level name of
+  `mlx_lm.server`), then content rules, then milestones and HTTP access lines.
+  Herd passes `--log-prefix` only when the binary's `--help` lists it and
+  Recommended flags is on. Engine output is decoded lossily, so bad UTF-8
+  never ends the reader (`commands/server.rs`).
+- **C-11 Rust details.** An engine is a trait of associated functions chosen
+  at compile time (`engine/mod.rs`, `InferenceEngine`). The engine never
+  outlives Herd: Herd stops it on `RunEvent::Exit` (`src-tauri/src/lib.rs`),
+  and on Windows the Job Object ends it with Herd's process.
+  `panic = "abort"` applies to release builds only (`desktop/Cargo.toml`), so
+  a test observes abort behavior only by re-spawning a process. Logs go
+  through `tracing` (`logging.rs`), not `println!` or `eprintln!`. Every
+  engine process is spawned through the platform spawn helper (`process`);
+  other child processes (Doctor probes, system tools) use it too, or carry a
+  per-site allow with a reason once SDD-02 FR-20's lint lands.
+- **C-12 Frontend details.** Nothing engine-specific renders before the
+  platform is known (`App.tsx` waits for it). Errors render only through
+  `formatError()` (`lib/errorText.ts`) and the C-9 banner.
