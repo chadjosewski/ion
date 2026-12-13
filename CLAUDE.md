@@ -58,7 +58,10 @@ aia-herd/
 │   └── src-tauri/                # Tauri desktop package (herd)
 │       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, herd-core, tokio
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
-│       ├── tauri.windows.conf.json # NSIS currentUser installer
+│       ├── tauri.windows.conf.json # NSIS currentUser installer and its hooks
+│       ├── tauri.macos.conf.json # app and dmg targets, ad-hoc signed, macOS 11.0 minimum
+│       ├── tauri.linux.conf.json # deb and rpm targets
+│       ├── windows/hooks.nsh     # NSIS hooks: end, delete and restore the sign-in task
 │       ├── capabilities/default.json
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
 │       ├── tests/reexports.rs    # The desktop reexports name herd-core's single definitions
@@ -67,7 +70,9 @@ aia-herd/
 │           ├── tauri_sink.rs     # Tauri event emission for core events
 │           └── ipc/              # Tauri command wrappers over herd-core commands
 │
+├── .github/workflows/            # ci.yml (pull requests, main); release.yml (v* tags, draft release)
 ├── docs/                         # Desktop contracts, SDDs (sdd/), history.md (timeline, known issues)
+│                                 # install.md (per-OS install), configuration.md (every setting and file)
 ├── mac/                          # Legacy Apple Silicon / MLX shell TUI (docs/legacy-shell-tuis.md)
 ├── Linux-AMD/                    # Legacy Fedora / AMD Vulkan shell TUI (same page)
 ├── Windows-Nvidia/               # Legacy Windows / NVIDIA CUDA batch TUI (same page)
