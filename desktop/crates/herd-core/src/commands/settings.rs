@@ -1274,9 +1274,7 @@ pub async fn update_paths(
     let update = blocking(move || {
         // Keep admission locked even if the invoking window disappears during I/O.
         let _admission = admission;
-        let _storage = crate::paths::storage_mutex()
-            .lock()
-            .map_err(storage_lock_error)?;
+        let _storage = paths::storage_mutex().lock().map_err(storage_lock_error)?;
         if crate::commands::models::any_download_active() {
             return Err(HerdError::conflict(
                 "Wait for downloads to finish before changing paths.".into(),
