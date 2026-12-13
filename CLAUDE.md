@@ -56,7 +56,7 @@ aia-herd/
 │   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy
 │   │   └── herd-daemon/          # Headless server shell (refuses `serve` before MS-4)
 │   └── src-tauri/                # Tauri desktop package (herd)
-│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, herd-core, tokio
+│       ├── Cargo.toml            # tauri, tauri-plugin-shell, tauri-plugin-clipboard-manager, herd-core, tokio
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer
 │       ├── capabilities/default.json
