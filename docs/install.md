@@ -166,7 +166,8 @@ Macs are not supported.
 
 ### Install
 
-1. Open `Herd_<version>_aarch64.dmg` and drag **Herd** to **Applications**.
+1. Open `Herd_<version>_aarch64.dmg`. macOS first shows Herd's license
+   agreement; choose **Agree**. Then drag **Herd** to **Applications**.
 2. Open Herd from Applications. The app is signed ad hoc, not by an
    identified developer, and not notarized, so macOS refuses the first open
    with a message that it cannot verify Herd. Choose **Done** (or **OK**),
@@ -188,9 +189,10 @@ MLX runs from a Python virtual environment that you create once.
    ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==<version>'
    ```
 
-3. In Herd, open **Settings → Paths**, enter the environment's full path in
-   **Python venv folder**: the absolute path that `echo ~/.herd/mlx-venv`
-   prints (the field does not expand `~`). Choose **Save paths**.
+3. Herd uses `~/.herd/mlx-venv` while **Settings → Paths → Python venv
+   folder** is empty, so leave it empty. If you created the environment
+   elsewhere, enter its absolute path there (the field does not expand `~`)
+   and choose **Save paths**.
 
 MLX has no API key option, so an MLX server always listens on loopback only.
 

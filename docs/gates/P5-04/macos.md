@@ -21,6 +21,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 2. Install
 
+- [ ] Opening the dmg showed the Herd LICENSE as a license agreement; chose Agree: yes / no
 - [ ] Dragged Herd to Applications
 - [ ] `codesign -dv /Applications/Herd.app` reports `Signature=adhoc`: ______
 - [ ] First open refused; opened through System Settings → Privacy & Security → Open Anyway: yes / no. Messages seen: ______
@@ -31,7 +32,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 - [ ] `python3 --version`: ______
 - [ ] `mlx-lm` version installed (copy into docs/install.md): ______
-- [ ] Python venv folder saved in Settings → Paths: ______
+- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so Herd uses `~/.herd/mlx-venv`)
 
 ## 4. Doctor
 
