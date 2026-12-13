@@ -20,7 +20,8 @@ yanked = "deny"
 # update fixes are fixed in Cargo.lock instead.
 ignore = [
     # A direct dependency, not a transitive one: herd-core's log and file timestamps.
-    { id = "RUSTSEC-2026-0543", reason = "chrono, a direct herd-core dependency, is unmaintained with no safe upgrade; replacing it is a maintainer decision. Review 2027-03-12." },
+    # Recorded in SDD-02 section 9.3.
+    { id = "RUSTSEC-2026-0543", reason = "Direct-dependency exception awaiting the maintainer: chrono, which herd-core uses directly, is unmaintained with no safe upgrade, and replacing it is the maintainer's decision. Review 2027-03-12." },
 ]
 
 [licenses]
