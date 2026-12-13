@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
 const core = join(desktop, "crates", "herd-core", "src");
-const doc = readFileSync(join(desktop, "..", "docs", "configuration.md"), "utf8");
+// A Windows checkout may end its lines with CRLF.
+const doc = readFileSync(join(desktop, "..", "docs", "configuration.md"), "utf8").replace(/\r\n/g, "\n");
 
 /** The stored field names of `pub struct name` in `text`. */
 function fields(text, name) {
