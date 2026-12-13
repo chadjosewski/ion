@@ -12,10 +12,13 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every push to main
-# runs to completion, so each main commit gets its own result.
+# A newer push to a pull request cancels its older run. A push to main gets a
+# group of its own commit: GitHub cancels a pending run when a newer one joins
+# its group, even without cancel-in-progress, so a shared main group could
+# leave a main commit with no result, and release.yml's guard refuses a tag
+# on a commit without a successful run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
