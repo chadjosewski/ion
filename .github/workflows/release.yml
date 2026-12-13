@@ -1,0 +1,272 @@
+name: Release
+
+# Builds Herd's installers from a vX.Y.Z tag and creates a draft GitHub
+# release (SDD-02 FR-16, §4.1). The maintainer publishes the draft only after
+# the smoke checklists in docs/gates/P5-04/ pass.
+#
+#   guard    the tag names a commit on main whose CI run on main succeeded,
+#            and the tag equals the Cargo version
+#   notices  regenerates THIRD-PARTY-NOTICES.md once, for every build leg
+#   build    one read-only leg per OS: NSIS, dmg, deb and rpm
+#   publish  the only job with a write token; runs no build code: it writes
+#            SHA256SUMS.txt and creates the draft
+#
+# No job uses a cache, so nothing a branch run wrote can reach a release
+# build. No secrets are used; the installers are unsigned (macOS ad-hoc).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# One release run per tag at a time; a second push of the same tag waits.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guard:
+    name: Guard
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Reading ci.yml's runs needs actions: read in a private repository.
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # All history and every branch, so origin/main is present.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: The tagged commit is on main
+        env:
+          TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != tag ]; then
+            echo "This workflow runs only for a tag push, not a $REF_TYPE." >&2
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "The tag $TAG names $commit, but this run is for $GITHUB_SHA." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "The tag $TAG names $commit, which is not on main." >&2
+            exit 1
+          fi
+          echo "The tag $TAG names $commit, which is on main."
+
+      # A run of ci.yml for a push to main on exactly this commit, concluded
+      # success. Pull-request runs do not count: main's own run is the one the
+      # release rests on (SDD-02 NFR-3).
+      - name: CI passed on main for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f event=push -f branch=main -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.head_sha == env.GITHUB_SHA)]')
+          echo "ci.yml runs on main for $GITHUB_SHA:"
+          jq -r '.[] | "  \(.html_url) \(.status) \(.conclusion)"' <<<"$runs"
+          green=$(jq '[.[] | select(.status == "completed" and .conclusion == "success")] | length' <<<"$runs")
+          if [ "$green" -eq 0 ]; then
+            echo "No successful ci.yml run on main for $GITHUB_SHA; wait for CI or tag a green commit." >&2
+            exit 1
+          fi
+
+      - name: The tag equals the Cargo version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node desktop/scripts/check-versions.mjs --tag "$TAG"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  notices:
+    name: Notices
+    needs: guard
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.89.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # scripts/notices reads license texts from desktop/node_modules.
+      - name: npm ci
+        working-directory: desktop
+        run: npm ci
+
+      # The version MS-1 generated the committed copy with.
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about@0.9.3 --features cli
+
+      - name: Regenerate THIRD-PARTY-NOTICES.md
+        run: |
+          bash scripts/notices
+          git diff --stat -- THIRD-PARTY-NOTICES.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notices
+          path: THIRD-PARTY-NOTICES.md
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.os }})
+    needs: [guard, notices]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          # Apple Silicon only: the arm64 runner builds for aarch64 alone.
+          - os: macos-26
+            target: aarch64-apple-darwin
+            bundles: app,dmg
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,rpm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Tauri 2 Linux prerequisites, as in ci.yml, plus the bundling tools
+      # SDD-02 C-2 lists.
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config file patchelf xdg-utils \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.89.0
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # The notices job's copy replaces the committed one, so every installer
+      # and the release carry the same file (SDD-02 FR-4).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices
+          path: .
+
+      - name: npm ci
+        working-directory: desktop
+        run: npm ci
+
+      # tauri.conf.json's beforeBuildCommand builds the frontend.
+      - name: tauri build
+        working-directory: desktop
+        env:
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: npm run tauri -- build --ci --target "$TARGET" --bundles "$BUNDLES"
+
+      # Only the installers are release assets; the .app is inside the dmg.
+      - name: Collect the installers
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundle="desktop/target/$TARGET/release/bundle"
+          files=("$bundle"/nsis/*.exe "$bundle"/dmg/*.dmg "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No installer found under $bundle." >&2
+            exit 1
+          fi
+          mkdir -p release
+          cp "${files[@]}" release/
+          ls -l release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ matrix.os }}
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish draft
+    needs: [guard, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # No checkout and no build: this job only downloads, sums and uploads.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: release
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices
+          path: release
+
+      - name: Write SHA256SUMS.txt
+        working-directory: release
+        run: |
+          set -euo pipefail
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.guard.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          notes="Herd $VERSION, built by $RUN_URL from $GITHUB_SHA.
+
+          Unsigned installers (macOS ad-hoc signed). Verify each download against SHA256SUMS.txt; see docs/install.md. Changes are in CHANGELOG.md.
+
+          This draft is published only after the smoke checklists in docs/gates/P5-04/ pass."
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Herd $VERSION" --notes "$notes" release/*
