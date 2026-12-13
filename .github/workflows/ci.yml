@@ -29,7 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-latest]
+        # Pinned image labels (SDD-02 FR-1, C-2), so a tag rebuilds on the same
+        # images; macos-26 is Apple Silicon.
+        os: [windows-2025, ubuntu-22.04, macos-26]
     defaults:
       run:
         shell: bash
@@ -53,7 +55,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
           toolchain: 1.89.0
-          components: clippy
+          components: clippy, rustfmt
 
       # Only main saves the cache; pull requests restore it without writing
       # their own, which would crowd main's out of the repository cache.
@@ -69,6 +71,11 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+
+      # Formatting needs no build, so it fails fast.
+      - name: cargo fmt --all --check
+        working-directory: desktop
+        run: cargo fmt --all --check
 
       - name: npm ci
         working-directory: desktop
