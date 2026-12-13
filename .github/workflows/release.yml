@@ -199,13 +199,15 @@ jobs:
         working-directory: desktop
         run: npm ci
 
-      # tauri.conf.json's beforeBuildCommand builds the frontend.
+      # tauri.conf.json's beforeBuildCommand builds the frontend. The words
+      # after the second -- go to cargo build, which must use Cargo.lock as
+      # ci.yml's cargo commands do.
       - name: tauri build
         working-directory: desktop
         env:
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
-        run: npm run tauri -- build --ci --target "$TARGET" --bundles "$BUNDLES"
+        run: npm run tauri -- build --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
 
       # Only the installers are release assets; the .app is inside the dmg.
       - name: Collect the installers
