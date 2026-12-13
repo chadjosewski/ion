@@ -134,8 +134,9 @@ class Case:
             self.env.pop(key, None)
         settings = {"recommended_flags": False}
         if MAC:
-            # A real interpreter executes the same module/bootstrap path as MLX.
-            interpreter = self.task_home / "traveller-referee-env/bin/python"
+            # A real interpreter executes the same module/bootstrap path as MLX,
+            # from Herd's default environment.
+            interpreter = self.task_home / ".herd/mlx-venv/bin/python"
             interpreter.parent.mkdir(parents=True)
             interpreter.symlink_to(sys.executable)
             package = self.task_home / "py/mlx_lm"
