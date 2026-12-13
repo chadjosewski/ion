@@ -105,6 +105,14 @@
       "returns": "HerdResult<CopyKeyStatus>"
     },
     {
+      "name": "open_external_url",
+      "async": true,
+      "args": [
+        "url"
+      ],
+      "returns": "HerdResult<()>"
+    },
+    {
       "name": "server_log",
       "async": true,
       "args": [],

@@ -601,7 +601,7 @@ fn check_dependencies(
         } else {
             "Not created".into()
         },
-        "Check the Python environment path in Settings, or run mac/llama-manager.zsh → option 1.",
+        "Check the Python environment path in Settings, or create it as docs/install.md describes.",
     ));
 
     // MLX installed in venv (scan site-packages under any python version dir)
@@ -843,7 +843,7 @@ fn server_binary_check(
         }
         Err(e) => {
             let packages = if cfg!(target_os = "linux") {
-                " Setup installs the build packages; by hand: sudo dnf install vulkan-headers \
+                " docs/install.md lists the build packages: sudo dnf install vulkan-headers \
                  vulkan-loader-devel spirv-headers-devel vulkan-tools mesa-vulkan-drivers \
                  glslang glslc"
             } else {
@@ -859,8 +859,8 @@ fn server_binary_check(
     let found_at = format!("{} ({})", bin.path.display(), bin.source.label());
     let skipped =
         (!bin.skipped.is_empty()).then(|| format!("Passed over: {}.", bin.skipped.join("; ")));
-    let rebuild = "Start runs this binary too. Rebuild it via Linux-AMD/llama-manager.sh → setup, \
-                   or set another binary in Settings.";
+    let rebuild = "Start runs this binary too. Rebuild it as docs/install.md describes, or set \
+                   another binary in Settings.";
     match version {
         Some(VersionProbe::Version(v)) => {
             result(CheckStatus::Pass, format!("{found_at} · {v}"), skipped)
@@ -1347,8 +1347,8 @@ mod linux {
             let (detail, hint) = match gpu {
                 Some(d) => (
                     format!("llama-server lists no Vulkan device, though vulkaninfo sees {}", d.name),
-                    "This llama-server was built without Vulkan. Build llama.cpp via \
-                     Linux-AMD/llama-manager.sh → setup, or set a Vulkan build's path in Settings.",
+                    "This llama-server was built without Vulkan. Build llama.cpp with Vulkan as \
+                     docs/install.md describes, or set a Vulkan build's path in Settings.",
                 ),
                 None => (
                     "llama-server lists no Vulkan device".to_string(),
@@ -2251,7 +2251,9 @@ mod tests {
         let cpu_only = ServerDevices::Listed(vec![]);
         let c = vulkan_check(&VulkanProbe::Devices(vec![radv_gpu()]), &cpu_only);
         assert_eq!(c.status, CheckStatus::Fail);
-        assert!(c.hint.unwrap().contains("built without Vulkan"));
+        let hint = c.hint.unwrap();
+        assert!(hint.contains("built without Vulkan"), "{hint}");
+        assert!(hint.contains("docs/install.md"), "{hint}");
         let c = vulkan_check(&VulkanProbe::Missing, &cpu_only);
         assert_eq!(c.status, CheckStatus::Fail);
     }
@@ -2569,7 +2571,7 @@ mod tests {
             assert_eq!(c.status, CheckStatus::Pass);
             assert_eq!(
                 c.detail,
-                "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server (Llama-Manager build) · \
+                "/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server (legacy build tree) · \
                  version: 8702 (c5ce4bc22)"
             );
             assert_eq!(c.hint, None);

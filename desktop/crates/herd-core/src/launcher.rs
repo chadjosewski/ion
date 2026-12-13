@@ -1185,6 +1185,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unconfirmed_remote_preset_exits_4_and_logs_the_refusal() {
+        // A preset edited in presets.json to 0.0.0.0: never confirmed, or
+        // confirmed for the host it had before the edit.
+        for confirmation in [
+            serde_json::json!({}),
+            serde_json::json!({
+                "nonloopback_confirmed_at": "2026-11-06T12:00:00Z",
+                "nonloopback_confirmed_host": "192.0.2.15"
+            }),
+        ] {
+            let dir = TempDir::new("launcher-binding-check");
+            let _logs = test_logs(dir.path());
+            let root = crate::paths::root_tests::fixed(dir.path());
+            let mut preset = serde_json::json!({
+                "id": "fixture", "name": "fixture", "model_path": "missing.gguf",
+                "host": "0.0.0.0", "port": 8080, "created_at": 0
+            });
+            preset
+                .as_object_mut()
+                .unwrap()
+                .extend(confirmation.as_object().unwrap().clone());
+            let config = root.config_dir().unwrap();
+            fs::create_dir_all(&config).unwrap();
+            fs::write(
+                config.join("presets.json"),
+                serde_json::json!({"presets": [preset], "default_id": "fixture"}).to_string(),
+            )
+            .unwrap();
+            let log = File::create(dir.path().join("autostart.log")).unwrap();
+            let (_tx, mut stop) = tokio::sync::watch::channel(false);
+            let code = serve(
+                &root,
+                "fixture".into(),
+                &log,
+                &mut stop,
+                &Extensions::none(),
+            )
+            .await;
+            assert_eq!(code, 4, "{confirmation}");
+            assert_eq!(
+                messages(dir.path()),
+                [
+                    "Launcher started.",
+                    "Launch refused by the preset binding check."
+                ],
+                "{confirmation}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn the_machine_policy_refuses_before_the_preset_is_read() {
         fn refusing(
             _: &std::collections::BTreeSet<String>,

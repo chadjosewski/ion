@@ -53,10 +53,10 @@ aia-herd/
 │   │   │       ├── launch_policy/ # Launch policy extension surface: slots, decisions, admission
 │   │   │       ├── launcher.rs   # Shared --serve-preset dispatch before Tauri
 │   │   │       ├── task.rs       # Per-user Windows Task Scheduler ownership and controls
-│   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy
+│   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy, open_url
 │   │   └── herd-daemon/          # Headless server shell (refuses `serve` before MS-4)
 │   └── src-tauri/                # Tauri desktop package (herd)
-│       ├── Cargo.toml            # tauri, tauri-plugin-shell, tauri-plugin-clipboard-manager, herd-core, tokio
+│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, herd-core, tokio
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer
 │       ├── capabilities/default.json

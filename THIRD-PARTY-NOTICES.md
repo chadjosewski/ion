@@ -165,8 +165,6 @@ and Linux (`x86_64-unknown-linux-gnu`) builds contain, from `desktop/Cargo.lock`
 | infer | 0.19.0 | MIT | https://github.com/bojand/infer |
 | ipnet | 2.12.0 | MIT OR Apache-2.0 | https://github.com/krisprice/ipnet |
 | iri-string | 0.7.12 | MIT OR Apache-2.0 | https://github.com/lo48576/iri-string |
-| is-docker | 0.2.0 | MIT | https://github.com/TheLarkInn/is-docker |
-| is-wsl | 0.4.0 | MIT | https://github.com/TheLarkInn/is-wsl |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
 | javascriptcore-rs | 1.1.2 | MIT | https://github.com/tauri-apps/javascriptcore-rs |
 | javascriptcore-rs-sys | 1.1.1 | MIT | https://github.com/tauri-apps/javascriptcore-rs |
@@ -209,7 +207,6 @@ and Linux (`x86_64-unknown-linux-gnu`) builds contain, from `desktop/Cargo.lock`
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell |
-| open | 5.3.3 | MIT | https://github.com/Byron/open-rs |
 | openssl | 0.10.82 | Apache-2.0 | https://github.com/rust-openssl/rust-openssl |
 | openssl-macros | 0.1.1 | MIT OR Apache-2.0 | https://crates.io/crates/openssl-macros/0.1.1 |
 | openssl-probe | 0.2.1 | MIT OR Apache-2.0 | https://github.com/rustls/openssl-probe |
@@ -220,7 +217,6 @@ and Linux (`x86_64-unknown-linux-gnu`) builds contain, from `desktop/Cargo.lock`
 | pango-sys | 0.18.0 | MIT | https://github.com/gtk-rs/gtk-rs-core |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
-| pathdiff | 0.2.3 | MIT OR Apache-2.0 | https://github.com/Manishearth/pathdiff |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
 | petgraph | 0.8.3 | MIT OR Apache-2.0 | https://github.com/petgraph/petgraph |
 | phf | 0.10.1 | MIT | https://github.com/sfackler/rust-phf |
@@ -290,9 +286,6 @@ and Linux (`x86_64-unknown-linux-gnu`) builds contain, from `desktop/Cargo.lock`
 | servo_arc | 0.2.0 | MIT OR Apache-2.0 | https://github.com/servo/servo |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | sharded-slab | 0.1.7 | MIT | https://github.com/hawkw/sharded-slab |
-| shared_child | 1.1.1 | MIT | https://github.com/oconnor663/shared_child.rs |
-| sigchld | 0.2.4 | MIT | https://github.com/oconnor663/sigchld.rs |
-| signal-hook | 0.3.18 | Apache-2.0 OR MIT | https://github.com/vorner/signal-hook |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | https://github.com/vorner/signal-hook |
 | simd-adler32 | 0.3.9 | MIT | https://github.com/mcountryman/simd-adler32 |
 | siphasher | 0.3.11 | MIT OR Apache-2.0 | https://github.com/jedisct1/rust-siphash |
@@ -320,7 +313,6 @@ and Linux (`x86_64-unknown-linux-gnu`) builds contain, from `desktop/Cargo.lock`
 | tauri-codegen | 2.5.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-macros | 2.5.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-plugin-clipboard-manager | 2.3.3 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
-| tauri-plugin-shell | 2.3.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | tauri-runtime | 2.10.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-runtime-wry | 2.10.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-utils | 2.8.3 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
@@ -455,7 +447,6 @@ The runtime packages in `desktop/package-lock.json`.
 | Package | Version | License | Source |
 | --- | --- | --- | --- |
 | @tauri-apps/api | 2.10.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
-| @tauri-apps/plugin-shell | 2.3.5 | MIT OR Apache-2.0 | https://github.com/tauri-apps/plugins-workspace |
 | @types/react | 19.2.14 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | csstype | 3.2.3 | MIT | https://github.com/frenic/csstype |
 | react | 19.2.5 | MIT | https://github.com/facebook/react |
@@ -1562,7 +1553,7 @@ DEALINGS IN THE SOFTWARE.
 
 #### MIT License (MIT)
 
-Used by: adler2 2.0.1, anyhow 1.0.102, atomic-waker 1.1.2, camino 1.2.2, cargo-platform 0.1.9, cargo_metadata 0.19.2, displaydoc 0.2.5, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fastrand 2.4.1, itoa 1.0.18, kuchikiki 0.8.8-speedreader, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, pathdiff 0.2.3, pin-project-lite 0.2.19, proc-macro-crate 1.3.1, proc-macro-crate 2.0.2, proc-macro2 1.0.106, quote 1.0.45, rustix 1.1.4, semver 1.0.28, serde 1.0.228, serde-untagged 0.1.9, serde_core 1.0.228, serde_derive 1.0.228, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.20, servo_arc 0.2.0, syn 1.0.109, syn 2.0.117, thiserror 1.0.69, thiserror 2.0.18, thiserror-impl 1.0.69, thiserror-impl 2.0.18, typeid 1.0.3, unicode-ident 1.0.24, utf-8 0.7.6, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.21
+Used by: adler2 2.0.1, anyhow 1.0.102, atomic-waker 1.1.2, camino 1.2.2, cargo-platform 0.1.9, cargo_metadata 0.19.2, displaydoc 0.2.5, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, fastrand 2.4.1, itoa 1.0.18, kuchikiki 0.8.8-speedreader, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro-crate 1.3.1, proc-macro-crate 2.0.2, proc-macro2 1.0.106, quote 1.0.45, rustix 1.1.4, semver 1.0.28, serde 1.0.228, serde-untagged 0.1.9, serde_core 1.0.228, serde_derive 1.0.228, serde_derive_internals 0.29.1, serde_json 1.0.157, serde_repr 0.1.20, servo_arc 0.2.0, syn 1.0.109, syn 2.0.117, thiserror 1.0.69, thiserror 2.0.18, thiserror-impl 1.0.69, thiserror-impl 2.0.18, typeid 1.0.3, unicode-ident 1.0.24, utf-8 0.7.6, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.21
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -1844,7 +1835,7 @@ DEALINGS IN THE SOFTWARE.
 
 #### MIT License (MIT)
 
-Used by: block2 0.6.2, brotli-decompressor 5.0.0, chrono 0.4.44, convert_case 0.4.0, dispatch2 0.3.1, dlopen2 0.8.2, dlopen2_derive 0.4.3, dpi 0.1.2, fxhash 0.2.1, mac 0.1.1, match_token 0.1.0, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.3.2, objc2-quartz-core 0.3.2, objc2-web-kit 0.3.2, phf 0.10.1, phf 0.8.0, phf_generator 0.10.0, phf_macros 0.10.0, phf_shared 0.10.0, phf_shared 0.8.0, sigchld 0.2.4, siphasher 0.3.11, siphasher 1.0.2, tauri 2.10.3, tauri-codegen 2.5.5, tauri-macros 2.5.5, tauri-plugin-clipboard-manager 2.3.3, tauri-plugin-shell 2.3.5, tauri-runtime 2.10.1, tauri-runtime-wry 2.10.1, tauri-utils 2.8.3, unic-char-property 0.9.0, unic-char-range 0.9.0, unic-common 0.9.0, unic-ucd-ident 0.9.0, unic-ucd-version 0.9.0, webview2-com 0.38.2, webview2-com-macros 0.8.1, webview2-com-sys 0.38.2, windows 0.57.0, windows 0.61.3, windows-collections 0.2.0, windows-core 0.57.0, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-implement 0.57.0, windows-implement 0.60.2, windows-interface 0.57.0, windows-interface 0.59.3, windows-link 0.1.3, windows-link 0.2.1, windows-numerics 0.2.0, windows-registry 0.6.1, windows-result 0.1.2, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.48.0, windows-sys 0.59.0, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.48.5, windows-targets 0.52.6, windows-targets 0.53.5, windows-threading 0.1.0, windows-version 0.1.7, windows_x86_64_gnu 0.48.5, windows_x86_64_gnu 0.52.6, windows_x86_64_gnu 0.53.1, windows_x86_64_msvc 0.48.5, windows_x86_64_msvc 0.52.6, windows_x86_64_msvc 0.53.1
+Used by: block2 0.6.2, brotli-decompressor 5.0.0, chrono 0.4.44, convert_case 0.4.0, dispatch2 0.3.1, dlopen2 0.8.2, dlopen2_derive 0.4.3, dpi 0.1.2, fxhash 0.2.1, mac 0.1.1, match_token 0.1.0, objc2 0.6.4, objc2-app-kit 0.3.2, objc2-core-foundation 0.3.2, objc2-core-graphics 0.3.2, objc2-encode 4.1.0, objc2-exception-helper 0.1.1, objc2-foundation 0.3.2, objc2-quartz-core 0.3.2, objc2-web-kit 0.3.2, phf 0.10.1, phf 0.8.0, phf_generator 0.10.0, phf_macros 0.10.0, phf_shared 0.10.0, phf_shared 0.8.0, siphasher 0.3.11, siphasher 1.0.2, tauri 2.10.3, tauri-codegen 2.5.5, tauri-macros 2.5.5, tauri-plugin-clipboard-manager 2.3.3, tauri-runtime 2.10.1, tauri-runtime-wry 2.10.1, tauri-utils 2.8.3, unic-char-property 0.9.0, unic-char-range 0.9.0, unic-common 0.9.0, unic-ucd-ident 0.9.0, unic-ucd-version 0.9.0, webview2-com 0.38.2, webview2-com-macros 0.8.1, webview2-com-sys 0.38.2, windows 0.57.0, windows 0.61.3, windows-collections 0.2.0, windows-core 0.57.0, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-implement 0.57.0, windows-implement 0.60.2, windows-interface 0.57.0, windows-interface 0.59.3, windows-link 0.1.3, windows-link 0.2.1, windows-numerics 0.2.0, windows-registry 0.6.1, windows-result 0.1.2, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.48.0, windows-sys 0.59.0, windows-sys 0.60.2, windows-sys 0.61.2, windows-targets 0.48.5, windows-targets 0.52.6, windows-targets 0.53.5, windows-threading 0.1.0, windows-version 0.1.7, windows_x86_64_gnu 0.48.5, windows_x86_64_gnu 0.52.6, windows_x86_64_gnu 0.53.1, windows_x86_64_msvc 0.48.5, windows_x86_64_msvc 0.52.6, windows_x86_64_msvc 0.53.1
 
 ```text
 MIT License
@@ -3538,34 +3529,6 @@ DEALINGS IN THE SOFTWARE.
 
 #### MIT License (MIT)
 
-Used by: is-docker 0.2.0, is-wsl 0.4.0
-
-```text
-MIT License
-
-Copyright (c) 2023 Sean Larkin
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-#### MIT License (MIT)
-
 Used by: javascriptcore-rs 1.1.2
 
 ```text
@@ -4163,38 +4126,6 @@ SOFTWARE.
 
 #### MIT License (MIT)
 
-Used by: open 5.3.3
-
-```text
-The MIT License (MIT)
-=====================
-
-Copyright © `2015` `Sebastian Thiel`
-
-Permission is hereby granted, free of charge, to any person
-obtaining a copy of this software and associated documentation
-files (the “Software”), to deal in the Software without
-restriction, including without limitation the rights to use,
-copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
-OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
-HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-```
-
-#### MIT License (MIT)
-
 Used by: openssl-macros 0.1.1
 
 ```text
@@ -4221,7 +4152,7 @@ SOFTWARE.
 
 #### MIT License (MIT)
 
-Used by: os_pipe 1.2.3, shared_child 1.1.1
+Used by: os_pipe 1.2.3
 
 ```text
 The MIT License (MIT)
@@ -5050,7 +4981,7 @@ THE SOFTWARE.
 
 #### MIT License (MIT)
 
-Used by: signal-hook 0.3.18, signal-hook-registry 1.4.8
+Used by: signal-hook-registry 1.4.8
 
 ```text
 Copyright (c) 2017 tokio-jsonrpc developers
@@ -7710,10 +7641,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-#### @tauri-apps/plugin-shell 2.3.5 (MIT OR Apache-2.0)
-
-The package ships no license text; its license is MIT OR Apache-2.0. Source: https://github.com/tauri-apps/plugins-workspace
 
 #### @types/react 19.2.14 (MIT)
 

@@ -630,6 +630,10 @@ export const api = {
    *  the running launch passes its own key option or Herd has no key file yet. */
   copyEngineKey: () => invoke<CopyKeyStatus>("copy_engine_key"),
 
+  /** Opens `url` in the system browser. The backend accepts only https://huggingface.co/ pages
+   *  and loopback http:// addresses, and refuses every other URL with a validation error. */
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+
   getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 
   listControls: (scope: ControlScope) =>

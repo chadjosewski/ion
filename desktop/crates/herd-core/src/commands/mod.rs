@@ -2,6 +2,7 @@ pub mod chat_key;
 pub mod doctor;
 pub(crate) mod model_memory;
 pub mod models;
+pub mod open_url;
 pub mod policy;
 pub mod presets;
 pub mod server;

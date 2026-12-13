@@ -5,11 +5,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../src/api/tauri";
 import { Doctor } from "../src/pages/Doctor";
 import { OpenChatButton } from "../src/components/OpenChatButton";
-import { open } from "@tauri-apps/plugin-shell";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("@tauri-apps/plugin-shell", () => ({ open: vi.fn() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 afterEach(() => vi.restoreAllMocks());
 
@@ -28,7 +26,7 @@ it("shows a structured Doctor failure without object coercion", async () => {
 });
 
 it("shows the shared message after Open chat rejects", async () => {
-  vi.mocked(open).mockRejectedValue(failure);
+  vi.spyOn(api, "openExternalUrl").mockRejectedValue(failure);
   const container = document.createElement("div");
   const root = createRoot(container);
   try {

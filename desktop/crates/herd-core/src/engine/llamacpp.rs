@@ -62,8 +62,8 @@ pub const PINNED_BUILD: u32 = 12110;
 // Locating llama-server
 // ========================================================================
 
-/// Llama-Manager build trees below a root: the current layout (setup.sh
-/// builds into Linux-AMD/build), then the legacy one.
+/// Legacy build trees below a root: the current layout (setup.sh builds
+/// into Linux-AMD/build), then the older one.
 #[cfg(not(windows))]
 const LLAMA_MANAGER_BUILDS: [&str; 2] = ["Linux-AMD/build/bin", "Linux-AMD/llama.cpp/build/bin"];
 
@@ -75,7 +75,7 @@ pub enum ServerSource {
     /// A versioned Windows installation under Herd's local engines folder.
     #[cfg(windows)]
     Engines { build: u32 },
-    /// A Llama-Manager build: Linux-AMD/build/bin or the legacy
+    /// A legacy build tree: Linux-AMD/build/bin or the older
     /// Linux-AMD/llama.cpp/build/bin.
     #[cfg_attr(windows, allow(dead_code))] // Windows never searches legacy trees.
     LlamaManager,
@@ -91,7 +91,7 @@ impl ServerSource {
             ServerSource::Settings => "set in Settings",
             #[cfg(windows)]
             ServerSource::Engines { .. } => "Herd engines folder",
-            ServerSource::LlamaManager => "Llama-Manager build",
+            ServerSource::LlamaManager => "legacy build tree",
             ServerSource::Path => "found on PATH",
             ServerSource::HomeBuild => "~/llama.cpp build",
         }
@@ -122,10 +122,9 @@ impl fmt::Display for ServerBinary {
 /// Resolve the llama-server binary, in this order:
 /// 1. the Settings path, which must be an executable file (an error if not);
 /// 2. On Windows, Herd's local engines folder, pinned build first, otherwise
-///    the highest numbered build. Other platforms search Llama-Manager's
-///    own builds, Linux-AMD/build/bin then the legacy
-///    Linux-AMD/llama.cpp/build/bin, under ~/Llama-Manager and then the
-///    folders above the executable and the working directory;
+///    the highest numbered build. Other platforms search the legacy build
+///    trees, Linux-AMD/build/bin then the older Linux-AMD/llama.cpp/build/bin,
+///    in the folders above the executable and the working directory;
 /// 3. PATH;
 /// 4. ~/llama.cpp/build/bin.
 ///
@@ -169,8 +168,8 @@ impl SearchEnv {
         }
     }
 
-    /// ~/Llama-Manager, then every folder above the executable and the
-    /// working directory, nearest first.
+    /// Every folder above the executable, then above the working directory,
+    /// nearest first.
     #[cfg(not(windows))]
     fn build_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = Vec::new();
@@ -179,9 +178,6 @@ impl SearchEnv {
                 roots.push(dir.to_path_buf());
             }
         };
-        if let Some(home) = &self.home {
-            add(&home.join("Llama-Manager"));
-        }
         let starts = [
             self.exe.as_deref().and_then(Path::parent),
             self.cwd.as_deref(),
@@ -278,8 +274,8 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
 
     #[cfg(not(windows))]
     let mut msg = String::from(
-        "llama-server not found. Build it via Linux-AMD/llama-manager.sh → setup, or set its \
-         path in Settings.",
+        "llama-server not found. Build it as docs/install.md describes, or set its path in \
+         Settings.",
     );
     #[cfg(windows)]
     let mut msg = format!(
@@ -2476,6 +2472,16 @@ mod tests {
         }
     }
 
+    /// `search_from(home)` run from `checkout`, whose folders hold the
+    /// legacy build trees.
+    #[cfg(not(windows))]
+    fn search_in(home: &Path, checkout: &Path) -> SearchEnv {
+        SearchEnv {
+            cwd: Some(checkout.to_path_buf()),
+            ..search_from(home)
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_resolver_prefers_the_pin_then_highest_build_and_explicit_settings() {
@@ -2606,13 +2612,15 @@ mod tests {
     fn resolver_order_settings_builds_path_home() {
         let dir = TempDir::new("resolve");
         let home = dir.path().join("home");
-        let lm = home.join("Llama-Manager/Linux-AMD");
+        let checkout = dir.path().join("checkout");
+        let lm = checkout.join("Linux-AMD");
         let usr_bin = dir.path().join("usr/bin");
-        let mut search = search_from(&home);
+        let mut search = search_in(&home, &checkout);
         search.path_var = Some(env::join_paths([&usr_bin]).unwrap());
 
         let err = resolve_in(None, &search).unwrap_err().to_string();
         assert!(err.contains("llama-server not found"), "{err}");
+        assert!(err.contains("docs/install.md"), "{err}");
 
         plant(&home.join("llama.cpp/build/bin").join(SERVER_EXE));
         assert_eq!(
@@ -2626,7 +2634,7 @@ mod tests {
         assert_eq!(found.source, ServerSource::Path);
         assert_eq!(found.path, usr_bin.join(SERVER_EXE));
 
-        // ... but a Llama-Manager build beats PATH, the current layout first.
+        // ... but a legacy build tree beats PATH, the current layout first.
         let legacy = lm.join("llama.cpp/build/bin").join(SERVER_EXE);
         plant(&legacy);
         let found = resolve_in(None, &search).unwrap();
@@ -2640,7 +2648,7 @@ mod tests {
         assert_eq!(found.path, current);
         assert_eq!(
             found.to_string(),
-            format!("{} (Llama-Manager build)", found.path.display())
+            format!("{} (legacy build tree)", found.path.display())
         );
 
         // The Settings path wins, and a bad one is an error, not a fallback.
@@ -2658,21 +2666,30 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn resolver_searches_above_the_executable_after_home() {
+    fn resolver_searches_above_the_executable_then_the_working_directory() {
         let dir = TempDir::new("exe-roots");
-        let repo = dir.path().join("data/Llama-Manager");
-        let mut search = search_from(&dir.path().join("home"));
+        let home = dir.path().join("home");
+        let repo = dir.path().join("data/aia-herd");
+        let work = dir.path().join("work");
+        let mut search = search_from(&home);
         search.exe = Some(repo.join("desktop/target/release/herd"));
+        search.cwd = Some(work.clone());
+
+        // ~/Llama-Manager is not a search root.
+        plant(
+            &home
+                .join("Llama-Manager/Linux-AMD/build/bin")
+                .join(SERVER_EXE),
+        );
+        assert!(resolve_in(None, &search).is_err());
+
+        let in_work = work.join("Linux-AMD/build/bin").join(SERVER_EXE);
+        plant(&in_work);
+        assert_eq!(resolve_in(None, &search).unwrap().path, in_work);
+
         let built = repo.join("Linux-AMD/build/bin").join(SERVER_EXE);
         plant(&built);
         assert_eq!(resolve_in(None, &search).unwrap().path, built);
-
-        let in_home = dir
-            .path()
-            .join("home/Llama-Manager/Linux-AMD/build/bin")
-            .join(SERVER_EXE);
-        plant(&in_home);
-        assert_eq!(resolve_in(None, &search).unwrap().path, in_home);
     }
 
     #[test]
@@ -3177,31 +3194,31 @@ mod tests {
         fn a_world_writable_folder_below_the_root_also_counts() {
             let dir = TempDir::new("loose-bin");
             let home = dir.path().join("home");
-            let bin_dir = home.join("Llama-Manager/Linux-AMD/build/bin");
+            let checkout = dir.path().join("checkout");
+            let bin_dir = checkout.join("Linux-AMD/build/bin");
             plant(&bin_dir.join(SERVER_EXE));
             chmod(&bin_dir, 0o777);
-            let err = resolve_in(None, &search_from(&home))
+            let err = resolve_in(None, &search_in(&home, &checkout))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("is world-writable"), "{err}");
             chmod(&bin_dir, 0o755);
-            assert!(resolve_in(None, &search_from(&home)).is_ok());
+            assert!(resolve_in(None, &search_in(&home, &checkout)).is_ok());
         }
 
         #[test]
         fn non_executable_binaries_are_refused_or_skipped() {
             let dir = TempDir::new("noexec");
             let home = dir.path().join("home");
-            let bin = home
-                .join("Llama-Manager/Linux-AMD/build/bin")
-                .join(SERVER_EXE);
+            let checkout = dir.path().join("checkout");
+            let bin = checkout.join("Linux-AMD/build/bin").join(SERVER_EXE);
             plant(&bin);
             chmod(&bin, 0o644);
             let err = resolve_in(Some(bin.to_str().unwrap()), &search_from(&home))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("is not executable"), "{err}");
-            let err = resolve_in(None, &search_from(&home))
+            let err = resolve_in(None, &search_in(&home, &checkout))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("it is not executable"), "{err}");

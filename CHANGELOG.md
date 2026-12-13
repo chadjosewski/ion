@@ -41,3 +41,24 @@ first public commit.
   this repository.
 - The Rust code is formatted with `cargo fmt`, and the minimum Rust version is
   1.89.
+- Linux no longer searches `~/Llama-Manager` for llama-server; the
+  folders above Herd's executable and working directory are still searched,
+  and Doctor names such a binary's source "legacy build tree". Setup hints
+  point at `docs/install.md` instead of the legacy shell scripts (SDD-02 FR-8).
+- MLX's default Python environment is `~/.herd/mlx-venv`; Herd uses the
+  legacy `~/traveller-referee-env` while it is the only one with `bin/python`
+  (SDD-02 FR-8).
+
+### Removed
+
+- The Tauri shell plugin (`tauri-plugin-shell`, `@tauri-apps/plugin-shell`)
+  and its `shell:allow-open` permission (SDD-02 FR-6). **Open chat** opens the
+  browser through a backend command that accepts only `https://huggingface.co/`
+  pages and loopback `http://` addresses. A server bound to a specific LAN
+  address is not opened; Home's card shows its address to open in a browser.
+
+### Security
+
+- The webview runs under a Content Security Policy (SDD-02 C-6) in release
+  builds, and under a development policy that also allows the Vite dev server
+  on port 1420 for `tauri dev`.
