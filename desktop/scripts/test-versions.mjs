@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { MEMBERS, readVersionFiles, versionProblems } from "./check-versions.mjs";
+import { MEMBERS, readVersionFiles, TAURI_CONFIGS, versionProblems } from "./check-versions.mjs";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
 const script = fileURLToPath(new URL("check-versions.mjs", import.meta.url));
@@ -14,6 +14,7 @@ function fixture(version = "1.2.3") {
   return {
     "Cargo.toml": `[workspace]\nmembers = []\n\n[workspace.package]\nversion = "${version}"\n\n[profile.release]\nlto = true\n`,
     ...Object.fromEntries(MEMBERS.map((m) => [`${m}/Cargo.toml`, member(m)])),
+    ...Object.fromEntries(TAURI_CONFIGS.map((path) => [path, JSON.stringify({ bundle: { targets: ["app"] } })])),
     "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Herd", identifier: "x.y" }),
     "package.json": JSON.stringify({ name: "herd", version }),
     "package-lock.json": JSON.stringify({ name: "herd", version, packages: { "": { name: "herd", version } } }),
@@ -62,6 +63,12 @@ const one = (files, tag) => {
   const files = fixture();
   files["src-tauri/tauri.conf.json"] = JSON.stringify({ version: "1.2.3" });
   assert.match(one(files), /tauri\.conf\.json sets version 1\.2\.3; remove it/);
+}
+for (const path of TAURI_CONFIGS.slice(1)) {
+  // A per-OS file merged over tauri.conf.json may not set a version either.
+  const files = fixture();
+  files[path] = JSON.stringify({ version: "1.2.4", bundle: { targets: ["app"] } });
+  assert.equal(one(files), `desktop/${path} sets version 1.2.4; remove it so Tauri reads Cargo.toml.`);
 }
 {
   const files = fixture();

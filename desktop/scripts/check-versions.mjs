@@ -1,7 +1,7 @@
 // Checks that Herd has one version (SDD-02 FR-16). The Cargo workspace's
 // [workspace.package] version in desktop/Cargo.toml is the source: every
-// package takes it with `version.workspace = true`, tauri.conf.json sets no
-// version of its own, and desktop/package.json and package-lock.json carry the
+// package takes it with `version.workspace = true`, tauri.conf.json and the
+// per-OS files Tauri merges over it set no version of their own, and desktop/package.json and package-lock.json carry the
 // same value. With `--tag vX.Y.Z` it also checks that the tag names that
 // version, which the release workflow runs before it builds anything.
 //
@@ -13,6 +13,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The Cargo packages of the workspace, relative to desktop/.
 export const MEMBERS = ["src-tauri", "crates/herd-core", "crates/herd-daemon"];
+
+// The Tauri configuration files, relative to desktop/. Tauri merges the
+// file for the build's OS over tauri.conf.json, so a version in any of them
+// would replace the one Tauri reads from Cargo.toml.
+export const TAURI_CONFIGS = [
+  "src-tauri/tauri.conf.json",
+  "src-tauri/tauri.windows.conf.json",
+  "src-tauri/tauri.macos.conf.json",
+  "src-tauri/tauri.linux.conf.json",
+];
 
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/;
 
@@ -67,11 +77,11 @@ export function versionProblems(files, tag) {
       );
     }
   }
-  const tauri = JSON.parse(files["src-tauri/tauri.conf.json"] ?? "{}");
-  if (Object.hasOwn(tauri, "version")) {
-    problems.push(
-      `desktop/src-tauri/tauri.conf.json sets version ${tauri.version}; remove it so Tauri reads Cargo.toml.`,
-    );
+  for (const path of TAURI_CONFIGS) {
+    const tauri = JSON.parse(files[path] ?? "{}");
+    if (Object.hasOwn(tauri, "version")) {
+      problems.push(`desktop/${path} sets version ${tauri.version}; remove it so Tauri reads Cargo.toml.`);
+    }
   }
   const pkgJson = JSON.parse(files["package.json"] ?? "{}");
   if (version && pkgJson.version !== version) {
@@ -95,7 +105,7 @@ export function readVersionFiles(desktop) {
   const names = [
     "Cargo.toml",
     ...MEMBERS.map((member) => `${member}/Cargo.toml`),
-    "src-tauri/tauri.conf.json",
+    ...TAURI_CONFIGS,
     "package.json",
     "package-lock.json",
   ];
