@@ -1674,7 +1674,7 @@ async fn hf_api_get(
             )
         })?;
     if !resp.status().is_success() {
-        return Err(hf_response_error(&resp, token.is_some(), repo_id));
+        return Err(hf_refusal(client, url, resp, token, repo_id).await);
     }
     Ok(resp)
 }
@@ -1976,24 +1976,33 @@ async fn open_from(
             }
             reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {}
             // The range was ignored (the whole file follows) or refused.
-            _ => return whole_file(resp, repo_path, token.is_some()).map(|resp| (resp, 0)),
+            _ => {
+                return whole_file(client, url, resp, repo_path, token)
+                    .await
+                    .map(|resp| (resp, 0))
+            }
         }
     }
     let resp = request_from(client, url, token, 0).await?;
-    whole_file(resp, repo_path, token.is_some()).map(|resp| (resp, 0))
+    whole_file(client, url, resp, repo_path, token)
+        .await
+        .map(|resp| (resp, 0))
 }
 
-/// `resp` if it carries a whole file: a 2xx other than 206.
-fn whole_file(
+/// `resp` if it carries a whole file: a 2xx other than 206. `url` is the
+/// request's, for `hf_refusal`.
+async fn whole_file(
+    client: &reqwest::Client,
+    url: &str,
     resp: reqwest::Response,
     repo_path: &str,
-    authenticated: bool,
+    token: Option<&str>,
 ) -> HerdResult<reqwest::Response> {
     let status = resp.status();
     if status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
         return Ok(resp);
     }
-    Err(hf_response_error(&resp, authenticated, repo_path))
+    Err(hf_refusal(client, url, resp, token, repo_path).await)
 }
 
 /// MLX: fetch one file straight to its final name, as Herd always has. A file
@@ -2029,8 +2038,11 @@ async fn fetch_direct(
         "https://huggingface.co/{repo_id}/resolve/main/{}",
         file.repo_path
     );
-    let resp = cancellable_network(cancel, request_from(client, &url, token, 0)).await?;
-    let resp = whole_file(resp, file.repo_path, token.is_some())?;
+    let resp = cancellable_network(cancel, async {
+        let resp = request_from(client, &url, token, 0).await?;
+        whole_file(client, &url, resp, file.repo_path, token).await
+    })
+    .await?;
     // main may have changed since the tree listing. Reject a different known
     // size before truncating a local file; chunked bodies get the same budget.
     let (mut out, actual_total) = create_direct_file(file, resp.content_length()).await?;
@@ -2115,9 +2127,80 @@ fn with_hf_auth(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwes
     }
 }
 
+/// How long a refused request waits for `/api/whoami-v2`. Short in tests, so
+/// the case of a Hub that never answers stays quick.
+const HF_WHOAMI_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(10)
+};
+
+/// The error for an unsuccessful Hugging Face `response` to a GET of `url`.
+/// Since at least 2026-12-12 the Hub answers a missing repo and a refused
+/// token alike: 401, no `X-Error-Code`, "Invalid username or password.". So a
+/// request that sent a token and got such a 401 asks `/api/whoami-v2` once,
+/// with the same token, on the host `url` names; the token goes to no other
+/// host. A 401 there means the token was refused; any other answer, or none,
+/// leaves the mapping as it was.
+async fn hf_refusal(
+    client: &reqwest::Client,
+    url: &str,
+    response: reqwest::Response,
+    token: Option<&str>,
+    resource: &str,
+) -> HerdError {
+    let headers = response.headers();
+    let ambiguous = response.status() == reqwest::StatusCode::UNAUTHORIZED
+        && known_hf_code(headers).is_none()
+        && !says_invalid_credentials(headers);
+    let token_refused = match token {
+        Some(token) if ambiguous => hf_whoami_refuses(client, url, token).await,
+        _ => false,
+    };
+    hf_response_error(&response, token.is_some(), token_refused, resource)
+}
+
+/// Whether `/api/whoami-v2` on `url`'s host answers 401 to `token`. A failed
+/// or slow request is no answer: false.
+async fn hf_whoami_refuses(client: &reqwest::Client, url: &str, token: &str) -> bool {
+    let Ok(mut whoami) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    whoami.set_path("/api/whoami-v2");
+    whoami.set_query(None);
+    whoami.set_fragment(None);
+    with_hf_auth(client.get(whoami), Some(token))
+        .timeout(HF_WHOAMI_TIMEOUT)
+        .send()
+        .await
+        .is_ok_and(|resp| resp.status() == reqwest::StatusCode::UNAUTHORIZED)
+}
+
+/// The `X-Error-Code` values Herd maps, if `headers` carry one.
+fn known_hf_code(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    match headers
+        .get("x-error-code")
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(code @ ("GatedRepo" | "RepoNotFound" | "RevisionNotFound" | "EntryNotFound")) => {
+            Some(code)
+        }
+        _ => None,
+    }
+}
+
+/// The message the Hub gave a refused token before 2026-12-12.
+fn says_invalid_credentials(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get("x-error-message")
+        .is_some_and(|value| value.as_bytes() == b"Invalid credentials in Authorization header")
+}
+
+/// `token_refused`: `/api/whoami-v2` refused the request's token.
 fn hf_response_error(
     response: &reqwest::Response,
     authenticated: bool,
+    token_refused: bool,
     resource: &str,
 ) -> HerdError {
     use reqwest::StatusCode;
@@ -2125,17 +2208,8 @@ fn hf_response_error(
     let status = response.status();
     let headers = response.headers();
     let error_code = headers.get("x-error-code");
-    let known_code = match error_code.and_then(|value| value.to_str().ok()) {
-        Some(code @ ("GatedRepo" | "RepoNotFound" | "RevisionNotFound" | "EntryNotFound")) => {
-            Some(code)
-        }
-        _ => None,
-    };
-    let credentials_refused = || {
-        headers
-            .get("x-error-message")
-            .is_some_and(|value| value.as_bytes() == b"Invalid credentials in Authorization header")
-    };
+    let known_code = known_hf_code(headers);
+    let credentials_refused = || token_refused || says_invalid_credentials(headers);
     let not_found = || {
         HerdError::not_found(format!(
         "Hugging Face could not find {resource}: it may be missing, private or gated. Check the repository ID and your access in Settings."
@@ -2930,30 +3004,55 @@ mod tests {
 
     /// An HTTP server for one file that answers every request with
     /// `respond(its Range header)`.
-    async fn serve(respond: impl Fn(Option<&str>) -> String + Send + 'static) -> String {
+    async fn serve(respond: impl Fn(Option<&str>) -> String + Send + Sync + 'static) -> String {
+        serve_requests(move |head| Some(respond(header_value(head, "range")))).await
+    }
+
+    /// An HTTP server whose answer to each request is `respond(its head)`,
+    /// sent on its own connection; None holds the connection unanswered.
+    async fn serve_requests(
+        respond: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> String {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let respond = Arc::new(respond);
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
-                let mut head = Vec::new();
-                let mut buf = [0u8; 1024];
-                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match sock.read(&mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                let respond = Arc::clone(&respond);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
                     }
-                }
-                let range = String::from_utf8_lossy(&head).lines().find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("range")
-                        .then(|| value.trim().to_string())
+                    match respond(&String::from_utf8_lossy(&head)) {
+                        Some(answer) => {
+                            let _ = sock.write_all(answer.as_bytes()).await;
+                            let _ = sock.shutdown().await;
+                        }
+                        None => tokio::time::sleep(Duration::from_secs(30)).await,
+                    }
                 });
-                let _ = sock.write_all(respond(range.as_deref()).as_bytes()).await;
-                let _ = sock.shutdown().await;
             }
         });
         url
+    }
+
+    /// The value of header `name` in a request head.
+    fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+
+    /// The path in a request head's first line.
+    fn request_path(head: &str) -> &str {
+        head.split(' ').nth(1).unwrap_or_default()
     }
 
     fn reply(status: &str, headers: &str, body: &str) -> String {
@@ -3028,36 +3127,96 @@ mod tests {
             .unwrap();
         let invalid_credentials =
             "X-Error-Message: Invalid credentials in Authorization header\r\n";
+        // The Hub's answer to a missing repo and to a refused token, 2026-12-12.
+        let invalid_username = "X-Error-Message: Invalid username or password.\r\n";
+        let unknown_code_401 =
+            "X-Error-Code: HEADER_SECRET_FIXTURE\r\nX-Error-Message: Invalid username or password.\r\n";
+        // How `/api/whoami-v2` answers: a status, "close" (no answer) or
+        // "hang" (never answers); and whether Herd should have asked it.
         let cases = [
-            ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, None, "dependency.missing", false, "sign in"),
-            ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, Some("hf_SavedFixture"), "dependency.missing", false, "request access"),
-            ("401 Unauthorized", 401, Some("RepoNotFound"), invalid_credentials, Some("hf_SavedFixture"), "not_found", false, "private or gated"),
-            ("401 Unauthorized", 401, None, "", Some("hf_SavedFixture"), "not_found", false, "private or gated"),
-            ("401 Unauthorized", 401, None, invalid_credentials, Some("hf_SavedFixture"), "dependency.missing", false, "token was refused"),
-            ("401 Unauthorized", 401, None, "X-Error-Code: HEADER_SECRET_FIXTURE\r\nX-Error-Message: Invalid credentials in Authorization header\r\n", Some("hf_SavedFixture"), "dependency.missing", false, "token was refused"),
-            ("403 Forbidden", 403, None, "X-Error-Code: HEADER_SECRET_FIXTURE\r\n", Some("hf_SavedFixture"), "upstream.unavailable", false, "settings"),
-            ("404 Not Found", 404, Some("EntryNotFound"), "", None, "not_found", false, "check the model page"),
-            ("503 Service Unavailable", 503, None, "X-Error-Message: HEADER_SECRET_FIXTURE\r\n", Some("hf_SavedFixture"), "upstream.unavailable", true, "retry"),
+            ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, None, "401 Unauthorized", false, "dependency.missing", false, "sign in"),
+            ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, Some("hf_SavedFixture"), "401 Unauthorized", false, "dependency.missing", false, "request access"),
+            ("401 Unauthorized", 401, Some("GatedRepo"), invalid_username, Some("hf_SavedFixture"), "401 Unauthorized", false, "dependency.missing", false, "request access"),
+            ("401 Unauthorized", 401, Some("RepoNotFound"), invalid_credentials, Some("hf_SavedFixture"), "401 Unauthorized", false, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, "", Some("hf_SavedFixture"), "200 OK", true, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, invalid_credentials, Some("hf_SavedFixture"), "401 Unauthorized", false, "dependency.missing", false, "token was refused"),
+            ("401 Unauthorized", 401, None, "X-Error-Code: HEADER_SECRET_FIXTURE\r\nX-Error-Message: Invalid credentials in Authorization header\r\n", Some("hf_SavedFixture"), "401 Unauthorized", false, "dependency.missing", false, "token was refused"),
+            ("401 Unauthorized", 401, None, invalid_username, None, "401 Unauthorized", false, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, invalid_username, Some("hf_SavedFixture"), "401 Unauthorized", true, "dependency.missing", false, "token was refused"),
+            ("401 Unauthorized", 401, None, invalid_username, Some("hf_SavedFixture"), "200 OK", true, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, invalid_username, Some("hf_SavedFixture"), "503 Service Unavailable", true, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, invalid_username, Some("hf_SavedFixture"), "close", true, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, invalid_username, Some("hf_SavedFixture"), "hang", true, "not_found", false, "private or gated"),
+            ("401 Unauthorized", 401, None, unknown_code_401, Some("hf_SavedFixture"), "401 Unauthorized", true, "dependency.missing", false, "token was refused"),
+            ("401 Unauthorized", 401, None, unknown_code_401, Some("hf_SavedFixture"), "200 OK", true, "upstream.unavailable", false, "settings"),
+            ("403 Forbidden", 403, None, "X-Error-Code: HEADER_SECRET_FIXTURE\r\n", Some("hf_SavedFixture"), "401 Unauthorized", false, "upstream.unavailable", false, "settings"),
+            ("404 Not Found", 404, Some("EntryNotFound"), "", None, "401 Unauthorized", false, "not_found", false, "check the model page"),
+            ("503 Service Unavailable", 503, None, "X-Error-Message: HEADER_SECRET_FIXTURE\r\n", Some("hf_SavedFixture"), "401 Unauthorized", false, "upstream.unavailable", true, "retry"),
         ];
-        for (status, status_number, hf_code, extra_headers, token, code, retryable, guidance) in
-            cases
+        for (
+            status,
+            status_number,
+            hf_code,
+            extra_headers,
+            token,
+            whoami,
+            asks_whoami,
+            code,
+            retryable,
+            guidance,
+        ) in cases
         {
             let mut headers = extra_headers.to_string();
             if let Some(code) = hf_code {
                 headers.push_str(&format!("X-Error-Code: {code}\r\n"));
             }
-            let url = serve(move |_| reply(status, &headers, "BODY_SECRET_FIXTURE")).await;
-            let errors = [
-                hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup")
-                    .await
-                    .unwrap_err(),
-                open_from(&client, &url, token, 0, "model.gguf")
-                    .await
-                    .unwrap_err(),
-                open_from(&client, &url, token, 3, "model.gguf")
-                    .await
-                    .unwrap_err(),
-            ];
+            // The Authorization header of each whoami request.
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let url = serve_requests({
+                let asked = Arc::clone(&asked);
+                move |head| {
+                    if !request_path(head).starts_with("/api/whoami-v2") {
+                        return Some(reply(status, &headers, "BODY_SECRET_FIXTURE"));
+                    }
+                    assert_eq!(request_path(head), "/api/whoami-v2");
+                    asked
+                        .lock()
+                        .unwrap()
+                        .push(header_value(head, "authorization").map(String::from));
+                    match whoami {
+                        "close" => Some(String::new()),
+                        "hang" => None,
+                        status => Some(reply(status, "", "WHOAMI_SECRET_FIXTURE")),
+                    }
+                }
+            })
+            .await;
+            let mut errors = Vec::new();
+            for call in 0..3 {
+                let started = Instant::now();
+                let error = match call {
+                    0 => hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup")
+                        .await
+                        .unwrap_err(),
+                    have => open_from(&client, &url, token, have - 1, "model.gguf")
+                        .await
+                        .map(|_| ())
+                        .unwrap_err(),
+                };
+                // A whoami that never answers costs its timeout, no more.
+                assert!(
+                    started.elapsed() < HF_WHOAMI_TIMEOUT + Duration::from_secs(1),
+                    "{status} {whoami}"
+                );
+                errors.push(error);
+            }
+            let asked = asked.lock().unwrap().clone();
+            let expected = if asks_whoami {
+                vec![Some("Bearer hf_SavedFixture".to_string()); 3]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(asked, expected, "{status} {extra_headers} {whoami}");
             for error in errors {
                 let payload = serde_json::to_value(&error).unwrap();
                 assert_eq!(payload["error"]["code"], code, "{payload}");
@@ -3078,8 +3237,10 @@ mod tests {
                 for secret in [
                     "BODY_SECRET_FIXTURE",
                     "HEADER_SECRET_FIXTURE",
+                    "WHOAMI_SECRET_FIXTURE",
                     "hf_SavedFixture",
                     "Invalid credentials in Authorization header",
+                    "Invalid username or password",
                 ] {
                     assert!(!serialized.contains(secret), "{payload}");
                 }
