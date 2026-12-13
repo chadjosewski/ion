@@ -38,6 +38,8 @@ assert.ok(existsSync(hooksPath), "the NSIS hooks file exists");
 const macos = json("tauri.macos.conf.json");
 assert.deepEqual(macos.bundle.targets, ["app", "dmg"]);
 assert.equal(macos.bundle.macOS.signingIdentity, "-", "macOS builds are ad-hoc signed");
+// Info.plist's LSMinimumSystemVersion matches the aarch64 binary's minos.
+assert.equal(macos.bundle.macOS.minimumSystemVersion, "11.0");
 const linux = json("tauri.linux.conf.json");
 assert.deepEqual(linux.bundle.targets, ["deb", "rpm"]);
 

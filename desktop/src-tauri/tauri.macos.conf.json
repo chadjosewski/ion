@@ -3,7 +3,8 @@
   "bundle": {
     "targets": ["app", "dmg"],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
     }
   }
 }
