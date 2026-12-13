@@ -1,0 +1,167 @@
+# Configuration
+
+Herd keeps its configuration in a few JSON files. The desktop app writes them
+through Settings and Home; you can also read them, and edit them by hand
+while Herd is closed. This page lists every field. [Install](install.md)
+covers setting Herd up, and
+[Settings, paths and Hugging Face access](settings-and-paths.md) covers how
+the Settings page saves, moves and recovers these files.
+
+Absent keys take their defaults, so an older file loads unchanged. Herd keeps
+keys it does not recognize when it saves `settings.json` or `presets.json`.
+
+## Where files live
+
+`com.herd.app` is Herd's data folder on every platform. It is independent of
+the app identifier `io.github.cjosewski.herd`, which names only the window's
+web data.
+
+| What | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.herd.app/` | `$XDG_CONFIG_HOME/com.herd.app/` (default `~/.config/com.herd.app/`) | `%APPDATA%\com.herd.app\` |
+| Autostart record and local data | `~/Library/Application Support/com.herd.app/` | `$XDG_DATA_HOME/com.herd.app/` (default `~/.local/share/com.herd.app/`) | `%LOCALAPPDATA%\com.herd.app\` (`autostart.json`, `autostart-task.xml`) |
+| Herd's log, `herd.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.herd.app/` | `$XDG_STATE_HOME/com.herd.app/logs/` (default `~/.local/state/com.herd.app/logs/`) | `%LOCALAPPDATA%\com.herd.app\logs\`, beside `autostart.log` |
+| Engine API key | none: MLX has no key and stays on loopback | the file `aia-gateway keys engine` creates, passed with `--api-key-file` in Extra arguments | `%LOCALAPPDATA%\com.herd.app\engine.key`, created and passed by Herd |
+| Engines Herd finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\<build>\` |
+| Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
+| Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
+| MLX environment | the Python venv folder in Settings, else `~/traveller-referee-env` | – | – |
+| Launch policy file, writable only by administrators | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramFiles%\Herd\required-extensions.json` |
+
+The Settings page shows the resolved paths. `settings.json` and `presets.json`
+can be moved (**Settings → Paths**); `paths.json`, the lock files and the
+local data folder stay where the table says. The token file is the first of:
+`$HF_TOKEN_PATH`, `$HF_HOME/token`, `$XDG_CACHE_HOME/huggingface/token`,
+`~/.cache/huggingface/token`.
+
+## `paths.json`
+
+Written by **Settings → Paths → Save paths**. Once it exists, it is where Herd
+looks for the other files.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `models_dir` | string, absolute path | The models folder: discovery, downloads and deletion use it. |
+| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/traveller-referee-env`. |
+| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets Herd search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `PATH`, then `~/llama.cpp/build/bin`). |
+| `presets_path` | string, absolute path | Where `presets.json` is. |
+| `settings_path` | string, absolute path | Where `settings.json` is. |
+
+Paths are taken as written: no `~` or environment variable is expanded.
+
+## `settings.json`
+
+Server defaults, saved with **Settings → Save defaults**. Every field of
+Herd's `Settings` type:
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `default_host` | string | `"127.0.0.1"` | The address a new setup binds to. Anything other than loopback (`127.0.0.0/8`, `::1`, `localhost`) needs a confirmation and an engine key; MLX never leaves loopback. |
+| `default_port` | number | `8080` | The port a new setup listens on. Herd always passes `--port`. |
+| `llama_server_path` | string or null | null | An older place for the engine path. Once `paths.json` exists, its `llama_server_path` is used instead; Settings shows a notice when the two differ. |
+| `ctx_size` | number or null | `16384` on Windows, `32768` elsewhere | Context size (`--ctx-size`) when a setup sets none. llama.cpp only. |
+| `n_gpu_layers` | number or null | null on Windows (the engine fits layers; `999` if it cannot), `999` elsewhere | GPU layers (`--n-gpu-layers`) when a setup sets none. llama.cpp only. |
+| `threads` | number or null | null | CPU threads (`--threads`) when a setup sets none; null leaves the engine's default. llama.cpp only. |
+| `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
+| `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
+| `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
+| `herd_defaults` | object | absent | Which launch defaults still hold Herd's shipped value, as field name to that value. Written by the desktop app; see [Herd defaults](settings-and-paths.md#herd-defaults). |
+| `defaults_notice` | boolean | absent | Set when the desktop app first recorded `herd_defaults`, until its one-time notice is dismissed. |
+
+## `presets.json`
+
+Saved setups, the sign-in default and the last started configuration. Shape:
+
+```json
+{
+  "presets": [
+    {
+      "id": "p-1734000000",
+      "name": "Qwen3 8B",
+      "model_path": "C:\\Users\\me\\models\\qwen3-8b\\Qwen3-8B-Q4_K_M.gguf",
+      "host": "127.0.0.1",
+      "port": 8080,
+      "created_at": 1734000000,
+      "ctx_size": 16384,
+      "n_gpu_layers": null,
+      "threads": null,
+      "extra_args": "--jinja",
+      "advanced": { "flash_attention": "on", "temperature": 0.7 }
+    }
+  ],
+  "default_id": "p-1734000000",
+  "last_used": {
+    "config": { "model_path": "…", "host": "127.0.0.1", "port": 8080 },
+    "preset_id": "p-1734000000",
+    "per_model": { "…": { "ctx_size": 16384 } }
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `presets` | The saved setups, in the order Home lists them. |
+| `default_id` | The sign-in default: the setup autostart serves. Null when there is none. |
+| `last_used` | What the desktop app last started: `config` (a launch configuration, the setup fields below without `id`, `name` and `created_at`, plus an optional `preset_id`), `preset_id` (the setup it came from, if any) and `per_model` (the options last started with each model, keyed by model path). Written after a successful start, without any `--api-key` value. |
+
+Each setup:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Unique id. Autostart refers to the setup by it. |
+| `name` | string | The name Home shows. |
+| `model_path` | string | The model file (GGUF) or folder (MLX). |
+| `host`, `port` | string, number | The address the engine binds to. |
+| `created_at` | number | Seconds since 1970 (UTC). |
+| `ctx_size`, `n_gpu_layers`, `threads` | number or null | As in `settings.json`; null takes the Settings value. llama.cpp only. |
+| `extra_args` | string or null | This setup's Extra arguments, after the Settings ones. |
+| `advanced` | object, optional | Typed llama.cpp options from Home's **Options → Advanced**; each absent key leaves the engine's own default. Keys and the option each sets: `batch_size` `--batch-size`, `ubatch_size` `--ubatch-size`, `flash_attention` `--flash-attn`, `cache_type_k` `--cache-type-k`, `cache_type_v` `--cache-type-v`, `parallel` `--parallel`, `load_mode` `--load-mode` (or `--mlock`/`--no-mmap` on builds without it), `temperature` `--temp`, `top_p` `--top-p`, `top_k` `--top-k`, `min_p` `--min-p`, `repeat_penalty` `--repeat-penalty`, `seed` `--seed`, `max_tokens` `--predict`, `presence_penalty` `--presence-penalty`, `frequency_penalty` `--frequency-penalty`, `cache_ram_mib` `--cache-ram`, `context_checkpoints` `--ctx-checkpoints`, `stop_strings` `--reverse-prompt`, `kv_unified` `--kv-unified`/`--no-kv-unified`, `kv_unified_per_slot` `--kv-unified-per-slot`, `split_mode` `--split-mode`, `cpu_moe` `--cpu-moe`, `n_cpu_moe` `--n-cpu-moe`, `devices` `--device`, `tensor_split` `--tensor-split`, `main_gpu` `--main-gpu`. |
+| `nonloopback_confirmed_at`, `nonloopback_confirmed_host` | string, optional | When, and for which host, a bind beyond loopback was confirmed. A setup whose host changes without a new confirmation loses both, and autostart refuses it. |
+| `extensions` | object, optional | Launch policy extension values, keyed by extension id. |
+
+## Extra arguments
+
+Extra arguments are split into words the way Start passes them to the
+engine; no shell runs and nothing is expanded.
+
+- **Linux and macOS**: POSIX quoting. Whitespace separates words; single
+  quotes keep their contents as typed; double quotes too, except that `\`
+  escapes `$`, `` ` ``, `"` and `\` inside them; outside quotes `\` escapes the
+  next character. `#` is an ordinary character.
+- **Windows**: whitespace separates words; single or double quotes group a
+  word and are removed; a backslash is an ordinary character, so
+  `C:\models\x.gguf` stays as written.
+- JSON values go in single quotes: `--chat-template-kwargs '{"enable_thinking":false}'`.
+  Bare JSON is refused, because the split would remove its double quotes.
+- An unclosed quote (or, on Linux and macOS, a trailing backslash) is refused.
+- `--host`, `--port`, `-m` and `--model` are refused, also as `--flag=value`:
+  Herd sets them from the setup.
+- Prefer `--api-key-file <path>` to `--api-key <value>`: a literal key is
+  visible in the process list. Herd never writes a key value to its log or to
+  `last_used`.
+
+## Models folder on another drive
+
+Herd reads one models folder (**Settings → Paths → Models folder**). To keep
+the default `~/models` while the files live elsewhere, link it:
+
+- Linux and macOS: `ln -s /mnt/big/models ~/models`. A dangling link (the
+  drive is not mounted) counts as a missing folder; Herd does not fall back
+  to another one.
+- Windows: `mklink /J "%USERPROFILE%\models" "D:\models"` in Command Prompt
+  creates a junction. Junctions have not been tested with Herd; choosing
+  `D:\models` in Settings is the tested route. Mapped drive letters may be
+  absent at sign-in, so autostart should use a local path or a UNC path
+  (`\\server\share\models`) the account can read.
+
+Changing the folder does not move model files or update the model paths in
+saved setups.
+
+## Windows autostart files
+
+`autostart.json` records which setup and which `herd.exe` the sign-in task
+runs; `autostart-task.xml` is the task definition Herd registered. Herd
+writes both when Settings installs autostart and deletes both when Settings
+removes it. Uninstalling Herd keeps them, so installing Herd again into the
+same folder restores the task. Do not edit them; Herd checks the task against
+`autostart.json` before it changes or stops it.

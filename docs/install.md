@@ -1,0 +1,363 @@
+# Installing Herd
+
+This guide installs a Herd release on Windows, macOS or Linux, sets up the
+inference engine Herd starts, and explains what uninstalling leaves behind.
+The v0.1.0 smoke test follows these steps as written
+([checklists](gates/P5-04/)); a step that changes must change here first.
+
+Herd manages the engine; it does not include one. The engine serves the
+OpenAI-compatible API, normally at `http://127.0.0.1:8080/v1`, and clients
+connect to it directly. Every setting and file mentioned here is described in
+[Configuration](configuration.md).
+
+## Before you start
+
+1. Open the [GitHub Releases page](https://github.com/cjosewski/aia-herd/releases)
+   and download, for your platform, the installer and `SHA256SUMS.txt` into
+   the same folder:
+
+   | Platform | File |
+   | --- | --- |
+   | Windows 10 or 11, x64 | `Herd_<version>_x64-setup.exe` |
+   | macOS 11 or later, Apple Silicon | `Herd_<version>_aarch64.dmg` |
+   | Fedora and other rpm distributions, x86_64 | `Herd-<version>-1.x86_64.rpm` |
+   | Debian, Ubuntu and other deb distributions, x86_64 | `Herd_<version>_amd64.deb` |
+
+2. Check the download against the sums file. Each command prints the
+   installer's name followed by `OK`, or a mismatch; do not install a file
+   that does not match, and download it again.
+
+   - macOS and Linux, in that folder:
+     `sha256sum --ignore-missing -c SHA256SUMS.txt`
+     (on macOS without `sha256sum`: `shasum -a 256 --ignore-missing -c SHA256SUMS.txt`)
+   - Windows PowerShell, in that folder:
+
+     ```powershell
+     $file = Get-Item .\Herd_*_x64-setup.exe
+     $expected = (Select-String -Path .\SHA256SUMS.txt -Pattern $file.Name -SimpleMatch).Line.Split(' ')[0]
+     if ((Get-FileHash $file -Algorithm SHA256).Hash -eq $expected) { "$($file.Name): OK" } else { "$($file.Name): MISMATCH" }
+     ```
+
+3. Decide where models live. Herd uses the `models` folder in your home folder
+   unless you choose another in **Settings → Paths**. Make sure the disk has
+   room for the models you plan to use.
+
+## Windows
+
+Herd for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
+
+### Install
+
+1. Run `Herd_<version>_x64-setup.exe`. The installer is not code-signed, so
+   Windows SmartScreen may show **Windows protected your PC**. Choose
+   **More info**, check that the app is `Herd_<version>_x64-setup.exe`, then
+   choose **Run anyway**. Smart App Control or a company policy can block
+   unsigned installers outright; Herd cannot be installed on such a machine
+   until signed releases are available.
+2. The installer installs for your account only, into
+   `%LOCALAPPDATA%\Herd`, and needs no administrator rights, so no
+   elevation (UAC) prompt is expected.
+3. Accept the license, keep the default folder, and finish. Start Herd from
+   the Start menu.
+
+The installer may download the Microsoft Edge WebView2 runtime if Windows
+does not have it; Windows 10 (April 2018 or later) and Windows 11 normally do.
+
+### Engine
+
+Herd is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
+
+1. From the [llama.cpp b12110 release](https://github.com/ggml-org/llama.cpp/releases/tag/b12110),
+   download both archives and check their SHA-256 digests with
+   `Get-FileHash <file> -Algorithm SHA256`:
+
+   | Archive | SHA-256 |
+   | --- | --- |
+   | `llama-b12110-bin-win-cuda-13.4-x64.zip` | `dc910a969190b5d42e189afd73117f6bbdd8dd8ed6586342c5e0b82cab62c673` |
+   | `cudart-llama-bin-win-cuda-13.4-x64.zip` | `738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668` |
+
+2. Extract both archives into the same folder:
+   `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
+   `llama-server.exe` must be directly in that folder. Herd finds it there
+   without any setting.
+3. Install a current NVIDIA driver that supports CUDA 13.
+
+### Engine API key
+
+On Windows, Herd creates the engine API key itself the first time it starts
+a server: `%LOCALAPPDATA%\com.herd.app\engine.key`, readable only by your
+account. Herd passes it to every llama-server it starts, so every request to
+the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
+running card puts the key on the clipboard for a client or the browser chat.
+If the AIA gateway fronts this machine, `aia-gateway keys engine --import`
+copies the same key into the gateway.
+
+### Check and start
+
+1. Open **Doctor** and work through any failing row. It shows the engine it
+   found, the engine's version and the GPUs it sees.
+2. On **Home**, download a small model with **+ Download** (see
+   [Hugging Face access](#hugging-face-access)), select it and choose
+   **Start server**. Wait until the top card shows the server running.
+3. Send one request from PowerShell, with the key from
+   `%LOCALAPPDATA%\com.herd.app\engine.key`:
+
+   ```powershell
+   '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}' | Set-Content -Encoding ascii body.json
+   $key = (Get-Content "$env:LOCALAPPDATA\com.herd.app\engine.key" -Raw).Trim()
+   curl.exe -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $key" -d "@body.json"
+   ```
+
+   The answer is JSON whose `choices[0].message.content` holds text.
+
+### Autostart
+
+**Settings → Auto-start on login → Install** registers the task
+`Herd Server (<your user name>)`, which serves your sign-in default setup
+without opening a window. See [Windows autostart and installation](windows-autostart.md).
+
+### Upgrade
+
+Run the new installer over the installed one. It asks whether to uninstall
+the previous version first; either answer keeps your settings, presets,
+models, engine and key. If autostart is installed, the previous version's
+uninstaller removes its task and the new installer creates it again from the
+definition Herd saved, so autostart continues at the next sign-in. This
+works when the new version goes into the same folder; after installing into
+another folder, install autostart again in Settings.
+
+### Uninstall
+
+1. To end autostart for good, first choose
+   **Settings → Auto-start on login → Remove** in Herd. Otherwise a later
+   install of Herd restores it (see Upgrade).
+2. Quit Herd. Open **Settings → Apps → Installed apps**, find **Herd** and
+   choose **Uninstall**. The uninstaller stops and removes Herd's sign-in task
+   if it belongs to this installation.
+3. The uninstaller offers to delete application data. That box removes only
+   the window's WebView2 data (`%APPDATA%\io.github.cjosewski.herd` and
+   `%LOCALAPPDATA%\io.github.cjosewski.herd`), never Herd's own data.
+
+Uninstalling leaves these, so a reinstall finds your setup again:
+
+| What | Where |
+| --- | --- |
+| Settings, presets, the path locator and lock files | `%APPDATA%\com.herd.app` |
+| Engine, engine API key, autostart record and saved task definition, logs | `%LOCALAPPDATA%\com.herd.app` |
+| Models | `%USERPROFILE%\models`, or the folder chosen in Settings |
+| Hugging Face token | `%USERPROFILE%\.cache\huggingface\token`, shared with other Hugging Face tools |
+
+To remove them, after uninstalling, in PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force "$env:APPDATA\com.herd.app", "$env:LOCALAPPDATA\com.herd.app"
+```
+
+Delete the models folder and the token file separately, and only if no other
+tool uses them. If `settings.json` or `presets.json` were moved in
+**Settings → Paths**, delete those files where they are.
+
+## macOS
+
+Herd for macOS serves MLX models with `mlx_lm.server` on Apple Silicon. Intel
+Macs are not supported.
+
+### Install
+
+1. Open `Herd_<version>_aarch64.dmg` and drag **Herd** to **Applications**.
+2. Open Herd from Applications. The app is signed ad hoc, not by an
+   identified developer, and not notarized, so macOS refuses the first open
+   with a message that it cannot verify Herd. Choose **Done** (or **OK**),
+   open **System Settings → Privacy & Security**, scroll to the message about
+   Herd and choose **Open Anyway**, then confirm with your password or Touch
+   ID. macOS asks this once per installed version.
+
+### Engine: the MLX environment
+
+MLX runs from a Python virtual environment that you create once.
+
+1. Check that `python3 --version` prints Python 3.10 or later. If macOS
+   offers to install the command line developer tools, accept.
+2. Create the environment and install `mlx-lm` at the version the smoke test
+   records (v0.1.0: _pending smoke test_):
+
+   ```bash
+   python3 -m venv ~/.herd/mlx-venv
+   ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==<version>'
+   ```
+
+3. In Herd, open **Settings → Paths**, enter the environment's full path in
+   **Python venv folder**, for example `/Users/<you>/.herd/mlx-venv` (the
+   field does not expand `~`), and choose **Save paths**.
+
+MLX has no API key option, so an MLX server always listens on loopback only.
+
+### Check and start
+
+1. Open **Doctor** and work through any failing row.
+2. On **Home**, download a small MLX model with **+ Download**, select it and
+   choose **Start server**.
+3. Send one request. Do not judge readiness by the Ready state alone (see
+   [Known issues](#known-issues)); a completion shows the model loaded:
+
+   ```bash
+   curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
+     -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
+   ```
+
+### Autostart
+
+**Settings → Auto-start on login → Install** writes the LaunchAgent
+`~/Library/LaunchAgents/com.herd.app.plist`.
+
+### Uninstall
+
+1. In Herd, choose **Settings → Auto-start on login → Remove** if autostart
+   is installed. Deleting the app does not remove the LaunchAgent.
+2. Quit Herd (the engine stops with it) and drag **Herd** from Applications
+   to the Trash.
+
+Deleting the app leaves:
+
+| What | Where |
+| --- | --- |
+| Settings, presets, the path locator, lock files, autostart log | `~/Library/Application Support/com.herd.app` |
+| Herd's log | `~/Library/Logs/com.herd.app` |
+| The window's web data | `~/Library/WebKit/io.github.cjosewski.herd`, `~/Library/Caches/io.github.cjosewski.herd` |
+| MLX environment | `~/.herd/mlx-venv`, or the folder you chose |
+| Models and the Hugging Face token | `~/models` and `~/.cache/huggingface/token` |
+
+To remove Herd's own data: `rm -rf ~/Library/Application\ Support/com.herd.app ~/Library/Logs/com.herd.app ~/Library/WebKit/io.github.cjosewski.herd ~/Library/Caches/io.github.cjosewski.herd`.
+Remove the environment, models and token separately if nothing else uses them.
+
+## Linux
+
+Herd for Linux serves GGUF models with llama.cpp on AMD GPUs through Vulkan.
+Fedora is the qualified distribution; the deb package has not had a smoke
+test.
+
+### Install
+
+Installing a package needs administrator rights; Herd itself runs as your
+user.
+
+- Fedora: `sudo dnf install ./Herd-<version>-1.x86_64.rpm`
+- Debian and Ubuntu: `sudo apt install ./Herd_<version>_amd64.deb`
+
+The package manager installs the WebKitGTK and GTK libraries Herd needs.
+Start Herd from the applications menu or with `herd`.
+
+### Engine: llama.cpp b12110 with Vulkan
+
+Build llama.cpp `b12110` from source. On Fedora:
+
+```bash
+sudo dnf install git cmake ninja-build gcc-c++ vulkan-headers vulkan-loader-devel \
+  spirv-headers-devel glslang glslc openssl-devel mesa-vulkan-drivers vulkan-tools
+git clone --branch b12110 --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
+cmake -S ~/llama.cpp -B ~/llama.cpp/build -G Ninja -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build ~/llama.cpp/build --target llama-server
+```
+
+On Debian and Ubuntu, install the equivalent packages (a compiler, CMake,
+Ninja, the Vulkan and SPIR-V headers, `glslc` and the OpenSSL headers) and
+run the same `git` and `cmake` commands.
+
+Fedora also ships an older `llama-server` in `/usr/bin`, which Herd would
+find on `PATH` first. Point Herd at your build: in **Settings → Paths**, set
+**llama-server binary** to `/home/<you>/llama.cpp/build/bin/llama-server`
+and choose **Save paths**. Doctor shows the resolved binary and its version.
+
+### Engine API key
+
+On Linux, Herd does not create an engine key yet. If the AIA gateway fronts
+this machine, `aia-gateway keys engine <endpoint_id>` creates the key and
+prints the path of its file. Add `--api-key-file <that path>` to the saved
+setup's **Extra arguments** (or to the Extra arguments in Settings, for every
+launch). A server bound beyond loopback refuses to start without a key.
+
+### Check and start
+
+1. Open **Doctor** and work through any failing row.
+2. On **Home**, download a small model with **+ Download**, select it and
+   choose **Start server**.
+3. Send one request; leave out the `Authorization` header if the server runs
+   without a key:
+
+   ```bash
+   curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
+     -H "Authorization: Bearer $(cat <key file>)" \
+     -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
+   ```
+
+### Autostart
+
+**Settings → Auto-start on login → Install** writes the systemd user unit
+`~/.config/systemd/user/herd-server.service`.
+
+### Uninstall
+
+1. In Herd, choose **Settings → Auto-start on login → Remove** if autostart
+   is installed. Removing the package does not remove the user unit.
+2. Quit Herd (the engine stops with it), then remove the package:
+   - Fedora: `sudo dnf remove "$(rpm -qf --qf '%{NAME}' /usr/bin/herd)"`
+   - Debian and Ubuntu: `sudo apt remove "$(dpkg -S /usr/bin/herd | cut -d: -f1)"`
+
+Removing the package leaves:
+
+| What | Where |
+| --- | --- |
+| Settings, presets, the path locator and lock files | `~/.config/com.herd.app` (or `$XDG_CONFIG_HOME/com.herd.app`) |
+| Autostart record and other local data | `~/.local/share/com.herd.app` |
+| Herd's log | `~/.local/state/com.herd.app/logs` (or `$XDG_STATE_HOME/com.herd.app/logs`) |
+| The window's web data | `~/.local/share/io.github.cjosewski.herd`, `~/.cache/io.github.cjosewski.herd` |
+| Engine build, models and the Hugging Face token | `~/llama.cpp`, `~/models`, `~/.cache/huggingface/token` |
+
+To remove Herd's own data: `rm -rf ~/.config/com.herd.app ~/.local/share/com.herd.app ~/.local/state/com.herd.app ~/.local/share/io.github.cjosewski.herd ~/.cache/io.github.cjosewski.herd`.
+
+## Hugging Face access
+
+Public models download without an account. For a gated or private model,
+request access on the model's Hugging Face page, create an access token in
+your Hugging Face account settings, then paste it into
+**Settings → Hugging Face** and choose **Save token**. Herd writes it to the
+token file other Hugging Face tools read, and an `HF_TOKEN` environment
+variable takes precedence over the file. See
+[Settings, paths and Hugging Face access](settings-and-paths.md#hugging-face-tokens).
+
+## Network access
+
+At run time Herd connects to loopback and to the hosts your own actions name.
+For an egress allowlist:
+
+- Model downloads you start: `huggingface.co` and the download hosts it
+  redirects to. The v0.1.0 smoke test records the exact hosts:
+  _pending smoke test_.
+- The Windows installer may fetch the WebView2 runtime from Microsoft.
+- Setting up the engine (above) uses GitHub and, on macOS, PyPI; Herd itself
+  does not.
+
+Herd sends no telemetry and has no update check.
+
+## Known issues
+
+- **MLX Ready is not proof of a loaded model.** Herd marks an MLX server Ready
+  when `/v1/models` answers, which `mlx_lm.server` does from a cache scan
+  before the model loads. Send a completion to check. Fixed by SDD-02 FR-21
+  (later release).
+- **MLX downloads are not pinned or resumable.** MLX model downloads fetch
+  the repository's current files rather than a fixed commit, and an
+  interrupted MLX download starts over. GGUF downloads are pinned and resume.
+  Fixed by SDD-02 FR-23 (later release).
+- **No VRAM-fit warning and no excluded-port check on Windows.** Herd does
+  not warn before starting a model that does not fit in GPU memory, and does
+  not check Windows' excluded port ranges, which can make a port unusable
+  without any process holding it. Planned in SDD-01 FR-24 and FR-26.
+- **An engine can outlive a crashed Herd on macOS.** If Herd ends abnormally,
+  the MLX engine may keep running and hold port 8080. Find it with
+  `lsof -nP -iTCP:8080 -sTCP:LISTEN` and stop it with `kill <pid>`.
+- **Unsigned installers.** Windows shows SmartScreen and macOS asks for
+  **Open Anyway** (see Install). Signed and notarized builds are planned.
+- **Autostart and another install folder.** The Windows installer restores
+  autostart only into the folder the task was created for. After installing
+  elsewhere, install autostart again in Settings.

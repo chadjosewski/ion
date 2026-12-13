@@ -1,19 +1,22 @@
 # Herd
 
-**A cross-platform manager for local LLM inference servers.** Herd downloads models, supervises the inference engine, checks the hardware, keeps presets, autostarts on login, and exposes an OpenAI-compatible API on `localhost:8080`. It is the serving and operations layer for running open models on hardware you control.
+**A cross-platform manager for local LLM inference servers.** Herd downloads models, starts and supervises an inference engine (llama.cpp or MLX), checks the hardware, keeps saved setups and starts a server at sign-in. The engine itself serves the OpenAI-compatible API, normally on `127.0.0.1:8080`; Herd is not in the request path.
 
 Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zustand.
 
 ## Status
 
-| Platform | Engine | State |
-| --- | --- | --- |
-| macOS (Apple Silicon) | MLX via `mlx_lm.server` | Working; Home, Doctor, Settings (Home's native macOS checks are open); LaunchAgent autostart |
-| Linux (AMD, Vulkan) | llama.cpp via `llama-server` | Ported; tested on a 128 GB unified-memory laptop; systemd user-service autostart |
-| Windows (NVIDIA, CUDA) | llama.cpp | Windows Core accepted for the revision recorded in SDD-01; serving, lifecycle, Task Scheduler launcher and per-user NSIS packaging verified within that scope |
-| Linux (NVIDIA) | vLLM | Planned: tensor-parallel serving on multi-GPU nodes |
+v0.1.0 is the first packaged release. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) passes on real hardware; a platform whose smoke test fails is marked "source build only".
 
-Herd is personal-use quality today. Release hardening (packaging, installers, tests, docs) is in progress.
+| Platform | Package | Engine | v0.1.0 |
+| --- | --- | --- | --- |
+| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | pending smoke test |
+| macOS 11 or later (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | pending smoke test |
+| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | pending smoke test |
+| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | pending smoke test |
+| Linux (NVIDIA) | – | vLLM | planned; not in v0.1.0 |
+
+The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. Herd bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
 
 The [technical design index](docs/sdd/README.md) owns the Windows Core, release
 hardening, headless/auth and vLLM/multi-model contracts. Full/Extended work and
@@ -36,6 +39,10 @@ engine API key and hardware checks, [process lifecycle](docs/windows-process-lif
 for shutdown behavior, and [Windows autostart and installation](docs/windows-autostart.md)
 for the launcher, task controls and qualification boundaries.
 
+## Install
+
+Download the installer for your platform and `SHA256SUMS.txt` from the [GitHub Releases page](https://github.com/cjosewski/aia-herd/releases), check the download against the sums file, and install it. [docs/install.md](docs/install.md) gives the steps for each operating system, including the engine, the engine API key, Hugging Face access, the first-launch warnings, uninstalling and the known issues. [docs/configuration.md](docs/configuration.md) describes every setting and file Herd keeps.
+
 ## What it does
 
 - **Home** — one screen: a hardware line, the top card with the configuration **Start server** launches (the last one started, or the server that runs) and its engine-specific launch fields under **Options**, and your models with their saved setups below. With a launch policy provider, every row is checked in the background and says whether it fits before you click; selecting a row while a server runs shows what a switch would start. The engine runs as a supervised subprocess with Starting/Ready/Stopping states, a port check and stop-on-quit. The server log is a panel on Home and a pop-out window.
@@ -45,24 +52,23 @@ for the launcher, task controls and qualification boundaries.
 - **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, organized by the setup journey.
 - **Settings** — edit model, engine, settings and preset locations; save or clear the shared Hugging Face token. See [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for migration and recovery behavior.
 - **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, and a per-user Windows scheduled task. Windows runs a saved preset without a Herd window; Settings can install, inspect, stop and remove its task. Task status does not establish that the model endpoint is ready.
-- **API** — `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect.
-- **Chat access** — **Open chat** opens llama-server's built-in browser chat. On Mac, **Connect a chat client** shows the actual MLX API endpoint and a confirmed model ID for the model used to start the server, with copyable fields and connection guidance. Both actions are on Home's running card; Herd does not require Traveller AI.
+- **API** — the engine Herd starts serves `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect to it directly. Herd does not proxy, authenticate, audit or route those requests.
+- **Chat access** — **Open chat** opens llama-server's built-in browser chat. On Mac, **Connect a chat client** shows the actual MLX API endpoint and a confirmed model ID for the model used to start the server, with copyable fields and connection guidance. Both actions are on Home's running card.
 
 ## Architecture
 
 ```
-Clients (any OpenAI-compatible client)
-        │
-        ▼
 Herd (Tauri desktop app)
   React UI ── Tauri IPC ── Rust backend
-                              │  InferenceEngine trait
+                              │  InferenceEngine trait: start, stop, probe
                               ├── MLX (macOS)
                               └── llama.cpp (Linux, Windows)
                               │
                               ▼
-                     engine subprocess → http://localhost:8080/v1
+                     engine subprocess ← http://127.0.0.1:8080/v1 ← clients
 ```
+
+Clients talk to the engine, not to Herd.
 
 The `InferenceEngine` abstraction (`desktop/crates/herd-core/src/engine/`) is the seam for new engines; vLLM is next.
 
@@ -86,7 +92,7 @@ The shell TUIs predate the desktop app and are kept for reference; new work goes
 
 ## Running from source
 
-Requirements: Node 20+, Rust 1.89 or newer, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location Herd's Doctor reports.
+Requirements: Node 24, Rust 1.89 or newer, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location Herd's Doctor reports.
 
 ```bash
 cd desktop
@@ -95,14 +101,18 @@ npm run tauri dev      # Vite on :1420, Rust backend with hot reload
 npm run tauri build    # platform bundle
 ```
 
-Rust tests: `cd desktop && cargo test --workspace`.
+Checks: from `desktop/`, `cargo test --locked --workspace`, `npm run build` and `npm test`.
 
 Windows builds use the NSIS `currentUser` installer configuration. Run the
 installed Herd executable before enabling autostart so its task points at the
-installed location. **Remove the task in Settings before uninstalling Herd**;
-the current installer does not remove scheduled tasks. Existing settings,
-presets, model locations and logs retain their separate paths. See the
-[Windows guide](docs/windows-autostart.md) before installing or upgrading.
+installed location. The installer removes Herd's sign-in task when Herd is
+uninstalled and restores it when Herd is installed again into the same folder;
+see the [install guide](docs/install.md#windows) and the
+[Windows guide](docs/windows-autostart.md#upgrade-and-uninstall).
+
+Release builds come only from `.github/workflows/release.yml`, run by a `v*` tag
+on a commit of `main` whose CI passed. It creates a draft release with the
+installers, `SHA256SUMS.txt` and `THIRD-PARTY-NOTICES.md`.
 
 ## Roadmap
 
@@ -116,6 +126,10 @@ presets, model locations and logs retain their separate paths. See the
 
 Herd is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
 
+## Security
+
+Herd assumes one trusted user on one machine. The engine binds to `127.0.0.1` by default; binding to any other address needs an explicit confirmation and an engine API key, and MLX always stays on loopback. Herd sends no telemetry and contacts only loopback and the hosts your actions name, such as Hugging Face for a download you start. See [SECURITY.md](SECURITY.md) for what is and is not protected and how to report a vulnerability privately.
+
 ## License
 
-All rights reserved
+All rights reserved. [LICENSE](LICENSE) permits downloading, installing and running unmodified release binaries for evaluation and internal use. Third-party components keep their own licenses, listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

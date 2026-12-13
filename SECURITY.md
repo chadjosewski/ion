@@ -1,0 +1,77 @@
+# Security
+
+## Reporting a vulnerability
+
+Report a vulnerability privately through GitHub: on this repository's
+**Security** tab, choose **Report a vulnerability**. Do not open a public
+issue for it. Include the Herd version, the operating system and the steps
+that show the problem.
+
+Fixes go into the next release. Only the latest release is supported.
+
+## What Herd is
+
+Herd assumes one trusted user on one machine. It starts, stops and probes a
+local inference engine (llama.cpp's `llama-server` or MLX's `mlx_lm.server`).
+It is not in the inference path: the engine serves port 8080 itself, and
+Herd does not authenticate, audit or route requests to it. Request audit,
+approval and routing belong to a gateway in front of the engine, not to
+Herd. Herd's logs and crash records are diagnostics, not an audit record.
+
+## What protects the engine port
+
+- The default bind is `127.0.0.1:8080`, reachable only from this machine.
+- Binding to any other address needs an explicit confirmation, recorded on
+  the setup for that address, and an engine API key, on every path: Start,
+  saved setups, autostart and the Windows sign-in launcher. MLX has no key
+  option, so Herd never binds MLX beyond loopback.
+- On Windows, Herd creates a random engine key readable only by your account
+  (`%LOCALAPPDATA%\com.herd.app\engine.key`) and passes it to every
+  llama-server it starts, so every request needs it. On Linux, the key comes
+  from `aia-gateway keys engine` and is passed with `--api-key-file`.
+- To reach an engine from another machine, prefer an SSH forward to the
+  loopback port over binding to `0.0.0.0`.
+
+## Secrets
+
+- Herd stores no secret except the Windows engine key.
+- The Hugging Face token comes from `HF_TOKEN` or the Hugging Face token file
+  that other Hugging Face tools share; only whether one exists reaches the
+  window. **Clear token** deletes that shared file, which signs every
+  Hugging Face tool on the machine out.
+- Herd's log never holds a token, an API key, a key fragment or an
+  `Authorization` value; launch arguments are logged with every value other
+  than a few reviewed option names written as `[redacted]`.
+- `autostart.log` on Windows holds the engine's own output, which can contain
+  local paths and model output; review it before sharing.
+
+## Network
+
+At run time Herd connects to loopback and to the hosts a user action names,
+such as Hugging Face for a download you start. It sends no telemetry, uploads
+nothing and has no update check. The window loads no remote content.
+
+## Supply chain
+
+Releases are built only by `.github/workflows/release.yml` from a `v*` tag on
+a commit of `main` whose CI passed. Build jobs have a read-only token; only
+the job that creates the draft release can write, and it runs no build code.
+Every GitHub Action is pinned to a full commit SHA. Dependencies are locked
+(`Cargo.lock`, `package-lock.json`) and checked by `cargo deny` and
+`npm audit` in CI. Each release lists SHA-256 sums of its files in
+`SHA256SUMS.txt`, and `THIRD-PARTY-NOTICES.md` lists the third-party
+components and their licenses.
+
+## Not protected in v0.1.0
+
+- **The engine port against other local processes** on MLX machines, and on
+  llama.cpp machines that run without a key (Linux without
+  `--api-key-file`). Any program running on the machine can send requests to
+  a loopback engine there.
+- **The engine binary you choose.** A `llama-server` path or Python
+  environment set in Settings is trusted as given.
+- **Model files** are checked by size only, and MLX downloads are not pinned
+  to a commit. A tampered download is not detected.
+- **Installers are not code-signed.** Windows installers are unsigned and the
+  macOS app is signed ad hoc and not notarized; check every download against
+  `SHA256SUMS.txt` (see [docs/install.md](docs/install.md)).
