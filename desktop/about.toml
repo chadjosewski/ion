@@ -1,0 +1,33 @@
+# cargo-about configuration for THIRD-PARTY-NOTICES.md (SDD-02 FR-4).
+# scripts/notices runs it; the dependency policy itself is deny.toml.
+
+# The three shipped triples, as in deny.toml.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
+
+# Only what the shipped binaries contain.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Herd's own crates are covered by LICENSE, not by these notices.
+private = { ignore = true }
+
+# Every license id the shipped graph carries, so that each one gets a notice.
+# This list records what the notices contain; it is not the dependency policy.
+# Zlib (foldhash) and BSL-1.0 (clipboard-win, error-code) are outside the C-4
+# allowlist and await the maintainer's decision (SDD-02 D-02.15, C-4).
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "Zlib",
+    "BSL-1.0",
+]

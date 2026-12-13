@@ -7,3 +7,5 @@ desktop/crates/herd-core/native/draft-vocab/include/*.h text eol=lf
 desktop/crates/herd-core/native/draft-vocab/LICENSE.llama.cpp text eol=lf
 # Golden characterisation files are compared byte for byte.
 desktop/golden/** eol=lf
+# scripts/notices is a bash script, which a CRLF checkout would break.
+scripts/notices text eol=lf
