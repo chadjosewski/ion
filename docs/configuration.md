@@ -25,7 +25,7 @@ web data.
 | Engines Herd finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\<build>\` |
 | Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
-| MLX environment | the Python venv folder in Settings, else `~/traveller-referee-env` | – | – |
+| MLX environment | the Python venv folder in Settings, else `~/.herd/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
 | Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.herd.app/policy-stop.json` | `$XDG_DATA_HOME/com.herd.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.herd.app\policy-stop.json` |
 | Launch policy file, writable only by administrators | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramFiles%\Herd\required-extensions.json` |
 
@@ -43,7 +43,7 @@ looks for the other files.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `models_dir` | string, absolute path | The models folder: discovery, downloads and deletion use it. |
-| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/traveller-referee-env`. |
+| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.herd/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
 | `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets Herd search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `PATH`, then `~/llama.cpp/build/bin`). |
 | `presets_path` | string, absolute path | Where `presets.json` is. |
 | `settings_path` | string, absolute path | Where `settings.json` is. |
