@@ -2128,9 +2128,10 @@ fn with_hf_auth(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwes
 }
 
 /// How long a refused request waits for `/api/whoami-v2`. Short in tests, so
-/// the case of a Hub that never answers stays quick.
+/// the case of a Hub that never answers stays quick, but well above
+/// `CANCEL_POLL`, so a cancel during the wait is seen before it ends.
 const HF_WHOAMI_TIMEOUT: Duration = if cfg!(test) {
-    Duration::from_millis(500)
+    Duration::from_millis(1500)
 } else {
     Duration::from_secs(10)
 };
@@ -3248,6 +3249,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn fr10_a_cancel_during_the_whoami_check_ends_the_file_request() {
+        // Otherwise the check could end before the cancel is seen.
+        assert!(HF_WHOAMI_TIMEOUT >= CANCEL_POLL * 2);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let whoami_requests = Arc::new(Mutex::new(0));
+        let url = serve_requests({
+            let cancel = Arc::clone(&cancel);
+            let whoami_requests = Arc::clone(&whoami_requests);
+            move |head| {
+                if request_path(head) != "/api/whoami-v2" {
+                    return Some(reply(
+                        "401 Unauthorized",
+                        "X-Error-Message: Invalid username or password.\r\n",
+                        "",
+                    ));
+                }
+                *whoami_requests.lock().unwrap() += 1;
+                // The check is in flight: cancel the download, never answer.
+                cancel.store(true, Ordering::Release);
+                None
+            }
+        })
+        .await;
+        // A fresh file and a resumed one, as `stream_into` asks for them.
+        for have in [0, 3] {
+            cancel.store(false, Ordering::Release);
+            let started = Instant::now();
+            let result = cancellable_network(
+                &cancel,
+                open_from(&client, &url, Some("hf_SavedFixture"), have, "model.gguf"),
+            )
+            .await
+            .map(|_| ());
+            assert!(matches!(result, Err(HerdError::Cancelled)), "{result:?}");
+            assert!(started.elapsed() < HF_WHOAMI_TIMEOUT, "{have}");
+        }
+        assert_eq!(*whoami_requests.lock().unwrap(), 2);
     }
 
     #[tokio::test]
