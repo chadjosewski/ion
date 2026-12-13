@@ -843,7 +843,7 @@ fn server_binary_check(
         }
         Err(e) => {
             let packages = if cfg!(target_os = "linux") {
-                " Setup installs the build packages; by hand: sudo dnf install vulkan-headers \
+                " docs/install.md lists the build packages: sudo dnf install vulkan-headers \
                  vulkan-loader-devel spirv-headers-devel vulkan-tools mesa-vulkan-drivers \
                  glslang glslc"
             } else {
