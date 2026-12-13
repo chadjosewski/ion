@@ -1,0 +1,6 @@
+# The toolchain CI pins (SDD-02 C-1, .github/workflows/ci.yml). rustup finds
+# this file from desktop/, the cargo workspace root, by searching parent folders.
+# The declared minimum is rust-version in the Cargo manifests.
+[toolchain]
+channel = "1.89.0"
+components = ["rustfmt", "clippy"]

@@ -52,6 +52,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev
 
       # The crate's rust-version; preserved until a toolchain change is verified.
+      # rust-toolchain.toml at the root names the same version and components.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
           toolchain: 1.89.0
