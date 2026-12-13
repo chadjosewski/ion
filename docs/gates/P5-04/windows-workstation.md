@@ -77,6 +77,8 @@ During one model download:
 
 - [ ] Stop server: the engine process (`llama-server.exe`) ended: yes / no
 - [ ] Start again, then quit Herd: the engine ended with it: yes / no
+- [ ] With Herd open, started the uninstall and chose Cancel at "Herd is running": Herd still installed, and `schtasks /query /tn "Herd Server (<USERNAME>)"` exit code ______ (expect 0)
+- [ ] With Herd closed and only the sign-in task's server running, "Herd is running" prompts during the uninstall (list each, or "none"): ______
 - [ ] Uninstalled from Settings → Apps; "delete application data" box: ticked / not ticked
 - [ ] Elevation prompts during uninstall: ______ (expect none)
 - [ ] `schtasks /query /tn "Herd Server (<USERNAME>)"` exit code: ______ (expect 1)

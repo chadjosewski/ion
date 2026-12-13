@@ -7,14 +7,21 @@
 ; %LOCALAPPDATA%\com.herd.app (task.rs, install_binding). Herd's own Remove
 ; deletes both files; these hooks never do.
 ;
-; - Before uninstalling, end and delete the task, so no task is left pointing
-;   at a removed herd.exe.
+; - Before uninstalling, end the task, which ends its launcher. The launcher
+;   is herd.exe too, so the uninstaller's "Herd is running" check, which runs
+;   next, would otherwise count it.
+; - After uninstalling, delete the task, so no task is left pointing at a
+;   removed herd.exe. This waits for the uninstall: that check can stop it
+;   (the user cancels, or Herd cannot be closed), and an uninstall stopped
+;   there leaves Herd installed with its task, whose server starts again at
+;   the next sign-in. The data folder is still there: the uninstaller's
+;   "delete application data" box removes the webview's folders only.
 ; - After installing, re-create the task from the saved definition. Tauri's
-;   installer runs the previous version's uninstaller (and with it the hook
+;   installer runs the previous version's uninstaller (and with it the hooks
 ;   above) before an upgrade or a reinstall, so without this the upgrade would
 ;   remove autostart.
 ;
-; Both act only on the task this installation owns: autostart.json and
+; They act only on the task this installation owns: autostart.json and
 ; autostart-task.xml exist, and the saved definition runs this folder's
 ; herd.exe. A task bound to another copy of Herd, such as a development
 ; build, is left alone, and a definition saved by an install in another
@@ -25,11 +32,12 @@
 ; through nsExec, and their exit codes are not treated as failures: a task
 ; that does not exist cannot be ended or deleted, and the install goes on.
 
-; Runs schtasks.exe with ARGS, hidden; leaves its exit code in $R2. A test
-; harness may define HERD_SCHTASKS itself to record the calls instead.
+; Runs schtasks.exe with ARGS, hidden; leaves its exit code in $R2, or
+; "timeout" when it writes nothing for 30 s. A test harness may define
+; HERD_SCHTASKS itself to record the calls instead.
 !ifmacrondef HERD_SCHTASKS
   !macro HERD_SCHTASKS ARGS
-    nsExec::Exec '"$SYSDIR\schtasks.exe" ${ARGS}'
+    nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\schtasks.exe" ${ARGS}'
     Pop $R2
   !macroend
 !endif
@@ -39,7 +47,8 @@
 !endif
 
 ; Sets $R0 to 1 when this installation owns a saved sign-in task, else 0,
-; and $R1 to the task's name. Uses $R2 to $R4.
+; and $R1 to the task's name. Uses $R2 to $R4 and leaves the error flag
+; clear.
 !macro HERD_FIND_OWNED_TASK
   StrCpy $R0 0
   ReadEnvStr $R1 USERNAME
@@ -74,6 +83,8 @@
   ${Else}
     StrCpy $R1 ""
   ${EndIf}
+  ; ReadEnvStr sets it when USERNAME is absent.
+  ClearErrors
 !macroend
 
 !macro HERD_PUSH_REGISTERS
@@ -96,10 +107,19 @@
   !insertmacro HERD_PUSH_REGISTERS
   !insertmacro HERD_FIND_OWNED_TASK
   ${If} $R0 == 1
-    DetailPrint "Removing the sign-in task $R1"
+    DetailPrint "Stopping the sign-in task $R1"
     ; Ending the task ends its launcher; the engine, in the launcher's
     ; kill-on-close Job Object, ends with it.
     !insertmacro HERD_SCHTASKS '/end /tn "$R1"'
+  ${EndIf}
+  !insertmacro HERD_POP_REGISTERS
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro HERD_PUSH_REGISTERS
+  !insertmacro HERD_FIND_OWNED_TASK
+  ${If} $R0 == 1
+    DetailPrint "Removing the sign-in task $R1"
     !insertmacro HERD_SCHTASKS '/delete /tn "$R1" /f'
   ${EndIf}
   !insertmacro HERD_POP_REGISTERS

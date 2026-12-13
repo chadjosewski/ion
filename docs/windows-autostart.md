@@ -153,17 +153,20 @@ the engine API key and follows the [token settings guide](settings-and-paths.md#
 
 ## Upgrade and uninstall
 
-The NSIS installer carries two hooks (`desktop/src-tauri/windows/hooks.nsh`,
-SDD-02 FR-15). Both act only when `autostart.json` and `autostart-task.xml`
+The NSIS installer carries three hooks (`desktop/src-tauri/windows/hooks.nsh`,
+SDD-02 FR-15). They act only when `autostart.json` and `autostart-task.xml`
 exist in `%LOCALAPPDATA%\com.herd.app` and the saved definition runs the
 `herd.exe` of the folder being installed or uninstalled; a task bound to
 another copy of Herd, such as a development build, is left alone.
 
-- **Uninstall** ends `Herd Server (<username>)` (`schtasks /end`), which ends
-  its launcher and, through the Job Object, its engine, and deletes the task
-  (`schtasks /delete /f`). It keeps `autostart.json` and
-  `autostart-task.xml`, like settings, presets, models, engine files, keys
-  and logs.
+- **Uninstall** first ends `Herd Server (<username>)` (`schtasks /end`),
+  which ends its launcher and, through the Job Object, its engine. The
+  uninstaller then checks that Herd is not running; once that check passes
+  and Herd's files are removed, it deletes the task (`schtasks /delete /f`).
+  If you cancel at that check, or Herd cannot be closed, Herd stays
+  installed with its task, and the task's server starts again at the next
+  sign-in. Uninstall keeps `autostart.json` and `autostart-task.xml`, like
+  settings, presets, models, engine files, keys and logs.
 - **Install** re-creates the task from the saved definition
   (`schtasks /create /xml autostart-task.xml /f`) when those files exist.
   Installing over an existing version runs the previous version's

@@ -132,8 +132,10 @@ another folder, install autostart again in Settings.
    **Settings → Auto-start on login → Remove** in Herd. Otherwise a later
    install of Herd restores it (see Upgrade).
 2. Quit Herd. Open **Settings → Apps → Installed apps**, find **Herd** and
-   choose **Uninstall**. The uninstaller stops and removes Herd's sign-in task
-   if it belongs to this installation.
+   choose **Uninstall**. The uninstaller stops Herd's sign-in task if it
+   belongs to this installation, and removes the task once Herd's files are
+   removed. If you cancel when it says Herd is running, Herd and its task
+   stay, and the task's server starts again at the next sign-in.
 3. The uninstaller offers to delete application data. That box removes only
    the window's WebView2 data (`%APPDATA%\io.github.cjosewski.herd` and
    `%LOCALAPPDATA%\io.github.cjosewski.herd`), never Herd's own data.
