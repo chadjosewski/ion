@@ -1,6 +1,8 @@
 //! Server log commands and the pop-out log window.
 
-use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{
+    AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent,
+};
 
 use crate::commands::server::LogEvent;
 use crate::commands::server_log::{
@@ -25,28 +27,52 @@ pub async fn clear_server_log(app: AppHandle, state: State<'_, AppState>) -> Her
 pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
     if let Some(window) = app.get_webview_window(LOG_WINDOW) {
         let _ = window.unminimize();
-        window.show().map_err(|_| crate::HerdError::internal("Cannot show the server log window. Close it and try Pop out again.".into()))?;
-        window.set_focus().map_err(|_| crate::HerdError::internal("Cannot focus the server log window. Select it from the taskbar or reopen it.".into()))?;
+        window.show().map_err(|_| {
+            crate::HerdError::internal(
+                "Cannot show the server log window. Close it and try Pop out again.".into(),
+            )
+        })?;
+        window.set_focus().map_err(|_| {
+            crate::HerdError::internal(
+                "Cannot focus the server log window. Select it from the taskbar or reopen it."
+                    .into(),
+            )
+        })?;
         return Ok(());
     }
     let (width, height) = log_window_size(*remembered_size(&state));
-    let built = WebviewWindowBuilder::new(&app, LOG_WINDOW, WebviewUrl::App("index.html?view=log".into()))
-        .title("Herd — Server log")
-        .inner_size(width, height)
-        .min_inner_size(LOG_WINDOW_MIN.0, LOG_WINDOW_MIN.1)
-        .decorations(true)
-        .build();
+    let built = WebviewWindowBuilder::new(
+        &app,
+        LOG_WINDOW,
+        WebviewUrl::App("index.html?view=log".into()),
+    )
+    .title("Herd — Server log")
+    .inner_size(width, height)
+    .min_inner_size(LOG_WINDOW_MIN.0, LOG_WINDOW_MIN.1)
+    .decorations(true)
+    .build();
     let window = match built {
         Ok(window) => window,
         // A second quick Pop out passed the lookup before the first window
         // was registered: the window it lost to is the one to focus.
         Err(e) => {
             let Some(window) = app.get_webview_window(LOG_WINDOW) else {
-                return Err(crate::HerdError::internal(format!("Cannot open the server log window: {e}. Restart Herd and try again.")));
+                return Err(crate::HerdError::internal(format!(
+                    "Cannot open the server log window: {e}. Restart Herd and try again."
+                )));
             };
             let _ = window.unminimize();
-            window.show().map_err(|_| crate::HerdError::internal("Cannot show the server log window. Close it and try Pop out again.".into()))?;
-            window.set_focus().map_err(|_| crate::HerdError::internal("Cannot focus the server log window. Select it from the taskbar or reopen it.".into()))?;
+            window.show().map_err(|_| {
+                crate::HerdError::internal(
+                    "Cannot show the server log window. Close it and try Pop out again.".into(),
+                )
+            })?;
+            window.set_focus().map_err(|_| {
+                crate::HerdError::internal(
+                    "Cannot focus the server log window. Select it from the taskbar or reopen it."
+                        .into(),
+                )
+            })?;
             return Ok(());
         }
     };
@@ -74,7 +100,10 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> Herd
 /// window closes, `RunEvent::Exit` fires and the managed server stops, as it
 /// does with no log window open.
 pub fn close_log_window_with_main<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    if !closes_log_window(window.label(), matches!(event, WindowEvent::CloseRequested { .. })) {
+    if !closes_log_window(
+        window.label(),
+        matches!(event, WindowEvent::CloseRequested { .. }),
+    ) {
         return;
     }
     if let Some(log) = window.app_handle().get_webview_window(LOG_WINDOW) {

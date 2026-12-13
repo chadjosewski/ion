@@ -11,14 +11,15 @@ use crate::HerdResult;
 use launch::{ResolveOptions, Resolved};
 
 pub mod advanced;
+pub(crate) mod arguments;
+pub(crate) mod context_pool;
 pub mod devices;
 pub mod draft_vocab;
-pub(crate) mod moe;
-pub(crate) mod context_pool;
-pub(crate) mod arguments;
 pub(crate) mod launch;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX's resolve splits its Extra arguments
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// only MLX's resolve splits its Extra arguments
 pub(crate) mod mlx_options;
+pub(crate) mod moe;
 pub mod option_grammar;
 
 #[cfg(not(target_os = "macos"))]

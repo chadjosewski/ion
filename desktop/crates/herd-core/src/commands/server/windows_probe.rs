@@ -138,13 +138,14 @@ pub(super) fn listener_owner(host: &str, port: u16) -> io::Result<Option<u32>> {
     let named = |ip: IpAddr| ip.is_unspecified() || addresses.contains(&ip);
     if addresses.iter().any(IpAddr::is_ipv4) {
         let table = tcp_table(AF_INET as u32, TCP_TABLE_OWNER_PID_LISTENER)?;
-        let row = table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?
-            .into_iter()
-            .find(|row| {
-                row.dwState == MIB_TCP_STATE_LISTEN as u32
-                    && u16::from_be(row.dwLocalPort as u16) == port
-                    && named(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into())
-            });
+        let row =
+            table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?
+                .into_iter()
+                .find(|row| {
+                    row.dwState == MIB_TCP_STATE_LISTEN as u32
+                        && u16::from_be(row.dwLocalPort as u16) == port
+                        && named(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into())
+                });
         if let Some(row) = row {
             return Ok(Some(row.dwOwningPid));
         }
@@ -776,30 +777,58 @@ mod tests {
     fn the_listener_table_and_the_process_pin_name_this_test_process() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        assert_eq!(listener_owner("127.0.0.1", port).unwrap(), Some(std::process::id()));
-        assert_eq!(listener_owner("localhost", port).unwrap(), Some(std::process::id()));
-        assert_eq!(listener_owner("example.invalid", port).unwrap(), None, "no DNS");
+        assert_eq!(
+            listener_owner("127.0.0.1", port).unwrap(),
+            Some(std::process::id())
+        );
+        assert_eq!(
+            listener_owner("localhost", port).unwrap(),
+            Some(std::process::id())
+        );
+        assert_eq!(
+            listener_owner("example.invalid", port).unwrap(),
+            None,
+            "no DNS"
+        );
         let pin = ProcessPin::open(std::process::id()).unwrap();
         assert!(pin.birth().is_some());
         assert_eq!(
             std::fs::canonicalize(pin.image().unwrap()).unwrap(),
             std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
         );
-        let parent = parent_pid(std::process::id()).unwrap().expect("the test runner has a parent");
+        let parent = parent_pid(std::process::id())
+            .unwrap()
+            .expect("the test runner has a parent");
         assert_ne!(parent, std::process::id());
         drop(listener);
         assert_eq!(listener_owner("127.0.0.1", port).unwrap(), None);
         let every = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
         let port = every.local_addr().unwrap().port();
-        assert_eq!(listener_owner("0.0.0.0", port).unwrap(), Some(std::process::id()), "a preset on every address");
-        assert_eq!(listener_owner("127.0.0.1", port).unwrap(), Some(std::process::id()), "every address covers loopback");
+        assert_eq!(
+            listener_owner("0.0.0.0", port).unwrap(),
+            Some(std::process::id()),
+            "a preset on every address"
+        );
+        assert_eq!(
+            listener_owner("127.0.0.1", port).unwrap(),
+            Some(std::process::id()),
+            "every address covers loopback"
+        );
         // The IPv6 table, for a computer with IPv6 loopback.
         if let Ok(six) = std::net::TcpListener::bind("[::1]:0") {
             let port = six.local_addr().unwrap().port();
             for host in ["::1", "[::1]", "localhost"] {
-                assert_eq!(listener_owner(host, port).unwrap(), Some(std::process::id()), "{host}");
+                assert_eq!(
+                    listener_owner(host, port).unwrap(),
+                    Some(std::process::id()),
+                    "{host}"
+                );
             }
-            assert_eq!(listener_owner("127.0.0.1", port).unwrap(), None, "an IPv6 loopback listener is not on 127.0.0.1");
+            assert_eq!(
+                listener_owner("127.0.0.1", port).unwrap(),
+                None,
+                "an IPv6 loopback listener is not on 127.0.0.1"
+            );
         }
     }
 

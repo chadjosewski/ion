@@ -156,33 +156,71 @@ mod tests {
     #[test]
     fn the_latch_fingerprint_covers_extension_values() {
         let (record, none) = (LaunchRecord::default(), ExtensionValues::new());
-        let some: ExtensionValues = [("example.policy".to_string(), serde_json::json!({"flavor": "plain"}))].into();
-        assert_eq!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &none, &none));
-        assert_ne!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &some, &none));
-        assert_ne!(launch_fingerprint(&record, &none, &none), launch_fingerprint(&record, &none, &some));
+        let some: ExtensionValues = [(
+            "example.policy".to_string(),
+            serde_json::json!({"flavor": "plain"}),
+        )]
+        .into();
+        assert_eq!(
+            launch_fingerprint(&record, &none, &none),
+            launch_fingerprint(&record, &none, &none)
+        );
+        assert_ne!(
+            launch_fingerprint(&record, &none, &none),
+            launch_fingerprint(&record, &some, &none)
+        );
+        assert_ne!(
+            launch_fingerprint(&record, &none, &none),
+            launch_fingerprint(&record, &none, &some)
+        );
     }
 
     #[test]
     fn a_herd_default_is_fingerprinted_exactly_as_settings() {
         use crate::launch_policy::RecordedArgs;
         let none = ExtensionValues::new();
-        let with = |provenance| {
-            LaunchRecord {
-                args: vec![RecordedArgs::new(Provenance::Herd, vec!["--port".into(), "8080".into()]),
-                    RecordedArgs::new(provenance, vec!["--ctx-size".into(), "8192".into()])],
-                ..Default::default()
-            }
+        let with = |provenance| LaunchRecord {
+            args: vec![
+                RecordedArgs::new(Provenance::Herd, vec!["--port".into(), "8080".into()]),
+                RecordedArgs::new(provenance, vec!["--ctx-size".into(), "8192".into()]),
+            ],
+            ..Default::default()
         };
         let settings = launch_fingerprint(&with(Provenance::Settings), &none, &none);
         // The fingerprint a stop recorded before the marker existed.
-        assert_eq!(settings, crate::launch_policy::fingerprint(&(&with(Provenance::Settings), &none, &none)));
-        assert_eq!(launch_fingerprint(&with(Provenance::HerdDefault), &none, &none), settings);
+        assert_eq!(
+            settings,
+            crate::launch_policy::fingerprint(&(&with(Provenance::Settings), &none, &none))
+        );
+        assert_eq!(
+            launch_fingerprint(&with(Provenance::HerdDefault), &none, &none),
+            settings
+        );
         // Every other source still counts.
-        for other in [Provenance::Launch, Provenance::ExtraArgsSettings, Provenance::Extension] {
-            assert_ne!(launch_fingerprint(&with(other), &none, &none), settings, "{other:?}");
+        for other in [
+            Provenance::Launch,
+            Provenance::ExtraArgsSettings,
+            Provenance::Extension,
+        ] {
+            assert_ne!(
+                launch_fingerprint(&with(other), &none, &none),
+                settings,
+                "{other:?}"
+            );
         }
-        let stop = PolicyStop { version: 1, fingerprint: settings, stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
-        assert!(matches!(latch(Ok(Some(stop)), &launch_fingerprint(&with(Provenance::HerdDefault), &none, &none)), Latch::Stopped(_)));
+        let stop = PolicyStop {
+            version: 1,
+            fingerprint: settings,
+            stopped_at: "2026-11-13T10:00:00Z".into(),
+            reason: StopReason::new("Example stop."),
+        };
+        assert!(matches!(
+            latch(
+                Ok(Some(stop)),
+                &launch_fingerprint(&with(Provenance::HerdDefault), &none, &none)
+            ),
+            Latch::Stopped(_)
+        ));
     }
 
     #[test]
@@ -191,10 +229,18 @@ mod tests {
         let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
         let path = record_path(&state.data_root).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        let stop = PolicyStop {
+            version: 1,
+            fingerprint: "00ff".into(),
+            stopped_at: "2026-11-13T10:00:00Z".into(),
+            reason: StopReason::new("Example stop."),
+        };
         write_at(&path, &stop).unwrap();
         assert_eq!(read_at(&path), Ok(Some(stop)));
-        assert_eq!(crate::paths::root_tests::files(dir.path()), ["local/policy-stop.json"]);
+        assert_eq!(
+            crate::paths::root_tests::files(dir.path()),
+            ["local/policy-stop.json"]
+        );
     }
 
     #[test]
@@ -202,8 +248,16 @@ mod tests {
         let dir = TempDir::new("policy-stop");
         let path = dir.path().join(STOP_RECORD);
         assert_eq!(read_at(&path), Ok(None));
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
-        assert_eq!(serde_json::to_string(&stop).unwrap(), r#"{"version":1,"fingerprint":"00ff","stopped_at":"2026-11-13T10:00:00Z","reason":{"headline":"Example stop.","findings":[],"working":[],"immediate":false}}"#);
+        let stop = PolicyStop {
+            version: 1,
+            fingerprint: "00ff".into(),
+            stopped_at: "2026-11-13T10:00:00Z".into(),
+            reason: StopReason::new("Example stop."),
+        };
+        assert_eq!(
+            serde_json::to_string(&stop).unwrap(),
+            r#"{"version":1,"fingerprint":"00ff","stopped_at":"2026-11-13T10:00:00Z","reason":{"headline":"Example stop.","findings":[],"working":[],"immediate":false}}"#
+        );
         write_at(&path, &stop).unwrap();
         assert_eq!(read_at(&path), Ok(Some(stop)));
         assert!(clear_at(&path).unwrap() && !clear_at(&path).unwrap());
@@ -230,21 +284,46 @@ mod tests {
     }
     #[test]
     fn only_the_stopped_launch_or_an_unreadable_record_is_latched() {
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
-        assert!(matches!(latch(Ok(Some(stop.clone())), "00ff"), Latch::Stopped(_)));
-        assert!(matches!(latch(Ok(Some(stop)), "0100"), Latch::Clear) && matches!(latch(Ok(None), "00ff"), Latch::Clear));
-        assert!(matches!(latch(Err("the policy stop record cannot be read".into()), "00ff"), Latch::Unreadable));
+        let stop = PolicyStop {
+            version: 1,
+            fingerprint: "00ff".into(),
+            stopped_at: "2026-11-13T10:00:00Z".into(),
+            reason: StopReason::new("Example stop."),
+        };
+        assert!(matches!(
+            latch(Ok(Some(stop.clone())), "00ff"),
+            Latch::Stopped(_)
+        ));
+        assert!(
+            matches!(latch(Ok(Some(stop)), "0100"), Latch::Clear)
+                && matches!(latch(Ok(None), "00ff"), Latch::Clear)
+        );
+        assert!(matches!(
+            latch(Err("the policy stop record cannot be read".into()), "00ff"),
+            Latch::Unreadable
+        ));
     }
     #[test]
     fn a_record_of_another_version_or_with_a_bad_reason_is_unreadable() {
         let dir = TempDir::new("policy-stop-invalid");
         let path = dir.path().join(STOP_RECORD);
-        let record = |version: u8, reason: &str| format!(r#"{{"version":{version},"fingerprint":"00ff","stopped_at":"2026-11-13T10:00:00Z","reason":{reason}}}"#);
+        let record = |version: u8, reason: &str| {
+            format!(
+                r#"{{"version":{version},"fingerprint":"00ff","stopped_at":"2026-11-13T10:00:00Z","reason":{reason}}}"#
+            )
+        };
         // A newer build's record, a reason with no headline, and a headline that would split a log line.
-        for text in [record(2, r#"{"headline":"Example stop."}"#), record(1, "{}"), record(1, r#"{"headline":"Example\nstop."}"#)] {
+        for text in [
+            record(2, r#"{"headline":"Example stop."}"#),
+            record(1, "{}"),
+            record(1, r#"{"headline":"Example\nstop."}"#),
+        ] {
             fs::write(&path, &text).unwrap();
             assert!(read_at(&path).is_err(), "{text}");
-            assert!(matches!(latch(read_at(&path), "00ff"), Latch::Unreadable), "{text}");
+            assert!(
+                matches!(latch(read_at(&path), "00ff"), Latch::Unreadable),
+                "{text}"
+            );
         }
         fs::write(&path, record(1, r#"{"headline":"Example stop."}"#)).unwrap();
         assert!(matches!(latch(read_at(&path), "00ff"), Latch::Stopped(_)));
@@ -254,15 +333,26 @@ mod tests {
         let dir = TempDir::new("policy-stop-time");
         let path = dir.path().join(STOP_RECORD);
         // A hand edit that would forge a log line, or reverse the rest of it.
-        let read: Vec<String> = ["2026\n[herd] Engine started; launcher owns its lifetime.", "2026-11-13T10:00:00Z\u{202e}", "", "not a date", "2026-99-99T99:99:99Z"]
-            .into_iter()
-            .filter(|stopped_at| {
-                let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: (*stopped_at).into(), reason: StopReason::new("Example stop.") };
-                write_at(&path, &stop).unwrap();
-                !matches!(latch(read_at(&path), "00ff"), Latch::Unreadable)
-            })
-            .map(|stopped_at| format!("{stopped_at:?}"))
-            .collect();
+        let read: Vec<String> = [
+            "2026\n[herd] Engine started; launcher owns its lifetime.",
+            "2026-11-13T10:00:00Z\u{202e}",
+            "",
+            "not a date",
+            "2026-99-99T99:99:99Z",
+        ]
+        .into_iter()
+        .filter(|stopped_at| {
+            let stop = PolicyStop {
+                version: 1,
+                fingerprint: "00ff".into(),
+                stopped_at: (*stopped_at).into(),
+                reason: StopReason::new("Example stop."),
+            };
+            write_at(&path, &stop).unwrap();
+            !matches!(latch(read_at(&path), "00ff"), Latch::Unreadable)
+        })
+        .map(|stopped_at| format!("{stopped_at:?}"))
+        .collect();
         assert!(read.is_empty(), "{read:#?}");
     }
     #[test]

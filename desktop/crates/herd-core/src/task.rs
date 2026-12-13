@@ -3,7 +3,9 @@
 use crate::{HerdError, HerdResult};
 
 fn internal_problem(message: &str) -> HerdError {
-    HerdError::internal(format!("Windows auto-start: {message}. Check Task Scheduler and try again."))
+    HerdError::internal(format!(
+        "Windows auto-start: {message}. Check Task Scheduler and try again."
+    ))
 }
 
 pub(crate) fn task_name(username: &str) -> HerdResult<String> {
@@ -13,7 +15,10 @@ pub(crate) fn task_name(username: &str) -> HerdResult<String> {
             .chars()
             .any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?'))
     {
-        return Err(HerdError::internal("Windows auto-start: invalid current-user name. Check Task Scheduler and try again.".into()));
+        return Err(HerdError::internal(
+            "Windows auto-start: invalid current-user name. Check Task Scheduler and try again."
+                .into(),
+        ));
     }
     Ok(format!("Herd Server ({username})"))
 }
@@ -39,11 +44,14 @@ fn quote_argument(value: &str) -> String {
             backslashes += 1;
             continue;
         }
-        quoted.extend(std::iter::repeat_n('\\', if ch == '"' {
-            backslashes * 2 + 1
-        } else {
-            backslashes
-        }));
+        quoted.extend(std::iter::repeat_n(
+            '\\',
+            if ch == '"' {
+                backslashes * 2 + 1
+            } else {
+                backslashes
+            },
+        ));
         quoted.push(ch);
         backslashes = 0;
     }
@@ -54,7 +62,10 @@ fn quote_argument(value: &str) -> String {
 
 pub(crate) fn launcher_arguments(preset_id: &str) -> HerdResult<String> {
     if !crate::launcher::valid_preset_id(preset_id) {
-        return Err(HerdError::validation("Windows auto-start: invalid preset identifier. Check Task Scheduler and try again.".into()));
+        return Err(HerdError::validation(
+            "Windows auto-start: invalid preset identifier. Check Task Scheduler and try again."
+                .into(),
+        ));
     }
     Ok(format!("--serve-preset {}", quote_argument(preset_id)))
 }
@@ -66,7 +77,10 @@ pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> HerdResult<St
             .skip(1)
             .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(HerdError::internal("Windows auto-start: invalid current-user SID. Check Task Scheduler and try again.".into()));
+        return Err(HerdError::internal(
+            "Windows auto-start: invalid current-user SID. Check Task Scheduler and try again."
+                .into(),
+        ));
     }
     // This builder is also exercised on Unix; Windows drive/UNC paths are
     // checked by the caller from current_exe, not using the host's Path rules.
@@ -233,8 +247,11 @@ pub(crate) mod windows {
         let executable = crate::process::system32(tool).map_err(|_| HerdError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart Herd.".into()))?;
         let mut command = Command::new(&executable);
         command.args(args);
-        crate::commands::system::run_with_timeout(&mut command, timeout).map_err(|e| HerdError::io(&executable, e))?
-            .ok_or_else(|| internal_problem("System32 helper timed out; check Task Scheduler service"))
+        crate::commands::system::run_with_timeout(&mut command, timeout)
+            .map_err(|e| HerdError::io(&executable, e))?
+            .ok_or_else(|| {
+                internal_problem("System32 helper timed out; check Task Scheduler service")
+            })
     }
 
     #[cfg(test)]
@@ -378,7 +395,11 @@ $state=[int]$task.State; $enginePids=$null;
     /// task's launcher, not its engine. `Ok(None)` when the task is not
     /// running, is not the one its binding records, or has no instance or
     /// more than one; an error when its instances could not be read.
-    fn task_engine(info: &TaskInfo, binding: Option<&Binding>, identity: &Identity) -> HerdResult<Option<u32>> {
+    fn task_engine(
+        info: &TaskInfo,
+        binding: Option<&Binding>,
+        identity: &Identity,
+    ) -> HerdResult<Option<u32>> {
         if info.state != 4 || !binding.is_some_and(|binding| owned(info, binding, identity)) {
             return Ok(None);
         }
@@ -466,9 +487,12 @@ $state=[int]$task.State; $enginePids=$null;
 
     fn default_preset(root: &DataRoot) -> HerdResult<Preset> {
         let store = presets::list_presets_readonly(root)?;
-        let id = store
-            .default_id
-            .ok_or_else(|| HerdError::validation("Windows auto-start: choose a default preset in Herd before enabling auto-start.".into()))?;
+        let id = store.default_id.ok_or_else(|| {
+            HerdError::validation(
+                "Windows auto-start: choose a default preset in Herd before enabling auto-start."
+                    .into(),
+            )
+        })?;
         store
             .presets
             .into_iter()
@@ -491,7 +515,9 @@ $state=[int]$task.State; $enginePids=$null;
         }
         let executable = std::env::current_exe().map_err(|e| HerdError::internal(format!("Cannot resolve the running Herd executable: {e}. Reopen the installed app and try again.")))?;
         if !executable.is_absolute() || !executable.is_file() {
-            return Err(internal_problem("current executable is not an absolute file"));
+            return Err(internal_problem(
+                "current executable is not an absolute file",
+            ));
         }
         let xml = xml(&executable.to_string_lossy(), &preset.id, &identity.sid)?;
         let binding = Binding {
@@ -569,11 +595,7 @@ $state=[int]$task.State; $enginePids=$null;
             Duration::from_secs(10),
             blocking(move || {
                 let preset = default_preset(&root)?;
-                crate::net::validate_preset_for_autostart(
-                    &root,
-                    &preset,
-                    &preset.server_config(),
-                )?;
+                crate::net::validate_preset_for_autostart(&root, &preset, &preset.server_config())?;
                 Ok(preset)
             }),
         )
@@ -732,13 +754,23 @@ $state=[int]$task.State; $enginePids=$null;
                 exe_path: r"C:\Herd\herd.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
-            fs::write(local.join("autostart.json"), serde_json::to_vec_pretty(&binding).unwrap()).unwrap();
-            assert_eq!(bound_preset_id(&state.data_root).unwrap().as_deref(), Some("preset-1"));
+            fs::write(
+                local.join("autostart.json"),
+                serde_json::to_vec_pretty(&binding).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                bound_preset_id(&state.data_root).unwrap().as_deref(),
+                Some("preset-1")
+            );
             assert_eq!(
                 bound_launcher(&state.data_root).unwrap(),
                 Some(("preset-1".into(), r"C:\Herd\herd.exe".into()))
             );
-            assert_eq!(crate::paths::root_tests::files(dir.path()), ["local/autostart.json"]);
+            assert_eq!(
+                crate::paths::root_tests::files(dir.path()),
+                ["local/autostart.json"]
+            );
         }
 
         #[test]
@@ -841,7 +873,10 @@ $badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} c
 
         #[test]
         fn the_task_engine_is_the_single_running_instance_of_herds_own_task() {
-            let identity = Identity { username: "Fixture".into(), sid: "S-1-5-21-1-2-3-1001".into() };
+            let identity = Identity {
+                username: "Fixture".into(),
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            };
             let binding = Binding {
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
@@ -859,27 +894,79 @@ $badSidRejected=$false; try {{ $null=Resolve-HerdPrincipalSid 'S-1-invalid' }} c
                 engine_pids,
                 ..TaskInfo::default()
             };
-            assert_eq!(task_engine(&running(Some(vec![30])), Some(&binding), &identity).ok(), Some(Some(30)), "the one running instance's process");
-            assert_eq!(task_engine(&running(Some(vec![30, 31])), Some(&binding), &identity).ok(), Some(None), "more than one instance");
-            assert_eq!(task_engine(&running(Some(Vec::new())), Some(&binding), &identity).ok(), Some(None), "no instance");
-            assert_eq!(task_engine(&running(Some(vec![0])), Some(&binding), &identity).ok(), Some(None), "an instance with no process id");
-            assert!(task_engine(&running(None), Some(&binding), &identity).is_err(), "a running task whose instances could not be read is unread, never not running");
-            assert_eq!(task_engine(&TaskInfo { state: 3, ..running(Some(vec![30])) }, Some(&binding), &identity).ok(), Some(None), "ready, not running");
+            assert_eq!(
+                task_engine(&running(Some(vec![30])), Some(&binding), &identity).ok(),
+                Some(Some(30)),
+                "the one running instance's process"
+            );
+            assert_eq!(
+                task_engine(&running(Some(vec![30, 31])), Some(&binding), &identity).ok(),
+                Some(None),
+                "more than one instance"
+            );
+            assert_eq!(
+                task_engine(&running(Some(Vec::new())), Some(&binding), &identity).ok(),
+                Some(None),
+                "no instance"
+            );
+            assert_eq!(
+                task_engine(&running(Some(vec![0])), Some(&binding), &identity).ok(),
+                Some(None),
+                "an instance with no process id"
+            );
+            assert!(
+                task_engine(&running(None), Some(&binding), &identity).is_err(),
+                "a running task whose instances could not be read is unread, never not running"
+            );
+            assert_eq!(
+                task_engine(
+                    &TaskInfo {
+                        state: 3,
+                        ..running(Some(vec![30]))
+                    },
+                    Some(&binding),
+                    &identity
+                )
+                .ok(),
+                Some(None),
+                "ready, not running"
+            );
             let mut changed = running(Some(vec![30]));
             changed.arguments.push_str(" --unexpected");
-            assert_eq!(task_engine(&changed, Some(&binding), &identity).ok(), Some(None), "a task whose action Herd did not register");
-            assert_eq!(task_engine(&running(Some(vec![30])), None, &identity).ok(), Some(None), "no binding");
+            assert_eq!(
+                task_engine(&changed, Some(&binding), &identity).ok(),
+                Some(None),
+                "a task whose action Herd did not register"
+            );
+            assert_eq!(
+                task_engine(&running(Some(vec![30])), None, &identity).ok(),
+                Some(None),
+                "no binding"
+            );
         }
 
         #[test]
         fn a_task_reading_lists_its_instances_and_defaults_to_none() {
-            let none: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":3,"engine_pids":[]}"#).unwrap();
-            assert_eq!(none.engine_pids, Some(Vec::new()), "a task with no running instance reads an empty list");
-            let unread: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":null}"#).unwrap();
-            assert_eq!(unread.engine_pids, None, "instances that could not be read stay unread, never empty");
+            let none: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":3,"engine_pids":[]}"#).unwrap();
+            assert_eq!(
+                none.engine_pids,
+                Some(Vec::new()),
+                "a task with no running instance reads an empty list"
+            );
+            let unread: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":null}"#).unwrap();
+            assert_eq!(
+                unread.engine_pids, None,
+                "instances that could not be read stay unread, never empty"
+            );
             let absent: TaskInfo = serde_json::from_str(r#"{"exists":false}"#).unwrap();
-            assert_eq!(absent.engine_pids, None, "a reading without instances, or a task that does not exist, has none read");
-            let one: TaskInfo = serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":[30]}"#).unwrap();
+            assert_eq!(
+                absent.engine_pids, None,
+                "a reading without instances, or a task that does not exist, has none read"
+            );
+            let one: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":[30]}"#).unwrap();
             assert_eq!(one.engine_pids, Some(vec![30]));
         }
 
@@ -896,26 +983,72 @@ $state={state}; $enginePids=$null;
 @{{exists=$true;state=$state;engine_pids=$enginePids}}|ConvertTo-Json -Compress
 "#
                 );
-                serde_json::from_slice(&powershell(&script).expect("native instance fixture failed"))
-                    .expect("invalid native instance fixture response")
+                serde_json::from_slice(
+                    &powershell(&script).expect("native instance fixture failed"),
+                )
+                .expect("invalid native instance fixture response")
             };
             let one = "@([pscustomobject]@{EnginePID=30})";
-            assert_eq!(read(4, one).engine_pids, Some(vec![30]), "one instance is a list of one, never a bare number");
-            assert_eq!(read(4, "@([pscustomobject]@{EnginePID=30},[pscustomobject]@{EnginePID=31})").engine_pids, Some(vec![30, 31]));
-            assert_eq!(read(4, "@()").engine_pids, Some(Vec::new()), "no instance is an empty list, never null");
-            assert_eq!(read(4, "@($null)").engine_pids, Some(Vec::new()), "a null instance is skipped");
-            assert_eq!(read(4, "throw 'unreadable'").engine_pids, None, "a failed read is unread, never an empty list");
-            assert_eq!(read(3, one).engine_pids, Some(Vec::new()), "a task that is not running has no instance read");
+            assert_eq!(
+                read(4, one).engine_pids,
+                Some(vec![30]),
+                "one instance is a list of one, never a bare number"
+            );
+            assert_eq!(
+                read(
+                    4,
+                    "@([pscustomobject]@{EnginePID=30},[pscustomobject]@{EnginePID=31})"
+                )
+                .engine_pids,
+                Some(vec![30, 31])
+            );
+            assert_eq!(
+                read(4, "@()").engine_pids,
+                Some(Vec::new()),
+                "no instance is an empty list, never null"
+            );
+            assert_eq!(
+                read(4, "@($null)").engine_pids,
+                Some(Vec::new()),
+                "a null instance is skipped"
+            );
+            assert_eq!(
+                read(4, "throw 'unreadable'").engine_pids,
+                None,
+                "a failed read is unread, never an empty list"
+            );
+            assert_eq!(
+                read(3, one).engine_pids,
+                Some(Vec::new()),
+                "a task that is not running has no instance read"
+            );
         }
 
         #[test]
         fn only_an_identity_that_was_read_is_kept() {
             let cell = OnceLock::new();
-            assert_eq!(kept_identity(&cell, || Err("timed out".into())).err().as_deref(), Some("timed out"));
-            assert!(cell.get().is_none(), "a failed read is not kept, so the next call reads again");
-            let fixture = || Ok(Identity { username: "Fixture".into(), sid: "S-1-5-21-1-2-3-1001".into() });
-            assert_eq!(kept_identity(&cell, fixture).unwrap().sid, "S-1-5-21-1-2-3-1001");
-            let unread = || -> Result<Identity, String> { panic!("a kept identity is not read again") };
+            assert_eq!(
+                kept_identity(&cell, || Err("timed out".into()))
+                    .err()
+                    .as_deref(),
+                Some("timed out")
+            );
+            assert!(
+                cell.get().is_none(),
+                "a failed read is not kept, so the next call reads again"
+            );
+            let fixture = || {
+                Ok(Identity {
+                    username: "Fixture".into(),
+                    sid: "S-1-5-21-1-2-3-1001".into(),
+                })
+            };
+            assert_eq!(
+                kept_identity(&cell, fixture).unwrap().sid,
+                "S-1-5-21-1-2-3-1001"
+            );
+            let unread =
+                || -> Result<Identity, String> { panic!("a kept identity is not read again") };
             assert_eq!(kept_identity(&cell, unread).unwrap().username, "Fixture");
         }
     }

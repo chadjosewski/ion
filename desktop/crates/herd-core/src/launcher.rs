@@ -124,7 +124,6 @@ pub(crate) fn dispatch(extensions: &Extensions) -> Option<i32> {
             launcher_event(Level::ERROR, "Could not open the autostart engine log.");
             return Some(1);
         }
-
     };
     if mode == Mode::AcknowledgePolicyStop {
         let cleared = stop_record::record_path(&root).and_then(|path| stop_record::clear_at(&path));
@@ -226,9 +225,12 @@ where
             .await?
         {
             Ok(verdict) => verdict,
-            Err(_) => return Some(Verdict::Refused(crate::launch_policy::Decision::refuse(
-                "Launch policy checking did not finish within the re-check window. Try again."
-            ).transient())),
+            Err(_) => return Some(Verdict::Refused(
+                crate::launch_policy::Decision::refuse(
+                    "Launch policy checking did not finish within the re-check window. Try again.",
+                )
+                .transient(),
+            )),
         };
         match verdict {
             Verdict::Refused(decision)
@@ -279,8 +281,7 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
     // Runs on the thread that blocks on this launcher, before any task exists,
     // so the event's short retry wait holds up no runtime worker.
     #[cfg(windows)]
-    let _stop_request =
-        windows_stop_request(crate::launcher_stop::current_event_name(), &stop_tx);
+    let _stop_request = windows_stop_request(crate::launcher_stop::current_event_name(), &stop_tx);
     #[cfg(not(unix))]
     let _keep_stop_channel = stop_tx;
 
@@ -298,7 +299,10 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
         if !retry_allowed(completed, limit, code, *stop.borrow()) {
             break code;
         }
-        launcher_event(Level::INFO, "Launcher will retry after the engine attempt ended.");
+        launcher_event(
+            Level::INFO,
+            "Launcher will retry after the engine attempt ended.",
+        );
         if cancellable(
             &mut stop,
             tokio::time::sleep(std::time::Duration::from_secs(60)),
@@ -342,7 +346,9 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
     use crate::engine::{ActiveEngine, InferenceEngine};
     use crate::launch_policy::machine_policy;
     use crate::launch_policy::pipeline::{Request, Verdict};
-    use crate::launch_policy::stop_record::{launch_fingerprint, read_at, record_path, write_at, RECORD_VERSION};
+    use crate::launch_policy::stop_record::{
+        launch_fingerprint, read_at, record_path, write_at, RECORD_VERSION,
+    };
     use crate::launch_policy::watch::start_watches;
     use crate::launch_policy::Purpose;
     use std::process::Stdio;
@@ -447,7 +453,10 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         return 0;
     }
     if occupied == Some(true) {
-        launcher_event(Level::WARN, "Launch refused because the preset endpoint is already in use.");
+        launcher_event(
+            Level::WARN,
+            "Launch refused because the preset endpoint is already in use.",
+        );
         return 1;
     }
     let build_config = config.clone();
@@ -457,7 +466,14 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         tokio::time::timeout(
             Duration::from_secs(30),
             tokio::task::spawn_blocking(move || {
-                ActiveEngine::resolve_launch(&build_config, ResolveOptions { mode: ResolveMode::Start, want_grammar, root: build_root })
+                ActiveEngine::resolve_launch(
+                    &build_config,
+                    ResolveOptions {
+                        mode: ResolveMode::Start,
+                        want_grammar,
+                        root: build_root,
+                    },
+                )
             }),
         )
         .await
@@ -473,14 +489,24 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
     };
     // A launch that was stopped by policy stays refused until the stop is
     // acknowledged. It is compared as configured, without proposals.
-    let fp = launch_fingerprint(&assemble(&resolved).record, &config.extensions, &resolved.settings_extensions);
-    let record = record_path(root).map_err(|e| e.to_string()).and_then(|p| read_at(&p));
+    let fp = launch_fingerprint(
+        &assemble(&resolved).record,
+        &config.extensions,
+        &resolved.settings_extensions,
+    );
+    let record = record_path(root)
+        .map_err(|e| e.to_string())
+        .and_then(|p| read_at(&p));
     if let Some(code) = latch_step(record, &fp) {
         return code;
     }
     let crash = crate::launch_policy::crash::Session::begin();
     let latest = std::sync::Mutex::new(Arc::clone(&resolved));
-    let request = Request { config, purpose: Purpose::Start, replacing: None };
+    let request = Request {
+        config,
+        purpose: Purpose::Start,
+        replacing: None,
+    };
     let mut first = true;
     // The check that refused the latest attempt, for the refusal record.
     let refused_at = std::sync::Mutex::new(RefusalStage::Admission);
@@ -547,7 +573,11 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
         }
     };
     let resolved = latest.into_inner().unwrap_or_else(|e| e.into_inner());
-    let fp = launch_fingerprint(&assemble(&resolved).record, &request.config.extensions, &resolved.settings_extensions);
+    let fp = launch_fingerprint(
+        &assemble(&resolved).record,
+        &request.config.extensions,
+        &resolved.settings_extensions,
+    );
     logging::launch_arguments(Component::Launcher, None, &admitted.launch().record.args);
     let (stdout, stderr) = match (log.try_clone(), log.try_clone()) {
         (Ok(stdout), Ok(stderr)) => (stdout, stderr),
@@ -556,7 +586,11 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
             return 1;
         }
     };
-    admitted.set_stdio(Some(Stdio::null()), Stdio::from(stdout), Stdio::from(stderr));
+    admitted.set_stdio(
+        Some(Stdio::null()),
+        Stdio::from(stdout),
+        Stdio::from(stderr),
+    );
     let launch = admitted.launch();
     let decision = admitted.decision().clone();
     // Do not cancel an in-flight native spawn: receive the retained child and
@@ -581,7 +615,12 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
     // Each watch runs from here until the engine has ended.
     let id = next_server_id();
     let mut watches = start_watches(ext, id, child.id(), launch, decision);
-    logging::event(Level::INFO, Component::Launcher, "Engine started.", Some(id));
+    logging::event(
+        Level::INFO,
+        Component::Launcher,
+        "Engine started.",
+        Some(id),
+    );
     let (code, reason) = wait_for_engine(&mut child, stop, id, watches.as_mut()).await;
     child.finish().await;
     if let Some(reason) = reason {
@@ -591,7 +630,10 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
             stopped_at: chrono::Utc::now().to_rfc3339(),
             reason,
         };
-        if record_path(root).and_then(|path| write_at(&path, &stopped)).is_err() {
+        if record_path(root)
+            .and_then(|path| write_at(&path, &stopped))
+            .is_err()
+        {
             launcher_event(Level::ERROR, "Could not record the policy stop.");
         }
     }
@@ -616,10 +658,12 @@ async fn admit_for_boot_staged(
     };
     let deadline = boot_deadline.min(tokio::time::Instant::now() + PROVIDER_TIMEOUT);
     match admit_staged(ext, resolved, request, deadline).await {
-        (Verdict::Admitted(admitted), stage) => match lifecycle::prepare(ext, admitted, deadline).await {
-            Ok(prepared) => (Verdict::Admitted(prepared), stage),
-            Err(reason) => (Verdict::Refused(reason), RefusalStage::Start),
-        },
+        (Verdict::Admitted(admitted), stage) => {
+            match lifecycle::prepare(ext, admitted, deadline).await {
+                Ok(prepared) => (Verdict::Admitted(prepared), stage),
+                Err(reason) => (Verdict::Refused(reason), RefusalStage::Start),
+            }
+        }
         other => other,
     }
 }
@@ -641,7 +685,10 @@ async fn machine_policy_step(
             Some(EXIT_REFUSED)
         }
         Some(Err(_)) => {
-            launcher_event(Level::ERROR, "Could not read this computer's launch policy in time.");
+            launcher_event(
+                Level::ERROR,
+                "Could not read this computer's launch policy in time.",
+            );
             launch_refused(RefusalStage::MachinePolicy, None);
             Some(EXIT_REFUSED)
         }
@@ -652,10 +699,7 @@ async fn machine_policy_step(
 /// the record as `read_at` returned it: `EXIT_REFUSED`, with the reason
 /// logged, when the record stopped this launch or cannot be read; None to go
 /// on.
-fn latch_step(
-    record: Result<Option<PolicyStop>, String>,
-    fingerprint: &str,
-) -> Option<i32> {
+fn latch_step(record: Result<Option<PolicyStop>, String>, fingerprint: &str) -> Option<i32> {
     stop_refusal(record, fingerprint)?;
     launcher_event(Level::WARN, "Launch refused by the policy stop record.");
     launch_refused(RefusalStage::PolicyStop, None);
@@ -698,8 +742,10 @@ fn files_available(root: &DataRoot, model: &str) -> Option<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let settings = crate::commands::settings::get_settings_sync(root).ok()?;
-        let binary =
-            crate::engine::llamacpp::find_llama_server(root, settings.llama_server_path.as_deref())?;
+        let binary = crate::engine::llamacpp::find_llama_server(
+            root,
+            settings.llama_server_path.as_deref(),
+        )?;
         (binary.is_file() && Path::new(model).is_file()).then_some(())
     }
 }
@@ -720,17 +766,28 @@ async fn wait_for_engine(
         Exited(io::Result<std::process::ExitStatus>),
         Policy(WatchStop),
     }
-    let warning = |_| logging::event(Level::WARN, Component::Launcher, "Launch policy watch reported a diagnostic.", Some(id));
-    let policy_stop = || logging::event(Level::WARN, Component::Launcher, "Engine stopped by launch policy.", Some(id));
+    let warning = |_| {
+        logging::event(
+            Level::WARN,
+            Component::Launcher,
+            "Launch policy watch reported a diagnostic.",
+            Some(id),
+        )
+    };
+    let policy_stop = || {
+        logging::event(
+            Level::WARN,
+            Component::Launcher,
+            "Engine stopped by launch policy.",
+            Some(id),
+        )
+    };
     let end = watches.as_ref().map(|watches| watches.end_signal());
     let ended = {
         // Never ready without watches, nor once every watch has ended quietly.
         let policy_stop = async {
             match watches.as_deref_mut() {
-                Some(watches) => match watches
-                    .next_stop_with_warnings(warning)
-                    .await
-                {
+                Some(watches) => match watches.next_stop_with_warnings(warning).await {
                     Some(stop) => stop,
                     None => std::future::pending().await,
                 },
@@ -764,9 +821,10 @@ async fn wait_for_engine(
             let signal: Option<i32> = None;
             logging::engine_exit(Component::Launcher, Some(id), status.code(), signal);
             // A stop a watch had already asked for still stops this launch.
-            if let Some(reason) = watches.as_deref_mut().and_then(|watch| {
-                watch.try_requested_stop(warning)
-            }) {
+            if let Some(reason) = watches
+                .as_deref_mut()
+                .and_then(|watch| watch.try_requested_stop(warning))
+            {
                 policy_stop();
                 return (EXIT_POLICY_STOP, Some(reason));
             }
@@ -775,8 +833,17 @@ async fn wait_for_engine(
         Ended::Exited(Err(_)) => {
             launcher_event(Level::ERROR, "Could not read the engine exit status.");
             let reason = watches.and_then(|watch| watch.try_requested_stop(warning));
-            if reason.is_some() { policy_stop(); }
-            (if reason.is_some() { EXIT_POLICY_STOP } else { 1 }, reason)
+            if reason.is_some() {
+                policy_stop();
+            }
+            (
+                if reason.is_some() {
+                    EXIT_POLICY_STOP
+                } else {
+                    1
+                },
+                reason,
+            )
         }
         Ended::Stopped => (0, None),
         Ended::Policy(stop) => {
@@ -813,8 +880,10 @@ mod tests {
     use crate::commands::models::test_dirs::TempDir;
     use crate::launch_policy::pipeline::Admitted;
     use crate::launch_policy::watch::start_watches;
+    use crate::launch_policy::{
+        Decision, LaunchView, Provider, RuntimeWatch, WatchContext, WatchEnd,
+    };
     use crate::logging::tests::{test_events, test_logs};
-    use crate::launch_policy::{Decision, LaunchView, Provider, RuntimeWatch, WatchContext, WatchEnd};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -899,10 +968,26 @@ mod tests {
 
     #[test]
     fn engine_exits_map_to_one_and_policy_codes_are_never_retried() {
-        for code in [Some(1), Some(2), Some(4), Some(5), Some(6), Some(7), Some(23), Some(-1073741819), None] { assert_eq!(engine_exit_code(code), 1, "{code:?}"); }
+        for code in [
+            Some(1),
+            Some(2),
+            Some(4),
+            Some(5),
+            Some(6),
+            Some(7),
+            Some(23),
+            Some(-1073741819),
+            None,
+        ] {
+            assert_eq!(engine_exit_code(code), 1, "{code:?}");
+        }
         assert_eq!(engine_exit_code(Some(0)), 0);
-        for code in [1, 3, 9, -1] { assert!(retry_allowed(1, 4, code, false)); }
-        for code in [0, 2, 4, 5, 6, 7] { assert!(!retry_allowed(1, 4, code, false), "{code}"); }
+        for code in [1, 3, 9, -1] {
+            assert!(retry_allowed(1, 4, code, false));
+        }
+        for code in [0, 2, 4, 5, 6, 7] {
+            assert!(!retry_allowed(1, 4, code, false), "{code}");
+        }
     }
 
     #[tokio::test]
@@ -914,16 +999,38 @@ mod tests {
         let _logs = test_logs(dir.path());
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let mut attempts = 0;
-        let verdict = admit_with_recheck(&mut stop, Duration::from_millis(300), Duration::from_millis(50),
-            |_| { attempts += 1; async { Verdict::Refused(Decision::refuse("Not now.").transient()) } }).await;
-        assert!(matches!(verdict, Some(Verdict::Refused(d)) if d.transient) && (2..=7).contains(&attempts), "{attempts}");   // 7 on an idle machine; at least one re-check
+        let verdict = admit_with_recheck(
+            &mut stop,
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            |_| {
+                attempts += 1;
+                async { Verdict::Refused(Decision::refuse("Not now.").transient()) }
+            },
+        )
+        .await;
+        assert!(
+            matches!(verdict, Some(Verdict::Refused(d)) if d.transient)
+                && (2..=7).contains(&attempts),
+            "{attempts}"
+        ); // 7 on an idle machine; at least one re-check
         assert_eq!(messages(dir.path()), ["Launch is temporarily refused."]);
-        assert_eq!(test_events(dir.path())[0]["fields"],
-            serde_json::json!({"stage": "admission", "extension": false, "transient": true, "sources": []}));
+        assert_eq!(
+            test_events(dir.path())[0]["fields"],
+            serde_json::json!({"stage": "admission", "extension": false, "transient": true, "sources": []})
+        );
         assert!(!format!("{:?}", test_events(dir.path())).contains("Not now."));
         let mut hard = 0;
-        let verdict = admit_with_recheck(&mut stop, Duration::from_secs(5), Duration::from_millis(50),
-            |_| { hard += 1; async { Verdict::Refused(Decision::refuse("No.")) } }).await;
+        let verdict = admit_with_recheck(
+            &mut stop,
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+            |_| {
+                hard += 1;
+                async { Verdict::Refused(Decision::refuse("No.")) }
+            },
+        )
+        .await;
         assert!(matches!(verdict, Some(Verdict::Refused(_))) && hard == 1);
     }
 
@@ -931,17 +1038,28 @@ mod tests {
     async fn a_pending_admission_cannot_overrun_the_recheck_window() {
         use crate::launch_policy::pipeline::Verdict;
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
-        let outcome = tokio::time::timeout(Duration::from_secs(1), admit_with_recheck(
-            &mut stop, Duration::from_millis(30), Duration::from_millis(5),
-            |_| std::future::pending::<Verdict>(),
-        )).await.expect("the admission overran its re-check window");
-        assert!(matches!(outcome, Some(Verdict::Refused(d)) if d.transient && d.validate().is_ok()));
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(1),
+            admit_with_recheck(
+                &mut stop,
+                Duration::from_millis(30),
+                Duration::from_millis(5),
+                |_| std::future::pending::<Verdict>(),
+            ),
+        )
+        .await
+        .expect("the admission overran its re-check window");
+        assert!(
+            matches!(outcome, Some(Verdict::Refused(d)) if d.transient && d.validate().is_ok())
+        );
     }
 
     #[tokio::test]
     async fn transient_preparation_repeats_full_admission_under_one_boot_deadline() {
-        use crate::launch_policy::{Admission, EngineProcess, LaunchEnd, LaunchLifecycle, PreparedStart, Purpose};
         use crate::launch_policy::pipeline::{Request, Verdict};
+        use crate::launch_policy::{
+            Admission, EngineProcess, LaunchEnd, LaunchLifecycle, PreparedStart, Purpose,
+        };
         use std::sync::Mutex;
         use std::time::Instant;
         struct Retry {
@@ -1015,7 +1133,10 @@ mod tests {
                         deadline,
                     )
                     .await;
-                    stages.lock().unwrap().push((matches!(verdict, Verdict::Refused(_)), stage));
+                    stages
+                        .lock()
+                        .unwrap()
+                        .push((matches!(verdict, Verdict::Refused(_)), stage));
                     verdict
                 }
             },
@@ -1025,8 +1146,16 @@ mod tests {
         // The lifecycle provider's prepare refusal is a Start refusal, as the
         // desktop's lifecycle::start reports it.
         let stages = stages.lock().unwrap();
-        assert!(matches!(stages[0], (true, RefusalStage::Start)), "{:?}", stages[0]);
-        assert!(matches!(stages[1], (false, RefusalStage::Admission)), "{:?}", stages[1]);
+        assert!(
+            matches!(stages[0], (true, RefusalStage::Start)),
+            "{:?}",
+            stages[0]
+        );
+        assert!(
+            matches!(stages[1], (false, RefusalStage::Admission)),
+            "{:?}",
+            stages[1]
+        );
         assert_eq!(*retry.admissions.lock().unwrap(), 2);
         let visits = retry.visits.lock().unwrap();
         assert_eq!(visits.len(), 2);
@@ -1040,19 +1169,34 @@ mod tests {
         use crate::launch_policy::Decision;
         use std::time::Duration;
         let (tx, mut stop) = tokio::sync::watch::channel(false);
-        tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(100)).await; let _ = tx.send(true); });
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tx.send(true);
+        });
         let started = std::time::Instant::now();
-        let verdict = admit_with_recheck(&mut stop, Duration::from_secs(120), Duration::from_secs(10),
-            |_| async { Verdict::Refused(Decision::refuse("Not now.").transient()) }).await;
+        let verdict = admit_with_recheck(
+            &mut stop,
+            Duration::from_secs(120),
+            Duration::from_secs(10),
+            |_| async { Verdict::Refused(Decision::refuse("Not now.").transient()) },
+        )
+        .await;
         assert!(verdict.is_none() && started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
     async fn the_machine_policy_refuses_before_the_preset_is_read() {
-        fn refusing(_: &std::collections::BTreeSet<String>) -> Option<crate::launch_policy::Decision> {
-            Some(crate::launch_policy::decision::missing_extension("example.other"))
+        fn refusing(
+            _: &std::collections::BTreeSet<String>,
+        ) -> Option<crate::launch_policy::Decision> {
+            Some(crate::launch_policy::decision::missing_extension(
+                "example.other",
+            ))
         }
-        let ext = Extensions { machine_policy: Some(refusing), ..Extensions::none() };
+        let ext = Extensions {
+            machine_policy: Some(refusing),
+            ..Extensions::none()
+        };
         let dir = TempDir::new("launcher-machine-policy");
         let _logs = test_logs(dir.path());
         let path = dir.path().join("autostart.log");
@@ -1061,10 +1205,25 @@ mod tests {
         // No preset has this id, so a launcher that read the presets first
         // would exit 2.
         let root = crate::paths::root_tests::fixed(dir.path());
-        let code = serve(&root, "conformance-no-such-preset".into(), &log, &mut stop, &ext).await;
+        let code = serve(
+            &root,
+            "conformance-no-such-preset".into(),
+            &log,
+            &mut stop,
+            &ext,
+        )
+        .await;
         assert_eq!(code, EXIT_REFUSED);
-        assert_eq!(messages(dir.path()), ["Launcher started.", "Launch refused."]);
-        assert_eq!(refusals(dir.path()), [serde_json::json!({"stage": "machine_policy", "extension": false, "transient": false, "sources": []})]);
+        assert_eq!(
+            messages(dir.path()),
+            ["Launcher started.", "Launch refused."]
+        );
+        assert_eq!(
+            refusals(dir.path()),
+            [
+                serde_json::json!({"stage": "machine_policy", "extension": false, "transient": false, "sources": []})
+            ]
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
         assert!(!format!("{:?}", test_events(dir.path())).contains("example.other"));
     }
@@ -1073,23 +1232,58 @@ mod tests {
     async fn a_provider_that_failed_registration_is_reported_before_the_machine_policy() {
         use crate::launch_policy::{Admission, Decision, LaunchView, Provider, SURFACE_VERSION};
         struct TooNew;
-        impl Provider for TooNew { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { SURFACE_VERSION + 1 } }
-        impl Admission for TooNew { fn decide(&self, _: &LaunchView) -> Decision { Decision::admit() } }
-        fn requires(present: &std::collections::BTreeSet<String>) -> Option<Decision> {
-            (!present.contains("example.policy")).then(|| crate::launch_policy::decision::missing_extension("example.policy"))
+        impl Provider for TooNew {
+            fn extension_id(&self) -> &str {
+                "example.policy"
+            }
+            fn surface_version(&self) -> u32 {
+                SURFACE_VERSION + 1
+            }
         }
-        let ext = Extensions { machine_policy: Some(requires), ..Extensions::none().with_admission(std::sync::Arc::new(TooNew)) };
+        impl Admission for TooNew {
+            fn decide(&self, _: &LaunchView) -> Decision {
+                Decision::admit()
+            }
+        }
+        fn requires(present: &std::collections::BTreeSet<String>) -> Option<Decision> {
+            (!present.contains("example.policy"))
+                .then(|| crate::launch_policy::decision::missing_extension("example.policy"))
+        }
+        let ext = Extensions {
+            machine_policy: Some(requires),
+            ..Extensions::none().with_admission(std::sync::Arc::new(TooNew))
+        };
         let dir = TempDir::new("launcher-registration-first");
         let _logs = test_logs(dir.path());
         let path = dir.path().join("autostart.log");
         let log = File::create(&path).unwrap();
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let root = crate::paths::root_tests::fixed(dir.path());
-        assert_eq!(serve(&root, "conformance-no-such-preset".into(), &log, &mut stop, &ext).await, EXIT_REFUSED);
-        assert_eq!(messages(dir.path()), [
-            "Launcher started.", "Launch policy provider registration failed.", "Launch refused.",
-        ]);
-        assert_eq!(refusals(dir.path()), [serde_json::json!({"stage": "registration", "extension": false, "transient": false, "sources": []})]);
+        assert_eq!(
+            serve(
+                &root,
+                "conformance-no-such-preset".into(),
+                &log,
+                &mut stop,
+                &ext
+            )
+            .await,
+            EXIT_REFUSED
+        );
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Launcher started.",
+                "Launch policy provider registration failed.",
+                "Launch refused.",
+            ]
+        );
+        assert_eq!(
+            refusals(dir.path()),
+            [
+                serde_json::json!({"stage": "registration", "extension": false, "transient": false, "sources": []})
+            ]
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
     }
 
@@ -1128,15 +1322,32 @@ mod tests {
     fn the_latch_refuses_the_stopped_launch_and_an_unreadable_record() {
         let dir = TempDir::new("launcher-latch");
         let _logs = test_logs(dir.path());
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(), stopped_at: "2026-11-13T10:00:00Z".into(), reason: StopReason::new("Example stop.") };
+        let stop = PolicyStop {
+            version: 1,
+            fingerprint: "00ff".into(),
+            stopped_at: "2026-11-13T10:00:00Z".into(),
+            reason: StopReason::new("Example stop."),
+        };
         assert_eq!(latch_step(Ok(Some(stop.clone())), "00ff"), Some(6));
-        assert_eq!(latch_step(Ok(Some(stop)), "0100"), None, "another launch goes on");
+        assert_eq!(
+            latch_step(Ok(Some(stop)), "0100"),
+            None,
+            "another launch goes on"
+        );
         assert_eq!(latch_step(Ok(None), "00ff"), None);
-        assert_eq!(latch_step(Err("the policy stop record cannot be read".into()), "00ff"), Some(6));
-        assert_eq!(messages(dir.path()), [
-            "Launch refused by the policy stop record.", "Launch refused.",
-            "Launch refused by the policy stop record.", "Launch refused.",
-        ]);
+        assert_eq!(
+            latch_step(Err("the policy stop record cannot be read".into()), "00ff"),
+            Some(6)
+        );
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Launch refused by the policy stop record.",
+                "Launch refused.",
+                "Launch refused by the policy stop record.",
+                "Launch refused.",
+            ]
+        );
         let latched = serde_json::json!({"stage": "policy_stop", "extension": false, "transient": false, "sources": []});
         assert_eq!(refusals(dir.path()), [latched.clone(), latched]);
         assert!(!format!("{:?}", test_events(dir.path())).contains("Example stop."));
@@ -1148,11 +1359,21 @@ mod tests {
         let dir = TempDir::new("launcher-stop-time");
         let _logs = test_logs(dir.path());
         let record = dir.path().join("policy-stop.json");
-        let stop = PolicyStop { version: 1, fingerprint: "00ff".into(),
-            stopped_at: "2026\n[herd] Engine started; launcher owns its lifetime.\u{202e}".into(), reason: StopReason::new("Example stop.") };
+        let stop = PolicyStop {
+            version: 1,
+            fingerprint: "00ff".into(),
+            stopped_at: "2026\n[herd] Engine started; launcher owns its lifetime.\u{202e}".into(),
+            reason: StopReason::new("Example stop."),
+        };
         write_at(&record, &stop).unwrap();
         assert_eq!(latch_step(read_at(&record), "00ff"), Some(EXIT_REFUSED));
-        assert_eq!(messages(dir.path()), ["Launch refused by the policy stop record.", "Launch refused."]);
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Launch refused by the policy stop record.",
+                "Launch refused."
+            ]
+        );
         assert!(!format!("{:?}", test_events(dir.path())).contains("Engine started"));
     }
 
@@ -1162,54 +1383,130 @@ mod tests {
             std::thread::sleep(Duration::from_secs(1));
             None
         }
-        let ext = Extensions { machine_policy: Some(hangs), ..Extensions::none() };
+        let ext = Extensions {
+            machine_policy: Some(hangs),
+            ..Extensions::none()
+        };
         let dir = TempDir::new("launcher-policy-timeout");
         let _logs = test_logs(dir.path());
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
-        assert_eq!(machine_policy_step(&ext, &mut stop, Duration::from_millis(50)).await, Some(EXIT_REFUSED));
-        assert_eq!(messages(dir.path()), ["Could not read this computer's launch policy in time.", "Launch refused."]);
-        assert_eq!(refusals(dir.path()), [serde_json::json!({"stage": "machine_policy", "extension": false, "transient": false, "sources": []})]);
+        assert_eq!(
+            machine_policy_step(&ext, &mut stop, Duration::from_millis(50)).await,
+            Some(EXIT_REFUSED)
+        );
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Could not read this computer's launch policy in time.",
+                "Launch refused."
+            ]
+        );
+        assert_eq!(
+            refusals(dir.path()),
+            [
+                serde_json::json!({"stage": "machine_policy", "extension": false, "transient": false, "sources": []})
+            ]
+        );
     }
 
     /// The key check refuses a remote launch as `serve` admits it, with the
     /// binary's option list; its typed error detail excludes key values.
-    #[cfg(not(target_os = "macos"))]   // MLX serves only on loopback, so it has no key check
+    #[cfg(not(target_os = "macos"))] // MLX serves only on loopback, so it has no key check
     #[tokio::test]
     async fn a_failed_key_check_has_one_line_without_a_glued_key() {
         use crate::launch_policy::pipeline::{Request, Verdict};
         let mut wrong = Vec::new();
-        for (extra, shown, hidden) in [("--api-keysk-example", "does not accept --api-key….", &["sk-example", "keysk"][..]),
-            ("--example\n[herd] Engine started; launcher owns its lifetime.", "does not accept --example….", &[]),
+        for (extra, shown, hidden) in [
+            (
+                "--api-keysk-example",
+                "does not accept --api-key….",
+                &["sk-example", "keysk"][..],
+            ),
+            (
+                "--example\n[herd] Engine started; launcher owns its lifetime.",
+                "does not accept --example….",
+                &[],
+            ),
             // URL user information is redacted before anything is cut.
-            ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
-            ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
-            ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
+            (
+                "--model-url:https://u:p@h.invalid/m.gguf",
+                "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.",
+                &["u:p@"],
+            ),
+            (
+                "--hf-repohttps://u:p@h",
+                "does not accept --hf-repohttps://[redacted]@h.",
+                &["u:p@"],
+            ),
+            (
+                "-xhttps://u:p@h",
+                "does not accept -xhttps://[redacted]@h.",
+                &["u:p@"],
+            ),
             // Also when the user information holds '=', as base64 padding does.
-            ("--model-url:https://u:p=@h.invalid/m", "does not accept --model-url:https://[redacted]@h.invalid/m.", &["//u", "u:p"]),
-            ("-xhttps://u:dG9r==@h", "does not accept -xhttps://[redacted]@h.", &["//u", "dG9r"]),
-            ("--hf-repohttps://u=x:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["//u", "x:p"]),
+            (
+                "--model-url:https://u:p=@h.invalid/m",
+                "does not accept --model-url:https://[redacted]@h.invalid/m.",
+                &["//u", "u:p"],
+            ),
+            (
+                "-xhttps://u:dG9r==@h",
+                "does not accept -xhttps://[redacted]@h.",
+                &["//u", "dG9r"],
+            ),
+            (
+                "--hf-repohttps://u=x:p@h",
+                "does not accept --hf-repohttps://[redacted]@h.",
+                &["//u", "x:p"],
+            ),
             // So does one with a bidirectional, zero-width or line separator character.
             ("--x\u{202e}y", "does not accept --x….", &["\u{202e}"]),
             ("--x\u{200b}y", "does not accept --x….", &["\u{200b}"]),
             ("--x\u{2028}y", "does not accept --x….", &["\u{2028}"]),
-            ("--\u{202e}yek-ipa--", "does not accept --….", &["\u{202e}", "yek-ipa"])] {
+            (
+                "--\u{202e}yek-ipa--",
+                "does not accept --….",
+                &["\u{202e}", "yek-ipa"],
+            ),
+        ] {
             let mut resolved = crate::engine::launch::test_resolved();
-            resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).map(Arc::new);
+            resolved.grammar = crate::engine::option_grammar::OptionGrammar::from_help(
+                include_str!("engine/fixtures/llama-server-help-master.txt"),
+            )
+            .map(Arc::new);
             resolved.groups[0].words[3] = "0.0.0.0".into();
             resolved.groups[2].words = vec![extra.into()];
             resolved.key = crate::engine::launch::KeyPlan::None;
             let mut config = LaunchView::for_test().config;
             config.host = "0.0.0.0".into();
-            let request = Request { config, purpose: crate::launch_policy::Purpose::Start, replacing: None };
+            let request = Request {
+                config,
+                purpose: crate::launch_policy::Purpose::Start,
+                replacing: None,
+            };
             let deadline = tokio::time::Instant::now() + crate::launch_policy::PROVIDER_TIMEOUT;
-            let Verdict::Failed(error) = crate::launch_policy::pipeline::admit_by(&Extensions::none().without_machine_policy(), Arc::new(resolved), request, deadline).await else {
+            let Verdict::Failed(error) = crate::launch_policy::pipeline::admit_by(
+                &Extensions::none().without_machine_policy(),
+                Arc::new(resolved),
+                request,
+                deadline,
+            )
+            .await
+            else {
                 panic!("the key check refuses {extra:?}");
             };
             let line = error.detail();
             // No character Rust's `{:?}` would escape, quotes and backslashes aside.
-            let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
+            let raw =
+                |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
             let one_line = line.lines().count() == 1 && !line.chars().any(raw);
-            if !one_line || !line.contains(shown) || ["sk-example", "keysk"].iter().chain(hidden).any(|value| line.contains(value)) {
+            if !one_line
+                || !line.contains(shown)
+                || ["sk-example", "keysk"]
+                    .iter()
+                    .chain(hidden)
+                    .any(|value| line.contains(value))
+            {
                 wrong.push(line);
             }
         }
@@ -1224,19 +1521,26 @@ mod tests {
 
     #[test]
     fn acknowledging_a_policy_stop_is_its_own_exact_mode() {
-        assert_eq!(args(&["--acknowledge-policy-stop"]), Mode::AcknowledgePolicyStop);
+        assert_eq!(
+            args(&["--acknowledge-policy-stop"]),
+            Mode::AcknowledgePolicyStop
+        );
         assert_eq!(args(&["--acknowledge-policy-stop", "p1"]), Mode::Invalid);
     }
     /// Invoked as a separate process by the Windows arm below; a normal test run does nothing.
     #[test]
     fn wait_fixture() {
-        if std::env::var("HERD_LAUNCHER_TEST_ROLE").as_deref() == Ok("wait") { std::thread::sleep(Duration::from_secs(30)); }
+        if std::env::var("HERD_LAUNCHER_TEST_ROLE").as_deref() == Ok("wait") {
+            std::thread::sleep(Duration::from_secs(30));
+        }
     }
     const ENGINE_CANARY: &str = "[herd] raw engine HF_TOKEN=fixture-canary";
 
     #[test]
     fn engine_output_fixture() {
-        let Ok(role) = std::env::var("HERD_LAUNCHER_TEST_ROLE") else { return };
+        let Ok(role) = std::env::var("HERD_LAUNCHER_TEST_ROLE") else {
+            return;
+        };
         println!("{ENGINE_CANARY}");
         #[cfg(unix)]
         if role == "signal" {
@@ -1254,10 +1558,16 @@ mod tests {
         let dir = TempDir::new("fr13-launcher-engine-outcomes");
         let diagnostics = dir.path().join("diagnostics");
         let _logs = test_logs(&diagnostics);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let log = open_log(dir.path(), LOG_LIMIT).unwrap();
         #[cfg(unix)]
-        let cases = [("exit23", "exit_code", 23), ("signal", "signal", libc::SIGTERM)];
+        let cases = [
+            ("exit23", "exit_code", 23),
+            ("signal", "signal", libc::SIGTERM),
+        ];
         #[cfg(not(unix))]
         let cases = [("exit23", "exit_code", 23)];
         for (index, (role, field, value)) in cases.into_iter().enumerate() {
@@ -1265,19 +1575,29 @@ mod tests {
                 let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
                 // More than one test thread keeps libtest's `test <name> ...`
                 // prefix off the canary line, whatever RUST_TEST_THREADS says.
-                command.args(["--exact", "launcher::tests::engine_output_fixture", "--nocapture", "--test-threads=2"])
+                command
+                    .args([
+                        "--exact",
+                        "launcher::tests::engine_output_fixture",
+                        "--nocapture",
+                        "--test-threads=2",
+                    ])
                     .env("HERD_LAUNCHER_TEST_ROLE", role)
                     .stdout(Stdio::from(log.try_clone().unwrap()))
                     .stderr(Stdio::from(log.try_clone().unwrap()));
                 crate::process::hide_console(command.as_std_mut());
                 let forks = crate::commands::server::FORKS.read().await;
-                let mut child = crate::process::spawn_engine(Admitted::for_test(command)).await.unwrap();
+                let mut child = crate::process::spawn_engine(Admitted::for_test(command))
+                    .await
+                    .unwrap();
                 drop(forks);
                 let (_tx, mut stop) = tokio::sync::watch::channel(false);
                 let result = tokio::time::timeout(
                     Duration::from_secs(10),
                     wait_for_engine(&mut child, &mut stop, 1, None),
-                ).await.unwrap();
+                )
+                .await
+                .unwrap();
                 assert_eq!(result.0, 1);
                 assert!(result.1.is_none());
                 assert!(child.try_wait().unwrap().is_some());
@@ -1290,7 +1610,13 @@ mod tests {
             assert!(!event.to_string().contains("fixture-canary"));
         }
         let engine_log = fs::read_to_string(dir.path().join("autostart.log")).unwrap();
-        assert_eq!(engine_log.lines().filter(|line| *line == ENGINE_CANARY).count(), cases.len());
+        assert_eq!(
+            engine_log
+                .lines()
+                .filter(|line| *line == ENGINE_CANARY)
+                .count(),
+            cases.len()
+        );
         // No record this run made reached the engine's file. The serve()
         // spawn path's engine-bytes-only check is the conformance script's.
         let entries = test_events(&diagnostics);
@@ -1332,7 +1658,10 @@ mod tests {
                 .await
                 .is_err()
         ); // not stopped
-        assert_eq!(messages(dir.path()), ["Graceful launcher stop is unavailable."]);
+        assert_eq!(
+            messages(dir.path()),
+            ["Graceful launcher stop is unavailable."]
+        );
         drop(tx);
     }
     #[cfg(windows)]
@@ -1350,7 +1679,7 @@ mod tests {
             Duration::from_secs(5),
             admit_with_recheck(
                 &mut stop,
-                    Duration::from_secs(60),
+                Duration::from_secs(60),
                 Duration::from_millis(50),
                 |_| std::future::pending::<Verdict>(),
             ),
@@ -1403,7 +1732,14 @@ mod tests {
     #[tokio::test]
     async fn a_watch_stop_kills_the_engine_and_exits_seven() {
         struct StopsAtOnce;
-        impl Provider for StopsAtOnce { fn extension_id(&self) -> &str { "example.watch" } fn surface_version(&self) -> u32 { 1 } }
+        impl Provider for StopsAtOnce {
+            fn extension_id(&self) -> &str {
+                "example.watch"
+            }
+            fn surface_version(&self) -> u32 {
+                1
+            }
+        }
         impl RuntimeWatch for StopsAtOnce {
             fn watch(&self, ctx: WatchContext) -> WatchEnd {
                 assert!(ctx.report_warning("Check the engine."));
@@ -1418,24 +1754,55 @@ mod tests {
         writeln!(log, "{ENGINE_CANARY}").unwrap();
         drop(log);
         #[cfg(unix)]
-        let cmd = { let mut c = tokio::process::Command::new("/bin/sleep"); c.arg("30"); c };
-        #[cfg(windows)]   // a real child, as process::windows::tests uses: on Windows this is the launcher's only kill path
-        let cmd = { let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
-            c.args(["--exact", "launcher::tests::wait_fixture", "--nocapture"]).env("HERD_LAUNCHER_TEST_ROLE", "wait").stdout(std::process::Stdio::null());
-            crate::process::hide_console(c.as_std_mut()); c };
-        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd)).await.unwrap();
+        let cmd = {
+            let mut c = tokio::process::Command::new("/bin/sleep");
+            c.arg("30");
+            c
+        };
+        #[cfg(windows)]
+        // a real child, as process::windows::tests uses: on Windows this is the launcher's only kill path
+        let cmd = {
+            let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "launcher::tests::wait_fixture", "--nocapture"])
+                .env("HERD_LAUNCHER_TEST_ROLE", "wait")
+                .stdout(std::process::Stdio::null());
+            crate::process::hide_console(c.as_std_mut());
+            c
+        };
+        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd))
+            .await
+            .unwrap();
         let ext = Extensions::none().with_watch(Arc::new(StopsAtOnce));
-        let mut watches = start_watches(&ext, 1, child.id(), Arc::new(LaunchView::for_test()), Decision::admit()).unwrap();
+        let mut watches = start_watches(
+            &ext,
+            1,
+            child.id(),
+            Arc::new(LaunchView::for_test()),
+            Decision::admit(),
+        )
+        .unwrap();
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let (code, reason) = wait_for_engine(&mut child, &mut stop, 1, Some(&mut watches)).await;
-        assert!(code == EXIT_POLICY_STOP && reason.is_some() && child.try_wait().unwrap().is_some());
+        assert!(
+            code == EXIT_POLICY_STOP && reason.is_some() && child.try_wait().unwrap().is_some()
+        );
         let contents = fs::read_to_string(dir.path().join("autostart.log")).unwrap();
         assert_eq!(contents.lines().collect::<Vec<_>>(), [ENGINE_CANARY]);
-        assert_eq!(messages(dir.path()), [
-            "Launch policy watch reported a diagnostic.", "Engine stopped by launch policy.",
-        ]);
+        assert_eq!(
+            messages(dir.path()),
+            [
+                "Launch policy watch reported a diagnostic.",
+                "Engine stopped by launch policy.",
+            ]
+        );
         let json = format!("{:?}", test_events(dir.path()));
-        for canary in ["example.watch", "Check the engine.", "Example stop.", "Injected", "fixture-canary"] {
+        for canary in [
+            "example.watch",
+            "Check the engine.",
+            "Example stop.",
+            "Injected",
+            "fixture-canary",
+        ] {
             assert!(!json.contains(canary));
         }
     }
@@ -1445,10 +1812,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     struct EndsAtOnce(&'static str);
     #[cfg(target_os = "linux")]
-    impl Provider for EndsAtOnce { fn extension_id(&self) -> &str { "example.watch" } fn surface_version(&self) -> u32 { 1 } }
+    impl Provider for EndsAtOnce {
+        fn extension_id(&self) -> &str {
+            "example.watch"
+        }
+        fn surface_version(&self) -> u32 {
+            1
+        }
+    }
     #[cfg(target_os = "linux")]
-    impl RuntimeWatch for EndsAtOnce { fn watch(&self, _: WatchContext) -> WatchEnd {
-        if self.0 == "stop" { WatchEnd::Stop(StopReason::new("Example stop.")) } else { WatchEnd::ServerEnded } } }
+    impl RuntimeWatch for EndsAtOnce {
+        fn watch(&self, _: WatchContext) -> WatchEnd {
+            if self.0 == "stop" {
+                WatchEnd::Stop(StopReason::new("Example stop."))
+            } else {
+                WatchEnd::ServerEnded
+            }
+        }
+    }
     /// An engine that exits with code 3 once its stdin closes, watched by
     /// `watch`, after the watch's end is queued. This thread blocks until
     /// then, so the runtime handles no event meanwhile: on Linux,
@@ -1456,19 +1837,37 @@ mod tests {
     #[cfg(target_os = "linux")]
     async fn exited_engine(watch: &'static str) -> (tokio::process::Child, WatchSet) {
         let mut cmd = tokio::process::Command::new("/bin/sh");
-        cmd.args(["-c", "read line; exit 3"]).stdin(std::process::Stdio::piped());
-        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd)).await.unwrap();
+        cmd.args(["-c", "read line; exit 3"])
+            .stdin(std::process::Stdio::piped());
+        let mut child = crate::process::spawn_engine(Admitted::for_test(cmd))
+            .await
+            .unwrap();
         let ext = Extensions::none().with_watch(Arc::new(EndsAtOnce(watch)));
-        let watches = start_watches(&ext, 1, child.id(), Arc::new(LaunchView::for_test()), Decision::admit()).unwrap();
+        let watches = start_watches(
+            &ext,
+            1,
+            child.id(),
+            Arc::new(LaunchView::for_test()),
+            Decision::admit(),
+        )
+        .unwrap();
         drop(child.stdin.take());
         let pid = child.id().unwrap();
         let started = std::time::Instant::now();
-        let zombie = || fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')));
+        let zombie = || {
+            fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.starts_with('Z'))
+            })
+        };
         while !zombie() {
-            assert!(started.elapsed() < Duration::from_secs(5), "the engine did not exit");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the engine did not exit"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(200));   // the watch thread queues its end meanwhile
+        std::thread::sleep(Duration::from_millis(200)); // the watch thread queues its end meanwhile
         (child, watches)
     }
     #[cfg(target_os = "linux")]
@@ -1499,9 +1898,15 @@ mod tests {
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let (code, reason) = wait_for_engine(&mut child, &mut stop, 1, Some(&mut watches)).await;
         let events = test_events(dir.path());
-        assert!(code == EXIT_POLICY_STOP && reason.is_some_and(|r| r.headline == "Example stop."), "{code}: {events:?}");
+        assert!(
+            code == EXIT_POLICY_STOP && reason.is_some_and(|r| r.headline == "Example stop."),
+            "{code}: {events:?}"
+        );
         assert_eq!(messages(dir.path()), ["Engine stopped by launch policy."]);
-        assert!(child.try_wait().unwrap().is_some(), "the engine was not reaped");
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "the engine was not reaped"
+        );
     }
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -1515,8 +1920,14 @@ mod tests {
         let (_tx, mut stop) = tokio::sync::watch::channel(false);
         let (code, reason) = wait_for_engine(&mut child, &mut stop, 1, Some(&mut watches)).await;
         let events = test_events(dir.path());
-        assert!(code == EXIT_POLICY_STOP && reason.is_some_and(|r| r.headline == "Example stop."), "{code}: {events:?}");
-        assert_eq!(messages(dir.path()), ["Engine exited.", "Engine stopped by launch policy."]);
+        assert!(
+            code == EXIT_POLICY_STOP && reason.is_some_and(|r| r.headline == "Example stop."),
+            "{code}: {events:?}"
+        );
+        assert_eq!(
+            messages(dir.path()),
+            ["Engine exited.", "Engine stopped by launch policy."]
+        );
         assert_eq!(events[0]["fields"]["exit_code"], 3);
     }
 }

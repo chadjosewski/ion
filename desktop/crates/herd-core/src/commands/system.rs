@@ -91,7 +91,11 @@ pub async fn get_hardware_info() -> HerdResult<HardwareInfo> {
     // commands on the main thread, so this one is async and blocks elsewhere.
     tokio::task::spawn_blocking(hardware_info)
         .await
-        .map_err(|e| HerdError::internal(format!("Hardware detection stopped: {e}. Run Doctor again or restart Herd.")))?
+        .map_err(|e| {
+            HerdError::internal(format!(
+                "Hardware detection stopped: {e}. Run Doctor again or restart Herd."
+            ))
+        })?
 }
 
 /// Blocking: the doctor calls it from its own blocking task.
@@ -228,22 +232,22 @@ fn sw_vers_product_version() -> Option<String> {
 fn classify_chip(brand: &str) -> (&'static str, &'static str) {
     match brand {
         s if s.contains("M4 Ultra") => ("M4 Ultra", "~800 GB/s"),
-        s if s.contains("M4 Max")   => ("M4 Max",   "~546 GB/s"),
-        s if s.contains("M4 Pro")   => ("M4 Pro",   "~273 GB/s"),
-        s if s.contains("M4")       => ("M4",       "~120 GB/s"),
+        s if s.contains("M4 Max") => ("M4 Max", "~546 GB/s"),
+        s if s.contains("M4 Pro") => ("M4 Pro", "~273 GB/s"),
+        s if s.contains("M4") => ("M4", "~120 GB/s"),
         s if s.contains("M3 Ultra") => ("M3 Ultra", "~800 GB/s"),
-        s if s.contains("M3 Max")   => ("M3 Max",   "~400 GB/s"),
-        s if s.contains("M3 Pro")   => ("M3 Pro",   "~150 GB/s"),
-        s if s.contains("M3")       => ("M3",       "~100 GB/s"),
+        s if s.contains("M3 Max") => ("M3 Max", "~400 GB/s"),
+        s if s.contains("M3 Pro") => ("M3 Pro", "~150 GB/s"),
+        s if s.contains("M3") => ("M3", "~100 GB/s"),
         s if s.contains("M2 Ultra") => ("M2 Ultra", "~800 GB/s"),
-        s if s.contains("M2 Max")   => ("M2 Max",   "~400 GB/s"),
-        s if s.contains("M2 Pro")   => ("M2 Pro",   "~200 GB/s"),
-        s if s.contains("M2")       => ("M2",       "~100 GB/s"),
+        s if s.contains("M2 Max") => ("M2 Max", "~400 GB/s"),
+        s if s.contains("M2 Pro") => ("M2 Pro", "~200 GB/s"),
+        s if s.contains("M2") => ("M2", "~100 GB/s"),
         s if s.contains("M1 Ultra") => ("M1 Ultra", "~800 GB/s"),
-        s if s.contains("M1 Max")   => ("M1 Max",   "~400 GB/s"),
-        s if s.contains("M1 Pro")   => ("M1 Pro",   "~200 GB/s"),
-        s if s.contains("M1")       => ("M1",       "~68 GB/s"),
-        _                            => ("Apple Silicon", "Unknown"),
+        s if s.contains("M1 Max") => ("M1 Max", "~400 GB/s"),
+        s if s.contains("M1 Pro") => ("M1 Pro", "~200 GB/s"),
+        s if s.contains("M1") => ("M1", "~68 GB/s"),
+        _ => ("Apple Silicon", "Unknown"),
     }
 }
 
@@ -269,13 +273,12 @@ fn platform_details(_sys: &System) -> PlatformDetails {
     let detected = read_drm_gpus();
     let gpu = primary_drm_gpu(&detected).cloned().unwrap_or_default();
     let gpus = detected.iter().map(DrmGpu::inventory_entry).collect();
-    let gpu_name = gpu_summary(&detected).or_else(|| {
-        match vulkan_probe().as_ref() {
-            VulkanProbe::Devices(devices) => devices.iter()
-                .find(|device| !device.is_software() && !device.name.is_empty())
-                .map(|device| device.name.clone()),
-            _ => None,
-        }
+    let gpu_name = gpu_summary(&detected).or_else(|| match vulkan_probe().as_ref() {
+        VulkanProbe::Devices(devices) => devices
+            .iter()
+            .find(|device| !device.is_software() && !device.name.is_empty())
+            .map(|device| device.name.clone()),
+        _ => None,
     });
 
     // Strix Halo (Ryzen AI Max) is the unified-memory part Herd targets on Linux.
@@ -358,8 +361,10 @@ impl DrmGpu {
 #[cfg(any(target_os = "linux", test))]
 fn primary_drm_gpu(gpus: &[DrmGpu]) -> Option<&DrmGpu> {
     gpus.iter().max_by_key(|gpu| {
-        (gpu.integrated == Some(true) && gpu.vram_bytes.unwrap_or(0) > 0,
-         gpu.vram_bytes.unwrap_or(0))
+        (
+            gpu.integrated == Some(true) && gpu.vram_bytes.unwrap_or(0) > 0,
+            gpu.vram_bytes.unwrap_or(0),
+        )
     })
 }
 
@@ -367,11 +372,13 @@ fn primary_drm_gpu(gpus: &[DrmGpu]) -> Option<&DrmGpu> {
 fn gpu_summary(gpus: &[DrmGpu]) -> Option<String> {
     let names: Vec<&str> = gpus.iter().filter_map(|gpu| gpu.name.as_deref()).collect();
     let first = *names.first()?;
-    Some(if names.len() > 1 && names.iter().all(|name| *name == first) {
-        format!("{} × {first}", names.len())
-    } else {
-        names.join(" + ")
-    })
+    Some(
+        if names.len() > 1 && names.iter().all(|name| *name == first) {
+            format!("{} × {first}", names.len())
+        } else {
+            names.join(" + ")
+        },
+    )
 }
 
 /// Read every DRM card once. Connector and render-node entries are not GPUs.
@@ -395,45 +402,61 @@ fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) ->
 
     let read = |p: PathBuf| fs::read_to_string(p).ok();
     let read_u64 = |p: PathBuf| read(p).and_then(|s| s.trim().parse::<u64>().ok());
-    let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(root).ok().into_iter().flatten()
+    let mut cards: Vec<(u32, PathBuf)> = fs::read_dir(root)
+        .ok()
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name();
             let index = name.to_str()?.strip_prefix("card")?;
-            if index.is_empty() || !index.bytes().all(|c| c.is_ascii_digit()) { return None; }
+            if index.is_empty() || !index.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
             Some((index.parse().ok()?, entry.path().join("device")))
-        }).collect();
+        })
+        .collect();
     cards.sort_by_key(|(index, _)| *index);
     let mut seen = BTreeSet::new();
-    cards.into_iter().filter_map(|(index, device)| {
-        let device = fs::canonicalize(device).ok()?;
-        if !device.is_dir() || !seen.insert(device.clone()) { return None; }
-        let vendor = read(device.join("vendor")).and_then(|s| vulkan::parse_hex(s.trim()));
-        let device_id = read(device.join("device")).and_then(|s| vulkan::parse_hex(s.trim()));
-        let matched = match (vendor, device_id) {
-            (Some(v), Some(d)) => vulkan::find_device(devices, v, d),
-            _ => None,
-        };
-        let name = read(device.join("product_name"))
-            .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
-            .or_else(|| matched.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
-            .unwrap_or_else(|| match vendor {
-                Some(0x1002) => "AMD GPU".into(),
-                Some(0x10de) => "NVIDIA GPU".into(),
-                Some(0x8086) => "Intel GPU".into(),
-                _ => "Unknown GPU".into(),
-            });
-        Some(DrmGpu {
-            index,
-            pci_bus_id: device.file_name().and_then(|n| n.to_str())
-                .filter(|n| n.contains(':')).unwrap_or_default().to_owned(),
-            name: Some(name),
-            vram_bytes: read_u64(device.join("mem_info_vram_total")),
-            vram_used_bytes: read_u64(device.join("mem_info_vram_used")),
-            gtt_bytes: read_u64(device.join("mem_info_gtt_total")),
-            integrated: matched.and_then(vulkan::VulkanDevice::integrated),
+    cards
+        .into_iter()
+        .filter_map(|(index, device)| {
+            let device = fs::canonicalize(device).ok()?;
+            if !device.is_dir() || !seen.insert(device.clone()) {
+                return None;
+            }
+            let vendor = read(device.join("vendor")).and_then(|s| vulkan::parse_hex(s.trim()));
+            let device_id = read(device.join("device")).and_then(|s| vulkan::parse_hex(s.trim()));
+            let matched = match (vendor, device_id) {
+                (Some(v), Some(d)) => vulkan::find_device(devices, v, d),
+                _ => None,
+            };
+            let name = read(device.join("product_name"))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| matched.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
+                .unwrap_or_else(|| match vendor {
+                    Some(0x1002) => "AMD GPU".into(),
+                    Some(0x10de) => "NVIDIA GPU".into(),
+                    Some(0x8086) => "Intel GPU".into(),
+                    _ => "Unknown GPU".into(),
+                });
+            Some(DrmGpu {
+                index,
+                pci_bus_id: device
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| n.contains(':'))
+                    .unwrap_or_default()
+                    .to_owned(),
+                name: Some(name),
+                vram_bytes: read_u64(device.join("mem_info_vram_total")),
+                vram_used_bytes: read_u64(device.join("mem_info_vram_used")),
+                gtt_bytes: read_u64(device.join("mem_info_gtt_total")),
+                integrated: matched.and_then(vulkan::VulkanDevice::integrated),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 /// How long vulkaninfo may run before it is killed.
@@ -583,9 +606,9 @@ pub(crate) mod vulkan {
         vendor: u32,
         device: u32,
     ) -> Option<&VulkanDevice> {
-        devices
-            .iter()
-            .find(|d| !d.is_software() && d.vendor_id == Some(vendor) && d.device_id == Some(device))
+        devices.iter().find(|d| {
+            !d.is_software() && d.vendor_id == Some(vendor) && d.device_id == Some(device)
+        })
     }
 }
 
@@ -640,10 +663,16 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Resu
     };
     // A descendant can inherit a pipe after the helper itself exits. Joining
     // the reader would lose the deadline; receive only within the same budget.
-    let Some(stdout) = stdout.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok() else {
+    let Some(stdout) = stdout
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+    else {
         return Ok(None);
     };
-    let Some(stderr) = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok() else {
+    let Some(stderr) = stderr
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+    else {
         return Ok(None);
     };
     Ok(Some(Output {
@@ -727,7 +756,10 @@ fn short_cpu_name(brand: &str) -> String {
             base = &base[..i];
         }
     }
-    let mut cleaned = base.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    let mut cleaned = base
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "");
     if let Some(i) = cleaned.find(" CPU @") {
         cleaned.truncate(i);
     }
@@ -882,7 +914,10 @@ mod tests {
             fs::write(device_path.join("mem_info_vram_used"), GIB.to_string()).unwrap();
         }
         let gpus = read_drm_gpus_at(root.path(), &parse_summary(STRIX_HALO_SUMMARY));
-        assert_eq!(gpus.iter().map(|gpu| gpu.index).collect::<Vec<_>>(), [2, 10]);
+        assert_eq!(
+            gpus.iter().map(|gpu| gpu.index).collect::<Vec<_>>(),
+            [2, 10]
+        );
         assert!(gpus[0].name.as_deref().unwrap().contains("8060S"));
         assert_eq!(gpus[1].name.as_deref(), Some("NVIDIA GPU"));
         assert_eq!(gpus[1].integrated, None);
@@ -891,8 +926,13 @@ mod tests {
         // Listing a larger card must not add its discrete/unknown VRAM to RAM.
         let primary = primary_drm_gpu(&gpus).unwrap();
         assert_eq!(primary.index, 2);
-        let figures = memory_figures(28 * GIB, 3 * GIB, primary.integrated,
-            primary.vram_bytes, primary.vram_used_bytes);
+        let figures = memory_figures(
+            28 * GIB,
+            3 * GIB,
+            primary.integrated,
+            primary.vram_bytes,
+            primary.vram_used_bytes,
+        );
         assert_eq!((figures.total_gb, figures.used_gb), (32, 4));
         assert!(gpu_summary(&gpus).unwrap().contains("NVIDIA GPU"));
     }
@@ -1040,7 +1080,9 @@ GPU1:
         // Waiting unconditionally for EOF would defeat the helper deadline.
         cmd.args(["-c", "sleep 0.5 & printf out"]);
         let started = Instant::now();
-        assert!(run_with_timeout(&mut cmd, Duration::from_millis(50)).unwrap().is_none());
+        assert!(run_with_timeout(&mut cmd, Duration::from_millis(50))
+            .unwrap()
+            .is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

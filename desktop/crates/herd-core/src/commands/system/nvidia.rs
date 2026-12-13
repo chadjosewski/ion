@@ -450,9 +450,22 @@ mod tests {
     #[test]
     fn memory_free_is_read_when_present_and_never_above_the_total() {
         let with = |free: &str| TWO_GPUS.replace(", 12.0\r\n", &format!(", 12.0, {free}\r\n"));
-        assert_eq!(parse_csv(&with("15000")).unwrap()[0].memory_free_bytes, Some(15000 * 1024 * 1024));
-        assert_eq!(parse_csv(TWO_GPUS).unwrap()[0].memory_free_bytes, None, "eight fields stay valid");
-        for unknown in ["20000", "[N/A]"] { assert_eq!(parse_csv(&with(unknown)).unwrap()[0].memory_free_bytes, None, "{unknown}"); }
+        assert_eq!(
+            parse_csv(&with("15000")).unwrap()[0].memory_free_bytes,
+            Some(15000 * 1024 * 1024)
+        );
+        assert_eq!(
+            parse_csv(TWO_GPUS).unwrap()[0].memory_free_bytes,
+            None,
+            "eight fields stay valid"
+        );
+        for unknown in ["20000", "[N/A]"] {
+            assert_eq!(
+                parse_csv(&with(unknown)).unwrap()[0].memory_free_bytes,
+                None,
+                "{unknown}"
+            );
+        }
     }
 
     #[test]

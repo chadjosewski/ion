@@ -67,7 +67,9 @@ impl LogBuffer {
     /// A panic while the lock was held leaves whole lines behind, so the
     /// buffer stays usable.
     fn lines(&self) -> std::sync::MutexGuard<'_, Lines> {
-        self.lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -79,7 +81,13 @@ pub(crate) fn push(log: &LogBuffer, sink: &dyn EventSink, e: LogEvent) {
 
 /// Herd's own lifecycle line for server `id`: `[herd] <message>` on stdout.
 pub(crate) fn herd_event(id: u64, message: &str) -> LogEvent {
-    LogEvent { id: Some(id), stream: "stdout".into(), message: format!("[herd] {message}"), seq: 0, server_id: id }
+    LogEvent {
+        id: Some(id),
+        stream: "stdout".into(),
+        message: format!("[herd] {message}"),
+        seq: 0,
+        server_id: id,
+    }
 }
 
 /// The pop-out window's size: the one it had when it was last closed in this run, else 900×600.
@@ -114,7 +122,10 @@ pub(crate) fn clear_log(log: &LogBuffer, sink: &dyn EventSink) {
 }
 
 pub fn remembered_size<'a>(state: &'a AppState) -> std::sync::MutexGuard<'a, Option<(f64, f64)>> {
-    state.log_window_size.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    state
+        .log_window_size
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Whether a close request on the window labelled `label` also closes the
@@ -131,23 +142,44 @@ mod tests {
     fn only_closing_the_main_window_closes_the_log_window() {
         assert!(closes_log_window("main", true));
         assert!(!closes_log_window("main", false), "only a close request");
-        assert!(!closes_log_window(LOG_WINDOW, true), "the log window closes alone");
+        assert!(
+            !closes_log_window(LOG_WINDOW, true),
+            "the log window closes alone"
+        );
     }
 
     #[test]
     fn buffer_keeps_the_last_500_lines() {
         let b = LogBuffer::default();
         for i in 0..(LOG_CAPACITY + 5) {
-            b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: i.to_string(), seq: 0, server_id: 1 });
+            b.push(LogEvent {
+                id: Some(1),
+                stream: "stdout".into(),
+                message: i.to_string(),
+                seq: 0,
+                server_id: 1,
+            });
         }
         let s = b.snapshot();
         assert_eq!(s.len(), LOG_CAPACITY);
         assert_eq!(s[0].message, "5");
-        assert_eq!(b.clear(), (LOG_CAPACITY + 5) as u64, "a clear names the last line it covers");
+        assert_eq!(
+            b.clear(),
+            (LOG_CAPACITY + 5) as u64,
+            "a clear names the last line it covers"
+        );
         assert!(b.snapshot().is_empty());
-        assert_eq!(b.clear(), (LOG_CAPACITY + 5) as u64, "an empty buffer still names the last number given");
+        assert_eq!(
+            b.clear(),
+            (LOG_CAPACITY + 5) as u64,
+            "an empty buffer still names the last number given"
+        );
         let payload = serde_json::to_value(LogCleared { through: 7 }).unwrap();
-        assert_eq!(payload, serde_json::json!({ "through": 7 }), "the event's payload");
+        assert_eq!(
+            payload,
+            serde_json::json!({ "through": 7 }),
+            "the event's payload"
+        );
     }
 
     #[test]
@@ -160,7 +192,16 @@ mod tests {
                 let b = b.clone();
                 std::thread::spawn(move || {
                     (0..LINES)
-                        .map(|i| b.push(LogEvent { id: Some(1), stream: "stdout".into(), message: format!("{w}-{i}"), seq: 0, server_id: 1 }).seq)
+                        .map(|i| {
+                            b.push(LogEvent {
+                                id: Some(1),
+                                stream: "stdout".into(),
+                                message: format!("{w}-{i}"),
+                                seq: 0,
+                                server_id: 1,
+                            })
+                            .seq
+                        })
                         .collect::<Vec<u64>>()
                 })
             })
@@ -168,24 +209,48 @@ mod tests {
         let mut all = Vec::new();
         for writer in writers {
             let seqs = writer.join().unwrap();
-            assert!(seqs.windows(2).all(|w| w[0] < w[1]), "one writer's lines are numbered in its order");
+            assert!(
+                seqs.windows(2).all(|w| w[0] < w[1]),
+                "one writer's lines are numbered in its order"
+            );
             all.extend(seqs);
         }
         all.sort_unstable();
         let total = (WRITERS * LINES) as u64;
-        assert_eq!(all, (1..=total).collect::<Vec<u64>>(), "each line has its own number, none skipped");
+        assert_eq!(
+            all,
+            (1..=total).collect::<Vec<u64>>(),
+            "each line has its own number, none skipped"
+        );
         let kept: Vec<u64> = b.snapshot().iter().map(|e| e.seq).collect();
-        assert_eq!(kept, ((total - LOG_CAPACITY as u64 + 1)..=total).collect::<Vec<u64>>(), "the buffer is in number order");
+        assert_eq!(
+            kept,
+            ((total - LOG_CAPACITY as u64 + 1)..=total).collect::<Vec<u64>>(),
+            "the buffer is in number order"
+        );
         b.clear();
-        let after = b.push(LogEvent { id: None, stream: "stdout".into(), message: "after".into(), seq: 0, server_id: 1 });
+        let after = b.push(LogEvent {
+            id: None,
+            stream: "stdout".into(),
+            message: "after".into(),
+            seq: 0,
+            server_id: 1,
+        });
         assert_eq!(after.seq, total + 1, "a clear does not reuse numbers");
-        assert_eq!(b.snapshot()[0].seq, total + 1, "the backlog carries the number");
+        assert_eq!(
+            b.snapshot()[0].seq,
+            total + 1,
+            "the backlog carries the number"
+        );
     }
 
     #[test]
     fn herd_lines_are_marked_and_the_window_size_is_remembered() {
         let line = herd_event(2, "server ready");
-        assert_eq!((line.id, line.stream.as_str(), line.message.as_str()), (Some(2), "stdout", "[herd] server ready"));
+        assert_eq!(
+            (line.id, line.stream.as_str(), line.message.as_str()),
+            (Some(2), "stdout", "[herd] server ready")
+        );
         assert_eq!(line.server_id, 2);
         assert_eq!(log_window_size(None), (900.0, 600.0));
         assert_eq!(log_window_size(Some((1200.0, 500.0))), (1200.0, 500.0));

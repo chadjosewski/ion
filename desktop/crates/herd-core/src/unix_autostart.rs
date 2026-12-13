@@ -46,9 +46,15 @@ fn xml(value: &str) -> HerdResult<String> {
 
 /// Exact previous definitions remain owned: Linux before policy exit handling,
 /// and macOS before application-class scheduling. Other changes still fail closed.
-fn previous_definition(platform: Platform, executable: &str, preset: &str) -> HerdResult<Option<String>> {
+fn previous_definition(
+    platform: Platform,
+    executable: &str,
+    preset: &str,
+) -> HerdResult<Option<String>> {
     Ok(match platform {
-        Platform::Linux => Some(definition(platform, executable, preset)?.replace("2 4 5 6 7\n", "2 4 5\n")),
+        Platform::Linux => {
+            Some(definition(platform, executable, preset)?.replace("2 4 5 6 7\n", "2 4 5\n"))
+        }
         Platform::Macos => Some(definition(platform, executable, preset)?.replace(
             "<key>ProcessType</key><string>Interactive</string>",
             "<key>ProcessType</key><string>Background</string>",
@@ -566,22 +572,36 @@ mod runtime {
     #[cfg(target_os = "linux")]
     fn unit_listens_on(peer: std::net::SocketAddr) -> bool {
         use crate::commands::settings::serving::{cgroup_in_unit, listen_inodes, socket_inode};
-        let table = if peer.is_ipv4() { "/proc/net/tcp" } else { "/proc/net/tcp6" };
-        let Ok(text) = fs::read_to_string(table) else { return false };
+        let table = if peer.is_ipv4() {
+            "/proc/net/tcp"
+        } else {
+            "/proc/net/tcp6"
+        };
+        let Ok(text) = fs::read_to_string(table) else {
+            return false;
+        };
         let inodes = listen_inodes(&text, peer);
         if inodes.is_empty() {
             return false;
         }
-        let Ok(processes) = fs::read_dir("/proc") else { return false };
+        let Ok(processes) = fs::read_dir("/proc") else {
+            return false;
+        };
         processes.flatten().any(|entry| {
-            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
                 return false;
             };
             // Only this user's processes; another user's fds are unreadable anyway.
             if entry.metadata().map(|meta| meta.uid()).ok() != Some(uid()) {
                 return false;
             }
-            let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else { return false };
+            let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+                return false;
+            };
             let holds = fds.flatten().any(|fd| {
                 fs::read_link(fd.path())
                     .ok()
@@ -672,7 +692,13 @@ mod runtime {
         blocking(move || {
             let bytes = binding_bytes(&binding)?;
             let service = service_path()?;
-            publish_service_pair(&service, binding.definition.as_bytes(), || binding_path(&root), &bytes, remove_matching)?;
+            publish_service_pair(
+                &service,
+                binding.definition.as_bytes(),
+                || binding_path(&root),
+                &bytes,
+                remove_matching,
+            )?;
             Ok(binding)
         })
         .await
@@ -903,18 +929,31 @@ mod runtime {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, binding_bytes(&binding).unwrap()).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(bound_preset_id(&state.data_root).unwrap().as_deref(), Some("preset-1"));
-            assert_eq!(crate::paths::root_tests::files(dir.path()), ["local/autostart-unix.json"]);
+            assert_eq!(
+                bound_preset_id(&state.data_root).unwrap().as_deref(),
+                Some("preset-1")
+            );
+            assert_eq!(
+                crate::paths::root_tests::files(dir.path()),
+                ["local/autostart-unix.json"]
+            );
         }
 
         #[test]
         fn fr10_final_service_path_failure_publishes_nothing() {
             let dir = TempDir::new("unix-service-path-error");
             let service = dir.path().join("fixture.service");
-            let result = publish_service_pair(&service, b"definition", || {
-                Err(HerdError::internal("fixture binding path error".into()))
-            }, b"binding", remove_matching);
-            assert!(result.unwrap_err().detail().contains("fixture binding path error"));
+            let result = publish_service_pair(
+                &service,
+                b"definition",
+                || Err(HerdError::internal("fixture binding path error".into())),
+                b"binding",
+                remove_matching,
+            );
+            assert!(result
+                .unwrap_err()
+                .detail()
+                .contains("fixture binding path error"));
             assert!(!service.exists());
         }
 
@@ -924,10 +963,17 @@ mod runtime {
             let service = dir.path().join("fixture.service");
             let binding = dir.path().join("binding.json");
             write_new(&binding, b"existing binding").unwrap();
-            let error = publish_service_pair(&service, b"definition", || Ok(binding.clone()), b"binding", |path, expected| {
-                fs::write(path, b"changed definition").unwrap();
-                remove_matching(path, expected)
-            }).unwrap_err();
+            let error = publish_service_pair(
+                &service,
+                b"definition",
+                || Ok(binding.clone()),
+                b"binding",
+                |path, expected| {
+                    fs::write(path, b"changed definition").unwrap();
+                    remove_matching(path, expected)
+                },
+            )
+            .unwrap_err();
             let payload = serde_json::to_value(&error).unwrap();
             assert_eq!(payload["error"]["code"], "internal");
             assert_eq!(payload["error"]["retryable"], false);
@@ -994,10 +1040,10 @@ mod runtime {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, uninstall};
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::serving;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, uninstall};
 
 #[cfg(test)]
 mod tests {
@@ -1052,10 +1098,19 @@ mod tests {
     }
     #[test]
     fn the_unit_never_restarts_refusals_or_policy_stops_and_older_units_stay_owned() {
-        assert!(definition(Platform::Linux, "/opt/Herd/herd", "preset-1").unwrap().contains("RestartPreventExitStatus=2 4 5 6 7\n"));
+        assert!(definition(Platform::Linux, "/opt/Herd/herd", "preset-1")
+            .unwrap()
+            .contains("RestartPreventExitStatus=2 4 5 6 7\n"));
         let mut saved = binding(Platform::Linux);
-        saved.definition = previous_definition(Platform::Linux, "/opt/Herd/herd", "preset-1").unwrap().unwrap();
-        assert!(saved.definition.contains("RestartPreventExitStatus=2 4 5\n") && saved.validate(Platform::Linux, 501).is_ok());
+        saved.definition = previous_definition(Platform::Linux, "/opt/Herd/herd", "preset-1")
+            .unwrap()
+            .unwrap();
+        assert!(
+            saved
+                .definition
+                .contains("RestartPreventExitStatus=2 4 5\n")
+                && saved.validate(Platform::Linux, 501).is_ok()
+        );
         saved.definition = saved.definition.replace("2 4 5\n", "2 4\n");
         assert!(saved.validate(Platform::Linux, 501).is_err());
     }
@@ -1093,7 +1148,10 @@ mod tests {
             for (original, replacement) in [
                 ("/opt/Herd/herd", "/opt/Other/herd"),
                 ("preset-1", "preset-2"),
-                ("<key>KeepAlive</key><false/>", "<key>KeepAlive</key><true/>"),
+                (
+                    "<key>KeepAlive</key><false/>",
+                    "<key>KeepAlive</key><true/>",
+                ),
                 (
                     "<key>AbandonProcessGroup</key><false/>",
                     "<key>AbandonProcessGroup</key><true/>",

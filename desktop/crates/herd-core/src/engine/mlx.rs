@@ -100,11 +100,18 @@ fn server_stamp(python: &Path) -> Option<(PathBuf, std::time::SystemTime, std::t
     });
     let module_changed = modules.next()?;
     // Ambiguous or editable layouts get a fresh probe.
-    modules.next().is_none().then(|| (python.to_owned(), python_changed, module_changed))
+    modules
+        .next()
+        .is_none()
+        .then(|| (python.to_owned(), python_changed, module_changed))
 }
 
 pub(super) fn advanced_catalog(python: &Path) -> HerdResult<super::advanced::Catalog> {
-    use std::{process::Command, sync::Mutex, time::{Duration, SystemTime}};
+    use std::{
+        process::Command,
+        sync::Mutex,
+        time::{Duration, SystemTime},
+    };
     type Entry = ((PathBuf, SystemTime, SystemTime), super::advanced::Catalog);
     static LAST: Mutex<Option<Entry>> = Mutex::new(None);
 
@@ -181,12 +188,16 @@ impl InferenceEngine for Mlx {
                 None,
             ),
         ];
-        if let Some(options) = config.advanced.as_deref().filter(|o| **o != super::advanced::AdvancedOptions::default()) {
+        if let Some(options) = config
+            .advanced
+            .as_deref()
+            .filter(|o| **o != super::advanced::AdvancedOptions::default())
+        {
             let catalog = advanced_catalog(&venv_python)?;
-            let words=options.words(&catalog,[&settings_extra,&launch_extra])?;
-            groups.push(group(Provenance::Launch,words,None));
+            let words = options.words(&catalog, [&settings_extra, &launch_extra])?;
+            groups.push(group(Provenance::Launch, words, None));
         }
-        let extra_at=groups.len();
+        let extra_at = groups.len();
         for (provenance, words) in [
             (Provenance::ExtraArgsSettings, settings_extra),
             (Provenance::ExtraArgsLaunch, launch_extra),

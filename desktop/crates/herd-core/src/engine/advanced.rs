@@ -712,7 +712,10 @@ impl AdvancedOptions {
                     invalid(key, "is unavailable for this engine build. Clear the option or select a compatible engine build.")
                 })?;
             if !valid || (!param.values.is_empty() && !param.values.contains(&value)) {
-                return Err(invalid(key, "has an unsupported value. Choose a value offered by this engine build."));
+                return Err(invalid(
+                    key,
+                    "has an unsupported value. Choose a value offered by this engine build.",
+                ));
             }
             for (source, list) in ["Settings", "this launch"].into_iter().zip(&extra_flags) {
                 for flag in list {
@@ -898,7 +901,8 @@ pub(crate) fn validate_saved(
     let settings = crate::commands::settings::get_settings_sync(root)?;
     #[cfg(not(target_os = "macos"))]
     let (catalog, extras) = {
-        let bin = super::llamacpp::resolve_llama_server(root, settings.llama_server_path.as_deref())?;
+        let bin =
+            super::llamacpp::resolve_llama_server(root, settings.llama_server_path.as_deref())?;
         (
             super::llamacpp::advanced_catalog(&bin.path)?,
             super::llamacpp::extra_lists(&settings, config)?,
@@ -928,7 +932,10 @@ async fn active_catalog(root: crate::paths::DataRoot) -> HerdResult<Catalog> {
         #[cfg(not(target_os = "macos"))]
         let catalog = {
             let settings = crate::commands::settings::get_settings_sync(&root)?;
-            let bin = super::llamacpp::resolve_llama_server(&root, settings.llama_server_path.as_deref())?;
+            let bin = super::llamacpp::resolve_llama_server(
+                &root,
+                settings.llama_server_path.as_deref(),
+            )?;
             super::llamacpp::advanced_catalog(&bin.path)?
         };
         #[cfg(target_os = "macos")]
@@ -949,7 +956,9 @@ async fn active_catalog(root: crate::paths::DataRoot) -> HerdResult<Catalog> {
 pub async fn get_advanced_capabilities(
     state: crate::AppState,
 ) -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
-    Ok(active_catalog(state.data_root.clone()).await?.public_fields())
+    Ok(active_catalog(state.data_root.clone())
+        .await?
+        .public_fields())
 }
 
 pub async fn get_advanced_details(
@@ -1218,10 +1227,12 @@ mod tests {
         for value in fields {
             let options: AdvancedOptions = serde_json::from_value(value).unwrap();
             catalog.placement_failure = None;
-            let unavailable = serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
+            let unavailable =
+                serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
             assert_eq!(unavailable["error"]["code"], "validation.failed");
             catalog.placement_failure = Some(HerdError::upstream(timeout.into(), true));
-            let failed = serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
+            let failed =
+                serde_json::to_value(options.words(&catalog, settings).unwrap_err()).unwrap();
             assert_eq!(failed["error"]["code"], "upstream.unavailable");
             assert_eq!(failed["error"]["retryable"], true);
             assert_eq!(failed["error"]["message"], timeout);

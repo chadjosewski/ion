@@ -75,7 +75,10 @@ pub(crate) fn parse_policy(bytes: &[u8]) -> Result<BTreeSet<String>, String> {
         return Err("the file must list 1 to 32 required extensions".into());
     }
     if let Some(index) = file.required.iter().position(|id| !valid_extension_id(id)) {
-        return Err(format!("required entry {} is not a valid extension id", index + 1));
+        return Err(format!(
+            "required entry {} is not a valid extension id",
+            index + 1
+        ));
     }
     Ok(file.required.into_iter().collect())
 }
@@ -91,9 +94,10 @@ pub(crate) fn decision_for(
 ) -> Option<Decision> {
     match read {
         Ok(MachinePolicy::Absent) => None,
-        Ok(MachinePolicy::Requires(required)) => {
-            required.iter().find(|id| !present.contains(*id)).map(|id| missing_extension(id))
-        }
+        Ok(MachinePolicy::Requires(required)) => required
+            .iter()
+            .find(|id| !present.contains(*id))
+            .map(|id| missing_extension(id)),
         Err(why) => Some(untrusted_policy(path, &why)),
     }
 }
@@ -174,7 +178,9 @@ pub(crate) fn read_policy_unix(
     };
     // fstat: the checks apply to the file Herd opened, whatever the path
     // names by now.
-    let meta = file.metadata().map_err(|e| format!("the file cannot be inspected ({e})"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("the file cannot be inspected ({e})"))?;
     if !meta.file_type().is_file() {
         return Err("the file is not a regular file".into());
     }
@@ -233,9 +239,11 @@ pub(crate) async fn decide_in_time(
 ) -> Result<Option<Decision>, tokio::time::error::Elapsed> {
     let check = ext.machine_policy.unwrap_or(machine_decision);
     let present = ext.extension_ids();
-    let checked =
-        tokio::time::timeout(timeout, tokio::task::spawn_blocking(move || check(&present)))
-            .await?;
+    let checked = tokio::time::timeout(
+        timeout,
+        tokio::task::spawn_blocking(move || check(&present)),
+    )
+    .await?;
     Ok(checked.unwrap_or_else(|_| Some(unread_policy())))
 }
 
@@ -247,7 +255,9 @@ pub(crate) async fn refusal(ext: &Extensions) -> Option<Decision> {
 
 /// `refusal`, waiting up to `timeout` for the check.
 async fn refusal_within(ext: &Extensions, timeout: Duration) -> Option<Decision> {
-    decide_in_time(ext, timeout).await.unwrap_or_else(|_| Some(unread_policy()))
+    decide_in_time(ext, timeout)
+        .await
+        .unwrap_or_else(|_| Some(unread_policy()))
 }
 
 /// Herd's refusal when it could not finish reading the policy.
@@ -293,7 +303,12 @@ pub(crate) mod acl_rules {
     pub(crate) enum AceView {
         /// A rule Herd read: its type and flags, whether its account is in
         /// `TRUSTED_SIDS`, and its access mask.
-        Rule { ace_type: u8, flags: u8, trusted: bool, mask: u32 },
+        Rule {
+            ace_type: u8,
+            flags: u8,
+            trusted: bool,
+            mask: u32,
+        },
         /// A rule, or a list of rules, that Herd could not read.
         Unreadable,
     }
@@ -301,7 +316,11 @@ pub(crate) mod acl_rules {
     /// Whether `mask` grants a right that lets an account change the
     /// policy: the file's contents, or a folder's entries.
     pub(crate) fn grants_tampering(mask: u32, is_directory: bool) -> bool {
-        let tampering = if is_directory { DIRECTORY_TAMPERING } else { FILE_TAMPERING };
+        let tampering = if is_directory {
+            DIRECTORY_TAMPERING
+        } else {
+            FILE_TAMPERING
+        };
         mask & tampering != 0
     }
 
@@ -343,9 +362,12 @@ pub(crate) mod acl_rules {
             return Some(WRITABLE);
         };
         aces.iter().find_map(|ace| match *ace {
-            AceView::Rule { ace_type, flags, trusted, mask } => {
-                ace_problem(ace_type, flags, trusted, mask, is_directory)
-            }
+            AceView::Rule {
+                ace_type,
+                flags,
+                trusted,
+                mask,
+            } => ace_problem(ace_type, flags, trusted, mask, is_directory),
             AceView::Unreadable => Some(UNCHECKABLE),
         })
     }
@@ -359,19 +381,54 @@ mod tests {
     use std::fs;
     #[test]
     fn policy_files_list_extension_ids_and_nothing_else() {
-        assert_eq!(parse_policy(br#"{"version":1,"required":["example.policy"]}"#).unwrap().into_iter().collect::<Vec<_>>(), ["example.policy"]);
-        for bad in [&br#"{"version":2,"required":["a"]}"#[..], br#"{"version":1,"required":[]}"#, br#"{"version":1,"required":["Bad Id"]}"#,
-            br#"{"version":1,"required":["a"],"extra":true}"#, b"", b"not json"] { assert!(parse_policy(bad).is_err()); }
+        assert_eq!(
+            parse_policy(br#"{"version":1,"required":["example.policy"]}"#)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["example.policy"]
+        );
+        for bad in [
+            &br#"{"version":2,"required":["a"]}"#[..],
+            br#"{"version":1,"required":[]}"#,
+            br#"{"version":1,"required":["Bad Id"]}"#,
+            br#"{"version":1,"required":["a"],"extra":true}"#,
+            b"",
+            b"not json",
+        ] {
+            assert!(parse_policy(bad).is_err());
+        }
     }
     #[test]
     fn a_missing_required_extension_refuses_every_start() {
-        let need = |ids: &[&str]| Ok(MachinePolicy::Requires(ids.iter().map(|s| s.to_string()).collect()));
+        let need = |ids: &[&str]| {
+            Ok(MachinePolicy::Requires(
+                ids.iter().map(|s| s.to_string()).collect(),
+            ))
+        };
         let present: BTreeSet<String> = ["example.policy".to_string()].into();
-        assert!(decision_for(Ok(MachinePolicy::Absent), &present, "p").is_none() && decision_for(need(&["example.policy"]), &present, "p").is_none());
+        assert!(
+            decision_for(Ok(MachinePolicy::Absent), &present, "p").is_none()
+                && decision_for(need(&["example.policy"]), &present, "p").is_none()
+        );
         let refused = decision_for(need(&["example.other"]), &present, "p").unwrap();
-        assert!(refused.is_refusal() && refused.headline.contains("example.other") && !refused.blocks_save && !refused.transient);
-        let untrusted = decision_for(Err("the file is writable by other accounts".into()), &present, "/etc/herd/required-extensions.json").unwrap();
-        assert!(untrusted.headline.contains("cannot be used") && untrusted.findings[0].value.as_deref() == Some("/etc/herd/required-extensions.json"));
+        assert!(
+            refused.is_refusal()
+                && refused.headline.contains("example.other")
+                && !refused.blocks_save
+                && !refused.transient
+        );
+        let untrusted = decision_for(
+            Err("the file is writable by other accounts".into()),
+            &present,
+            "/etc/herd/required-extensions.json",
+        )
+        .unwrap();
+        assert!(
+            untrusted.headline.contains("cannot be used")
+                && untrusted.findings[0].value.as_deref()
+                    == Some("/etc/herd/required-extensions.json")
+        );
     }
     #[cfg(unix)]
     #[test]
@@ -384,27 +441,66 @@ mod tests {
         let file = folder.join(POLICY_FILE);
         let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
         mode(root, 0o755);
-        assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Absent)));
+        assert!(matches!(
+            read_policy_unix(&file, owner, root),
+            Ok(MachinePolicy::Absent)
+        ));
         fs::create_dir_all(&folder).unwrap();
         fs::write(&file, br#"{"version":1,"required":["example.policy"]}"#).unwrap();
-        mode(&above, 0o755); mode(&folder, 0o755); mode(&file, 0o644);
-        assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Requires(_))));
-        assert!(read_policy_unix(&file, owner + 1, root).is_err(), "wrong owner");
-        mode(&file, 0o664); assert!(read_policy_unix(&file, owner, root).is_err(), "group-writable file");
-        mode(&file, 0o646); assert!(read_policy_unix(&file, owner, root).is_err(), "file writable by others");
-        mode(&file, 0o644); mode(&folder, 0o777); assert!(read_policy_unix(&file, owner, root).is_err(), "writable folder");
-        mode(&folder, 0o757); assert!(read_policy_unix(&file, owner, root).is_err(), "folder writable by others");
-        mode(&folder, 0o755); mode(&above, 0o777); assert!(read_policy_unix(&file, owner, root).is_err(), "writable folder above the parent");
         mode(&above, 0o755);
-        assert!(matches!(read_policy_unix(&file, owner, root), Ok(MachinePolicy::Requires(_))));
+        mode(&folder, 0o755);
+        mode(&file, 0o644);
+        assert!(matches!(
+            read_policy_unix(&file, owner, root),
+            Ok(MachinePolicy::Requires(_))
+        ));
+        assert!(
+            read_policy_unix(&file, owner + 1, root).is_err(),
+            "wrong owner"
+        );
+        mode(&file, 0o664);
+        assert!(
+            read_policy_unix(&file, owner, root).is_err(),
+            "group-writable file"
+        );
+        mode(&file, 0o646);
+        assert!(
+            read_policy_unix(&file, owner, root).is_err(),
+            "file writable by others"
+        );
+        mode(&file, 0o644);
+        mode(&folder, 0o777);
+        assert!(
+            read_policy_unix(&file, owner, root).is_err(),
+            "writable folder"
+        );
+        mode(&folder, 0o757);
+        assert!(
+            read_policy_unix(&file, owner, root).is_err(),
+            "folder writable by others"
+        );
+        mode(&folder, 0o755);
+        mode(&above, 0o777);
+        assert!(
+            read_policy_unix(&file, owner, root).is_err(),
+            "writable folder above the parent"
+        );
+        mode(&above, 0o755);
+        assert!(matches!(
+            read_policy_unix(&file, owner, root),
+            Ok(MachinePolicy::Requires(_))
+        ));
         std::os::unix::fs::symlink(&file, folder.join("link.json")).unwrap();
-        assert!(read_policy_unix(&folder.join("link.json"), owner, root).is_err(), "symlink");
+        assert!(
+            read_policy_unix(&folder.join("link.json"), owner, root).is_err(),
+            "symlink"
+        );
     }
     #[cfg(unix)]
     #[test]
     fn unix_policy_rejects_linked_folders_and_fifos_without_waiting_for_a_writer() {
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
         let dir = TempDir::new("policy-links-and-fifo");
         let root = dir.path();
         let owner = unsafe { libc::geteuid() };
@@ -412,13 +508,25 @@ mod tests {
         let real = root.join("real");
         fs::create_dir(&real).unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(real.join(POLICY_FILE), br#"{"version":1,"required":["example.policy"]}"#).unwrap();
+        fs::write(
+            real.join(POLICY_FILE),
+            br#"{"version":1,"required":["example.policy"]}"#,
+        )
+        .unwrap();
         symlink(&real, root.join("linked")).unwrap();
-        let error = read_policy_unix(&root.join("linked").join(POLICY_FILE), owner, root).unwrap_err();
-        assert!(error.contains("the folder") && error.contains("is a symbolic link"), "{error}");
+        let error =
+            read_policy_unix(&root.join("linked").join(POLICY_FILE), owner, root).unwrap_err();
+        assert!(
+            error.contains("the folder") && error.contains("is a symbolic link"),
+            "{error}"
+        );
         symlink("loop", root.join("loop")).unwrap();
-        let error = read_policy_unix(&root.join("loop").join(POLICY_FILE), owner, root).unwrap_err();
-        assert!(error.contains("policy path") && error.contains("symbolic-link loop"), "{error}");
+        let error =
+            read_policy_unix(&root.join("loop").join(POLICY_FILE), owner, root).unwrap_err();
+        assert!(
+            error.contains("policy path") && error.contains("symbolic-link loop"),
+            "{error}"
+        );
 
         let fifo = root.join("fifo");
         let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -432,113 +540,342 @@ mod tests {
         let result = received.recv_timeout(Duration::from_secs(2));
         // If O_NONBLOCK regresses, release the blocked open before failing so
         // the test does not leave a thread or FIFO waiter behind.
-        let unblock = result.as_ref().err().map(|_| std::fs::OpenOptions::new()
-            .read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap());
+        let unblock = result.as_ref().err().map(|_| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+                .unwrap()
+        });
         worker.join().unwrap();
         drop(unblock);
-        assert_eq!(result.expect("policy open blocked on a FIFO").unwrap_err(), "the file is not a regular file");
+        assert_eq!(
+            result.expect("policy open blocked on a FIFO").unwrap_err(),
+            "the file is not a regular file"
+        );
     }
     #[test]
     fn windows_rules_refuse_rights_that_replace_the_policy() {
         use acl_rules::*;
-        assert!(!grants_tampering(0x0012_00A9, false) && grants_tampering(0x0000_0002, false) && !grants_tampering(0x0000_0006, true));
-        for mask in [0x0001_0000, 0x0000_0040, 0x0004_0000, 0x0008_0000, 0x1000_0000] { assert!(grants_tampering(mask, true), "{mask:#x}"); }
+        assert!(
+            !grants_tampering(0x0012_00A9, false)
+                && grants_tampering(0x0000_0002, false)
+                && !grants_tampering(0x0000_0006, true)
+        );
+        for mask in [
+            0x0001_0000,
+            0x0000_0040,
+            0x0004_0000,
+            0x0008_0000,
+            0x1000_0000,
+        ] {
+            assert!(grants_tampering(mask, true), "{mask:#x}");
+        }
         // Every right that changes a file: write and append data, extended attributes, attributes,
         // delete, the DACL, the owner, and the generic all and write rights.
-        for mask in [0x2, 0x4, 0x10, 0x100, 0x1_0000, 0x4_0000, 0x8_0000, 0x1000_0000, 0x4000_0000] { assert!(grants_tampering(mask, false), "{mask:#x}"); }
-        assert_eq!(ace_problem(0, 0, false, 0x4_0000, false), Some(WRITABLE), "write the DACL");
+        for mask in [
+            0x2,
+            0x4,
+            0x10,
+            0x100,
+            0x1_0000,
+            0x4_0000,
+            0x8_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(grants_tampering(mask, false), "{mask:#x}");
+        }
+        assert_eq!(
+            ace_problem(0, 0, false, 0x4_0000, false),
+            Some(WRITABLE),
+            "write the DACL"
+        );
         assert_eq!(TRUSTED_SIDS[1], "S-1-5-32-544");
-        assert_eq!(ace_problem(0, 0x08, false, 0x2, false), None, "inherit-only");
-        assert_eq!(ace_problem(0, 0, true, 0x001F_01FF, false), None, "trusted account");
-        assert_eq!(ace_problem(0, 0, false, 0x0012_00A9, false), None, "read and execute");
-        assert_eq!(ace_problem(0, 0, false, 0x2, false), Some("writable by other accounts"));
-        assert_eq!(ace_problem(1, 0, false, 0x2, false), None, "a deny rule grants nothing");
-        assert!(ace_problem(9, 0, false, 0x2, false).is_some(), "an ACE kind Herd does not check");
+        assert_eq!(
+            ace_problem(0, 0x08, false, 0x2, false),
+            None,
+            "inherit-only"
+        );
+        assert_eq!(
+            ace_problem(0, 0, true, 0x001F_01FF, false),
+            None,
+            "trusted account"
+        );
+        assert_eq!(
+            ace_problem(0, 0, false, 0x0012_00A9, false),
+            None,
+            "read and execute"
+        );
+        assert_eq!(
+            ace_problem(0, 0, false, 0x2, false),
+            Some("writable by other accounts")
+        );
+        assert_eq!(
+            ace_problem(1, 0, false, 0x2, false),
+            None,
+            "a deny rule grants nothing"
+        );
+        assert!(
+            ace_problem(9, 0, false, 0x2, false).is_some(),
+            "an ACE kind Herd does not check"
+        );
     }
     #[tokio::test]
     async fn the_machine_policy_applies_without_providers() {
-        let (_root_dir, root) = crate::paths::root_tests::temp_root("the_machine_policy_applies_without_providers");
-        fn refusing(_: &BTreeSet<String>) -> Option<Decision> { Some(crate::launch_policy::decision::missing_extension("example.other")) }
-        let ext = Extensions { machine_policy: Some(refusing), ..Extensions::none() };
+        let (_root_dir, root) =
+            crate::paths::root_tests::temp_root("the_machine_policy_applies_without_providers");
+        fn refusing(_: &BTreeSet<String>) -> Option<Decision> {
+            Some(crate::launch_policy::decision::missing_extension(
+                "example.other",
+            ))
+        }
+        let ext = Extensions {
+            machine_policy: Some(refusing),
+            ..Extensions::none()
+        };
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        let d = crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None).await.unwrap();
+        let d = crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None)
+            .await
+            .unwrap();
         assert!(d.is_refusal() && d.headline.contains("example.other"));
     }
     #[tokio::test]
     async fn starts_refuse_under_the_machine_policy_and_saves_skip_it() {
-        let (_root_dir, root) = crate::paths::root_tests::temp_root("starts_refuse_under_the_machine_policy_and_saves_skip_it");
+        let (_root_dir, root) = crate::paths::root_tests::temp_root(
+            "starts_refuse_under_the_machine_policy_and_saves_skip_it",
+        );
         use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
-        fn refusing(_: &BTreeSet<String>) -> Option<Decision> { Some(crate::launch_policy::decision::missing_extension("example.other")) }
-        let ext = Extensions { machine_policy: Some(refusing), ..Extensions::none() };
+        fn refusing(_: &BTreeSet<String>) -> Option<Decision> {
+            Some(crate::launch_policy::decision::missing_extension(
+                "example.other",
+            ))
+        }
+        let ext = Extensions {
+            machine_policy: Some(refusing),
+            ..Extensions::none()
+        };
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
+        let request = Request {
+            config: config.clone(),
+            purpose: Purpose::Start,
+            replacing: None,
+        };
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let verdict = admit_by(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
-        assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("example.other")), "a start with no providers is refused");
-        let save = crate::commands::server::check_config(&ext, &root, config, Purpose::Save, None).await.unwrap();
-        assert_eq!(save, Decision::admit(), "a save skips the machine policy, which never blocks saving");
+        let verdict = admit_by(
+            &ext,
+            std::sync::Arc::new(crate::engine::launch::test_resolved()),
+            request,
+            by,
+        )
+        .await;
+        assert!(
+            matches!(verdict, Verdict::Refused(d) if d.headline.contains("example.other")),
+            "a start with no providers is refused"
+        );
+        let save = crate::commands::server::check_config(&ext, &root, config, Purpose::Save, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            save,
+            Decision::admit(),
+            "a save skips the machine policy, which never blocks saving"
+        );
     }
-    fn panics(_: &BTreeSet<String>) -> Option<Decision> { panic!("conformance: machine policy panic") }
-    fn hangs(_: &BTreeSet<String>) -> Option<Decision> { std::thread::sleep(std::time::Duration::from_secs(1)); None }
+    fn panics(_: &BTreeSet<String>) -> Option<Decision> {
+        panic!("conformance: machine policy panic")
+    }
+    fn hangs(_: &BTreeSet<String>) -> Option<Decision> {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        None
+    }
     #[tokio::test]
     async fn a_policy_check_that_panics_or_does_not_finish_refuses() {
         use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        let request = Request { config, purpose: Purpose::Start, replacing: None };
+        let request = Request {
+            config,
+            purpose: Purpose::Start,
+            replacing: None,
+        };
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let ext = Extensions { machine_policy: Some(panics), ..Extensions::none() };
-        let verdict = admit_by(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
-        assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("cannot be used")), "a check that panics refuses");
-        let ext = Extensions { machine_policy: Some(hangs), ..Extensions::none() };
-        let refused = refusal_within(&ext, std::time::Duration::from_millis(50)).await.expect("a check that does not finish refuses");
-        assert!(refused.headline.contains("cannot be used") && refused.findings[0].text.contains("could not finish reading"), "{refused:?}");
-        assert!(decide_in_time(&ext, std::time::Duration::from_millis(50)).await.is_err(), "the caller learns that the check ran out of time");
+        let ext = Extensions {
+            machine_policy: Some(panics),
+            ..Extensions::none()
+        };
+        let verdict = admit_by(
+            &ext,
+            std::sync::Arc::new(crate::engine::launch::test_resolved()),
+            request,
+            by,
+        )
+        .await;
+        assert!(
+            matches!(verdict, Verdict::Refused(d) if d.headline.contains("cannot be used")),
+            "a check that panics refuses"
+        );
+        let ext = Extensions {
+            machine_policy: Some(hangs),
+            ..Extensions::none()
+        };
+        let refused = refusal_within(&ext, std::time::Duration::from_millis(50))
+            .await
+            .expect("a check that does not finish refuses");
+        assert!(
+            refused.headline.contains("cannot be used")
+                && refused.findings[0]
+                    .text
+                    .contains("could not finish reading"),
+            "{refused:?}"
+        );
+        assert!(
+            decide_in_time(&ext, std::time::Duration::from_millis(50))
+                .await
+                .is_err(),
+            "the caller learns that the check ran out of time"
+        );
     }
     struct TooNew;
-    impl crate::launch_policy::Provider for TooNew { fn extension_id(&self) -> &str { "example.policy" } fn surface_version(&self) -> u32 { crate::launch_policy::SURFACE_VERSION + 1 } }
-    impl crate::launch_policy::Admission for TooNew { fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision { Decision::admit() } }
+    impl crate::launch_policy::Provider for TooNew {
+        fn extension_id(&self) -> &str {
+            "example.policy"
+        }
+        fn surface_version(&self) -> u32 {
+            crate::launch_policy::SURFACE_VERSION + 1
+        }
+    }
+    impl crate::launch_policy::Admission for TooNew {
+        fn decide(&self, _: &crate::launch_policy::LaunchView) -> Decision {
+            Decision::admit()
+        }
+    }
     fn requires_example_policy(present: &BTreeSet<String>) -> Option<Decision> {
-        decision_for(Ok(MachinePolicy::Requires(["example.policy".to_string()].into())), present, "p")
+        decision_for(
+            Ok(MachinePolicy::Requires(
+                ["example.policy".to_string()].into(),
+            )),
+            present,
+            "p",
+        )
     }
     #[tokio::test]
     async fn a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly() {
-        let (_root_dir, root) = crate::paths::root_tests::temp_root("a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly");
+        let (_root_dir, root) = crate::paths::root_tests::temp_root(
+            "a_required_provider_that_failed_registration_is_reported_as_registered_incorrectly",
+        );
         use crate::launch_policy::pipeline::{admit_staged, Request, Verdict};
         use crate::logging::RefusalStage;
-        let ext = Extensions { machine_policy: Some(requires_example_policy), ..Extensions::none().with_admission(std::sync::Arc::new(TooNew)) };
-        assert!(ext.problems.len() == 1 && requires_example_policy(&ext.extension_ids()).is_some(), "both problems are present");
+        let ext = Extensions {
+            machine_policy: Some(requires_example_policy),
+            ..Extensions::none().with_admission(std::sync::Arc::new(TooNew))
+        };
+        assert!(
+            ext.problems.len() == 1 && requires_example_policy(&ext.extension_ids()).is_some(),
+            "both problems are present"
+        );
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
-        let request = Request { config: config.clone(), purpose: Purpose::Start, replacing: None };
+        let request = Request {
+            config: config.clone(),
+            purpose: Purpose::Start,
+            replacing: None,
+        };
         let by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let (verdict, stage) = admit_staged(&ext, std::sync::Arc::new(crate::engine::launch::test_resolved()), request, by).await;
-        assert!(matches!(verdict, Verdict::Refused(d) if d.headline.contains("registered incorrectly")), "Start");
+        let (verdict, stage) = admit_staged(
+            &ext,
+            std::sync::Arc::new(crate::engine::launch::test_resolved()),
+            request,
+            by,
+        )
+        .await;
+        assert!(
+            matches!(verdict, Verdict::Refused(d) if d.headline.contains("registered incorrectly")),
+            "Start"
+        );
         assert!(matches!(stage, RefusalStage::Registration), "{stage:?}");
-        let check = crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None).await.unwrap();
-        assert!(check.headline.contains("registered incorrectly"), "Check: {check:?}");
+        let check =
+            crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None)
+                .await
+                .unwrap();
+        assert!(
+            check.headline.contains("registered incorrectly"),
+            "Check: {check:?}"
+        );
     }
     #[test]
     fn windows_rules_require_a_trusted_owner_on_the_file_and_every_folder() {
         use acl_rules::*;
-        let rule = |ace_type, flags, trusted, mask| AceView::Rule { ace_type, flags, trusted, mask };
+        let rule = |ace_type, flags, trusted, mask| AceView::Rule {
+            ace_type,
+            flags,
+            trusted,
+            mask,
+        };
         // Full control for a trusted account, an inherit-only rule, and read and add-file rights for others.
-        let folder = [rule(0, 0x03, true, 0x001F_01FF), rule(0, 0x0B, false, 0x1000_0000), rule(0, 0x03, false, 0x0012_00A9), rule(0, 0x02, false, 0x0000_0116)];
-        assert_eq!(object_problem(true, Some(&folder), true), None, "a folder Herd trusts");
-        assert_eq!(object_problem(false, Some(&folder), true), Some("has an owner Herd does not trust"), "an untrusted folder owner");
-        assert_eq!(object_problem(false, Some(&[]), false), Some("has an owner Herd does not trust"), "an untrusted file owner");
-        assert_eq!(object_problem(false, Some(&[AceView::Unreadable]), true), Some("has an owner Herd does not trust"), "the owner comes first");
-        assert_eq!(object_problem(true, None, true), Some("writable by other accounts"), "no DACL grants every right");
-        assert_eq!(object_problem(true, Some(&[rule(0, 0, false, 0x40)]), true), Some("writable by other accounts"), "delete a child");
-        assert_eq!(object_problem(true, Some(&[rule(1, 0, false, 0x001F_01FF), AceView::Unreadable]), false), Some("has an access rule Herd cannot check"));
+        let folder = [
+            rule(0, 0x03, true, 0x001F_01FF),
+            rule(0, 0x0B, false, 0x1000_0000),
+            rule(0, 0x03, false, 0x0012_00A9),
+            rule(0, 0x02, false, 0x0000_0116),
+        ];
+        assert_eq!(
+            object_problem(true, Some(&folder), true),
+            None,
+            "a folder Herd trusts"
+        );
+        assert_eq!(
+            object_problem(false, Some(&folder), true),
+            Some("has an owner Herd does not trust"),
+            "an untrusted folder owner"
+        );
+        assert_eq!(
+            object_problem(false, Some(&[]), false),
+            Some("has an owner Herd does not trust"),
+            "an untrusted file owner"
+        );
+        assert_eq!(
+            object_problem(false, Some(&[AceView::Unreadable]), true),
+            Some("has an owner Herd does not trust"),
+            "the owner comes first"
+        );
+        assert_eq!(
+            object_problem(true, None, true),
+            Some("writable by other accounts"),
+            "no DACL grants every right"
+        );
+        assert_eq!(
+            object_problem(true, Some(&[rule(0, 0, false, 0x40)]), true),
+            Some("writable by other accounts"),
+            "delete a child"
+        );
+        assert_eq!(
+            object_problem(
+                true,
+                Some(&[rule(1, 0, false, 0x001F_01FF), AceView::Unreadable]),
+                false
+            ),
+            Some("has an access rule Herd cannot check")
+        );
     }
     #[test]
     fn a_utf8_byte_order_mark_is_not_part_of_the_policy() {
-        assert!(parse_policy(b"\xEF\xBB\xBF{\"version\":1,\"required\":[\"example.policy\"]}").is_ok());
-        assert!(parse_policy(b"\xEF\xBB\xBF").is_err() && parse_policy(b"\xEF\xBB\xBF\xEF\xBB\xBF{\"version\":1,\"required\":[\"a\"]}").is_err());
+        assert!(
+            parse_policy(b"\xEF\xBB\xBF{\"version\":1,\"required\":[\"example.policy\"]}").is_ok()
+        );
+        assert!(
+            parse_policy(b"\xEF\xBB\xBF").is_err()
+                && parse_policy(b"\xEF\xBB\xBF\xEF\xBB\xBF{\"version\":1,\"required\":[\"a\"]}")
+                    .is_err()
+        );
     }
     #[cfg(unix)]
     #[test]
     fn the_policy_file_lives_where_only_administrators_write() {
-        let expected = if cfg!(target_os = "macos") { "/Library/Application Support/Herd/required-extensions.json" } else { "/etc/herd/required-extensions.json" };
+        let expected = if cfg!(target_os = "macos") {
+            "/Library/Application Support/Herd/required-extensions.json"
+        } else {
+            "/etc/herd/required-extensions.json"
+        };
         assert_eq!(policy_path().unwrap(), Path::new(expected));
     }
     #[cfg(windows)]
@@ -548,17 +885,33 @@ mod tests {
         use std::io::Write;
         use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+        };
         let dir = TempDir::new("machine-policy-win");
         let file = dir.path().join(POLICY_FILE);
         // An explicit user owner: an elevated token's default owner is the Administrators group, which Herd trusts.
         let descriptor = Descriptor::owner_only(&CurrentUser::get().unwrap()).unwrap();
         let attributes = descriptor.attributes();
         let name: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();
-        let raw = unsafe { CreateFileW(name.as_ptr(), FILE_GENERIC_WRITE, 0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut()) };
-        assert_ne!(raw, INVALID_HANDLE_VALUE, "creating the user-owned policy file");
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_GENERIC_WRITE,
+                0,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(
+            raw, INVALID_HANDLE_VALUE,
+            "creating the user-owned policy file"
+        );
         let mut out = unsafe { fs::File::from_raw_handle(raw) };
-        out.write_all(br#"{"version":1,"required":["example.policy"]}"#).unwrap();
+        out.write_all(br#"{"version":1,"required":["example.policy"]}"#)
+            .unwrap();
         drop(out);
         let error = read_policy_windows(&file).unwrap_err();
         assert!(error.contains("owner"), "{error}");

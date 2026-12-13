@@ -17,7 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::commands::{presets::PresetStore, settings::{self, Settings}};
+use crate::commands::{
+    presets::PresetStore,
+    settings::{self, Settings},
+};
 use crate::{HerdError, HerdResult};
 pub(crate) use data_root::deny_known_folders;
 pub use data_root::DataRoot;
@@ -377,12 +380,10 @@ fn prepare(dir: &Path, paths: PathSettings) -> HerdResult<Prepared> {
         "settings",
         settings::validate_settings_document,
     )?;
-    let presets_bytes = source_bytes::<PresetStore>(
-        &old_presets,
-        previous.is_none(),
-        "presets",
-        |text| serde_json::from_str::<PresetStore>(text).map(drop),
-    )?;
+    let presets_bytes =
+        source_bytes::<PresetStore>(&old_presets, previous.is_none(), "presets", |text| {
+            serde_json::from_str::<PresetStore>(text).map(drop)
+        })?;
     let mut copies = Vec::new();
     let mut migration = false;
     for (destination, source, bytes) in [
@@ -620,7 +621,9 @@ pub(crate) fn read_store(path: &Path) -> io::Result<Vec<u8>> {
 /// bytes are written, so a save cannot broaden access. The umask may tighten
 /// it further; execute and set-ID bits are never copied.
 pub(crate) fn atomic_write_store(path: &Path, bytes: &[u8]) -> HerdResult<()> {
-    atomic_write_store_with(path, bytes, |temp, destination| fs::rename(temp, destination))
+    atomic_write_store_with(path, bytes, |temp, destination| {
+        fs::rename(temp, destination)
+    })
 }
 
 fn atomic_write_store_with(
@@ -775,7 +778,11 @@ mod tests {
         fn new() -> Self {
             // macOS's per-user temp folder is long; socket fixtures must fit in
             // its 104-byte socket path limit.
-            let base = if cfg!(target_os = "macos") { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+            let base = if cfg!(target_os = "macos") {
+                PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            };
             let dir = base.join(format!(
                 "herd-paths-test-{}-{}-{}",
                 std::process::id(),
@@ -1068,7 +1075,10 @@ mod tests {
     #[test]
     fn fr11_migration_rejects_invalid_settings_documents_without_writes() {
         for (kind, original) in [
-            ("invalid UTF-8", &b"{\"default_port\":8123,\"future_key\":\"\xff\"}"[..]),
+            (
+                "invalid UTF-8",
+                &b"{\"default_port\":8123,\"future_key\":\"\xff\"}"[..],
+            ),
             ("positional JSON array", &br#"["127.0.0.1",9123]"#[..]),
         ] {
             let fixture = Fixture::new();
@@ -1205,11 +1215,15 @@ mod tests {
         let error = write_via_temporary(&path, &path, replacement, OpenOptions::new(), |temp| {
             assert_eq!(fs::read(temp).unwrap(), replacement);
             assert_eq!(fs::read(&path).unwrap(), original);
-            Err(HerdError::internal("Simulated failure before publication.".into()))
+            Err(HerdError::internal(
+                "Simulated failure before publication.".into(),
+            ))
         })
         .unwrap_err();
 
-        assert!(error.detail().contains("Simulated failure before publication."));
+        assert!(error
+            .detail()
+            .contains("Simulated failure before publication."));
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
     }
@@ -1230,9 +1244,12 @@ mod tests {
     }
 
     fn no_temporary_files(dir: &Path) -> bool {
-        fs::read_dir(dir)
-            .unwrap()
-            .all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(TEMP_PREFIX))
+        fs::read_dir(dir).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(TEMP_PREFIX)
+        })
     }
 
     #[test]
@@ -1266,10 +1283,17 @@ mod tests {
         symlink(&fifo, &link).unwrap();
         for path in [&fifo, &socket, &link] {
             let error = atomic_write_store(path, b"new").unwrap_err();
-            assert!(error.detail().contains("regular file"), "{}: {error}", path.display());
+            assert!(
+                error.detail().contains("regular file"),
+                "{}: {error}",
+                path.display()
+            );
         }
         assert!(fs::symlink_metadata(&fifo).unwrap().file_type().is_fifo());
-        assert!(fs::symlink_metadata(&socket).unwrap().file_type().is_socket());
+        assert!(fs::symlink_metadata(&socket)
+            .unwrap()
+            .file_type()
+            .is_socket());
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert!(no_temporary_files(&f.0));
     }
@@ -1329,18 +1353,27 @@ mod tests {
         symlink(&target, &link).unwrap();
         atomic_write_store(&link, b"new").unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert_eq!((mode(&target), fs::read(&target).unwrap()), (0o600, b"new".to_vec()));
+        assert_eq!(
+            (mode(&target), fs::read(&target).unwrap()),
+            (0o600, b"new".to_vec())
+        );
         // A failure before publication keeps the original bytes and mode.
         let kept = f.0.join("kept.json");
         fs::write(&kept, b"old").unwrap();
         set(&kept, 0o600);
         let error = atomic_write_store_with(&kept, b"new", |_, _| {
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "publication refused"))
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "publication refused",
+            ))
         })
         .unwrap_err();
         unsafe { libc::umask(previous_umask) };
         assert!(error.detail().contains("publication refused"));
-        assert_eq!((mode(&kept), fs::read(&kept).unwrap()), (0o600, b"old".to_vec()));
+        assert_eq!(
+            (mode(&kept), fs::read(&kept).unwrap()),
+            (0o600, b"old".to_vec())
+        );
         assert!(no_temporary_files(&f.0));
         fs::write(marker, b"").unwrap();
     }
@@ -1366,7 +1399,11 @@ mod tests {
                     continue;
                 }
                 let kind = fs::symlink_metadata(&path).unwrap().file_type();
-                let bytes = if kind.is_file() { fs::read(&path).unwrap() } else { Vec::new() };
+                let bytes = if kind.is_file() {
+                    fs::read(&path).unwrap()
+                } else {
+                    Vec::new()
+                };
                 if kind.is_dir() {
                     pending.push(path.clone());
                 }
@@ -1389,19 +1426,28 @@ mod tests {
         if let Some(case) = std::env::var_os(CASE) {
             let case = case.into_string().unwrap();
             // The parent owns and removes the fixture directory.
-            let f = std::mem::ManuallyDrop::new(Fixture(PathBuf::from(std::env::var_os(DIR).unwrap())));
+            let f =
+                std::mem::ManuallyDrop::new(Fixture(PathBuf::from(std::env::var_os(DIR).unwrap())));
             let offending = PathBuf::from(std::env::var_os(OFFENDING).unwrap());
             let shown = offending.display().to_string();
             let missing = f.0.join("missing.json");
             match case.as_str() {
                 "same-location" => {
-                    for result in [same_location(&offending, &missing), same_location(&missing, &offending)] {
+                    for result in [
+                        same_location(&offending, &missing),
+                        same_location(&missing, &offending),
+                    ] {
                         assert!(result.unwrap_err().detail().contains(&shown));
                     }
                 }
                 "source-bytes" => {
-                    let error = source_bytes::<Settings>(&offending, true, "settings", settings::validate_settings_document)
-                        .unwrap_err();
+                    let error = source_bytes::<Settings>(
+                        &offending,
+                        true,
+                        "settings",
+                        settings::validate_settings_document,
+                    )
+                    .unwrap_err();
                     assert!(error.detail().contains("regular file"), "{error}");
                 }
                 "readable-file" => {
@@ -1414,7 +1460,10 @@ mod tests {
                     for path in [&offending, &link] {
                         let error = open_regular(path).unwrap_err();
                         assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
-                        assert_eq!(read_store(path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+                        assert_eq!(
+                            read_store(path).unwrap_err().kind(),
+                            io::ErrorKind::InvalidData
+                        );
                     }
                 }
                 _ => {
@@ -1465,7 +1514,11 @@ mod tests {
             f.originals();
             let offending = match case {
                 "settings-source" | "presets-source" => {
-                    let path = f.0.join(if case == "settings-source" { "settings.json" } else { "presets.json" });
+                    let path = f.0.join(if case == "settings-source" {
+                        "settings.json"
+                    } else {
+                        "presets.json"
+                    });
                     fs::remove_file(&path).unwrap();
                     mkfifo(&path);
                     path
@@ -1476,9 +1529,15 @@ mod tests {
                     fs::copy(f.0.join("settings.json"), current.join("settings.json")).unwrap();
                     mkfifo(&current.join("presets.json"));
                     let mut configured = f.request();
-                    configured.settings_path = current.join("settings.json").to_string_lossy().into_owned();
-                    configured.presets_path = current.join("presets.json").to_string_lossy().into_owned();
-                    fs::write(f.0.join(BOOTSTRAP), serde_json::to_vec(&configured).unwrap()).unwrap();
+                    configured.settings_path =
+                        current.join("settings.json").to_string_lossy().into_owned();
+                    configured.presets_path =
+                        current.join("presets.json").to_string_lossy().into_owned();
+                    fs::write(
+                        f.0.join(BOOTSTRAP),
+                        serde_json::to_vec(&configured).unwrap(),
+                    )
+                    .unwrap();
                     current.join("presets.json")
                 }
                 "destination" => {
@@ -1505,7 +1564,11 @@ mod tests {
                     path
                 }
                 "socket-source" | "socket-destination" => {
-                    let path = f.0.join(if case == "socket-source" { "settings.json" } else { "moved/presets.json" });
+                    let path = f.0.join(if case == "socket-source" {
+                        "settings.json"
+                    } else {
+                        "moved/presets.json"
+                    });
                     let _ = fs::remove_file(&path);
                     // A setup failure is reported with this case, not in place of every case.
                     match UnixListener::bind(&path) {
@@ -1564,7 +1627,10 @@ mod tests {
         assert!(same_location(&source, &target).unwrap());
         let request = f.request();
         save_paths_at(&f.0, request.clone(), atomic_write).unwrap();
-        assert_eq!(fs::read(&request.settings_path).unwrap(), fs::read(&target).unwrap());
+        assert_eq!(
+            fs::read(&request.settings_path).unwrap(),
+            fs::read(&target).unwrap()
+        );
         assert!(fs::symlink_metadata(&source).unwrap().is_symlink());
 
         let f = Fixture::new();
@@ -1573,7 +1639,10 @@ mod tests {
         fs::remove_file(&source).unwrap();
         symlink(f.0.join("absent.json"), &source).unwrap();
         let error = save_paths_at(&f.0, f.request(), atomic_write).unwrap_err();
-        assert!(error.detail().contains(&source.display().to_string()), "{error}");
+        assert!(
+            error.detail().contains(&source.display().to_string()),
+            "{error}"
+        );
         assert!(!f.0.join(BOOTSTRAP).exists());
         assert!(!Path::new(&f.request().settings_path).exists());
     }

@@ -176,7 +176,10 @@ fn read_file(parent: &File) -> HerdResult<Option<Secret<64>>> {
     });
     file.read_exact(&mut value.0).map_err(|error| {
         if error.kind() == ErrorKind::UnexpectedEof {
-            HerdError::conflict("engine.key changed during the read. Wait for the change to finish, then retry.".into())
+            HerdError::conflict(
+                "engine.key changed during the read. Wait for the change to finish, then retry."
+                    .into(),
+            )
         } else {
             HerdError::io(Path::new(KEY_FILE), error)
         }

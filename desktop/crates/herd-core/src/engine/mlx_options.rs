@@ -43,8 +43,10 @@ pub(crate) fn arity(option: &str) -> Option<u8> {
 }
 
 pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
-    let args = super::arguments::split_posix(value)
-        .ok_or_else(|| "have an unclosed quote or a trailing backslash. Close the quote or correct the escape.".to_string())?;
+    let args = super::arguments::split_posix(value).ok_or_else(|| {
+        "have an unclosed quote or a trailing backslash. Close the quote or correct the escape."
+            .to_string()
+    })?;
     if super::arguments::bare_json(value).is_some() {
         return Err("have JSON outside single quotes. Wrap JSON values in single quotes.".into());
     }

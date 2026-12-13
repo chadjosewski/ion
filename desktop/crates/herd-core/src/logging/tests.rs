@@ -254,7 +254,10 @@ fn launch_argument_sources_name_every_provenance_in_word_order() {
     let groups: Vec<_> = all
         .iter()
         .map(|(provenance, _)| {
-            RecordedArgs::new(*provenance, vec!["--port".into(), "source-value-canary".into()])
+            RecordedArgs::new(
+                *provenance,
+                vec!["--port".into(), "source-value-canary".into()],
+            )
         })
         .chain([RecordedArgs::new(Provenance::Launch, Vec::new())])
         .collect();
@@ -343,11 +346,24 @@ fn refusals_carry_only_closed_cause_fields() {
             "fields": {"stage": "start", "extension": false, "transient": false, "sources": []},
         })
     );
-    let stages: Vec<_> = entries[2..].iter().map(|entry| entry["fields"]["stage"].clone()).collect();
-    assert_eq!(stages, [json!("registration"), json!("machine_policy"), json!("policy_stop"), json!("key_check")]);
-    assert!(entries[2..].iter().all(|entry| entry["fields"]["transient"] == false
-        && entry["fields"]["extension"] == false
-        && entry["fields"]["sources"] == json!([])));
+    let stages: Vec<_> = entries[2..]
+        .iter()
+        .map(|entry| entry["fields"]["stage"].clone())
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            json!("registration"),
+            json!("machine_policy"),
+            json!("policy_stop"),
+            json!("key_check")
+        ]
+    );
+    assert!(entries[2..]
+        .iter()
+        .all(|entry| entry["fields"]["transient"] == false
+            && entry["fields"]["extension"] == false
+            && entry["fields"]["sources"] == json!([])));
 }
 
 fn open_for_date(dir: &Path, date: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
@@ -461,9 +477,15 @@ fn windows_root_falls_back_to_the_known_folder_only_when_the_variable_is_unusabl
     let variable = temp.path().join("variable");
     let known = temp.path().join("known");
     let known_folder = || Some(known.clone());
-    assert_eq!(windows_local_root(Some(variable.clone()), known_folder), Some(variable));
+    assert_eq!(
+        windows_local_root(Some(variable.clone()), known_folder),
+        Some(variable)
+    );
     for unusable in [None, Some(PathBuf::from("relative")), Some(PathBuf::new())] {
-        assert_eq!(windows_local_root(unusable, known_folder), Some(known.clone()));
+        assert_eq!(
+            windows_local_root(unusable, known_folder),
+            Some(known.clone())
+        );
     }
     assert_eq!(windows_local_root(None, || None), None);
 }

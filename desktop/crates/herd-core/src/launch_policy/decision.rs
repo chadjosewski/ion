@@ -98,7 +98,13 @@ pub struct Finding {
 impl Finding {
     /// A finding with no value, source or named limit.
     pub fn new(field: impl Into<String>, text: impl Into<String>) -> Self {
-        Finding { field: field.into(), value: None, provenance: None, limit: None, text: text.into() }
+        Finding {
+            field: field.into(),
+            value: None,
+            provenance: None,
+            limit: None,
+            text: text.into(),
+        }
     }
     /// Attach the relevant display value.
     pub fn with_value(mut self, value: impl Into<String>) -> Self {
@@ -165,11 +171,17 @@ pub struct Action {
 impl Action {
     /// An action with no replacements; add them with `set` before use.
     pub fn new(label: impl Into<String>) -> Self {
-        Action { label: label.into(), patch: Vec::new() }
+        Action {
+            label: label.into(),
+            patch: Vec::new(),
+        }
     }
     /// Append a field replacement to this action.
     pub fn set(mut self, field: impl Into<String>, value: serde_json::Value) -> Self {
-        self.patch.push(Patch { field: field.into(), value });
+        self.patch.push(Patch {
+            field: field.into(),
+            value,
+        });
         self
     }
 }
@@ -197,11 +209,17 @@ pub struct WorkingTable {
 impl WorkingTable {
     /// An empty calculation table.
     pub fn new(title: impl Into<String>) -> Self {
-        WorkingTable { title: title.into(), rows: Vec::new() }
+        WorkingTable {
+            title: title.into(),
+            rows: Vec::new(),
+        }
     }
     /// Append a calculation row in display order.
     pub fn row(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
-        self.rows.push(WorkingRow { label: label.into(), value: value.into() });
+        self.rows.push(WorkingRow {
+            label: label.into(),
+            value: value.into(),
+        });
         self
     }
 }
@@ -244,11 +262,19 @@ impl Decision {
     }
     /// An admission requiring a registered runtime watch.
     pub fn admit_watched(headline: impl Into<String>) -> Self {
-        Decision { outcome: Outcome::AdmitWatched, headline: headline.into(), ..Decision::default() }
+        Decision {
+            outcome: Outcome::AdmitWatched,
+            headline: headline.into(),
+            ..Decision::default()
+        }
     }
     /// A permanent refusal that does not block saving unless requested.
     pub fn refuse(headline: impl Into<String>) -> Self {
-        Decision { outcome: Outcome::Refuse, headline: headline.into(), ..Decision::default() }
+        Decision {
+            outcome: Outcome::Refuse,
+            headline: headline.into(),
+            ..Decision::default()
+        }
     }
     /// Mark this refusal as eligible for a later check.
     pub fn transient(mut self) -> Self {
@@ -333,7 +359,10 @@ pub struct StopReason {
 impl StopReason {
     /// A stop reason with no findings or calculations and no immediate-stop request.
     pub fn new(headline: impl Into<String>) -> Self {
-        StopReason { headline: headline.into(), ..StopReason::default() }
+        StopReason {
+            headline: headline.into(),
+            ..StopReason::default()
+        }
     }
     /// Request immediate termination rather than a graceful stop.
     pub fn immediate(mut self) -> Self {
@@ -405,41 +434,67 @@ fn about(mut decision: Decision, id: &str) -> Decision {
 pub(crate) fn provider_timed_out(id: &str) -> Decision {
     let headline = "A launch policy extension did not answer in time. Try again in a moment.";
     let text = format!("Extension \"{id}\" did not answer before this check's deadline.");
-    about(Decision::refuse(headline).transient().with_finding(Finding::new(ENGINE_FIELD, text)), id)
+    about(
+        Decision::refuse(headline)
+            .transient()
+            .with_finding(Finding::new(ENGINE_FIELD, text)),
+        id,
+    )
 }
 
 /// The shared deadline expired before Herd could call provider `id`.
 pub(crate) fn provider_not_called(id: &str) -> Decision {
     let headline = "Launch policy checking ran out of time before every extension could be called. Try again in a moment.";
-    let text = format!("Extension \"{id}\" was not called because the check's deadline had already passed.");
-    about(Decision::refuse(headline).transient().with_finding(Finding::new(ENGINE_FIELD, text)), id)
+    let text = format!(
+        "Extension \"{id}\" was not called because the check's deadline had already passed."
+    );
+    about(
+        Decision::refuse(headline)
+            .transient()
+            .with_finding(Finding::new(ENGINE_FIELD, text)),
+        id,
+    )
 }
 
 /// The runtime cancelled provider `id`'s queued task before its callback ran.
 pub(crate) fn provider_cancelled(id: &str) -> Decision {
     let headline = "Launch policy checking was interrupted, so Herd did not start the launch.";
     let text = format!("The task for extension \"{id}\" was cancelled before its check ran.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
+    about(
+        Decision::refuse(headline)
+            .with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)),
+        id,
+    )
 }
 
 /// The provider `id` panicked.
 pub(crate) fn provider_failed(id: &str) -> Decision {
-    let headline = "A launch policy extension failed while checking this launch, so Herd did not start it.";
+    let headline =
+        "A launch policy extension failed while checking this launch, so Herd did not start it.";
     let text = format!("Extension \"{id}\" stopped with an internal error.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
+    about(
+        Decision::refuse(headline)
+            .with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)),
+        id,
+    )
 }
 
 /// The provider `id` returned a decision that breaks the rule `why`.
 pub(crate) fn provider_unreadable(id: &str, why: &str) -> Decision {
     let headline = "A launch policy extension returned a decision Herd cannot read, so Herd did not start the launch.";
     let text = format!("Extension \"{id}\": {why}.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
+    about(
+        Decision::refuse(headline)
+            .with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)),
+        id,
+    )
 }
 
 /// The provider `id` has not returned from an earlier call that ran out of
 /// time.
 pub(crate) fn provider_busy(id: &str) -> Decision {
-    let headline = "A launch policy extension is still busy with an earlier check. Try again in a moment.";
+    let headline =
+        "A launch policy extension is still busy with an earlier check. Try again in a moment.";
     about(Decision::refuse(headline).transient(), id)
 }
 
@@ -456,7 +511,10 @@ pub(crate) fn option_list_unavailable() -> Decision {
 pub(crate) fn proposal_rejected(error: &ProposalError) -> Decision {
     let text = format!("{} ({}).", error.why, error.extension_id);
     let finding = Finding::new(ENGINE_FIELD, text).with_value(shown_option(&error.option));
-    about(Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding), &error.extension_id)
+    about(
+        Decision::refuse(PROPOSAL_HEADLINE).with_finding(finding),
+        &error.extension_id,
+    )
 }
 
 /// Proposals that give `option` different values.
@@ -504,7 +562,9 @@ pub(crate) fn shown_text(text: &str) -> String {
 /// characters become spaces, and backslashes stay single, so a Windows path
 /// reads as written.
 pub(crate) fn plain_inline(text: &str) -> String {
-    text.chars().map(|c| if showable(c) { c } else { ' ' }).collect()
+    text.chars()
+        .map(|c| if showable(c) { c } else { ' ' })
+        .collect()
 }
 
 /// `text` as a log line or message shows it within a sentence: in full and
@@ -569,17 +629,27 @@ pub(crate) fn showable(c: char) -> bool {
 pub(crate) fn watched_without_watch(id: &str) -> Decision {
     let headline = "A launch policy extension asked for a watched start, but no watch from that extension is registered, so Herd did not start the launch.";
     let text = format!("Extension \"{id}\" asked for a watched start without registering a watch.");
-    about(Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)), id)
+    about(
+        Decision::refuse(headline)
+            .with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_PROVIDER_FAILURE)),
+        id,
+    )
 }
 
 /// Herd's stop because of the watch `id`, which it names as `source`.
 fn stop_about(headline: &str, id: &str) -> StopReason {
-    StopReason { source: Some(id.to_string()), ..StopReason::new(headline) }
+    StopReason {
+        source: Some(id.to_string()),
+        ..StopReason::new(headline)
+    }
 }
 
 /// The watch `id` panicked, or ended before its server did.
 pub(crate) fn watch_stopped(id: &str) -> StopReason {
-    stop_about("A launch policy extension stopped watching this server, so Herd stopped it.", id)
+    stop_about(
+        "A launch policy extension stopped watching this server, so Herd stopped it.",
+        id,
+    )
 }
 
 /// The engine's `/health` answered 503, so it can no longer serve.
@@ -592,13 +662,17 @@ pub(crate) fn engine_cannot_serve() -> StopReason {
 
 /// The watch `id` asked for a stop with a reason that fails validation.
 pub(crate) fn stop_unreadable(id: &str) -> StopReason {
-    stop_about("A launch policy extension stopped this server with a reason Herd cannot read.", id)
+    stop_about(
+        "A launch policy extension stopped this server with a reason Herd cannot read.",
+        id,
+    )
 }
 
 /// A provider that failed registration (`Extensions::problems`).
 pub(crate) fn registration_problem(problem: &str) -> Decision {
     let headline = "A launch policy extension is registered incorrectly, so Herd starts no server.";
-    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, problem).with_limit(LIMIT_SETUP))
+    Decision::refuse(headline)
+        .with_finding(Finding::new(ENGINE_FIELD, problem).with_limit(LIMIT_SETUP))
 }
 
 /// This computer's launch policy requires the extension `id`, which this
@@ -608,7 +682,8 @@ pub(crate) fn missing_extension(id: &str) -> Decision {
         "This computer's launch policy requires the extension \"{id}\", which this build of Herd does not include."
     );
     let text = "Ask your administrator for a build of Herd that includes it.";
-    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_SETUP))
+    Decision::refuse(headline)
+        .with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_SETUP))
 }
 
 /// This computer's launch policy file, at `path`, cannot be used, for the
@@ -616,7 +691,11 @@ pub(crate) fn missing_extension(id: &str) -> Decision {
 pub(crate) fn untrusted_policy(path: &str, why: &str) -> Decision {
     let headline = "This computer's launch policy file cannot be used, so Herd starts no server.";
     let text = format!("{why}. Ask an administrator to fix or remove the file.");
-    Decision::refuse(headline).with_finding(Finding::new(ENGINE_FIELD, text).with_value(path).with_limit(LIMIT_SETUP))
+    Decision::refuse(headline).with_finding(
+        Finding::new(ENGINE_FIELD, text)
+            .with_value(path)
+            .with_limit(LIMIT_SETUP),
+    )
 }
 
 /// Herd's refusal of a launch for a problem with this computer's setup, or
@@ -639,25 +718,48 @@ fn setup_text(text: &str) -> String {
     if shown.chars().count() <= 500 {
         return shown;
     }
-    let (cut, _) = shown.char_indices().nth(499).expect("more than 500 characters");
+    let (cut, _) = shown
+        .char_indices()
+        .nth(499)
+        .expect("more than 500 characters");
     format!("{}…", &shown[..cut])
 }
 
 /// The engine program cannot be found or trusted. `field` is `settings/llama_server_path` for a Settings path, else `engine`.
 pub(crate) fn setup_engine_unavailable(field: &str, text: &str) -> Decision {
-    setup_refusal("Herd cannot find an engine program it can run, so it starts no server.", field, None, text)
+    setup_refusal(
+        "Herd cannot find an engine program it can run, so it starts no server.",
+        field,
+        None,
+        text,
+    )
 }
 /// Herd never serves on `host`, or `host` is not an address of this computer.
 pub(crate) fn setup_bind_unavailable(host: &str, text: &str) -> Decision {
-    setup_refusal("Herd cannot serve on this address, so it does not start this launch.", "host", Some(host), text)
+    setup_refusal(
+        "Herd cannot serve on this address, so it does not start this launch.",
+        "host",
+        Some(host),
+        text,
+    )
 }
 /// Herd's key check fails: on `extra_args` for the launch's own key option, on `engine` for Herd's key file.
 pub(crate) fn setup_key_unverified(field: &str, text: &str) -> Decision {
-    setup_refusal("Herd cannot verify the engine API key for this launch, so it does not start it.", field, None, text)
+    setup_refusal(
+        "Herd cannot verify the engine API key for this launch, so it does not start it.",
+        field,
+        None,
+        text,
+    )
 }
 /// Something already owns `endpoint` (`host:port`).
 pub(crate) fn setup_port_taken(endpoint: &str, text: &str) -> Decision {
-    setup_refusal("Something else already uses this port, so Herd cannot start a server on it.", "port", Some(endpoint), text)
+    setup_refusal(
+        "Something else already uses this port, so Herd cannot start a server on it.",
+        "port",
+        Some(endpoint),
+        text,
+    )
 }
 
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`
@@ -668,13 +770,16 @@ pub(crate) fn valid_extension_id(id: &str) -> bool {
         _ => return false,
     }
     id.chars().count() <= 64
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+        && chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
 /// `[a-z0-9_]{1,64}`
 fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Splits `extensions/<id>/<key>` after checking both parts.
@@ -702,7 +807,9 @@ fn check_text(what: &str, text: &str, min: usize, max: usize) -> Result<(), Stri
         return Err(format!("{what} must hold {min} to {max} characters"));
     }
     if !text.chars().all(showable) {
-        return Err(format!("{what} holds a control, format or line-break character"));
+        return Err(format!(
+            "{what} holds a control, format or line-break character"
+        ));
     }
     Ok(())
 }
@@ -770,18 +877,48 @@ fn validate_patch(field: &str, value: &serde_json::Value) -> Result<(), String> 
     let int = || value.as_i64().ok_or_else(bad);
     match name {
         "port" if !in_settings => {
-            if (1..=65535).contains(&int()?) { Ok(()) } else { Err(bad()) }
+            if (1..=65535).contains(&int()?) {
+                Ok(())
+            } else {
+                Err(bad())
+            }
         }
         // Both are u32 fields of the server config and Settings.
-        "ctx_size" => if value.is_null() || u32::try_from(int()?).is_ok() { Ok(()) } else { Err(bad()) },
+        "ctx_size" => {
+            if value.is_null() || u32::try_from(int()?).is_ok() {
+                Ok(())
+            } else {
+                Err(bad())
+            }
+        }
         "threads" => {
-            if value.is_null() || int().ok().is_some_and(|n| n >= 1 && u32::try_from(n).is_ok()) { Ok(()) } else { Err(bad()) }
+            if value.is_null()
+                || int()
+                    .ok()
+                    .is_some_and(|n| n >= 1 && u32::try_from(n).is_ok())
+            {
+                Ok(())
+            } else {
+                Err(bad())
+            }
         }
         "n_gpu_layers" => {
-            if value.is_null() || int().ok().is_some_and(|n| i32::try_from(n).is_ok()) { Ok(()) } else { Err(bad()) }
+            if value.is_null() || int().ok().is_some_and(|n| i32::try_from(n).is_ok()) {
+                Ok(())
+            } else {
+                Err(bad())
+            }
         }
         "extra_args" => {
-            if value.is_null() || value.as_str().is_some_and(|text| text.chars().all(showable)) { Ok(()) } else { Err(bad()) }
+            if value.is_null()
+                || value
+                    .as_str()
+                    .is_some_and(|text| text.chars().all(showable))
+            {
+                Ok(())
+            } else {
+                Err(bad())
+            }
         }
         _ => Err(format!("the field {field} cannot be patched")),
     }
@@ -792,57 +929,133 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn example() -> Decision {
-        Decision::refuse("Refused by policy: example.").blocking_save()
-            .with_finding(Finding::new("ctx_size", "Example finding.").with_value("65536").with_provenance(Provenance::Launch).with_limit("example_limit"))
+        Decision::refuse("Refused by policy: example.")
+            .blocking_save()
+            .with_finding(
+                Finding::new("ctx_size", "Example finding.")
+                    .with_value("65536")
+                    .with_provenance(Provenance::Launch)
+                    .with_limit("example_limit"),
+            )
             .with_action(Action::new("Use 4,096").set("ctx_size", json!(4096)))
             .with_working(WorkingTable::new("Working").row("Example", "1"))
     }
     #[test]
     fn decision_golden_json_is_stable() {
-        assert_eq!(serde_json::to_string(&Decision::admit()).unwrap(),
-            r#"{"outcome":"admit","transient":false,"blocks_save":false,"headline":"","findings":[],"actions":[],"working":[]}"#);
-        assert_eq!(serde_json::to_string(&example()).unwrap(),
-            r#"{"outcome":"refuse","transient":false,"blocks_save":true,"headline":"Refused by policy: example.","findings":[{"field":"ctx_size","value":"65536","provenance":"launch","limit":"example_limit","text":"Example finding."}],"actions":[{"label":"Use 4,096","patch":[{"field":"ctx_size","value":4096}]}],"working":[{"title":"Working","rows":[{"label":"Example","value":"1"}]}]}"#);
-        assert_eq!(serde_json::to_string(&StopReason::new("Stopped by policy: example.").immediate()).unwrap(),
-            r#"{"headline":"Stopped by policy: example.","findings":[],"working":[],"immediate":true}"#);
+        assert_eq!(
+            serde_json::to_string(&Decision::admit()).unwrap(),
+            r#"{"outcome":"admit","transient":false,"blocks_save":false,"headline":"","findings":[],"actions":[],"working":[]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&example()).unwrap(),
+            r#"{"outcome":"refuse","transient":false,"blocks_save":true,"headline":"Refused by policy: example.","findings":[{"field":"ctx_size","value":"65536","provenance":"launch","limit":"example_limit","text":"Example finding."}],"actions":[{"label":"Use 4,096","patch":[{"field":"ctx_size","value":4096}]}],"working":[{"title":"Working","rows":[{"label":"Example","value":"1"}]}]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&StopReason::new("Stopped by policy: example.").immediate())
+                .unwrap(),
+            r#"{"headline":"Stopped by policy: example.","findings":[],"working":[],"immediate":true}"#
+        );
     }
     #[test]
     fn validation_refuses_malformed_decisions() {
         assert!(Decision::admit().validate().is_ok() && example().validate().is_ok());
-        assert!(Decision::refuse("x").with_action(Action::new("a").set("extensions/example.policy/flavor", json!("plain"))).validate().is_ok());
-        assert!(Decision::refuse("x").with_action(Action::new("a").set("settings/ctx_size", json!(8192))
-            .set("settings/extensions/example.policy/flavor", json!("plain"))).validate().is_ok());
+        assert!(Decision::refuse("x")
+            .with_action(Action::new("a").set("extensions/example.policy/flavor", json!("plain")))
+            .validate()
+            .is_ok());
+        assert!(Decision::refuse("x")
+            .with_action(
+                Action::new("a")
+                    .set("settings/ctx_size", json!(8192))
+                    .set("settings/extensions/example.policy/flavor", json!("plain"))
+            )
+            .validate()
+            .is_ok());
         // A finding may mark a Settings field, as its field documentation says.
-        for field in ["settings/ctx_size", "settings/n_gpu_layers", "settings/extensions/example.policy/flavor"] {
-            assert!(Decision::refuse("x").with_finding(Finding::new(field, "names a Settings field")).validate().is_ok(), "{field}");
+        for field in [
+            "settings/ctx_size",
+            "settings/n_gpu_layers",
+            "settings/extensions/example.policy/flavor",
+        ] {
+            assert!(
+                Decision::refuse("x")
+                    .with_finding(Finding::new(field, "names a Settings field"))
+                    .validate()
+                    .is_ok(),
+                "{field}"
+            );
         }
-        for field in ["settings/", "settings/ctx size", "settings/settings/ctx_size", "settings/extensions/example.policy"] {
-            assert!(Decision::refuse("x").with_finding(Finding::new(field, "unknown")).validate().is_err(), "{field}");
+        for field in [
+            "settings/",
+            "settings/ctx size",
+            "settings/settings/ctx_size",
+            "settings/extensions/example.policy",
+        ] {
+            assert!(
+                Decision::refuse("x")
+                    .with_finding(Finding::new(field, "unknown"))
+                    .validate()
+                    .is_err(),
+                "{field}"
+            );
         }
-        for bad in [Decision::refuse(""), Decision::refuse("x").transient().blocking_save(), Decision::admit().transient(),
+        for bad in [
+            Decision::refuse(""),
+            Decision::refuse("x").transient().blocking_save(),
+            Decision::admit().transient(),
             Decision::admit().with_action(Action::new("a").set("ctx_size", json!(1))),
             Decision::refuse("x").with_action(Action::new("a").set("model_path", json!("m"))),
             Decision::refuse("x").with_action(Action::new("a").set("settings/port", json!(8080))),
             Decision::refuse("x").with_action(Action::new("a").set("port", json!(0))),
-            Decision::refuse("x").with_action(Action::new("a").set("extensions/example.policy", json!(1))),
-            Decision::refuse("h".repeat(301)), Decision::refuse("x").with_finding(Finding::new("ctx size", "spaces"))] {
+            Decision::refuse("x")
+                .with_action(Action::new("a").set("extensions/example.policy", json!(1))),
+            Decision::refuse("h".repeat(301)),
+            Decision::refuse("x").with_finding(Finding::new("ctx size", "spaces")),
+        ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
         let mut many = Decision::refuse("x");
-        for _ in 0..4 { many = many.with_action(Action::new("a").set("threads", json!(2))); }
+        for _ in 0..4 {
+            many = many.with_action(Action::new("a").set("threads", json!(2)));
+        }
         assert!(many.validate().is_err() && StopReason::new("").validate().is_err());
         // A format or line separator character fails like a control character:
         // in a headline, in a finding and in a stop's headline.
         let texts = ["x\u{202e}y", "x\u{2028}y"];
-        let mut accepted: Vec<String> = texts.iter()
-            .flat_map(|text| [Decision::refuse(*text), Decision::refuse("x").with_finding(Finding::new("ctx_size", *text))])
-            .filter(|d| d.validate().is_ok()).map(|d| format!("{d:?}")).collect();
-        accepted.extend(texts.iter().filter(|text| StopReason::new(**text).validate().is_ok()).map(|text| format!("stop reason {text:?}")));
+        let mut accepted: Vec<String> = texts
+            .iter()
+            .flat_map(|text| {
+                [
+                    Decision::refuse(*text),
+                    Decision::refuse("x").with_finding(Finding::new("ctx_size", *text)),
+                ]
+            })
+            .filter(|d| d.validate().is_ok())
+            .map(|d| format!("{d:?}"))
+            .collect();
+        accepted.extend(
+            texts
+                .iter()
+                .filter(|text| StopReason::new(**text).validate().is_ok())
+                .map(|text| format!("stop reason {text:?}")),
+        );
         assert!(accepted.is_empty(), "{accepted:#?}");
         // ctx_size and threads are u32 fields of the server config and Settings.
-        for field in ["ctx_size", "threads", "settings/ctx_size", "settings/threads"] {
-            let set = |value: serde_json::Value| Decision::refuse("x").with_action(Action::new("a").set(field, value)).validate();
-            assert!(set(json!(u32::MAX)).is_ok() && set(json!(8_589_934_592u64)).is_err(), "{field}");
+        for field in [
+            "ctx_size",
+            "threads",
+            "settings/ctx_size",
+            "settings/threads",
+        ] {
+            let set = |value: serde_json::Value| {
+                Decision::refuse("x")
+                    .with_action(Action::new("a").set(field, value))
+                    .validate()
+            };
+            assert!(
+                set(json!(u32::MAX)).is_ok() && set(json!(8_589_934_592u64)).is_err(),
+                "{field}"
+            );
         }
     }
     #[test]
@@ -851,7 +1064,11 @@ mod tests {
             for bad in ["--alias a\nb", "--alias a\0b", "--alias a\u{202e}b"] {
                 assert!(validate_patch(field, &json!(bad)).is_err());
             }
-            for ok in [json!(null), json!("--alias plain"), json!(r"--model C:\models\x.gguf")] {
+            for ok in [
+                json!(null),
+                json!("--alias plain"),
+                json!(r"--model C:\models\x.gguf"),
+            ] {
                 assert!(validate_patch(field, &ok).is_ok());
             }
         }
@@ -860,45 +1077,93 @@ mod tests {
     }
     #[test]
     fn patch_integer_bounds_and_extension_ids_are_explicit() {
-        for (field, min, max) in [("n_gpu_layers", i32::MIN as i64, i32::MAX as i64),
-            ("threads", 1, u32::MAX as i64), ("ctx_size", 0, u32::MAX as i64)] {
+        for (field, min, max) in [
+            ("n_gpu_layers", i32::MIN as i64, i32::MAX as i64),
+            ("threads", 1, u32::MAX as i64),
+            ("ctx_size", 0, u32::MAX as i64),
+        ] {
             for field in [field.to_string(), format!("settings/{field}")] {
                 for value in [json!(min), json!(max), json!(null)] {
                     assert!(validate_patch(&field, &value).is_ok(), "{field}: {value}");
                 }
-                for value in [json!(min - 1), json!(max + 1), json!(1.5), json!("1"), json!(true)] {
+                for value in [
+                    json!(min - 1),
+                    json!(max + 1),
+                    json!(1.5),
+                    json!("1"),
+                    json!(true),
+                ] {
                     assert!(validate_patch(&field, &value).is_err(), "{field}: {value}");
                 }
             }
         }
-        for id in ["a".into(), "1.a_b-c".into(), "a".repeat(64)] { assert!(valid_extension_id(&id), "{id}"); }
-        for id in ["".into(), "_a".into(), "-a".into(), ".a".into(), "A".into(), "a b".into(), "a\n".into(), "é".into(), "a".repeat(65)] {
+        for id in ["a".into(), "1.a_b-c".into(), "a".repeat(64)] {
+            assert!(valid_extension_id(&id), "{id}");
+        }
+        for id in [
+            "".into(),
+            "_a".into(),
+            "-a".into(),
+            ".a".into(),
+            "A".into(),
+            "a b".into(),
+            "a\n".into(),
+            "é".into(),
+            "a".repeat(65),
+        ] {
             assert!(!valid_extension_id(&id), "{id:?}");
         }
     }
     #[test]
     fn decision_collection_and_label_limits_accept_the_boundary_only() {
         for (count, valid) in [(MAX_FINDINGS, true), (MAX_FINDINGS + 1, false)] {
-            let mut d = Decision::refuse("x"); d.findings = vec![Finding::new("threads", "x"); count];
+            let mut d = Decision::refuse("x");
+            d.findings = vec![Finding::new("threads", "x"); count];
             assert_eq!(d.validate().is_ok(), valid);
         }
         for (count, valid) in [(MAX_ACTIONS, true), (MAX_ACTIONS + 1, false)] {
-            let mut d = Decision::refuse("x"); d.actions = vec![Action::new("Set").set("threads", json!(1)); count];
+            let mut d = Decision::refuse("x");
+            d.actions = vec![Action::new("Set").set("threads", json!(1)); count];
             assert_eq!(d.validate().is_ok(), valid);
         }
         for (count, valid) in [(0, false), (MAX_PATCHES, true), (MAX_PATCHES + 1, false)] {
-            let mut a = Action::new("Set"); a.patch = vec![Patch { field: "threads".into(), value: json!(1) }; count];
+            let mut a = Action::new("Set");
+            a.patch = vec![
+                Patch {
+                    field: "threads".into(),
+                    value: json!(1)
+                };
+                count
+            ];
             assert_eq!(validate_action(&a).is_ok(), valid);
         }
         for (count, valid) in [(MAX_TABLES, true), (MAX_TABLES + 1, false)] {
-            assert_eq!(validate_tables(&vec![WorkingTable::new("T"); count]).is_ok(), valid);
+            assert_eq!(
+                validate_tables(&vec![WorkingTable::new("T"); count]).is_ok(),
+                valid
+            );
         }
         for (count, valid) in [(MAX_ROWS, true), (MAX_ROWS + 1, false)] {
-            let mut t = WorkingTable::new("T"); t.rows = vec![WorkingRow { label: "L".into(), value: "V".into() }; count];
+            let mut t = WorkingTable::new("T");
+            t.rows = vec![
+                WorkingRow {
+                    label: "L".into(),
+                    value: "V".into()
+                };
+                count
+            ];
             assert_eq!(validate_tables(&[t]).is_ok(), valid);
         }
-        for (label, valid) in [("".into(), false), ("a".repeat(80), true), ("a".repeat(81), false), ("x\ny".into(), false)] {
-            assert_eq!(validate_action(&Action::new(label).set("threads", json!(1))).is_ok(), valid);
+        for (label, valid) in [
+            ("".into(), false),
+            ("a".repeat(80), true),
+            ("a".repeat(81), false),
+            ("x\ny".into(), false),
+        ] {
+            assert_eq!(
+                validate_action(&Action::new(label).set("threads", json!(1))).is_ok(),
+                valid
+            );
         }
     }
     #[test]
@@ -906,38 +1171,88 @@ mod tests {
         for text in ["{}", r#"{"error":"unavailable"}"#] {
             assert!(serde_json::from_str::<Decision>(text).is_err(), "{text}");
         }
-        let refusal: Decision = serde_json::from_str(r#"{"outcome":"refuse","headline":"x"}"#).unwrap();
+        let refusal: Decision =
+            serde_json::from_str(r#"{"outcome":"refuse","headline":"x"}"#).unwrap();
         assert_eq!(refusal, Decision::refuse("x"));
-        assert!(refusal.findings.is_empty() && refusal.actions.is_empty() && refusal.working.is_empty());
-        let legacy: Decision = serde_json::from_str(r#"{"outcome":"admit","id":"unused"}"#).unwrap();
+        assert!(
+            refusal.findings.is_empty() && refusal.actions.is_empty() && refusal.working.is_empty()
+        );
+        let legacy: Decision =
+            serde_json::from_str(r#"{"outcome":"admit","id":"unused"}"#).unwrap();
         assert_eq!(legacy, Decision::admit());
         assert!(serde_json::to_value(legacy).unwrap().get("id").is_none());
     }
     #[test]
     fn the_strictest_decision_wins_and_ties_keep_the_first() {
         let first = Decision::refuse("first").transient();
-        assert_eq!(strictest(vec![Decision::admit(), first.clone(), Decision::refuse("second").transient()]).headline, "first");
-        assert_eq!(strictest(vec![first, Decision::refuse("hard")]).headline, "hard");
-        assert_eq!(strictest(vec![Decision::refuse("hard"), Decision::refuse("save").blocking_save()]).headline, "save");
-        assert_eq!(strictest(vec![Decision::admit(), Decision::admit_watched("w")]).outcome, Outcome::AdmitWatched);
+        assert_eq!(
+            strictest(vec![
+                Decision::admit(),
+                first.clone(),
+                Decision::refuse("second").transient()
+            ])
+            .headline,
+            "first"
+        );
+        assert_eq!(
+            strictest(vec![first, Decision::refuse("hard")]).headline,
+            "hard"
+        );
+        assert_eq!(
+            strictest(vec![
+                Decision::refuse("hard"),
+                Decision::refuse("save").blocking_save()
+            ])
+            .headline,
+            "save"
+        );
+        assert_eq!(
+            strictest(vec![Decision::admit(), Decision::admit_watched("w")]).outcome,
+            Outcome::AdmitWatched
+        );
         assert_eq!(strictest(Vec::new()), Decision::admit());
         assert_eq!(Decision::default(), Decision::admit());
         assert_eq!(Provenance::ExtraArgsLaunch.label(), "Extra arguments");
         assert_eq!(Provenance::HerdDefault.label(), "Herd default");
-        assert_eq!(serde_json::to_string(&Provenance::HerdDefault).unwrap(), r#""herd_default""#);
-        assert_eq!(serde_json::from_str::<Provenance>(r#""herd_default""#).unwrap(), Provenance::HerdDefault);
+        assert_eq!(
+            serde_json::to_string(&Provenance::HerdDefault).unwrap(),
+            r#""herd_default""#
+        );
+        assert_eq!(
+            serde_json::from_str::<Provenance>(r#""herd_default""#).unwrap(),
+            Provenance::HerdDefault
+        );
     }
     #[test]
     fn core_failures_carry_limit_names() {
         let limit = |d: &Decision| d.findings.iter().find_map(|f| f.limit.clone());
-        for d in [provider_failed("x"), provider_unreadable("x", "why"), provider_cancelled("x"), watched_without_watch("x")] {
-            assert_eq!(limit(&d).as_deref(), Some(LIMIT_PROVIDER_FAILURE), "{}", d.headline);
+        for d in [
+            provider_failed("x"),
+            provider_unreadable("x", "why"),
+            provider_cancelled("x"),
+            watched_without_watch("x"),
+        ] {
+            assert_eq!(
+                limit(&d).as_deref(),
+                Some(LIMIT_PROVIDER_FAILURE),
+                "{}",
+                d.headline
+            );
             assert!(d.validate().is_ok());
         }
-        for d in [registration_problem("p"), missing_extension("x"), untrusted_policy("/p", "why")] {
+        for d in [
+            registration_problem("p"),
+            missing_extension("x"),
+            untrusted_policy("/p", "why"),
+        ] {
             assert_eq!(limit(&d).as_deref(), Some(LIMIT_SETUP), "{}", d.headline);
         }
-        for d in [provider_timed_out("x"), provider_not_called("x"), provider_busy("x"), option_list_unavailable()] {
+        for d in [
+            provider_timed_out("x"),
+            provider_not_called("x"),
+            provider_busy("x"),
+            option_list_unavailable(),
+        ] {
             assert!(d.transient && limit(&d).is_none(), "{}", d.headline);
         }
     }
@@ -945,71 +1260,193 @@ mod tests {
     fn setup_refusals_carry_the_setup_limit_and_pass_validation() {
         let long = format!("{}\nend", "x".repeat(900));
         for d in [
-            setup_engine_unavailable("settings/llama_server_path", "llama-server not found at D:\\e\\llama-server.exe (set in Settings)."),
+            setup_engine_unavailable(
+                "settings/llama_server_path",
+                "llama-server not found at D:\\e\\llama-server.exe (set in Settings).",
+            ),
             setup_engine_unavailable("engine", &long),
-            setup_bind_unavailable("192.0.2.1", "192.0.2.1:8080 is not an address of this computer."),
-            setup_key_unverified("extra_args", "Non-loopback serving requires a verifiable engine API key."),
-            setup_key_unverified("engine", "Engine key: existing file must have the current user as owner"),
-            setup_port_taken("127.0.0.1:8080", "127.0.0.1:8080 is already in use, probably by another app."),
+            setup_bind_unavailable(
+                "192.0.2.1",
+                "192.0.2.1:8080 is not an address of this computer.",
+            ),
+            setup_key_unverified(
+                "extra_args",
+                "Non-loopback serving requires a verifiable engine API key.",
+            ),
+            setup_key_unverified(
+                "engine",
+                "Engine key: existing file must have the current user as owner",
+            ),
+            setup_port_taken(
+                "127.0.0.1:8080",
+                "127.0.0.1:8080 is already in use, probably by another app.",
+            ),
         ] {
-            assert!(d.is_refusal() && !d.transient && !d.blocks_save, "{}", d.headline);
+            assert!(
+                d.is_refusal() && !d.transient && !d.blocks_save,
+                "{}",
+                d.headline
+            );
             assert_eq!(d.source, None, "Herd's core, not a provider");
             assert_eq!(d.findings.len(), 1, "{}", d.headline);
-            assert_eq!(d.findings[0].limit.as_deref(), Some(LIMIT_SETUP), "{}", d.headline);
+            assert_eq!(
+                d.findings[0].limit.as_deref(),
+                Some(LIMIT_SETUP),
+                "{}",
+                d.headline
+            );
             assert!(d.validate().is_ok(), "{}: {:?}", d.headline, d.validate());
         }
         let cut = setup_engine_unavailable("engine", &long);
         assert!(cut.findings[0].text.chars().count() == 500 && cut.findings[0].text.ends_with('…'));
         assert!(!cut.findings[0].text.contains('\n'), "one line");
         assert_eq!(
-            setup_engine_unavailable("settings/llama_server_path", "llama-server not found at D:\\e\\llama-server.exe (set in Settings).").findings[0].text,
+            setup_engine_unavailable(
+                "settings/llama_server_path",
+                "llama-server not found at D:\\e\\llama-server.exe (set in Settings)."
+            )
+            .findings[0]
+                .text,
             "llama-server not found at D:\\e\\llama-server.exe (set in Settings).",
             "a Windows path reads as it does in Settings, with single backslashes",
         );
-        assert_eq!(setup_engine_unavailable("engine", "a\r\nb\u{202e}c").findings[0].text, "a  b c", "line breaks and format characters become spaces");
+        assert_eq!(
+            setup_engine_unavailable("engine", "a\r\nb\u{202e}c").findings[0].text,
+            "a  b c",
+            "line breaks and format characters become spaces"
+        );
         let port = setup_port_taken("127.0.0.1:8080", "t");
-        assert_eq!((port.findings[0].field.as_str(), port.findings[0].value.as_deref()), ("port", Some("127.0.0.1:8080")));
-        assert_eq!(setup_bind_unavailable("192.0.2.1", "t").findings[0].field, "host");
+        assert_eq!(
+            (
+                port.findings[0].field.as_str(),
+                port.findings[0].value.as_deref()
+            ),
+            ("port", Some("127.0.0.1:8080"))
+        );
+        assert_eq!(
+            setup_bind_unavailable("192.0.2.1", "t").findings[0].field,
+            "host"
+        );
     }
     #[test]
     fn the_limit_names_are_fixed() {
         assert_eq!(
-            [LIMIT_UNMEASURED, LIMIT_REDUCED_CONTEXT, LIMIT_CHECKING_FILES, LIMIT_PROVIDER_FAILURE, LIMIT_SETUP],
-            ["unmeasured", "reduced_context", "checking_files", "provider_failure", "setup"],
+            [
+                LIMIT_UNMEASURED,
+                LIMIT_REDUCED_CONTEXT,
+                LIMIT_CHECKING_FILES,
+                LIMIT_PROVIDER_FAILURE,
+                LIMIT_SETUP
+            ],
+            [
+                "unmeasured",
+                "reduced_context",
+                "checking_files",
+                "provider_failure",
+                "setup"
+            ],
         );
     }
     #[test]
     fn only_control_format_and_line_separator_characters_are_not_showable() {
         // The first and last character of each range of Unicode's Cc, Cf, Zl
         // and Zp characters.
-        let hidden = ['\0', '\u{1f}', '\u{7f}', '\u{9f}', '\n', '\u{1b}', '\u{85}', '\u{2028}', '\u{2029}',
-            '\u{ad}', '\u{600}', '\u{605}', '\u{61c}', '\u{6dd}', '\u{70f}', '\u{890}', '\u{891}', '\u{8e2}', '\u{180e}',
-            '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2060}', '\u{2064}', '\u{2066}', '\u{206a}', '\u{206f}',
-            '\u{feff}', '\u{fff9}', '\u{fffb}', '\u{110bd}', '\u{110cd}', '\u{13430}', '\u{1343f}', '\u{1bca0}', '\u{1bca3}',
-            '\u{1d173}', '\u{1d17a}', '\u{e0001}', '\u{e0020}', '\u{e0041}', '\u{e007f}'];
-        let shown = ['a', 'Z', '0', ' ', '-', '_', '=', '"', '…', 'é', 'ß', '中', '\u{606}', '\u{2010}', '\u{202f}', '\u{2070}', '\u{fffc}'];
-        let wrong: Vec<String> = hidden.iter().filter(|&&c| showable(c)).map(|c| format!("{c:?} is showable"))
-            .chain(shown.iter().filter(|&&c| !showable(c)).map(|c| format!("{c:?} is not showable")))
+        let hidden = [
+            '\0',
+            '\u{1f}',
+            '\u{7f}',
+            '\u{9f}',
+            '\n',
+            '\u{1b}',
+            '\u{85}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{ad}',
+            '\u{600}',
+            '\u{605}',
+            '\u{61c}',
+            '\u{6dd}',
+            '\u{70f}',
+            '\u{890}',
+            '\u{891}',
+            '\u{8e2}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{206a}',
+            '\u{206f}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{fffb}',
+            '\u{110bd}',
+            '\u{110cd}',
+            '\u{13430}',
+            '\u{1343f}',
+            '\u{1bca0}',
+            '\u{1bca3}',
+            '\u{1d173}',
+            '\u{1d17a}',
+            '\u{e0001}',
+            '\u{e0020}',
+            '\u{e0041}',
+            '\u{e007f}',
+        ];
+        let shown = [
+            'a', 'Z', '0', ' ', '-', '_', '=', '"', '…', 'é', 'ß', '中', '\u{606}', '\u{2010}',
+            '\u{202f}', '\u{2070}', '\u{fffc}',
+        ];
+        let wrong: Vec<String> = hidden
+            .iter()
+            .filter(|&&c| showable(c))
+            .map(|c| format!("{c:?} is showable"))
+            .chain(
+                shown
+                    .iter()
+                    .filter(|&&c| !showable(c))
+                    .map(|c| format!("{c:?} is not showable")),
+            )
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
     #[test]
     fn shown_text_never_shows_a_character_showable_rejects() {
         // `{:?}`, which escapes the text, must escape each of them.
-        let raw: Vec<String> = (0..=0x10ffff_u32).filter_map(char::from_u32).filter(|&c| !showable(c))
-            .filter(|&c| shown_text(&format!("x{c}")).contains(c)).map(|c| format!("{c:?}")).collect();
+        let raw: Vec<String> = (0..=0x10ffff_u32)
+            .filter_map(char::from_u32)
+            .filter(|&c| !showable(c))
+            .filter(|&c| shown_text(&format!("x{c}")).contains(c))
+            .map(|c| format!("{c:?}"))
+            .collect();
         assert!(raw.is_empty(), "{raw:?}");
     }
     #[test]
     fn shown_text_escapes_what_it_cannot_show_as_given() {
         // A bidirectional, zero-width or line separator character is escaped
         // like a control character, so it cannot reorder or hide the text.
-        let wrong: Vec<String> = [("--x", "--x"), ("a\nb", r#""a\nb""#), ("--x\u{202e}y", r#""--x\u{202e}y""#), ("a\u{2028}b", r#""a\u{2028}b""#),
-            ("x\u{200b}", r#""x\u{200b}""#), ("x\u{2066}", r#""x\u{2066}""#), ("x\u{feff}", r#""x\u{feff}""#), ("x\u{61c}", r#""x\u{61c}""#),
-            ("x\u{ad}", r#""x\u{ad}""#), ("x\u{206a}", r#""x\u{206a}""#), ("x\u{e0041}", r#""x\u{e0041}""#)]
-            .into_iter()
-            .filter_map(|(text, shown)| { let got = shown_text(text); (got != shown).then(|| format!("{text:?} gives {got:?}")) })
-            .collect();
+        let wrong: Vec<String> = [
+            ("--x", "--x"),
+            ("a\nb", r#""a\nb""#),
+            ("--x\u{202e}y", r#""--x\u{202e}y""#),
+            ("a\u{2028}b", r#""a\u{2028}b""#),
+            ("x\u{200b}", r#""x\u{200b}""#),
+            ("x\u{2066}", r#""x\u{2066}""#),
+            ("x\u{feff}", r#""x\u{feff}""#),
+            ("x\u{61c}", r#""x\u{61c}""#),
+            ("x\u{ad}", r#""x\u{ad}""#),
+            ("x\u{206a}", r#""x\u{206a}""#),
+            ("x\u{e0041}", r#""x\u{e0041}""#),
+        ]
+        .into_iter()
+        .filter_map(|(text, shown)| {
+            let got = shown_text(text);
+            (got != shown).then(|| format!("{text:?} gives {got:?}"))
+        })
+        .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

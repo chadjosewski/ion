@@ -9,11 +9,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::decision::valid_extension_id;
-use crate::engine::launch::{assemble_with, resolved_from_view, ProposalError, Resolved};
 use super::{
     Decision, LaunchRecord, OptionGrammar, Provenance, ServerConfig, StopReason, PROVIDER_TIMEOUT,
     REPLACES_HERD_DEFAULTS, SURFACE_VERSION,
 };
+use crate::engine::launch::{assemble_with, resolved_from_view, ProposalError, Resolved};
 
 /// What every provider declares about itself.
 pub trait Provider: Send + Sync + 'static {
@@ -176,8 +176,15 @@ impl LaunchView {
     /// 3, Herd defaults are described as Settings). On any other view, such
     /// as one built with [`LaunchView::new`], the launch is taken from
     /// `record`, `grammar` and `engine`.
-    pub fn preview<P: Provider + ?Sized>(&self, advisor: &P, proposals: &[Proposal]) -> Result<LaunchRecord, PreviewError> {
-        let error = |e: ProposalError| PreviewError { option: e.option, why: e.why.to_string() };
+    pub fn preview<P: Provider + ?Sized>(
+        &self,
+        advisor: &P,
+        proposals: &[Proposal],
+    ) -> Result<LaunchRecord, PreviewError> {
+        let error = |e: ProposalError| PreviewError {
+            option: e.option,
+            why: e.why.to_string(),
+        };
         let (id, version) = (advisor.extension_id(), advisor.surface_version());
         let applied = super::pipeline::answer(id, version, proposals.to_vec()).map_err(error)?;
         let applied = super::pipeline::merged(applied).map_err(error)?;
@@ -203,7 +210,11 @@ impl LaunchView {
         let mut exposed = LaunchView::clone(view);
         let mut changed = exposed.config.preset_id.take().is_some();
         changed |= exposed.record.preset.take().is_some();
-        if let Some(record) = exposed.replacing.as_mut().and_then(|server| server.record.as_mut()) {
+        if let Some(record) = exposed
+            .replacing
+            .as_mut()
+            .and_then(|server| server.record.as_mut())
+        {
             changed |= record.preset.take().is_some();
             if version < REPLACES_HERD_DEFAULTS {
                 changed |= record.herd_defaults_as_settings();
@@ -212,7 +223,11 @@ impl LaunchView {
         if version < REPLACES_HERD_DEFAULTS {
             changed |= exposed.record.herd_defaults_as_settings();
         }
-        if changed { Arc::new(exposed) } else { Arc::clone(view) }
+        if changed {
+            Arc::new(exposed)
+        } else {
+            Arc::clone(view)
+        }
     }
 
     /// This view, previewing proposals on `resolved`, the launch Herd
@@ -238,13 +253,18 @@ impl LaunchView {
         // launch-specific word. The original config and command stay private
         // to the launcher and are not changed by this provider-facing copy.
         if config.extra_args.is_some() {
-            config.extra_args = Some(record.args.iter()
-                .filter(|group| group.provenance == Provenance::ExtraArgsLaunch)
-                .flat_map(|group| &group.words)
-                // Single-quoted segments preserve every word on both Herd
-                // tokenizers, including Windows paths and embedded quotes.
-                .map(|word| format!("'{}'", word.replace('\'', "'\"'\"'")))
-                .collect::<Vec<_>>().join(" "));
+            config.extra_args = Some(
+                record
+                    .args
+                    .iter()
+                    .filter(|group| group.provenance == Provenance::ExtraArgsLaunch)
+                    .flat_map(|group| &group.words)
+                    // Single-quoted segments preserve every word on both Herd
+                    // tokenizers, including Windows paths and embedded quotes.
+                    .map(|word| format!("'{}'", word.replace('\'', "'\"'\"'")))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
         }
         LaunchView {
             engine: engine.into(),
@@ -326,7 +346,11 @@ pub struct Proposal {
 impl Proposal {
     /// A proposal to validate against the resolved engine grammar.
     pub fn new(option: impl Into<String>, values: Vec<String>, reason: impl Into<String>) -> Self {
-        Proposal { option: option.into(), values, reason: reason.into() }
+        Proposal {
+            option: option.into(),
+            values,
+            reason: reason.into(),
+        }
     }
 }
 
@@ -506,7 +530,10 @@ impl ControlDescriptor {
     /// Whether Herd can show the control: why not, when it cannot.
     pub fn validate(&self) -> Result<(), String> {
         let key_ok = (1..=64).contains(&self.key.chars().count())
-            && self.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            && self
+                .key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         if !key_ok {
             return Err("the key must be 1 to 64 characters of a-z, 0-9 or _".into());
         }
@@ -516,8 +543,15 @@ impl ControlDescriptor {
         if self.help.chars().count() > 500 {
             return Err("the help text must be at most 500 characters".into());
         }
-        if !self.label.chars().chain(self.help.chars()).all(super::decision::showable) {
-            return Err("the label and help must not contain control or formatting characters".into());
+        if !self
+            .label
+            .chars()
+            .chain(self.help.chars())
+            .all(super::decision::showable)
+        {
+            return Err(
+                "the label and help must not contain control or formatting characters".into(),
+            );
         }
         if self.badge {
             let ControlKind::Choice { options } = &self.kind else {
@@ -609,7 +643,10 @@ pub struct ChoiceOption {
 impl ChoiceOption {
     /// A stored choice value and its display label.
     pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
-        ChoiceOption { value: value.into(), label: label.into() }
+        ChoiceOption {
+            value: value.into(),
+            label: label.into(),
+        }
     }
 }
 
@@ -639,7 +676,11 @@ pub struct ExtCommandSpec {
 impl ExtCommandSpec {
     /// A declaration whose role and mutation rules must be enforced by its transport.
     pub fn new(name: impl Into<String>, min_role: MinRole, mutates: bool) -> Self {
-        ExtCommandSpec { name: name.into(), min_role, mutates }
+        ExtCommandSpec {
+            name: name.into(),
+            min_role,
+            mutates,
+        }
     }
 }
 
@@ -823,7 +864,9 @@ impl Extensions {
     /// Whether a registered advisor declares a surface version whose
     /// proposals may replace Herd defaults.
     pub(crate) fn replaces_herd_defaults(&self) -> bool {
-        self.advisors.iter().any(|advisor| advisor.version >= REPLACES_HERD_DEFAULTS)
+        self.advisors
+            .iter()
+            .any(|advisor| advisor.version >= REPLACES_HERD_DEFAULTS)
     }
 
     /// Whether launches need the llama-server's option grammar: advisors and
@@ -845,7 +888,13 @@ impl Extensions {
         let id = provider.extension_id().to_string();
         let version = provider.surface_version();
         match registration_error(&id, version) {
-            None => Some(Registered { provider, id, version, stuck: Arc::default(), side: Arc::default() }),
+            None => Some(Registered {
+                provider,
+                id,
+                version,
+                stuck: Arc::default(),
+                side: Arc::default(),
+            }),
             Some(why) => {
                 // {id:?} quotes the id and escapes any control character in
                 // it, so the problem stays on one line.
@@ -886,33 +935,63 @@ mod tests {
     use super::*;
 
     fn choice(labels: &[&str]) -> ControlKind {
-        ControlKind::Choice { options: labels.iter().enumerate().map(|(i, l)| ChoiceOption::new(format!("v{i}"), *l)).collect() }
+        ControlKind::Choice {
+            options: labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| ChoiceOption::new(format!("v{i}"), *l))
+                .collect(),
+        }
     }
 
     #[test]
     fn a_badge_is_a_choice_with_short_ascii_labels() {
-        let badge = |kind| ControlDescriptor::new("flavor", "Flavor", kind).as_badge().validate();
+        let badge = |kind| {
+            ControlDescriptor::new("flavor", "Flavor", kind)
+                .as_badge()
+                .validate()
+        };
         assert_eq!(MAX_BADGE_LABEL, 24, "SDD-02 FR-34 states 24");
         assert!(badge(choice(&["Plain", "Bold", &"x".repeat(MAX_BADGE_LABEL)])).is_ok());
-        for bad in ["", " Plain", "Plain ", "Caf\u{e9}", "a\tb", &"x".repeat(MAX_BADGE_LABEL + 1)] {
+        for bad in [
+            "",
+            " Plain",
+            "Plain ",
+            "Caf\u{e9}",
+            "a\tb",
+            &"x".repeat(MAX_BADGE_LABEL + 1),
+        ] {
             assert!(badge(choice(&["Plain", bad])).is_err(), "{bad:?}");
         }
         let not_a_choice = badge(ControlKind::Integer { min: 0, max: 3 }).unwrap_err();
-        assert!(not_a_choice.contains("badge"), "the group's problem names the badge: {not_a_choice}");
+        assert!(
+            not_a_choice.contains("badge"),
+            "the group's problem names the badge: {not_a_choice}"
+        );
         assert!(badge(ControlKind::Toggle).is_err());
         assert!(badge(ControlKind::Text { max_len: 8 }).is_err());
         // Without the flag the same labels are an ordinary choice.
-        assert!(ControlDescriptor::new("flavor", "Flavor", choice(&["Caf\u{e9}", &"x".repeat(40)])).validate().is_ok());
+        assert!(ControlDescriptor::new(
+            "flavor",
+            "Flavor",
+            choice(&["Caf\u{e9}", &"x".repeat(40)])
+        )
+        .validate()
+        .is_ok());
     }
 
     #[test]
     fn only_a_badge_control_serializes_its_flag() {
         let plain = ControlDescriptor::new("flavor", "Flavor", choice(&["Plain"]));
         assert!(!plain.badge, "new leaves the flag off");
-        assert_eq!(serde_json::to_string(&plain).unwrap(),
-            r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null}"#);
-        assert_eq!(serde_json::to_string(&plain.as_badge()).unwrap(),
-            r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null,"badge":true}"#);
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&plain.as_badge()).unwrap(),
+            r#"{"key":"flavor","label":"Flavor","help":"","kind":{"type":"choice","options":[{"value":"v0","label":"Plain"}]},"default":null,"restart":"needs_restart","provenance":null,"badge":true}"#
+        );
     }
 }
 
@@ -925,7 +1004,9 @@ mod preset_display_boundary_tests {
         let baseline = view.record.clone();
         view.config.preset_id = Some("fixture".into());
         view.record.preset = Some(crate::launch_policy::RecordedPreset {
-            id: "fixture".into(), name: "Fixture".into(), fields: vec!["host".into()],
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            fields: vec!["host".into()],
         });
         view.replacing = Some(ReplacedServer::new(1, None, Some(view.record.clone())));
         let mut resolved = crate::engine::launch::test_resolved();
@@ -933,17 +1014,32 @@ mod preset_display_boundary_tests {
         view = view.with_assembly(Arc::new(resolved.clone()));
         struct Observer;
         impl Provider for Observer {
-            fn extension_id(&self) -> &str { "example.preset-preview" }
-            fn surface_version(&self) -> u32 { 3 }
+            fn extension_id(&self) -> &str {
+                "example.preset-preview"
+            }
+            fn surface_version(&self) -> u32 {
+                3
+            }
         }
         let preview = view.preview(&Observer, &[]).unwrap();
         assert!(preview.preset.is_none());
-        assert_eq!(preview.args, crate::engine::launch::assemble(&resolved).record.args);
+        assert_eq!(
+            preview.args,
+            crate::engine::launch::assemble(&resolved).record.args
+        );
         for version in [1, 3] {
             let exposed = LaunchView::for_surface(&Arc::new(view.clone()), version);
             assert!(exposed.config.preset_id.is_none());
             assert!(exposed.record.preset.is_none());
-            assert!(exposed.replacing.as_ref().unwrap().record.as_ref().unwrap().preset.is_none());
+            assert!(exposed
+                .replacing
+                .as_ref()
+                .unwrap()
+                .record
+                .as_ref()
+                .unwrap()
+                .preset
+                .is_none());
             assert_eq!(exposed.record.args, baseline.args);
         }
     }

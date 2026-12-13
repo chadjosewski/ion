@@ -233,7 +233,9 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> HerdResult<Server
         let local = search.local_data.as_ref().ok_or_else(|| {
             HerdError::upstream("Cannot locate LocalAppData for Herd's engine search. Set an explicit engine path in Settings.".into(), false)
         })?;
-        if let Some((path, build)) = installed_windows_engine(local, &mut skipped, &mut inspection_error) {
+        if let Some((path, build)) =
+            installed_windows_engine(local, &mut skipped, &mut inspection_error)
+        {
             return Ok(ServerBinary {
                 path,
                 source: ServerSource::Engines { build },
@@ -463,7 +465,10 @@ use super::arguments::{split_posix, split_windows};
 
 /// The Extra arguments in Settings and those of this launch (Home's Options
 /// or a saved setup), each parsed on its own, so an error names where it was set.
-pub(super) fn extra_lists(settings: &Settings, config: &ServerConfig) -> HerdResult<(Vec<String>, Vec<String>)> {
+pub(super) fn extra_lists(
+    settings: &Settings,
+    config: &ServerConfig,
+) -> HerdResult<(Vec<String>, Vec<String>)> {
     Ok((
         parse_extra_args(settings.extra_args.as_deref().unwrap_or(""), "Settings")?,
         parse_extra_args(
@@ -491,7 +496,10 @@ fn server_groups(
     want_grammar: bool,
 ) -> HerdResult<(Vec<ArgGroup>, Option<Arc<OptionGrammar>>)> {
     let (settings_extra, launch_extra) = extra_lists(settings, config)?;
-    let advanced = config.advanced.as_deref().filter(|o| **o != super::advanced::AdvancedOptions::default());
+    let advanced = config
+        .advanced
+        .as_deref()
+        .filter(|o| **o != super::advanced::AdvancedOptions::default());
     let mut probe = probe_for(settings, config, bin, want_grammar || advanced.is_some());
     let mut typed = Vec::new();
     if let Some(options) = advanced {
@@ -508,7 +516,9 @@ fn server_groups(
                 let arity = grammar.lookup(&flag).map_or(0, |spec| spec.arity) as usize;
                 let values = it.by_ref().take(arity);
                 if (options.flash_attention.is_some() && flag == "--flash-attn")
-                    || (options.load_mode.is_some() && matches!(flag.as_str(), "--load-mode" | "--no-mmap")) {
+                    || (options.load_mode.is_some()
+                        && matches!(flag.as_str(), "--load-mode" | "--no-mmap"))
+                {
                     values.for_each(drop);
                 } else {
                     keep.push(flag);
@@ -520,8 +530,24 @@ fn server_groups(
     }
     let mut groups = launch_groups(config, settings, &probe.flags, settings_extra, launch_extra);
     if !typed.is_empty() {
-        let at = groups.iter().position(|g| matches!(g.provenance, Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch)).unwrap_or(groups.len());
-        groups.insert(at, ArgGroup { provenance: Provenance::Launch, words: typed, shown: None, note: None });
+        let at = groups
+            .iter()
+            .position(|g| {
+                matches!(
+                    g.provenance,
+                    Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
+                )
+            })
+            .unwrap_or(groups.len());
+        groups.insert(
+            at,
+            ArgGroup {
+                provenance: Provenance::Launch,
+                words: typed,
+                shown: None,
+                note: None,
+            },
+        );
     }
     Ok((groups, probe.grammar))
 }
@@ -547,7 +573,13 @@ fn launch_args(
 /// outside this module.
 #[cfg(test)]
 pub(crate) fn plain_launch_groups(config: &ServerConfig, settings: &Settings) -> Vec<ArgGroup> {
-    launch_groups(config, settings, &HelpFlags::default(), Vec::new(), Vec::new())
+    launch_groups(
+        config,
+        settings,
+        &HelpFlags::default(),
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
 /// Arguments after the program, grouped by source. llama.cpp lets a later
@@ -563,7 +595,14 @@ fn launch_groups(
     settings_extra: Vec<String>,
     launch_extra: Vec<String>,
 ) -> Vec<ArgGroup> {
-    launch_groups_for(config, settings, added, settings_extra, launch_extra, cfg!(windows))
+    launch_groups_for(
+        config,
+        settings,
+        added,
+        settings_extra,
+        launch_extra,
+        cfg!(windows),
+    )
 }
 
 fn launch_groups_for(
@@ -594,10 +633,18 @@ fn launch_groups_for(
             config.port.to_string(),
         ],
     )];
-    if let Some(ctx) = sourced(config.ctx_size, settings.ctx_size, settings.holds_herd_default("ctx_size")) {
+    if let Some(ctx) = sourced(
+        config.ctx_size,
+        settings.ctx_size,
+        settings.holds_herd_default("ctx_size"),
+    ) {
         groups.push(option("--ctx-size", ctx));
     }
-    match sourced(config.n_gpu_layers, settings.n_gpu_layers, settings.holds_herd_default("n_gpu_layers")) {
+    match sourced(
+        config.n_gpu_layers,
+        settings.n_gpu_layers,
+        settings.holds_herd_default("n_gpu_layers"),
+    ) {
         Some(ngl) => groups.push(option("--n-gpu-layers", ngl)),
         // Older builds (or a disabled/failed help probe) cannot fit layers
         // automatically. Preserve full offload as the Windows fallback.
@@ -610,7 +657,11 @@ fn launch_groups_for(
         }),
         None => {}
     }
-    if let Some(threads) = sourced(config.threads, settings.threads, settings.holds_herd_default("threads")) {
+    if let Some(threads) = sourced(
+        config.threads,
+        settings.threads,
+        settings.holds_herd_default("threads"),
+    ) {
         groups.push(option("--threads", threads));
     }
     let mut recommended = Vec::new();
@@ -634,7 +685,11 @@ fn launch_groups_for(
 /// it came from: a Settings value that still holds Herd's shipped default
 /// (`held`) is a Herd default. Only the provenance differs; the words are
 /// the same.
-fn sourced<T: ToString>(launch: Option<T>, settings: Option<T>, held: bool) -> Option<(Provenance, String)> {
+fn sourced<T: ToString>(
+    launch: Option<T>,
+    settings: Option<T>,
+    held: bool,
+) -> Option<(Provenance, String)> {
     match (launch, settings) {
         (Some(value), _) => Some((Provenance::Launch, value.to_string())),
         (None, Some(value)) if held => Some((Provenance::HerdDefault, value.to_string())),
@@ -806,7 +861,7 @@ impl Probe {
 /// The flags are kept only with the toggle on: off, Herd adds none of them,
 /// --log-prefix included.
 pub(super) fn advanced_catalog(bin: &Path) -> HerdResult<super::advanced::Catalog> {
-    let probe=probed(bin);
+    let probe = probed(bin);
     if probe.grammar.is_none() {
         return Err(probe.options_error());
     }
@@ -853,15 +908,19 @@ fn probed(bin: &Path) -> Probe {
     let cache = FLAG_CACHE.get_or_init(Default::default);
     let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((cached_mtime, cached_size, probe, failed_at)) = lock().get(bin) {
-        if *cached_mtime == mtime && *cached_size == size && probe_fresh(*failed_at, Instant::now()) {
+        if *cached_mtime == mtime && *cached_size == size && probe_fresh(*failed_at, Instant::now())
+        {
             return probe.clone();
         }
     }
     let help = blocking(|| help_text(bin, HELP_TIMEOUT));
     let probe = match help {
         Ok(help) => {
-            let grammar=OptionGrammar::from_help(&help).map(Arc::new);
-            let mut catalog=grammar.clone().map(|g|super::advanced::Catalog::llama(&help,g)).unwrap_or_default();
+            let grammar = OptionGrammar::from_help(&help).map(Arc::new);
+            let mut catalog = grammar
+                .clone()
+                .map(|g| super::advanced::Catalog::llama(&help, g))
+                .unwrap_or_default();
             if grammar.as_ref().is_some_and(|grammar| {
                 super::advanced::QUALIFIED_PLACEMENT_OPTIONS
                     .iter()
@@ -872,14 +931,22 @@ fn probed(bin: &Path) -> Probe {
                     Err(error) => catalog.placement_failure = Some(error),
                 }
             }
-            Probe { flags: help_flags(&help), grammar, catalog, help_failure: None }
+            Probe {
+                flags: help_flags(&help),
+                grammar,
+                catalog,
+                help_failure: None,
+            }
         }
-        Err(failure) => Probe { help_failure: Some(failure), ..Probe::default() },
+        Err(failure) => Probe {
+            help_failure: Some(failure),
+            ..Probe::default()
+        },
     };
     // Startup errors may print nonempty text. That is not a successful help
     // probe and must expire so a repaired runtime can be rediscovered.
-    let failed_at = (probe.grammar.is_none() || probe.catalog.placement_failure.is_some())
-        .then(Instant::now);
+    let failed_at =
+        (probe.grammar.is_none() || probe.catalog.placement_failure.is_some()).then(Instant::now);
     lock().insert(bin.to_path_buf(), (mtime, size, probe.clone(), failed_at));
     probe
 }
@@ -975,8 +1042,8 @@ fn read_help(mut cmd: std::process::Command, timeout: Duration) -> Result<String
             }
         }
     }
-    let mut text = String::from_utf8_lossy(&out.join().map_err(|_| HelpFailure::Interrupted)??)
-        .into_owned();
+    let mut text =
+        String::from_utf8_lossy(&out.join().map_err(|_| HelpFailure::Interrupted)??).into_owned();
     text.push_str(&String::from_utf8_lossy(
         &err.join().map_err(|_| HelpFailure::Interrupted)??,
     ));
@@ -985,7 +1052,8 @@ fn read_help(mut cmd: std::process::Command, timeout: Duration) -> Result<String
 
 fn read_help_pipe(mut pipe: impl Read) -> Result<Vec<u8>, HelpFailure> {
     let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes).map_err(|_| HelpFailure::Interrupted)?;
+    pipe.read_to_end(&mut bytes)
+        .map_err(|_| HelpFailure::Interrupted)?;
     Ok(bytes)
 }
 
@@ -1397,7 +1465,10 @@ mod tests {
             cmd.args(["-c", "printf '%s\\n' '--host HOST  bind address'; exit 23"]);
             cmd
         };
-        assert_eq!(read_help(cmd, Duration::from_secs(5)), Err(HelpFailure::FailedExit));
+        assert_eq!(
+            read_help(cmd, Duration::from_secs(5)),
+            Err(HelpFailure::FailedExit)
+        );
     }
 
     #[test]
@@ -1410,7 +1481,10 @@ mod tests {
         }
 
         let partial = &b"--host HOST  bind address\n"[..];
-        assert_eq!(read_help_pipe(partial.chain(BrokenPipe)), Err(HelpFailure::Interrupted));
+        assert_eq!(
+            read_help_pipe(partial.chain(BrokenPipe)),
+            Err(HelpFailure::Interrupted)
+        );
     }
     use super::*;
     use crate::commands::models::test_dirs::{write_file, TempDir};
@@ -1600,24 +1674,61 @@ mod tests {
 
     #[test]
     fn windows_fallback_group_retains_its_source_and_respects_explicit_layers() {
-        let settings = Settings { n_gpu_layers: None, ..Settings::default() };
+        let settings = Settings {
+            n_gpu_layers: None,
+            ..Settings::default()
+        };
         let mut config = server_config(None);
         config.n_gpu_layers = None;
         for windows in [false, true] {
             for fit in [false, true] {
-                let groups = launch_groups_for(&config, &settings, &HelpFlags { fit, ..HelpFlags::default() }, vec![], vec![], windows);
-                let layers = groups.iter().find(|group| group.words.first().is_some_and(|word| word == "--n-gpu-layers"));
+                let groups = launch_groups_for(
+                    &config,
+                    &settings,
+                    &HelpFlags {
+                        fit,
+                        ..HelpFlags::default()
+                    },
+                    vec![],
+                    vec![],
+                    windows,
+                );
+                let layers = groups.iter().find(|group| {
+                    group
+                        .words
+                        .first()
+                        .is_some_and(|word| word == "--n-gpu-layers")
+                });
                 assert_eq!(layers.is_some(), windows && !fit);
                 if let Some(group) = layers {
                     assert_eq!(group.words, ["--n-gpu-layers", "999"]);
                     assert_eq!(group.provenance, Provenance::Herd);
-                    assert!(group.note.as_deref().unwrap().starts_with("Windows default:"));
+                    assert!(group
+                        .note
+                        .as_deref()
+                        .unwrap()
+                        .starts_with("Windows default:"));
                 }
             }
         }
         config.n_gpu_layers = Some(0);
-        let groups = launch_groups_for(&config, &settings, &HelpFlags::default(), vec![], vec![], true);
-        let layers = groups.iter().find(|group| group.words.first().is_some_and(|word| word == "--n-gpu-layers")).unwrap();
+        let groups = launch_groups_for(
+            &config,
+            &settings,
+            &HelpFlags::default(),
+            vec![],
+            vec![],
+            true,
+        );
+        let layers = groups
+            .iter()
+            .find(|group| {
+                group
+                    .words
+                    .first()
+                    .is_some_and(|word| word == "--n-gpu-layers")
+            })
+            .unwrap();
         assert_eq!(layers.words, ["--n-gpu-layers", "0"]);
         assert_eq!(layers.provenance, Provenance::Launch);
         assert!(layers.note.is_none());
@@ -1756,7 +1867,14 @@ mod tests {
             "--x {\"a\u{202e}b\":1}",
         ]
         .into_iter()
-        .map(|args| (args, parse_extra_args(args, "Home's Options or a saved setup").unwrap_err().to_string()))
+        .map(|args| {
+            (
+                args,
+                parse_extra_args(args, "Home's Options or a saved setup")
+                    .unwrap_err()
+                    .to_string(),
+            )
+        })
         .filter(|(_, e)| e != refused)
         .map(|(args, e)| format!("{args:?} gives {e:?}"))
         .collect();
@@ -1908,17 +2026,27 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(
             config_dir.join("settings.json"),
-            serde_json::to_vec(&serde_json::json!({ "llama_server_path": bin, "recommended_flags": false })).unwrap(),
+            serde_json::to_vec(
+                &serde_json::json!({ "llama_server_path": bin, "recommended_flags": false }),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut config = server_config(None);
         config.model_path = model.to_string_lossy().into_owned();
-        let options = ResolveOptions { mode: ResolveMode::Start, want_grammar: false, root: state.data_root.clone() };
+        let options = ResolveOptions {
+            mode: ResolveMode::Start,
+            want_grammar: false,
+            root: state.data_root.clone(),
+        };
         let resolved = LlamaCpp::resolve_launch(&config, options).unwrap();
         let key = state.data_root.local_data_dir().unwrap().join("engine.key");
         assert_eq!(resolved.key, KeyPlan::Inject(key.clone()));
         assert!(key.is_file());
-        assert_eq!(crate::paths::root_tests::files(dir.path()), ["config/settings.json", "local/engine.key"]);
+        assert_eq!(
+            crate::paths::root_tests::files(dir.path()),
+            ["config/settings.json", "local/engine.key"]
+        );
     }
 
     #[test]
@@ -2009,25 +2137,129 @@ mod tests {
     #[test]
     fn launch_groups_name_each_source_in_launch_order() {
         type P = Provenance;
-        let fitting = HelpFlags { fit: true, ..help_flags(MASTER_HELP) };
+        let fitting = HelpFlags {
+            fit: true,
+            ..help_flags(MASTER_HELP)
+        };
         // (config sets ctx, Settings sets ngl, added flags, Settings extras, launch extras) -> sources; server_config sets threads 8
         let rows = [
-            (true, true, fitting.clone(), true, true, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
-            (false, true, fitting.clone(), true, true, vec![P::Herd, P::Settings, P::Settings, P::Launch, P::Recommended, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
-            (true, false, fitting.clone(), true, true, vec![P::Herd, P::Launch, P::Launch, P::Recommended, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
-            (true, true, HelpFlags::default(), true, true, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::ExtraArgsSettings, P::ExtraArgsLaunch]),
-            (true, true, fitting.clone(), false, false, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended]),
-            (true, true, fitting, false, true, vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended, P::ExtraArgsLaunch]),
+            (
+                true,
+                true,
+                fitting.clone(),
+                true,
+                true,
+                vec![
+                    P::Herd,
+                    P::Launch,
+                    P::Settings,
+                    P::Launch,
+                    P::Recommended,
+                    P::ExtraArgsSettings,
+                    P::ExtraArgsLaunch,
+                ],
+            ),
+            (
+                false,
+                true,
+                fitting.clone(),
+                true,
+                true,
+                vec![
+                    P::Herd,
+                    P::Settings,
+                    P::Settings,
+                    P::Launch,
+                    P::Recommended,
+                    P::ExtraArgsSettings,
+                    P::ExtraArgsLaunch,
+                ],
+            ),
+            (
+                true,
+                false,
+                fitting.clone(),
+                true,
+                true,
+                vec![
+                    P::Herd,
+                    P::Launch,
+                    P::Launch,
+                    P::Recommended,
+                    P::ExtraArgsSettings,
+                    P::ExtraArgsLaunch,
+                ],
+            ),
+            (
+                true,
+                true,
+                HelpFlags::default(),
+                true,
+                true,
+                vec![
+                    P::Herd,
+                    P::Launch,
+                    P::Settings,
+                    P::Launch,
+                    P::ExtraArgsSettings,
+                    P::ExtraArgsLaunch,
+                ],
+            ),
+            (
+                true,
+                true,
+                fitting.clone(),
+                false,
+                false,
+                vec![P::Herd, P::Launch, P::Settings, P::Launch, P::Recommended],
+            ),
+            (
+                true,
+                true,
+                fitting,
+                false,
+                true,
+                vec![
+                    P::Herd,
+                    P::Launch,
+                    P::Settings,
+                    P::Launch,
+                    P::Recommended,
+                    P::ExtraArgsLaunch,
+                ],
+            ),
         ];
         for (ctx, ngl, added, se, le, expected) in rows {
-            let settings = Settings { ctx_size: Some(32768), n_gpu_layers: ngl.then_some(999), threads: None, ..Settings::default() };
+            let settings = Settings {
+                ctx_size: Some(32768),
+                n_gpu_layers: ngl.then_some(999),
+                threads: None,
+                ..Settings::default()
+            };
             let mut config = server_config(Some("--parallel 4"));
-            if !ctx { config.ctx_size = None; }
-            let se = if se { vec!["--alias".to_string(), "S".into()] } else { Vec::new() };
-            let le = if le { vec!["--parallel".to_string(), "4".into()] } else { Vec::new() };
+            if !ctx {
+                config.ctx_size = None;
+            }
+            let se = if se {
+                vec!["--alias".to_string(), "S".into()]
+            } else {
+                Vec::new()
+            };
+            let le = if le {
+                vec!["--parallel".to_string(), "4".into()]
+            } else {
+                Vec::new()
+            };
             let groups = launch_groups(&config, &settings, &added, se.clone(), le.clone());
-            assert_eq!(groups.iter().map(|g| g.provenance).collect::<Vec<_>>(), expected, "ctx {ctx}, ngl {ngl}");
-            assert_eq!(flatten(&groups), launch_args(&config, &settings, &added, [se, le].concat()));
+            assert_eq!(
+                groups.iter().map(|g| g.provenance).collect::<Vec<_>>(),
+                expected,
+                "ctx {ctx}, ngl {ngl}"
+            );
+            assert_eq!(
+                flatten(&groups),
+                launch_args(&config, &settings, &added, [se, le].concat())
+            );
         }
     }
 
@@ -2035,28 +2267,61 @@ mod tests {
     fn a_settings_value_that_holds_herd_default_is_recorded_as_one_with_the_same_words() {
         let mut config = server_config(None);
         (config.ctx_size, config.n_gpu_layers, config.threads) = (None, None, None);
-        let plain = Settings { ctx_size: Some(32768), n_gpu_layers: Some(999), threads: Some(4), ..Settings::default() };
+        let plain = Settings {
+            ctx_size: Some(32768),
+            n_gpu_layers: Some(999),
+            threads: Some(4),
+            ..Settings::default()
+        };
         let mut held = plain.clone();
-        held.held_defaults = ["ctx_size", "n_gpu_layers", "threads"].map(String::from).into();
-        let flags = HelpFlags { fit: true, ..HelpFlags::default() };
-        let source = |config: &ServerConfig, settings: &Settings, flag: &str| launch_groups(config, settings, &flags, vec![], vec![]).into_iter()
-            .find(|group| group.words.first().is_some_and(|word| word == flag)).map(|group| group.provenance);
+        held.held_defaults = ["ctx_size", "n_gpu_layers", "threads"]
+            .map(String::from)
+            .into();
+        let flags = HelpFlags {
+            fit: true,
+            ..HelpFlags::default()
+        };
+        let source = |config: &ServerConfig, settings: &Settings, flag: &str| {
+            launch_groups(config, settings, &flags, vec![], vec![])
+                .into_iter()
+                .find(|group| group.words.first().is_some_and(|word| word == flag))
+                .map(|group| group.provenance)
+        };
         for flag in ["--ctx-size", "--n-gpu-layers", "--threads"] {
-            assert_eq!(source(&config, &plain, flag), Some(Provenance::Settings), "{flag}");
-            assert_eq!(source(&config, &held, flag), Some(Provenance::HerdDefault), "{flag}");
+            assert_eq!(
+                source(&config, &plain, flag),
+                Some(Provenance::Settings),
+                "{flag}"
+            );
+            assert_eq!(
+                source(&config, &held, flag),
+                Some(Provenance::HerdDefault),
+                "{flag}"
+            );
         }
-        assert_eq!(flatten(&launch_groups(&config, &held, &flags, vec![], vec![])),
-            flatten(&launch_groups(&config, &plain, &flags, vec![], vec![])), "only the provenance differs");
+        assert_eq!(
+            flatten(&launch_groups(&config, &held, &flags, vec![], vec![])),
+            flatten(&launch_groups(&config, &plain, &flags, vec![], vec![])),
+            "only the provenance differs"
+        );
         // A value this launch sets is the launch's, whatever Settings hold.
         config.ctx_size = Some(4096);
-        assert_eq!(source(&config, &held, "--ctx-size"), Some(Provenance::Launch));
+        assert_eq!(
+            source(&config, &held, "--ctx-size"),
+            Some(Provenance::Launch)
+        );
     }
 
     #[test]
     fn llama_server_children_never_inherit_router_child_variables() {
         let mut cmd = std::process::Command::new("unused-test-command");
         apply_platform_env(&mut cmd);
-        for name in crate::engine::launch::ROUTER_CHILD_VARS { assert!(cmd.get_envs().any(|(k, v)| k == name && v.is_none()), "{name}"); }
+        for name in crate::engine::launch::ROUTER_CHILD_VARS {
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == name && v.is_none()),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -2131,7 +2396,10 @@ mod tests {
         let error = check_split_complete(&model).unwrap_err();
         let envelope = serde_json::to_value(error).unwrap();
         assert_eq!(envelope["error"]["code"], "internal");
-        assert_eq!(envelope["error"]["details"]["path"], parent.to_str().unwrap());
+        assert_eq!(
+            envelope["error"]["details"]["path"],
+            parent.to_str().unwrap()
+        );
     }
 
     #[test]
@@ -2491,15 +2759,51 @@ mod tests {
             let help = dir.path().join("help.txt");
             fs::write(&help, include_str!("fixtures/llama-server-help-master.txt")).unwrap();
             let bin = dir.path().join(SERVER_EXE);
-            fake_server(&bin, &format!("if [ \"$1\" = \"--version\" ]; then cat '{}'; else cat '{}'; fi", version.display(), help.display()));
-            let options = crate::engine::advanced::AdvancedOptions { devices: Some(vec!["none".into()]), ..Default::default() };
+            fake_server(
+                &bin,
+                &format!(
+                    "if [ \"$1\" = \"--version\" ]; then cat '{}'; else cat '{}'; fi",
+                    version.display(),
+                    help.display()
+                ),
+            );
+            let options = crate::engine::advanced::AdvancedOptions {
+                devices: Some(vec!["none".into()]),
+                ..Default::default()
+            };
             assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err());
-            assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_some());
+            assert!(FLAG_CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .get(&bin)
+                .unwrap()
+                .3
+                .is_some());
             fs::write(&version, "version: 12110\n").unwrap();
-            assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_err(), "failure remains briefly cached");
-            FLAG_CACHE.get().unwrap().lock().unwrap().get_mut(&bin).unwrap().3 = Some(Instant::now() - FAILED_PROBE_LIFETIME);
+            assert!(
+                options.words(&probed(&bin).catalog, [&[], &[]]).is_err(),
+                "failure remains briefly cached"
+            );
+            FLAG_CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .get_mut(&bin)
+                .unwrap()
+                .3 = Some(Instant::now() - FAILED_PROBE_LIFETIME);
             assert!(options.words(&probed(&bin).catalog, [&[], &[]]).is_ok());
-            assert!(FLAG_CACHE.get().unwrap().lock().unwrap().get(&bin).unwrap().3.is_none());
+            assert!(FLAG_CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .get(&bin)
+                .unwrap()
+                .3
+                .is_none());
         }
 
         #[test]
@@ -2509,10 +2813,13 @@ mod tests {
             let help = dir.path().join("help.txt");
             fs::write(&help, include_str!("fixtures/llama-server-help-master.txt")).unwrap();
             let bin = dir.path().join(SERVER_EXE);
-            fake_server(&bin, &format!(
-                "if [ \"$1\" = \"--version\" ]; then exec sleep 30; else cat '{}'; fi",
-                help.display()
-            ));
+            fake_server(
+                &bin,
+                &format!(
+                    "if [ \"$1\" = \"--version\" ]; then exec sleep 30; else cat '{}'; fi",
+                    help.display()
+                ),
+            );
             let settings = Settings::default();
             let mut config = server_config(None);
             config.advanced = Some(Box::new(super::super::super::advanced::AdvancedOptions {
@@ -2534,8 +2841,15 @@ mod tests {
             let runs = dir.path().join("runs");
             let help = dir.path().join("help.txt");
             let bin = dir.path().join(SERVER_EXE);
-            fs::write(&help, "llama-server: error while loading shared libraries: unavailable\n").unwrap();
-            fake_server(&bin, &format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display()));
+            fs::write(
+                &help,
+                "llama-server: error while loading shared libraries: unavailable\n",
+            )
+            .unwrap();
+            fake_server(
+                &bin,
+                &format!("echo run >> '{}'\ncat '{}'", runs.display(), help.display()),
+            );
             let run_count = || fs::read_to_string(&runs).unwrap().lines().count();
             assert!(probed(&bin).grammar.is_none());
             assert_eq!(run_count(), 1);
@@ -2543,17 +2857,35 @@ mod tests {
             // Repair the runtime without changing the executable's identity.
             // A partial but parseable option list is a successful probe too.
             fs::write(&help, "--host HOST  bind address\n--port PORT  listen port\n--model FILE  model path\n--alias NAME  model alias\n").unwrap();
-            assert!(probed(&bin).grammar.is_none(), "failed probes remain cached briefly");
+            assert!(
+                probed(&bin).grammar.is_none(),
+                "failed probes remain cached briefly"
+            );
             assert_eq!(run_count(), 1);
             {
-                let mut cache = FLAG_CACHE.get().unwrap().lock().unwrap_or_else(|e| e.into_inner());
+                let mut cache = FLAG_CACHE
+                    .get()
+                    .unwrap()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let failed_at = &mut cache.get_mut(&bin).unwrap().3;
                 assert!(failed_at.is_some(), "nonempty startup errors must expire");
                 *failed_at = Some(Instant::now() - FAILED_PROBE_LIFETIME);
             }
-            assert!(probed(&bin).grammar.is_some(), "the repaired runtime must be rediscovered");
+            assert!(
+                probed(&bin).grammar.is_some(),
+                "the repaired runtime must be rediscovered"
+            );
             assert_eq!(run_count(), 2);
-            assert!(FLAG_CACHE.get().unwrap().lock().unwrap_or_else(|e| e.into_inner()).get(&bin).unwrap().3.is_none());
+            assert!(FLAG_CACHE
+                .get()
+                .unwrap()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&bin)
+                .unwrap()
+                .3
+                .is_none());
             assert!(probed(&bin).grammar.is_some());
             assert_eq!(run_count(), 2, "valid partial grammar stays cached");
         }
@@ -2563,16 +2895,37 @@ mod tests {
             let _forking = FORKS.blocking_read();
             let dir = TempDir::new("grammar-probe");
             let bin = dir.path().join("llama-server");
-            fake_server(&bin, &format!("cat '{}'", concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/fixtures/llama-server-help-master.txt")));
-            let off = Settings { recommended_flags: false, ..Settings::default() };
+            fake_server(
+                &bin,
+                &format!(
+                    "cat '{}'",
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/src/engine/fixtures/llama-server-help-master.txt"
+                    )
+                ),
+            );
+            let off = Settings {
+                recommended_flags: false,
+                ..Settings::default()
+            };
             let mut remote = server_config(None);
             remote.host = "0.0.0.0".into();
             let probe = probe_for(&off, &remote, &bin, false);
             assert!(probe.grammar.is_some() && probe.flags == HelpFlags::default());
             let other = dir.path().join("other-server");
             fake_server(&other, "exit 1");
-            assert!(probe_for(&off, &server_config(None), &other, false).grammar.is_none());
-            assert!(!FLAG_CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).contains_key(&other), "loopback and off: no probe");
+            assert!(probe_for(&off, &server_config(None), &other, false)
+                .grammar
+                .is_none());
+            assert!(
+                !FLAG_CACHE
+                    .get_or_init(Default::default)
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(&other),
+                "loopback and off: no probe"
+            );
         }
 
         #[cfg(target_os = "linux")]
@@ -2590,18 +2943,46 @@ mod tests {
                 config.model_path = root.join("model.gguf").to_string_lossy().into_owned();
                 for (settings_extra, launch_extra, first_source) in [
                     (None, None, None),
-                    (Some("--alias settings"), None, Some(Provenance::ExtraArgsSettings)),
-                    (None, Some("--alias launch"), Some(Provenance::ExtraArgsLaunch)),
-                    (Some("--alias settings"), Some("--parallel 2"), Some(Provenance::ExtraArgsSettings)),
+                    (
+                        Some("--alias settings"),
+                        None,
+                        Some(Provenance::ExtraArgsSettings),
+                    ),
+                    (
+                        None,
+                        Some("--alias launch"),
+                        Some(Provenance::ExtraArgsLaunch),
+                    ),
+                    (
+                        Some("--alias settings"),
+                        Some("--parallel 2"),
+                        Some(Provenance::ExtraArgsSettings),
+                    ),
                 ] {
                     fs::write(&settings_path, serde_json::to_vec(&serde_json::json!({
                         "llama_server_path": root.join("llama-server"), "recommended_flags": false,
                         "extra_args": settings_extra,
                     })).unwrap()).unwrap();
                     config.extra_args = launch_extra.map(String::from);
-                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root: data_root.clone() }).unwrap();
-                    assert_eq!(resolved.groups.get(resolved.extra_at).map(|group| group.provenance), first_source);
-                    if first_source.is_none() { assert_eq!(resolved.extra_at, resolved.groups.len()); }
+                    let resolved = LlamaCpp::resolve_launch(
+                        &config,
+                        ResolveOptions {
+                            mode: ResolveMode::Check,
+                            want_grammar: true,
+                            root: data_root.clone(),
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        resolved
+                            .groups
+                            .get(resolved.extra_at)
+                            .map(|group| group.provenance),
+                        first_source
+                    );
+                    if first_source.is_none() {
+                        assert_eq!(resolved.extra_at, resolved.groups.len());
+                    }
                     assert_eq!(resolved.key, KeyPlan::Inject(key_path.clone()));
                     assert!(!key_path.exists(), "Check must not create a credential");
                 }
@@ -2611,16 +2992,35 @@ mod tests {
                     ("--api-key synthetic-only", true),
                 ] {
                     config.extra_args = Some(extra.into());
-                    let resolved = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root: data_root.clone() }).unwrap();
+                    let resolved = LlamaCpp::resolve_launch(
+                        &config,
+                        ResolveOptions {
+                            mode: ResolveMode::Check,
+                            want_grammar: true,
+                            root: data_root.clone(),
+                        },
+                    )
+                    .unwrap();
                     assert_eq!(resolved.key == KeyPlan::None, own_key, "{extra}");
                     assert!(!key_path.exists());
                     let assembled = super::super::super::launch::assemble(&resolved);
-                    assert!(Arc::ptr_eq(assembled.grammar.as_ref().unwrap(), resolved.grammar.as_ref().unwrap()));
+                    assert!(Arc::ptr_eq(
+                        assembled.grammar.as_ref().unwrap(),
+                        resolved.grammar.as_ref().unwrap()
+                    ));
                 }
                 config.extra_args = None;
                 let existing = crate::engine_key::ensure_key(&data_root).unwrap();
                 let before = fs::read(&existing).unwrap();
-                let checked = LlamaCpp::resolve_launch(&config, ResolveOptions { mode: ResolveMode::Check, want_grammar: true, root: data_root.clone() }).unwrap();
+                let checked = LlamaCpp::resolve_launch(
+                    &config,
+                    ResolveOptions {
+                        mode: ResolveMode::Check,
+                        want_grammar: true,
+                        root: data_root.clone(),
+                    },
+                )
+                .unwrap();
                 assert_eq!(checked.key, KeyPlan::Inject(existing.clone()));
                 assert_eq!(fs::read(existing).unwrap(), before);
                 return;
@@ -2634,7 +3034,16 @@ mod tests {
             let config_dir = root.join("config").join("com.herd.app");
             fs::create_dir_all(&config_dir).unwrap();
             fs::write(root.join("model.gguf"), b"fixture").unwrap();
-            fake_server(&root.join("llama-server"), &format!("cat '{}'", concat!(env!("CARGO_MANIFEST_DIR"), "/src/engine/fixtures/llama-server-help-master.txt")));
+            fake_server(
+                &root.join("llama-server"),
+                &format!(
+                    "cat '{}'",
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/src/engine/fixtures/llama-server-help-master.txt"
+                    )
+                ),
+            );
             let mut child = std::process::Command::new(env::current_exe().unwrap())
                 .args(["--exact", "engine::llamacpp::tests::unix::check_resolution_plans_keys_without_creating_them_and_locates_extra_arguments", "--nocapture"])
                 .env(MARKER, root).env("HOME", root).env("XDG_CONFIG_HOME", root.join("config"))
@@ -2642,7 +3051,10 @@ mod tests {
                 .spawn().unwrap();
             let deadline = Instant::now() + Duration::from_secs(20);
             loop {
-                if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); break; }
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success());
+                    break;
+                }
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();

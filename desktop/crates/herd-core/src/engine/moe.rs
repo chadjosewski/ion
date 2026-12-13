@@ -128,7 +128,9 @@ fn inputs(
             "requires one unambiguous expert placement mapping. Remove overlapping placement arguments.",
         ));
     }
-    model.ok_or_else(|| invalid("requires an explicit GGUF model. Select a local GGUF model in Herd."))
+    model.ok_or_else(|| {
+        invalid("requires an explicit GGUF model. Select a local GGUF model in Herd.")
+    })
 }
 
 pub(crate) async fn validate(
@@ -162,9 +164,11 @@ pub(crate) async fn validate(
         .as_std()
         .get_args()
         .map(|word| {
-            word.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| invalid("cannot verify engine arguments. Use valid UTF-8 for paths and launch options."))
+            word.to_str().map(str::to_owned).ok_or_else(|| {
+                invalid(
+                    "cannot verify engine arguments. Use valid UTF-8 for paths and launch options.",
+                )
+            })
         })
         .collect::<HerdResult<Vec<_>>>()?;
     let model = inputs(resolved, &words, grammar, count)?;
@@ -252,7 +256,9 @@ mod tests {
             }))
             .unwrap();
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-            let error = validate(&resolved, &prepared, &config, deadline).await.unwrap_err();
+            let error = validate(&resolved, &prepared, &config, deadline)
+                .await
+                .unwrap_err();
             let envelope = serde_json::to_value(error).unwrap();
             cases.push((envelope["error"]["code"].clone(), serde_json::json!(code)));
             if envelope["error"]["code"] == "internal" {

@@ -1,8 +1,14 @@
 //! Conformance providers shared by the launch_policy_conformance_v2 and
 //! launch_policy_conformance_v3 launchers, which differ only in the surface
 //! version the providers declare. Not shipped.
-use std::{sync::{Arc, Mutex}, time::Duration};
-use herd_lib::launch_policy::{Admission, Decision, LaunchAdvisor, LaunchRecord, LaunchView, PreviewError, Proposal, Provenance, Provider, RuntimeWatch, StopReason, WatchContext, WatchEnd};
+use herd_lib::launch_policy::{
+    Admission, Decision, LaunchAdvisor, LaunchRecord, LaunchView, PreviewError, Proposal,
+    Provenance, Provider, RuntimeWatch, StopReason, WatchContext, WatchEnd,
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 struct Conformance {
     mode: &'static str,
@@ -12,16 +18,33 @@ struct Conformance {
 }
 
 fn values_visible(launch: &LaunchView) -> bool {
-    launch.settings.get("conformance.check").and_then(|v| v.get("settings_marker")).and_then(|v| v.as_str()) == Some("from-settings")
-        && launch.config.extensions.get("conformance.check").and_then(|v| v.get("preset_marker")).and_then(|v| v.as_str()) == Some("from-preset")
+    launch
+        .settings
+        .get("conformance.check")
+        .and_then(|v| v.get("settings_marker"))
+        .and_then(|v| v.as_str())
+        == Some("from-settings")
+        && launch
+            .config
+            .extensions
+            .get("conformance.check")
+            .and_then(|v| v.get("preset_marker"))
+            .and_then(|v| v.as_str())
+            == Some("from-preset")
 }
 
 /// Whether the record the provider was given holds a Herd default: never
 /// before surface version 3, and as HERD_CONFORMANCE_HERD_DEFAULT says
 /// ("seen" or "unseen") when it is set.
 fn herd_defaults_as_expected(version: u32, record: &LaunchRecord) -> bool {
-    let seen = record.args.iter().any(|group| group.provenance == Provenance::HerdDefault);
-    match std::env::var("HERD_CONFORMANCE_HERD_DEFAULT").ok().as_deref() {
+    let seen = record
+        .args
+        .iter()
+        .any(|group| group.provenance == Provenance::HerdDefault);
+    match std::env::var("HERD_CONFORMANCE_HERD_DEFAULT")
+        .ok()
+        .as_deref()
+    {
         _ if version < 3 && seen => false,
         Some("seen") => seen,
         Some("unseen") => !seen,
@@ -34,11 +57,24 @@ fn proposals() -> Vec<Proposal> {
     let words = std::env::var("HERD_CONFORMANCE_PROPOSAL").expect("fixture proposal");
     let mut words = words.split_whitespace().map(String::from);
     let option = words.next().expect("fixture proposal option");
-    vec![Proposal::new(option, words.collect(), "Conformance proposal.")]
+    vec![Proposal::new(
+        option,
+        words.collect(),
+        "Conformance proposal.",
+    )]
 }
 
-impl Provider for Conformance { fn extension_id(&self) -> &str { "conformance.check" } fn surface_version(&self) -> u32 { self.version } }
-impl Admission for Conformance { fn decide(&self, launch: &LaunchView) -> Decision { match self.mode {
+impl Provider for Conformance {
+    fn extension_id(&self) -> &str {
+        "conformance.check"
+    }
+    fn surface_version(&self) -> u32 {
+        self.version
+    }
+}
+impl Admission for Conformance {
+    fn decide(&self, launch: &LaunchView) -> Decision {
+        match self.mode {
     "refuse" => Decision::refuse("Refused by the conformance check."), "malformed" => Decision::admit_watched(""),
     "slow" => { std::thread::sleep(Duration::from_secs(60)); Decision::admit() },
     "slow-panic" => { std::thread::sleep(Duration::from_secs(42)); panic!("conformance: timed-out admission panic") },
@@ -66,37 +102,79 @@ impl Admission for Conformance { fn decide(&self, launch: &LaunchView) -> Decisi
         Some(Err(_)) => Decision::refuse("Conformance preview refused a proposal Herd applied."),
         None => Decision::refuse("Conformance advisor was not asked before admission."),
     },
-    _ => Decision::admit() } }
+    _ => Decision::admit() }
+    }
     // The desktop polls this while a launch form is open; the launcher never asks. The
     // version 3 provider answers a fixed token, the version 2 one keeps the default.
-    fn recheck_token(&self) -> Option<u64> { (self.version >= 3).then_some(1) } }
-impl LaunchAdvisor for Conformance { fn propose(&self, launch: &LaunchView) -> Vec<Proposal> {
-    if self.mode != "propose" {
-        return vec![Proposal::new("--threads", vec!["1".into()], "Conformance help recovery.")];
+    fn recheck_token(&self) -> Option<u64> {
+        (self.version >= 3).then_some(1)
     }
-    let proposals = proposals();
-    *self.preview.lock().unwrap() = Some(launch.preview(self, &proposals));
-    proposals
-} }
-impl RuntimeWatch for Conformance { fn watch(&self, ctx: WatchContext) -> WatchEnd {
-    if ctx.wait_end(Duration::from_secs(2)) { return WatchEnd::ServerEnded; }
-    if self.mode == "watch-stop" { return WatchEnd::Stop(StopReason::new("Conformance requested stop.")); }
-    if self.mode == "extension-values" {
-        return WatchEnd::Stop(StopReason::new(if values_visible(&ctx.launch) {
-            "Conformance extension values reached admission and watch."
-        } else { "Conformance extension values missing from watch." }));
+}
+impl LaunchAdvisor for Conformance {
+    fn propose(&self, launch: &LaunchView) -> Vec<Proposal> {
+        if self.mode != "propose" {
+            return vec![Proposal::new(
+                "--threads",
+                vec!["1".into()],
+                "Conformance help recovery.",
+            )];
+        }
+        let proposals = proposals();
+        *self.preview.lock().unwrap() = Some(launch.preview(self, &proposals));
+        proposals
     }
-    panic!("conformance: watch panic while an engine runs") } }
+}
+impl RuntimeWatch for Conformance {
+    fn watch(&self, ctx: WatchContext) -> WatchEnd {
+        if ctx.wait_end(Duration::from_secs(2)) {
+            return WatchEnd::ServerEnded;
+        }
+        if self.mode == "watch-stop" {
+            return WatchEnd::Stop(StopReason::new("Conformance requested stop."));
+        }
+        if self.mode == "extension-values" {
+            return WatchEnd::Stop(StopReason::new(if values_visible(&ctx.launch) {
+                "Conformance extension values reached admission and watch."
+            } else {
+                "Conformance extension values missing from watch."
+            }));
+        }
+        panic!("conformance: watch panic while an engine runs")
+    }
+}
 
 /// Runs the launcher with the providers HERD_CONFORMANCE names, each declaring `version`.
 pub fn run(version: u32) {
     let mode = std::env::var("HERD_CONFORMANCE").unwrap_or_default();
-    if mode == "none" { return herd_lib::run_with(herd_lib::Extensions::none()); }
-    let mode = match mode.as_str() { "refuse" => "refuse", "malformed" => "malformed", "slow" => "slow", "slow-panic" => "slow-panic", "panic-admission" => "panic-admission", "panic-record-failure" => "panic-record-failure", "watch-stop" => "watch-stop", "help-recovery" => "help-recovery", "watch-panic" => "watch-panic", "extension-values" => "extension-values", "propose" => "propose", _ => panic!("unknown conformance mode") };
-    let provider = Arc::new(Conformance { mode, version, preview: Mutex::new(None) });
+    if mode == "none" {
+        return herd_lib::run_with(herd_lib::Extensions::none());
+    }
+    let mode = match mode.as_str() {
+        "refuse" => "refuse",
+        "malformed" => "malformed",
+        "slow" => "slow",
+        "slow-panic" => "slow-panic",
+        "panic-admission" => "panic-admission",
+        "panic-record-failure" => "panic-record-failure",
+        "watch-stop" => "watch-stop",
+        "help-recovery" => "help-recovery",
+        "watch-panic" => "watch-panic",
+        "extension-values" => "extension-values",
+        "propose" => "propose",
+        _ => panic!("unknown conformance mode"),
+    };
+    let provider = Arc::new(Conformance {
+        mode,
+        version,
+        preview: Mutex::new(None),
+    });
     let extensions = herd_lib::Extensions::none().with_admission(provider.clone());
-    let extensions = if mode == "help-recovery" || mode == "propose" { extensions.with_advisor(provider) }
-        else if mode.starts_with("watch-") || mode == "extension-values" { extensions.with_watch(provider) }
-        else { extensions };
+    let extensions = if mode == "help-recovery" || mode == "propose" {
+        extensions.with_advisor(provider)
+    } else if mode.starts_with("watch-") || mode == "extension-values" {
+        extensions.with_watch(provider)
+    } else {
+        extensions
+    };
     herd_lib::run_with(extensions);
 }
