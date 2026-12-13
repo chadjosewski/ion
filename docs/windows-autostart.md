@@ -153,16 +153,40 @@ the engine API key and follows the [token settings guide](settings-and-paths.md#
 
 ## Upgrade and uninstall
 
-Before uninstalling Herd or changing its executable location, choose
-**Settings → Auto-start on login → Remove** and verify that the task is no
-longer installed. The current NSIS uninstaller has no Herd task-removal hook;
-uninstalling first can leave a task pointing at a missing executable. If that
-has already happened, inspect the named task in Windows Task Scheduler and
-remove it only after checking that it belongs to the removed Herd installation.
+The NSIS installer carries three hooks (`desktop/src-tauri/windows/hooks.nsh`,
+SDD-02 FR-15). They act only when `autostart.json` and `autostart-task.xml`
+exist in `%LOCALAPPDATA%\com.herd.app` and the saved definition runs the
+`herd.exe` of the folder being installed or uninstalled; a task bound to
+another copy of Herd, such as a development build, is left alone.
 
-Task removal deletes its binding and saved XML, not settings, presets, models,
-engine files, keys or logs. Installer packaging does not migrate those existing
-runtime paths or include model files. Preserve them when upgrading and reopen
-the installed app to check the selected paths before reinstalling autostart.
-Install/uninstall preservation and the real sign-in walkthrough still require
-native acceptance evidence; this guide does not claim those checks have passed.
+- **Uninstall** first ends `Herd Server (<username>)` (`schtasks /end`),
+  which ends its launcher and, through the Job Object, its engine. The
+  uninstaller then checks that Herd is not running; once that check passes
+  and Herd's files are removed, it deletes the task (`schtasks /delete /f`).
+  If you cancel at that check, or Herd cannot be closed, Herd stays
+  installed with its task, and the task's server starts again at the next
+  sign-in. Uninstall keeps `autostart.json` and `autostart-task.xml`, like
+  settings, presets, models, engine files, keys and logs.
+- **Install** re-creates the task from the saved definition
+  (`schtasks /create /xml autostart-task.xml /f`) when those files exist.
+  Installing over an existing version runs the previous version's
+  uninstaller first, unless you choose not to uninstall it, so this is what
+  keeps autostart across an upgrade or a reinstall. If the task cannot be
+  created, the installer's details say so and installation continues; install
+  autostart again in Settings.
+
+To end autostart for good, choose **Settings → Auto-start on login → Remove**
+before uninstalling; that also deletes the two files, so a later install does
+not restore the task. Builds before v0.1.0 had no hooks: uninstalling one of
+those leaves its task in place. If that has already happened, inspect the
+named task in Windows Task Scheduler and remove it only after checking that it
+belongs to the removed Herd installation.
+
+The saved definition holds the absolute path of the `herd.exe` that created
+it. After installing into another folder, the installer does not restore it;
+remove and install autostart again in Settings so the task runs the new
+executable. Installer packaging does not migrate the existing runtime paths or
+include model files; reopen the installed app to check the selected paths.
+The upgrade, uninstall and real sign-in walkthroughs still require native
+acceptance evidence ([P5-04 checklists](gates/P5-04/)); this guide does not
+claim those checks have passed.

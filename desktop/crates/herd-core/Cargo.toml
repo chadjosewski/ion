@@ -1,6 +1,6 @@
 [package]
 name = "herd-core"
-version = "0.1.0"
+version.workspace = true
 description = "Herd's shared core, used by the desktop app and herd-daemon"
 authors = ["Chad Josewski"]
 edition = "2021"

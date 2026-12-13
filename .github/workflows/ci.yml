@@ -76,6 +76,12 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
+      # Cargo.toml is Herd's one version source; package.json must match it
+      # and tauri.conf.json must not set its own (SDD-02 FR-16).
+      - name: Check that the version fields agree
+        if: runner.os == 'Linux'
+        run: node desktop/scripts/check-versions.mjs
+
       # Formatting needs no build, so it fails fast.
       - name: cargo fmt --all --check
         working-directory: desktop

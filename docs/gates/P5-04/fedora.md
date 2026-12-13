@@ -1,0 +1,82 @@
+# P5-04 smoke test: Fedora qualification host
+
+Template; fill a copy outside the repository (see [README](README.md)).
+Install the rpm on the Fedora qualification host (AMD, Vulkan), following
+[docs/install.md](../../install.md#linux).
+
+| Field | Value |
+| --- | --- |
+| Herd version and tag | |
+| Release run URL | |
+| Tester, date (UTC) | |
+| Fedora release, kernel, GPU, memory | |
+| Previous Herd install, if any | |
+
+Result: **pass / fail** (circle one). A failed step is a fail; note why.
+
+## 1. Download and verify
+
+- [ ] Downloaded `Herd-<version>-1.x86_64.rpm` and `SHA256SUMS.txt` from the release page
+- [ ] `sha256sum --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
+- [ ] `rpm -qpR Herd-<version>-1.x86_64.rpm` dependencies, all resolvable on this release: ______ (SDD-02 R-02.9)
+
+## 2. Install
+
+- [ ] `sudo dnf install ./Herd-<version>-1.x86_64.rpm` output summary: ______
+- [ ] Elevation prompts (list each, or "none"): ______ (expect only the `sudo` for the package)
+- [ ] `rpm -qf --qf '%{NAME}\n' /usr/bin/herd` prints the package name: ______
+- [ ] `THIRD-PARTY-NOTICES.md` installed (`rpm -ql <package> | grep THIRD-PARTY`): ______
+- [ ] Herd starts from the applications menu: yes / no
+
+## 3. Engine
+
+- [ ] llama.cpp `b12110` built with Vulkan as docs/install.md says: yes / no. Problems: ______
+- [ ] llama-server binary saved in Settings → Paths: ______
+- [ ] After the first Start, `stat -c %a ~/.local/share/com.herd.app/engine.key` prints: ______ (expect `600`)
+- [ ] Extra arguments carry no `--api-key` or `--api-key-file` (Herd's key is in use): yes / no
+
+## 4. Doctor
+
+- [ ] Doctor run; screenshot file name: ______
+- [ ] Failing or warning rows and what was done about each: ______
+- [ ] Engine shown (path, version): ______ (expect the b12110 build, not `/usr/bin/llama-server`)
+
+## 5. Start and complete (CHK-completion)
+
+- [ ] Model used (repo, file, size): ______
+- [ ] Start server reached the running state: yes / no, after ______ s
+- [ ] `choices[0].message.content` (non-empty): ______
+
+## 6. Download hosts (CHK-hosts)
+
+During one model download:
+
+- [ ] `lsof -i -a -p <pid of herd>` remote hosts: ______
+- [ ] Every host is loopback, Hugging Face or a host the download redirected to: yes / no
+- [ ] Hosts to copy into docs/install.md "Network access": ______
+
+## 7. Autostart
+
+- [ ] Settings → Auto-start on login → Install; `systemctl --user status herd-server.service`: ______
+- [ ] Logged out and in; `CHK-completion` against the autostart server: content ______
+- [ ] Settings → Auto-start on login → Remove; the unit file is gone: yes / no
+
+## 8. Stop, quit, uninstall
+
+- [ ] Stop server: the `llama-server` process ended: yes / no
+- [ ] Start again, then quit Herd: the engine ended with it: yes / no
+- [ ] `sudo dnf remove <package>`; elevation prompts: ______
+- [ ] No `herd` or `llama-server` process left: yes / no
+
+## 9. What remains after uninstall
+
+- [ ] `~/.config/com.herd.app` contents: ______
+- [ ] `~/.local/share/com.herd.app` contents: ______ (expect `engine.key` among them)
+- [ ] `~/.local/state/com.herd.app/logs` contents: ______
+- [ ] `~/.local/share/io.github.cjosewski.herd`, `~/.cache/io.github.cjosewski.herd`: ______
+- [ ] `~/.config/systemd/user/herd-server.service` exists: yes / no (expect no)
+- [ ] Engine build, models and token untouched: yes / no
+
+## Notes
+
+______

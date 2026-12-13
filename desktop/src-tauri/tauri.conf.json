@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Herd",
-  "version": "0.1.0",
   "identifier": "io.github.cjosewski.herd",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -31,6 +30,15 @@
   "bundle": {
     "active": true,
     "publisher": "Chad Josewski",
+    "copyright": "Copyright (c) 2026 Chad Josewski. All rights reserved.",
+    "category": "DeveloperTool",
+    "shortDescription": "Manage local LLM inference servers",
+    "longDescription": "Herd downloads models, starts and stops a local llama.cpp or MLX inference server, checks the hardware and keeps saved setups. The engine serves its own OpenAI-compatible API; Herd does not proxy or authenticate requests.",
+    "homepage": "https://github.com/cjosewski/aia-herd",
+    "licenseFile": "../../LICENSE",
+    "resources": {
+      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+    },
     "targets": "all",
     "icon": [
       "icons/32x32.png",

@@ -1,6 +1,6 @@
 [package]
 name = "herd"
-version = "0.1.0"
+version.workspace = true
 description = "Local LLM manager for Windows NVIDIA (CUDA), Apple Silicon (MLX), and Linux AMD (Vulkan)"
 authors = ["Chad Josewski"]
 edition = "2021"
