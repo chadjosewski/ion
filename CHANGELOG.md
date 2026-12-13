@@ -48,3 +48,9 @@ first public commit.
   and its `shell:allow-open` permission (SDD-02 FR-6). **Open chat** opens the
   browser through a backend command that accepts only `https://huggingface.co/`
   pages and loopback `http://` addresses.
+
+### Security
+
+- The webview runs under a Content Security Policy (SDD-02 C-6) in release
+  builds, and under a development policy that also allows the Vite dev server
+  on port 1420 for `tauri dev`.
