@@ -32,7 +32,8 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 - [ ] llama.cpp `b12110` built with Vulkan as docs/install.md says: yes / no. Problems: ______
 - [ ] llama-server binary saved in Settings → Paths: ______
-- [ ] Engine key: `aia-gateway keys engine` used: yes / no. `--api-key-file` added to Extra arguments: yes / no
+- [ ] After the first Start, `stat -c %a ~/.local/share/com.herd.app/engine.key` prints: ______ (expect `600`)
+- [ ] Extra arguments carry no `--api-key` or `--api-key-file` (Herd's key is in use): yes / no
 
 ## 4. Doctor
 

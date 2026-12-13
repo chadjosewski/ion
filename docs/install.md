@@ -269,23 +269,27 @@ find on `PATH` first. Point Herd at your build: in **Settings → Paths**, set
 
 ### Engine API key
 
-On Linux, Herd does not create an engine key yet. If the AIA gateway fronts
-this machine, `aia-gateway keys engine <endpoint_id>` creates the key and
-prints the path of its file. Add `--api-key-file <that path>` to the saved
-setup's **Extra arguments** (or to the Extra arguments in Settings, for every
-launch). A server bound beyond loopback refuses to start without a key.
+On Linux, Herd creates the engine API key itself the first time it starts
+a server: `engine.key` in its local data folder (`~/.local/share/com.herd.app`,
+or `$XDG_DATA_HOME/com.herd.app`), readable only by your account. Herd passes
+it to every llama-server it starts with `--api-key-file`, so every request to
+the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
+running card puts the key on the clipboard for a client or the browser chat.
+An `--api-key` or `--api-key-file` in Extra arguments (the setup's or
+Settings') replaces Herd's key. If the AIA gateway fronts this machine,
+`aia-gateway keys engine --import` copies the same key into the gateway.
 
 ### Check and start
 
 1. Open **Doctor** and work through any failing row.
 2. On **Home**, download a small model with **+ Download**, select it and
    choose **Start server**.
-3. Send one request; leave out the `Authorization` header if the server runs
-   without a key:
+3. Send one request, with the key from Herd's `engine.key` (or your own, if
+   Extra arguments pass one):
 
    ```bash
    curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
-     -H "Authorization: Bearer $(cat <key file>)" \
+     -H "Authorization: Bearer $(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.herd.app/engine.key")" \
      -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
    ```
 
@@ -307,7 +311,7 @@ Removing the package leaves:
 | What | Where |
 | --- | --- |
 | Settings, presets, the path locator and lock files | `~/.config/com.herd.app` (or `$XDG_CONFIG_HOME/com.herd.app`) |
-| Autostart record and other local data | `~/.local/share/com.herd.app` |
+| Engine key, autostart record and other local data | `~/.local/share/com.herd.app` (or `$XDG_DATA_HOME/com.herd.app`) |
 | Herd's log | `~/.local/state/com.herd.app/logs` (or `$XDG_STATE_HOME/com.herd.app/logs`) |
 | The window's web data | `~/.local/share/io.github.cjosewski.herd`, `~/.cache/io.github.cjosewski.herd` |
 | Engine build, models and the Hugging Face token | `~/llama.cpp`, `~/models`, `~/.cache/huggingface/token` |

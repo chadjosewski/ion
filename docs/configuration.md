@@ -21,7 +21,7 @@ web data.
 | `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.herd.app/` | `$XDG_CONFIG_HOME/com.herd.app/` (default `~/.config/com.herd.app/`) | `%APPDATA%\com.herd.app\` |
 | Autostart record and local data | `~/Library/Application Support/com.herd.app/` | `$XDG_DATA_HOME/com.herd.app/` (default `~/.local/share/com.herd.app/`) | `%LOCALAPPDATA%\com.herd.app\` (`autostart.json`, `autostart-task.xml`) |
 | Herd's log, `herd.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.herd.app/` | `$XDG_STATE_HOME/com.herd.app/logs/` (default `~/.local/state/com.herd.app/logs/`) | `%LOCALAPPDATA%\com.herd.app\logs\`, beside `autostart.log` |
-| Engine API key | none: MLX has no key and stays on loopback | the file `aia-gateway keys engine` creates, passed with `--api-key-file` in Extra arguments | `%LOCALAPPDATA%\com.herd.app\engine.key`, created and passed by Herd |
+| Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.herd.app/engine.key` (default `~/.local/share`), created and passed by Herd | `%LOCALAPPDATA%\com.herd.app\engine.key`, created and passed by Herd |
 | Engines Herd finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\<build>\` |
 | Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |

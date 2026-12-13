@@ -25,19 +25,20 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
   the setup for that address, and an engine API key, on every path: Start,
   saved setups, autostart and the Windows sign-in launcher. MLX has no key
   option, so Herd never binds MLX beyond loopback.
-- On Windows, Herd creates a random engine key readable only by your account
-  (`%LOCALAPPDATA%\com.herd.app\engine.key`) and passes it to every
-  llama-server it starts, so every request needs it. On Linux, the key comes
-  from `aia-gateway keys engine` and is passed with `--api-key-file`.
+- On Windows and Linux, Herd creates a random engine key readable only by
+  your account (`%LOCALAPPDATA%\com.herd.app\engine.key`;
+  `~/.local/share/com.herd.app/engine.key` on Linux) and passes it to every
+  llama-server it starts with `--api-key-file`, so every request needs it. A
+  key option in Extra arguments replaces Herd's key.
 - To reach an engine from another machine, prefer an SSH forward to the
   loopback port over binding to `0.0.0.0`.
 
 ## Secrets
 
-- Herd's own secret is the Windows engine key. **Save token** in Settings
-  also writes a Hugging Face token you paste into the token file that other
-  Hugging Face tools share (owner-only on Linux and macOS; on Windows it
-  takes the folder's permissions).
+- Herd's own secret is the engine key on Windows and Linux. **Save token**
+  in Settings also writes a Hugging Face token you paste into the token file
+  that other Hugging Face tools share (owner-only on Linux and macOS; on
+  Windows it takes the folder's permissions).
 - The Hugging Face token comes from `HF_TOKEN` or the Hugging Face token file
   that other Hugging Face tools share; only whether one exists reaches the
   window. **Clear token** deletes that shared file, which signs every
@@ -67,10 +68,9 @@ components and their licenses.
 
 ## Not protected in v0.1.0
 
-- **The engine port against other local processes** on MLX machines, and on
-  llama.cpp machines that run without a key (Linux without
-  `--api-key-file`). Any program running on the machine can send requests to
-  a loopback engine there.
+- **The engine port against other local processes** on MLX machines
+  (macOS), which have no key. Any program running on the machine can send
+  requests to a loopback MLX engine.
 - **The engine binary you choose.** A `llama-server` path or Python
   environment set in Settings is trusted as given.
 - **Model files** are checked by size only, and MLX downloads are not pinned

@@ -19,6 +19,8 @@ first public commit.
 - Windows support: process containment with Job Objects, an engine API key,
   the windowless `--serve-preset` launcher, a per-user sign-in task and a
   per-user NSIS installer configuration.
+- An owner-only engine API key on Linux too, which Herd creates at the first
+  start and passes to every llama-server it starts.
 - A launch policy extension surface: advisors, admission checks, runtime
   watches, extra controls and commands, with setup checks before every start.
 - Advanced llama.cpp launch and sampling controls on Home.
