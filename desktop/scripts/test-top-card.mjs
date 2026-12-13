@@ -135,6 +135,22 @@ assert.match(html({ card: runningCard, running: { ...running, phase: "ready" } }
 assert.match(html({ card: runningCard, running: { ...running, owner: "sign_in", phase: null } }), />Running<[\s\S]*Open chat/, "a server outside the slot is running");
 assert.match(html({ card: runningCard, running }), /Copy API key/);
 assert.doesNotMatch(html({ card: runningCard, running: { ...running, engine: "mlx" } }), /Open chat|Copy API key/);
+// a server bound to a LAN address is one the backend opener refuses: its address is shown to open by hand
+const lan = html({ card: runningCard, running: { ...running, endpoint: "192.168.1.20:8080" } });
+assert.doesNotMatch(lan, />Open chat</, "no Open chat button for a LAN bind");
+assert.match(lan, /only on a loopback address[\s\S]*http:\/\/192\.168\.1\.20:8080\/[\s\S]*in your browser/);
+assert.match(html({ card: runningCard, running: { ...running, endpoint: "0.0.0.0:8080" } }), />Open chat</, "a wildcard bind opens on loopback");
+// chatUrl's outputs are the loopback URLs the backend's allowlist accepts (open_url.rs tests)
+const { chatUrl, opensInHerd } = await load("src/components/OpenChatButton.tsx");
+for (const [endpoint, url] of [
+  ["127.0.0.1:8080", "http://127.0.0.1:8080/"], ["0.0.0.0:8080", "http://127.0.0.1:8080/"],
+  ["[::]:8080", "http://localhost:8080/"], ["[::1]:8080", "http://localhost:8080/"],
+  ["localhost:9000", "http://localhost:9000/"], ["192.168.1.20:8080", "http://192.168.1.20:8080/"],
+]) assert.equal(chatUrl(endpoint), url, endpoint);
+for (const url of ["http://127.0.0.1:8080/", "http://127.2.3.4:9000/", "http://localhost:8080/", "http://[::1]:8080/"]) assert.ok(opensInHerd(url), url);
+for (const url of ["http://192.168.1.20:8080/", "http://10.0.0.5/", "http://example.test:8080/"]) assert.ok(!opensInHerd(url), url);
+assert.throws(() => chatUrl("127.0.0.1:8080/x"));
+assert.match(read("../src/components/OpenChatButton.tsx"), /api\.openExternalUrl\(chatUrl\(endpoint\)\)/, "Open chat opens chatUrl's output");
 assert.match(html({ card: runningCard, running: { ...running, keyStatus: { status: "own_key" } } }), /passes its own API key option/);
 assert.match(html({ previous: cfg, view: view("doesnt_fit"), decision: refusal, canStart: false }), /Start the previous configuration/);
 // neutral marks for an admitted decision, with Options open

@@ -54,7 +54,8 @@ first public commit.
 - The Tauri shell plugin (`tauri-plugin-shell`, `@tauri-apps/plugin-shell`)
   and its `shell:allow-open` permission (SDD-02 FR-6). **Open chat** opens the
   browser through a backend command that accepts only `https://huggingface.co/`
-  pages and loopback `http://` addresses.
+  pages and loopback `http://` addresses. A server bound to a specific LAN
+  address is not opened; Home's card shows its address to open in a browser.
 
 ### Security
 
