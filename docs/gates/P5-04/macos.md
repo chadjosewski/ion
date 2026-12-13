@@ -1,0 +1,79 @@
+# P5-04 smoke test: macOS qualification host
+
+Template; fill a copy outside the repository (see [README](README.md)).
+Install the dmg on the macOS qualification host (Apple Silicon), following
+[docs/install.md](../../install.md#macos).
+
+| Field | Value |
+| --- | --- |
+| Herd version and tag | |
+| Release run URL | |
+| Tester, date (UTC) | |
+| macOS version, chip, memory | |
+| Previous Herd install, if any | |
+
+Result: **pass / fail** (circle one). A failed step is a fail; note why.
+
+## 1. Download and verify
+
+- [ ] Downloaded `Herd_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page
+- [ ] `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
+
+## 2. Install
+
+- [ ] Dragged Herd to Applications
+- [ ] `codesign -dv /Applications/Herd.app` reports `Signature=adhoc`: ______
+- [ ] First open refused; opened through System Settings → Privacy & Security → Open Anyway: yes / no. Messages seen: ______
+- [ ] Elevation or password prompts (list each, or "none"): ______
+- [ ] `/Applications/Herd.app/Contents/Resources/THIRD-PARTY-NOTICES.md` present: yes / no
+
+## 3. MLX environment
+
+- [ ] `python3 --version`: ______
+- [ ] `mlx-lm` version installed (copy into docs/install.md): ______
+- [ ] Python venv folder saved in Settings → Paths: ______
+
+## 4. Doctor
+
+- [ ] Doctor run; screenshot file name: ______
+- [ ] Failing or warning rows and what was done about each: ______
+
+## 5. Start and complete (CHK-completion)
+
+- [ ] Model used (repo, size): ______
+- [ ] Time from Start to the first successful completion: ______ s
+- [ ] `CHK-completion` without an Authorization header, on loopback
+- [ ] `choices[0].message.content` (non-empty): ______
+
+## 6. Download hosts (CHK-hosts)
+
+During one model download:
+
+- [ ] `lsof -i -a -p <pid of herd>` remote hosts: ______
+- [ ] Every host is loopback, Hugging Face or a host the download redirected to: yes / no
+- [ ] Hosts to copy into docs/install.md "Network access": ______
+
+## 7. Autostart
+
+- [ ] Settings → Auto-start on login → Install; `~/Library/LaunchAgents/com.herd.app.plist` exists: yes / no
+- [ ] Logged out and in; `CHK-completion` against the autostart server: content ______
+- [ ] Settings → Auto-start on login → Remove; the plist is gone: yes / no
+
+## 8. Stop, quit, uninstall
+
+- [ ] Stop server: the `mlx_lm.server` process ended: yes / no
+- [ ] Start again, then quit Herd: the engine ended with it: yes / no
+- [ ] Moved Herd.app to the Trash; elevation or password prompts: ______
+- [ ] No Herd or `mlx_lm.server` process left: yes / no
+
+## 9. What remains after uninstall
+
+- [ ] `~/Library/Application Support/com.herd.app` contents: ______
+- [ ] `~/Library/Logs/com.herd.app` contents: ______
+- [ ] `~/Library/WebKit/io.github.cjosewski.herd`, `~/Library/Caches/io.github.cjosewski.herd`: ______
+- [ ] `~/Library/LaunchAgents/com.herd.app.plist` exists: yes / no (expect no)
+- [ ] MLX environment, models and token untouched: yes / no
+
+## Notes
+
+______
