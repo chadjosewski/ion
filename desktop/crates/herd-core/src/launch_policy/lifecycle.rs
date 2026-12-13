@@ -498,7 +498,10 @@ pub(crate) async fn spawn_prepared(
         Ok(identity) => identity,
         Err(error) => {
             let error = match engine.try_wait() {
-                Ok(Some(status)) => io::Error::other(EngineExited { status, source: error }),
+                Ok(Some(status)) => io::Error::other(EngineExited {
+                    status,
+                    source: error,
+                }),
                 _ => error,
             };
             engine.stop(true).await;

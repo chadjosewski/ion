@@ -589,7 +589,9 @@ pub(crate) mod windows {
                 .await
                 .unwrap_err();
                 assert!(matches!(
-                    blocked.get_ref().and_then(|cause| cause.downcast_ref::<super::super::NotCreated>()),
+                    blocked
+                        .get_ref()
+                        .and_then(|cause| cause.downcast_ref::<super::super::NotCreated>()),
                     Some(super::super::NotCreated::RetainedChild(_))
                 ));
                 assert!(blocked.to_string().contains(&format!("PID {pid}")));

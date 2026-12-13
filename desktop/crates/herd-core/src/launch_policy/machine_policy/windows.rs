@@ -67,7 +67,12 @@ impl Drop for TaskAllocation {
 pub(super) fn program_files() -> Result<PathBuf, String> {
     let mut raw: *mut u16 = null_mut();
     let status = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT as u32, null_mut(), &mut raw)
+        SHGetKnownFolderPath(
+            &FOLDERID_ProgramFiles,
+            KF_FLAG_DEFAULT as u32,
+            null_mut(),
+            &mut raw,
+        )
     };
     // The caller frees the buffer whether or not the call succeeded.
     let _buffer = TaskAllocation(raw.cast());
@@ -119,7 +124,9 @@ impl Trusted {
 
     /// Whether `sid`, which the caller has validated, is one of them.
     fn contains(&self, sid: PSID) -> bool {
-        self.0.iter().any(|known| unsafe { EqualSid(known.0, sid) } != 0)
+        self.0
+            .iter()
+            .any(|known| unsafe { EqualSid(known.0, sid) } != 0)
     }
 }
 
@@ -173,7 +180,9 @@ fn check_security(
         )
     };
     if status != 0 {
-        return Err(format!("Windows cannot read the access rules of {subject} (error {status})"));
+        return Err(format!(
+            "Windows cannot read the access rules of {subject} (error {status})"
+        ));
     }
     // The owner and the DACL point into the descriptor, which this frees.
     let _descriptor = LocalAllocation(descriptor);
@@ -206,12 +215,22 @@ fn dacl_aces(dacl: *mut ACL, trusted: &Trusted) -> Vec<AceView> {
         let (ace_type, flags) = (header.AceType, header.AceFlags);
         aces.push(if ace_type == ALLOWED {
             match allowed_ace(raw, header.AceSize, trusted) {
-                Some((is_trusted, mask)) => AceView::Rule { ace_type, flags, trusted: is_trusted, mask },
+                Some((is_trusted, mask)) => AceView::Rule {
+                    ace_type,
+                    flags,
+                    trusted: is_trusted,
+                    mask,
+                },
                 None => AceView::Unreadable,
             }
         } else {
             // ace_problem judges every other kind by its type and flags.
-            AceView::Rule { ace_type, flags, trusted: false, mask: 0 }
+            AceView::Rule {
+                ace_type,
+                flags,
+                trusted: false,
+                mask: 0,
+            }
         });
     }
     aces

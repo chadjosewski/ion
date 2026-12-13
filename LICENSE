@@ -1,0 +1,24 @@
+Herd
+Copyright (c) 2026 Chad Josewski. All rights reserved.
+
+This repository and the software built from it ("Herd") are proprietary. No
+license is granted except as stated below.
+
+Permitted use. You may download, install and run unmodified release binaries
+of Herd, as published by the copyright holder, for evaluation and for your own
+internal use.
+
+Not permitted. You may not redistribute Herd or any part of it, and you may
+not modify it or create derivative works of it, except as the third-party terms
+below allow for third-party components.
+
+Third-party components. Herd includes third-party components that are licensed
+under their own terms, listed in THIRD-PARTY-NOTICES.md. Those terms govern
+those components. Nothing in this file limits your rights under those terms.
+
+Disclaimer. Herd is provided "as is", without warranty of any kind, express or
+implied, including but not limited to the warranties of merchantability,
+fitness for a particular purpose and noninfringement. In no event shall the
+copyright holder be liable for any claim, damages or other liability, whether
+in an action of contract, tort or otherwise, arising from, out of or in
+connection with Herd or the use or other dealings in it.

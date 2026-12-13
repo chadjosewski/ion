@@ -98,7 +98,10 @@ fn diagnostic(command: &mut Command, timeout: Duration) -> HerdResult<String> {
             })?
             .map_err(|_| discovery_failure("Cannot read the engine device diagnostic.", true))?;
         if bytes.len() > OUTPUT_LIMIT {
-            return Err(discovery_failure("Engine device diagnostic output is too large.", false));
+            return Err(discovery_failure(
+                "Engine device diagnostic output is too large.",
+                false,
+            ));
         }
         Ok(bytes)
     };
@@ -106,14 +109,22 @@ fn diagnostic(command: &mut Command, timeout: Duration) -> HerdResult<String> {
     bytes.push(b'\n');
     bytes.extend(collect(stderr)?);
     if !status.success() {
-        return Err(discovery_failure("The engine device diagnostic failed.", false));
+        return Err(discovery_failure(
+            "The engine device diagnostic failed.",
+            false,
+        ));
     }
     String::from_utf8(bytes)
         .map_err(|_| discovery_failure("The engine device diagnostic is not valid text.", false))
 }
 
 fn parse(text: &str) -> HerdResult<EngineDevices> {
-    let malformed = || discovery_failure("The engine returned a malformed or ambiguous device inventory.", false);
+    let malformed = || {
+        discovery_failure(
+            "The engine returned a malformed or ambiguous device inventory.",
+            false,
+        )
+    };
     let mut lines = text.lines();
     let mut found = false;
     let mut devices = Vec::new();
@@ -214,8 +225,12 @@ pub(super) fn qualified_tensor_split(bin: &Path) -> HerdResult<bool> {
     super::llamacpp::apply_platform_env(&mut command);
     command.arg("--version");
     let text = diagnostic(&mut command, Duration::from_secs(3))?;
-    let build = crate::commands::doctor::engine_build_number(&text)
-        .ok_or_else(|| discovery_failure("Cannot identify the engine build for device placement.", false))?;
+    let build = crate::commands::doctor::engine_build_number(&text).ok_or_else(|| {
+        discovery_failure(
+            "Cannot identify the engine build for device placement.",
+            false,
+        )
+    })?;
     Ok(build == 12110)
 }
 
@@ -223,18 +238,25 @@ pub async fn get_engine_devices(state: crate::AppState) -> HerdResult<EngineDevi
     #[cfg(target_os = "macos")]
     {
         let _ = state;
-        Err(error("Engine device selection is unavailable for MLX. Use MLX's automatic device placement."))
+        Err(error(
+            "Engine device selection is unavailable for MLX. Use MLX's automatic device placement.",
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     let root = state.data_root.clone();
     #[cfg(not(target_os = "macos"))]
     tokio::task::spawn_blocking(move || {
         let settings = crate::commands::settings::get_settings_sync(&root)?;
-        let binary = super::llamacpp::resolve_llama_server(&root, settings.llama_server_path.as_deref())?;
+        let binary =
+            super::llamacpp::resolve_llama_server(&root, settings.llama_server_path.as_deref())?;
         probe(&binary.path, &[], None, Duration::from_secs(5))
     })
     .await
-    .map_err(|_| HerdError::internal("Engine device discovery stopped. Retry discovery or restart Herd.".into()))?
+    .map_err(|_| {
+        HerdError::internal(
+            "Engine device discovery stopped. Retry discovery or restart Herd.".into(),
+        )
+    })?
 }
 
 fn effective_env<'a>(resolved: &'a Resolved, expected: &str) -> Option<&'a str> {
@@ -407,12 +429,16 @@ fn validate_values(
             return Err(error("Set an explicit split mode to verify Tensor split with inherited engine configuration."));
         }
         let weights = weights
-            .ok_or_else(|| error("Cannot verify the final Tensor split. Set explicit Tensor split weights."))?
+            .ok_or_else(|| {
+                error("Cannot verify the final Tensor split. Set explicit Tensor split weights.")
+            })?
             .split([',', '/'])
             .filter(|part| !part.is_empty())
             .map(str::parse::<f64>)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| error("Cannot verify the final Tensor split. Enter numeric Tensor split weights."))?;
+            .map_err(|_| {
+                error("Cannot verify the final Tensor split. Enter numeric Tensor split weights.")
+            })?;
         let mut sum = 0.0f32;
         if weights.is_empty()
             || weights.len() >= 16
@@ -433,7 +459,9 @@ fn validate_values(
     if options.main_gpu.is_some() || (!cpu && main.is_some() && mode == Some("none")) {
         let index = main
             .and_then(|value| value.parse::<i32>().ok())
-            .ok_or_else(|| error("Cannot verify the final Main GPU. Enter an integer device index."))?;
+            .ok_or_else(|| {
+                error("Cannot verify the final Main GPU. Enter an integer device index.")
+            })?;
         if mode != Some("none") && (mode.is_some() || inventory.is_some()) {
             return Err(error("Select split mode none before setting Main GPU; other modes are not qualified for this control."));
         }
@@ -478,14 +506,15 @@ pub(crate) async fn validate(
     #[cfg(target_os = "macos")]
     {
         let _ = (prepared, deadline, options);
-        Err(error("Engine device placement is unavailable for MLX. Clear the device placement options."))
+        Err(error(
+            "Engine device placement is unavailable for MLX. Clear the device placement options.",
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let grammar = prepared
-            .grammar
-            .clone()
-            .ok_or_else(|| discovery_failure("Cannot verify engine device option grammar.", false))?;
+        let grammar = prepared.grammar.clone().ok_or_else(|| {
+            discovery_failure("Cannot verify engine device option grammar.", false)
+        })?;
         let words = prepared
             .command
             .as_std()
@@ -502,7 +531,10 @@ pub(crate) async fn validate(
             .saturating_duration_since(Instant::now())
             .min(Duration::from_secs(5));
         if timeout.is_zero() {
-            return Err(discovery_failure("Engine device verification deadline expired.", true));
+            return Err(discovery_failure(
+                "Engine device verification deadline expired.",
+                true,
+            ));
         }
         tokio::task::spawn_blocking(move || {
             let inventory = probe(
@@ -514,7 +546,11 @@ pub(crate) async fn validate(
             validate_inventory(&resolved, &words, &grammar, &options, &inventory)
         })
         .await
-        .map_err(|_| HerdError::internal("Engine device verification stopped. Retry the launch or restart Herd.".into()))?
+        .map_err(|_| {
+            HerdError::internal(
+                "Engine device verification stopped. Retry the launch or restart Herd.".into(),
+            )
+        })?
     }
 }
 

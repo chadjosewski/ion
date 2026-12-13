@@ -67,7 +67,12 @@ impl OptionGrammar {
                 .map(|hint| hint.find("  ").map_or(hint, |end| &hint[..end]));
             let own = indent(line);
             let env = std::iter::once(*line)
-                .chain(lines[at + 1..].iter().copied().take_while(|next| indent(next) > own))
+                .chain(
+                    lines[at + 1..]
+                        .iter()
+                        .copied()
+                        .take_while(|next| indent(next) > own),
+                )
                 .find_map(env_name);
             grammar.specs.push(OptionSpec {
                 names: kept,
@@ -174,23 +179,61 @@ mod tests {
     use super::*;
     #[test]
     fn master_help_gives_every_option_its_arity() {
-        let g = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt")).expect("a llama-server help text");
-        for (word, arity) in [("-c", 1), ("--ctx-size", 1), ("--ctx_size", 1), ("--load-mode", 1), ("-fa", 1), ("--log-prefix", 0), ("--no-log-prefix", 0),
-            ("-no-kvu", 0), ("--control-vector-layer-range", 2), ("-ot", 1), ("--temp", 1), ("--cache-ram", 1), ("--api-key", 1), ("--api-key-file", 1)] {
+        let g = OptionGrammar::from_help(include_str!("fixtures/llama-server-help-master.txt"))
+            .expect("a llama-server help text");
+        for (word, arity) in [
+            ("-c", 1),
+            ("--ctx-size", 1),
+            ("--ctx_size", 1),
+            ("--load-mode", 1),
+            ("-fa", 1),
+            ("--log-prefix", 0),
+            ("--no-log-prefix", 0),
+            ("-no-kvu", 0),
+            ("--control-vector-layer-range", 2),
+            ("-ot", 1),
+            ("--temp", 1),
+            ("--cache-ram", 1),
+            ("--api-key", 1),
+            ("--api-key-file", 1),
+        ] {
             assert_eq!(g.lookup(word).map(|s| s.arity), Some(arity), "{word}");
         }
-        for unknown in ["--mmap", "--no-mmap", "--api-key=x", "-c_x", "value"] { assert!(g.lookup(unknown).is_none(), "{unknown}"); }
-        assert!(g.lookup("--kv_unified").is_some_and(|s| s.names.iter().any(|n| n == "--kv-unified")));
-        assert_eq!(g.lookup("--parallel").and_then(|s| s.env.as_deref()), Some("LLAMA_ARG_N_PARALLEL"));
-        assert_eq!(g.lookup("-c").and_then(|s| s.env.as_deref()), Some("LLAMA_ARG_CTX_SIZE"));
+        for unknown in ["--mmap", "--no-mmap", "--api-key=x", "-c_x", "value"] {
+            assert!(g.lookup(unknown).is_none(), "{unknown}");
+        }
+        assert!(g
+            .lookup("--kv_unified")
+            .is_some_and(|s| s.names.iter().any(|n| n == "--kv-unified")));
+        assert_eq!(
+            g.lookup("--parallel").and_then(|s| s.env.as_deref()),
+            Some("LLAMA_ARG_N_PARALLEL")
+        );
+        assert_eq!(
+            g.lookup("-c").and_then(|s| s.env.as_deref()),
+            Some("LLAMA_ARG_CTX_SIZE")
+        );
         // A dot inside a name is part of it.
-        assert_eq!(g.lookup("--fim-qwen-1.5b-default").map(|s| s.arity), Some(0));
+        assert_eq!(
+            g.lookup("--fim-qwen-1.5b-default").map(|s| s.arity),
+            Some(0)
+        );
         assert!(g.lookup("--fim-qwen-1").is_none());
     }
     #[test]
     fn old_builds_and_other_text() {
         let b6153 = "-m,    --model FNAME                    model path\n--host HOST                             ip\n--port PORT                             port\n-fa,   --flash-attn                     enable Flash Attention (default: disabled)\n";
-        assert_eq!(OptionGrammar::from_help(b6153).unwrap().lookup("--flash-attn").unwrap().arity, 0);
-        assert!(OptionGrammar::from_help("llama-server: error while loading shared libraries").is_none());
+        assert_eq!(
+            OptionGrammar::from_help(b6153)
+                .unwrap()
+                .lookup("--flash-attn")
+                .unwrap()
+                .arity,
+            0
+        );
+        assert!(
+            OptionGrammar::from_help("llama-server: error while loading shared libraries")
+                .is_none()
+        );
     }
 }

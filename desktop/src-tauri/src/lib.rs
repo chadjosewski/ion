@@ -34,7 +34,12 @@ pub fn run_with(extensions: Extensions) {
             Ok(guard) => guard,
             Err(code) => std::process::exit(code),
         };
-    logging::event(tracing::Level::INFO, logging::Component::App, "Herd started.", None);
+    logging::event(
+        tracing::Level::INFO,
+        logging::Component::App,
+        "Herd started.",
+        None,
+    );
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -104,7 +109,12 @@ pub fn run_with(extensions: Extensions) {
             // The managed server must not outlive Herd.
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(ipc::server::stop_on_exit(app));
-                logging::event(tracing::Level::INFO, logging::Component::App, "Herd shut down.", None);
+                logging::event(
+                    tracing::Level::INFO,
+                    logging::Component::App,
+                    "Herd shut down.",
+                    None,
+                );
                 drop(guard.take());
             }
         });

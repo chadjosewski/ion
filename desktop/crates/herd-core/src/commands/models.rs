@@ -138,10 +138,16 @@ pub struct DownloadCancelled {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DownloadOutcome {
     /// Every selected file is in place under `local_path`.
-    Finished { local_path: String, already_present: bool },
+    Finished {
+        local_path: String,
+        already_present: bool,
+    },
     /// llama.cpp with no quant filter, which fetches every file in the repo:
     /// nothing was downloaded. Show the size, then call again with `confirm_all`.
-    ConfirmAll { total_files: usize, total_bytes: u64 },
+    ConfirmAll {
+        total_files: usize,
+        total_bytes: u64,
+    },
     /// `cancel_download` stopped it. A `.part` it was writing stays, so
     /// running it again resumes.
     Cancelled,
@@ -191,7 +197,10 @@ impl Manifest {
         let path = dir.join(MANIFEST);
         match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| {
-                HerdError::internal(format!("The manifest {} is unreadable: {e}. Retry the download to rebuild it.", path.display()))
+                HerdError::internal(format!(
+                    "The manifest {} is unreadable: {e}. Retry the download to rebuild it.",
+                    path.display()
+                ))
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(HerdError::io(&path, e)),
@@ -203,7 +212,10 @@ impl Manifest {
         let path = dir.join(MANIFEST);
         let temporary = dir.join(MANIFEST_TMP);
         let json = serde_json::to_string_pretty(self).map_err(|_| {
-            HerdError::internal(format!("Cannot encode the download manifest {}. Retry the download.", path.display()))
+            HerdError::internal(format!(
+                "Cannot encode the download manifest {}. Retry the download.",
+                path.display()
+            ))
         })?;
         fs::write(&temporary, json).map_err(|e| HerdError::io(&temporary, e))?;
         fs::rename(&temporary, &path).map_err(|e| HerdError::io(&path, e))?;
@@ -244,17 +256,26 @@ struct DownloadActivity<'a> {
 }
 
 impl<'a> DownloadActivity<'a> {
-    fn begin(registry: &'a Mutex<Option<ActiveDownload>>, request_id: Option<&str>) -> HerdResult<Self> {
-        let _storage = crate::paths::storage_mutex()
-            .lock()
-            .map_err(|_| HerdError::internal("path storage lock is poisoned; restart Herd".into()))?;
-        let mut active = registry.lock()
-            .map_err(|_| HerdError::internal("download state is unavailable; restart Herd".into()))?;
+    fn begin(
+        registry: &'a Mutex<Option<ActiveDownload>>,
+        request_id: Option<&str>,
+    ) -> HerdResult<Self> {
+        let _storage = crate::paths::storage_mutex().lock().map_err(|_| {
+            HerdError::internal("path storage lock is poisoned; restart Herd".into())
+        })?;
+        let mut active = registry.lock().map_err(|_| {
+            HerdError::internal("download state is unavailable; restart Herd".into())
+        })?;
         if active.is_some() {
-            return Err(HerdError::conflict("A model download is already active. Cancel it or wait for it to finish.".into()));
+            return Err(HerdError::conflict(
+                "A model download is already active. Cancel it or wait for it to finish.".into(),
+            ));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *active = Some(ActiveDownload { request_id: request_id.map(str::to_owned), cancel: cancel.clone() });
+        *active = Some(ActiveDownload {
+            request_id: request_id.map(str::to_owned),
+            cancel: cancel.clone(),
+        });
         Ok(Self { registry, cancel })
     }
 }
@@ -262,7 +283,10 @@ impl<'a> DownloadActivity<'a> {
 impl Drop for DownloadActivity<'_> {
     fn drop(&mut self) {
         let mut active = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-        if active.as_ref().is_some_and(|download| Arc::ptr_eq(&download.cancel, &self.cancel)) {
+        if active
+            .as_ref()
+            .is_some_and(|download| Arc::ptr_eq(&download.cancel, &self.cancel))
+        {
             *active = None;
         }
     }
@@ -270,7 +294,10 @@ impl Drop for DownloadActivity<'_> {
 
 /// Call while holding paths::storage_mutex when deciding whether paths may change.
 pub(crate) fn any_download_active() -> bool {
-    DOWNLOADS.lock().map(|active| active.is_some()).unwrap_or(true)
+    DOWNLOADS
+        .lock()
+        .map(|active| active.is_some())
+        .unwrap_or(true)
 }
 
 fn writing() -> MutexGuard<'static, BTreeSet<PathBuf>> {
@@ -279,7 +306,11 @@ fn writing() -> MutexGuard<'static, BTreeSet<PathBuf>> {
 
 /// `path` with its folder canonicalized; the file itself need not exist.
 fn canonical_name(path: &Path) -> Option<PathBuf> {
-    Some(fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?))
+    Some(
+        fs::canonicalize(path.parent()?)
+            .ok()?
+            .join(path.file_name()?),
+    )
 }
 
 /// Marks a `.part` as being written until dropped.
@@ -314,7 +345,12 @@ pub(crate) fn models_dir(root: &DataRoot) -> HerdResult<PathBuf> {
     resolve_models_dir(configured, || {
         dirs::home_dir()
             .map(|home| home.join("models"))
-            .ok_or_else(|| HerdError::internal("Herd cannot find your home directory. Choose a models folder in Settings.".into()))
+            .ok_or_else(|| {
+                HerdError::internal(
+                    "Herd cannot find your home directory. Choose a models folder in Settings."
+                        .into(),
+                )
+            })
     })
 }
 
@@ -328,14 +364,15 @@ fn resolve_models_dir(
     };
     if !dir.is_absolute() {
         return Err(HerdError::validation(format!(
-            "The models folder {} must be an absolute path. Choose a folder in Settings.", dir.display()
+            "The models folder {} must be an absolute path. Choose a folder in Settings.",
+            dir.display()
         )));
     }
     let unavailable = |error| HerdError::io(&dir, error);
     let metadata = match fs::metadata(&dir) {
         Ok(metadata) => metadata,
         Err(error) if using_default && error.kind() == io::ErrorKind::NotFound => {
-        // ~/models may be a symlink to another drive; dangling means that drive is not mounted.
+            // ~/models may be a symlink to another drive; dangling means that drive is not mounted.
             if let Ok(link) = fs::read_link(&dir) {
                 return Err(HerdError::internal(format!(
                     "{} points to {}, which does not exist. Mount the drive or choose another models folder in Settings.",
@@ -349,7 +386,8 @@ fn resolve_models_dir(
     };
     if !metadata.is_dir() {
         return Err(HerdError::validation(format!(
-            "The models path {} is not a folder. Choose a folder in Settings.", dir.display()
+            "The models path {} is not a folder. Choose a folder in Settings.",
+            dir.display()
         )));
     }
     // Discovery can skip unreadable descendants, but must surface a bad root.
@@ -577,16 +615,26 @@ pub async fn list_models(state: AppState) -> HerdResult<Vec<ModelEntry>> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || list_models_sync(&root))
         .await
-        .map_err(|_| HerdError::internal("The model scan stopped. Restart Herd and refresh the model list.".into()))?
+        .map_err(|_| {
+            HerdError::internal(
+                "The model scan stopped. Restart Herd and refresh the model list.".into(),
+            )
+        })?
 }
 
 pub(crate) fn list_models_sync(root: &DataRoot) -> HerdResult<Vec<ModelEntry>> {
     model_inventory(root).map(|(_, mut models)| {
         for model in &mut models {
             if model.incomplete.is_none() && !model.downloading {
-                model.context_length = crate::model_context::read_context_length(Path::new(&model.path));
-                model.kv_cache_bytes_per_token = crate::commands::model_memory::mlx_kv_bytes_per_token(Path::new(&model.path))
-                    .or_else(|| crate::model_context::read_gguf_kv_bytes_per_token(Path::new(&model.path)));
+                model.context_length =
+                    crate::model_context::read_context_length(Path::new(&model.path));
+                model.kv_cache_bytes_per_token =
+                    crate::commands::model_memory::mlx_kv_bytes_per_token(Path::new(&model.path))
+                        .or_else(|| {
+                            crate::model_context::read_gguf_kv_bytes_per_token(Path::new(
+                                &model.path,
+                            ))
+                        });
             }
         }
         models
@@ -617,7 +665,9 @@ fn delete_model_sync(root: &DataRoot, path: &str, herd: &ServerState) -> HerdRes
         .lock()
         .map_err(|_| HerdError::internal("path storage lock is poisoned; restart Herd".into()))?;
     if any_download_active() {
-        return Err(HerdError::conflict("Wait for the active download to finish or cancel before deleting a model.".into()));
+        return Err(HerdError::conflict(
+            "Wait for the active download to finish or cancel before deleting a model.".into(),
+        ));
     }
     refuse_serving_model(path, herd, &running_model_processes(herd.pid))?;
     let dir = models_dir(root)?;
@@ -633,7 +683,9 @@ pub async fn model_usage(state: AppState, path: String) -> HerdResult<Vec<String
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || model_usage_sync(&root, &path, &herd))
         .await
-        .map_err(|_| HerdError::internal("The model usage check stopped. Restart Herd and try again.".into()))?
+        .map_err(|_| {
+            HerdError::internal("The model usage check stopped. Restart Herd and try again.".into())
+        })?
 }
 
 fn model_usage_sync(root: &DataRoot, path: &str, herd: &ServerState) -> HerdResult<Vec<String>> {
@@ -656,7 +708,8 @@ fn model_usage_sync(root: &DataRoot, path: &str, herd: &ServerState) -> HerdResu
 
     let bound = crate::commands::settings::autostart_bound_preset_id(root)?;
     if autostart_references_model(bound.as_deref(), &store, target)
-        || (bound.is_none() && crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)))
+        || (bound.is_none()
+            && crate::commands::settings::autostart_text().is_some_and(|text| text.contains(path)))
     {
         uses.push("auto-start loads it at login".to_string());
     }
@@ -668,9 +721,12 @@ fn autostart_references_model(
     store: &crate::commands::presets::PresetStore,
     target: &Path,
 ) -> bool {
-    bound_id.is_some_and(|id| store.presets.iter().any(|preset| {
-        preset.id == id && same_model(Path::new(&preset.model_path), target)
-    }))
+    bound_id.is_some_and(|id| {
+        store
+            .presets
+            .iter()
+            .any(|preset| preset.id == id && same_model(Path::new(&preset.model_path), target))
+    })
 }
 
 struct ModelProcess {
@@ -679,27 +735,42 @@ struct ModelProcess {
     model: String,
 }
 
-fn serving_model_uses(target: &Path, herd: &ServerState, processes: &[ModelProcess]) -> Vec<String> {
+fn serving_model_uses(
+    target: &Path,
+    herd: &ServerState,
+    processes: &[ModelProcess],
+) -> Vec<String> {
     let mut uses = Vec::new();
     if herd.phase != ServerPhase::Stopped
-        && herd.config.as_ref().is_some_and(|c| same_model(Path::new(&c.model_path), target))
+        && herd
+            .config
+            .as_ref()
+            .is_some_and(|c| same_model(Path::new(&c.model_path), target))
     {
         uses.push("Herd's server is running it".to_string());
     }
 
     for process in processes {
         if same_model(Path::new(&process.model), target) {
-            uses.push(format!("{} (pid {}) is serving it", process.name, process.pid));
+            uses.push(format!(
+                "{} (pid {}) is serving it",
+                process.name, process.pid
+            ));
         }
     }
     uses
 }
 
-fn refuse_serving_model(path: &str, herd: &ServerState, processes: &[ModelProcess]) -> HerdResult<()> {
+fn refuse_serving_model(
+    path: &str,
+    herd: &ServerState,
+    processes: &[ModelProcess],
+) -> HerdResult<()> {
     let uses = serving_model_uses(Path::new(path), herd, processes);
     if !uses.is_empty() {
         return Err(HerdError::conflict(format!(
-            "Stop the server before deleting this model: {}", uses.join("; ")
+            "Stop the server before deleting this model: {}",
+            uses.join("; ")
         )));
     }
     Ok(())
@@ -721,7 +792,11 @@ fn running_model_processes(herd_pid: Option<u32>) -> Vec<ModelProcess> {
         let name = process.name().to_string_lossy();
         if is_server_process(&name, &cmd) {
             if let Some(model) = model_arg(&cmd) {
-                found.push(ModelProcess { name: name.into_owned(), pid: pid.as_u32(), model: model.into() });
+                found.push(ModelProcess {
+                    name: name.into_owned(),
+                    pid: pid.as_u32(),
+                    model: model.into(),
+                });
             }
         }
     }
@@ -729,8 +804,10 @@ fn running_model_processes(herd_pid: Option<u32>) -> Vec<ModelProcess> {
 }
 
 fn is_server_process(name: &str, cmd: &[String]) -> bool {
-    matches!(name.to_ascii_lowercase().as_str(), "llama-server" | "llama-server.exe" | "mlx_lm.server")
-        || cmd.iter().any(|word| word == "mlx_lm.server")
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "llama-server" | "llama-server.exe" | "mlx_lm.server"
+    ) || cmd.iter().any(|word| word == "mlx_lm.server")
         || crate::process::is_mlx_bootstrap(cmd)
 }
 
@@ -761,7 +838,12 @@ fn same_model(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    let shard = |p: &Path| p.file_name()?.to_str().and_then(split_shard).map(|s| s.base.to_string());
+    let shard = |p: &Path| {
+        p.file_name()?
+            .to_str()
+            .and_then(split_shard)
+            .map(|s| s.base.to_string())
+    };
     a.parent() == b.parent() && shard(&a).is_some() && shard(&a) == shard(&b)
 }
 
@@ -788,7 +870,10 @@ pub(crate) fn delete_listed_model(
     if target.is_dir() {
         fs::remove_dir_all(&target).map_err(|e| {
             if is_file_in_use(&e) {
-                HerdError::conflict(format!("{} is in use. Close the app using it before deleting the model.", target.display()))
+                HerdError::conflict(format!(
+                    "{} is in use. Close the app using it before deleting the model.",
+                    target.display()
+                ))
             } else {
                 missing_model_or_io(&target, e)
             }
@@ -814,10 +899,15 @@ pub(crate) fn delete_listed_model(
 /// target must lie strictly inside the models dir, every step a plain name.
 fn resolve_inside(models_dir: &Path, target: &Path) -> HerdResult<(PathBuf, PathBuf)> {
     let refuse = |why: &str| {
-        HerdError::validation(format!("Refusing to delete {}: {why}. Choose a model from the model list.", target.display()))
+        HerdError::validation(format!(
+            "Refusing to delete {}: {why}. Choose a model from the model list.",
+            target.display()
+        ))
     };
     let base = fs::canonicalize(models_dir).map_err(|e| HerdError::io(models_dir, e))?;
-    let name = target.file_name().ok_or_else(|| refuse("it has no file name"))?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| refuse("it has no file name"))?;
     let parent = target
         .parent()
         .ok_or_else(|| refuse("it has no parent folder"))?;
@@ -835,7 +925,10 @@ fn resolve_inside(models_dir: &Path, target: &Path) -> HerdResult<(PathBuf, Path
 
 fn missing_model_or_io(path: &Path, error: io::Error) -> HerdError {
     if error.kind() == io::ErrorKind::NotFound {
-        HerdError::not_found(format!("{} no longer exists. Refresh the model list and try again.", path.display()))
+        HerdError::not_found(format!(
+            "{} no longer exists. Refresh the model list and try again.",
+            path.display()
+        ))
     } else {
         HerdError::io(path, error)
     }
@@ -890,7 +983,11 @@ fn model_files(target: &Path) -> HerdResult<Vec<PathBuf>> {
             .map(|s| s.index);
         if let Some(index) = index {
             let path = entry.path();
-            if !entry.file_type().map_err(|e| HerdError::io(&path, e))?.is_dir() {
+            if !entry
+                .file_type()
+                .map_err(|e| HerdError::io(&path, e))?
+                .is_dir()
+            {
                 shards.push((index, partial, path));
             }
         }
@@ -914,7 +1011,11 @@ fn remove_all_or_nothing(
             let mut stuck = Vec::new();
             for (orig, tmp) in staged.iter().rev() {
                 if let Err(rollback) = rename(tmp, orig) {
-                    stuck.push(format!("{} to {} ({rollback})", tmp.display(), orig.display()));
+                    stuck.push(format!(
+                        "{} to {} ({rollback})",
+                        tmp.display(),
+                        orig.display()
+                    ));
                 }
             }
             if !stuck.is_empty() {
@@ -924,11 +1025,17 @@ fn remove_all_or_nothing(
                 )));
             }
             return Err(if is_file_in_use(&e) {
-                HerdError::conflict(format!("{} is in use. Nothing was deleted. Close the app using it and retry.", file.display()))
+                HerdError::conflict(format!(
+                    "{} is in use. Nothing was deleted. Close the app using it and retry.",
+                    file.display()
+                ))
             } else if e.kind() == io::ErrorKind::NotFound {
                 missing_model_or_io(file, e)
             } else {
-                HerdError::internal(format!("Could not delete {}: {e}. Nothing was deleted. Check the folder and retry.", file.display()))
+                HerdError::internal(format!(
+                    "Could not delete {}: {e}. Nothing was deleted. Check the folder and retry.",
+                    file.display()
+                ))
             });
         }
         staged.push((file, tmp));
@@ -1027,7 +1134,14 @@ fn tidy_download_dir(base: &Path, removed: &Path) {
     let rule = Leftovers::for_folder(&repo_dir);
     let mut files = Vec::new();
     let mut dirs = Vec::new();
-    if collect_leftovers(&repo_dir, &repo_dir, CLEANUP_DEPTH, &rule, &mut files, &mut dirs) {
+    if collect_leftovers(
+        &repo_dir,
+        &repo_dir,
+        CLEANUP_DEPTH,
+        &rule,
+        &mut files,
+        &mut dirs,
+    ) {
         for file in &files {
             if fs::remove_file(file).is_err() {
                 return;
@@ -1078,7 +1192,8 @@ fn collect_leftovers(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return false;
         };
-        let own = dir == repo_dir && (entry.file_name() == MANIFEST || entry.file_name() == MANIFEST_TMP);
+        let own =
+            dir == repo_dir && (entry.file_name() == MANIFEST || entry.file_name() == MANIFEST_TMP);
         if meta.is_dir() {
             if depth == 0 || !collect_leftovers(repo_dir, &path, depth - 1, rule, files, dirs) {
                 return false;
@@ -1086,7 +1201,10 @@ fn collect_leftovers(
             dirs.push(path);
         } else if meta.is_file() && own {
             continue;
-        } else if meta.is_file() && rule.removes(repo_dir, &path, meta.len()) && !is_downloading(&path) {
+        } else if meta.is_file()
+            && rule.removes(repo_dir, &path, meta.len())
+            && !is_downloading(&path)
+        {
             files.push(path);
         } else {
             return false;
@@ -1120,13 +1238,28 @@ pub async fn download_model(
     request_id: Option<String>,
 ) -> HerdResult<DownloadOutcome> {
     let registration_id = request_id.clone();
-    let download = tokio::task::spawn_blocking(move || DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref()))
-        .await
-        .map_err(|_| HerdError::internal("The download could not start. Restart Herd and retry the download.".into()))??;
+    let download = tokio::task::spawn_blocking(move || {
+        DownloadActivity::begin(&DOWNLOADS, registration_id.as_deref())
+    })
+    .await
+    .map_err(|_| {
+        HerdError::internal(
+            "The download could not start. Restart Herd and retry the download.".into(),
+        )
+    })??;
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let result = do_download(&*sink, &state.data_root, &repo_id, quant.as_deref(), confirm_all.unwrap_or(false), request_id.as_deref(), &download.cancel).await;
+    let result = do_download(
+        &*sink,
+        &state.data_root,
+        &repo_id,
+        quant.as_deref(),
+        confirm_all.unwrap_or(false),
+        request_id.as_deref(),
+        &download.cancel,
+    )
+    .await;
     if let Err(HerdError::Cancelled) = result {
         sink.emit(HerdEvent::DownloadCancelled(download_cancelled_payload(
             &repo_id,
@@ -1145,8 +1278,14 @@ pub async fn download_model(
 }
 
 /// The `download://cancelled` payload.
-pub(crate) fn download_cancelled_payload(repo_id: &str, request_id: Option<&str>) -> DownloadCancelled {
-    DownloadCancelled { repo_id: repo_id.to_string(), request_id: request_id.map(str::to_owned) }
+pub(crate) fn download_cancelled_payload(
+    repo_id: &str,
+    request_id: Option<&str>,
+) -> DownloadCancelled {
+    DownloadCancelled {
+        repo_id: repo_id.to_string(),
+        request_id: request_id.map(str::to_owned),
+    }
 }
 
 /// Stop the running download, keeping what it has written.
@@ -1179,7 +1318,10 @@ const CANCEL_POLL: Duration = Duration::from_millis(500);
 
 /// The next chunk of `stream`, or None at its end or once cancelled; a stalled
 /// stream still sees the cancel within `CANCEL_POLL`.
-async fn next_chunk<S: futures_util::Stream + Unpin>(stream: &mut S, cancel: &AtomicBool) -> Option<S::Item> {
+async fn next_chunk<S: futures_util::Stream + Unpin>(
+    stream: &mut S,
+    cancel: &AtomicBool,
+) -> Option<S::Item> {
     loop {
         if cancel.load(Ordering::Acquire) {
             return None;
@@ -1192,7 +1334,10 @@ async fn next_chunk<S: futures_util::Stream + Unpin>(stream: &mut S, cancel: &At
 
 /// Cancel only network futures. Disk writes still finish/flush before the
 /// activity guard is released, so path changes cannot race pending writes.
-async fn cancellable_network<T>(cancel: &AtomicBool, work: impl std::future::Future<Output = HerdResult<T>>) -> HerdResult<T> {
+async fn cancellable_network<T>(
+    cancel: &AtomicBool,
+    work: impl std::future::Future<Output = HerdResult<T>>,
+) -> HerdResult<T> {
     check_cancel(cancel)?;
     tokio::select! {
         result = work => result,
@@ -1311,7 +1456,12 @@ async fn do_download(
     let root = root.clone();
     let models = tokio::task::spawn_blocking(move || models_dir(&root))
         .await
-        .map_err(|_| HerdError::internal("The models folder check stopped. Restart Herd and check the folder in Settings.".into()))??;
+        .map_err(|_| {
+            HerdError::internal(
+                "The models folder check stopped. Restart Herd and check the folder in Settings."
+                    .into(),
+            )
+        })??;
     let target = if checked {
         target_dir_for(&models, repo_id)?
     } else {
@@ -1339,14 +1489,25 @@ async fn do_download(
         format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true");
     let tree: Vec<HfTreeEntry> = cancellable_network(cancel, async {
         hf_api_get(&client, token, &tree_url, repo_id, "tree listing")
-            .await?.json().await
-            .map_err(|_| HerdError::upstream("The Hugging Face file listing could not be read. Retry the download.".into(), true))
-    }).await?;
+            .await?
+            .json()
+            .await
+            .map_err(|_| {
+                HerdError::upstream(
+                    "The Hugging Face file listing could not be read. Retry the download.".into(),
+                    true,
+                )
+            })
+    })
+    .await?;
 
     // 2. Pick the files and where they go
     let selected = select_files(&tree, quant);
     if let Some(q) = quant {
-        if !selected.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".gguf")) {
+        if !selected
+            .iter()
+            .any(|f| f.path.to_ascii_lowercase().ends_with(".gguf"))
+        {
             return Err(HerdError::not_found(no_match_message(&tree, repo_id, q)));
         }
     }
@@ -1374,10 +1535,13 @@ async fn do_download(
     } else {
         None
     };
-    let steps: Vec<FileStep> = files.iter().map(|file| match &manifest {
-        Some(manifest) => file_step(file, manifest),
-        None => direct_file_step(file),
-    }).collect();
+    let steps: Vec<FileStep> = files
+        .iter()
+        .map(|file| match &manifest {
+            Some(manifest) => file_step(file, manifest),
+            None => direct_file_step(file),
+        })
+        .collect();
     let needed = bytes_still_needed(&files, &steps)?;
     let already_present = all_files_present(&steps)?;
     let total_files = files.len();
@@ -1408,9 +1572,11 @@ async fn do_download(
 
     // Use a separate client for the streaming downloads with no timeout
     // (individual files can be tens of GB).
-    let stream_client = reqwest::Client::builder()
-        .build()
-        .map_err(|_| HerdError::internal("Could not initialize the Hugging Face download client. Restart Herd and retry.".into()))?;
+    let stream_client = reqwest::Client::builder().build().map_err(|_| {
+        HerdError::internal(
+            "Could not initialize the Hugging Face download client. Restart Herd and retry.".into(),
+        )
+    })?;
 
     let mut progress = Progress {
         sink,
@@ -1436,7 +1602,17 @@ async fn do_download(
     } else {
         for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
             check_cancel(cancel)?;
-            fetch_direct(&stream_client, token, repo_id, file, step, idx + 1, &mut progress, cancel).await?;
+            fetch_direct(
+                &stream_client,
+                token,
+                repo_id,
+                file,
+                step,
+                idx + 1,
+                &mut progress,
+                cancel,
+            )
+            .await?;
         }
     }
 
@@ -1448,7 +1624,10 @@ async fn do_download(
         local_path: local_path.clone(),
         already_present,
     }));
-    Ok(DownloadOutcome::Finished { local_path, already_present })
+    Ok(DownloadOutcome::Finished {
+        local_path,
+        already_present,
+    })
 }
 
 /// The `download://started` payload.
@@ -1488,9 +1667,12 @@ async fn hf_api_get(
     let resp = with_hf_auth(client.get(url), token)
         .send()
         .await
-        .map_err(|_| HerdError::upstream(format!(
-            "The Hugging Face {what} request failed. Check your connection and retry."
-        ), true))?;
+        .map_err(|_| {
+            HerdError::upstream(
+                format!("The Hugging Face {what} request failed. Check your connection and retry."),
+                true,
+            )
+        })?;
     if !resp.status().is_success() {
         return Err(hf_response_error(&resp, token.is_some(), repo_id));
     }
@@ -1500,23 +1682,41 @@ async fn hf_api_get(
 /// The commit `main` points at now. A checked download takes the tree and
 /// every file from it, so a resumed `.part` never mixes two uploads of a file
 /// that was replaced under the same name.
-async fn main_commit(client: &reqwest::Client, token: Option<&str>, repo_id: &str) -> HerdResult<String> {
+async fn main_commit(
+    client: &reqwest::Client,
+    token: Option<&str>,
+    repo_id: &str,
+) -> HerdResult<String> {
     let url = format!("https://huggingface.co/api/models/{repo_id}/revision/main?expand%5B%5D=sha");
     let info: serde_json::Value = hf_api_get(client, token, &url, repo_id, "revision lookup")
         .await?
         .json()
         .await
-        .map_err(|_| HerdError::upstream("The Hugging Face revision details could not be read. Retry the download.".into(), true))?;
+        .map_err(|_| {
+            HerdError::upstream(
+                "The Hugging Face revision details could not be read. Retry the download.".into(),
+                true,
+            )
+        })?;
     info.get("sha")
         .and_then(|sha| sha.as_str())
         .filter(|sha| is_commit_id(sha))
         .map(String::from)
-        .ok_or_else(|| HerdError::upstream(format!("Hugging Face names no commit for {repo_id}. Check the model page and retry."), true))
+        .ok_or_else(|| {
+            HerdError::upstream(
+                format!(
+                    "Hugging Face names no commit for {repo_id}. Check the model page and retry."
+                ),
+                true,
+            )
+        })
 }
 
 /// A full git commit id: 40 lowercase hex digits.
 fn is_commit_id(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// What a checked download still has to do for one file.
@@ -1559,7 +1759,9 @@ fn file_step(file: &PlannedFile, manifest: &Manifest) -> FileStep {
     }
     let part = file_len(&with_suffix(&file.local, ".part"));
     match (part, file.oid) {
-        (Some(have), Some(oid)) if have <= size && recorded(&part_key(file.repo_path)) == Some(oid) => {
+        (Some(have), Some(oid))
+            if have <= size && recorded(&part_key(file.repo_path)) == Some(oid) =>
+        {
             match have {
                 0 => FileStep::Fetch,
                 have if have == size => FileStep::Rename,
@@ -1583,7 +1785,9 @@ fn direct_file_step(file: &PlannedFile) -> FileStep {
 /// masquerade as no work; refuse them before any target or file is created.
 fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> HerdResult<u64> {
     if files.len() != steps.len() {
-        return Err(HerdError::internal("The download plan is incomplete. Retry the download.".into()));
+        return Err(HerdError::internal(
+            "The download plan is incomplete. Retry the download.".into(),
+        ));
     }
     files.iter().zip(steps).try_fold(0u64, |total, (file, step)| {
         let needed = match step {
@@ -1639,13 +1843,19 @@ impl CheckedDownload<'_> {
             progress.overall_done += size;
             progress.emit(file.repo_path, index, size, size);
             // An older partial download Herd left beside it is of no use.
-            if self.manifest.files.remove(&part_key(file.repo_path)).is_some() {
+            if self
+                .manifest
+                .files
+                .remove(&part_key(file.repo_path))
+                .is_some()
+            {
                 let _ = fs::remove_file(&part);
                 self.manifest.save(self.target)?;
             }
             // A file from before manifests is listed from now on.
             if !self.manifest.files.contains_key(file.repo_path) {
-                self.manifest.record(self.target, file.repo_path.to_string(), oid)?;
+                self.manifest
+                    .record(self.target, file.repo_path.to_string(), oid)?;
             }
             return Ok(());
         }
@@ -1658,7 +1868,8 @@ impl CheckedDownload<'_> {
                 if fs::symlink_metadata(&part).is_ok() {
                     fs::remove_file(&part).map_err(|e| HerdError::io(&part, e))?;
                 }
-                self.manifest.record(self.target, part_key(file.repo_path), oid)?;
+                self.manifest
+                    .record(self.target, part_key(file.repo_path), oid)?;
                 self.stream_into(&part, file, 0, index, progress).await?;
             }
             FileStep::Done | FileStep::Rename => {
@@ -1667,7 +1878,9 @@ impl CheckedDownload<'_> {
             }
         }
 
-        let got = fs::metadata(&part).map_err(|e| HerdError::io(&part, e))?.len();
+        let got = fs::metadata(&part)
+            .map_err(|e| HerdError::io(&part, e))?
+            .len();
         if let Some(size) = file.size.filter(|&size| size != got) {
             let next = if got > size {
                 let _ = fs::remove_file(&part);
@@ -1680,9 +1893,13 @@ impl CheckedDownload<'_> {
                 file.repo_path
             ), true));
         }
-        tokio::fs::rename(&part, &file.local).await.map_err(|e| HerdError::io(&file.local, e))?;
+        tokio::fs::rename(&part, &file.local)
+            .await
+            .map_err(|e| HerdError::io(&file.local, e))?;
         self.manifest.files.remove(&part_key(file.repo_path));
-        self.manifest.files.insert(file.repo_path.to_string(), oid.to_string());
+        self.manifest
+            .files
+            .insert(file.repo_path.to_string(), oid.to_string());
         self.manifest.save(self.target)
     }
 
@@ -1697,8 +1914,11 @@ impl CheckedDownload<'_> {
         progress: &mut Progress<'_>,
     ) -> HerdResult<()> {
         let url = format!("{}{}", self.base_url, file.repo_path);
-        let (resp, from) = cancellable_network(self.cancel,
-            open_from(self.client, &url, self.token, have, file.repo_path)).await?;
+        let (resp, from) = cancellable_network(
+            self.cancel,
+            open_from(self.client, &url, self.token, have, file.repo_path),
+        )
+        .await?;
         let file_total = file
             .size
             .unwrap_or_else(|| from + resp.content_length().unwrap_or(0));
@@ -1706,20 +1926,23 @@ impl CheckedDownload<'_> {
             tokio::fs::OpenOptions::new().append(true).open(part).await
         } else {
             tokio::fs::File::create(part).await
-        }.map_err(|e| HerdError::io(part, e))?;
+        }
+        .map_err(|e| HerdError::io(part, e))?;
         let mut file_done = from;
         progress.overall_done += from;
         let mut stream = resp.bytes_stream();
         let mut last_emit = Instant::now();
 
-        let result = write_download_stream(&mut stream, &mut out, part, self.cancel, None, |bytes| {
-            file_done += bytes as u64;
-            progress.overall_done += bytes as u64;
-            if last_emit.elapsed() > Duration::from_millis(250) {
-                progress.emit(file.repo_path, index, file_done, file_total);
-                last_emit = Instant::now();
-            }
-        }).await;
+        let result =
+            write_download_stream(&mut stream, &mut out, part, self.cancel, None, |bytes| {
+                file_done += bytes as u64;
+                progress.overall_done += bytes as u64;
+                if last_emit.elapsed() > Duration::from_millis(250) {
+                    progress.emit(file.repo_path, index, file_done, file_total);
+                    last_emit = Instant::now();
+                }
+            })
+            .await;
         // Final per-file emit
         progress.emit(file.repo_path, index, file_done, file_total);
         // What was written stays in the .part for the next run to resume.
@@ -1761,7 +1984,11 @@ async fn open_from(
 }
 
 /// `resp` if it carries a whole file: a 2xx other than 206.
-fn whole_file(resp: reqwest::Response, repo_path: &str, authenticated: bool) -> HerdResult<reqwest::Response> {
+fn whole_file(
+    resp: reqwest::Response,
+    repo_path: &str,
+    authenticated: bool,
+) -> HerdResult<reqwest::Response> {
     let status = resp.status();
     if status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
         return Ok(resp);
@@ -1789,7 +2016,8 @@ async fn fetch_direct(
         // budget. Replan instead of silently starting an unbudgeted write.
         if direct_file_step(file) != FileStep::Done {
             return Err(HerdError::conflict(format!(
-                "{} changed after the disk-space check. Retry the download.", file.local.display()
+                "{} changed after the disk-space check. Retry the download.",
+                file.local.display()
             )));
         }
         progress.overall_done += size_hint;
@@ -1797,7 +2025,10 @@ async fn fetch_direct(
         return Ok(());
     }
 
-    let url = format!("https://huggingface.co/{repo_id}/resolve/main/{}", file.repo_path);
+    let url = format!(
+        "https://huggingface.co/{repo_id}/resolve/main/{}",
+        file.repo_path
+    );
     let resp = cancellable_network(cancel, request_from(client, &url, token, 0)).await?;
     let resp = whole_file(resp, file.repo_path, token.is_some())?;
     // main may have changed since the tree listing. Reject a different known
@@ -1807,14 +2038,22 @@ async fn fetch_direct(
     let mut file_done: u64 = 0;
     let mut last_emit = Instant::now();
 
-    let result = write_download_stream(&mut stream, &mut out, &file.local, cancel, Some(actual_total), |bytes| {
-        file_done += bytes as u64;
-        progress.overall_done += bytes as u64;
-        if last_emit.elapsed() > Duration::from_millis(250) {
-            progress.emit(file.repo_path, index, file_done, actual_total);
-            last_emit = Instant::now();
-        }
-    }).await;
+    let result = write_download_stream(
+        &mut stream,
+        &mut out,
+        &file.local,
+        cancel,
+        Some(actual_total),
+        |bytes| {
+            file_done += bytes as u64;
+            progress.overall_done += bytes as u64;
+            if last_emit.elapsed() > Duration::from_millis(250) {
+                progress.emit(file.repo_path, index, file_done, actual_total);
+                last_emit = Instant::now();
+            }
+        },
+    )
+    .await;
     // Final per-file emit
     progress.emit(file.repo_path, index, file_done, actual_total);
     result?;
@@ -1827,7 +2066,10 @@ async fn fetch_direct(
     Ok(())
 }
 
-async fn create_direct_file(file: &PlannedFile<'_>, content_length: Option<u64>) -> HerdResult<(tokio::fs::File, u64)> {
+async fn create_direct_file(
+    file: &PlannedFile<'_>,
+    content_length: Option<u64>,
+) -> HerdResult<(tokio::fs::File, u64)> {
     let expected = file.size.ok_or_else(|| HerdError::upstream(format!(
         "Hugging Face did not report the size of {}. Retry after the repository provides file sizes.", file.repo_path
     ), false))?;
@@ -1840,7 +2082,9 @@ async fn create_direct_file(file: &PlannedFile<'_>, content_length: Option<u64>)
     if let Some(parent) = file.local.parent() {
         fs::create_dir_all(parent).map_err(|e| HerdError::io(parent, e))?;
     }
-    let out = tokio::fs::File::create(&file.local).await.map_err(|e| HerdError::io(&file.local, e))?;
+    let out = tokio::fs::File::create(&file.local)
+        .await
+        .map_err(|e| HerdError::io(&file.local, e))?;
     Ok((out, expected))
 }
 
@@ -1855,12 +2099,13 @@ async fn request_from(
     if from > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
     }
-    req.send()
-        .await
-        .map_err(|_| HerdError::upstream(
-            "A Hugging Face file request failed. Check your connection and retry the download.".into(),
+    req.send().await.map_err(|_| {
+        HerdError::upstream(
+            "A Hugging Face file request failed. Check your connection and retry the download."
+                .into(),
             true,
-        ))
+        )
+    })
 }
 
 fn with_hf_auth(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
@@ -1870,24 +2115,32 @@ fn with_hf_auth(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwes
     }
 }
 
-fn hf_response_error(response: &reqwest::Response, authenticated: bool, resource: &str) -> HerdError {
+fn hf_response_error(
+    response: &reqwest::Response,
+    authenticated: bool,
+    resource: &str,
+) -> HerdError {
     use reqwest::StatusCode;
 
     let status = response.status();
     let headers = response.headers();
     let error_code = headers.get("x-error-code");
     let known_code = match error_code.and_then(|value| value.to_str().ok()) {
-        Some(code @ ("GatedRepo" | "RepoNotFound" | "RevisionNotFound" | "EntryNotFound")) => Some(code),
+        Some(code @ ("GatedRepo" | "RepoNotFound" | "RevisionNotFound" | "EntryNotFound")) => {
+            Some(code)
+        }
         _ => None,
     };
     let credentials_refused = || {
-        headers.get("x-error-message").is_some_and(|value| {
-            value.as_bytes() == b"Invalid credentials in Authorization header"
-        })
+        headers
+            .get("x-error-message")
+            .is_some_and(|value| value.as_bytes() == b"Invalid credentials in Authorization header")
     };
-    let not_found = || HerdError::not_found(format!(
+    let not_found = || {
+        HerdError::not_found(format!(
         "Hugging Face could not find {resource}: it may be missing, private or gated. Check the repository ID and your access in Settings."
-    ));
+    ))
+    };
     let error = match (known_code, status) {
         (Some("GatedRepo"), _) if authenticated => HerdError::dependency(format!(
             "Access to {resource} is gated. Request access or accept the license on the Hugging Face model page, then retry."
@@ -1922,7 +2175,13 @@ fn hf_response_error(response: &reqwest::Response, authenticated: bool, resource
 
 /// First byte of a partial response: "bytes 1000-1999/2000" → 1000.
 fn content_range_start(value: &str) -> Option<u64> {
-    value.strip_prefix("bytes ")?.split('-').next()?.trim().parse().ok()
+    value
+        .strip_prefix("bytes ")?
+        .split('-')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Refuse a download that would not fit, with DISK_HEADROOM to spare, on the
@@ -1931,7 +2190,13 @@ fn content_range_start(value: &str) -> Option<u64> {
 async fn ensure_disk_space(dir: &Path, needed: u64) -> HerdResult<()> {
     // Even zero payload bytes can create folders or update a manifest.
     // Always verify the destination and leave the shared metadata headroom.
-    checked_disk_space(dir.to_path_buf(), needed, DISK_PROBE_TIMEOUT, available_space).await
+    checked_disk_space(
+        dir.to_path_buf(),
+        needed,
+        DISK_PROBE_TIMEOUT,
+        available_space,
+    )
+    .await
 }
 
 async fn checked_disk_space(
@@ -1947,17 +2212,33 @@ async fn checked_disk_space(
     });
     tokio::time::timeout(timeout, probe)
         .await
-        .map_err(|_| HerdError::internal(format!("The disk-space check for {} timed out. Check the folder and retry the download.", dir.display())))?
-        .map_err(|_| HerdError::internal(format!("The disk-space check for {} stopped. Restart Herd and retry the download.", dir.display())))?
+        .map_err(|_| {
+            HerdError::internal(format!(
+                "The disk-space check for {} timed out. Check the folder and retry the download.",
+                dir.display()
+            ))
+        })?
+        .map_err(|_| {
+            HerdError::internal(format!(
+                "The disk-space check for {} stopped. Restart Herd and retry the download.",
+                dir.display()
+            ))
+        })?
 }
 
 fn available_space(dir: &Path) -> HerdResult<u64> {
     #[cfg(windows)]
-    { windows_available_space(dir) }
+    {
+        windows_available_space(dir)
+    }
     #[cfg(unix)]
-    { unix_available_space(dir) }
+    {
+        unix_available_space(dir)
+    }
     #[cfg(not(any(windows, unix)))]
-    { Err(HerdError::internal(format!("Cannot verify free space for {} on this platform. Use a supported platform to download the model.", dir.display()))) }
+    {
+        Err(HerdError::internal(format!("Cannot verify free space for {} on this platform. Use a supported platform to download the model.", dir.display())))
+    }
 }
 
 #[cfg(windows)]
@@ -1970,13 +2251,26 @@ fn windows_available_space(dir: &Path) -> HerdResult<u64> {
     let canonical = fs::canonicalize(dir).map_err(|e| HerdError::io(dir, e))?;
     let mut wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
-        return Err(HerdError::validation(format!("The models folder {} contains a NUL character. Select a valid folder in Settings.", dir.display())));
+        return Err(HerdError::validation(format!(
+            "The models folder {} contains a NUL character. Select a valid folder in Settings.",
+            dir.display()
+        )));
     }
-    if wide.last() != Some(&92) { wide.push(92); }
+    if wide.last() != Some(&92) {
+        wide.push(92);
+    }
     wide.push(0);
     let mut available = 0u64;
     // SAFETY: wide is a terminated UTF-16 directory; output is a valid u64.
-    if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
         return Err(HerdError::io(dir, io::Error::last_os_error()));
     }
     Ok(available)
@@ -1992,8 +2286,15 @@ fn unix_available_space(dir: &Path) -> HerdResult<u64> {
     // Keep the actual directory open through the query. This handles tmpfs,
     // NFS/CIFS and paths reached through links without a guessed parent mount.
     let directory = fs::File::open(dir).map_err(|e| HerdError::io(dir, e))?;
-    if !directory.metadata().map_err(|e| HerdError::io(dir, e))?.is_dir() {
-        return Err(HerdError::internal(format!("The models folder {} is not a directory. Choose a folder in Settings.", dir.display())));
+    if !directory
+        .metadata()
+        .map_err(|e| HerdError::io(dir, e))?
+        .is_dir()
+    {
+        return Err(HerdError::internal(format!(
+            "The models folder {} is not a directory. Choose a folder in Settings.",
+            dir.display()
+        )));
     }
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
     // SAFETY: directory owns a live descriptor; stats points to a zeroed,
@@ -2011,11 +2312,16 @@ fn unix_available_space(dir: &Path) -> HerdResult<u64> {
 fn available_block_bytes(blocks: u64, fragment_size: u64) -> Option<u64> {
     // f_bavail excludes blocks reserved from ordinary users. Do not substitute
     // f_bfree, a filesystem total or saturating arithmetic for unavailable data.
-    blocks.checked_mul(fragment_size).filter(|_| fragment_size != 0)
+    blocks
+        .checked_mul(fragment_size)
+        .filter(|_| fragment_size != 0)
 }
 
 fn check_room(needed: u64, available: u64, mount: &Path) -> HerdResult<()> {
-    if needed.checked_add(DISK_HEADROOM).is_some_and(|total| total <= available) {
+    if needed
+        .checked_add(DISK_HEADROOM)
+        .is_some_and(|total| total <= available)
+    {
         return Ok(());
     }
     Err(HerdError::internal(format!(
@@ -2088,7 +2394,11 @@ mod tests {
             r#"{"repo_id":"example/repo","request_id":null}"#
         );
         assert_eq!(
-            serde_json::to_string(&download_cancelled_payload("example/repo", Some("request-1"))).unwrap(),
+            serde_json::to_string(&download_cancelled_payload(
+                "example/repo",
+                Some("request-1")
+            ))
+            .unwrap(),
             r#"{"repo_id":"example/repo","request_id":"request-1"}"#
         );
     }
@@ -2096,11 +2406,18 @@ mod tests {
     #[test]
     fn download_started_payload_bytes_are_pinned() {
         assert_eq!(
-            serde_json::to_string(&download_started_payload(None, "example/repo", 2, 4096)).unwrap(),
+            serde_json::to_string(&download_started_payload(None, "example/repo", 2, 4096))
+                .unwrap(),
             r#"{"overall_bytes_total":4096,"repo_id":"example/repo","request_id":null,"total_files":2}"#
         );
         assert_eq!(
-            serde_json::to_string(&download_started_payload(Some("request-1"), "example/repo", 2, 4096)).unwrap(),
+            serde_json::to_string(&download_started_payload(
+                Some("request-1"),
+                "example/repo",
+                2,
+                4096
+            ))
+            .unwrap(),
             r#"{"overall_bytes_total":4096,"repo_id":"example/repo","request_id":"request-1","total_files":2}"#
         );
     }
@@ -2111,7 +2428,10 @@ mod tests {
         let models = dir.path().join("models");
         fs::write(&models, b"not a directory").unwrap();
         let error = resolve_models_dir(None, || Ok(models.clone())).unwrap_err();
-        assert_eq!(serde_json::to_value(&error).unwrap()["error"]["code"], "validation.failed");
+        assert_eq!(
+            serde_json::to_value(&error).unwrap()["error"]["code"],
+            "validation.failed"
+        );
         assert!(error.detail().contains(models.to_string_lossy().as_ref()));
         assert_eq!(fs::read(&models).unwrap(), b"not a directory");
     }
@@ -2126,13 +2446,20 @@ mod tests {
         write_file(&busy, 1);
         let error = remove_all_or_nothing(&[first.clone(), busy.clone()], |from, to| {
             if from == busy {
-                return Err(io::Error::new(io::ErrorKind::ResourceBusy, "fixture sharing violation"));
+                return Err(io::Error::new(
+                    io::ErrorKind::ResourceBusy,
+                    "fixture sharing violation",
+                ));
             }
             if from == staged {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture rollback access denied"));
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "fixture rollback access denied",
+                ));
             }
             fs::rename(from, to)
-        }).unwrap_err();
+        })
+        .unwrap_err();
 
         assert!(staged.is_file());
         assert!(!first.exists());
@@ -2154,13 +2481,22 @@ mod tests {
         assert!(error.detail().contains(&*chosen.to_string_lossy()));
         let payload = serde_json::to_value(error).unwrap();
         assert_eq!(payload["error"]["code"], "internal");
-        assert_eq!(payload["error"]["details"]["path"], chosen.to_string_lossy().as_ref());
+        assert_eq!(
+            payload["error"]["details"]["path"],
+            chosen.to_string_lossy().as_ref()
+        );
         assert!(!chosen.exists());
         fs::write(&chosen, b"not a directory").unwrap();
-        assert!(resolve_models_dir(Some(chosen.clone()), fallback).unwrap_err().to_string().contains("not a folder"));
+        assert!(resolve_models_dir(Some(chosen.clone()), fallback)
+            .unwrap_err()
+            .to_string()
+            .contains("not a folder"));
         fs::remove_file(&chosen).unwrap();
         fs::create_dir(&chosen).unwrap();
-        assert_eq!(resolve_models_dir(Some(chosen.clone()), fallback).unwrap(), chosen);
+        assert_eq!(
+            resolve_models_dir(Some(chosen.clone()), fallback).unwrap(),
+            chosen
+        );
         assert!(resolve_models_dir(Some(PathBuf::from("relative/models")), fallback).is_err());
     }
 
@@ -2168,7 +2504,10 @@ mod tests {
     fn unset_models_root_preserves_default_creation() {
         let dir = TempDir::new("default-root");
         let default = dir.path().join("models");
-        assert_eq!(resolve_models_dir(None, || Ok(default.clone())).unwrap(), default);
+        assert_eq!(
+            resolve_models_dir(None, || Ok(default.clone())).unwrap(),
+            default
+        );
         assert!(default.is_dir());
     }
 
@@ -2210,7 +2549,10 @@ mod tests {
         assert!(check_cancel(&first.cancel).is_ok());
         let old_flag = first.cancel.clone();
         request_cancel(&registry, None);
-        assert!(matches!(check_cancel(&first.cancel), Err(HerdError::Cancelled)));
+        assert!(matches!(
+            check_cancel(&first.cancel),
+            Err(HerdError::Cancelled)
+        ));
         // Cancellation is a request, not completion: admission stays occupied.
         assert!(DownloadActivity::begin(&registry, None).is_err());
         drop(first);
@@ -2226,14 +2568,20 @@ mod tests {
         request_cancel(&registry, Some("other"));
         assert!(check_cancel(&first.cancel).is_ok());
         request_cancel(&registry, Some("first"));
-        assert!(matches!(check_cancel(&first.cancel), Err(HerdError::Cancelled)));
+        assert!(matches!(
+            check_cancel(&first.cancel),
+            Err(HerdError::Cancelled)
+        ));
         drop(first);
         let next = DownloadActivity::begin(&registry, Some("next")).unwrap();
         request_cancel(&registry, Some("first"));
         assert!(check_cancel(&next.cancel).is_ok());
         // Existing callers without an ID retain the original cancel behavior.
         request_cancel(&registry, None);
-        assert!(matches!(check_cancel(&next.cancel), Err(HerdError::Cancelled)));
+        assert!(matches!(
+            check_cancel(&next.cancel),
+            Err(HerdError::Cancelled)
+        ));
     }
 
     #[tokio::test]
@@ -2243,7 +2591,9 @@ mod tests {
             let _download = DownloadActivity::begin(&registry, None).unwrap();
             std::future::pending::<()>().await;
         };
-        assert!(tokio::time::timeout(Duration::from_millis(20), work).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(20), work)
+            .await
+            .is_err());
         assert!(registry.lock().unwrap().is_none());
     }
 
@@ -2317,7 +2667,13 @@ mod tests {
         ])
     }
 
-    const QWEN3_METADATA: [&str; 5] = [".gitattributes", "README.md", "config.json", "params", "template"];
+    const QWEN3_METADATA: [&str; 5] = [
+        ".gitattributes",
+        "README.md",
+        "config.json",
+        "params",
+        "template",
+    ];
 
     #[test]
     fn quant_filter_on_the_real_unsloth_tree() {
@@ -2405,8 +2761,14 @@ mod tests {
     #[test]
     fn split_shard_parsing() {
         let s = |name| split_shard(name).map(|s| (s.base, s.index, s.total));
-        assert_eq!(s("Model-Q4_K_M-00001-of-00003.gguf"), Some(("Model-Q4_K_M", 1, 3)));
-        assert_eq!(s("Llama-3.3-70B-Instruct-Q8_0-00002-of-00002.GGUF"), Some(("Llama-3.3-70B-Instruct-Q8_0", 2, 2)));
+        assert_eq!(
+            s("Model-Q4_K_M-00001-of-00003.gguf"),
+            Some(("Model-Q4_K_M", 1, 3))
+        );
+        assert_eq!(
+            s("Llama-3.3-70B-Instruct-Q8_0-00002-of-00002.GGUF"),
+            Some(("Llama-3.3-70B-Instruct-Q8_0", 2, 2))
+        );
         assert_eq!(s("Model-00002-OF-00004.gguf"), Some(("Model", 2, 4)));
         assert_eq!(s("model-1-of-3.gguf"), Some(("model", 1, 3)));
         assert_eq!(s("Model-00000-of-00003.gguf"), None);
@@ -2476,7 +2838,10 @@ mod tests {
     #[test]
     fn local_paths_stay_inside_the_target() {
         let target = Path::new("models").join("o__r");
-        assert_eq!(local_path_for(&target, "a/b.gguf"), Some(target.join("a/b.gguf")));
+        assert_eq!(
+            local_path_for(&target, "a/b.gguf"),
+            Some(target.join("a/b.gguf"))
+        );
         assert_eq!(local_path_for(&target, "../x"), None);
         assert_eq!(local_path_for(&target, "a/../../x"), None);
         assert_eq!(local_path_for(&target, "/etc/passwd"), None);
@@ -2507,10 +2872,20 @@ mod tests {
             assert!(removes(name), "{name}");
         }
         for name in [
-            "README-notes.txt", "README.md.bak", "readme.md", "README", "LICENSE.mine",
-            "LICENSE.txt", "LICENSES", "Qwen2.5-Coder-14B-Instruct.imatrix",
-            "imatrix_unsloth.dat", "configs.json", "README.md.part", "Q4_K_M/README.md",
-            "my-notes.txt", "tokenizer.json",
+            "README-notes.txt",
+            "README.md.bak",
+            "readme.md",
+            "README",
+            "LICENSE.mine",
+            "LICENSE.txt",
+            "LICENSES",
+            "Qwen2.5-Coder-14B-Instruct.imatrix",
+            "imatrix_unsloth.dat",
+            "configs.json",
+            "README.md.part",
+            "Q4_K_M/README.md",
+            "my-notes.txt",
+            "tokenizer.json",
         ] {
             assert!(!removes(name), "{name}");
         }
@@ -2526,7 +2901,8 @@ mod tests {
         assert_eq!(Manifest::load(dir.path()).unwrap(), None);
         let mut m = Manifest::default();
         m.record(dir.path(), "README.md".into(), "a1").unwrap();
-        m.record(dir.path(), part_key("Q4_K_M/x.gguf"), "b2").unwrap();
+        m.record(dir.path(), part_key("Q4_K_M/x.gguf"), "b2")
+            .unwrap();
         let loaded = Manifest::load(dir.path()).unwrap().unwrap();
         assert_eq!(loaded, m);
         assert_eq!(loaded.files["Q4_K_M/x.gguf.part"], "b2");
@@ -2570,7 +2946,8 @@ mod tests {
                 }
                 let range = String::from_utf8_lossy(&head).lines().find_map(|line| {
                     let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("range").then(|| value.trim().to_string())
+                    name.eq_ignore_ascii_case("range")
+                        .then(|| value.trim().to_string())
                 });
                 let _ = sock.write_all(respond(range.as_deref()).as_bytes()).await;
                 let _ = sock.shutdown().await;
@@ -2597,7 +2974,10 @@ mod tests {
                 assert!(bytes.len() < 8192);
                 bytes.push(socket.read_u8().await.unwrap());
             }
-            socket.write_all(reply(status, "", "{}").as_bytes()).await.unwrap();
+            socket
+                .write_all(reply(status, "", "{}").as_bytes())
+                .await
+                .unwrap();
             socket.shutdown().await.unwrap();
             String::from_utf8(bytes).unwrap()
         });
@@ -2606,31 +2986,48 @@ mod tests {
 
     #[tokio::test]
     async fn hf_requests_allow_anonymous_and_use_only_the_provided_token() {
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
         for token in [None, Some("hf_SavedFixture")] {
             for api in [true, false] {
                 let (url, captured) = capture_request("200 OK").await;
                 if api {
-                    hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup").await.unwrap();
+                    hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup")
+                        .await
+                        .unwrap();
                 } else {
                     request_from(&client, &url, token, 0).await.unwrap();
                 }
                 let request = captured.await.unwrap();
                 let header = request.lines().find_map(|line| {
                     let (key, value) = line.split_once(':')?;
-                    key.eq_ignore_ascii_case("authorization").then_some(value.trim())
+                    key.eq_ignore_ascii_case("authorization")
+                        .then_some(value.trim())
                 });
                 assert_eq!(header, token.map(|_| "Bearer hf_SavedFixture"));
             }
         }
-        let request = with_hf_auth(client.get("http://127.0.0.1/fixture"), Some("hf_SavedFixture")).build().unwrap();
+        let request = with_hf_auth(
+            client.get("http://127.0.0.1/fixture"),
+            Some("hf_SavedFixture"),
+        )
+        .build()
+        .unwrap();
         assert!(request.headers()[reqwest::header::AUTHORIZATION].is_sensitive());
     }
 
     #[tokio::test]
     async fn fr10_hf_refusals_share_structured_errors_for_metadata_and_files() {
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
-        let invalid_credentials = "X-Error-Message: Invalid credentials in Authorization header\r\n";
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let invalid_credentials =
+            "X-Error-Message: Invalid credentials in Authorization header\r\n";
         let cases = [
             ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, None, "dependency.missing", false, "sign in"),
             ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, Some("hf_SavedFixture"), "dependency.missing", false, "request access"),
@@ -2642,28 +3039,48 @@ mod tests {
             ("404 Not Found", 404, Some("EntryNotFound"), "", None, "not_found", false, "check the model page"),
             ("503 Service Unavailable", 503, None, "X-Error-Message: HEADER_SECRET_FIXTURE\r\n", Some("hf_SavedFixture"), "upstream.unavailable", true, "retry"),
         ];
-        for (status, status_number, hf_code, extra_headers, token, code, retryable, guidance) in cases {
+        for (status, status_number, hf_code, extra_headers, token, code, retryable, guidance) in
+            cases
+        {
             let mut headers = extra_headers.to_string();
             if let Some(code) = hf_code {
                 headers.push_str(&format!("X-Error-Code: {code}\r\n"));
             }
             let url = serve(move |_| reply(status, &headers, "BODY_SECRET_FIXTURE")).await;
             let errors = [
-                hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup").await.unwrap_err(),
-                open_from(&client, &url, token, 0, "model.gguf").await.unwrap_err(),
-                open_from(&client, &url, token, 3, "model.gguf").await.unwrap_err(),
+                hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup")
+                    .await
+                    .unwrap_err(),
+                open_from(&client, &url, token, 0, "model.gguf")
+                    .await
+                    .unwrap_err(),
+                open_from(&client, &url, token, 3, "model.gguf")
+                    .await
+                    .unwrap_err(),
             ];
             for error in errors {
                 let payload = serde_json::to_value(&error).unwrap();
                 assert_eq!(payload["error"]["code"], code, "{payload}");
                 assert_eq!(payload["error"]["retryable"], retryable, "{payload}");
-                assert_eq!(payload["error"]["details"]["upstream_status"], status_number, "{payload}");
-                assert_eq!(payload["error"]["details"].get("hf_error_code"), hf_code.map(serde_json::Value::from).as_ref(), "{payload}");
+                assert_eq!(
+                    payload["error"]["details"]["upstream_status"], status_number,
+                    "{payload}"
+                );
+                assert_eq!(
+                    payload["error"]["details"].get("hf_error_code"),
+                    hf_code.map(serde_json::Value::from).as_ref(),
+                    "{payload}"
+                );
                 let message = payload["error"]["message"].as_str().unwrap();
                 assert_eq!(message, error.detail());
                 assert!(message.to_ascii_lowercase().contains(guidance), "{payload}");
                 let serialized = payload.to_string();
-                for secret in ["BODY_SECRET_FIXTURE", "HEADER_SECRET_FIXTURE", "hf_SavedFixture", "Invalid credentials in Authorization header"] {
+                for secret in [
+                    "BODY_SECRET_FIXTURE",
+                    "HEADER_SECRET_FIXTURE",
+                    "hf_SavedFixture",
+                    "Invalid credentials in Authorization header",
+                ] {
                     assert!(!serialized.contains(secret), "{payload}");
                 }
             }
@@ -2672,17 +3089,27 @@ mod tests {
 
     #[tokio::test]
     async fn hf_access_failures_point_to_settings_and_repository_access() {
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
         for status in ["401 Unauthorized", "403 Forbidden"] {
             for token in [None, Some("hf_SavedFixture")] {
                 let (url, captured) = capture_request(status).await;
-                let message = hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup").await.unwrap_err().to_string();
+                let message = hf_api_get(&client, token, &url, "fixture/repo", "fixture lookup")
+                    .await
+                    .unwrap_err()
+                    .to_string();
                 captured.await.unwrap();
                 assert!(message.contains("Settings"));
                 assert!(!message.contains("hf auth login"));
                 assert!(!message.contains("hf_SavedFixture"));
                 let (url, captured) = capture_request(status).await;
-                let message = open_from(&client, &url, token, 0, "model.gguf").await.unwrap_err().to_string();
+                let message = open_from(&client, &url, token, 0, "model.gguf")
+                    .await
+                    .unwrap_err()
+                    .to_string();
                 captured.await.unwrap();
                 assert!(message.contains("Settings"));
             }
@@ -2699,11 +3126,26 @@ mod tests {
     #[test]
     fn server_command_lines_name_their_model() {
         let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert_eq!(model_arg(&words("llama-server --model /m/a.gguf --port 8080")), Some("/m/a.gguf"));
-        assert_eq!(model_arg(&words("llama-server -m /m/a.gguf")), Some("/m/a.gguf"));
-        assert_eq!(model_arg(&words("mlx_lm.server --model=/m/dir")), Some("/m/dir"));
-        assert_eq!(model_arg(&words("python -m mlx_lm.server --model /m/dir")), Some("/m/dir"));
-        assert_eq!(model_arg(&words("python -m mlx_lm.server --model=/m/dir")), Some("/m/dir"));
+        assert_eq!(
+            model_arg(&words("llama-server --model /m/a.gguf --port 8080")),
+            Some("/m/a.gguf")
+        );
+        assert_eq!(
+            model_arg(&words("llama-server -m /m/a.gguf")),
+            Some("/m/a.gguf")
+        );
+        assert_eq!(
+            model_arg(&words("mlx_lm.server --model=/m/dir")),
+            Some("/m/dir")
+        );
+        assert_eq!(
+            model_arg(&words("python -m mlx_lm.server --model /m/dir")),
+            Some("/m/dir")
+        );
+        assert_eq!(
+            model_arg(&words("python -m mlx_lm.server --model=/m/dir")),
+            Some("/m/dir")
+        );
         assert_eq!(model_arg(&words("python -m mlx_lm.server")), None);
         assert_eq!(model_arg(&words("llama-server --port 8080")), None);
         assert_eq!(model_arg(&words("llama-server --model")), None);
@@ -2734,13 +3176,22 @@ mod tests {
                 "id": "bound", "name": "Bound", "model_path": original,
                 "host": "127.0.0.1", "port": 8080, "created_at": 0
             }]
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(autostart_references_model(Some("bound"), &store, &shard));
-        assert!(!autostart_references_model(Some("different-default"), &store, &shard));
+        assert!(!autostart_references_model(
+            Some("different-default"),
+            &store,
+            &shard
+        ));
         assert!(!autostart_references_model(None, &store, &shard));
         store.presets[0].model_path = replacement.to_string_lossy().into_owned();
         assert!(!autostart_references_model(Some("bound"), &store, &shard));
-        assert!(autostart_references_model(Some("bound"), &store, &replacement));
+        assert!(autostart_references_model(
+            Some("bound"),
+            &store,
+            &replacement
+        ));
     }
 
     #[test]
@@ -2751,29 +3202,60 @@ mod tests {
         let path = one.to_string_lossy().into_owned();
         let config = serde_json::from_value(serde_json::json!({
             "model_path": path, "host": "127.0.0.1", "port": 8080
-        })).unwrap();
+        }))
+        .unwrap();
         let mut herd = ServerState {
-            id: 1, phase: ServerPhase::Starting, config: Some(config), pid: Some(1234), stop_error: None, launch: None, stop_reason: None,
+            id: 1,
+            phase: ServerPhase::Starting,
+            config: Some(config),
+            pid: Some(1234),
+            stop_error: None,
+            launch: None,
+            stop_reason: None,
         };
-        for phase in [ServerPhase::Starting, ServerPhase::Ready, ServerPhase::Stopping] {
+        for phase in [
+            ServerPhase::Starting,
+            ServerPhase::Ready,
+            ServerPhase::Stopping,
+        ] {
             herd.phase = phase;
             assert!(refuse_serving_model(&two.to_string_lossy(), &herd, &[]).is_err());
         }
         herd.phase = ServerPhase::Stopped;
         assert!(refuse_serving_model(&path, &herd, &[]).is_ok());
-        let external = [ModelProcess { name: "llama-server.exe".into(), pid: 5678, model: path.clone() }];
+        let external = [ModelProcess {
+            name: "llama-server.exe".into(),
+            pid: 5678,
+            model: path.clone(),
+        }];
         assert!(refuse_serving_model(&path, &herd, &external).is_err());
-        assert!(refuse_serving_model(&root.path().join("other.gguf").to_string_lossy(), &herd, &external).is_ok());
+        assert!(refuse_serving_model(
+            &root.path().join("other.gguf").to_string_lossy(),
+            &herd,
+            &external
+        )
+        .is_ok());
         assert!(is_server_process("llama-server.exe", &[]));
-        assert!(is_server_process("python", &["-m".into(), "mlx_lm.server".into()]));
-        assert!(!is_server_process("trainer", &["--model".into(), path.clone()]));
+        assert!(is_server_process(
+            "python",
+            &["-m".into(), "mlx_lm.server".into()]
+        ));
+        assert!(!is_server_process(
+            "trainer",
+            &["--model".into(), path.clone()]
+        ));
         let mut bootstrap = vec!["/venv/bin/python".to_string()];
-        bootstrap.extend(crate::process::macos::python_bootstrap_args().into_iter()
-            .map(|word| word.to_string_lossy().into_owned()));
+        bootstrap.extend(
+            crate::process::macos::python_bootstrap_args()
+                .into_iter()
+                .map(|word| word.to_string_lossy().into_owned()),
+        );
         bootstrap.extend(["--model".into(), path.clone()]);
         assert!(is_server_process("python", &bootstrap));
         let external = [ModelProcess {
-            name: "python".into(), pid: 6789, model: model_arg(&bootstrap).unwrap().into(),
+            name: "python".into(),
+            pid: 6789,
+            model: model_arg(&bootstrap).unwrap().into(),
         }];
         assert!(refuse_serving_model(&path, &herd, &external).is_err());
         bootstrap[3] = "print('mlx_lm.server')".into();
@@ -2791,7 +3273,12 @@ mod tests {
             later.store(true, Ordering::Release);
         });
         let mut stalled = futures_util::stream::pending::<u8>();
-        assert_eq!(tokio::time::timeout(Duration::from_secs(2), next_chunk(&mut stalled, &cancel)).await.unwrap(), None);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), next_chunk(&mut stalled, &cancel))
+                .await
+                .unwrap(),
+            None
+        );
         assert_eq!(next_chunk(&mut items, &cancel).await, None);
         assert!(matches!(check_cancel(&cancel), Err(HerdError::Cancelled)));
 
@@ -2801,23 +3288,37 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             later.store(true, Ordering::Release);
         });
-        let result = tokio::time::timeout(Duration::from_secs(2),
-            cancellable_network(&cancel, std::future::pending::<HerdResult<()>>())).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            cancellable_network(&cancel, std::future::pending::<HerdResult<()>>()),
+        )
+        .await
+        .unwrap();
         assert!(matches!(result, Err(HerdError::Cancelled)));
     }
 
     #[tokio::test]
     async fn cancelled_stream_keeps_a_manifested_partial_ready_to_resume() {
         let root = TempDir::new("cancel-partial");
-        let file = PlannedFile { repo_path: "model.gguf", local: root.path().join("model.gguf"), size: Some(6), oid: Some("same-content") };
+        let file = PlannedFile {
+            repo_path: "model.gguf",
+            local: root.path().join("model.gguf"),
+            size: Some(6),
+            oid: Some("same-content"),
+        };
         let part = with_suffix(&file.local, ".part");
         let mut manifest = Manifest::default();
-        manifest.record(root.path(), part_key(file.repo_path), "same-content").unwrap();
+        manifest
+            .record(root.path(), part_key(file.repo_path), "same-content")
+            .unwrap();
         let cancel = AtomicBool::new(false);
         let mut out = tokio::fs::File::create(&part).await.unwrap();
-        let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec())]);
-        let result = write_download_stream(&mut chunks, &mut out, &part, &cancel, None,
-            |_| cancel.store(true, Ordering::Release)).await;
+        let mut chunks =
+            futures_util::stream::iter([Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec())]);
+        let result = write_download_stream(&mut chunks, &mut out, &part, &cancel, None, |_| {
+            cancel.store(true, Ordering::Release)
+        })
+        .await;
         drop(out);
         assert!(matches!(result, Err(HerdError::Cancelled)));
         assert_eq!(fs::read(&part).unwrap(), b"abc");
@@ -2825,9 +3326,15 @@ mod tests {
         assert_eq!(file_step(&file, &manifest), FileStep::Resume(3));
 
         let next_cancel = AtomicBool::new(false);
-        let mut out = tokio::fs::OpenOptions::new().append(true).open(&part).await.unwrap();
+        let mut out = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&part)
+            .await
+            .unwrap();
         let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"def".to_vec())]);
-        write_download_stream(&mut chunks, &mut out, &part, &next_cancel, None, |_| {}).await.unwrap();
+        write_download_stream(&mut chunks, &mut out, &part, &next_cancel, None, |_| {})
+            .await
+            .unwrap();
         drop(out);
         assert_eq!(fs::read(&part).unwrap(), b"abcdef");
         assert_eq!(file_step(&file, &manifest), FileStep::Rename);
@@ -2841,11 +3348,18 @@ mod tests {
         let mut out = tokio::fs::File::create(&part).await.unwrap();
         let mut chunks = futures_util::stream::iter([
             Ok(b"retained".to_vec()),
-            Err(io::Error::new(io::ErrorKind::ConnectionReset, "fixture disconnect")),
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "fixture disconnect",
+            )),
         ]);
         let error = write_download_stream(&mut chunks, &mut out, &part, &cancel, None, |_| {})
-            .await.unwrap_err();
-        assert_eq!(serde_json::to_value(error).unwrap()["error"]["code"], "upstream.unavailable");
+            .await
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["error"]["code"],
+            "upstream.unavailable"
+        );
         drop(out);
         assert_eq!(fs::read(&part).unwrap(), b"retained");
     }
@@ -2854,7 +3368,11 @@ mod tests {
     async fn resume_trusts_only_a_206_that_starts_where_the_part_ends() {
         // The rest of the file, as asked for.
         let url = serve(|range| match range {
-            Some("bytes=3-") => reply("206 Partial Content", "Content-Range: bytes 3-7/8\r\n", "defgh"),
+            Some("bytes=3-") => reply(
+                "206 Partial Content",
+                "Content-Range: bytes 3-7/8\r\n",
+                "defgh",
+            ),
             _ => reply("200 OK", "", "abcdefgh"),
         })
         .await;
@@ -2863,7 +3381,11 @@ mod tests {
 
         // A 206 for another range is not appended: the whole file is fetched.
         let url = serve(|range| match range {
-            Some(_) => reply("206 Partial Content", "Content-Range: bytes 0-4/8\r\n", "abcde"),
+            Some(_) => reply(
+                "206 Partial Content",
+                "Content-Range: bytes 0-4/8\r\n",
+                "abcde",
+            ),
             None => reply("200 OK", "", "abcdefgh"),
         })
         .await;
@@ -2871,7 +3393,11 @@ mod tests {
 
         // Nor is a 416 the end of it.
         let url = serve(|range| match range {
-            Some(_) => reply("416 Range Not Satisfiable", "Content-Range: bytes */8\r\n", ""),
+            Some(_) => reply(
+                "416 Range Not Satisfiable",
+                "Content-Range: bytes */8\r\n",
+                "",
+            ),
             None => reply("200 OK", "", "abcdefgh"),
         })
         .await;
@@ -2882,7 +3408,14 @@ mod tests {
         assert_eq!(open(&url, 3).await.unwrap(), (0, "abcdefgh".into()));
 
         // Part of a file nobody asked for, or a failure, is an error.
-        let url = serve(|_| reply("206 Partial Content", "Content-Range: bytes 3-7/8\r\n", "defgh")).await;
+        let url = serve(|_| {
+            reply(
+                "206 Partial Content",
+                "Content-Range: bytes 3-7/8\r\n",
+                "defgh",
+            )
+        })
+        .await;
         assert!(open(&url, 0).await.is_err());
         let url = serve(|_| reply("404 Not Found", "", "")).await;
         let error = serde_json::to_value(open(&url, 3).await.unwrap_err()).unwrap();
@@ -2936,12 +3469,29 @@ mod tests {
         use FileStep::{Done, Fetch, Rename, Resume};
         assert_eq!(
             steps,
-            [Done, Done, Fetch, Resume(3), Rename, Fetch, Fetch, Fetch, Fetch, Fetch]
+            [
+                Done,
+                Done,
+                Fetch,
+                Resume(3),
+                Rename,
+                Fetch,
+                Fetch,
+                Fetch,
+                Fetch,
+                Fetch
+            ]
         );
         // replaced, resume (7 left), stale, spliced, unrecorded, missing.
-        assert_eq!(bytes_still_needed(&files[..9], &steps[..9]).unwrap(), 10 + 7 + 10 + 10 + 10 + 10);
+        assert_eq!(
+            bytes_still_needed(&files[..9], &steps[..9]).unwrap(),
+            10 + 7 + 10 + 10 + 10 + 10
+        );
         let unknown = bytes_still_needed(&files, &steps).unwrap_err().to_string();
-        assert!(unknown.contains("did not report the size of unknown"), "{unknown}");
+        assert!(
+            unknown.contains("did not report the size of unknown"),
+            "{unknown}"
+        );
 
         // A tree entry without an oid: the size decides, and nothing resumes.
         let blind = |name: &'static str| PlannedFile {
@@ -2972,7 +3522,16 @@ mod tests {
             plan("unknown.safetensors", None),
         ];
         let steps: Vec<_> = files.iter().map(direct_file_step).collect();
-        assert_eq!(steps, [FileStep::Done, FileStep::Fetch, FileStep::Fetch, FileStep::Done, FileStep::Fetch]);
+        assert_eq!(
+            steps,
+            [
+                FileStep::Done,
+                FileStep::Fetch,
+                FileStep::Fetch,
+                FileStep::Done,
+                FileStep::Fetch
+            ]
+        );
         // Direct MLX downloads overwrite a partial file; all ten bytes count.
         assert_eq!(bytes_still_needed(&files[..4], &steps[..4]).unwrap(), 22);
         let unknown = bytes_still_needed(&files, &steps).unwrap_err().to_string();
@@ -2993,13 +3552,19 @@ mod tests {
         write_file(&file.local, 10);
         let complete = [direct_file_step(&file)];
         assert!(all_files_present(&complete).unwrap());
-        assert_eq!(bytes_still_needed(std::slice::from_ref(&file), &complete).unwrap(), 0);
+        assert_eq!(
+            bytes_still_needed(std::slice::from_ref(&file), &complete).unwrap(),
+            0
+        );
 
         // An incomplete MLX file must restart, even when it already exists.
         write_file(&file.local, 3);
         let incomplete = [direct_file_step(&file)];
         assert!(!all_files_present(&incomplete).unwrap());
-        assert_eq!(bytes_still_needed(std::slice::from_ref(&file), &incomplete).unwrap(), 10);
+        assert_eq!(
+            bytes_still_needed(std::slice::from_ref(&file), &incomplete).unwrap(),
+            10
+        );
         assert!(!all_files_present(&[FileStep::Rename]).unwrap());
         assert!(!all_files_present(&[FileStep::Resume(3)]).unwrap());
         assert!(all_files_present(&[]).is_err());
@@ -3034,20 +3599,37 @@ mod tests {
             oid: None,
         };
         let (mut out, budget) = create_direct_file(&file, None).await.unwrap();
-        let mut chunks = futures_util::stream::iter([
-            Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec()),
-        ]);
+        let mut chunks =
+            futures_util::stream::iter([Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec())]);
         let mut advanced = 0;
-        let result = write_download_stream(&mut chunks, &mut out, &file.local, &AtomicBool::new(false),
-            Some(budget), |bytes| advanced += bytes).await;
-        assert!(result.unwrap_err().to_string().contains("exceeds its admitted"));
+        let result = write_download_stream(
+            &mut chunks,
+            &mut out,
+            &file.local,
+            &AtomicBool::new(false),
+            Some(budget),
+            |bytes| advanced += bytes,
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds its admitted"));
         assert_eq!(advanced, 3);
         assert_eq!(fs::read(&file.local).unwrap(), b"abc");
 
         let (mut out, budget) = create_direct_file(&file, Some(5)).await.unwrap();
         let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"abcde".to_vec())]);
-        write_download_stream(&mut chunks, &mut out, &file.local, &AtomicBool::new(false),
-            Some(budget), |_| {}).await.unwrap();
+        write_download_stream(
+            &mut chunks,
+            &mut out,
+            &file.local,
+            &AtomicBool::new(false),
+            Some(budget),
+            |_| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(fs::read(&file.local).unwrap(), b"abcde");
     }
 
@@ -3065,7 +3647,10 @@ mod tests {
         assert!(bytes_still_needed(&unknown, &[FileStep::Fetch]).is_err());
         assert!(bytes_still_needed(&unknown, &[FileStep::Resume(1)]).is_err());
         assert_eq!(bytes_still_needed(&unknown, &[FileStep::Done]).unwrap(), 0);
-        assert_eq!(bytes_still_needed(&unknown, &[FileStep::Rename]).unwrap(), 0);
+        assert_eq!(
+            bytes_still_needed(&unknown, &[FileStep::Rename]).unwrap(),
+            0
+        );
         let overflow = [file("huge", Some(u64::MAX)), file("extra", Some(1))];
         assert!(bytes_still_needed(&overflow, &[FileStep::Fetch, FileStep::Fetch]).is_err());
         assert!(bytes_still_needed(&zero, &[FileStep::Resume(1)]).is_err());
@@ -3075,10 +3660,15 @@ mod tests {
     #[tokio::test]
     async fn zero_payload_still_requires_an_available_destination_and_metadata_headroom() {
         let dir = TempDir::new("zero-payload-admission");
-        assert!(ensure_disk_space(&dir.path().join("missing"), 0).await.is_err());
+        assert!(ensure_disk_space(&dir.path().join("missing"), 0)
+            .await
+            .is_err());
         let error = checked_disk_space(dir.path().to_owned(), 0, Duration::from_secs(1), |_| {
             Ok(DISK_HEADROOM - 1)
-        }).await.unwrap_err().to_string();
+        })
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("Not enough disk space"), "{error}");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -3096,12 +3686,19 @@ mod tests {
         let dir = TempDir::new("disk-admission");
         let failed = checked_disk_space(dir.path().to_owned(), 1, Duration::from_secs(1), |_| {
             Err(HerdError::internal("fixture unavailable filesystem".into()))
-        }).await.unwrap_err().to_string();
+        })
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(failed.contains("unavailable filesystem"), "{failed}");
-        let timed_out = checked_disk_space(dir.path().to_owned(), 1, Duration::from_millis(1), |_| {
-            std::thread::sleep(Duration::from_millis(60));
-            Ok(u64::MAX)
-        }).await.unwrap_err().to_string();
+        let timed_out =
+            checked_disk_space(dir.path().to_owned(), 1, Duration::from_millis(1), |_| {
+                std::thread::sleep(Duration::from_millis(60));
+                Ok(u64::MAX)
+            })
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(timed_out.contains("timed out"), "{timed_out}");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -3116,9 +3713,14 @@ mod tests {
         fs::create_dir(&models).unwrap();
         symlink(&models, &alias).unwrap();
         assert!(unix_available_space(&alias).is_ok());
-        let error = ensure_disk_space(&alias, u64::MAX).await.unwrap_err().to_string();
+        let error = ensure_disk_space(&alias, u64::MAX)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("Not enough disk space"), "{error}");
-        assert!(ensure_disk_space(&dir.path().join("missing"), 1).await.is_err());
+        assert!(ensure_disk_space(&dir.path().join("missing"), 1)
+            .await
+            .is_err());
         let file = dir.path().join("not-a-directory");
         fs::write(&file, b"fixture").unwrap();
         assert!(unix_available_space(&file).is_err());
@@ -3146,7 +3748,10 @@ mod tests {
         let canonical = fs::canonicalize(root.path()).unwrap();
         assert!(canonical.as_os_str().to_string_lossy().starts_with(r"\\?\"));
         assert!(windows_available_space(&canonical).unwrap() > 0);
-        let error = ensure_disk_space(&canonical, u64::MAX).await.unwrap_err().to_string();
+        let error = ensure_disk_space(&canonical, u64::MAX)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("Not enough disk space"), "{error}");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
@@ -3155,7 +3760,9 @@ mod tests {
     #[tokio::test]
     async fn windows_disk_check_fails_closed_when_folder_is_unavailable() {
         let root = TempDir::new("missing-space");
-        assert!(ensure_disk_space(&root.path().join("missing"), 1).await.is_err());
+        assert!(ensure_disk_space(&root.path().join("missing"), 1)
+            .await
+            .is_err());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
@@ -3166,7 +3773,8 @@ mod tests {
                 serde_json::to_value(DownloadOutcome::Finished {
                     local_path: "/models/owner__repo".into(),
                     already_present,
-                }).unwrap(),
+                })
+                .unwrap(),
                 serde_json::json!({"status": "finished", "local_path": "/models/owner__repo", "already_present": already_present})
             );
         }
@@ -3232,7 +3840,10 @@ mod tests {
     /// A manifest listing `paths`.
     fn listing(paths: &[&str]) -> Manifest {
         Manifest {
-            files: paths.iter().map(|p| (p.to_string(), format!("oid-of-{p}"))).collect(),
+            files: paths
+                .iter()
+                .map(|p| (p.to_string(), format!("oid-of-{p}")))
+                .collect(),
         }
     }
 
@@ -3257,7 +3868,8 @@ mod tests {
         assert_eq!(collect(&listed), Some((2, quant_dir.clone())));
         assert_eq!(collect(&Leftovers::Listed(listing(&["README.md"]))), None);
         write_file(&repo.join("x.gguf.part"), 1);
-        let with_weight = Leftovers::Listed(listing(&["README.md", "Q4_K_M/params", "x.gguf.part"]));
+        let with_weight =
+            Leftovers::Listed(listing(&["README.md", "Q4_K_M/params", "x.gguf.part"]));
         assert_eq!(collect(&with_weight), None);
         fs::remove_file(repo.join("x.gguf.part")).unwrap();
         // Herd's own manifest files never keep the folder, and are left out.
@@ -3268,7 +3880,13 @@ mod tests {
         assert_eq!(collect(&Leftovers::PreManifest), Some((1, quant_dir)));
         // Too deep counts as "keep", even for a file the manifest lists.
         write_file(&repo.join("a/b/c/d/e/f.md"), 1);
-        assert_eq!(collect(&Leftovers::Listed(listing(&["README.md", "a/b/c/d/e/f.md"]))), None);
+        assert_eq!(
+            collect(&Leftovers::Listed(listing(&[
+                "README.md",
+                "a/b/c/d/e/f.md"
+            ]))),
+            None
+        );
     }
 
     /// GGUF deletes run discovery for real, so they need the llama.cpp engine.
@@ -3382,14 +4000,21 @@ mod tests {
             let repo = models.join("unsloth__Qwen3-235B-A22B-GGUF");
             let quant = repo.join("Q4_K_M");
             for i in 1..=3 {
-                write_file(&quant.join(format!("Qwen3-235B-Q4_K_M-0000{i}-of-00003.gguf")), 4);
+                write_file(
+                    &quant.join(format!("Qwen3-235B-Q4_K_M-0000{i}-of-00003.gguf")),
+                    4,
+                );
             }
             // Same base with another shard count, and another set beside it.
             write_file(&quant.join("Qwen3-235B-Q4_K_M-00001-of-00002.gguf"), 4);
             write_file(&quant.join("Other-00001-of-00001.gguf"), 4);
             write_file(&repo.join("README.md"), 10);
 
-            delete(&models, &quant.join("Qwen3-235B-Q4_K_M-00001-of-00003.gguf")).unwrap();
+            delete(
+                &models,
+                &quant.join("Qwen3-235B-Q4_K_M-00001-of-00003.gguf"),
+            )
+            .unwrap();
             let mut left: Vec<String> = fs::read_dir(&quant)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -3397,7 +4022,10 @@ mod tests {
             left.sort();
             assert_eq!(
                 left,
-                ["Other-00001-of-00001.gguf", "Qwen3-235B-Q4_K_M-00001-of-00002.gguf"]
+                [
+                    "Other-00001-of-00001.gguf",
+                    "Qwen3-235B-Q4_K_M-00001-of-00002.gguf"
+                ]
             );
             assert!(repo.join("README.md").exists());
         }
@@ -3412,7 +4040,11 @@ mod tests {
             write_file(&quant.join("GLM-4.5-Air-Q4_K_M-00002-of-00002.gguf"), 4);
             write_file(&repo.join("README.md"), 10);
             write_file(&repo.join(".gitattributes"), 10);
-            delete(&models, &quant.join("GLM-4.5-Air-Q4_K_M-00001-of-00002.gguf")).unwrap();
+            delete(
+                &models,
+                &quant.join("GLM-4.5-Air-Q4_K_M-00001-of-00002.gguf"),
+            )
+            .unwrap();
             assert!(!repo.exists());
         }
 
@@ -3421,11 +4053,20 @@ mod tests {
             let dir = TempDir::new("quantdir");
             let models = dir.path().join("models");
             let repo = models.join("unsloth__GLM-4.5-Air-GGUF");
-            write_file(&repo.join("Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00001.gguf"), 4);
+            write_file(
+                &repo.join("Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00001.gguf"),
+                4,
+            );
             write_file(&repo.join("Q8_0/GLM-4.5-Air-Q8_0-00001-of-00001.gguf"), 4);
-            delete(&models, &repo.join("Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00001.gguf")).unwrap();
+            delete(
+                &models,
+                &repo.join("Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00001.gguf"),
+            )
+            .unwrap();
             assert!(!repo.join("Q4_K_M").exists());
-            assert!(repo.join("Q8_0/GLM-4.5-Air-Q8_0-00001-of-00001.gguf").exists());
+            assert!(repo
+                .join("Q8_0/GLM-4.5-Air-Q8_0-00001-of-00001.gguf")
+                .exists());
         }
 
         #[test]
@@ -3436,7 +4077,10 @@ mod tests {
             write_file(&repo.join("M-00002-of-00003.gguf"), 4);
             let listed = ActiveEngine::discover_all(&models).unwrap();
             assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].incomplete.as_deref(), Some("missing shards 1, 3 of 3"));
+            assert_eq!(
+                listed[0].incomplete.as_deref(),
+                Some("missing shards 1, 3 of 3")
+            );
             delete(&models, &repo.join("M-00002-of-00003.gguf")).unwrap();
             assert!(!repo.exists());
         }
@@ -3538,7 +4182,10 @@ mod tests {
             write_file(&repo.join("README.md"), 4);
             let listed = ActiveEngine::discover_all(&models).unwrap();
             assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].incomplete.as_deref(), Some("missing shard 2 of 2"));
+            assert_eq!(
+                listed[0].incomplete.as_deref(),
+                Some("missing shard 2 of 2")
+            );
             assert_eq!(listed[0].size_bytes, 6);
             delete(&models, &repo.join("M-00001-of-00002.gguf")).unwrap();
             assert!(!repo.exists());
@@ -3558,7 +4205,10 @@ mod tests {
             write_file(&repo.join("M-00001-of-00002.gguf.part"), 3);
             let listed = ActiveEngine::discover_all(&models).unwrap();
             assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].incomplete.as_deref(), Some("missing shards 1-2 of 2"));
+            assert_eq!(
+                listed[0].incomplete.as_deref(),
+                Some("missing shards 1-2 of 2")
+            );
             assert!(listed[0].path.ends_with("M-00001-of-00002.gguf.part"));
             delete(&models, Path::new(&listed[0].path)).unwrap();
             assert!(!repo.exists());
@@ -3575,7 +4225,11 @@ mod tests {
             assert_eq!(listed.len(), 1);
             let entry = &listed[0];
             assert_eq!(
-                (entry.name.as_str(), entry.incomplete.as_deref(), entry.downloading),
+                (
+                    entry.name.as_str(),
+                    entry.incomplete.as_deref(),
+                    entry.downloading
+                ),
                 ("X-Q4_K_M", Some("download cut off"), false)
             );
             delete(&models, Path::new(&entry.path)).unwrap();
@@ -3609,14 +4263,31 @@ mod tests {
                     .unwrap()
                     .into_iter()
                     .filter(|m| m.incomplete.is_some())
-                    .map(|m| (m.model.name, m.model.size_bytes, m.incomplete, m.downloading))
+                    .map(|m| {
+                        (
+                            m.model.name,
+                            m.model.size_bytes,
+                            m.incomplete,
+                            m.downloading,
+                        )
+                    })
                     .collect();
             incomplete.sort();
             assert_eq!(
                 incomplete,
                 [
-                    ("mmproj-M-f16".into(), 2, Some("vision projector, download cut off".into()), false),
-                    ("mmproj-M-f32".into(), 3, Some("vision projector, still downloading".into()), true),
+                    (
+                        "mmproj-M-f16".into(),
+                        2,
+                        Some("vision projector, download cut off".into()),
+                        false
+                    ),
+                    (
+                        "mmproj-M-f32".into(),
+                        3,
+                        Some("vision projector, still downloading".into()),
+                        true
+                    ),
                 ]
             );
 

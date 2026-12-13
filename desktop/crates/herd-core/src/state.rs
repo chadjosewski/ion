@@ -212,7 +212,11 @@ impl ServerSlot {
         }
         h.phase = ServerPhase::Stopping;
         h.stop_error = None;
-        let mode = if reason.immediate { StopMode::Immediate } else { StopMode::Graceful };
+        let mode = if reason.immediate {
+            StopMode::Immediate
+        } else {
+            StopMode::Graceful
+        };
         h.stop_reason = Some(reason);
         Some(StopTicket {
             id: h.id,
@@ -431,28 +435,47 @@ mod tests {
     #[test]
     fn a_running_state_gains_only_its_launch_record() {
         let (mut slot, _kill_rx, _exited_tx) = started_slot();
-        slot.current.as_mut().unwrap().launch = Some(Arc::new(crate::launch_policy::LaunchRecord::default()));
+        slot.current.as_mut().unwrap().launch =
+            Some(Arc::new(crate::launch_policy::LaunchRecord::default()));
         let mut json = serde_json::to_value(slot.snapshot()).unwrap();
         assert!(json.as_object_mut().unwrap().remove("launch").is_some());
-        assert_eq!(json, serde_json::json!({"id":1,"phase":"starting","config":{"model_path":"/models/a.gguf","host":"127.0.0.1","port":8080,
-            "ctx_size":null,"n_gpu_layers":null,"threads":null,"extra_args":null},"pid":4242,"stop_error":null}));
+        assert_eq!(
+            json,
+            serde_json::json!({"id":1,"phase":"starting","config":{"model_path":"/models/a.gguf","host":"127.0.0.1","port":8080,
+            "ctx_size":null,"n_gpu_layers":null,"threads":null,"extra_args":null},"pid":4242,"stop_error":null})
+        );
     }
 
     #[test]
     fn a_policy_stop_records_its_reason_for_that_server_only() {
         let (mut slot, _kill_rx, _exited_tx) = started_slot();
         let reason = StopReason::new("Stopped by policy: example.").immediate();
-        assert!(slot.begin_policy_stop(2, reason.clone()).is_none(), "another generation");
-        assert_eq!(slot.begin_policy_stop(1, reason.clone()).unwrap().mode, StopMode::Immediate);
+        assert!(
+            slot.begin_policy_stop(2, reason.clone()).is_none(),
+            "another generation"
+        );
+        assert_eq!(
+            slot.begin_policy_stop(1, reason.clone()).unwrap().mode,
+            StopMode::Immediate
+        );
         assert_eq!(slot.snapshot().stop_reason.as_ref(), Some(&reason));
-        assert!(slot.begin_policy_stop(1, reason.clone()).is_none(), "already stopping");
+        assert!(
+            slot.begin_policy_stop(1, reason.clone()).is_none(),
+            "already stopping"
+        );
         assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
-        assert_eq!(slot.snapshot().stop_reason, Some(reason), "kept for a reload");
+        assert_eq!(
+            slot.snapshot().stop_reason,
+            Some(reason),
+            "kept for a reload"
+        );
         let id = slot.allocate_generation();
         slot.record_start(id);
         assert_eq!(slot.snapshot().stop_reason, None);
-        assert_eq!(serde_json::to_value(ServerSlot::default().snapshot()).unwrap(),
-            serde_json::json!({"id":0,"phase":"stopped","config":null,"pid":null,"stop_error":null}));
+        assert_eq!(
+            serde_json::to_value(ServerSlot::default().snapshot()).unwrap(),
+            serde_json::json!({"id":0,"phase":"stopped","config":null,"pid":null,"stop_error":null})
+        );
     }
 
     /// A start refused after its id was allocated leaves the state

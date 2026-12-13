@@ -59,13 +59,19 @@ pub(crate) struct SetupReads {
 impl SetupReads {
     /// The reads a start makes on this computer.
     pub(crate) fn system() -> Self {
-        SetupReads { remote_key: system_remote_key, engine: system_engine }
+        SetupReads {
+            remote_key: system_remote_key,
+            engine: system_engine,
+        }
     }
 
     /// Reads that find nothing wrong.
     #[cfg(test)]
     pub(crate) fn fine() -> Self {
-        SetupReads { remote_key: |_, _| Ok(None), engine: |_, _| Ok(None) }
+        SetupReads {
+            remote_key: |_, _| Ok(None),
+            engine: |_, _| Ok(None),
+        }
     }
 }
 
@@ -78,7 +84,10 @@ pub(crate) struct Setup {
 
 impl Setup {
     pub(crate) fn new(reads: SetupReads) -> Self {
-        Setup { reads, free_ports: std::sync::Mutex::default() }
+        Setup {
+            reads,
+            free_ports: std::sync::Mutex::default(),
+        }
     }
 
     /// The first setup problem a start of `config` would meet, as a refusal:
@@ -102,7 +111,9 @@ impl Setup {
         if let Some(refusal) = self.port_refusal(config, slot, sign_in).await {
             return Ok(Some(refusal));
         }
-        Ok(blocking_read(self.reads.engine, root, config).await?.map(Problem::refusal))
+        Ok(blocking_read(self.reads.engine, root, config)
+            .await?
+            .map(Problem::refusal))
     }
 
     /// The port step. Herd's own server, in any phase, holds its port: a
@@ -117,7 +128,12 @@ impl Setup {
         sign_in: Option<&SignInEngine>,
     ) -> Option<Decision> {
         let (host, port) = (config.host.as_str(), config.port);
-        let held = slot.lock().await.current.as_ref().is_some_and(|h| h.config.port == port);
+        let held = slot
+            .lock()
+            .await
+            .current
+            .as_ref()
+            .is_some_and(|h| h.config.port == port);
         if held || sign_in.is_some_and(|engine| holds_address(engine, host, port)) {
             return None;
         }
@@ -130,7 +146,12 @@ impl Setup {
                 );
                 return Some(setup_bind_unavailable(host, &text));
             }
-            BindProbe::InUse => return Some(setup_port_taken(&endpoint, &port_in_use_message(host, port))),
+            BindProbe::InUse => {
+                return Some(setup_port_taken(
+                    &endpoint,
+                    &port_in_use_message(host, port),
+                ))
+            }
             // A bind that fails otherwise is left to the connect, as a start does.
             BindProbe::Free | BindProbe::Unknown => {}
         }
@@ -138,8 +159,14 @@ impl Setup {
             return None;
         }
         let connect = tokio::net::TcpStream::connect((probe_host(host), port));
-        if matches!(tokio::time::timeout(PORT_PROBE_TIMEOUT, connect).await, Ok(Ok(_))) {
-            return Some(setup_port_taken(&endpoint, &port_in_use_message(host, port)));
+        if matches!(
+            tokio::time::timeout(PORT_PROBE_TIMEOUT, connect).await,
+            Ok(Ok(_))
+        ) {
+            return Some(setup_port_taken(
+                &endpoint,
+                &port_in_use_message(host, port),
+            ));
         }
         self.remember_free(host, port);
         None
@@ -185,7 +212,9 @@ impl Setup {
 
     fn ports(&self) -> std::sync::MutexGuard<'_, HashMap<(String, u16), Instant>> {
         // The map holds only timestamps, so a panic elsewhere leaves it usable.
-        self.free_ports.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.free_ports
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -204,10 +233,17 @@ async fn blocking_read(
     config: &ServerConfig,
 ) -> HerdResult<Option<Problem>> {
     let (root, config) = (root.clone(), config.clone());
-    tokio::time::timeout(BIND_GUARD_TIMEOUT, tokio::task::spawn_blocking(move || read(&root, &config)))
-        .await
-        .map_err(|_| HerdError::upstream(SETUP_TIMED_OUT.into(), true))?
-        .map_err(|e| HerdError::internal(format!("Setup check stopped: {e}. Restart Herd and try again.")))?
+    tokio::time::timeout(
+        BIND_GUARD_TIMEOUT,
+        tokio::task::spawn_blocking(move || read(&root, &config)),
+    )
+    .await
+    .map_err(|_| HerdError::upstream(SETUP_TIMED_OUT.into(), true))?
+    .map_err(|e| {
+        HerdError::internal(format!(
+            "Setup check stopped: {e}. Restart Herd and try again."
+        ))
+    })?
 }
 
 /// The launch's own key option, as a remote start checks it. Loopback reads
@@ -217,8 +253,14 @@ fn system_remote_key(root: &DataRoot, config: &ServerConfig) -> HerdResult<Optio
         return Ok(None);
     }
     let settings = crate::commands::settings::get_settings_sync(root)?;
-    Ok(crate::net::remote_key_problem(config, settings.extra_args.as_deref())?
-        .map(|text| Problem::Key { field: "extra_args", text }))
+    Ok(
+        crate::net::remote_key_problem(config, settings.extra_args.as_deref())?.map(|text| {
+            Problem::Key {
+                field: "extra_args",
+                text,
+            }
+        }),
+    )
 }
 
 /// llama-server as a start resolves it, then Herd's own key file when the
@@ -228,12 +270,18 @@ fn system_engine(root: &DataRoot, config: &ServerConfig) -> HerdResult<Option<Pr
     let settings = crate::commands::settings::get_settings_sync(root)?;
     let configured = settings.llama_server_path.as_deref();
     if let Err(e) = crate::engine::llamacpp::resolve_llama_server(root, configured) {
-        return Ok(Some(Problem::Engine { field: engine_field(configured), text: e.detail() }));
+        return Ok(Some(Problem::Engine {
+            field: engine_field(configured),
+            text: e.detail(),
+        }));
     }
     #[cfg(any(windows, target_os = "linux"))]
     if crate::net::explicit_key_args(config, settings.extra_args.as_deref())?.is_none() {
         if let Err(e) = crate::engine_key::inspect_key(root) {
-            return Ok(Some(Problem::Key { field: "engine", text: e.detail() }));
+            return Ok(Some(Problem::Key {
+                field: "engine",
+                text: e.detail(),
+            }));
         }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -257,7 +305,10 @@ fn engine_field(configured: Option<&str>) -> &'static str {
 fn system_engine(root: &DataRoot, _config: &ServerConfig) -> HerdResult<Option<Problem>> {
     Ok(crate::engine::mlx::venv_python(root)
         .err()
-        .map(|e| Problem::Engine { field: "engine", text: e.detail() }))
+        .map(|e| Problem::Engine {
+            field: "engine",
+            text: e.detail(),
+        }))
 }
 
 #[cfg(test)]
@@ -278,14 +329,38 @@ mod tests {
 
     #[test]
     fn the_sign_in_engine_holds_its_own_address_and_every_address() {
-        let engine = |host: &str| SignInEngine { host: host.into(), port: 8080, pid: 40, windows_creation_time: Some(7), preset_id: "p1".into() };
+        let engine = |host: &str| SignInEngine {
+            host: host.into(),
+            port: 8080,
+            pid: 40,
+            windows_creation_time: Some(7),
+            preset_id: "p1".into(),
+        };
         assert!(holds_address(&engine("127.0.0.1"), "127.0.0.1", 8080));
-        assert!(holds_address(&engine("LOCALHOST"), "localhost", 8080), "hosts compare without ASCII case");
-        assert!(holds_address(&engine("[::1]"), "::1", 8080), "brackets are not part of the host");
-        assert!(holds_address(&engine("0.0.0.0"), "127.0.0.1", 8080), "an engine on every address holds this one");
-        assert!(holds_address(&engine("127.0.0.1"), "::", 8080), "a launch on every address meets the engine");
-        assert!(!holds_address(&engine("127.0.0.1"), "127.0.0.2", 8080), "another address on the same port");
-        assert!(!holds_address(&engine("127.0.0.1"), "127.0.0.1", 8081), "another port");
+        assert!(
+            holds_address(&engine("LOCALHOST"), "localhost", 8080),
+            "hosts compare without ASCII case"
+        );
+        assert!(
+            holds_address(&engine("[::1]"), "::1", 8080),
+            "brackets are not part of the host"
+        );
+        assert!(
+            holds_address(&engine("0.0.0.0"), "127.0.0.1", 8080),
+            "an engine on every address holds this one"
+        );
+        assert!(
+            holds_address(&engine("127.0.0.1"), "::", 8080),
+            "a launch on every address meets the engine"
+        );
+        assert!(
+            !holds_address(&engine("127.0.0.1"), "127.0.0.2", 8080),
+            "another address on the same port"
+        );
+        assert!(
+            !holds_address(&engine("127.0.0.1"), "127.0.0.1", 8081),
+            "another port"
+        );
     }
 
     #[tokio::test]
@@ -298,11 +373,28 @@ mod tests {
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
-        assert!(setup.refusal(&root, &config, &slot, None).await.unwrap().is_some(), "a taken port is a setup problem");
-        assert!(!setup.free_at("127.0.0.1", port, Instant::now()), "a taken port is not remembered as free");
+        assert!(
+            setup
+                .refusal(&root, &config, &slot, None)
+                .await
+                .unwrap()
+                .is_some(),
+            "a taken port is a setup problem"
+        );
+        assert!(
+            !setup.free_at("127.0.0.1", port, Instant::now()),
+            "a taken port is not remembered as free"
+        );
         drop(held);
-        assert!(setup.refusal(&root, &config, &slot, None).await.unwrap().is_none());
-        assert!(setup.free_at("127.0.0.1", port, Instant::now()), "a port that accepted nothing is remembered, briefly");
+        assert!(setup
+            .refusal(&root, &config, &slot, None)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(
+            setup.free_at("127.0.0.1", port, Instant::now()),
+            "a port that accepted nothing is remembered, briefly"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -311,6 +403,9 @@ mod tests {
         for blank in [None, Some(""), Some("  ")] {
             assert_eq!(engine_field(blank), "engine", "{blank:?}");
         }
-        assert_eq!(engine_field(Some("C:\\e\\llama-server.exe")), "settings/llama_server_path");
+        assert_eq!(
+            engine_field(Some("C:\\e\\llama-server.exe")),
+            "settings/llama_server_path"
+        );
     }
 }

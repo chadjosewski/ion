@@ -1,0 +1,80 @@
+# cargo-deny policy for the Herd workspace (SDD-02 FR-3, C-4).
+# Run from desktop/: cargo deny --locked check
+
+[graph]
+# The three shipped triples. Without this filter, crates for targets Herd
+# never builds (Android's dom_query, the WASI path to foldhash) enter every check.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# Unmaintained and unsound advisories fail only for Herd's own direct
+# dependencies; vulnerabilities fail for every crate in the graph.
+unmaintained = "workspace"
+unsound = "workspace"
+yanked = "deny"
+# Each entry has a reason and a review date. Advisories that an in-range
+# update fixes are fixed in Cargo.lock instead.
+ignore = [
+    # A direct dependency, not a transitive one: herd-core's log and file timestamps.
+    # Recorded in SDD-02 section 9.3.
+    { id = "RUSTSEC-2026-0543", reason = "Direct-dependency exception approved by the maintainer on 2026-12-13: chrono, which herd-core uses directly, is unmaintained with no safe upgrade. Review 2027-03-12." },
+]
+
+[licenses]
+# C-4 allowlist for unmodified crates. Any other license id, GPL, AGPL and LGPL
+# included, fails the check and goes to the maintainer.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.93
+# ISC stays allowed (C-4) although no crate on the three triples uses it now.
+unused-allowed-license = "allow"
+
+# Named exceptions approved by the maintainer on 2026-12-13 (SDD-02 D-02.15,
+# option B). Each admits one license for one crate; any other crate with these
+# licenses still fails the check.
+[[licenses.exceptions]]
+# Zlib, on Linux: tauri-plugin-clipboard-manager -> arboard -> wl-clipboard-rs
+# -> tree_magic_mini -> petgraph -> hashbrown 0.15.5.
+crate = "foldhash"
+allow = ["Zlib"]
+
+[[licenses.exceptions]]
+# BSL-1.0, on Windows: arboard's clipboard backend.
+crate = "clipboard-win"
+allow = ["BSL-1.0"]
+
+[[licenses.exceptions]]
+# BSL-1.0, on Windows: a dependency of clipboard-win.
+crate = "error-code"
+allow = ["BSL-1.0"]
+
+[[licenses.exceptions]]
+# Build time only: system-deps -> cfg-expr -> target-lexicon.
+crate = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
+[licenses.private]
+# Herd's own crates are all rights reserved (LICENSE) and not published.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

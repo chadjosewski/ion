@@ -47,10 +47,9 @@ pub(crate) fn copy_key_with(
 fn passes_own_key(settings_extra: Option<&str>, launch: Option<&ServerConfig>) -> HerdResult<bool> {
     match launch {
         Some(config) => Ok(crate::net::explicit_key_args(config, settings_extra)?.is_some()),
-        None => Ok(crate::net::has_key_argument(&crate::engine::llamacpp::parse_extra_args(
-            settings_extra.unwrap_or(""),
-            "Settings",
-        )?)),
+        None => Ok(crate::net::has_key_argument(
+            &crate::engine::llamacpp::parse_extra_args(settings_extra.unwrap_or(""), "Settings")?,
+        )),
     }
 }
 
@@ -58,13 +57,22 @@ fn passes_own_key(settings_extra: Option<&str>, launch: Option<&ServerConfig>) -
 /// (`managed`), or else the preset Herd's sign-in task is bound to, which is
 /// the preset that task launches.
 #[cfg(any(windows, target_os = "linux"))]
-fn running_launch(root: &DataRoot, managed: Option<ServerConfig>) -> HerdResult<Option<ServerConfig>> {
+fn running_launch(
+    root: &DataRoot,
+    managed: Option<ServerConfig>,
+) -> HerdResult<Option<ServerConfig>> {
     if managed.is_some() {
         return Ok(managed);
     }
-    let Some(id) = crate::commands::settings::autostart_bound_preset_id(root)? else { return Ok(None) };
+    let Some(id) = crate::commands::settings::autostart_bound_preset_id(root)? else {
+        return Ok(None);
+    };
     let store = crate::commands::presets::list_presets_readonly(root)?;
-    Ok(store.presets.into_iter().find(|preset| preset.id == id).map(|preset| preset.server_config()))
+    Ok(store
+        .presets
+        .into_iter()
+        .find(|preset| preset.id == id)
+        .map(|preset| preset.server_config()))
 }
 
 /// How the running server's key is read.
@@ -97,7 +105,13 @@ pub async fn copy_engine_key(
     write: impl FnOnce(&str) -> HerdResult<()> + Send + 'static,
 ) -> HerdResult<CopyKeyStatus> {
     // The slot lock is released before any file is read.
-    let managed = state.server.lock().await.current.as_ref().map(|server| server.config.clone());
+    let managed = state
+        .server
+        .lock()
+        .await
+        .current
+        .as_ref()
+        .map(|server| server.config.clone());
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let (own_key, read) = key_source(&root, managed)?;
@@ -114,25 +128,61 @@ mod tests {
     #[test]
     fn copying_the_key_returns_no_key_bytes() {
         let mut written = None;
-        let status = copy_key_with(|| Ok(Some("synthetic-key-0123".into())), false, |key| { written = Some(key); Ok(()) }).unwrap();
-        assert_eq!(serde_json::to_string(&status).unwrap(), r#"{"status":"copied"}"#);
+        let status = copy_key_with(
+            || Ok(Some("synthetic-key-0123".into())),
+            false,
+            |key| {
+                written = Some(key);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            r#"{"status":"copied"}"#
+        );
         assert_eq!(written.as_deref(), Some("synthetic-key-0123"));
         let mut called = false;
-        let own = copy_key_with(|| Ok(Some("synthetic-key-0123".into())), true, |_| { called = true; Ok(()) }).unwrap();
-        assert_eq!(serde_json::to_string(&own).unwrap(), r#"{"status":"own_key"}"#);
+        let own = copy_key_with(
+            || Ok(Some("synthetic-key-0123".into())),
+            true,
+            |_| {
+                called = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&own).unwrap(),
+            r#"{"status":"own_key"}"#
+        );
         assert!(!called, "a launch with its own key option copies nothing");
         let none = copy_key_with(|| Ok(None), false, |_| Ok(())).unwrap();
-        assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"status":"no_key"}"#);
+        assert_eq!(
+            serde_json::to_string(&none).unwrap(),
+            r#"{"status":"no_key"}"#
+        );
     }
 
     #[test]
     fn a_launch_with_its_own_key_option_reads_no_key_and_a_failed_write_is_an_error() {
-        let own = copy_key_with(|| panic!("the key file is not read"), true, |_| panic!("nothing is written"));
+        let own = copy_key_with(
+            || panic!("the key file is not read"),
+            true,
+            |_| panic!("nothing is written"),
+        );
         assert_eq!(own.unwrap(), CopyKeyStatus::OwnKey);
-        let failed = copy_key_with(|| Ok(Some("synthetic-key-0123".into())), false, |_| {
-            Err(HerdError::internal("Herd could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
-        });
-        assert_eq!(failed.unwrap_err().detail(), "Herd could not use the clipboard. Check clipboard access and try Copy API key again.");
+        let failed = copy_key_with(
+            || Ok(Some("synthetic-key-0123".into())),
+            false,
+            |_| {
+                Err(HerdError::internal("Herd could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
+            },
+        );
+        assert_eq!(
+            failed.unwrap_err().detail(),
+            "Herd could not use the clipboard. Check clipboard access and try Copy API key again."
+        );
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -151,11 +201,25 @@ mod tests {
             extensions: Default::default(),
         };
         assert!(!passes_own_key(None, Some(&launch(None))).unwrap());
-        assert!(!passes_own_key(Some("--threads 4"), Some(&launch(Some("--alias example")))).unwrap());
-        assert!(passes_own_key(Some("--api-key synthetic"), Some(&launch(None))).unwrap(), "Settings' option counts");
-        assert!(passes_own_key(None, Some(&launch(Some("--api-key-file /k")))).unwrap(), "the launch's option counts");
-        assert!(passes_own_key(Some("--api-key=synthetic"), None).unwrap(), "without a launch, Settings' alone");
+        assert!(
+            !passes_own_key(Some("--threads 4"), Some(&launch(Some("--alias example")))).unwrap()
+        );
+        assert!(
+            passes_own_key(Some("--api-key synthetic"), Some(&launch(None))).unwrap(),
+            "Settings' option counts"
+        );
+        assert!(
+            passes_own_key(None, Some(&launch(Some("--api-key-file /k")))).unwrap(),
+            "the launch's option counts"
+        );
+        assert!(
+            passes_own_key(Some("--api-key=synthetic"), None).unwrap(),
+            "without a launch, Settings' alone"
+        );
         assert!(!passes_own_key(Some("--alias example"), None).unwrap());
-        assert!(passes_own_key(Some("'unclosed"), None).is_err(), "arguments Start would refuse stay an error");
+        assert!(
+            passes_own_key(Some("'unclosed"), None).is_err(),
+            "arguments Start would refuse stay an error"
+        );
     }
 }

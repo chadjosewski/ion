@@ -1,8 +1,8 @@
 name: CI
 
 # The desktop checks from CLAUDE.md "Testing Strategy", plus clippy, on hosted
-# Windows, Linux and macOS runners. No secrets are used and the token is
-# read-only.
+# Windows, Linux and macOS runners, and the dependency policy checks in a
+# separate Linux job. No secrets are used and the token is read-only.
 
 on:
   pull_request:
@@ -12,10 +12,13 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its older run. Every push to main
-# runs to completion, so each main commit gets its own result.
+# A newer push to a pull request cancels its older run. A push to main gets a
+# group of its own commit: GitHub cancels a pending run when a newer one joins
+# its group, even without cancel-in-progress, so a shared main group could
+# leave a main commit with no result, and release.yml's guard refuses a tag
+# on a commit without a successful run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -29,7 +32,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-latest]
+        # Pinned image labels (SDD-02 FR-1, C-2), so a tag rebuilds on the same
+        # images; macos-26 is Apple Silicon.
+        os: [windows-2025, ubuntu-22.04, macos-26]
     defaults:
       run:
         shell: bash
@@ -50,10 +55,11 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev
 
       # The crate's rust-version; preserved until a toolchain change is verified.
+      # rust-toolchain.toml at the root names the same version and components.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
           toolchain: 1.89.0
-          components: clippy
+          components: clippy, rustfmt
 
       # Only main saves the cache; pull requests restore it without writing
       # their own, which would crowd main's out of the repository cache.
@@ -69,6 +75,11 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+
+      # Formatting needs no build, so it fails fast.
+      - name: cargo fmt --all --check
+        working-directory: desktop
+        run: cargo fmt --all --check
 
       - name: npm ci
         working-directory: desktop
@@ -148,3 +159,53 @@ jobs:
       - name: cargo clippy --locked -p herd-core
         working-directory: desktop
         run: cargo clippy --locked -p herd-core --all-targets -- -D warnings
+
+  # Dependency policy (SDD-02 FR-3, desktop/deny.toml), in its own job so that a
+  # new advisory fails this job without hiding the desktop jobs' build and test
+  # results. Nothing here builds Herd: deny.toml names the three shipped
+  # triples, so one Linux runner checks them all, and npm audit reads only
+  # package-lock.json.
+  policy:
+    name: Dependency policy
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.89.0
+          components: clippy, rustfmt
+
+      # Keeps the cargo-deny binary between runs; only main saves.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # No npm cache: nothing is installed, so there is no cache to save.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Runtime packages only; build tools are not shipped (SDD-02 FR-3).
+      - name: npm audit --omit=dev --audit-level=high
+        working-directory: desktop
+        run: npm audit --omit=dev --audit-level=high
+
+      # 0.21.0 is the newest cargo-deny that builds with Rust 1.89.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny@0.21.0
+
+      - name: cargo deny check advisories bans sources
+        working-directory: desktop
+        run: cargo deny --locked check advisories bans sources
+
+      # Blocking. The four license ids outside the C-4 allowlist that the
+      # shipped graph carries are named exceptions in deny.toml (SDD-02
+      # D-02.15, decided 2026-12-13); any other id, GPL included, fails.
+      - name: cargo deny check licenses
+        working-directory: desktop
+        run: cargo deny --locked check licenses

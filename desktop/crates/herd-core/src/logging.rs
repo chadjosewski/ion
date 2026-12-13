@@ -18,7 +18,10 @@ use tracing_subscriber::fmt::FmtContext;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::{launch_policy::{Provenance, RecordedArgs}, HerdError, HerdResult};
+use crate::{
+    launch_policy::{Provenance, RecordedArgs},
+    HerdError, HerdResult,
+};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -345,7 +348,12 @@ pub(crate) fn launch_arguments(
         .collect();
     let sources = groups
         .iter()
-        .flat_map(|group| group.words.iter().map(|_| provenance_name(group.provenance)))
+        .flat_map(|group| {
+            group
+                .words
+                .iter()
+                .map(|_| provenance_name(group.provenance))
+        })
         .collect();
     emit(Record {
         level: Level::INFO,

@@ -46,7 +46,11 @@ pub struct RecordedArgs {
 impl RecordedArgs {
     /// An argument group with no explanatory note.
     pub fn new(provenance: Provenance, words: Vec<String>) -> Self {
-        RecordedArgs { provenance, words, note: None }
+        RecordedArgs {
+            provenance,
+            words,
+            note: None,
+        }
     }
 }
 
@@ -78,7 +82,11 @@ pub struct RecordedEnv {
 impl RecordedEnv {
     /// A variable entry; the supplied value must already be redacted.
     pub fn new(name: impl Into<String>, action: EnvAction, value: Option<String>) -> Self {
-        RecordedEnv { name: name.into(), action, value }
+        RecordedEnv {
+            name: name.into(),
+            action,
+            value,
+        }
     }
 }
 
@@ -95,7 +103,10 @@ pub struct ConfigFile {
 impl ConfigFile {
     /// A file path with its observed presence.
     pub fn new(path: impl Into<String>, present: bool) -> Self {
-        ConfigFile { path: path.into(), present }
+        ConfigFile {
+            path: path.into(),
+            present,
+        }
     }
 }
 
@@ -118,7 +129,11 @@ impl LaunchRecord {
     /// launch order.
     pub fn argv(&self) -> Vec<String> {
         std::iter::once(self.program.clone())
-            .chain(self.args.iter().flat_map(|group| group.words.iter().cloned()))
+            .chain(
+                self.args
+                    .iter()
+                    .flat_map(|group| group.words.iter().cloned()),
+            )
             .collect()
     }
 
@@ -134,12 +149,19 @@ impl LaunchRecord {
             None => format!("Launch: {program}"),
         }];
         if let Some(preset) = &self.preset {
-            lines.push(format!("Configured values matching preset {}: {}",
-                shown_inline(&preset.name), shown_inline(&preset.fields.join(", "))));
+            lines.push(format!(
+                "Configured values matching preset {}: {}",
+                shown_inline(&preset.name),
+                shown_inline(&preset.fields.join(", "))
+            ));
         }
         for group in &self.args {
             let words: Vec<String> = group.words.iter().map(|word| shown_word(word)).collect();
-            let mut line = format!("Arguments from {}: {}", group.provenance.label(), words.join(" "));
+            let mut line = format!(
+                "Arguments from {}: {}",
+                group.provenance.label(),
+                words.join(" ")
+            );
             if let Some(note) = &group.note {
                 line.push_str(&format!(" ({})", shown_inline(note)));
             }
@@ -155,7 +177,11 @@ impl LaunchRecord {
             });
         }
         for file in &self.config_files {
-            let state = if file.present { "present" } else { "not present" };
+            let state = if file.present {
+                "present"
+            } else {
+                "not present"
+            };
             lines.push(format!("config.ini: {} ({state})", shown_word(&file.path)));
         }
         lines
@@ -169,7 +195,11 @@ impl LaunchRecord {
 /// backslashes are escaped; ordinary path separators remain readable.
 fn shown_word(word: &str) -> String {
     use super::decision::showable;
-    if !word.is_empty() && word.chars().all(|c| c != '"' && !c.is_whitespace() && showable(c)) {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c != '"' && !c.is_whitespace() && showable(c))
+    {
         return word.to_string();
     }
     let mut quoted = String::from("\"");
@@ -177,7 +207,13 @@ fn shown_word(word: &str) -> String {
     while let Some(c) = chars.next() {
         match c {
             '"' => quoted.push_str("\\\""),
-            '\\' if matches!(chars.peek(), None | Some('"' | '\\' | 'n' | 'r' | 't' | '0' | 'u')) => quoted.push_str("\\\\"),
+            '\\' if matches!(
+                chars.peek(),
+                None | Some('"' | '\\' | 'n' | 'r' | 't' | '0' | 'u')
+            ) =>
+            {
+                quoted.push_str("\\\\")
+            }
             c if !showable(c) => quoted.extend(c.escape_default()),
             c => quoted.push(c),
         }
@@ -207,7 +243,10 @@ mod tests {
     #[test]
     fn log_words_preserve_readable_paths_and_unambiguous_boundaries() {
         for (word, shown) in [
-            (r"C:\Program Files\Herd\herd.exe", r#""C:\Program Files\Herd\herd.exe""#),
+            (
+                r"C:\Program Files\Herd\herd.exe",
+                r#""C:\Program Files\Herd\herd.exe""#,
+            ),
             (r"C:\Program Files\", r#""C:\Program Files\\""#),
             (r#"a"b"#, r#""a\"b""#),
             ("a\nb", r#""a\nb""#),

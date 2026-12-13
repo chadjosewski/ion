@@ -5,6 +5,10 @@ description = "Herd's headless server"
 authors = ["Chad Josewski"]
 edition = "2021"
 rust-version = "1.89"
+license-file = "../../../LICENSE"
+repository = "https://github.com/cjosewski/aia-herd"
+homepage = "https://github.com/cjosewski/aia-herd"
+publish = false
 
 [lib]
 name = "herd_daemon"

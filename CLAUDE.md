@@ -1,4 +1,4 @@
-# Herd (formerly Llama Manager)
+# Herd
 
 A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Model size, context capacity and offload settings depend on the machine's RAM and GPU memory; the Linux unified-memory tuning is not a Windows hardware assumption.
 
@@ -8,7 +8,7 @@ A cross-platform local LLM inference server manager supporting Windows (NVIDIA C
 
 When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
 
-Read [AGENTS.md](AGENTS.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS configuration are implemented; their release, real sign-in and installer acceptance checks are not yet complete. Legacy shell notes in [Legacy shell TUIs](docs/legacy-shell-tuis.md) do not establish their completion.
+Read [AGENTS.md](AGENTS.md), [Herd desktop conventions](docs/conventions.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS configuration are implemented; their release, real sign-in and installer acceptance checks are not yet complete. Legacy shell notes in [Legacy shell TUIs](docs/legacy-shell-tuis.md) do not establish their completion.
 
 ## Tech Stack
 

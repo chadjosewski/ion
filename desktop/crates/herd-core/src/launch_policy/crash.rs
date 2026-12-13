@@ -214,9 +214,15 @@ mod tests {
         }
 
         // Every dated file: a record written after UTC midnight starts a second one.
-        let mut paths: Vec<_> = fs::read_dir(logs).unwrap().map(|entry| entry.unwrap().path()).collect();
+        let mut paths: Vec<_> = fs::read_dir(logs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
         paths.sort();
-        let output: String = paths.iter().map(|path| fs::read_to_string(path).unwrap()).collect();
+        let output: String = paths
+            .iter()
+            .map(|path| fs::read_to_string(path).unwrap())
+            .collect();
         for forbidden in [
             PROVIDER,
             "provider-secret-canary",

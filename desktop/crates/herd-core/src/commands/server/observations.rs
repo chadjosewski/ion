@@ -66,11 +66,23 @@ pub async fn get_request_observations(
             (current.config.host.clone(), current.config.port)
         };
         #[cfg(windows)]
-        let reply =
-            super::windows_probe::observe_slots(&state.data_root, &host, port, state.server.clone(), server_id).await;
+        let reply = super::windows_probe::observe_slots(
+            &state.data_root,
+            &host,
+            port,
+            state.server.clone(),
+            server_id,
+        )
+        .await;
         #[cfg(target_os = "linux")]
-        let reply =
-            super::linux_probe::observe_slots(&state.data_root, &host, port, state.server.clone(), server_id).await;
+        let reply = super::linux_probe::observe_slots(
+            &state.data_root,
+            &host,
+            port,
+            state.server.clone(),
+            server_id,
+        )
+        .await;
         let Some(reply) = reply.filter(|reply| reply.status == 200) else {
             return Ok(unavailable(server_id));
         };

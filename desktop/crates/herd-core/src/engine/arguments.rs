@@ -19,15 +19,18 @@ pub(crate) fn parse_extra_args(value: &str, source: &str) -> HerdResult<Vec<Stri
 pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
     let words = split_words(value).ok_or_else(|| {
         if cfg!(unix) {
-            "have an unclosed quote or a trailing backslash. Close the quote or correct the escape.".to_string()
+            "have an unclosed quote or a trailing backslash. Close the quote or correct the escape."
+                .to_string()
         } else {
             "have an unclosed quote. Close it before retrying.".to_string()
         }
     })?;
     if bare_json(value).is_some() {
-        return Err("have JSON outside single quotes, so its double quotes would be removed. \
+        return Err(
+            "have JSON outside single quotes, so its double quotes would be removed. \
              Wrap it in single quotes, e.g. '{\"enable_thinking\":false}'."
-            .into());
+                .into(),
+        );
     }
     if let Some(flag) = words.iter().find_map(|w| managed_flag(w)) {
         return Err(format!(

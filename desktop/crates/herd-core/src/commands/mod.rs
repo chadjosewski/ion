@@ -1,7 +1,7 @@
 pub mod chat_key;
 pub mod doctor;
-pub mod models;
 pub(crate) mod model_memory;
+pub mod models;
 pub mod policy;
 pub mod presets;
 pub mod server;

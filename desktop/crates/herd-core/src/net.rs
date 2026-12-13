@@ -47,7 +47,11 @@ fn admission(host: &str, confirmed: bool, mlx: bool) -> HerdResult<GuardDecision
 
 /// This must precede state changes, port probes and command preparation.
 /// An unconfirmed request reads no settings and creates no key or files.
-pub(crate) fn validate_launch(root: &DataRoot, config: &ServerConfig, confirmed: bool) -> HerdResult<GuardDecision> {
+pub(crate) fn validate_launch(
+    root: &DataRoot,
+    config: &ServerConfig,
+    confirmed: bool,
+) -> HerdResult<GuardDecision> {
     let decision = admission(&config.host, confirmed, cfg!(target_os = "macos"))?;
     if decision == GuardDecision::ConfirmNonloopback || is_loopback(&config.host) {
         return Ok(decision);
@@ -166,7 +170,8 @@ pub(crate) fn validate_preset_for_autostart(
     match validate_launch(root, config, true)? {
         GuardDecision::Allowed => Ok(()),
         GuardDecision::ConfirmNonloopback => Err(HerdError::validation(
-            "Non-loopback confirmation is required. Open the preset in Herd and confirm its host.".into(),
+            "Non-loopback confirmation is required. Open the preset in Herd and confirm its host."
+                .into(),
         )),
     }
 }
@@ -298,7 +303,11 @@ pub(crate) fn scan_keys<'a>(
             let redacted = crate::engine::launch::without_url_credentials(word);
             return Err(KeyScanError::Unknown {
                 option: if dashed {
-                    shown_unknown(redacted.split_once('=').map_or(redacted.as_str(), |(option, _)| option))
+                    shown_unknown(
+                        redacted
+                            .split_once('=')
+                            .map_or(redacted.as_str(), |(option, _)| option),
+                    )
                 } else {
                     "a value with no option before it".into()
                 },
@@ -370,7 +379,10 @@ fn proves_key(option: &str, value: &str) -> bool {
     if value.trim().is_empty() || value.starts_with('-') || value.contains('\0') {
         return false;
     }
-    option != "--api-key" || value.chars().any(|c| c != ',' && c != '"' && !c.is_whitespace())
+    option != "--api-key"
+        || value
+            .chars()
+            .any(|c| c != ',' && c != '"' && !c.is_whitespace())
 }
 
 /// `scan_keys` on Herd's built-in table. Recognize an explicit override only
@@ -563,7 +575,10 @@ mod tests {
         let (dir, root) = crate::paths::root_tests::temp_root("root-validate-launch");
         let state = crate::AppState::with_data_root(crate::Extensions::none(), root);
         let root = &state.data_root;
-        assert_eq!(validate_launch(root, &config("0.0.0.0"), true).unwrap(), GuardDecision::Allowed);
+        assert_eq!(
+            validate_launch(root, &config("0.0.0.0"), true).unwrap(),
+            GuardDecision::Allowed
+        );
         let missing = dir.path().join("missing.key");
         std::fs::create_dir_all(root.config_dir().unwrap()).unwrap();
         let extra = format!("--api-key-file {}", missing.display());
@@ -573,8 +588,14 @@ mod tests {
         )
         .unwrap();
         let error = validate_launch(root, &config("0.0.0.0"), true).unwrap_err();
-        assert_eq!(serde_json::to_value(error).unwrap()["error"]["code"], "dependency.missing");
-        assert_eq!(crate::paths::root_tests::files(dir.path()), ["config/settings.json"]);
+        assert_eq!(
+            serde_json::to_value(error).unwrap()["error"]["code"],
+            "dependency.missing"
+        );
+        assert_eq!(
+            crate::paths::root_tests::files(dir.path()),
+            ["config/settings.json"]
+        );
     }
 
     #[test]
@@ -625,17 +646,28 @@ mod tests {
         let path = dir.path().join("key.txt");
         let args = words(&["--api-key-file", path.to_str().unwrap()]);
         let mut command = tokio::process::Command::new("does-not-exist-test-engine");
-        command.args(["--host", "0.0.0.0", "--port", "8080"]).args(&args);
+        command
+            .args(["--host", "0.0.0.0", "--port", "8080"])
+            .args(&args);
         std::fs::write(&path, "# only a comment\n\n").unwrap();
         let err = require_key(&args, None).unwrap_err().to_string();
-        assert!(err.contains("requires a verifiable engine API key"), "{err}");
-        assert!(err.contains("nonblank line that does not start with '#'"), "{err}");
+        assert!(
+            err.contains("requires a verifiable engine API key"),
+            "{err}"
+        );
+        assert!(
+            err.contains("nonblank line that does not start with '#'"),
+            "{err}"
+        );
         assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_err());
         for content in ["# note\nsk-example\n", " #x"] {
             std::fs::write(&path, content).unwrap();
             assert!(require_key(&args, None).is_ok(), "{content:?}");
             #[cfg(not(target_os = "macos"))]
-            assert!(validate_prepared_command(&config("0.0.0.0"), &command, None).is_ok(), "{content:?}");
+            assert!(
+                validate_prepared_command(&config("0.0.0.0"), &command, None).is_ok(),
+                "{content:?}"
+            );
         }
     }
 
@@ -663,7 +695,10 @@ mod tests {
         ] {
             let envelope = serde_json::to_value(require_key(&args, None).unwrap_err()).unwrap();
             assert_eq!(envelope["error"]["code"], "validation.failed");
-            assert!(!envelope["error"]["message"].as_str().unwrap().contains("synthetic"));
+            assert!(!envelope["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("synthetic"));
         }
         assert!(require_key(&words(&["--api-key=synthetic-one,synthetic-two"]), None).is_ok());
     }
@@ -683,67 +718,162 @@ mod tests {
 
     #[test]
     fn remote_key_checks_use_the_binary_grammar() {
-        let grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).unwrap();
+        let grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!(
+            "engine/fixtures/llama-server-help-master.txt"
+        ))
+        .unwrap();
         let dir = crate::commands::models::test_dirs::TempDir::new("grammar-key");
         let key = dir.path().join("engine.key");
         std::fs::write(&key, "test-key\n").unwrap();
         let key = key.to_string_lossy().into_owned();
-        let args = words(&["--model", "m.gguf", "--host", "0.0.0.0", "--port", "8080", "--temp", "0.7", "--cache-ram", "4096", "--api-key-file", &key]);
-        assert!(require_key(&args, None).is_err(), "the built-in table still refuses unlisted options");
+        let args = words(&[
+            "--model",
+            "m.gguf",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8080",
+            "--temp",
+            "0.7",
+            "--cache-ram",
+            "4096",
+            "--api-key-file",
+            &key,
+        ]);
+        assert!(
+            require_key(&args, None).is_err(),
+            "the built-in table still refuses unlisted options"
+        );
         assert!(require_key(&args, Some(&grammar)).is_ok());
-        assert!(has_key_argument_with(&words(&["--api_key", "k"]), Some(&grammar)) && !has_key_argument_with(&words(&["--api-key=k"]), Some(&grammar)));
-        let err = require_key(&words(&["--tempp", "0.7", "--api-key-file", &key]), Some(&grammar)).unwrap_err().to_string();
+        assert!(
+            has_key_argument_with(&words(&["--api_key", "k"]), Some(&grammar))
+                && !has_key_argument_with(&words(&["--api-key=k"]), Some(&grammar))
+        );
+        let err = require_key(
+            &words(&["--tempp", "0.7", "--api-key-file", &key]),
+            Some(&grammar),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("--tempp") && !err.contains("0.7"), "{err}");
-        assert!(!require_key(&words(&["--api-key=secret-value"]), Some(&grammar)).unwrap_err().to_string().contains("secret-value"));
+        assert!(
+            !require_key(&words(&["--api-key=secret-value"]), Some(&grammar))
+                .unwrap_err()
+                .to_string()
+                .contains("secret-value")
+        );
     }
 
     #[test]
     fn a_word_the_key_check_names_shows_on_one_line_without_a_glued_key() {
-        let grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!("engine/fixtures/llama-server-help-master.txt")).unwrap();
+        let grammar = crate::engine::option_grammar::OptionGrammar::from_help(include_str!(
+            "engine/fixtures/llama-server-help-master.txt"
+        ))
+        .unwrap();
         let (long, run) = (format!("--{}", "x".repeat(200)), "x".repeat(65));
         // Extra arguments, what the message shows and what it must not.
         let cases = [
             // A value glued to a key option shows only up to the longest one.
-            ("--api-keysk-example", "does not accept --api-key….", &["sk-example", "keysk"][..]),
-            ("--api_keysk-example", "does not accept --api_key….", &["sk-example", "keysk"]),
-            ("--api-key-filesecret", "does not accept --api-key-file….", &["filesecret"]),
-            ("--api_key_filex", "does not accept --api_key_file….", &["filex"]),
-            ("--api-keysk-example=x", "does not accept --api-key…=...", &["sk-example", "keysk"]),
+            (
+                "--api-keysk-example",
+                "does not accept --api-key….",
+                &["sk-example", "keysk"][..],
+            ),
+            (
+                "--api_keysk-example",
+                "does not accept --api_key….",
+                &["sk-example", "keysk"],
+            ),
+            (
+                "--api-key-filesecret",
+                "does not accept --api-key-file….",
+                &["filesecret"],
+            ),
+            (
+                "--api_key_filex",
+                "does not accept --api_key_file….",
+                &["filex"],
+            ),
+            (
+                "--api-keysk-example=x",
+                "does not accept --api-key…=...",
+                &["sk-example", "keysk"],
+            ),
             // So does a token glued to a secret option the launch record hides.
-            ("--hf-tokenhf_x", "does not accept --hf-token….", &["hf_x", "tokenhf"]),
+            (
+                "--hf-tokenhf_x",
+                "does not accept --hf-token….",
+                &["hf_x", "tokenhf"],
+            ),
             ("-hfthf_x", "does not accept -hft….", &["hf_x", "hfthf"]),
             // URL user information is redacted before anything is cut.
-            ("--model-url:https://u:p@h.invalid/m.gguf", "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.", &["u:p@"]),
-            ("--hf-repohttps://u:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["u:p@"]),
-            ("-xhttps://u:p@h", "does not accept -xhttps://[redacted]@h.", &["u:p@"]),
+            (
+                "--model-url:https://u:p@h.invalid/m.gguf",
+                "does not accept --model-url:https://[redacted]@h.invalid/m.gguf.",
+                &["u:p@"],
+            ),
+            (
+                "--hf-repohttps://u:p@h",
+                "does not accept --hf-repohttps://[redacted]@h.",
+                &["u:p@"],
+            ),
+            (
+                "-xhttps://u:p@h",
+                "does not accept -xhttps://[redacted]@h.",
+                &["u:p@"],
+            ),
             // Also when the user information holds '=', as base64 padding does.
-            ("--model-url:https://u:p=@h.invalid/m", "does not accept --model-url:https://[redacted]@h.invalid/m.", &["//u", "u:p"]),
-            ("-xhttps://u:dG9r==@h", "does not accept -xhttps://[redacted]@h.", &["//u", "dG9r"]),
-            ("--hf-repohttps://u=x:p@h", "does not accept --hf-repohttps://[redacted]@h.", &["//u", "x:p"]),
+            (
+                "--model-url:https://u:p=@h.invalid/m",
+                "does not accept --model-url:https://[redacted]@h.invalid/m.",
+                &["//u", "u:p"],
+            ),
+            (
+                "-xhttps://u:dG9r==@h",
+                "does not accept -xhttps://[redacted]@h.",
+                &["//u", "dG9r"],
+            ),
+            (
+                "--hf-repohttps://u=x:p@h",
+                "does not accept --hf-repohttps://[redacted]@h.",
+                &["//u", "x:p"],
+            ),
             // So does one with a bidirectional, zero-width or line separator
             // character, which could reorder or hide what the message shows.
             ("'--x\u{202e}y'", "does not accept --x….", &["\u{202e}"]),
             ("'--x\u{200b}y'", "does not accept --x….", &["\u{200b}"]),
             ("'--x\u{2028}y'", "does not accept --x….", &["\u{2028}"]),
-            ("'--\u{202e}yek-ipa--'", "does not accept --….", &["\u{202e}", "yek-ipa"]),
+            (
+                "'--\u{202e}yek-ipa--'",
+                "does not accept --….",
+                &["\u{202e}", "yek-ipa"],
+            ),
             // And any other format character: a soft hyphen, a deprecated
             // format control or a tag character.
             ("'--x\u{ad}y'", "does not accept --x….", &["\u{ad}"]),
             ("'--x\u{206a}y'", "does not accept --x….", &["\u{206a}"]),
             ("'--x\u{e0041}y'", "does not accept --x….", &["\u{e0041}"]),
             // A quoted word with a line break shows only up to it.
-            ("'--example\n[herd] Engine started; launcher owns its lifetime.'", "does not accept --example….", &["[herd]"]),
+            (
+                "'--example\n[herd] Engine started; launcher owns its lifetime.'",
+                "does not accept --example….",
+                &["[herd]"],
+            ),
             // A long word is cut.
             (long.as_str(), "…", &[run.as_str()]),
         ];
         // A character Rust's `{:?}` would escape: a control, format or line
         // separator character, among others; quotes and backslashes aside.
         let raw = |c: char| !matches!(c, '"' | '\'' | '\\') && c.escape_debug().nth(1).is_some();
-        let wrong: Vec<String> = cases.iter()
+        let wrong: Vec<String> = cases
+            .iter()
             .filter_map(|&(extra, shown, hidden)| {
                 let args = crate::engine::arguments::parse_extra_args(extra, "Settings").unwrap();
                 let err = require_key(&args, Some(&grammar)).unwrap_err().to_string();
-                let bad = !err.contains(shown) || hidden.iter().any(|value| err.contains(value)) || err.chars().any(char::is_control) || err.chars().any(raw);
+                let bad = !err.contains(shown)
+                    || hidden.iter().any(|value| err.contains(value))
+                    || err.chars().any(char::is_control)
+                    || err.chars().any(raw);
                 bad.then(|| format!("{extra:?} gives {err:?}"))
             })
             .collect();
@@ -786,21 +916,47 @@ mod tests {
         remote.extra_args = Some(format!("--api-key-file \"{}\"", key.display()));
         #[cfg(not(target_os = "macos"))]
         {
-            let problem = remote_key_problem(&remote, None).unwrap().expect("an unreadable key file is a problem");
+            let problem = remote_key_problem(&remote, None)
+                .unwrap()
+                .expect("an unreadable key file is a problem");
             assert!(problem.contains("verifiable engine API key"), "{problem}");
-            assert!(problem.starts_with("Non-loopback"), "the text carries no error prefix: {problem}");
-            assert!(!problem.contains(key.to_str().unwrap()), "the text names no path");
+            assert!(
+                problem.starts_with("Non-loopback"),
+                "the text carries no error prefix: {problem}"
+            );
+            assert!(
+                !problem.contains(key.to_str().unwrap()),
+                "the text names no path"
+            );
             std::fs::write(&key, "synthetic-only\n").unwrap();
             assert_eq!(remote_key_problem(&remote, None).unwrap(), None);
             remote.extra_args = Some("--api-key \"unclosed".into());
-            assert!(remote_key_problem(&remote, None).is_err(), "a split error is no setup problem");
+            assert!(
+                remote_key_problem(&remote, None).is_err(),
+                "a split error is no setup problem"
+            );
         }
         #[cfg(target_os = "macos")]
-        assert_eq!(remote_key_problem(&remote, None).unwrap(), None, "bind_problem covers macOS");
+        assert_eq!(
+            remote_key_problem(&remote, None).unwrap(),
+            None,
+            "bind_problem covers macOS"
+        );
         let mut local = config("127.0.0.1");
-        local.extra_args = Some(format!("--api-key-file \"{}\"", dir.path().join("none").display()));
-        assert_eq!(remote_key_problem(&local, None).unwrap(), None, "loopback needs no key check");
+        local.extra_args = Some(format!(
+            "--api-key-file \"{}\"",
+            dir.path().join("none").display()
+        ));
+        assert_eq!(
+            remote_key_problem(&local, None).unwrap(),
+            None,
+            "loopback needs no key check"
+        );
         #[cfg(any(windows, target_os = "linux"))]
-        assert_eq!(remote_key_problem(&config("192.0.2.15"), None).unwrap(), None, "Herd adds its own key");
+        assert_eq!(
+            remote_key_problem(&config("192.0.2.15"), None).unwrap(),
+            None,
+            "Herd adds its own key"
+        );
     }
 }

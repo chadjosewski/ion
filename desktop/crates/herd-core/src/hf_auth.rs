@@ -28,9 +28,9 @@ struct Inputs {
 }
 
 fn lock() -> HerdResult<MutexGuard<'static, ()>> {
-    AUTH_LOCK
-        .lock()
-        .map_err(|_| HerdError::internal("Hugging Face credential storage is unavailable. Restart Herd.".into()))
+    AUTH_LOCK.lock().map_err(|_| {
+        HerdError::internal("Hugging Face credential storage is unavailable. Restart Herd.".into())
+    })
 }
 
 fn token_value(raw: &str) -> HerdResult<String> {
@@ -47,16 +47,15 @@ fn token_value(raw: &str) -> HerdResult<String> {
 
 fn inputs(env: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> HerdResult<Inputs> {
     let nonempty = |name| env(name).filter(|v| !v.is_empty());
-    let no_home = || HerdError::internal(
+    let no_home = || {
+        HerdError::internal(
         "Cannot resolve the home directory for Hugging Face token storage. Set HF_TOKEN_PATH and restart Herd.".into()
-    );
+    )
+    };
     let expand = |value: OsString| -> HerdResult<PathBuf> {
         let path = PathBuf::from(value);
         if let Ok(rest) = path.strip_prefix("~") {
-            Ok(home
-                .as_ref()
-                .ok_or_else(no_home)?
-                .join(rest))
+            Ok(home.as_ref().ok_or_else(no_home)?.join(rest))
         } else {
             Ok(path)
         }
@@ -68,15 +67,16 @@ fn inputs(env: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> Herd
     } else if let Some(path) = nonempty("XDG_CACHE_HOME") {
         expand(path)?.join("huggingface/token")
     } else {
-        home.ok_or_else(no_home)?
-            .join(".cache/huggingface/token")
+        home.ok_or_else(no_home)?.join(".cache/huggingface/token")
     };
     let mut environment = None;
     for name in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"] {
         if let Some(value) = nonempty(name) {
-            let invalid_env = || HerdError::validation(format!(
+            let invalid_env = || {
+                HerdError::validation(format!(
                 "{name} is not a valid Hugging Face token. Update or remove that environment variable and restart Herd. A token saved in Settings cannot override it."
-            ));
+            ))
+            };
             let raw = value.to_str().ok_or_else(invalid_env)?;
             if !raw.trim().is_empty() {
                 let token = token_value(raw).map_err(|_| invalid_env())?;
@@ -103,9 +103,12 @@ fn resolve(input: &Inputs) -> HerdResult<Option<String>> {
     }
     match fs::read_to_string(&input.token_path) {
         Ok(raw) if raw.trim().is_empty() => Ok(None),
-        Ok(raw) => token_value(&raw).map(Some).map_err(|_| HerdError::validation(format!(
-            "The Hugging Face token file {} contains an invalid token. Replace it in Settings.", input.token_path.display()
-        ))),
+        Ok(raw) => token_value(&raw).map(Some).map_err(|_| {
+            HerdError::validation(format!(
+                "The Hugging Face token file {} contains an invalid token. Replace it in Settings.",
+                input.token_path.display()
+            ))
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(HerdError::io(&input.token_path, e)),
     }
@@ -194,9 +197,12 @@ fn write_private_with_cleanup(
             Err(e) => return Err(HerdError::io(&temp, e)),
         }
     }
-    let (temp, mut file) = created.ok_or_else(|| HerdError::internal(format!(
-        "Cannot create a temporary Hugging Face token file in {}. Check access and try again.", parent.display()
-    )))?;
+    let (temp, mut file) = created.ok_or_else(|| {
+        HerdError::internal(format!(
+            "Cannot create a temporary Hugging Face token file in {}. Check access and try again.",
+            parent.display()
+        ))
+    })?;
     // On Windows the file inherits its destination directory's ACL. No claim
     // of owner-only access is made for user-selected or shared cache folders.
     let written = file
@@ -231,15 +237,22 @@ mod tests {
         let mut retained = None;
         let error = write_private_with_cleanup(&target, token, |temp| {
             retained = Some(temp.to_path_buf());
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture cleanup access denied"))
-        }).unwrap_err();
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "fixture cleanup access denied",
+            ))
+        })
+        .unwrap_err();
 
         let retained = retained.unwrap();
         assert!(retained.is_file());
         let message = error.detail();
         assert!(message.contains(&*target.to_string_lossy()), "{message}");
         assert!(message.contains(&*retained.to_string_lossy()), "{message}");
-        assert!(message.contains("fixture cleanup access denied"), "{message}");
+        assert!(
+            message.contains("fixture cleanup access denied"),
+            "{message}"
+        );
         let payload = serde_json::to_value(&error).unwrap();
         assert_eq!(payload["error"]["code"], "internal", "{payload}");
         assert_eq!(payload["error"]["retryable"], false, "{payload}");
@@ -371,7 +384,10 @@ mod tests {
         ] {
             let payload = serde_json::to_value(token_value(raw).unwrap_err()).unwrap();
             assert_eq!(payload["error"]["code"], "validation.failed");
-            assert!(payload["error"]["message"].as_str().unwrap().contains("Settings"));
+            assert!(payload["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Settings"));
             if raw.len() > 5 {
                 assert!(!payload.to_string().contains(raw));
             }
@@ -380,10 +396,15 @@ mod tests {
         let input = fixture_inputs(dir.path(), &[]);
         fs::create_dir_all(&input.token_path).unwrap();
         let error = resolve(&input).unwrap_err();
-        assert!(error.detail().contains(&*input.token_path.to_string_lossy()));
+        assert!(error
+            .detail()
+            .contains(&*input.token_path.to_string_lossy()));
         let payload = serde_json::to_value(error).unwrap();
         assert_eq!(payload["error"]["code"], "internal");
-        assert_eq!(payload["error"]["details"]["path"], input.token_path.to_string_lossy().as_ref());
+        assert_eq!(
+            payload["error"]["details"]["path"],
+            input.token_path.to_string_lossy().as_ref()
+        );
         let result = inputs(
             |name| (name == "HF_TOKEN").then(|| OsString::from("invalid-secret-fixture")),
             Some(dir.path().to_path_buf()),

@@ -89,7 +89,12 @@ pub async fn run_doctor_checks(state: crate::AppState) -> HerdResult<DoctorRepor
             ))
         })?;
 
-    let server = check_server(&state.data_root, app_settings.as_ref(), state.server.clone()).await;
+    let server = check_server(
+        &state.data_root,
+        app_settings.as_ref(),
+        state.server.clone(),
+    )
+    .await;
     Ok(doctor_report(
         storage,
         hardware,
@@ -551,7 +556,10 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
 // ========================================================================
 
 #[cfg(target_os = "macos")]
-fn check_dependencies(root: &DataRoot, _app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(
+    root: &DataRoot,
+    _app_settings: Option<&settings::Settings>,
+) -> Vec<CheckResult> {
     use std::path::Path;
 
     let mut checks = Vec::new();
@@ -627,7 +635,10 @@ fn check_dependencies(root: &DataRoot, _app_settings: Option<&settings::Settings
 }
 
 #[cfg(target_os = "linux")]
-fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(
+    root: &DataRoot,
+    app_settings: Option<&settings::Settings>,
+) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     // dnf
@@ -663,7 +674,10 @@ fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>
 }
 
 #[cfg(windows)]
-fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(
+    root: &DataRoot,
+    app_settings: Option<&settings::Settings>,
+) -> Vec<CheckResult> {
     match app_settings {
         Some(settings) => windows_engine::checks(root, settings),
         None => vec![unavailable_settings_check(
@@ -674,9 +688,15 @@ fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn check_dependencies(root: &DataRoot, app_settings: Option<&settings::Settings>) -> Vec<CheckResult> {
+fn check_dependencies(
+    root: &DataRoot,
+    app_settings: Option<&settings::Settings>,
+) -> Vec<CheckResult> {
     match app_settings {
-        Some(settings) => vec![llama_server_check(settings, &resolve_server(root, settings))],
+        Some(settings) => vec![llama_server_check(
+            settings,
+            &resolve_server(root, settings),
+        )],
         None => vec![unavailable_settings_check(
             "configured_engine",
             "Configured llama-server",
@@ -1627,18 +1647,33 @@ mod tests {
             let mutex = paths::storage_mutex();
             let root = crate::paths::root_tests::fixed(&dir);
             let (settings, rows) =
-                inspect_storage_with(mutex, &root, || Ok(Some(configured)), inspect_stores_at).unwrap();
-            assert!(mutex.try_lock().is_ok(), "Doctor released the storage mutex");
+                inspect_storage_with(mutex, &root, || Ok(Some(configured)), inspect_stores_at)
+                    .unwrap();
+            assert!(
+                mutex.try_lock().is_ok(),
+                "Doctor released the storage mutex"
+            );
             assert_eq!(settings.is_some(), store == "presets");
             let report = doctor_report(
                 rows,
-                vec![check("cpu", "CPU", true, CheckStatus::Pass, "Detected".into(), "")],
+                vec![check(
+                    "cpu",
+                    "CPU",
+                    true,
+                    CheckStatus::Pass,
+                    "Detected".into(),
+                    "",
+                )],
                 vec![],
                 vec![],
                 vec![],
             );
             assert_eq!(report.fail_count, 1);
-            let checks: Vec<_> = report.sections.into_iter().flat_map(|section| section.checks).collect();
+            let checks: Vec<_> = report
+                .sections
+                .into_iter()
+                .flat_map(|section| section.checks)
+                .collect();
             assert!(checks.iter().any(|row| row.id == "cpu"));
             let row = store_row(&checks, &format!("{store}_store"));
             assert!(row.detail.contains(&active.display().to_string()));
@@ -1664,7 +1699,10 @@ mod tests {
             let before = fixture.entries();
             let _forks = crate::commands::server::FORKS.blocking_read();
             let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "commands::doctor::tests::fr11_doctor_refuses_each_fifo_and_continues"])
+                .args([
+                    "--exact",
+                    "commands::doctor::tests::fr11_doctor_refuses_each_fifo_and_continues",
+                ])
                 .env(DIR, &fixture.0)
                 .env(STORE, store)
                 .spawn()
@@ -2578,11 +2616,20 @@ mod tests {
         let stored = r"D:\e\llama-server.exe";
         let in_effect = r"D:\f\llama-server.exe";
         let other = unused_engine_path_check(stored, Some(in_effect));
-        assert_eq!((other.id.as_str(), other.status), ("engine_path_unused", CheckStatus::Warn));
+        assert_eq!(
+            (other.id.as_str(), other.status),
+            ("engine_path_unused", CheckStatus::Warn)
+        );
         assert!(other.detail.contains(stored));
         let hint = other.hint.unwrap();
-        assert!(hint.contains(in_effect) && hint.contains("Use this path"), "{hint}");
-        assert!(hint.contains("Forget stored path") && hint.contains("Settings → Paths"), "{hint}");
+        assert!(
+            hint.contains(in_effect) && hint.contains("Use this path"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("Forget stored path") && hint.contains("Settings → Paths"),
+            "{hint}"
+        );
         let none = unused_engine_path_check(stored, None);
         assert_eq!(none.status, CheckStatus::Warn);
         assert!(none.hint.unwrap().contains("no engine path"));
@@ -2591,19 +2638,23 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn doctor_adds_the_stored_engine_path_line_only_when_one_is_unused() {
-        let existing = || vec![CheckResult {
-            id: "llama_server".into(),
-            label: "llama-server".into(),
-            status: CheckStatus::Pass,
-            detail: String::new(),
-            hint: None,
-        }];
+        let existing = || {
+            vec![CheckResult {
+                id: "llama_server".into(),
+                label: "llama-server".into(),
+                status: CheckStatus::Pass,
+                detail: String::new(),
+                hint: None,
+            }]
+        };
         let stored = r"D:\e\llama-server.exe";
         let in_effect = r"D:\f\llama-server.exe";
         let with = with_unused_engine_path(existing(), Some(stored), Some(in_effect));
         let ids: Vec<&str> = with.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["llama_server", "engine_path_unused"]);
-        assert!(with[1].detail.contains(stored) && with[1].hint.as_deref().unwrap().contains(in_effect));
+        assert!(
+            with[1].detail.contains(stored) && with[1].hint.as_deref().unwrap().contains(in_effect)
+        );
         let without = with_unused_engine_path(existing(), None, Some(in_effect));
         let ids: Vec<&str> = without.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["llama_server"]);

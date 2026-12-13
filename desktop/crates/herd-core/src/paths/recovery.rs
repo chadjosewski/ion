@@ -143,7 +143,9 @@ fn recover_with(
     // Verify what was actually moved before publishing the replacement.
     let verified = read_regular(&archive).and_then(|(bytes, permissions)| {
         if bytes != observed {
-            return Err(HerdError::conflict("The archived file changed during recovery.".into()));
+            return Err(HerdError::conflict(
+                "The archived file changed during recovery.".into(),
+            ));
         }
         require_writable(path, &permissions)?;
         Ok(permissions)
@@ -427,11 +429,16 @@ mod tests {
         fs::set_permissions(&fixture.active, fs::Permissions::from_mode(0o444)).unwrap();
         let result = fixture.recover_using(|_, _| panic!("read-only recovery must not rename"));
         let error = result.unwrap_err();
-        assert!(error.detail().contains(&fixture.active.display().to_string()));
+        assert!(error
+            .detail()
+            .contains(&fixture.active.display().to_string()));
         assert!(error.detail().contains("read-only"));
         assert!(error.detail().contains("manually"));
         assert_eq!(fs::read(&fixture.active).unwrap(), OBSERVED);
-        assert_eq!(fs::metadata(&fixture.active).unwrap().permissions().mode() & 0o777, 0o444);
+        assert_eq!(
+            fs::metadata(&fixture.active).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
         fixture.expect_entries(1);
     }
 
@@ -449,17 +456,29 @@ mod tests {
             let archive = dir.join(format!("store.json.corrupt-{STAMP}"));
             // The test child runs only this fixture. Keep the parent's umask untouched.
             let previous_umask = unsafe { libc::umask(0) };
-            let result = recover_with(&active, OBSERVED, REPLACEMENT, STAMP, |source, destination| {
-                if destination == active {
-                    let mode = fs::metadata(source)?.permissions().mode() & 0o777;
-                    assert_eq!(mode, 0o600, "the temporary file is protected before publication");
-                }
-                rename_noreplace(source, destination)
-            });
+            let result = recover_with(
+                &active,
+                OBSERVED,
+                REPLACEMENT,
+                STAMP,
+                |source, destination| {
+                    if destination == active {
+                        let mode = fs::metadata(source)?.permissions().mode() & 0o777;
+                        assert_eq!(
+                            mode, 0o600,
+                            "the temporary file is protected before publication"
+                        );
+                    }
+                    rename_noreplace(source, destination)
+                },
+            );
             unsafe { libc::umask(previous_umask) };
             assert_eq!(result.unwrap(), archive);
             for (path, expected) in [(active, REPLACEMENT), (archive, OBSERVED)] {
-                assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
                 assert_eq!(fs::read(path).unwrap(), expected);
             }
             return;
