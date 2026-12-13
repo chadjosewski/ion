@@ -180,13 +180,17 @@ Macs are not supported.
 MLX runs from a Python virtual environment that you create once.
 
 1. Check that `python3 --version` prints Python 3.10 or later. If macOS
-   offers to install the command line developer tools, accept.
+   offers to install the command line developer tools, accept. The tools'
+   `python3` is 3.9 on recent macOS releases; if yours is older than 3.10,
+   install Python 3.12 or later from [python.org](https://www.python.org/downloads/macos/)
+   or Homebrew (`brew install python@3.12`), open a new Terminal window and
+   check again.
 2. Create the environment and install `mlx-lm` at the version the smoke test
-   records (v0.1.0: _pending smoke test_):
+   records (v0.1.0: `0.31.2`):
 
    ```bash
    python3 -m venv ~/.herd/mlx-venv
-   ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==<version>'
+   ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==0.31.2'
    ```
 
 3. Herd uses `~/.herd/mlx-venv` while **Settings → Paths → Python venv
@@ -258,9 +262,16 @@ Build llama.cpp `b12110` from source. On Fedora:
 sudo dnf install git cmake ninja-build gcc-c++ vulkan-headers vulkan-loader-devel \
   spirv-headers-devel glslang glslc openssl-devel mesa-vulkan-drivers vulkan-tools
 git clone --branch b12110 --depth 1 https://github.com/ggml-org/llama.cpp ~/llama.cpp
-cmake -S ~/llama.cpp -B ~/llama.cpp/build -G Ninja -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake -S ~/llama.cpp -B ~/llama.cpp/build -G Ninja -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release \
+  -DLLAMA_BUILD_NUMBER=12110
 cmake --build ~/llama.cpp/build --target llama-server
 ```
+
+`-DLLAMA_BUILD_NUMBER=12110` is needed because the clone above is shallow:
+llama.cpp counts commits for its build number, and the build downloads the
+web chat page for that number. Without it the build stops at
+"Provisioning UI assets". `llama-server --version` then prints
+`build 12110`.
 
 On Debian and Ubuntu, install the equivalent packages (a compiler, CMake,
 Ninja, the Vulkan and SPIR-V headers, `glslc` and the OpenSSL headers) and
@@ -337,9 +348,10 @@ variable takes precedence over the file. See
 At run time Herd connects to loopback and to the hosts your own actions name.
 For an egress allowlist:
 
-- Model downloads you start: `huggingface.co` and the download hosts it
-  redirects to. The v0.1.0 smoke test records the exact hosts:
-  _pending smoke test_.
+- Model downloads you start: `huggingface.co` and the Hugging Face download
+  host it redirects each file to, under `hf.co`. In the v0.1.0 smoke test a
+  public model came from `us.aws.cdn.hf.co`; the host depends on your region
+  and the repository, so allow `*.hf.co` rather than one name.
 - The Windows installer may fetch the WebView2 runtime from Microsoft.
 - Setting up the engine (above) uses GitHub and, on macOS, PyPI; Herd itself
   does not.
