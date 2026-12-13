@@ -628,7 +628,7 @@ fn check_dependencies(
         } else {
             "Not detected".into()
         },
-        "Activate venv and run: pip install mlx mlx-lm",
+        "Install the versions docs/install.md names into this environment: pip install 'mlx-lm==0.31.2' 'mlx==0.31.1'",
     ));
 
     checks
