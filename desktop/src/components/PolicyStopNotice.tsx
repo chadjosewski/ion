@@ -1,12 +1,12 @@
 import type { JSX } from "react";
 import type { PolicyStopStatus } from "../api/tauri";
-import { herdErrorDetail } from "../lib/errorText";
+import { ionErrorDetail } from "../lib/errorText";
 
 const RECORD_SENTENCE = "the policy stop record cannot be read";
 
-/** The error without its HerdError prefix, so the record's own sentence is not said twice. */
+/** The error without its IonError prefix, so the record's own sentence is not said twice. */
 function unreadableBody(error: string): string {
-  const rest = herdErrorDetail(error, "");
+  const rest = ionErrorDetail(error, "");
   if (rest.trim().replace(/\.$/, "").toLowerCase() === RECORD_SENTENCE) {
     return "The policy stop record cannot be read.";
   }

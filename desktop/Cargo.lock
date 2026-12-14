@@ -1439,49 +1439,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "herd"
-version = "0.1.0"
-dependencies = [
- "herd-core",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "herd-core"
-version = "0.1.0"
-dependencies = [
- "cc",
- "chrono",
- "dirs 5.0.1",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sysinfo",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "herd-daemon"
-version = "0.1.0"
-dependencies = [
- "herd-core",
-]
-
-[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1819,6 +1776,49 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a588916bfdfd92e71cacef98a63d9b1f0d74d6599980d11894290e7ddefffcf7"
 dependencies = [
  "cfb",
+]
+
+[[package]]
+name = "ion-llm"
+version = "0.1.0"
+dependencies = [
+ "ion-llm-core",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "ion-llm-core"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "chrono",
+ "dirs 5.0.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ion-llm-daemon"
+version = "0.1.0"
+dependencies = [
+ "ion-llm-core",
 ]
 
 [[package]]

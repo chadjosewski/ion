@@ -6,23 +6,23 @@ use tauri::State;
 
 use crate::engine::advanced::{self, AdvancedDetail};
 use crate::engine::devices::{self, EngineDevices};
-use crate::{AppState, HerdResult};
+use crate::{AppState, IonResult};
 
 #[tauri::command]
 pub(crate) async fn get_advanced_capabilities(
     state: State<'_, AppState>,
-) -> HerdResult<BTreeMap<&'static str, Vec<String>>> {
+) -> IonResult<BTreeMap<&'static str, Vec<String>>> {
     advanced::get_advanced_capabilities(state.inner().clone()).await
 }
 
 #[tauri::command]
 pub(crate) async fn get_advanced_details(
     state: State<'_, AppState>,
-) -> HerdResult<BTreeMap<&'static str, AdvancedDetail>> {
+) -> IonResult<BTreeMap<&'static str, AdvancedDetail>> {
     advanced::get_advanced_details(state.inner().clone()).await
 }
 
 #[tauri::command]
-pub(crate) async fn get_engine_devices(state: State<'_, AppState>) -> HerdResult<EngineDevices> {
+pub(crate) async fn get_engine_devices(state: State<'_, AppState>) -> IonResult<EngineDevices> {
     devices::get_engine_devices(state.inner().clone()).await
 }

@@ -1,4 +1,4 @@
-import type { AppliedProposal, HerdDefaults, LaunchPolicyFeatures, LaunchRecord } from "../api/tauri";
+import type { AppliedProposal, IonDefaults, LaunchPolicyFeatures, LaunchRecord } from "../api/tauri";
 import { PROVENANCE_LABEL } from "./launchPolicy";
 
 /** How a launch field's value came about, as the desktop words it. A user value keeps its
@@ -38,38 +38,38 @@ export function proposalHints(applied: AppliedProposal[] | undefined): Record<st
 
 /** Herd-default marks, Keep and the notice appear only when a registered advisor may replace
  *  Herd defaults. Without one, Herd keeps its record silently: launches are unchanged. */
-export function showsHerdDefaults(features: LaunchPolicyFeatures | null | undefined): boolean {
-  return features?.replaces_herd_defaults === true;
+export function showsIonDefaults(features: LaunchPolicyFeatures | null | undefined): boolean {
+  return features?.replaces_ion_defaults === true;
 }
 
 /** Whether to show the one-time notice that Herd recorded its defaults. */
-export function showsDefaultsNotice(defaults: HerdDefaults | null | undefined,
+export function showsDefaultsNotice(defaults: IonDefaults | null | undefined,
   features: LaunchPolicyFeatures | null | undefined): boolean {
-  return showsHerdDefaults(features) && defaults?.notice === true;
+  return showsIonDefaults(features) && defaults?.notice === true;
 }
 
-export type HerdDefaultState =
+export type IonDefaultState =
   /** The field holds Herd's shipped value: Keep makes it the user's. */
-  | { kind: "herd_default"; value: number }
+  | { kind: "ion_default"; value: number }
   /** The field holds the user's value: Use Herd default restores the shipped one. */
   | { kind: "user"; shipped: number };
 
 /** A Settings launch default's Herd-default state, for its value as the form shows it; null
  *  when nothing is shown: no advisor may replace defaults, or the field has none here. */
-export function herdDefaultState(field: string, value: number | null | undefined,
-  defaults: HerdDefaults | null | undefined,
-  features: LaunchPolicyFeatures | null | undefined): HerdDefaultState | null {
-  if (!showsHerdDefaults(features) || !defaults) return null;
+export function ionDefaultState(field: string, value: number | null | undefined,
+  defaults: IonDefaults | null | undefined,
+  features: LaunchPolicyFeatures | null | undefined): IonDefaultState | null {
+  if (!showsIonDefaults(features) || !defaults) return null;
   const shipped = defaults.shipped[field];
   if (typeof shipped !== "number") return null;
   const marked = defaults.fields[field];
-  if (typeof marked === "number" && value === marked) return { kind: "herd_default", value: marked };
+  if (typeof marked === "number" && value === marked) return { kind: "ion_default", value: marked };
   return { kind: "user", shipped };
 }
 
 /** The note under a launch form's blank fields. */
 export function blankFieldsNote(base: string, features: LaunchPolicyFeatures | null | undefined): string {
-  return showsHerdDefaults(features)
+  return showsIonDefaults(features)
     ? `${base} A launch policy extension may choose a value in place of a Herd default.`
     : base;
 }

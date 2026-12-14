@@ -10,7 +10,7 @@ import {
   type SignInServer,
 } from "../api/tauri";
 import { HardwareLine } from "../components/HardwareLine";
-import { useLaunchPolicyFeatures } from "../components/HerdDefaults";
+import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
 import { ModelList } from "../components/home/ModelList";

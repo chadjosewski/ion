@@ -1,13 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type HerdErrorCode = "validation.failed" | "not_found" | "conflict"
+export type IonErrorCode = "validation.failed" | "not_found" | "conflict"
   | "upstream.unavailable" | "dependency.missing" | "internal";
 
 /** In-process error envelope. HTTP request correlation belongs to the HTTP adapter. */
-export interface HerdErrorEnvelope {
+export interface IonErrorEnvelope {
   error: {
-    code: HerdErrorCode;
+    code: IonErrorCode;
     message: string;
     retryable: boolean;
     details?: Record<string, unknown>;
@@ -168,10 +168,10 @@ export type ExtensionValues = Record<string, unknown>;
 export type DecisionOutcome = "admit" | "admit_watched" | "refuse";
 
 export type Provenance =
-  | "herd"
+  | "ion"
   | "launch"
   | "settings"
-  | "herd_default"
+  | "ion_default"
   | "recommended"
   | "extension"
   | "extra_args_settings"
@@ -256,7 +256,7 @@ export interface LaunchRecheck {
 /** What the registered launch policy providers can do (get_launch_policy_features). */
 export interface LaunchPolicyFeatures {
   /** A registered advisor may replace Herd defaults: mark them and offer Keep. */
-  replaces_herd_defaults: boolean;
+  replaces_ion_defaults: boolean;
   /** A registered provider checks launches: Home then checks every row and previews a switch. */
   checks_launches: boolean;
 }
@@ -500,8 +500,8 @@ export interface Settings {
   extensions?: ExtensionValues;
 }
 
-/** Which launch defaults in Settings still hold the value Herd ships (get_herd_defaults). */
-export interface HerdDefaults {
+/** Which launch defaults in Settings still hold the value Herd ships (get_ion_defaults). */
+export interface IonDefaults {
   /** The fields holding Herd's shipped default, with their values. */
   fields: Record<string, number>;
   /** Each field Use Herd default can restore on this platform, with its shipped value. */
@@ -732,12 +732,12 @@ export const api = {
    *  Settings patch does. Resolves to the Settings the file holds after the save. */
   updateSettings: (settings: Settings, dropMarkers?: string[]) =>
     invoke<Settings>("update_settings", dropMarkers ? { settings, dropMarkers } : { settings }),
-  getHerdDefaults: () => invoke<HerdDefaults>("get_herd_defaults"),
+  getIonDefaults: () => invoke<IonDefaults>("get_ion_defaults"),
   /** The field's current value becomes the user's; the value does not change. */
-  keepSettingValue: (field: string) => invoke<HerdDefaults>("keep_setting_value", { field }),
-  /** The field gets this platform's shipped value back, as a Herd default (use_herd_default). */
-  restoreHerdDefault: (field: string) => invoke<HerdDefaults>("use_herd_default", { field }),
-  dismissDefaultsNotice: () => invoke<HerdDefaults>("dismiss_defaults_notice"),
+  keepSettingValue: (field: string) => invoke<IonDefaults>("keep_setting_value", { field }),
+  /** The field gets this platform's shipped value back, as a Herd default (use_ion_default). */
+  restoreIonDefault: (field: string) => invoke<IonDefaults>("use_ion_default", { field }),
+  dismissDefaultsNotice: () => invoke<IonDefaults>("dismiss_defaults_notice"),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
   getPaths: () => invoke<PathSettings>("get_paths"),
   /** The engine path settings.json holds where paths.json sets another or none; null otherwise. */

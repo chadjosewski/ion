@@ -121,7 +121,7 @@ export function StopReasonPanel(props: { reason: StopReason }): JSX.Element {
   return (
     <div className={`${BASE} ${ORANGE}`} role="status">
       <div className="font-semibold">
-        {reason.source === "herd" ? "Stopped by Herd" : "Stopped by a launch policy extension"}
+        {reason.source === "ion" ? "Stopped by Herd" : "Stopped by a launch policy extension"}
       </div>
       <div>{reason.headline}</div>
       <Findings findings={reason.findings} />

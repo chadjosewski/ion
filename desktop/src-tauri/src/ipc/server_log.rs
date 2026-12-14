@@ -9,31 +9,31 @@ use crate::commands::server_log::{
     self, closes_log_window, log_window_size, remembered_size, LOG_WINDOW, LOG_WINDOW_MIN,
 };
 use crate::tauri_sink::sink;
-use crate::{AppState, HerdResult};
+use crate::{AppState, IonResult};
 
 #[tauri::command]
-pub async fn server_log(state: State<'_, AppState>) -> HerdResult<Vec<LogEvent>> {
+pub async fn server_log(state: State<'_, AppState>) -> IonResult<Vec<LogEvent>> {
     server_log::server_log(state.inner().clone()).await
 }
 
 #[tauri::command]
-pub async fn clear_server_log(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn clear_server_log(app: AppHandle, state: State<'_, AppState>) -> IonResult<()> {
     server_log::clear_server_log(state.inner().clone(), sink(&app)).await
 }
 
 /// Focuses the pop-out log window, or opens it when it is not open. Async,
 /// because building a window from a synchronous command deadlocks on Windows.
 #[tauri::command]
-pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> HerdResult<()> {
+pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> IonResult<()> {
     if let Some(window) = app.get_webview_window(LOG_WINDOW) {
         let _ = window.unminimize();
         window.show().map_err(|_| {
-            crate::HerdError::internal(
+            crate::IonError::internal(
                 "Cannot show the server log window. Close it and try Pop out again.".into(),
             )
         })?;
         window.set_focus().map_err(|_| {
-            crate::HerdError::internal(
+            crate::IonError::internal(
                 "Cannot focus the server log window. Select it from the taskbar or reopen it."
                     .into(),
             )
@@ -57,18 +57,18 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> Herd
         // was registered: the window it lost to is the one to focus.
         Err(e) => {
             let Some(window) = app.get_webview_window(LOG_WINDOW) else {
-                return Err(crate::HerdError::internal(format!(
+                return Err(crate::IonError::internal(format!(
                     "Cannot open the server log window: {e}. Restart Herd and try again."
                 )));
             };
             let _ = window.unminimize();
             window.show().map_err(|_| {
-                crate::HerdError::internal(
+                crate::IonError::internal(
                     "Cannot show the server log window. Close it and try Pop out again.".into(),
                 )
             })?;
             window.set_focus().map_err(|_| {
-                crate::HerdError::internal(
+                crate::IonError::internal(
                     "Cannot focus the server log window. Select it from the taskbar or reopen it."
                         .into(),
                 )

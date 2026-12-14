@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The Cargo packages of the workspace, relative to desktop/.
-export const MEMBERS = ["src-tauri", "crates/herd-core", "crates/herd-daemon"];
+export const MEMBERS = ["src-tauri", "crates/ion-llm-core", "crates/ion-llm-daemon"];
 
 // The Tauri configuration files, relative to desktop/. Tauri merges the
 // file for the build's OS over tauri.conf.json, so a version in any of them

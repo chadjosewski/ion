@@ -46,7 +46,7 @@ assert.deepEqual(linux.bundle.targets, ["deb", "rpm"]);
 // The hooks and task.rs agree on the task name, the saved files and folder,
 // and the escaping of the executable path in the saved definition.
 const hooks = readFileSync(hooksPath, "utf8");
-const task = read(desktop, "crates", "herd-core", "src", "task.rs");
+const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
 assert.match(task, /format!\("Herd Server \(\{username\}\)"\)/);
 assert.match(hooks, /StrCpy \$R1 "Herd Server \(\$R1\)"/);
 assert.match(hooks, /ReadEnvStr \$R1 USERNAME/);
@@ -56,7 +56,7 @@ for (const file of ["autostart.json", "autostart-task.xml"]) {
   assert.ok(hooks.includes(`\${HERD_DATA_DIR}\\${file}`), `the hooks read ${file}`);
 }
 assert.ok(hooks.includes('!define HERD_DATA_DIR "$LOCALAPPDATA\\com.herd.app"'));
-assert.match(read(desktop, "crates", "herd-core", "src", "paths", "data_root.rs"), /config_local_dir\(\)/);
+assert.match(read(desktop, "crates", "ion-llm-core", "src", "paths", "data_root.rs"), /config_local_dir\(\)/);
 assert.match(task, /<Command>\{executable\}<\/Command>/, "the saved definition holds the command on one element");
 assert.match(task, /\.replace\('&', "&amp;"\)/);
 assert.match(task, /\.replace\('\\'', "&apos;"\)/);

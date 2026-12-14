@@ -1,7 +1,7 @@
 //! Conformance providers shared by the launch_policy_conformance_v2 and
 //! launch_policy_conformance_v3 launchers, which differ only in the surface
 //! version the providers declare. Not shipped.
-use herd_lib::launch_policy::{
+use ion_llm_lib::launch_policy::{
     Admission, Decision, LaunchAdvisor, LaunchRecord, LaunchView, PreviewError, Proposal,
     Provenance, Provider, RuntimeWatch, StopReason, WatchContext, WatchEnd,
 };
@@ -36,11 +36,11 @@ fn values_visible(launch: &LaunchView) -> bool {
 /// Whether the record the provider was given holds a Herd default: never
 /// before surface version 3, and as HERD_CONFORMANCE_HERD_DEFAULT says
 /// ("seen" or "unseen") when it is set.
-fn herd_defaults_as_expected(version: u32, record: &LaunchRecord) -> bool {
+fn ion_defaults_as_expected(version: u32, record: &LaunchRecord) -> bool {
     let seen = record
         .args
         .iter()
-        .any(|group| group.provenance == Provenance::HerdDefault);
+        .any(|group| group.provenance == Provenance::IonDefault);
     match std::env::var("HERD_CONFORMANCE_HERD_DEFAULT")
         .ok()
         .as_deref()
@@ -94,7 +94,7 @@ impl Admission for Conformance {
     "watch-stop" | "watch-panic" => Decision::admit_watched("conformance.check"),
     "extension-values" if values_visible(launch) => Decision::admit_watched("conformance.check"),
     "extension-values" => Decision::refuse("Conformance extension values missing from admission."),
-    "propose" if !herd_defaults_as_expected(self.version, &launch.record) =>
+    "propose" if !ion_defaults_as_expected(self.version, &launch.record) =>
         Decision::refuse("Conformance admission saw Herd defaults other than its surface version describes."),
     "propose" => match self.preview.lock().unwrap().take() {
         Some(Ok(record)) if record == launch.record => Decision::admit(),
@@ -147,7 +147,7 @@ impl RuntimeWatch for Conformance {
 pub fn run(version: u32) {
     let mode = std::env::var("HERD_CONFORMANCE").unwrap_or_default();
     if mode == "none" {
-        return herd_lib::run_with(herd_lib::Extensions::none());
+        return ion_llm_lib::run_with(ion_llm_lib::Extensions::none());
     }
     let mode = match mode.as_str() {
         "refuse" => "refuse",
@@ -168,7 +168,7 @@ pub fn run(version: u32) {
         version,
         preview: Mutex::new(None),
     });
-    let extensions = herd_lib::Extensions::none().with_admission(provider.clone());
+    let extensions = ion_llm_lib::Extensions::none().with_admission(provider.clone());
     let extensions = if mode == "help-recovery" || mode == "propose" {
         extensions.with_advisor(provider)
     } else if mode.starts_with("watch-") || mode == "extension-values" {
@@ -176,5 +176,5 @@ pub fn run(version: u32) {
     } else {
         extensions
     };
-    herd_lib::run_with(extensions);
+    ion_llm_lib::run_with(extensions);
 }

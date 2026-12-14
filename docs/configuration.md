@@ -66,8 +66,8 @@ Herd's `Settings` type:
 | `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
-| `herd_defaults` | object | absent | Which launch defaults still hold Herd's shipped value, as field name to that value. Written by the desktop app; see [Herd defaults](settings-and-paths.md#herd-defaults). |
-| `defaults_notice` | boolean | absent | Set when the desktop app first recorded `herd_defaults`, until its one-time notice is dismissed. |
+| `ion_defaults` | object | absent | Which launch defaults still hold Herd's shipped value, as field name to that value. Written by the desktop app; see [Herd defaults](settings-and-paths.md#herd-defaults). |
+| `defaults_notice` | boolean | absent | Set when the desktop app first recorded `ion_defaults`, until its one-time notice is dismissed. |
 
 ## `presets.json`
 

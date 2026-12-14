@@ -18,7 +18,7 @@ export function chatUrl(endpoint: string): string {
 
 /** Whether the backend opener accepts this chat URL: its host is `localhost`,
  *  `[::1]` or in 127.0.0.0/8. A server bound to a LAN address is not one. */
-export function opensInHerd(url: string): boolean {
+export function opensInIon(url: string): boolean {
   const host = new URL(url).hostname;
   return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
@@ -27,7 +27,7 @@ export function opensInHerd(url: string): boolean {
 function remoteChatUrl(endpoint: string): string | null {
   try {
     const url = chatUrl(endpoint);
-    return opensInHerd(url) ? null : url;
+    return opensInIon(url) ? null : url;
   } catch {
     return null;
   }

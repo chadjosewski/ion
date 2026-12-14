@@ -14,14 +14,14 @@ import {
 import { DecisionPanel } from "../components/DecisionPanel";
 import { PolicyStopNotice } from "../components/PolicyStopNotice";
 import { ExtensionControls } from "../components/ExtensionControls";
-import { HerdDefaultControl, HerdDefaultsNotice } from "../components/HerdDefaults";
+import { IonDefaultControl, IonDefaultsNotice } from "../components/IonDefaults";
 import { lastLauncherRefusal } from "../lib/launchPolicy";
 import { EXTRA_ARGS_EXAMPLE, ExtraArgsField } from "../components/ExtraArgsField";
 import { NonLoopbackWarning } from "../components/BindConfirmation";
 import { MlxOptionsFields } from "../components/MlxOptionsFields";
 import { MlxAccessNotice } from "../components/MlxChatConnection";
 import { UnusedEnginePathNotice } from "../components/UnusedEnginePathNotice";
-import { formatError, herdErrorDetail } from "../lib/errorText";
+import { formatError, ionErrorDetail } from "../lib/errorText";
 import { changedExtensions } from "../lib/extensionChanges";
 import {
   CTX_SIZE,
@@ -89,7 +89,7 @@ export function Settings() {
 
   const defaultPresetId = useAppStore((s) => s.defaultPresetId);
   const presets = useAppStore((s) => s.presets);
-  const herdDefaultBusy = useAppStore((s) => s.herdDefaultBusy);
+  const ionDefaultBusy = useAppStore((s) => s.ionDefaultBusy);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const setHfAuthed = useAppStore((s) => s.setHfAuthed);
   const serverPhase = useAppStore((s) => s.server.phase);
@@ -343,7 +343,7 @@ export function Settings() {
       setUnusedEngine(null);
       setEngineNote(`The stored engine path ${stored} was forgotten; the settings file no longer holds it.`);
     } catch (e) {
-      setForgetError(herdErrorDetail(e, "The stored engine path could not be forgotten."));
+      setForgetError(ionErrorDetail(e, "The stored engine path could not be forgotten."));
       // The notice then names what the settings file holds now: another path, or none.
       await api.getUnusedEnginePath().then(setUnusedEngine, () => {});
     } finally {
@@ -584,7 +584,7 @@ export function Settings() {
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-4">
             Server defaults
           </div>
-          {isLlama && <HerdDefaultsNotice />}
+          {isLlama && <IonDefaultsNotice />}
           {settings ? (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
@@ -629,7 +629,7 @@ export function Settings() {
                         onChange={(ctx_size) => setSettings({ ...settings, ctx_size })}
                         onValidity={reportValidity}
                       />
-                      <HerdDefaultControl field="ctx_size" value={settings.ctx_size} disabled={savingDefaults || pathsBusy}
+                      <IonDefaultControl field="ctx_size" value={settings.ctx_size} disabled={savingDefaults || pathsBusy}
                         onValue={(ctx_size) => setSettings((draft) => draft && { ...draft, ctx_size })} />
                     </div>
                     <div>
@@ -641,7 +641,7 @@ export function Settings() {
                         onChange={(n_gpu_layers) => setSettings({ ...settings, n_gpu_layers })}
                         onValidity={reportValidity}
                       />
-                      <HerdDefaultControl field="n_gpu_layers" value={settings.n_gpu_layers} disabled={savingDefaults || pathsBusy}
+                      <IonDefaultControl field="n_gpu_layers" value={settings.n_gpu_layers} disabled={savingDefaults || pathsBusy}
                         onValue={(n_gpu_layers) => setSettings((draft) => draft && { ...draft, n_gpu_layers })} />
                     </div>
                     <div>
@@ -712,7 +712,7 @@ export function Settings() {
               />
               <button
                 onClick={handleSaveServerDefaults}
-                disabled={hasInvalid || savingDefaults || pathsBusy || herdDefaultBusy}
+                disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy}
                 className="px-4 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
               >
                 {savingDefaults ? "Saving…" : "Save defaults"}

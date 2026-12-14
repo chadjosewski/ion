@@ -14,7 +14,7 @@ import {
 import { BindConfirmation, NonLoopbackWarning } from "../BindConfirmation";
 import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
-import { HerdDefaultsNotice, useLaunchPolicyFeatures } from "../HerdDefaults";
+import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
 import { AdvancedOptionsFields } from "../AdvancedOptionsFields";
 import { ValueOrigin } from "../ValueOrigin";
@@ -984,7 +984,7 @@ export function TopCardContainer(props: {
           Set as sign-in default
         </button>
       )}
-      {isLlama && <HerdDefaultsNotice />}
+      {isLlama && <IonDefaultsNotice />}
       {marks.model_path && <div className={`text-[10px] ${tone === "error" ? "text-rose-400" : "text-zinc-400"}`}>{marks.model_path}</div>}
       <div className="text-[11px] text-zinc-500">Connection · needs restart</div>
       <div className="grid grid-cols-2 gap-3">

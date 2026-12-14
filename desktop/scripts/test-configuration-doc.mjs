@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktop = fileURLToPath(new URL("..", import.meta.url));
-const core = join(desktop, "crates", "herd-core", "src");
+const core = join(desktop, "crates", "ion-llm-core", "src");
 // A Windows checkout may end its lines with CRLF.
 const doc = readFileSync(join(desktop, "..", "docs", "configuration.md"), "utf8").replace(/\r\n/g, "\n");
 
@@ -46,7 +46,7 @@ assert.ok(keys.Settings.includes("default_host") && !keys.Settings.includes("hel
 assert.ok(!keys.Preset.includes("other"), "flattened unknown fields are not a key");
 // Keys Settings writes besides its struct fields.
 keys.Settings.push(...[...settings.matchAll(/^const (?:HERD_DEFAULTS|DEFAULTS_NOTICE): &str = "([a-z_]+)";$/gm)].map((m) => m[1]));
-assert.ok(keys.Settings.includes("herd_defaults") && keys.Settings.includes("defaults_notice"));
+assert.ok(keys.Settings.includes("ion_defaults") && keys.Settings.includes("defaults_notice"));
 
 /** The text of the `## heading` section, up to the next `## ` heading. */
 function section(heading) {

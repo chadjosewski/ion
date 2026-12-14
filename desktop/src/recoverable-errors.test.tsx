@@ -3,10 +3,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { api, events, type HardwareInfo, type HerdDefaults, type LogEvent, type ServerStatus, type SignInServer } from "./api/tauri";
+import { api, events, type HardwareInfo, type IonDefaults, type LogEvent, type ServerStatus, type SignInServer } from "./api/tauri";
 import { ExtraArgsField } from "./components/ExtraArgsField";
 import { HardwareLine, HARDWARE_POLL_MS } from "./components/HardwareLine";
-import { loadLaunchPolicyFeatures, useHerdDefaults } from "./components/HerdDefaults";
+import { loadLaunchPolicyFeatures, useIonDefaults } from "./components/IonDefaults";
 import { LogWindow } from "./pages/LogWindow";
 import { useAppStore } from "./store/appStore";
 
@@ -136,15 +136,15 @@ it.each(["sign-in", "port"])("lets the other pop-out probe run while the %s prob
 });
 
 function DefaultsReader() {
-  useHerdDefaults(true);
+  useIonDefaults(true);
   return null;
 }
 
 it("shares an in-flight defaults read and refreshes on a later mount in the same revision", async () => {
-  const old = deferred<HerdDefaults>();
-  const current = deferred<HerdDefaults>();
-  const verified: HerdDefaults = { fields: { ctx_size: 4096 }, shipped: { ctx_size: 4096 }, notice: true };
-  const readDefaults = vi.spyOn(api, "getHerdDefaults")
+  const old = deferred<IonDefaults>();
+  const current = deferred<IonDefaults>();
+  const verified: IonDefaults = { fields: { ctx_size: 4096 }, shipped: { ctx_size: 4096 }, notice: true };
+  const readDefaults = vi.spyOn(api, "getIonDefaults")
     .mockReturnValueOnce(old.promise)
     .mockReturnValueOnce(current.promise)
     .mockRejectedValueOnce(failure("Defaults file is unavailable."));
@@ -159,26 +159,26 @@ it("shares an in-flight defaults read and refreshes on a later mount in the same
   await act(async () => { root.render(<><DefaultsReader /><DefaultsReader /><DefaultsReader /></>); });
   expect(readDefaults).toHaveBeenCalledTimes(2);
   await act(async () => { current.resolve(verified); });
-  expect(useAppStore.getState().herdDefaults).toEqual(verified);
+  expect(useAppStore.getState().ionDefaults).toEqual(verified);
 
   await act(async () => { root.render(null); });
   await act(async () => { root.render(<DefaultsReader />); });
   expect(readDefaults).toHaveBeenCalledTimes(3);
-  expect(useAppStore.getState().herdDefaults).toBeNull();
+  expect(useAppStore.getState().ionDefaults).toBeNull();
 });
 
 it("keeps a newer mutation result when a same-revision defaults read fails", async () => {
-  const read = deferred<HerdDefaults>();
-  const revised: HerdDefaults = { fields: {}, shipped: { ctx_size: 4096 }, notice: false };
-  vi.spyOn(api, "getHerdDefaults").mockReturnValueOnce(read.promise);
+  const read = deferred<IonDefaults>();
+  const revised: IonDefaults = { fields: {}, shipped: { ctx_size: 4096 }, notice: false };
+  vi.spyOn(api, "getIonDefaults").mockReturnValueOnce(read.promise);
   await act(async () => { root.render(<DefaultsReader />); });
-  await act(async () => { useAppStore.getState().setHerdDefaults(revised); });
+  await act(async () => { useAppStore.getState().setIonDefaults(revised); });
   await act(async () => { read.reject(failure("Defaults read failed.")); });
-  expect(useAppStore.getState().herdDefaults).toBe(revised);
+  expect(useAppStore.getState().ionDefaults).toBe(revised);
 });
 
 it("retries failed launch-policy capability reads and caches the successful answer", async () => {
-  const features = { checks_launches: true, replaces_herd_defaults: false };
+  const features = { checks_launches: true, replaces_ion_defaults: false };
   const getFeatures = vi.spyOn(api, "getLaunchPolicyFeatures")
     .mockRejectedValueOnce(failure("Capability lookup failed."))
     .mockResolvedValueOnce(features);

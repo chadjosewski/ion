@@ -5,10 +5,10 @@ use tauri::State;
 use crate::commands::presets::{self, PresetStore, PresetWriteResult};
 use crate::engine::advanced::AdvancedOptions;
 use crate::launch_policy::ExtensionValues;
-use crate::{AppState, HerdResult};
+use crate::{AppState, IonResult};
 
 #[tauri::command]
-pub async fn list_presets(state: State<'_, AppState>) -> HerdResult<PresetStore> {
+pub async fn list_presets(state: State<'_, AppState>) -> IonResult<PresetStore> {
     presets::list_presets(state.inner().clone()).await
 }
 
@@ -27,7 +27,7 @@ pub async fn create_preset(
     advanced: Option<Box<AdvancedOptions>>,
     extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
-) -> HerdResult<PresetWriteResult> {
+) -> IonResult<PresetWriteResult> {
     presets::create_preset(
         state.inner().clone(),
         name,
@@ -61,7 +61,7 @@ pub async fn update_preset(
     advanced: Option<Box<AdvancedOptions>>,
     extensions: Option<ExtensionValues>,
     confirmed: Option<bool>,
-) -> HerdResult<PresetWriteResult> {
+) -> IonResult<PresetWriteResult> {
     presets::update_preset(
         state.inner().clone(),
         id,
@@ -81,11 +81,11 @@ pub async fn update_preset(
 }
 
 #[tauri::command]
-pub async fn delete_preset(state: State<'_, AppState>, id: String) -> HerdResult<()> {
+pub async fn delete_preset(state: State<'_, AppState>, id: String) -> IonResult<()> {
     presets::delete_preset(state.inner().clone(), id).await
 }
 
 #[tauri::command]
-pub async fn set_default_preset(state: State<'_, AppState>, id: Option<String>) -> HerdResult<()> {
+pub async fn set_default_preset(state: State<'_, AppState>, id: Option<String>) -> IonResult<()> {
     presets::set_default_preset(state.inner().clone(), id).await
 }

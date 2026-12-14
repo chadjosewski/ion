@@ -70,7 +70,7 @@ Herd (Tauri desktop app)
 
 Clients talk to the engine, not to Herd.
 
-The `InferenceEngine` abstraction (`desktop/crates/herd-core/src/engine/`) is the seam for new engines; vLLM is next.
+The `InferenceEngine` abstraction (`desktop/crates/ion-llm-core/src/engine/`) is the seam for new engines; vLLM is next.
 
 ## Repository layout
 
@@ -78,7 +78,7 @@ The `InferenceEngine` abstraction (`desktop/crates/herd-core/src/engine/`) is th
 desktop/          Herd — the Tauri 2 desktop app (primary interface)
   src/            React frontend: pages, components, Zustand store, typed IPC wrappers
   src-tauri/      Tauri shell: IPC command wrappers, event sink and window setup
-  crates/         herd-core (shared logic, no Tauri) and herd-daemon (headless server shell)
+  crates/         ion-llm-core (shared logic, no Tauri) and ion-llm-daemon (headless server shell)
   Cargo.toml      Cargo workspace root, with Cargo.lock beside it
 mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
 Linux-AMD/        Legacy bash TUI for Fedora / AMD Vulkan

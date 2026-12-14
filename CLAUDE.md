@@ -45,7 +45,7 @@ aia-herd/
 │   │   ├── components/           # Sidebar, HardwareLine, LogPanel, home/ (TopCard, ModelList)
 │   │   └── pages/                # Home, Doctor, Settings, LogWindow (pop-out log)
 │   ├── crates/
-│   │   ├── herd-core/            # Shared Rust logic, no Tauri: reqwest, sysinfo, dirs, futures-util, tokio
+│   │   ├── ion-llm-core/         # Shared Rust logic, no Tauri: reqwest, sysinfo, dirs, futures-util, tokio
 │   │   │   ├── build.rs          # Builds the draft-vocab bridge (native/draft-vocab)
 │   │   │   ├── tests/lifecycle.rs # Process lifecycle harness
 │   │   │   └── src/
@@ -54,9 +54,9 @@ aia-herd/
 │   │   │       ├── launcher.rs   # Shared --serve-preset dispatch before Tauri
 │   │   │       ├── task.rs       # Per-user Windows Task Scheduler ownership and controls
 │   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy, open_url
-│   │   └── herd-daemon/          # Headless server shell (refuses `serve` before MS-4)
-│   └── src-tauri/                # Tauri desktop package (herd)
-│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, herd-core, tokio
+│   │   └── ion-llm-daemon/       # Headless server shell (refuses `serve` before MS-4)
+│   └── src-tauri/                # Tauri desktop package (ion-llm)
+│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, ion-llm-core, tokio
 │       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer and its hooks
 │       ├── tauri.macos.conf.json # app and dmg targets, ad-hoc signed, macOS 11.0 minimum
@@ -64,11 +64,11 @@ aia-herd/
 │       ├── windows/hooks.nsh     # NSIS hooks: end, delete and restore the sign-in task
 │       ├── capabilities/default.json
 │       ├── icons/                # RGBA sky-blue placeholder icons (color type 6)
-│       ├── tests/reexports.rs    # The desktop reexports name herd-core's single definitions
+│       ├── tests/reexports.rs    # The desktop reexports name ion-llm-core's single definitions
 │       └── src/
 │           ├── main.rs, lib.rs   # Composition root: run, run_with
 │           ├── tauri_sink.rs     # Tauri event emission for core events
-│           └── ipc/              # Tauri command wrappers over herd-core commands
+│           └── ipc/              # Tauri command wrappers over ion-llm-core commands
 │
 ├── .github/workflows/            # ci.yml (pull requests, main); release.yml (v* tags, draft release)
 ├── docs/                         # Desktop contracts, SDDs (sdd/), history.md (timeline, known issues)
@@ -118,7 +118,7 @@ The optional [MCP image patch](patches/llama.cpp/mcp-images.patch) is a separate
 
 This repository carries no project agents or skills. The 6 agents, 23 skills and per-prompt skill-loading hook were removed on 2026-11-18 (SDD-02 D-02.9) and remain in git history. Use the user-level agents.
 
-- `/herd-checks` (`.claude/commands/herd-checks.md`) runs the build, test and repository-hygiene checks before a change is called done or committed.
+- `/ion-checks` (`.claude/commands/ion-checks.md`) runs the build, test and repository-hygiene checks before a change is called done or committed.
 - `.claude/settings.json` runs the maintainer's local exclusion guard before tool calls and asks before `git push`. The guard is inert on machines without it. When it blocks, rephrase.
 - Git ignores `.omc/`, `.omx/`, `.agents/`, `.codex/` and `.claude/settings.local.json`. Add tooling only through a change the maintainer approves; run no kit generator or installer here.
 

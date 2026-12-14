@@ -4,7 +4,7 @@ import type {
   CatalogEntry,
   Decision,
   ExitEvent,
-  HerdDefaults,
+  IonDefaults,
   LocalModel,
   PlatformInfo,
   Preset,
@@ -161,11 +161,11 @@ interface AppState {
   settingsRevision: number;
   bumpSettingsRevision: () => void;
   // Which Settings launch defaults hold Herd's shipped value, shared by the pages that show it.
-  herdDefaults: HerdDefaults | null;
-  setHerdDefaults: (defaults: HerdDefaults | null) => void;
+  ionDefaults: IonDefaults | null;
+  setIonDefaults: (defaults: IonDefaults | null) => void;
   /** A Keep or Use Herd default action is in flight; Settings saves wait for it. */
-  herdDefaultBusy: boolean;
-  setHerdDefaultBusy: (busy: boolean) => void;
+  ionDefaultBusy: boolean;
+  setIonDefaultBusy: (busy: boolean) => void;
 
   // Catalog + HF auth
   catalog: CatalogEntry[];
@@ -249,10 +249,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   pathsRevision: 0,
   settingsRevision: 0,
   bumpSettingsRevision: () => set((s) => ({ settingsRevision: s.settingsRevision + 1 })),
-  herdDefaults: null,
-  setHerdDefaults: (herdDefaults) => set({ herdDefaults }),
-  herdDefaultBusy: false,
-  setHerdDefaultBusy: (herdDefaultBusy) => set({ herdDefaultBusy }),
+  ionDefaults: null,
+  setIonDefaults: (ionDefaults) => set({ ionDefaults }),
+  ionDefaultBusy: false,
+  setIonDefaultBusy: (ionDefaultBusy) => set({ ionDefaultBusy }),
   pathsBusy: false,
   setPathsBusy: (pathsBusy) => set({ pathsBusy }),
   invalidatePathData: () => {

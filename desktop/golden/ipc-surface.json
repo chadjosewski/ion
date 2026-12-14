@@ -10,7 +10,7 @@
       "name": "get_hardware_info",
       "async": true,
       "args": [],
-      "returns": "HerdResult<HardwareInfo>"
+      "returns": "IonResult<HardwareInfo>"
     },
     {
       "name": "check_server_status",
@@ -19,13 +19,13 @@
         "host",
         "port"
       ],
-      "returns": "HerdResult<ServerStatus>"
+      "returns": "IonResult<ServerStatus>"
     },
     {
       "name": "get_server_state",
       "async": true,
       "args": [],
-      "returns": "HerdResult<ServerState>"
+      "returns": "IonResult<ServerState>"
     },
     {
       "name": "start_server",
@@ -35,7 +35,7 @@
         "confirmed",
         "preset_id"
       ],
-      "returns": "HerdResult<StartStatus>"
+      "returns": "IonResult<StartStatus>"
     },
     {
       "name": "stop_server",
@@ -43,7 +43,7 @@
       "args": [
         "server_id"
       ],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "check_launch",
@@ -52,25 +52,25 @@
         "config",
         "replacing_current"
       ],
-      "returns": "HerdResult<LaunchCheck>"
+      "returns": "IonResult<LaunchCheck>"
     },
     {
       "name": "get_advanced_capabilities",
       "async": true,
       "args": [],
-      "returns": "HerdResult<BTreeMap<&'static str, Vec<String>>>"
+      "returns": "IonResult<BTreeMap<&'static str, Vec<String>>>"
     },
     {
       "name": "get_advanced_details",
       "async": true,
       "args": [],
-      "returns": "HerdResult<BTreeMap<&'static str, AdvancedDetail>>"
+      "returns": "IonResult<BTreeMap<&'static str, AdvancedDetail>>"
     },
     {
       "name": "get_engine_devices",
       "async": true,
       "args": [],
-      "returns": "HerdResult<EngineDevices>"
+      "returns": "IonResult<EngineDevices>"
     },
     {
       "name": "get_request_observations",
@@ -78,31 +78,31 @@
       "args": [
         "server_id"
       ],
-      "returns": "HerdResult<RequestObservations>"
+      "returns": "IonResult<RequestObservations>"
     },
     {
       "name": "launch_recheck",
       "async": true,
       "args": [],
-      "returns": "HerdResult<LaunchRecheck>"
+      "returns": "IonResult<LaunchRecheck>"
     },
     {
       "name": "sign_in_server",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Option<SignInServer>>"
+      "returns": "IonResult<Option<SignInServer>>"
     },
     {
       "name": "stop_sign_in_server",
       "async": true,
       "args": [],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "copy_engine_key",
       "async": true,
       "args": [],
-      "returns": "HerdResult<CopyKeyStatus>"
+      "returns": "IonResult<CopyKeyStatus>"
     },
     {
       "name": "open_external_url",
@@ -110,25 +110,25 @@
       "args": [
         "url"
       ],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "server_log",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Vec<LogEvent>>"
+      "returns": "IonResult<Vec<LogEvent>>"
     },
     {
       "name": "clear_server_log",
       "async": true,
       "args": [],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "open_log_window",
       "async": true,
       "args": [],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "get_launch_policy_features",
@@ -140,7 +140,7 @@
       "name": "list_models",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Vec<ModelEntry>>"
+      "returns": "IonResult<Vec<ModelEntry>>"
     },
     {
       "name": "delete_model",
@@ -148,7 +148,7 @@
       "args": [
         "path"
       ],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "model_usage",
@@ -156,7 +156,7 @@
       "args": [
         "path"
       ],
-      "returns": "HerdResult<Vec<String>>"
+      "returns": "IonResult<Vec<String>>"
     },
     {
       "name": "list_model_catalog",
@@ -168,7 +168,7 @@
       "name": "check_hf_auth",
       "async": true,
       "args": [],
-      "returns": "HerdResult<bool>"
+      "returns": "IonResult<bool>"
     },
     {
       "name": "download_model",
@@ -179,7 +179,7 @@
         "confirm_all",
         "request_id"
       ],
-      "returns": "HerdResult<DownloadOutcome>"
+      "returns": "IonResult<DownloadOutcome>"
     },
     {
       "name": "cancel_download",
@@ -193,13 +193,13 @@
       "name": "run_doctor_checks",
       "async": true,
       "args": [],
-      "returns": "HerdResult<DoctorReport>"
+      "returns": "IonResult<DoctorReport>"
     },
     {
       "name": "list_presets",
       "async": true,
       "args": [],
-      "returns": "HerdResult<PresetStore>"
+      "returns": "IonResult<PresetStore>"
     },
     {
       "name": "create_preset",
@@ -217,7 +217,7 @@
         "extensions",
         "confirmed"
       ],
-      "returns": "HerdResult<PresetWriteResult>"
+      "returns": "IonResult<PresetWriteResult>"
     },
     {
       "name": "update_preset",
@@ -236,7 +236,7 @@
         "extensions",
         "confirmed"
       ],
-      "returns": "HerdResult<PresetWriteResult>"
+      "returns": "IonResult<PresetWriteResult>"
     },
     {
       "name": "delete_preset",
@@ -244,7 +244,7 @@
       "args": [
         "id"
       ],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "set_default_preset",
@@ -252,13 +252,13 @@
       "args": [
         "id"
       ],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "get_settings",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Settings>"
+      "returns": "IonResult<Settings>"
     },
     {
       "name": "update_settings",
@@ -267,13 +267,13 @@
         "settings",
         "drop_markers"
       ],
-      "returns": "HerdResult<Settings>"
+      "returns": "IonResult<Settings>"
     },
     {
-      "name": "get_herd_defaults",
+      "name": "get_ion_defaults",
       "async": true,
       "args": [],
-      "returns": "HerdResult<HerdDefaults>"
+      "returns": "IonResult<IonDefaults>"
     },
     {
       "name": "keep_setting_value",
@@ -281,33 +281,33 @@
       "args": [
         "field"
       ],
-      "returns": "HerdResult<HerdDefaults>"
+      "returns": "IonResult<IonDefaults>"
     },
     {
-      "name": "use_herd_default",
+      "name": "use_ion_default",
       "async": true,
       "args": [
         "field"
       ],
-      "returns": "HerdResult<HerdDefaults>"
+      "returns": "IonResult<IonDefaults>"
     },
     {
       "name": "dismiss_defaults_notice",
       "async": true,
       "args": [],
-      "returns": "HerdResult<HerdDefaults>"
+      "returns": "IonResult<IonDefaults>"
     },
     {
       "name": "get_paths",
       "async": true,
       "args": [],
-      "returns": "HerdResult<PathSettings>"
+      "returns": "IonResult<PathSettings>"
     },
     {
       "name": "get_unused_engine_path",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Option<String>>"
+      "returns": "IonResult<Option<String>>"
     },
     {
       "name": "forget_unused_engine_path",
@@ -315,7 +315,7 @@
       "args": [
         "stored"
       ],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "update_paths",
@@ -324,13 +324,13 @@
         "paths",
         "confirm_migration"
       ],
-      "returns": "HerdResult<PathsUpdate>"
+      "returns": "IonResult<PathsUpdate>"
     },
     {
       "name": "get_hf_auth_status",
       "async": true,
       "args": [],
-      "returns": "HerdResult<AuthStatus>"
+      "returns": "IonResult<AuthStatus>"
     },
     {
       "name": "save_hf_token",
@@ -338,13 +338,13 @@
       "args": [
         "token"
       ],
-      "returns": "HerdResult<AuthStatus>"
+      "returns": "IonResult<AuthStatus>"
     },
     {
       "name": "get_environment_info",
       "async": true,
       "args": [],
-      "returns": "HerdResult<EnvironmentInfo>"
+      "returns": "IonResult<EnvironmentInfo>"
     },
     {
       "name": "check_extra_args",
@@ -358,19 +358,19 @@
       "name": "clear_hf_token",
       "async": true,
       "args": [],
-      "returns": "HerdResult<AuthStatus>"
+      "returns": "IonResult<AuthStatus>"
     },
     {
       "name": "clear_all_presets",
       "async": true,
       "args": [],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "get_autostart_status",
       "async": true,
       "args": [],
-      "returns": "HerdResult<AutostartStatus>"
+      "returns": "IonResult<AutostartStatus>"
     },
     {
       "name": "install_autostart",
@@ -378,37 +378,37 @@
       "args": [
         "confirm_conflict"
       ],
-      "returns": "HerdResult<AutostartInstall>"
+      "returns": "IonResult<AutostartInstall>"
     },
     {
       "name": "uninstall_autostart",
       "async": true,
       "args": [],
-      "returns": "HerdResult<AutostartStatus>"
+      "returns": "IonResult<AutostartStatus>"
     },
     {
       "name": "stop_autostart_server",
       "async": true,
       "args": [],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "read_autostart_log",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Vec<String>>"
+      "returns": "IonResult<Vec<String>>"
     },
     {
       "name": "get_policy_stop",
       "async": true,
       "args": [],
-      "returns": "HerdResult<Option<PolicyStopStatus>>"
+      "returns": "IonResult<Option<PolicyStopStatus>>"
     },
     {
       "name": "acknowledge_policy_stop",
       "async": true,
       "args": [],
-      "returns": "HerdResult<()>"
+      "returns": "IonResult<()>"
     },
     {
       "name": "list_controls",
@@ -416,7 +416,7 @@
       "args": [
         "scope"
       ],
-      "returns": "HerdResult<Vec<ControlGroup>>"
+      "returns": "IonResult<Vec<ControlGroup>>"
     }
   ]
 }

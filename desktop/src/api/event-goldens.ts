@@ -9,7 +9,7 @@ import type {
   DownloadProgress,
   DownloadStarted,
   ExitEvent,
-  HerdErrorEnvelope,
+  IonErrorEnvelope,
   LaunchCheck,
   LaunchRecord,
   LogEvent,
@@ -35,7 +35,7 @@ const launchPlain: LaunchRecord = {
   program: "/engines/llama-server",
   program_source: "Settings",
   args: [
-    { provenance: "herd", words: ["--model", "/models/example.gguf"], note: null },
+    { provenance: "ion", words: ["--model", "/models/example.gguf"], note: null },
     { provenance: "launch", words: ["--ctx-size", "4096"], note: "Example note." },
   ],
   env: [{ name: "EXAMPLE_VAR", action: "set", value: "[redacted]" }],
@@ -132,7 +132,7 @@ export const serverExitedStopReason: ExitEvent = {
   stop_reason: {
     headline: "Example immediate stop.",
     findings: [
-      { field: "ctx_size", value: "8192", provenance: "herd_default", limit: null, text: "Example finding." },
+      { field: "ctx_size", value: "8192", provenance: "ion_default", limit: null, text: "Example finding." },
     ],
     working: [],
     immediate: true,
@@ -235,7 +235,7 @@ export const downloadOutcomeConfirmAll: DownloadOutcome = { status: "confirm_all
 export const downloadOutcomeCancelled: DownloadOutcome = { status: "cancelled" };
 
 /** stop_server with a server id that is no longer current */
-export const staleStopError: HerdErrorEnvelope = {
+export const staleStopError: IonErrorEnvelope = {
   error: {
     code: "not_found",
     message: "The server changed during the replacement check. Review the current server and try again.",

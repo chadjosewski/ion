@@ -13,8 +13,8 @@ done
 ulimit -c 0
 if [[ ${HERD_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
   examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example fake_engine)
-  cargo build --locked -p herd "${examples[@]}"
-  cargo build --locked --release -p herd "${examples[@]}"
+  cargo build --locked -p ion-llm "${examples[@]}"
+  cargo build --locked --release -p ion-llm "${examples[@]}"
 fi
 # The workspace at desktop/ owns the target directory unless CARGO_TARGET_DIR moves it.
 if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
@@ -468,7 +468,7 @@ try:
             # Every other source of a set option is refused at both versions.
             sources = [
                 ("this launch", "--ctx-size 4096", {}, {"ctx_size": 8192}, {}),
-                ("Settings", "--ctx-size 4096", {"ctx_size": 12345, "herd_defaults": {}}, {}, {}),
+                ("Settings", "--ctx-size 4096", {"ctx_size": 12345, "ion_defaults": {}}, {}, {}),
                 ("Extra arguments in Settings", "--ctx-size 4096", {"extra_args": "-c 2048"}, {}, {}),
                 ("Extra arguments", "--ctx-size 4096", {}, {"extra_args": "-c 2048"}, {}),
                 ("environment", "--ctx-size 4096", {}, {}, {"LLAMA_ARG_CTX_SIZE": "2048"}),

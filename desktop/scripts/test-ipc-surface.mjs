@@ -2,8 +2,8 @@
 // event emit site against golden/event-inventory.json, so a change to a
 // command's name, arguments, sync/async or return type, or to an event's name
 // or emitting function, shows up as a golden diff. An emit site is a
-// `.emit(HerdEvent::Variant(…))` call on an EventSink, whose event name
-// comes from `HerdEvent::name()`'s match arms. The event payloads' wire form
+// `.emit(IonEvent::Variant(…))` call on an EventSink, whose event name
+// comes from `IonEvent::name()`'s match arms. The event payloads' wire form
 // is pinned by the event goldens.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 // Rust sources to read, relative to desktop/. A trailing /** takes every .rs
 // file below that folder.
-const SOURCES = ["src-tauri/src/**", "crates/herd-core/src/**"];
+const SOURCES = ["src-tauri/src/**", "crates/ion-llm-core/src/**"];
 // Parameters Tauri fills in itself; they are not IPC arguments.
 const INJECTED = new Set(["State", "AppHandle", "Window", "WebviewWindow"]);
 
@@ -182,23 +182,23 @@ for (const { name, returns } of commands.values()) {
   }
 }
 
-// HerdEvent's variants and their event names, from the one file that defines
-// the enum: the `HerdEvent::Variant(_) => "name"` arms of `name()`.
-const eventFiles = files.filter(({ text }) => /\benum\s+HerdEvent\b/.test(text));
-assert.equal(eventFiles.length, 1, "exactly one enum HerdEvent");
+// IonEvent's variants and their event names, from the one file that defines
+// the enum: the `IonEvent::Variant(_) => "name"` arms of `name()`.
+const eventFiles = files.filter(({ text }) => /\benum\s+IonEvent\b/.test(text));
+assert.equal(eventFiles.length, 1, "exactly one enum IonEvent");
 const [eventFile] = eventFiles;
-const enumAt = /\benum\s+HerdEvent\s*\{/.exec(eventFile.text);
-assert.ok(enumAt, "enum HerdEvent has a body");
+const enumAt = /\benum\s+IonEvent\s*\{/.exec(eventFile.text);
+assert.ok(enumAt, "enum IonEvent has a body");
 const enumBody = eventFile.text.slice(enumAt.index + enumAt[0].length, eventFile.text.indexOf("\n}", enumAt.index));
 const variants = [...enumBody.matchAll(/^\s*(\w+)\s*\(/gm)].map((m) => m[1]);
 const eventNames = new Map(
-  [...eventFile.text.matchAll(/\bHerdEvent::(\w+)\s*\(\s*_\s*\)\s*=>\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]));
-assert.ok(variants.length > 0, "enum HerdEvent has variants");
-assert.deepEqual([...eventNames.keys()].sort(), [...variants].sort(), "HerdEvent::name() names every variant once");
-assert.equal(new Set(eventNames.values()).size, eventNames.size, "two HerdEvent variants share an event name");
+  [...eventFile.text.matchAll(/\bIonEvent::(\w+)\s*\(\s*_\s*\)\s*=>\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]));
+assert.ok(variants.length > 0, "enum IonEvent has variants");
+assert.deepEqual([...eventNames.keys()].sort(), [...variants].sort(), "IonEvent::name() names every variant once");
+assert.equal(new Set(eventNames.values()).size, eventNames.size, "two IonEvent variants share an event name");
 
 // Emit sites: event name and emitting function. Every `.emit(` must be one
-// of: a sink's `.emit(HerdEvent::Variant(`; the downloads `progress.emit(`
+// of: a sink's `.emit(IonEvent::Variant(`; the downloads `progress.emit(`
 // helper, whose own body is a sink emit; or the Tauri sink itself, which
 // sends every event under its name. No other code emits Tauri events: a
 // string-named `.emit("…"` or any `.emit_to(` fails.
@@ -207,8 +207,8 @@ for (const { rel, module, text } of files) {
   const lines = text.split("\n");
   const found = [];
   if (rel !== eventFile.rel) {
-    for (const m of text.matchAll(/\.emit\(\s*HerdEvent::(\w+)\s*\(/g)) {
-      assert.ok(eventNames.has(m[1]), `${rel}: an .emit of HerdEvent::${m[1]}, which name() does not name`);
+    for (const m of text.matchAll(/\.emit\(\s*IonEvent::(\w+)\s*\(/g)) {
+      assert.ok(eventNames.has(m[1]), `${rel}: an .emit of IonEvent::${m[1]}, which name() does not name`);
       found.push([m.index, eventNames.get(m[1])]);
     }
   }
@@ -225,7 +225,7 @@ for (const { rel, module, text } of files) {
       || /\bprogress$/.test(text.slice(0, m.index))
       || tauriSink;
     const line = text.slice(0, m.index).split("\n").length;
-    assert.ok(known, `${rel}:${line}: an .emit( call that does not send a HerdEvent through a sink`);
+    assert.ok(known, `${rel}:${line}: an .emit( call that does not send a IonEvent through a sink`);
   }
   for (const m of text.matchAll(/\.emit_to\(/g)) {
     const line = text.slice(0, m.index).split("\n").length;

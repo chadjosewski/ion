@@ -9,13 +9,13 @@ const envelope = {
 it("shows the structured message through the shared formatter and existing consumers", () => {
   expect(errors.formatError(envelope, fallback)).toBe(envelope.error.message);
   expect(errors.errorText(envelope, fallback)).toBe(envelope.error.message);
-  expect(errors.herdErrorDetail(envelope, fallback)).toBe(envelope.error.message);
+  expect(errors.ionErrorDetail(envelope, fallback)).toBe(envelope.error.message);
 });
 
 it("keeps legacy strings, native errors and prefix-free detail behavior", () => {
   expect(errors.formatError("Legacy message", fallback)).toBe("Legacy message");
   expect(errors.formatError(new Error("Native message"), fallback)).toBe("Native message");
-  expect(errors.herdErrorDetail("server request failed: Try again.", fallback)).toBe("Try again.");
+  expect(errors.ionErrorDetail("server request failed: Try again.", fallback)).toBe("Try again.");
 });
 
 it("uses the caller's fallback for empty and malformed values without coercion", () => {

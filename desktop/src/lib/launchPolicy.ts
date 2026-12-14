@@ -9,10 +9,10 @@ import type {
 
 /** Where a value came from, as the Rust side words it (Provenance::label). */
 export const PROVENANCE_LABEL: Record<Provenance, string> = {
-  herd: "Herd",
+  ion: "Herd",
   launch: "this launch",
   settings: "Settings",
-  herd_default: "Herd default",
+  ion_default: "Herd default",
   recommended: "Recommended flags",
   extension: "launch policy extension",
   extra_args_settings: "Extra arguments in Settings",

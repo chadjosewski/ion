@@ -141,14 +141,14 @@ assert.doesNotMatch(lan, />Open chat</, "no Open chat button for a LAN bind");
 assert.match(lan, /only on a loopback address[\s\S]*http:\/\/192\.168\.1\.20:8080\/[\s\S]*in your browser/);
 assert.match(html({ card: runningCard, running: { ...running, endpoint: "0.0.0.0:8080" } }), />Open chat</, "a wildcard bind opens on loopback");
 // chatUrl's outputs are the loopback URLs the backend's allowlist accepts (open_url.rs tests)
-const { chatUrl, opensInHerd } = await load("src/components/OpenChatButton.tsx");
+const { chatUrl, opensInIon } = await load("src/components/OpenChatButton.tsx");
 for (const [endpoint, url] of [
   ["127.0.0.1:8080", "http://127.0.0.1:8080/"], ["0.0.0.0:8080", "http://127.0.0.1:8080/"],
   ["[::]:8080", "http://localhost:8080/"], ["[::1]:8080", "http://localhost:8080/"],
   ["localhost:9000", "http://localhost:9000/"], ["192.168.1.20:8080", "http://192.168.1.20:8080/"],
 ]) assert.equal(chatUrl(endpoint), url, endpoint);
-for (const url of ["http://127.0.0.1:8080/", "http://127.2.3.4:9000/", "http://localhost:8080/", "http://[::1]:8080/"]) assert.ok(opensInHerd(url), url);
-for (const url of ["http://192.168.1.20:8080/", "http://10.0.0.5/", "http://example.test:8080/"]) assert.ok(!opensInHerd(url), url);
+for (const url of ["http://127.0.0.1:8080/", "http://127.2.3.4:9000/", "http://localhost:8080/", "http://[::1]:8080/"]) assert.ok(opensInIon(url), url);
+for (const url of ["http://192.168.1.20:8080/", "http://10.0.0.5/", "http://example.test:8080/"]) assert.ok(!opensInIon(url), url);
 assert.throws(() => chatUrl("127.0.0.1:8080/x"));
 assert.match(read("../src/components/OpenChatButton.tsx"), /api\.openExternalUrl\(chatUrl\(endpoint\)\)/, "Open chat opens chatUrl's output");
 assert.match(html({ card: runningCard, running: { ...running, keyStatus: { status: "own_key" } } }), /passes its own API key option/);
@@ -300,7 +300,7 @@ assert.doesNotMatch(html(), /rose-/);
 // an exit after the user's own Stop is no failure
 assert.deepEqual(exitView({ id: 3, code: 1, signal: null, message: "exited with code 1" }, true), { kind: "stopped" });
 assert.deepEqual(exitView({ id: 3, code: 1, signal: null, message: "exited with code 1" }, false), { kind: "failed", reason: "exited with code 1" });
-assert.deepEqual(exitView({ id: 3, code: 0, signal: null, message: "exited", stop_reason: { source: "herd", headline: "h" } }, true), { kind: "policy_stop" });
+assert.deepEqual(exitView({ id: 3, code: 0, signal: null, message: "exited", stop_reason: { source: "ion", headline: "h" } }, true), { kind: "policy_stop" });
 
 // ---- The container's Start wiring, with the store it shares one bundle with ----
 const { TopCardContainer: Container, useAppStore: cardStore } = await loadTogether([

@@ -22,7 +22,7 @@ Preserve unrelated local changes.
   selection through state. Payload fields use snake_case; invoke arguments use
   camelCase. Native Windows decorations remain native; custom drag regions apply
   only on macOS.
-- Thin Rust commands return `HerdResult`. Move blocking work off async executors.
+- Thin Rust commands return `IonResult`. Move blocking work off async executors.
   Keep decision logic pure and test it across operating systems. Bound every
   external diagnostic tool by a timeout. Prefer small OS shims for isolated
   native calls. Errors should identify a useful next action.

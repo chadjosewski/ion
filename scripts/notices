@@ -91,7 +91,7 @@ const npm = Object.entries(lock.packages)
   })
   .sort((a, b) => cmp(a.name, b.name) || cmp(a.version, b.version));
 
-const draftVocab = path.join(desktop, "crates/herd-core/native/draft-vocab");
+const draftVocab = path.join(desktop, "crates/ion-llm-core/native/draft-vocab");
 const llamaLicense = lf(fs.readFileSync(path.join(draftVocab, "LICENSE.llama.cpp"), "utf8"));
 // The pinned llama.cpp build: its tag, revision and upstream repository.
 const provenance = JSON.parse(fs.readFileSync(path.join(draftVocab, "provenance.json"), "utf8"));
@@ -129,7 +129,7 @@ out.push("## Vendored source", "");
 out.push(
   "| Component | Version | License | Source |",
   "| --- | --- | --- | --- |",
-  `| llama.cpp headers (\`desktop/crates/herd-core/native/draft-vocab/include\`) | ${cell(provenance.tag)} (${cell(provenance.revision)}) | MIT | ${cell(provenance.upstream)} |`,
+  `| llama.cpp headers (\`desktop/crates/ion-llm-core/native/draft-vocab/include\`) | ${cell(provenance.tag)} (${cell(provenance.revision)}) | MIT | ${cell(provenance.upstream)} |`,
   "",
 );
 out.push("## License texts", "");

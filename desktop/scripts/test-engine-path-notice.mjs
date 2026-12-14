@@ -102,17 +102,17 @@ for (const onClick of confirming.values()) {
   assert.notEqual(onClick, callbacks.onForget);
 }
 
-// Refusals are shown without the HerdError prefix.
-const { herdErrorDetail } = loadModule(read("../src/lib/errorText.ts"), { Error });
+// Refusals are shown without the IonError prefix.
+const { ionErrorDetail } = loadModule(read("../src/lib/errorText.ts"), { Error });
 for (const prefix of ["system detection failed: ", "server request failed: ", "io error: ", "tauri error: "]) {
-  assert.equal(herdErrorDetail(`${prefix}No. Nothing was changed.`, "fallback"), "No. Nothing was changed.");
+  assert.equal(ionErrorDetail(`${prefix}No. Nothing was changed.`, "fallback"), "No. Nothing was changed.");
 }
-assert.equal(herdErrorDetail("No prefix.", "fallback"), "No prefix.");
-assert.equal(herdErrorDetail("", "fallback"), "fallback");
-assert.equal(herdErrorDetail(undefined, "fallback"), "fallback");
-assert.equal(herdErrorDetail(new Error("io error: disk full"), "fallback"), "disk full");
+assert.equal(ionErrorDetail("No prefix.", "fallback"), "No prefix.");
+assert.equal(ionErrorDetail("", "fallback"), "fallback");
+assert.equal(ionErrorDetail(undefined, "fallback"), "fallback");
+assert.equal(ionErrorDetail(new Error("io error: disk full"), "fallback"), "disk full");
 const policyNotice = read("../src/components/PolicyStopNotice.tsx");
-assert.match(policyNotice, /import \{ herdErrorDetail \} from "\.\.\/lib\/errorText";/);
+assert.match(policyNotice, /import \{ ionErrorDetail \} from "\.\.\/lib\/errorText";/);
 assert.doesNotMatch(policyNotice, /HERD_ERROR_PREFIXES =/, "the prefixes have one home");
 
 // Settings: the production handlers run against stubbed state and IPC.
@@ -174,7 +174,7 @@ function fixture({ stopped = true, result = "saved", invalid = false, forget = a
     pathOperation: { current: false }, savingDefaults: false,
     get paths() { return view.paths; }, get confirmPaths() { return view.confirmPaths; }, get unusedEngine() { return view.unusedEngine; },
     invalidPaths: () => invalid,
-    herdErrorDetail,
+    ionErrorDetail,
     setPaths: (value) => { view.paths = typeof value === "function" ? value(view.paths) : value; },
     setSavedPaths: (value) => { view.savedPaths = value; },
     setConfirmPaths: (value) => { view.confirmPaths = value; },
@@ -265,7 +265,7 @@ const afterForget = forgot.renderView();
 assert.doesNotMatch(afterForget, /Use this path|Forget stored path/, "the notice is gone");
 assert.match(afterForget, /text-cyan-300[^>]*>The stored engine path .* was forgotten/);
 
-// A refusal shows why, without the HerdError prefix, and asks again what the file holds:
+// A refusal shows why, without the IonError prefix, and asks again what the file holds:
 // the same path keeps the notice.
 const why = "The settings file now holds another engine path; the notice now names it. Nothing was changed.";
 const refused = fixture({ forget: async () => { throw `system detection failed: ${why}`; } });
