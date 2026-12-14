@@ -12,7 +12,7 @@ connect to it directly. Every setting and file mentioned here is described in
 
 ## Before you start
 
-1. Open the [GitHub Releases page](https://github.com/cjosewski/ion/releases)
+1. Open the [GitHub Releases page](https://github.com/chadjosewski/ion/releases)
    and download, for your platform, the installer and `SHA256SUMS.txt` into
    the same folder:
 

@@ -34,7 +34,7 @@
     "category": "DeveloperTool",
     "shortDescription": "Manage local LLM inference servers",
     "longDescription": "Ion downloads models, starts and stops a local llama.cpp or MLX inference server, checks the hardware and keeps saved setups. The engine serves its own OpenAI-compatible API; Ion does not proxy or authenticate requests.",
-    "homepage": "https://github.com/cjosewski/ion",
+    "homepage": "https://github.com/chadjosewski/ion",
     "licenseFile": "../../LICENSE",
     "resources": {
       "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
