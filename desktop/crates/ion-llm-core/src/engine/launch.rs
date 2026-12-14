@@ -1468,7 +1468,7 @@ mod tests {
             Provenance::EngineDefault,
         ] {
             let r = context_from(provenance);
-            for version in [2, 3] {
+            for version in [2, 3, 4] {
                 assert_eq!(
                     assemble_with(&r, &[proposal_at(version, "--ctx-size", &["4096"])])
                         .unwrap_err()
@@ -1512,7 +1512,7 @@ mod tests {
             );
         }
         // An option nothing sets is proposed at every version, before the Extra arguments.
-        for version in [2, 3] {
+        for version in [2, 3, 4] {
             let launch = assemble_with(
                 &context_from(Provenance::IonDefault),
                 &[proposal_at(version, "--parallel", &["2"])],

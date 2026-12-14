@@ -1879,7 +1879,11 @@ pub(crate) mod tests {
     ) {
         use crate::launch_policy::Provenance;
         let proposals = vec![Proposal::new("--parallel", vec!["2".into()], "example")];
-        for (version, context) in [(2, Provenance::Settings), (3, Provenance::IonDefault)] {
+        for (version, context) in [
+            (2, Provenance::Settings),
+            (3, Provenance::IonDefault),
+            (4, Provenance::IonDefault),
+        ] {
             let provider = Arc::new(Previews(
                 version,
                 proposals.clone(),
@@ -2067,6 +2071,8 @@ pub(crate) mod tests {
         for order in [
             [("example.new", 3), ("example.old", 2)],
             [("example.old", 2), ("example.new", 3)],
+            [("example.new", 4), ("example.old", 2)],
+            [("example.old", 2), ("example.new", 4)],
         ] {
             let decision = check(&order).await;
             assert!(decision.is_refusal(), "{order:?}: {decision:?}");
@@ -2077,6 +2083,10 @@ pub(crate) mod tests {
         }
         assert_eq!(
             check(&[("example.a", 3), ("example.b", 3)]).await.outcome,
+            Outcome::Admit
+        );
+        assert_eq!(
+            check(&[("example.a", 4), ("example.b", 3)]).await.outcome,
             Outcome::Admit
         );
         // Of equal proposals at one version the first is kept, as before.
@@ -2097,6 +2107,12 @@ pub(crate) mod tests {
             ([2, 1], "example.a"),
             ([1, 2], "example.a"),
             ([3, 1], "example.b"),
+            ([4, 4], "example.a"),
+            ([3, 4], "example.a"),
+            ([4, 3], "example.a"),
+            ([4, 2], "example.b"),
+            ([2, 4], "example.a"),
+            ([4, 1], "example.b"),
         ] {
             let merged = merged(
                 [

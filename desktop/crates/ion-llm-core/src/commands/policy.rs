@@ -451,6 +451,10 @@ mod tests {
             json(&Extensions::none().with_advisor(Arc::new(At(3)))),
             json!({"replaces_ion_defaults": true, "checks_launches": true})
         );
+        assert_eq!(
+            json(&Extensions::none().with_advisor(Arc::new(At(4)))),
+            json!({"replaces_ion_defaults": true, "checks_launches": true})
+        );
         let rejected = Extensions::none().with_admission(Arc::new(At(999)));
         assert!(!rejected.problems.is_empty());
         assert_eq!(

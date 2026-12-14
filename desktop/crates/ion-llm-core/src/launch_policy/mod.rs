@@ -173,15 +173,15 @@ mod tests {
             "ion names Ion's own stops"
         );
         assert!(Extensions::none().is_empty() && !Extensions::none().wants_grammar());
-        // Advisors built for the earlier surface still register, each keeping the version it declared.
-        let both = Extensions::none()
+        // Advisors built for any supported surface still register, each keeping the version it declared.
+        let all = Extensions::none()
             .with_advisor(Arc::new(Named("example.v2", 2)))
             .with_advisor(Arc::new(Named("example.v3", 3)))
             .with_advisor(Arc::new(Named("example.v4", 4)));
         assert_eq!(SURFACE_VERSION, 4);
-        assert!(both.problems.is_empty());
+        assert!(all.problems.is_empty());
         assert_eq!(
-            both.advisors
+            all.advisors
                 .iter()
                 .map(|a| (a.id.as_str(), a.version))
                 .collect::<Vec<_>>(),

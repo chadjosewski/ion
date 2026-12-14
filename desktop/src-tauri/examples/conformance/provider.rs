@@ -1,5 +1,5 @@
-//! Conformance providers shared by the launch_policy_conformance_v2 and
-//! launch_policy_conformance_v3 launchers, which differ only in the surface
+//! Conformance providers shared by the launch_policy_conformance_v2, _v3 and
+//! _v4 launchers, which differ only in the surface
 //! version the providers declare. Not shipped.
 use ion_llm_lib::launch_policy::{
     Admission, Decision, LaunchAdvisor, LaunchRecord, LaunchView, PreviewError, Proposal,
