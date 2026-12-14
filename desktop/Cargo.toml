@@ -1,10 +1,10 @@
 [workspace]
-members = ["src-tauri", "crates/herd-core", "crates/herd-daemon"]
+members = ["src-tauri", "crates/ion-llm-core", "crates/ion-llm-daemon"]
 resolver = "2"
 
-# Herd's one version (SDD-02 FR-16). Every package takes it with
+# Ion's one version (SDD-02 FR-16). Every package takes it with
 # `version.workspace = true`; tauri.conf.json has no version, so the bundles
-# read the herd package's; desktop/package.json must match it, which
+# read the ion-llm package's; desktop/package.json must match it, which
 # scripts/check-versions.mjs checks in CI and against the release tag.
 [workspace.package]
 version = "0.1.0"
@@ -16,7 +16,7 @@ lto = true
 opt-level = "s"
 strip = true
 
-# herd-daemon's release build: a panic unwinds, so one failed request does not
+# ion-llm-daemon's release build: a panic unwinds, so one failed request does not
 # take the process down (SDD-03 C-10).
 [profile.daemon]
 inherits = "release"

@@ -8,7 +8,7 @@ launcher, installer and cross-platform checks.
 
 The qualified target is llama.cpp **b12110**, using the official Windows CUDA
 13.4 engine and runtime archives together. Install them under
-`%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
+`%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
 Check both archive digests against the
 [upstream release](https://github.com/ggml-org/llama.cpp/releases/tag/b12110).
 
@@ -19,16 +19,16 @@ or legacy Linux installations. Doctor reads the actual executable's version and
 CUDA devices; a different build produces a warning.
 
 New Windows settings use a 16,384-token context and let a capable engine fit GPU
-layers. The 16,384 value is a Herd default: a launch policy extension built for surface
+layers. The 16,384 value is an Ion default: a launch policy extension built for surface
 version 3 or later may choose another context for one launch while Settings still holds it
-(see [Herd defaults](settings-and-paths.md#herd-defaults)). Without advertised `--fit` support, unset GPU layers fall back to 999.
+(see [Ion defaults](settings-and-paths.md#ion-defaults)). Without advertised `--fit` support, unset GPU layers fall back to 999.
 Existing settings and presets retain their selected values. Configurable paths
 and the Roaming bootstrap are preserved; see [settings and paths](settings-and-paths.md).
 
 ## Engine authentication
 
 Default Windows launches use the absolute path of
-`%LOCALAPPDATA%\com.herd.app\engine.key`. Herd creates a cryptographically random
+`%LOCALAPPDATA%\com.ion-llm.app\engine.key`. Ion creates a cryptographically random
 256-bit key with a protected current-user-only ACL before writing its contents.
 It validates an existing file and refuses malformed or insecure credentials
 without silently replacing them. The key is separate from the Hugging Face
@@ -37,7 +37,7 @@ download token and is never returned by an IPC command.
 Explicit key arguments remain an advanced override. Doctor warns about literal
 keys and custom key-file overrides it has not validated. Prefer a protected
 absolute key-file path; literal values are visible in process command lines.
-Ambiguous argument syntax keeps Herd's default authentication injection.
+Ambiguous argument syntax keeps Ion's default authentication injection.
 
 Clients must supply the engine key as a bearer credential. `/health` is public.
 Across platforms, a 401 or 403 from `/v1/models` means the server is running with
@@ -53,7 +53,7 @@ listener. Public probes never carry the key.
 engine API key shows an authentication prompt; click **Copy API key** on Home's
 running card and paste the key into that prompt.
 This is separate from the Hugging Face token. The upstream browser interface
-stores the submitted key in that browser origin's local storage. Herd does not
+stores the submitted key in that browser origin's local storage. Ion does not
 place the key in a URL or automatically populate browser authentication.
 
 ## GPU and storage reporting
@@ -119,7 +119,7 @@ The 8B and default-Qwen Stop measurements met the 60-second sampling requirement
 The weighted comparison exceeded that window by about one second and is not used
 for that timing requirement. WSL2 endpoint access remains pending the environment
 networking work. Launcher, release-console, installer and final cross-platform
-merge acceptance remain outstanding. Herd was left open with the server stopped;
+merge acceptance remain outstanding. Ion was left open with the server stopped;
 Doctor then passed 10 checks with only the expected stopped-endpoint warning.
 
 The subsequent Core wrap-up passed 227 Windows tests and 209 Linux tests

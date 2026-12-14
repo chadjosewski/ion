@@ -106,7 +106,7 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
     } catch (e) {
       const current = useAppStore.getState();
       if (current.download?.request_id === requestId && current.download.status !== "error") {
-        current.patchDownload(requestId, { status: "error", error: errorText(e, "Herd could not finish the download.") });
+        current.patchDownload(requestId, { status: "error", error: errorText(e, "Ion could not finish the download.") });
       }
     } finally {
       if (downloadRequest.current === requestId) downloadRequest.current = null;

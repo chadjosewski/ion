@@ -14,7 +14,7 @@ export function ServingDiagnostics() {
     <div>Last measured generation: {tokensPerSecond === null ? "Not yet reported" : `${tokensPerSecond.toFixed(2)} tokens/second`}
       {measuredAt !== null && <span className="text-zinc-500"> at {new Date(measuredAt).toLocaleTimeString()}</span>}
     </div>
-    <p className="text-[10px] text-zinc-500">Measured output rate, not prompt processing or a completion-time guarantee. Missing measurements stay unknown; reloading Herd’s view clears this summary.</p>
+    <p className="text-[10px] text-zinc-500">Measured output rate, not prompt processing or a completion-time guarantee. Missing measurements stay unknown; reloading Ion’s view clears this summary.</p>
     {cancellationCount > 0 && <p className="text-orange-300">{cancellationCount} request cancellation{cancellationCount === 1 ? "" : "s"} reported. Check the client’s timeout or stop action; cancellation alone does not mean the engine failed.</p>}
   </section>;
 }

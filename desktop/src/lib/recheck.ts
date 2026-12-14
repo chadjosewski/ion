@@ -22,7 +22,7 @@ export function hardwareRevision(hardware: HardwareInfo | null | undefined): str
   });
 }
 
-/** Changes when Herd starts or stops a server, not as one moves from loading to ready. */
+/** Changes when Ion starts or stops a server, not as one moves from loading to ready. */
 export function serverRevision(server: Pick<ServerState, "id" | "phase">): string {
   return `${server.id}:${server.phase === "stopped" ? "stopped" : "running"}`;
 }

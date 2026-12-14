@@ -1,17 +1,17 @@
-import type { AppliedProposal, HerdDefaults, LaunchPolicyFeatures, LaunchRecord } from "../api/tauri";
+import type { AppliedProposal, IonDefaults, LaunchPolicyFeatures, LaunchRecord } from "../api/tauri";
 import { PROVENANCE_LABEL } from "./launchPolicy";
 
 /** How a launch field's value came about, as the desktop words it. A user value keeps its
  *  provenance label (PROVENANCE_LABEL); these are the other states. */
-export const HERD_DEFAULT_LABEL = "Herd default";
+export const ION_DEFAULT_LABEL = "Ion default";
 export const CHOSEN_LABEL = "Chosen by a launch policy extension";
 export const ENGINE_SELECTED = "Engine-selected at startup";
 
-/** The longest reason a proposal may give, as Herd checks it. */
+/** The longest reason a proposal may give, as Ion checks it. */
 const MAX_REASON = 300;
 
 /** `reason` as one line of at most 300 characters: line breaks and other control characters
- *  become spaces. Herd already refuses longer or multi-line reasons; this keeps the page safe
+ *  become spaces. Ion already refuses longer or multi-line reasons; this keeps the page safe
  *  against an older or foreign answer. */
 export function reasonLine(reason: string): string {
   const hidden = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
@@ -36,48 +36,48 @@ export function proposalHints(applied: AppliedProposal[] | undefined): Record<st
   return hints;
 }
 
-/** Herd-default marks, Keep and the notice appear only when a registered advisor may replace
- *  Herd defaults. Without one, Herd keeps its record silently: launches are unchanged. */
-export function showsHerdDefaults(features: LaunchPolicyFeatures | null | undefined): boolean {
-  return features?.replaces_herd_defaults === true;
+/** Ion-default marks, Keep and the notice appear only when a registered advisor may replace
+ *  Ion defaults. Without one, Ion keeps its record silently: launches are unchanged. */
+export function showsIonDefaults(features: LaunchPolicyFeatures | null | undefined): boolean {
+  return features?.replaces_ion_defaults === true;
 }
 
-/** Whether to show the one-time notice that Herd recorded its defaults. */
-export function showsDefaultsNotice(defaults: HerdDefaults | null | undefined,
+/** Whether to show the one-time notice that Ion recorded its defaults. */
+export function showsDefaultsNotice(defaults: IonDefaults | null | undefined,
   features: LaunchPolicyFeatures | null | undefined): boolean {
-  return showsHerdDefaults(features) && defaults?.notice === true;
+  return showsIonDefaults(features) && defaults?.notice === true;
 }
 
-export type HerdDefaultState =
-  /** The field holds Herd's shipped value: Keep makes it the user's. */
-  | { kind: "herd_default"; value: number }
-  /** The field holds the user's value: Use Herd default restores the shipped one. */
+export type IonDefaultState =
+  /** The field holds Ion's shipped value: Keep makes it the user's. */
+  | { kind: "ion_default"; value: number }
+  /** The field holds the user's value: Use Ion default restores the shipped one. */
   | { kind: "user"; shipped: number };
 
-/** A Settings launch default's Herd-default state, for its value as the form shows it; null
+/** A Settings launch default's Ion-default state, for its value as the form shows it; null
  *  when nothing is shown: no advisor may replace defaults, or the field has none here. */
-export function herdDefaultState(field: string, value: number | null | undefined,
-  defaults: HerdDefaults | null | undefined,
-  features: LaunchPolicyFeatures | null | undefined): HerdDefaultState | null {
-  if (!showsHerdDefaults(features) || !defaults) return null;
+export function ionDefaultState(field: string, value: number | null | undefined,
+  defaults: IonDefaults | null | undefined,
+  features: LaunchPolicyFeatures | null | undefined): IonDefaultState | null {
+  if (!showsIonDefaults(features) || !defaults) return null;
   const shipped = defaults.shipped[field];
   if (typeof shipped !== "number") return null;
   const marked = defaults.fields[field];
-  if (typeof marked === "number" && value === marked) return { kind: "herd_default", value: marked };
+  if (typeof marked === "number" && value === marked) return { kind: "ion_default", value: marked };
   return { kind: "user", shipped };
 }
 
 /** The note under a launch form's blank fields. */
 export function blankFieldsNote(base: string, features: LaunchPolicyFeatures | null | undefined): string {
-  return showsHerdDefaults(features)
-    ? `${base} A launch policy extension may choose a value in place of a Herd default.`
+  return showsIonDefaults(features)
+    ? `${base} A launch policy extension may choose a value in place of an Ion default.`
     : base;
 }
 
 /** What a restart would change: the argument groups whose words differ between the running
  *  launch and the one a check with the running server replaced would start, each shown as
  *  "<source>: <words>". Groups are compared by their words alone, since the engine sees only
- *  those: the same words from another source (a kept Herd default now from Settings) are the
+ *  those: the same words from another source (a kept Ion default now from Settings) are the
  *  same launch. Null when either record is unknown. */
 export function restartDiff(running: LaunchRecord | null | undefined, preview: LaunchRecord | null | undefined):
   { same: boolean; added: string[]; removed: string[] } | null {

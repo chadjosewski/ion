@@ -18,16 +18,16 @@ export function chatUrl(endpoint: string): string {
 
 /** Whether the backend opener accepts this chat URL: its host is `localhost`,
  *  `[::1]` or in 127.0.0.0/8. A server bound to a LAN address is not one. */
-export function opensInHerd(url: string): boolean {
+export function opensInIon(url: string): boolean {
   const host = new URL(url).hostname;
   return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
-/** The chat URL when the endpoint has one Herd will not open, else null. */
+/** The chat URL when the endpoint has one Ion will not open, else null. */
 function remoteChatUrl(endpoint: string): string | null {
   try {
     const url = chatUrl(endpoint);
-    return opensInHerd(url) ? null : url;
+    return opensInIon(url) ? null : url;
   } catch {
     return null;
   }
@@ -48,7 +48,7 @@ export function OpenChatButton({ endpoint, className, engine: given }: { endpoin
   if (remote) {
     return (
       <p className="text-xs text-zinc-400 max-w-sm">
-        Herd opens the chat page only on a loopback address. Open <span className="font-mono text-zinc-200 select-text">{remote}</span> in your browser.
+        Ion opens the chat page only on a loopback address. Open <span className="font-mono text-zinc-200 select-text">{remote}</span> in your browser.
       </p>
     );
   }

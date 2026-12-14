@@ -1,0 +1,22 @@
+[package]
+name = "ion-llm-daemon"
+version.workspace = true
+description = "Ion's headless server"
+authors = ["Chad Josewski"]
+edition = "2021"
+rust-version = "1.89"
+license-file = "../../../LICENSE"
+repository = "https://github.com/cjosewski/ion"
+homepage = "https://github.com/cjosewski/ion"
+publish = false
+
+[lib]
+name = "ion_llm_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ion-llm-daemon"
+path = "src/main.rs"
+
+[dependencies]
+ion-llm-core = { path = "../ion-llm-core" }

@@ -40,7 +40,7 @@ export function HardwareLine(): JSX.Element {
           setError(null);
         })
         .catch((e) => {
-          if (!cancelled) setError(formatError(e, "Herd will retry shortly."));
+          if (!cancelled) setError(formatError(e, "Ion will retry shortly."));
         })
         .finally(() => {
           inFlight = false;

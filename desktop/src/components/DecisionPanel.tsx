@@ -73,7 +73,7 @@ export function DecisionPanel(props: {
           ))}
         </div>
       )}
-      {/* Every refusal: one that is not transient may be fixed outside Herd, such as this computer's launch policy file. */}
+      {/* Every refusal: one that is not transient may be fixed outside Ion, such as this computer's launch policy file. */}
       {refusal && onRecheck && (
         <div className="mt-2">
           <button type="button" className="px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50" disabled={busy} onClick={onRecheck}>
@@ -85,10 +85,10 @@ export function DecisionPanel(props: {
   );
 }
 
-/** The framing of everything a check shows while Herd runs a server: it is about a restart. */
+/** The framing of everything a check shows while Ion runs a server: it is about a restart. */
 export const RESTART_CONTEXT = "If you restart the server now";
 
-/** While Herd runs a server: what a restart would start, beside what runs now. Shown only
+/** While Ion runs a server: what a restart would start, beside what runs now. Shown only
  *  when a launch policy provider checked the launch; the running server is not touched. */
 export function RestartPreview(props: { check: LaunchCheck | null; running: LaunchRecord | null | undefined }): JSX.Element | null {
   const { check, running } = props;
@@ -121,7 +121,7 @@ export function StopReasonPanel(props: { reason: StopReason }): JSX.Element {
   return (
     <div className={`${BASE} ${ORANGE}`} role="status">
       <div className="font-semibold">
-        {reason.source === "herd" ? "Stopped by Herd" : "Stopped by a launch policy extension"}
+        {reason.source === "ion" ? "Stopped by Ion" : "Stopped by a launch policy extension"}
       </div>
       <div>{reason.headline}</div>
       <Findings findings={reason.findings} />

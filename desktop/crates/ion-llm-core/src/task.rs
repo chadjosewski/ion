@@ -1,0 +1,1347 @@
+//! Per-user Windows Task Scheduler contract. XML and argument construction are
+//! pure; Windows operations use hidden, bounded System32 tools only.
+use crate::{IonError, IonResult};
+
+fn internal_problem(message: &str) -> IonError {
+    IonError::internal(format!(
+        "Windows auto-start: {message}. Check Task Scheduler and try again."
+    ))
+}
+
+pub(crate) fn task_name(username: &str) -> IonResult<String> {
+    if username.trim().is_empty()
+        || username.len() > 128
+        || username
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?'))
+    {
+        return Err(IonError::internal(
+            "Windows auto-start: invalid current-user name. Check Task Scheduler and try again."
+                .into(),
+        ));
+    }
+    Ok(format!("Ion Server ({username})"))
+}
+
+fn xml_escape(text: &str) -> IonResult<String> {
+    if text.chars().any(|c| c.is_control()) {
+        return Err(IonError::validation("Windows auto-start: task fields cannot contain control characters. Check Task Scheduler and try again.".into()));
+    }
+    Ok(text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;"))
+}
+
+/// Windows CommandLineToArgvW quoting; only the preset ID is an argument.
+fn quote_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        quoted.extend(std::iter::repeat_n(
+            '\\',
+            if ch == '"' {
+                backslashes * 2 + 1
+            } else {
+                backslashes
+            },
+        ));
+        quoted.push(ch);
+        backslashes = 0;
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
+pub(crate) fn launcher_arguments(preset_id: &str) -> IonResult<String> {
+    if !crate::launcher::valid_preset_id(preset_id) {
+        return Err(IonError::validation(
+            "Windows auto-start: invalid preset identifier. Check Task Scheduler and try again."
+                .into(),
+        ));
+    }
+    Ok(format!("--serve-preset {}", quote_argument(preset_id)))
+}
+
+pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> IonResult<String> {
+    if !sid.starts_with("S-1-")
+        || sid
+            .split('-')
+            .skip(1)
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(IonError::internal(
+            "Windows auto-start: invalid current-user SID. Check Task Scheduler and try again."
+                .into(),
+        ));
+    }
+    // This builder is also exercised on Unix; Windows drive/UNC paths are
+    // checked by the caller from current_exe, not using the host's Path rules.
+    let executable = xml_escape(executable)?;
+    let arguments = xml_escape(&launcher_arguments(preset_id)?)?;
+    let sid = xml_escape(sid)?;
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Ion per-user model server</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{executable}</Command><Arguments>{arguments}</Arguments></Exec></Actions>
+</Task>
+"#
+    ))
+}
+
+fn utf16_file(text: &str) -> Vec<u8> {
+    std::iter::once(0xfeffu16)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+pub(crate) const GRACEFUL_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+pub(crate) const END_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopPath {
+    Graceful,
+    Ended,
+}
+
+/// Asks the launcher to stop and waits for the task to leave Queued or
+/// Running; ends the task when no launcher was signalled or it did not stop.
+pub(crate) fn stop_in_order(
+    signal: impl FnOnce() -> IonResult<bool>,
+    mut stopped_within: impl FnMut(std::time::Duration) -> IonResult<bool>,
+    end: impl FnOnce() -> IonResult<()>,
+) -> IonResult<StopPath> {
+    if matches!(signal(), Ok(true)) && stopped_within(GRACEFUL_STOP_WAIT)? {
+        return Ok(StopPath::Graceful);
+    }
+    end()?;
+    if stopped_within(END_WAIT)? {
+        return Ok(StopPath::Ended);
+    }
+    Err(IonError::conflict("Windows auto-start: the task has not stopped within five seconds; its binding was retained. Refresh status before retrying.".into()))
+}
+
+const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const POLL_FLOOR: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskPoll {
+    Stopped,
+    Running,
+    NotOwned,
+}
+
+/// Polls until the task stops or `within` passes. Each poll may run for at
+/// least POLL_FLOOR; a poll that fails after the deadline counts as running.
+pub(crate) fn poll_until_stopped(
+    within: std::time::Duration,
+    mut now: impl FnMut() -> std::time::Instant,
+    mut sleep: impl FnMut(std::time::Duration),
+    mut query: impl FnMut(std::time::Duration) -> IonResult<TaskPoll>,
+) -> IonResult<bool> {
+    let deadline = now() + within;
+    loop {
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        match query(remaining.max(POLL_FLOOR).min(TOOL_TIMEOUT)) {
+            Ok(TaskPoll::Stopped) => return Ok(true),
+            Ok(TaskPoll::Running) => {}
+            Ok(TaskPoll::NotOwned) => {
+                return Err(IonError::conflict("Windows auto-start: the task ownership changed while stopping; inspect Task Scheduler before retrying.".into()));
+            }
+            Err(_) if now() >= deadline => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        sleep(std::time::Duration::from_millis(100).min(deadline.saturating_duration_since(now())));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod windows {
+    use super::*;
+    use crate::commands::presets::{self, Preset};
+    use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::paths::DataRoot;
+    use crate::state::{AppState, ServerPhase};
+    use serde::{Deserialize, Serialize};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static IDENTITY: OnceLock<Identity> = OnceLock::new();
+
+    #[derive(Clone, Deserialize)]
+    struct Identity {
+        username: String,
+        sid: String,
+    }
+
+    #[derive(Clone, Serialize, Deserialize)]
+    pub(crate) struct Binding {
+        pub task_name: String,
+        pub preset_id: String,
+        pub preset_name: String,
+        pub exe_path: String,
+        pub installed_at: String,
+    }
+
+    #[derive(Default, Deserialize)]
+    struct TaskInfo {
+        exists: bool,
+        #[serde(default)]
+        state: u32,
+        #[serde(default)]
+        command: String,
+        #[serde(default)]
+        arguments: String,
+        #[serde(default)]
+        user_id: String,
+        #[serde(default)]
+        action_count: u32,
+        /// The process of each running instance, read only on request
+        /// (`query_with(.., true)`); None when not read or unreadable.
+        #[serde(default)]
+        engine_pids: Option<Vec<u32>>,
+        #[serde(default)]
+        xml: String,
+    }
+
+    async fn blocking<T: Send + 'static>(
+        work: impl FnOnce() -> IonResult<T> + Send + 'static,
+    ) -> IonResult<T> {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|_| internal_problem("helper worker stopped"))?
+    }
+
+    fn run(tool: &str, args: &[&str]) -> IonResult<Output> {
+        run_timed(tool, args, TOOL_TIMEOUT)
+    }
+
+    fn run_timed(tool: &str, args: &[&str], timeout: Duration) -> IonResult<Output> {
+        let executable = crate::process::system32(tool).map_err(|_| IonError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart Ion.".into()))?;
+        let mut command = Command::new(&executable);
+        command.args(args);
+        crate::commands::system::run_with_timeout(&mut command, timeout)
+            .map_err(|e| IonError::io(&executable, e))?
+            .ok_or_else(|| {
+                internal_problem("System32 helper timed out; check Task Scheduler service")
+            })
+    }
+
+    #[cfg(test)]
+    fn powershell(script: &str) -> IonResult<Vec<u8>> {
+        powershell_timed(script, TOOL_TIMEOUT)
+    }
+
+    fn powershell_timed(script: &str, timeout: Duration) -> IonResult<Vec<u8>> {
+        let output = run_timed(
+            "WindowsPowerShell/v1.0/powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ],
+            timeout,
+        )?;
+        if !output.status.success() || output.stdout.len() > 1024 * 1024 {
+            return Err(internal_problem(
+                "cannot query the current-user Task Scheduler state",
+            ));
+        }
+        Ok(output.stdout)
+    }
+
+    fn identity() -> IonResult<Identity> {
+        identity_within(TOOL_TIMEOUT)
+    }
+
+    /// The current user's name and SID, read within `timeout`. Only a read
+    /// that succeeds is kept, so one that failed or timed out is made again
+    /// next time.
+    fn identity_within(timeout: Duration) -> IonResult<Identity> {
+        kept_identity(&IDENTITY, || {
+            let script = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop'; $i=[Security.Principal.WindowsIdentity]::GetCurrent(); @{username=$env:USERNAME;sid=$i.User.Value}|ConvertTo-Json -Compress";
+            let identity: Identity = serde_json::from_slice(&powershell_timed(script, timeout).map_err(|e| e.to_string())?)
+                .map_err(|_| "invalid current-user identity response".to_owned())?;
+            task_name(&identity.username).map_err(|e| e.to_string())?;
+            if !identity.sid.starts_with("S-1-") { return Err("invalid current-user SID".into()); }
+            Ok(identity)
+        })
+        .map_err(|message| internal_problem(&message))
+    }
+
+    /// The identity kept in `cell`, or `read`'s, which is kept only when it
+    /// succeeds.
+    fn kept_identity(
+        cell: &OnceLock<Identity>,
+        read: impl FnOnce() -> Result<Identity, String>,
+    ) -> Result<Identity, String> {
+        if let Some(identity) = cell.get() {
+            return Ok(identity.clone());
+        }
+        let identity = read()?;
+        Ok(cell.get_or_init(|| identity).clone())
+    }
+
+    fn query(name: &str) -> IonResult<TaskInfo> {
+        query_timed(name, TOOL_TIMEOUT)
+    }
+
+    // Task Scheduler can return an account name even when registration XML
+    // contains a SID. Resolve through Windows, never compare account-name text
+    // or substitute the current user when the principal cannot be resolved.
+    const PRINCIPAL_SID_SCRIPT: &str = r#"
+function Resolve-IonPrincipalSid([string]$userId) {
+  if ([string]::IsNullOrWhiteSpace($userId)) { throw 'Task principal is empty' }
+  if ($userId.StartsWith('S-1-', [StringComparison]::OrdinalIgnoreCase)) {
+    return [Security.Principal.SecurityIdentifier]::new($userId).Value
+  }
+  return [Security.Principal.NTAccount]::new($userId).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+"#;
+
+    // The running instances' processes, for a task in state 4: an instance
+    // with no process is skipped, and a failed read is null (unread), never an
+    // empty list. Inserted as a format argument, so its braces are single.
+    const INSTANCES_SCRIPT: &str = r#"if ($state -eq 4) { try { $enginePids=@($task.GetInstances(0) | ForEach-Object { if ($null -ne $_) { [int]$_.EnginePID } }) } catch { $enginePids=$null } } else { $enginePids=@() }"#;
+
+    fn query_timed(name: &str, timeout: Duration) -> IonResult<TaskInfo> {
+        query_with(name, timeout, false)
+    }
+
+    /// Reads the task; with `instances`, also its running instances'
+    /// processes (`engine_pids`). Only `owned_task_engine` asks for them.
+    fn query_with(name: &str, timeout: Duration, instances: bool) -> IonResult<TaskInfo> {
+        let instances = if instances { INSTANCES_SCRIPT } else { "" };
+        // Name is data quoted for a PowerShell single-quoted literal, never
+        // appended as executable script syntax.
+        let name = name.replace('\'', "''");
+        let script = format!(
+            r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+{PRINCIPAL_SID_SCRIPT}
+$service=New-Object -ComObject Schedule.Service; $service.Connect();
+try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
+  $failure=$_.Exception; while ($null -ne $failure.InnerException) {{ $failure=$failure.InnerException }}
+  if ($failure.HResult -eq -2147024894 -or $failure.HResult -eq -2147024893) {{ @{{exists=$false}}|ConvertTo-Json -Compress; exit 0 }}
+  throw
+}}
+$definition=$task.Definition; $actions=$definition.Actions;
+$command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
+$principalSid=Resolve-IonPrincipalSid $definition.Principal.UserId;
+$state=[int]$task.State; $enginePids=$null;
+{instances}
+@{{exists=$true;state=$state;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;engine_pids=$enginePids;xml=$task.Xml}}|ConvertTo-Json -Compress
+"#
+        );
+        serde_json::from_slice(&powershell_timed(&script, timeout)?)
+            .map_err(|_| internal_problem("invalid Task Scheduler response"))
+    }
+
+    fn data_dir(root: &DataRoot) -> IonResult<PathBuf> {
+        root.local_data_dir()
+    }
+
+    fn read_binding(root: &DataRoot) -> IonResult<Option<Binding>> {
+        let path = data_dir(root)?.join("autostart.json");
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
+                internal_problem("autostart.json is invalid; inspect it before changing the task")
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(IonError::io(&path, e)),
+        }
+    }
+
+    /// Advisory model-use lookup; never performs a Task Scheduler mutation.
+    pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
+        Ok(read_binding(root)?.map(|binding| binding.preset_id))
+    }
+
+    /// The bound preset's id and the launcher program the task runs, from
+    /// the binding file. Asks no scheduler and changes nothing.
+    pub(crate) fn bound_launcher(root: &DataRoot) -> IonResult<Option<(String, String)>> {
+        Ok(read_binding(root)?.map(|binding| (binding.preset_id, binding.exe_path)))
+    }
+
+    /// The process of the one running instance of Ion's own task: the
+    /// task's launcher, not its engine. `Ok(None)` when the task is not
+    /// running, is not the one its binding records, or has no instance or
+    /// more than one; an error when its instances could not be read.
+    fn task_engine(
+        info: &TaskInfo,
+        binding: Option<&Binding>,
+        identity: &Identity,
+    ) -> IonResult<Option<u32>> {
+        if info.state != 4 || !binding.is_some_and(|binding| owned(info, binding, identity)) {
+            return Ok(None);
+        }
+        match info.engine_pids.as_deref() {
+            None => Err(internal_problem("cannot read the task's running instance")),
+            Some([pid]) if *pid != 0 => Ok(Some(*pid)),
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// `task_engine` for the registered task, read within `timeout`, which
+    /// bounds the identity read and the scheduler's together. Changes nothing.
+    pub(crate) fn owned_task_engine(root: &DataRoot, timeout: Duration) -> IonResult<Option<u32>> {
+        let deadline = Instant::now() + timeout;
+        let identity = identity_within(timeout)?;
+        let name = task_name(&identity.username)?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(internal_problem("cannot read the task's running instance"));
+        }
+        let info = query_with(&name, left, true)?;
+        let binding = read_binding(root)?;
+        task_engine(&info, binding.as_ref(), &identity)
+    }
+
+    fn owned(info: &TaskInfo, binding: &Binding, identity: &Identity) -> bool {
+        info.exists
+            && info.action_count == 1
+            && info
+                .command
+                .replace('/', "\\")
+                .eq_ignore_ascii_case(&binding.exe_path.replace('/', "\\"))
+            && launcher_arguments(&binding.preset_id)
+                .is_ok_and(|arguments| arguments == info.arguments)
+            && info.user_id.eq_ignore_ascii_case(&identity.sid)
+            && task_name(&identity.username).is_ok_and(|name| name == binding.task_name)
+    }
+
+    fn task_ok(args: &[&str]) -> IonResult<()> {
+        let output = run("schtasks.exe", args)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        // Do not return arbitrary tool output, which can include account paths.
+        Err(internal_problem(&format!("schtasks failed with exit code {:?}; check Task Scheduler permissions and the task configuration", output.status.code())))
+    }
+
+    fn snapshot(root: &DataRoot) -> IonResult<(Identity, String, TaskInfo, Option<Binding>)> {
+        let identity = identity()?;
+        let name = task_name(&identity.username)?;
+        let info = query(&name)?;
+        let binding = read_binding(root)?;
+        Ok((identity, name, info, binding))
+    }
+
+    pub(crate) async fn status(root: &DataRoot) -> IonResult<AutostartStatus> {
+        let root = root.clone();
+        let (identity, name, info, binding) = blocking(move || snapshot(&root)).await?;
+        if info.exists
+            && !binding
+                .as_ref()
+                .is_some_and(|binding| owned(&info, binding, &identity))
+        {
+            return Err(IonError::conflict("Windows auto-start: the registered task does not match its Ion binding; inspect it in Task Scheduler before changing it.".into()));
+        }
+        Ok(AutostartStatus {
+            kind: "scheduledtask".into(),
+            installed: info.exists,
+            path: name.clone(),
+            label: name,
+            // Task state proves the launcher's scheduler state, not ownership
+            // of an arbitrary HTTP listener. Keep endpoint attribution separate.
+            loaded: false,
+            task_running: Some(info.state == 4),
+            bound_preset_name: binding
+                .filter(|binding| {
+                    binding.task_name == task_name(&identity.username).unwrap_or_default()
+                })
+                .map(|b| b.preset_name),
+            unit: None,
+            conflict: None,
+            file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+        })
+    }
+
+    fn default_preset(root: &DataRoot) -> IonResult<Preset> {
+        let store = presets::list_presets_readonly(root)?;
+        let id = store.default_id.ok_or_else(|| {
+            IonError::validation(
+                "Windows auto-start: choose a default preset in Ion before enabling auto-start."
+                    .into(),
+            )
+        })?;
+        store
+            .presets
+            .into_iter()
+            .find(|preset| preset.id == id)
+            .ok_or_else(|| IonError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Ion.".into()))
+    }
+
+    fn install_binding(root: &DataRoot, preset: &Preset) -> IonResult<String> {
+        let (identity, name, before, previous_binding) = snapshot(root)?;
+        if before.exists {
+            if !previous_binding
+                .as_ref()
+                .is_some_and(|binding| owned(&before, binding, &identity))
+            {
+                return Err(IonError::conflict("Windows auto-start: a task with Ion's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
+            }
+            if matches!(before.state, 2 | 4) {
+                return Err(IonError::conflict("Windows auto-start: stop the existing auto-start server before changing its binding.".into()));
+            }
+        }
+        let executable = std::env::current_exe().map_err(|e| IonError::internal(format!("Cannot resolve the running Ion executable: {e}. Reopen the installed app and try again.")))?;
+        if !executable.is_absolute() || !executable.is_file() {
+            return Err(internal_problem(
+                "current executable is not an absolute file",
+            ));
+        }
+        let xml = xml(&executable.to_string_lossy(), &preset.id, &identity.sid)?;
+        let binding = Binding {
+            task_name: name.clone(),
+            preset_id: preset.id.clone(),
+            preset_name: preset.name.clone(),
+            exe_path: executable.to_string_lossy().into_owned(),
+            installed_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let bytes = serde_json::to_vec_pretty(&binding)
+            .map_err(|_| internal_problem("cannot serialize task binding"))?;
+        let directory = data_dir(root)?;
+        fs::create_dir_all(&directory).map_err(|e| IonError::io(&directory, e))?;
+        let saved_xml = directory.join("autostart-task.xml");
+        let previous_xml = match fs::read(&saved_xml) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(IonError::io(&saved_xml, error)),
+        };
+        let staging = directory.join(format!(".autostart-task-{}.xml", std::process::id()));
+        crate::paths::atomic_write(&staging, &utf16_file(&xml))?;
+        let create = task_ok(&[
+            "/create",
+            "/xml",
+            &staging.to_string_lossy(),
+            "/tn",
+            &name,
+            "/f",
+        ]);
+        if let Err(error) = create {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+        let persist = crate::paths::atomic_write(&saved_xml, &utf16_file(&xml))
+            .and_then(|_| crate::paths::atomic_write(&directory.join("autostart.json"), &bytes));
+        if let Err(error) = persist {
+            // Roll back the exact task changed above. Existing binding JSON is
+            // atomically replaced last, so a failed replacement keeps the old one.
+            let rollback = if before.exists {
+                crate::paths::atomic_write(&staging, &utf16_file(&before.xml)).and_then(|_| {
+                    task_ok(&[
+                        "/create",
+                        "/xml",
+                        &staging.to_string_lossy(),
+                        "/tn",
+                        &name,
+                        "/f",
+                    ])
+                })
+            } else {
+                task_ok(&["/delete", "/tn", &name, "/f"])
+            };
+            let restore_xml = match previous_xml {
+                Some(bytes) => crate::paths::atomic_write(&saved_xml, &bytes),
+                None => match fs::remove_file(&saved_xml) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(IonError::io(&saved_xml, error)),
+                },
+            };
+            let _ = fs::remove_file(&staging);
+            if rollback.is_err() || restore_xml.is_err() {
+                return Err(internal_problem("binding write and task rollback failed; inspect the named Ion task before retrying"));
+            }
+            return Err(error);
+        }
+        let _ = fs::remove_file(&staging);
+        Ok(name)
+    }
+
+    pub(crate) async fn install(state: &AppState) -> IonResult<AutostartInstall> {
+        let _mutation = MUTATION.lock().await;
+        let root = state.data_root.clone();
+        let preset = tokio::time::timeout(
+            Duration::from_secs(10),
+            blocking(move || {
+                let preset = default_preset(&root)?;
+                crate::net::validate_preset_for_autostart(&root, &preset, &preset.server_config())?;
+                Ok(preset)
+            }),
+        )
+        .await
+        .map_err(|_| internal_problem("bind check timed out; no task was changed"))??;
+        let ion_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
+        let taken =
+            !ion_server && crate::commands::server::port_in_use(&preset.host, preset.port).await;
+        let preset_name = preset.name.clone();
+        let root = state.data_root.clone();
+        let name = blocking(move || install_binding(&root, &preset)).await?;
+        let mut note = if ion_server || taken {
+            format!("Installed without starting now: {}. It starts at your next sign-in. Stop the existing server first to run the task sooner.", if ion_server { "Ion's server is running" } else { "the preset endpoint is already in use" })
+        } else {
+            let run_name = name.clone();
+            match blocking(move || task_ok(&["/run", "/tn", &run_name])).await {
+                Ok(()) => "Installed and start requested. The launcher waits up to 300 seconds for model and engine files; inspect logs/autostart.log if it does not become ready.".into(),
+                Err(error) => format!("Installed, but the immediate start request failed: {error}. The sign-in trigger remains installed; inspect Task Scheduler before retrying."),
+            }
+        };
+        let autostart = match status(&state.data_root).await {
+            Ok(status) => status,
+            Err(_) => {
+                note.push_str(" Task status could not be refreshed; the task and its binding were saved. Refresh status to check its current state.");
+                AutostartStatus {
+                    kind: "scheduledtask".into(),
+                    installed: true,
+                    path: name.clone(),
+                    label: name,
+                    loaded: false,
+                    task_running: None,
+                    bound_preset_name: Some(preset_name),
+                    unit: None,
+                    conflict: None,
+                    file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+                }
+            }
+        };
+        Ok(AutostartInstall::Installed {
+            autostart,
+            note: Some(note),
+        })
+    }
+
+    fn end_and_wait(name: &str, binding: &Binding, identity: &Identity) -> IonResult<()> {
+        stop_in_order(
+            || {
+                crate::launcher_stop::current_event_name()
+                    .and_then(|event| crate::launcher_stop::signal(&event))
+                    .map(|sent| sent == crate::launcher_stop::Signalled::Sent)
+            },
+            |within| stopped_within(name, binding, identity, within),
+            || task_ok(&["/end", "/tn", name]),
+        )
+        .map(|_| ())
+    }
+
+    fn stopped_within(
+        name: &str,
+        binding: &Binding,
+        identity: &Identity,
+        within: Duration,
+    ) -> IonResult<bool> {
+        poll_until_stopped(within, Instant::now, std::thread::sleep, |timeout| {
+            let info = query_timed(name, timeout)?;
+            Ok(if !info.exists {
+                TaskPoll::Stopped
+            } else if !owned(&info, binding, identity) {
+                TaskPoll::NotOwned
+            } else if !matches!(info.state, 2 | 4) {
+                TaskPoll::Stopped
+            } else {
+                TaskPoll::Running
+            })
+        })
+    }
+
+    fn stop_owned(root: &DataRoot) -> IonResult<()> {
+        let (identity, name, info, binding) = snapshot(root)?;
+        if !info.exists || !matches!(info.state, 2 | 4) {
+            return Ok(());
+        }
+        if !binding
+            .as_ref()
+            .is_some_and(|binding| owned(&info, binding, &identity))
+        {
+            return Err(IonError::conflict("Windows auto-start: refusing to end a task without a matching Ion ownership record. Check Task Scheduler and try again.".into()));
+        }
+        end_and_wait(
+            &name,
+            binding.as_ref().expect("ownership was checked"),
+            &identity,
+        )
+    }
+
+    pub(crate) async fn stop(root: &DataRoot) -> IonResult<()> {
+        let _mutation = MUTATION.lock().await;
+        let root = root.clone();
+        blocking(move || stop_owned(&root)).await
+    }
+
+    pub(crate) async fn uninstall(root: &DataRoot) -> IonResult<AutostartStatus> {
+        let _mutation = MUTATION.lock().await;
+        let blocking_root = root.clone();
+        blocking(move || {
+            let root = &blocking_root;
+            let (identity, name, info, binding) = snapshot(root)?;
+            if info.exists {
+                if !binding
+                    .as_ref()
+                    .is_some_and(|binding| owned(&info, binding, &identity))
+                {
+                    return Err(IonError::conflict("Windows auto-start: refusing to remove a task without a matching Ion ownership record. Check Task Scheduler and try again.".into()));
+                }
+                if matches!(info.state, 2 | 4) {
+                    end_and_wait(
+                        &name,
+                        binding.as_ref().expect("ownership was checked"),
+                        &identity,
+                    )?;
+                }
+                task_ok(&["/delete", "/tn", &name, "/f"])?;
+                if query(&name)?.exists {
+                    return Err(IonError::conflict("Windows auto-start: task still exists after removal. Check Task Scheduler and try again.".into()));
+                }
+            }
+            let directory = data_dir(root)?;
+            for filename in ["autostart.json", "autostart-task.xml"] {
+                match fs::remove_file(directory.join(filename)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(IonError::io(&directory.join(filename), e)),
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        status(root).await
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_binding_read_finds_a_planted_binding_under_a_fixed_root() {
+            let (dir, root) = crate::paths::root_tests::temp_root("root-task-binding");
+            let state = AppState::with_data_root(crate::Extensions::none(), root);
+            assert_eq!(bound_preset_id(&state.data_root).unwrap(), None);
+            let local = state.data_root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let binding = Binding {
+                task_name: "Ion fixture".into(),
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                exe_path: r"C:\Ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            fs::write(
+                local.join("autostart.json"),
+                serde_json::to_vec_pretty(&binding).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                bound_preset_id(&state.data_root).unwrap().as_deref(),
+                Some("preset-1")
+            );
+            assert_eq!(
+                bound_launcher(&state.data_root).unwrap(),
+                Some(("preset-1".into(), r"C:\Ion\ion-llm.exe".into()))
+            );
+            assert_eq!(
+                crate::paths::root_tests::files(dir.path()),
+                ["local/autostart.json"]
+            );
+        }
+
+        #[test]
+        fn native_account_principals_resolve_to_sid_without_accepting_another_user() {
+            // Exercise the exact production resolver against Windows identity
+            // translation, without reading or mutating any scheduled task.
+            let script = format!(
+                r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+{PRINCIPAL_SID_SCRIPT}
+$current=[Security.Principal.WindowsIdentity]::GetCurrent();
+$account=$current.User.Translate([Security.Principal.NTAccount]).Value;
+$other='S-1-5-18'; if ($current.User.Value -eq $other) {{ $other='S-1-5-19' }}
+$otherAccount=[Security.Principal.SecurityIdentifier]::new($other).Translate([Security.Principal.NTAccount]).Value;
+$unknownRejected=$false; try {{ $null=Resolve-IonPrincipalSid ('Ion-NoSuchPrincipal-' + [Guid]::NewGuid().ToString('N')) }} catch {{ $unknownRejected=$true }}
+$emptyRejected=$false; try {{ $null=Resolve-IonPrincipalSid '' }} catch {{ $emptyRejected=$true }}
+$badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} catch {{ $badSidRejected=$true }}
+@{{current_sid=$current.User.Value;account_sid=(Resolve-IonPrincipalSid $account);bare_sid=(Resolve-IonPrincipalSid ($account.Split('\')[-1]));sid=(Resolve-IonPrincipalSid $current.User.Value);other_sid=(Resolve-IonPrincipalSid $otherAccount);unknown_rejected=$unknownRejected;empty_rejected=$emptyRejected;bad_sid_rejected=$badSidRejected}}|ConvertTo-Json -Compress
+"#
+            );
+            #[derive(Deserialize)]
+            struct Resolved {
+                current_sid: String,
+                account_sid: String,
+                bare_sid: String,
+                sid: String,
+                other_sid: String,
+                unknown_rejected: bool,
+                empty_rejected: bool,
+                bad_sid_rejected: bool,
+            }
+            let resolved: Resolved = serde_json::from_slice(
+                &powershell(&script).expect("native principal fixture failed"),
+            )
+            .expect("invalid native principal fixture response");
+            assert!(resolved.account_sid == resolved.current_sid);
+            assert!(resolved.bare_sid == resolved.current_sid);
+            assert!(resolved.sid == resolved.current_sid);
+            assert!(
+                resolved.unknown_rejected && resolved.empty_rejected && resolved.bad_sid_rejected
+            );
+            let identity = Identity {
+                username: "Fixture".into(),
+                sid: resolved.current_sid,
+            };
+            let binding = Binding {
+                task_name: task_name(&identity.username).unwrap(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let mut info = TaskInfo {
+                exists: true,
+                state: 4,
+                command: binding.exe_path.clone(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: resolved.account_sid,
+                action_count: 1,
+                engine_pids: None,
+                xml: String::new(),
+            };
+            assert!(owned(&info, &binding, &identity));
+            info.user_id = resolved.other_sid;
+            assert!(!owned(&info, &binding, &identity));
+        }
+
+        #[test]
+        fn ownership_requires_exact_command_arguments_and_current_user() {
+            let identity = Identity {
+                username: "Fixture".into(),
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            };
+            let binding = Binding {
+                task_name: task_name(&identity.username).unwrap(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let mut info = TaskInfo {
+                exists: true,
+                state: 4,
+                command: binding.exe_path.clone(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: identity.sid.clone(),
+                action_count: 1,
+                engine_pids: None,
+                xml: String::new(),
+            };
+            assert!(owned(&info, &binding, &identity));
+            info.arguments.push_str(" --unexpected");
+            assert!(!owned(&info, &binding, &identity));
+            info.arguments = launcher_arguments("p1").unwrap();
+            info.command = r"C:\Other\ion-llm.exe".into();
+            assert!(!owned(&info, &binding, &identity));
+            info.command = binding.exe_path.clone();
+            info.user_id = "S-1-5-18".into();
+            assert!(!owned(&info, &binding, &identity));
+        }
+
+        #[test]
+        fn the_task_engine_is_the_single_running_instance_of_ions_own_task() {
+            let identity = Identity {
+                username: "Fixture".into(),
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            };
+            let binding = Binding {
+                task_name: task_name(&identity.username).unwrap(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let running = |engine_pids: Option<Vec<u32>>| TaskInfo {
+                exists: true,
+                state: 4,
+                command: binding.exe_path.clone(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: identity.sid.clone(),
+                action_count: 1,
+                engine_pids,
+                ..TaskInfo::default()
+            };
+            assert_eq!(
+                task_engine(&running(Some(vec![30])), Some(&binding), &identity).ok(),
+                Some(Some(30)),
+                "the one running instance's process"
+            );
+            assert_eq!(
+                task_engine(&running(Some(vec![30, 31])), Some(&binding), &identity).ok(),
+                Some(None),
+                "more than one instance"
+            );
+            assert_eq!(
+                task_engine(&running(Some(Vec::new())), Some(&binding), &identity).ok(),
+                Some(None),
+                "no instance"
+            );
+            assert_eq!(
+                task_engine(&running(Some(vec![0])), Some(&binding), &identity).ok(),
+                Some(None),
+                "an instance with no process id"
+            );
+            assert!(
+                task_engine(&running(None), Some(&binding), &identity).is_err(),
+                "a running task whose instances could not be read is unread, never not running"
+            );
+            assert_eq!(
+                task_engine(
+                    &TaskInfo {
+                        state: 3,
+                        ..running(Some(vec![30]))
+                    },
+                    Some(&binding),
+                    &identity
+                )
+                .ok(),
+                Some(None),
+                "ready, not running"
+            );
+            let mut changed = running(Some(vec![30]));
+            changed.arguments.push_str(" --unexpected");
+            assert_eq!(
+                task_engine(&changed, Some(&binding), &identity).ok(),
+                Some(None),
+                "a task whose action Ion did not register"
+            );
+            assert_eq!(
+                task_engine(&running(Some(vec![30])), None, &identity).ok(),
+                Some(None),
+                "no binding"
+            );
+        }
+
+        #[test]
+        fn a_task_reading_lists_its_instances_and_defaults_to_none() {
+            let none: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":3,"engine_pids":[]}"#).unwrap();
+            assert_eq!(
+                none.engine_pids,
+                Some(Vec::new()),
+                "a task with no running instance reads an empty list"
+            );
+            let unread: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":null}"#).unwrap();
+            assert_eq!(
+                unread.engine_pids, None,
+                "instances that could not be read stay unread, never empty"
+            );
+            let absent: TaskInfo = serde_json::from_str(r#"{"exists":false}"#).unwrap();
+            assert_eq!(
+                absent.engine_pids, None,
+                "a reading without instances, or a task that does not exist, has none read"
+            );
+            let one: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":[30]}"#).unwrap();
+            assert_eq!(one.engine_pids, Some(vec![30]));
+        }
+
+        #[test]
+        fn the_instance_fragment_reads_what_windows_powershell_emits() {
+            // Runs the production fragment against a stand-in `$task` whose
+            // GetInstances returns `instances`; no scheduled task is read.
+            let read = |state: u32, instances: &str| -> TaskInfo {
+                let script = format!(
+                    r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+$task=New-Object psobject; $task|Add-Member ScriptMethod GetInstances {{ param($flags) {instances} }};
+$state={state}; $enginePids=$null;
+{INSTANCES_SCRIPT}
+@{{exists=$true;state=$state;engine_pids=$enginePids}}|ConvertTo-Json -Compress
+"#
+                );
+                serde_json::from_slice(
+                    &powershell(&script).expect("native instance fixture failed"),
+                )
+                .expect("invalid native instance fixture response")
+            };
+            let one = "@([pscustomobject]@{EnginePID=30})";
+            assert_eq!(
+                read(4, one).engine_pids,
+                Some(vec![30]),
+                "one instance is a list of one, never a bare number"
+            );
+            assert_eq!(
+                read(
+                    4,
+                    "@([pscustomobject]@{EnginePID=30},[pscustomobject]@{EnginePID=31})"
+                )
+                .engine_pids,
+                Some(vec![30, 31])
+            );
+            assert_eq!(
+                read(4, "@()").engine_pids,
+                Some(Vec::new()),
+                "no instance is an empty list, never null"
+            );
+            assert_eq!(
+                read(4, "@($null)").engine_pids,
+                Some(Vec::new()),
+                "a null instance is skipped"
+            );
+            assert_eq!(
+                read(4, "throw 'unreadable'").engine_pids,
+                None,
+                "a failed read is unread, never an empty list"
+            );
+            assert_eq!(
+                read(3, one).engine_pids,
+                Some(Vec::new()),
+                "a task that is not running has no instance read"
+            );
+        }
+
+        #[test]
+        fn only_an_identity_that_was_read_is_kept() {
+            let cell = OnceLock::new();
+            assert_eq!(
+                kept_identity(&cell, || Err("timed out".into()))
+                    .err()
+                    .as_deref(),
+                Some("timed out")
+            );
+            assert!(
+                cell.get().is_none(),
+                "a failed read is not kept, so the next call reads again"
+            );
+            let fixture = || {
+                Ok(Identity {
+                    username: "Fixture".into(),
+                    sid: "S-1-5-21-1-2-3-1001".into(),
+                })
+            };
+            assert_eq!(
+                kept_identity(&cell, fixture).unwrap().sid,
+                "S-1-5-21-1-2-3-1001"
+            );
+            let unread =
+                || -> Result<Identity, String> { panic!("a kept identity is not read again") };
+            assert_eq!(kept_identity(&cell, unread).unwrap().username, "Fixture");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fr10_lifecycle_stop_timeout_is_conflict() {
+        let error = super::stop_in_order(|| Ok(false), |_| Ok(false), || Ok(())).unwrap_err();
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["error"]["code"], "conflict");
+        assert_eq!(value["error"]["retryable"], true);
+    }
+
+    use super::*;
+    #[test]
+    fn task_xml_has_all_logon_lifetime_settings_and_no_model_arguments() {
+        let text = xml(
+            r"C:\Program Files\Ion & Tools\ion-llm.exe",
+            "p1",
+            "S-1-5-21-1-2-3-1001",
+        )
+        .unwrap();
+        for item in [
+            "<LogonTrigger>",
+            "<LogonType>InteractiveToken</LogonType>",
+            "<RunLevel>LeastPrivilege</RunLevel>",
+            "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+            "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+            "<Interval>PT1M</Interval>",
+            "<Count>3</Count>",
+        ] {
+            assert!(text.contains(item), "{item}");
+        }
+        assert!(text.contains("Ion &amp; Tools"));
+        assert!(text.contains("--serve-preset &quot;p1&quot;"));
+        assert!(!text.contains("--model"));
+        assert!(!text.contains("--api-key"));
+        assert_eq!(text.matches("S-1-5-21-1-2-3-1001").count(), 2);
+        let bytes = utf16_file(&text);
+        assert_eq!(&bytes[..2], &[0xff, 0xfe]);
+        let decoded = String::from_utf16(
+            &bytes[2..]
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(decoded, text);
+    }
+    #[test]
+    fn task_fields_are_data_and_windows_quotes_cover_trailing_slashes() {
+        assert_eq!(
+            task_name("Fixture User").unwrap(),
+            "Ion Server (Fixture User)"
+        );
+        assert!(task_name("wrong\\user").is_err());
+        assert!(task_name("").is_err());
+        assert_eq!(quote_argument("p\"x\\"), "\"p\\\"x\\\\\"");
+        let text = xml("C:\\a<b>\"'&\\ion-llm.exe", "p<&\"x", "S-1-5-21-1").unwrap();
+        assert!(text.contains("&lt;b&gt;&quot;&apos;&amp;"));
+        assert!(text.contains("p&lt;&amp;\\&quot;x"));
+        assert!(xml("C:\\ion-llm.exe\n", "p1", "S-1-5-21-1").is_err());
+        assert!(xml("C:\\ion-llm.exe", "p1", "bad-sid").is_err());
+    }
+    fn stop_with(
+        signal: IonResult<bool>,
+        stops: &[bool],
+        end: IonResult<()>,
+    ) -> (IonResult<StopPath>, Vec<std::time::Duration>, bool) {
+        let (mut waits, mut ended, mut answers) = (Vec::new(), false, stops.iter().copied());
+        let path = stop_in_order(
+            || signal,
+            |d| {
+                waits.push(d);
+                Ok(answers.next().unwrap_or(false))
+            },
+            || {
+                ended = true;
+                end
+            },
+        );
+        (path, waits, ended)
+    }
+    const S12: std::time::Duration = std::time::Duration::from_secs(12);
+    const S5: std::time::Duration = std::time::Duration::from_secs(5);
+    #[test]
+    fn stop_asks_the_launcher_first_and_never_ends_a_task_that_stopped() {
+        assert_eq!((GRACEFUL_STOP_WAIT, END_WAIT), (S12, S5));
+        let (path, waits, ended) = stop_with(Ok(true), &[true], Ok(()));
+        assert_eq!(path.unwrap(), StopPath::Graceful);
+        assert_eq!(waits, [S12]);
+        assert!(!ended);
+    }
+    #[test]
+    fn a_launcher_that_does_not_stop_in_twelve_seconds_is_ended() {
+        let (path, waits, ended) = stop_with(Ok(true), &[false, true], Ok(()));
+        assert_eq!(path.unwrap(), StopPath::Ended);
+        assert_eq!(waits, [S12, S5]);
+        assert!(ended);
+    }
+    #[test]
+    fn no_event_or_a_failed_signal_ends_the_task_at_once() {
+        for signal in [Ok(false), Err(internal_problem("x"))] {
+            let (path, waits, ended) = stop_with(signal, &[true], Ok(()));
+            assert_eq!(path.unwrap(), StopPath::Ended);
+            assert_eq!(waits, [S5]);
+            assert!(ended);
+        }
+    }
+    #[test]
+    fn an_ownership_change_while_waiting_is_an_error_and_ends_nothing() {
+        let mut ended = false;
+        let path = stop_in_order(
+            || Ok(true),
+            |_| {
+                Err(IonError::conflict("Windows auto-start: the task ownership changed while stopping; inspect Task Scheduler before retrying.".into()))
+            },
+            || {
+                ended = true;
+                Ok(())
+            },
+        );
+        assert!(path.unwrap_err().to_string().contains("ownership changed"));
+        assert!(!ended);
+    }
+    #[test]
+    fn a_failed_end_or_a_task_that_never_stops_keeps_todays_errors() {
+        let (path, waits, _) = stop_with(
+            Ok(true),
+            &[false],
+            Err(internal_problem("schtasks failed with exit code Some(1)")),
+        );
+        assert!(path.unwrap_err().to_string().contains("schtasks failed"));
+        assert_eq!(waits, [S12]);
+        let (path, waits, ended) = stop_with(Ok(false), &[false], Ok(()));
+        assert!(path
+            .unwrap_err()
+            .to_string()
+            .contains("has not stopped within five seconds; its binding was retained"));
+        assert_eq!(waits, [S5]);
+        assert!(ended);
+    }
+
+    /// A fake clock: each query answers after the time its closure reports,
+    /// and every sleep moves the clock on by the time asked for.
+    struct Clock(std::cell::Cell<std::time::Instant>);
+
+    impl Clock {
+        fn new() -> Self {
+            Self(std::cell::Cell::new(std::time::Instant::now()))
+        }
+
+        fn wait(
+            &self,
+            within: std::time::Duration,
+            mut query: impl FnMut(std::time::Duration) -> (std::time::Duration, IonResult<TaskPoll>),
+        ) -> IonResult<bool> {
+            poll_until_stopped(
+                within,
+                || self.0.get(),
+                |d| self.0.set(self.0.get() + d),
+                |timeout| {
+                    let (took, answer) = query(timeout);
+                    self.0.set(self.0.get() + took);
+                    answer
+                },
+            )
+        }
+    }
+
+    fn timed_out() -> IonResult<TaskPoll> {
+        Err(internal_problem(
+            "System32 helper timed out; check Task Scheduler service",
+        ))
+    }
+
+    fn ms(millis: u64) -> std::time::Duration {
+        std::time::Duration::from_millis(millis)
+    }
+
+    #[test]
+    fn a_query_that_fails_after_the_deadline_still_ends_the_task() {
+        // The first poll uses its whole twelve seconds and times out at the
+        // deadline; the second wait sees the ended task stop.
+        let (clock, ended) = (Clock::new(), std::cell::Cell::new(false));
+        let path = stop_in_order(
+            || Ok(true),
+            |within| {
+                clock.wait(within, |timeout| {
+                    if ended.get() {
+                        (ms(200), Ok(TaskPoll::Stopped))
+                    } else {
+                        (timeout, timed_out())
+                    }
+                })
+            },
+            || {
+                ended.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(path.unwrap(), StopPath::Ended);
+        assert!(ended.get());
+
+        // A late poll started near the deadline fails after it.
+        let (clock, ended, mut timeouts) = (Clock::new(), std::cell::Cell::new(false), Vec::new());
+        let path = stop_in_order(
+            || Ok(true),
+            |within| {
+                clock.wait(within, |timeout| {
+                    timeouts.push(timeout);
+                    match (ended.get(), timeouts.len()) {
+                        (true, _) => (ms(200), Ok(TaskPoll::Stopped)),
+                        (false, 1) => (ms(11_800), Ok(TaskPoll::Running)),
+                        (false, _) => (timeout, timed_out()),
+                    }
+                })
+            },
+            || {
+                ended.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(path.unwrap(), StopPath::Ended);
+        assert_eq!(timeouts, [S12, POLL_FLOOR, S5]);
+
+        // After the end, polls that fail past five seconds keep today's error.
+        let (clock, mut ended) = (Clock::new(), false);
+        let path = stop_in_order(
+            || Ok(false),
+            |within| clock.wait(within, |timeout| (timeout, timed_out())),
+            || {
+                ended = true;
+                Ok(())
+            },
+        );
+        assert!(path
+            .unwrap_err()
+            .to_string()
+            .contains("has not stopped within five seconds; its binding was retained"));
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_query_error_before_the_deadline_or_an_ownership_change_ends_nothing() {
+        let wait = |answer: fn() -> IonResult<TaskPoll>, took| {
+            let (clock, mut ended) = (Clock::new(), false);
+            let path = stop_in_order(
+                || Ok(true),
+                |within| clock.wait(within, |_| (took, answer())),
+                || {
+                    ended = true;
+                    Ok(())
+                },
+            );
+            (path.unwrap_err().to_string(), ended)
+        };
+        let (error, ended) = wait(timed_out, ms(500));
+        assert!(error.contains("System32 helper timed out"));
+        assert!(!ended);
+        for took in [ms(500), S12, ms(14_000)] {
+            let (error, ended) = wait(|| Ok(TaskPoll::NotOwned), took);
+            assert!(error.contains("ownership changed"), "{error}");
+            assert!(!ended);
+        }
+    }
+
+    #[test]
+    fn a_poll_started_with_little_time_left_gets_the_floor_and_none_exceeds_the_tool_timeout() {
+        let clock = Clock::new();
+        let mut timeouts = Vec::new();
+        let stopped = clock.wait(S12, |timeout| {
+            timeouts.push(timeout);
+            if timeouts.len() == 1 {
+                (ms(11_800), Ok(TaskPoll::Running))
+            } else {
+                (ms(2_000), Ok(TaskPoll::Running))
+            }
+        });
+        assert!(!stopped.unwrap());
+        assert_eq!(timeouts, [S12, POLL_FLOOR]);
+
+        let mut timeouts = Vec::new();
+        let stopped = Clock::new().wait(std::time::Duration::from_secs(20), |timeout| {
+            timeouts.push(timeout);
+            (ms(200), Ok(TaskPoll::Stopped))
+        });
+        assert!(stopped.unwrap());
+        assert_eq!(timeouts, [TOOL_TIMEOUT]);
+        assert_eq!(TOOL_TIMEOUT, std::time::Duration::from_secs(15));
+    }
+}

@@ -9,10 +9,10 @@ import type {
 
 /** Where a value came from, as the Rust side words it (Provenance::label). */
 export const PROVENANCE_LABEL: Record<Provenance, string> = {
-  herd: "Herd",
+  ion: "Ion",
   launch: "this launch",
   settings: "Settings",
-  herd_default: "Herd default",
+  ion_default: "Ion default",
   recommended: "Recommended flags",
   extension: "launch policy extension",
   extra_args_settings: "Extra arguments in Settings",
@@ -23,7 +23,7 @@ export const PROVENANCE_LABEL: Record<Provenance, string> = {
 };
 
 const LAUNCH_FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
-/** The launch fields an action may set, as Herd's decision validation allows them; Settings has no port. */
+/** The launch fields an action may set, as Ion's decision validation allows them; Settings has no port. */
 const PATCH_FIELDS = ["port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
 const EXTENSION_PREFIX = "extensions/";
 const SETTINGS_PREFIX = "settings/";
@@ -142,8 +142,8 @@ export function presetConfig(p: Preset): ServerConfig {
   };
 }
 
-const REFUSED_PREFIX = "[herd] Refused before start: ";
-const STARTED_PREFIX = "[herd] Engine started";
+const REFUSED_PREFIX = "[ion] Refused before start: ";
+const STARTED_PREFIX = "[ion] Engine started";
 
 /** The launcher's last refusal in the auto-start log, or null when the engine started after it. */
 export function lastLauncherRefusal(lines: string[]): string | null {

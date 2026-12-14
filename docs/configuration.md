@@ -1,33 +1,33 @@
 # Configuration
 
-Herd keeps its configuration in a few JSON files. The desktop app writes them
+Ion keeps its configuration in a few JSON files. The desktop app writes them
 through Settings and Home; you can also read them, and edit them by hand
-while Herd is closed. This page lists every field. [Install](install.md)
-covers setting Herd up, and
+while Ion is closed. This page lists every field. [Install](install.md)
+covers setting Ion up, and
 [Settings, paths and Hugging Face access](settings-and-paths.md) covers how
 the Settings page saves, moves and recovers these files.
 
-Absent keys take their defaults, so an older file loads unchanged. Herd keeps
+Absent keys take their defaults, so an older file loads unchanged. Ion keeps
 keys it does not recognize when it saves `settings.json` or `presets.json`.
 
 ## Where files live
 
-`com.herd.app` is Herd's data folder on every platform. It is independent of
-the app identifier `io.github.cjosewski.herd`, which names only the window's
+`com.ion-llm.app` is Ion's data folder on every platform. It is independent of
+the app identifier `io.github.cjosewski.ion-llm`, which names only the window's
 web data.
 
 | What | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.herd.app/` | `$XDG_CONFIG_HOME/com.herd.app/` (default `~/.config/com.herd.app/`) | `%APPDATA%\com.herd.app\` |
-| Autostart record and local data | `~/Library/Application Support/com.herd.app/` | `$XDG_DATA_HOME/com.herd.app/` (default `~/.local/share/com.herd.app/`) | `%LOCALAPPDATA%\com.herd.app\` (`autostart.json`, `autostart-task.xml`) |
-| Herd's log, `herd.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.herd.app/` | `$XDG_STATE_HOME/com.herd.app/logs/` (default `~/.local/state/com.herd.app/logs/`) | `%LOCALAPPDATA%\com.herd.app\logs\`, beside `autostart.log` |
-| Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.herd.app/engine.key` (default `~/.local/share`), created and passed by Herd | `%LOCALAPPDATA%\com.herd.app\engine.key`, created and passed by Herd |
-| Engines Herd finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\<build>\` |
+| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_CONFIG_HOME/com.ion-llm.app/` (default `~/.config/com.ion-llm.app/`) | `%APPDATA%\com.ion-llm.app\` |
+| Autostart record and local data | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_DATA_HOME/com.ion-llm.app/` (default `~/.local/share/com.ion-llm.app/`) | `%LOCALAPPDATA%\com.ion-llm.app\` (`autostart.json`, `autostart-task.xml`) |
+| Ion's log, `ion-llm.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.ion-llm.app/` | `$XDG_STATE_HOME/com.ion-llm.app/logs/` (default `~/.local/state/com.ion-llm.app/logs/`) | `%LOCALAPPDATA%\com.ion-llm.app\logs\`, beside `autostart.log` |
+| Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.ion-llm.app/engine.key` (default `~/.local/share`), created and passed by Ion | `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, created and passed by Ion |
+| Engines Ion finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\<build>\` |
 | Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
-| MLX environment | the Python venv folder in Settings, else `~/.herd/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
-| Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.herd.app/policy-stop.json` | `$XDG_DATA_HOME/com.herd.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.herd.app\policy-stop.json` |
-| Launch policy file, writable only by administrators | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramFiles%\Herd\required-extensions.json` |
+| MLX environment | the Python venv folder in Settings, else `~/.ion-llm/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
+| Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.ion-llm.app/policy-stop.json` | `$XDG_DATA_HOME/com.ion-llm.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.ion-llm.app\policy-stop.json` |
+| Launch policy file, writable only by administrators | `/Library/Application Support/Ion/required-extensions.json` | `/etc/ion-llm/required-extensions.json` | `%ProgramFiles%\Ion\required-extensions.json` |
 
 The Settings page shows the resolved paths. `settings.json` and `presets.json`
 can be moved (**Settings → Paths**); `paths.json`, the lock files and the
@@ -37,14 +37,14 @@ local data folder stay where the table says. The token file is the first of:
 
 ## `paths.json`
 
-Written by **Settings → Paths → Save paths**. Once it exists, it is where Herd
+Written by **Settings → Paths → Save paths**. Once it exists, it is where Ion
 looks for the other files.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `models_dir` | string, absolute path | The models folder: discovery, downloads and deletion use it. |
-| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.herd/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
-| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets Herd search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `PATH`, then `~/llama.cpp/build/bin`). |
+| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.ion-llm/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
+| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets Ion search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `PATH`, then `~/llama.cpp/build/bin`). |
 | `presets_path` | string, absolute path | Where `presets.json` is. |
 | `settings_path` | string, absolute path | Where `settings.json` is. |
 
@@ -53,12 +53,12 @@ Paths are taken as written: no `~` or environment variable is expanded.
 ## `settings.json`
 
 Server defaults, saved with **Settings → Save defaults**. Every field of
-Herd's `Settings` type:
+Ion's `Settings` type:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `default_host` | string | `"127.0.0.1"` | The address a new setup binds to. Anything other than loopback (`127.0.0.0/8`, `::1`, `localhost`) needs a confirmation and an engine key; MLX never leaves loopback. |
-| `default_port` | number | `8080` | The port a new setup listens on. Herd always passes `--port`. |
+| `default_port` | number | `8080` | The port a new setup listens on. Ion always passes `--port`. |
 | `llama_server_path` | string or null | null | An older place for the engine path. Once `paths.json` exists, its `llama_server_path` is used instead; Settings shows a notice when the two differ. |
 | `ctx_size` | number or null | `16384` on Windows, `32768` elsewhere | Context size (`--ctx-size`) when a setup sets none. llama.cpp only. |
 | `n_gpu_layers` | number or null | null on Windows (the engine fits layers; `999` if it cannot), `999` elsewhere | GPU layers (`--n-gpu-layers`) when a setup sets none. llama.cpp only. |
@@ -66,8 +66,8 @@ Herd's `Settings` type:
 | `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
-| `herd_defaults` | object | absent | Which launch defaults still hold Herd's shipped value, as field name to that value. Written by the desktop app; see [Herd defaults](settings-and-paths.md#herd-defaults). |
-| `defaults_notice` | boolean | absent | Set when the desktop app first recorded `herd_defaults`, until its one-time notice is dismissed. |
+| `ion_defaults` | object | absent | Which launch defaults still hold Ion's shipped value, as field name to that value. Written by the desktop app; see [Ion defaults](settings-and-paths.md#ion-defaults). |
+| `defaults_notice` | boolean | absent | Set when the desktop app first recorded `ion_defaults`, until its one-time notice is dismissed. |
 
 ## `presets.json`
 
@@ -136,21 +136,21 @@ engine; no shell runs and nothing is expanded.
   Bare JSON is refused, because the split would remove its double quotes.
 - An unclosed quote (or, on Linux and macOS, a trailing backslash) is refused.
 - `--host`, `--port`, `-m` and `--model` are refused, also as `--flag=value`:
-  Herd sets them from the setup.
+  Ion sets them from the setup.
 - Prefer `--api-key-file <path>` to `--api-key <value>`: a literal key is
-  visible in the process list. Herd never writes a key value to its log or to
+  visible in the process list. Ion never writes a key value to its log or to
   `last_used`.
 
 ## Models folder on another drive
 
-Herd reads one models folder (**Settings → Paths → Models folder**). To keep
+Ion reads one models folder (**Settings → Paths → Models folder**). To keep
 the default `~/models` while the files live elsewhere, link it:
 
 - Linux and macOS: `ln -s <folder on the other drive> ~/models`. A dangling link (the
-  drive is not mounted) counts as a missing folder; Herd does not fall back
+  drive is not mounted) counts as a missing folder; Ion does not fall back
   to another one.
 - Windows: `mklink /J "%USERPROFILE%\models" "D:\models"` in Command Prompt
-  creates a junction. Junctions have not been tested with Herd; choosing
+  creates a junction. Junctions have not been tested with Ion; choosing
   `D:\models` in Settings is the tested route. Mapped drive letters may be
   absent at sign-in, so autostart should use a local path or a UNC path
   (`\\server\share\models`) the account can read.
@@ -160,9 +160,9 @@ saved setups.
 
 ## Windows autostart files
 
-`autostart.json` records which setup and which `herd.exe` the sign-in task
-runs; `autostart-task.xml` is the task definition Herd registered. Herd
+`autostart.json` records which setup and which `ion-llm.exe` the sign-in task
+runs; `autostart-task.xml` is the task definition Ion registered. Ion
 writes both when Settings installs autostart and deletes both when Settings
-removes it. Uninstalling Herd keeps them, so installing Herd again into the
-same folder restores the task. Do not edit them; Herd checks the task against
+removes it. Uninstalling Ion keeps them, so installing Ion again into the
+same folder restores the task. Do not edit them; Ion checks the task against
 `autostart.json` before it changes or stops it.

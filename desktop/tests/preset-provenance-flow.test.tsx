@@ -12,8 +12,8 @@ import { useAppStore } from "../src/store/appStore";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(null) }));
-vi.mock("../src/components/HerdDefaults", async importOriginal => ({
-  ...await importOriginal<typeof import("../src/components/HerdDefaults")>(),
+vi.mock("../src/components/IonDefaults", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/components/IonDefaults")>(),
   useLaunchPolicyFeatures: () => ({ checks_launches: true }),
 }));
 

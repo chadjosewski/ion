@@ -47,8 +47,8 @@ useAppStore.getState().applyServerState({ id: 1, phase: "ready", config: null, p
 assert.equal(useAppStore.getState().applyServerExit({ id: 1, code: null, signal: 15, message: "stopped by signal 15 (SIGTERM)", stop_reason: reason }), true);
 assert.deepEqual(useAppStore.getState().server.stop_reason, reason);
 const { lastLauncherRefusal } = await load("src/lib/launchPolicy.ts");
-assert.equal(lastLauncherRefusal(["[herd] Engine started; launcher owns its lifetime.", "[herd] Refused before start: No."]), "No.");
-assert.equal(lastLauncherRefusal(["[herd] Refused before start: Old.", "[herd] Engine started; launcher owns its lifetime."]), null);
+assert.equal(lastLauncherRefusal(["[ion] Engine started; launcher owns its lifetime.", "[ion] Refused before start: No."]), "No.");
+assert.equal(lastLauncherRefusal(["[ion] Refused before start: Old.", "[ion] Engine started; launcher owns its lifetime."]), null);
 const { PolicyStopNotice } = await load("src/components/PolicyStopNotice.tsx");
 const stop = { version: 1, fingerprint: "00ff", stopped_at: "2026-11-13T10:00:00Z", reason, applicability: "matches" };
 const render = (props) => renderToStaticMarkup(createElement(PolicyStopNotice, { busy: false, onAcknowledge() {}, ...props }));
@@ -68,7 +68,7 @@ assert.doesNotMatch(refreshing, /Auto-start stopped by policy|It blocks that lau
 assert.match(render({ stop, error: null, acknowledgeError: "permission denied" }), /role="alert"[^>]*>Could not acknowledge the stop: permission denied/);
 assert.match(render({ stop: null, error: "the policy stop record cannot be read" }), /cannot be read[\s\S]*Acknowledge stop/, "an unreadable record can still be cleared");
 assert.equal(render({ stop: null, error: null }), "");
-// A HerdError prefix is stripped, so the record's own sentence is not doubled.
+// An IonError prefix is stripped, so the record's own sentence is not doubled.
 const doubled = render({ stop: null, error: "system detection failed: the policy stop record cannot be read" });
 assert.match(doubled, /The policy stop record cannot be read\./);
 assert.doesNotMatch(doubled, /cannot be read: /);
@@ -137,8 +137,8 @@ const newAgent = { installed: true, unit: { result: "exit-code", main_status: 7 
 const earlier = refusalRead(oldAgent), refreshed = refusalRead(newAgent);
 assert.ok(earlier.dependencies.includes(oldAgent) && refreshed.dependencies.includes(newAgent), "service snapshots trigger a fresh read even while failing");
 earlier.cleanup();
-earlier.finish(["[herd] Refused before start: Old."]);
-refreshed.finish(["[herd] Refused before start: Current."]);
+earlier.finish(["[ion] Refused before start: Old."]);
+refreshed.finish(["[ion] Refused before start: Current."]);
 await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(earlier.observed, []);
 assert.deepEqual(refreshed.observed, ["Current."]);

@@ -15,7 +15,7 @@ const json = (name) => JSON.parse(read(tauriDir, name));
 // Shared bundle fields.
 const base = json("tauri.conf.json");
 assert.equal(base.version, undefined, "tauri.conf.json must read the version from Cargo.toml");
-assert.equal(base.identifier, "io.github.cjosewski.herd");
+assert.equal(base.identifier, "io.github.cjosewski.ion-llm");
 assert.equal(base.bundle.publisher, "Chad Josewski");
 for (const field of ["copyright", "shortDescription", "longDescription", "category", "homepage", "licenseFile"]) {
   assert.ok(typeof base.bundle[field] === "string" && base.bundle[field].trim(), `bundle.${field} is set`);
@@ -42,21 +42,31 @@ assert.equal(macos.bundle.macOS.signingIdentity, "-", "macOS builds are ad-hoc s
 assert.equal(macos.bundle.macOS.minimumSystemVersion, "11.0");
 const linux = json("tauri.linux.conf.json");
 assert.deepEqual(linux.bundle.targets, ["deb", "rpm"]);
+// Tauri names the deb and rpm package after productName; the Linux file sets
+// ion-llm, so the package is not "ion" (Ubuntu 22.04 has an unrelated ion),
+// and the desktop template keeps the menu entry's name "Ion".
+assert.equal(linux.productName, "ion-llm");
+for (const pkg of ["deb", "rpm"]) {
+  assert.equal(linux.bundle.linux[pkg].desktopTemplate, "linux/ion-llm.desktop");
+}
+const desktopEntry = read(desktop, "src-tauri", "linux", "ion-llm.desktop");
+assert.match(desktopEntry, /^Name=Ion$/m);
+assert.match(desktopEntry, /^Exec=\{\{exec\}\}$/m);
 
 // The hooks and task.rs agree on the task name, the saved files and folder,
 // and the escaping of the executable path in the saved definition.
 const hooks = readFileSync(hooksPath, "utf8");
-const task = read(desktop, "crates", "herd-core", "src", "task.rs");
-assert.match(task, /format!\("Herd Server \(\{username\}\)"\)/);
-assert.match(hooks, /StrCpy \$R1 "Herd Server \(\$R1\)"/);
+const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
+assert.match(task, /format!\("Ion Server \(\{username\}\)"\)/);
+assert.match(hooks, /StrCpy \$R1 "Ion Server \(\$R1\)"/);
 assert.match(hooks, /ReadEnvStr \$R1 USERNAME/);
 assert.match(task, /\$env:USERNAME/, "task.rs names the task after USERNAME");
 for (const file of ["autostart.json", "autostart-task.xml"]) {
   assert.ok(task.includes(`"${file}"`), `task.rs writes ${file}`);
-  assert.ok(hooks.includes(`\${HERD_DATA_DIR}\\${file}`), `the hooks read ${file}`);
+  assert.ok(hooks.includes(`\${ION_DATA_DIR}\\${file}`), `the hooks read ${file}`);
 }
-assert.ok(hooks.includes('!define HERD_DATA_DIR "$LOCALAPPDATA\\com.herd.app"'));
-assert.match(read(desktop, "crates", "herd-core", "src", "paths", "data_root.rs"), /config_local_dir\(\)/);
+assert.ok(hooks.includes('!define ION_DATA_DIR "$LOCALAPPDATA\\com.ion-llm.app"'));
+assert.match(read(desktop, "crates", "ion-llm-core", "src", "paths", "data_root.rs"), /config_local_dir\(\)/);
 assert.match(task, /<Command>\{executable\}<\/Command>/, "the saved definition holds the command on one element");
 assert.match(task, /\.replace\('&', "&amp;"\)/);
 assert.match(task, /\.replace\('\\'', "&apos;"\)/);
@@ -70,25 +80,25 @@ const macro = (name) => {
 };
 const end = /'\/end \/tn "\$R1"'/;
 const remove = /'\/delete \/tn "\$R1" \/f'/;
-const create = /'\/create \/xml "\$\{HERD_DATA_DIR\}\\autostart-task\.xml" \/tn "\$R1" \/f'/;
-// The uninstaller's "Herd is running" check runs between these two hooks and
+const create = /'\/create \/xml "\$\{ION_DATA_DIR\}\\autostart-task\.xml" \/tn "\$R1" \/f'/;
+// The uninstaller's "Ion is running" check runs between these two hooks and
 // can stop the uninstall, so the task is only ended before it (its launcher is
-// herd.exe too) and deleted after it, once the uninstall goes on.
+// ion-llm.exe too) and deleted after it, once the uninstall goes on.
 const preUninstall = macro("NSIS_HOOK_PREUNINSTALL");
-assert.match(preUninstall, /HERD_FIND_OWNED_TASK/);
+assert.match(preUninstall, /ION_FIND_OWNED_TASK/);
 assert.match(preUninstall, end);
 assert.doesNotMatch(preUninstall, remove, "the task survives an uninstall the running check stops");
 const postUninstall = macro("NSIS_HOOK_POSTUNINSTALL");
-assert.match(postUninstall, /HERD_FIND_OWNED_TASK/);
+assert.match(postUninstall, /ION_FIND_OWNED_TASK/);
 assert.match(postUninstall, remove);
 assert.doesNotMatch(postUninstall, end);
 const postInstall = macro("NSIS_HOOK_POSTINSTALL");
-assert.match(postInstall, /HERD_FIND_OWNED_TASK/);
+assert.match(postInstall, /ION_FIND_OWNED_TASK/);
 assert.match(postInstall, create);
 // schtasks runs with a timeout, and the ownership test leaves no error flag.
 assert.match(hooks, /nsExec::Exec \/TIMEOUT=\d+ /);
-assert.match(macro("HERD_FIND_OWNED_TASK"), /ClearErrors\r?\n$/);
-// The hooks never delete Herd's data files: a later install restores autostart.
+assert.match(macro("ION_FIND_OWNED_TASK"), /ClearErrors\r?\n$/);
+// The hooks never delete Ion's data files: a later install restores autostart.
 assert.doesNotMatch(hooks, /^\s*(Delete|RMDir)\b/im);
 
 console.log("release packaging: ok");

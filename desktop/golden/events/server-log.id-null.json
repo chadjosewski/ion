@@ -1,7 +1,7 @@
 {
   "id": null,
   "stream": "stdout",
-  "message": "[herd] preparing launch",
+  "message": "[ion] preparing launch",
   "seq": 1,
   "server_id": 3
 }

@@ -4,7 +4,7 @@ import type {
   CatalogEntry,
   Decision,
   ExitEvent,
-  HerdDefaults,
+  IonDefaults,
   LocalModel,
   PlatformInfo,
   Preset,
@@ -69,8 +69,8 @@ export interface DownloadState {
   error?: string;
 }
 
-/** What the UI shows: Herd's own server phase, its auto-start job's server,
- *  or a server Herd does not manage. */
+/** What the UI shows: Ion's own server phase, its auto-start job's server,
+ *  or a server Ion does not manage. */
 export type ServerDisplay = ServerPhase | "autostart" | "external";
 
 export function serverDisplay(server: ServerState, status: ServerStatus | null): ServerDisplay {
@@ -132,7 +132,7 @@ interface AppState {
   page: Page;
   setPage: (page: Page) => void;
 
-  // Port poll (HTTP probe); only spots servers Herd does not manage
+  // Port poll (HTTP probe); only spots servers Ion does not manage
   serverStatus: ServerStatus | null;
   setServerStatus: (status: ServerStatus | null) => void;
   // Bumped by clearServerStatus: a poll begun before it is dropped.
@@ -160,12 +160,12 @@ interface AppState {
   // A Settings save can change a launch decision, so it keys Home's checks.
   settingsRevision: number;
   bumpSettingsRevision: () => void;
-  // Which Settings launch defaults hold Herd's shipped value, shared by the pages that show it.
-  herdDefaults: HerdDefaults | null;
-  setHerdDefaults: (defaults: HerdDefaults | null) => void;
-  /** A Keep or Use Herd default action is in flight; Settings saves wait for it. */
-  herdDefaultBusy: boolean;
-  setHerdDefaultBusy: (busy: boolean) => void;
+  // Which Settings launch defaults hold Ion's shipped value, shared by the pages that show it.
+  ionDefaults: IonDefaults | null;
+  setIonDefaults: (defaults: IonDefaults | null) => void;
+  /** A Keep or Use Ion default action is in flight; Settings saves wait for it. */
+  ionDefaultBusy: boolean;
+  setIonDefaultBusy: (busy: boolean) => void;
 
   // Catalog + HF auth
   catalog: CatalogEntry[];
@@ -249,10 +249,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   pathsRevision: 0,
   settingsRevision: 0,
   bumpSettingsRevision: () => set((s) => ({ settingsRevision: s.settingsRevision + 1 })),
-  herdDefaults: null,
-  setHerdDefaults: (herdDefaults) => set({ herdDefaults }),
-  herdDefaultBusy: false,
-  setHerdDefaultBusy: (herdDefaultBusy) => set({ herdDefaultBusy }),
+  ionDefaults: null,
+  setIonDefaults: (ionDefaults) => set({ ionDefaults }),
+  ionDefaultBusy: false,
+  setIonDefaultBusy: (ionDefaultBusy) => set({ ionDefaultBusy }),
   pathsBusy: false,
   setPathsBusy: (pathsBusy) => set({ pathsBusy }),
   invalidatePathData: () => {

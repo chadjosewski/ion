@@ -1,7 +1,7 @@
 //! System information commands.
 
 use crate::commands::system::{self, HardwareInfo, PlatformInfo};
-use crate::HerdResult;
+use crate::IonResult;
 
 #[tauri::command]
 pub fn get_platform_info() -> PlatformInfo {
@@ -9,6 +9,6 @@ pub fn get_platform_info() -> PlatformInfo {
 }
 
 #[tauri::command]
-pub async fn get_hardware_info() -> HerdResult<HardwareInfo> {
+pub async fn get_hardware_info() -> IonResult<HardwareInfo> {
     system::get_hardware_info().await
 }

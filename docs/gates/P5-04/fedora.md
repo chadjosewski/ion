@@ -6,34 +6,34 @@ Install the rpm on the Fedora qualification host (AMD, Vulkan), following
 
 | Field | Value |
 | --- | --- |
-| Herd version and tag | |
+| Ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | Fedora release, kernel, GPU, memory | |
-| Previous Herd install, if any | |
+| Previous Ion install, if any | |
 
 Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 1. Download and verify
 
-- [ ] Downloaded `Herd-<version>-1.x86_64.rpm` and `SHA256SUMS.txt` from the release page
+- [ ] Downloaded `ion-llm-<version>-1.x86_64.rpm` and `SHA256SUMS.txt` from the release page
 - [ ] `sha256sum --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
-- [ ] `rpm -qpR Herd-<version>-1.x86_64.rpm` dependencies, all resolvable on this release: ______ (SDD-02 R-02.9)
+- [ ] `rpm -qpR ion-llm-<version>-1.x86_64.rpm` dependencies, all resolvable on this release: ______ (SDD-02 R-02.9)
 
 ## 2. Install
 
-- [ ] `sudo dnf install ./Herd-<version>-1.x86_64.rpm` output summary: ______
+- [ ] `sudo dnf install ./ion-llm-<version>-1.x86_64.rpm` output summary: ______
 - [ ] Elevation prompts (list each, or "none"): ______ (expect only the `sudo` for the package)
-- [ ] `rpm -qf --qf '%{NAME}\n' /usr/bin/herd` prints the package name: ______
+- [ ] `rpm -qf --qf '%{NAME}\n' /usr/bin/ion-llm` prints the package name: ______
 - [ ] `THIRD-PARTY-NOTICES.md` installed (`rpm -ql <package> | grep THIRD-PARTY`): ______
-- [ ] Herd starts from the applications menu: yes / no
+- [ ] Ion starts from the applications menu: yes / no
 
 ## 3. Engine
 
 - [ ] llama.cpp `b12110` built with Vulkan as docs/install.md says: yes / no. Problems: ______
 - [ ] llama-server binary saved in Settings → Paths: ______
-- [ ] After the first Start, `stat -c %a ~/.local/share/com.herd.app/engine.key` prints: ______ (expect `600`)
-- [ ] Extra arguments carry no `--api-key` or `--api-key-file` (Herd's key is in use): yes / no
+- [ ] After the first Start, `stat -c %a ~/.local/share/com.ion-llm.app/engine.key` prints: ______ (expect `600`)
+- [ ] Extra arguments carry no `--api-key` or `--api-key-file` (Ion's key is in use): yes / no
 
 ## 4. Doctor
 
@@ -51,30 +51,30 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 During one model download:
 
-- [ ] `lsof -i -a -p <pid of herd>` remote hosts: ______
+- [ ] `lsof -i -a -p <pid of ion-llm>` remote hosts: ______
 - [ ] Every host is loopback, Hugging Face or a host the download redirected to: yes / no
 - [ ] Hosts to copy into docs/install.md "Network access": ______
 
 ## 7. Autostart
 
-- [ ] Settings → Auto-start on login → Install; `systemctl --user status herd-server.service`: ______
+- [ ] Settings → Auto-start on login → Install; `systemctl --user status ion-llm.service`: ______
 - [ ] Logged out and in; `CHK-completion` against the autostart server: content ______
 - [ ] Settings → Auto-start on login → Remove; the unit file is gone: yes / no
 
 ## 8. Stop, quit, uninstall
 
 - [ ] Stop server: the `llama-server` process ended: yes / no
-- [ ] Start again, then quit Herd: the engine ended with it: yes / no
+- [ ] Start again, then quit Ion: the engine ended with it: yes / no
 - [ ] `sudo dnf remove <package>`; elevation prompts: ______
-- [ ] No `herd` or `llama-server` process left: yes / no
+- [ ] No `ion-llm` or `llama-server` process left: yes / no
 
 ## 9. What remains after uninstall
 
-- [ ] `~/.config/com.herd.app` contents: ______
-- [ ] `~/.local/share/com.herd.app` contents: ______ (expect `engine.key` among them)
-- [ ] `~/.local/state/com.herd.app/logs` contents: ______
-- [ ] `~/.local/share/io.github.cjosewski.herd`, `~/.cache/io.github.cjosewski.herd`: ______
-- [ ] `~/.config/systemd/user/herd-server.service` exists: yes / no (expect no)
+- [ ] `~/.config/com.ion-llm.app` contents: ______
+- [ ] `~/.local/share/com.ion-llm.app` contents: ______ (expect `engine.key` among them)
+- [ ] `~/.local/state/com.ion-llm.app/logs` contents: ______
+- [ ] `~/.local/share/io.github.cjosewski.ion-llm`, `~/.cache/io.github.cjosewski.ion-llm`: ______
+- [ ] `~/.config/systemd/user/ion-llm.service` exists: yes / no (expect no)
 - [ ] Engine build, models and token untouched: yes / no
 
 ## Notes

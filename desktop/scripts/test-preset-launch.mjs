@@ -92,7 +92,7 @@ const later = { ...refuse, transient: true, headline: "Still checking." };
 { const { api, order } = fake({ check: { ...admit, outcome: "admit_watched" } });
   assert.equal((await launchPreset(api, config, { confirmed: false, loopback: true, runningId: 7, previous })).kind, "started");
   assert.deepEqual(order, [["check", true], ["stop", 7], ["start", false]]); }
-// sign-in switch: the sign-in task's server is switched like Herd's own: check, Stop task, start
+// sign-in switch: the sign-in task's server is switched like Ion's own: check, Stop task, start
 { const { api, order } = fake(); const seen = [];
   const out = await launchPreset(api, config, { confirmed: false, loopback: true, runningId: null, signIn: true, previous, clock: clock(), onStopping: () => seen.push("stopping") });
   assert.equal(out.kind, "started");
@@ -134,7 +134,7 @@ for (const signIn of [false, true]) {
   assert.deepEqual(order, [["start", false]]); }
 // Tauri rejects with the backend's message as a string: the outcome keeps it as it is
 { const { api } = fake();
-  const text = "Herd stopped the sign-in task, but 127.0.0.1:8080 is still in use.";
+  const text = "Ion stopped the sign-in task, but 127.0.0.1:8080 is still in use.";
   api.stopSignInServer = async () => { throw text; };
   assert.deepEqual(await launchPreset(api, config, { confirmed: false, loopback: true, runningId: null, signIn: true, previous }), { kind: "stop_failed", error: text }); }
 { const { api } = fake();

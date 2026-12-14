@@ -58,7 +58,7 @@ export function holdLiveLog(append: (line: LogLine) => void, now: () => number =
   };
 }
 
-/** Appends the lines Herd's backend keeps, oldest first, so a window that opens mid-run shows
+/** Appends the lines Ion's backend keeps, oldest first, so a window that opens mid-run shows
  *  recent history. Call it after the server state is applied: `append` keeps only the current
  *  server's lines. A window that subscribed first passes its `live` hold, which this releases with
  *  the backlog, or with none when the read fails. */

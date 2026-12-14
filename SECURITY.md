@@ -4,19 +4,19 @@
 
 Report a vulnerability privately through GitHub: on this repository's
 **Security** tab, choose **Report a vulnerability**. Do not open a public
-issue for it. Include the Herd version, the operating system and the steps
+issue for it. Include the Ion version, the operating system and the steps
 that show the problem.
 
 Fixes go into the next release. Only the latest release is supported.
 
-## What Herd is
+## What Ion is
 
-Herd assumes one trusted user on one machine. It starts, stops and probes a
+Ion assumes one trusted user on one machine. It starts, stops and probes a
 local inference engine (llama.cpp's `llama-server` or MLX's `mlx_lm.server`).
 It is not in the inference path: the engine serves port 8080 itself, and
-Herd does not authenticate, audit or route requests to it. Request audit,
+Ion does not authenticate, audit or route requests to it. Request audit,
 approval and routing belong to a gateway in front of the engine, not to
-Herd. Herd's logs and crash records are diagnostics, not an audit record.
+Ion. Ion's logs and crash records are diagnostics, not an audit record.
 
 ## What protects the engine port
 
@@ -24,12 +24,12 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
 - Binding to any other address needs an explicit confirmation, recorded on
   the setup for that address, and an engine API key, on every path: Start,
   saved setups, autostart and the Windows sign-in launcher. MLX has no key
-  option, so Herd never binds MLX beyond loopback.
-- On Windows and Linux, Herd creates a random engine key readable only by
-  your account (`%LOCALAPPDATA%\com.herd.app\engine.key`;
-  `~/.local/share/com.herd.app/engine.key` on Linux) and passes it to every
+  option, so Ion never binds MLX beyond loopback.
+- On Windows and Linux, Ion creates a random engine key readable only by
+  your account (`%LOCALAPPDATA%\com.ion-llm.app\engine.key`;
+  `~/.local/share/com.ion-llm.app/engine.key` on Linux) and passes it to every
   llama-server it starts with `--api-key-file`, so every request needs it. A
-  key option in Extra arguments replaces Herd's key; Herd refuses a blank
+  key option in Extra arguments replaces Ion's key; Ion refuses a blank
   `--api-key` value but does not read a key file you name, so that file's
   contents are yours to check.
 - To reach an engine from another machine, prefer an SSH forward to the
@@ -37,7 +37,7 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
 
 ## Secrets
 
-- Herd's own secret is the engine key on Windows and Linux. **Save token**
+- Ion's own secret is the engine key on Windows and Linux. **Save token**
   in Settings also writes a Hugging Face token you paste into the token file
   that other Hugging Face tools share (owner-only on Linux and macOS; on
   Windows it takes the folder's permissions).
@@ -45,7 +45,7 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
   that other Hugging Face tools share; only whether one exists reaches the
   window. **Clear token** deletes that shared file, which signs every
   Hugging Face tool on the machine out.
-- Herd's log never holds a token, an API key, a key fragment or an
+- Ion's log never holds a token, an API key, a key fragment or an
   `Authorization` value; launch arguments are logged with every value other
   than a few reviewed option names written as `[redacted]`.
 - `autostart.log` on Windows holds the engine's own output, which can contain
@@ -53,7 +53,7 @@ Herd. Herd's logs and crash records are diagnostics, not an audit record.
 
 ## Network
 
-At run time Herd connects to loopback and to the hosts a user action names,
+At run time Ion connects to loopback and to the hosts a user action names,
 such as Hugging Face for a download you start. It sends no telemetry, uploads
 nothing and has no update check. The window loads no remote content.
 

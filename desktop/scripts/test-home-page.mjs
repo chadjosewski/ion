@@ -43,7 +43,7 @@ const { queueEntries, homeRevision, serverKey, selectionAfter, previewing, signI
 const cfg = (model) => ({ model_path: model, host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
 const rows = [{ id: "model:/m/a.gguf", kind: "model", config: cfg("/m/a.gguf") }, { id: "setup:p1", kind: "setup", config: cfg("/m/a.gguf") }];
 const card = { kind: "config", rowId: "model:/m/a.gguf", config: cfg("/m/a.gguf"), label: "Selected", setupName: null };
-assert.deepEqual(queueEntries(card, rows, false).map((e) => e.id), ["top"], "free Herd checks only the top card");
+assert.deepEqual(queueEntries(card, rows, false).map((e) => e.id), ["top"], "free Ion checks only the top card");
 assert.deepEqual(queueEntries(card, rows, true).map((e) => e.id), ["top", "model:/m/a.gguf", "setup:p1"]);
 assert.deepEqual(queueEntries({ kind: "running", owner: "managed", rowId: null }, rows, false), []);
 // a switch candidate is a config card, so it has its "top" entry; whether it is checked as a replacement is the queue's revision flag
@@ -53,12 +53,12 @@ const goneModel = { name: "/m/x.gguf", path: "/m/x.gguf", size_bytes: 0, context
 const withGone = [...rows, { id: "model:/m/x.gguf", kind: "model", model: goneModel, config: cfg("/m/x.gguf") }, { id: "setup:p9", kind: "setup", model: goneModel, config: cfg("/m/x.gguf") }];
 assert.deepEqual(queueEntries(card, withGone, true).map((e) => e.id), ["top", "model:/m/a.gguf", "setup:p1"]);
 const stopped = { id: 0, phase: "stopped", config: null, pid: null };
-// rows are previews only while a switch target runs; Herd's own slot server hides the sign-in server
+// rows are previews only while a switch target runs; Ion's own slot server hides the sign-in server
 const signInSeen = { endpoint: "127.0.0.1:8080", preset_id: "p1", since: "7" };
 assert.equal(previewing(stopped, null), false, "an external server or an auto-start job is no switch target");
 assert.equal(previewing(stopped, signInSeen), true);
 assert.equal(previewing({ ...stopped, id: 2, phase: "ready" }, null), true);
-assert.equal(signInShown({ ...stopped, id: 2, phase: "starting" }, signInSeen), null, "while Herd's own slot holds a server");
+assert.equal(signInShown({ ...stopped, id: 2, phase: "starting" }, signInSeen), null, "while Ion's own slot holds a server");
 assert.deepEqual(signInShown(stopped, signInSeen), signInSeen);
 // on focus: the top card and every row showing a setup problem are checked again; rows only with a provider
 const setupAnswer = { check: null, error: "port taken", revision: "r1", transientSince: null, checkedAt: 1 };
@@ -67,7 +67,7 @@ const answers = { "model:/m/a.gguf": fitsAnswer, "setup:p1": setupAnswer };
 const focusOpts = { checksLaunches: true, revision: "r1", now: 2 };
 assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "setup", focusOpts), ["top", "setup:p1"]);
 assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "fits", focusOpts), ["setup:p1"], "a row's setup problem is checked again on its own");
-assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "setup", { ...focusOpts, checksLaunches: false }), ["top"], "free Herd checks no rows");
+assert.deepEqual(focusRechecks((id) => answers[id] ?? null, rows, "setup", { ...focusOpts, checksLaunches: false }), ["top"], "free Ion checks no rows");
 assert.equal(selectionAfter(stopped, { ...stopped, id: 4, phase: "starting" }, "setup:p1"), null, "a start clears the selection");
 assert.equal(selectionAfter({ ...stopped, id: 4, phase: "ready" }, { ...stopped, id: 4, phase: "ready" }, "setup:p1"), "setup:p1", "a selection while a server runs stays");
 assert.notEqual(homeRevision("k", 1, 1, "s"), homeRevision("k", 1, 2, "s"), "a Settings save checks again");
@@ -82,7 +82,7 @@ const external = { running: true, endpoint: "127.0.0.1:8080", model_id: null, au
 assert.notEqual(serverKey(stopped, external, signIn), serverKey(stopped, external, null), "the sign-in server is recognised, or stops being");
 assert.notEqual(serverKey(stopped, external, signIn), serverKey(stopped, external, { ...signIn, since: "8" }), "a restarted sign-in server checks again");
 assert.notEqual(serverKey(stopped, external, null), serverKey(stopped, null, null), "a server Home does not manage starts or stops");
-assert.notEqual(serverKey(stopped, null, null), serverKey({ ...stopped, id: 4, phase: "starting" }, null, null), "Herd's own server starts");
+assert.notEqual(serverKey(stopped, null, null), serverKey({ ...stopped, id: 4, phase: "starting" }, null, null), "Ion's own server starts");
 assert.notEqual(homeRevision("k", 1, 1, serverKey(stopped, external, signIn)), homeRevision("k", 1, 1, serverKey(stopped, null, null)));
 const { SystemSection } = await load("src/pages/Doctor.tsx");
 const hardware = { gpus: [], cpu_name: "Example CPU", platform_family: "windows", os_name: "Example OS", os_version: "1.0", memory_bandwidth: null, gpu_name: null, gpu_memory_bytes: null, gpu_gtt_bytes: null, gpu_integrated: null,

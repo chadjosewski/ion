@@ -70,7 +70,7 @@ const entries = (...ids) => ids.map((id) => ({ id, config: cfg(`/m/${id}.gguf`) 
 { const h = harness(); h.q.setConfigs(entries("A")); h.calls[0].reject(new Error("check failed")); await h.settle();
   assert.equal(h.q.answer("A").error, "check failed"); }
 { const h = harness(); h.q.setConfigs(entries("A")); h.calls[0].reject({ code: 1 }); await h.settle();
-  assert.equal(h.q.answer("A").error, "Herd could not check this launch."); }
+  assert.equal(h.q.answer("A").error, "Ion could not check this launch."); }
 // transient keeps its first time and is checked again after 2 s
 { const h = harness(); h.q.setConfigs(entries("A")); const tr = { ...base, outcome: "refuse", transient: true, headline: "h" };
   h.at(100); h.calls[0].resolve(tr); await h.settle(); assert.equal(h.timers[0].ms, RECHECK_TRANSIENT_MS);
@@ -105,7 +105,7 @@ const entries = (...ids) => ids.map((id) => ({ id, config: cfg(`/m/${id}.gguf`) 
 { const h = harness(); h.q.setConfigs(entries("A")); h.calls[0].reject("Engine program not found"); await h.settle();
   assert.equal(h.q.answer("A").error, "Engine program not found"); }
 { const h = harness(); h.q.setConfigs(entries("A")); h.calls[0].reject(""); await h.settle();
-  assert.equal(h.q.answer("A").error, "Herd could not check this launch."); }
+  assert.equal(h.q.answer("A").error, "Ion could not check this launch."); }
 { const { errorText } = await load("src/lib/errorText.ts");
   assert.equal(errorText(new Error("e"), "fixed"), "e");
   assert.equal(errorText("s", "fixed"), "s");

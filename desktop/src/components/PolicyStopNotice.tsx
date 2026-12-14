@@ -1,12 +1,12 @@
 import type { JSX } from "react";
 import type { PolicyStopStatus } from "../api/tauri";
-import { herdErrorDetail } from "../lib/errorText";
+import { ionErrorDetail } from "../lib/errorText";
 
 const RECORD_SENTENCE = "the policy stop record cannot be read";
 
-/** The error without its HerdError prefix, so the record's own sentence is not said twice. */
+/** The error without its IonError prefix, so the record's own sentence is not said twice. */
 function unreadableBody(error: string): string {
-  const rest = herdErrorDetail(error, "");
+  const rest = ionErrorDetail(error, "");
   if (rest.trim().replace(/\.$/, "").toLowerCase() === RECORD_SENTENCE) {
     return "The policy stop record cannot be read.";
   }
@@ -46,7 +46,7 @@ export function PolicyStopNotice(props: {
               ? "This stop applies to the current auto-start configuration. It blocks that launch until you acknowledge the stop or change its configuration."
               : applicability === "differs"
                 ? "This stop does not apply to the current auto-start configuration. The record is retained and will apply again if the stopped configuration returns."
-                : "Herd could not determine whether this stop applies to the current auto-start configuration. Check the auto-start preset and engine paths, then refresh. The record is retained."}
+                : "Ion could not determine whether this stop applies to the current auto-start configuration. Check the auto-start preset and engine paths, then refresh. The record is retained."}
         </div>
       )}
       {acknowledgeError && <div role="alert" className="mt-1 text-rose-400">Could not acknowledge the stop: {acknowledgeError}</div>}

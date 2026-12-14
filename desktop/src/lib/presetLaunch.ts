@@ -37,7 +37,7 @@ export type PresetLaunchOutcome =
 export interface LaunchOptions {
   confirmed: boolean;
   loopback: boolean;
-  /** Herd's own running server, which a switch stops. */
+  /** Ion's own running server, which a switch stops. */
   runningId: number | null;
   /** What ran before the switch, offered back once something was stopped. */
   previous: ServerConfig | null;
@@ -77,7 +77,7 @@ async function retryTransient<T>(
 
 const isTransientRefusal = (d: Decision | null | undefined): d is Decision => d?.outcome === "refuse" && d.transient;
 
-/** Launches a configuration. While a server Home can switch from runs (Herd's own, `runningId`,
+/** Launches a configuration. While a server Home can switch from runs (Ion's own, `runningId`,
  *  or the sign-in task's, `signIn`), it is a switch: a fresh replacing check first, so a refusal
  *  leaves the running server alone; then the stop; then the Start, whose own decision is the real
  *  one. Nothing restarts by itself: a failure after the stop offers `previous` back. */
@@ -107,7 +107,7 @@ export async function launchPreset(
   try {
     decision = await retryTransient(() => api.checkLaunch(config, true), (d) => (isTransientRefusal(d) ? d : null), clock, opts.onChecking);
   } catch (error) {
-    return { kind: "check_failed", error: errorText(error, "Herd could not check this launch.") };
+    return { kind: "check_failed", error: errorText(error, "Ion could not check this launch.") };
   }
   if (decision?.outcome === "refuse") return { kind: "refused", decision, previous: null };
   if (decision?.outcome !== "admit" && decision?.outcome !== "admit_watched") {
@@ -119,7 +119,7 @@ export async function launchPreset(
     if (opts.runningId != null) await api.stopServer(opts.runningId);
     else await api.stopSignInServer();
   } catch (e) {
-    return { kind: "stop_failed", error: errorText(e, "Herd could not stop the running server.") };
+    return { kind: "stop_failed", error: errorText(e, "Ion could not stop the running server.") };
   }
 
   // Something was stopped: from here on every failure offers the previous configuration back.

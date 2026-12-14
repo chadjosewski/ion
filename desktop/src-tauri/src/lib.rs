@@ -1,43 +1,45 @@
 // The moved core modules that ipc/ and tauri_sink.rs use, under their old
 // crate paths.
 #[doc(hidden)]
-pub use herd_core::{commands, engine, events, hf_auth, logging, paths, state};
+pub use ion_llm_core::{commands, engine, events, hf_auth, logging, paths, state};
 mod ipc;
-pub use herd_core::launch_policy;
+pub use ion_llm_core::launch_policy;
 mod tauri_sink;
 
-// Crate-root reexports of core items: ipc/ uses AppState, HerdError and
-// HerdResult, and the rest keep herd_lib's surface as it was before the move.
-pub use herd_core::launch_policy::Extensions;
+// Crate-root reexports of core items: ipc/ uses AppState, IonError and
+// IonResult, and the rest keep ion_llm_lib's surface as it was before the move.
+pub use ion_llm_core::launch_policy::Extensions;
 #[doc(hidden)]
-pub use herd_core::AppState;
+pub use ion_llm_core::AppState;
 #[doc(hidden)]
-pub use herd_core::DataRoot;
+pub use ion_llm_core::DataRoot;
 #[doc(hidden)]
-pub use herd_core::{get_server_state, start_server, stop_server, StartStatus};
+pub use ion_llm_core::{get_server_state, start_server, stop_server, StartStatus};
 #[doc(hidden)]
-pub use herd_core::{EventSink, HerdEvent};
+pub use ion_llm_core::{EventSink, IonEvent};
 #[doc(hidden)]
-pub use herd_core::{HerdError, HerdResult};
+pub use ion_llm_core::{IonError, IonResult};
 
-/// Runs Herd without launch policy providers.
+/// Runs Ion without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     run_with(Extensions::none())
 }
 
-/// Runs Herd with the launch policy providers in `extensions`: the
+/// Runs Ion with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
-    let mut guard =
-        match herd_core::launcher::startup(&extensions, herd_core::engine::draft_vocab::dispatch) {
-            Ok(guard) => guard,
-            Err(code) => std::process::exit(code),
-        };
+    let mut guard = match ion_llm_core::launcher::startup(
+        &extensions,
+        ion_llm_core::engine::draft_vocab::dispatch,
+    ) {
+        Ok(guard) => guard,
+        Err(code) => std::process::exit(code),
+    };
     logging::event(
         tracing::Level::INFO,
         logging::Component::App,
-        "Herd started.",
+        "Ion started.",
         None,
     );
     tauri::Builder::default()
@@ -80,9 +82,9 @@ pub fn run_with(extensions: Extensions) {
             ipc::presets::set_default_preset,
             ipc::settings::get_settings,
             ipc::settings::update_settings,
-            ipc::settings::get_herd_defaults,
+            ipc::settings::get_ion_defaults,
             ipc::settings::keep_setting_value,
-            ipc::settings::use_herd_default,
+            ipc::settings::use_ion_default,
             ipc::settings::dismiss_defaults_notice,
             ipc::settings::get_paths,
             ipc::settings::get_unused_engine_path,
@@ -104,15 +106,15 @@ pub fn run_with(extensions: Extensions) {
             ipc::policy::list_controls,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Herd")
+        .expect("error while building Ion")
         .run(move |app, event| {
-            // The managed server must not outlive Herd.
+            // The managed server must not outlive Ion.
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(ipc::server::stop_on_exit(app));
                 logging::event(
                     tracing::Level::INFO,
                     logging::Component::App,
-                    "Herd shut down.",
+                    "Ion shut down.",
                     None,
                 );
                 drop(guard.take());

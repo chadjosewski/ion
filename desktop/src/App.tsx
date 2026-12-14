@@ -34,20 +34,20 @@ export default function App() {
     api.getPlatformInfo().then((info) => {
       if (!disposed) setPlatform(info);
     }).catch((e) => {
-      if (!disposed) setPlatformError(formatError(e, "Herd could not read the platform. Quit and reopen Herd to try again."));
+      if (!disposed) setPlatformError(formatError(e, "Ion could not read the platform. Quit and reopen Ion to try again."));
     });
     return () => { disposed = true; };
   }, [setPlatform, setPlatformError]);
 
-  // Poll the port every 3s: Herd's own server state comes from the lifecycle
-  // events, so this only spots a server Herd does not manage (and model ids).
+  // Poll the port every 3s: Ion's own server state comes from the lifecycle
+  // events, so this only spots a server Ion does not manage (and model ids).
   const pollHost = server.config?.host ?? config.host;
   const pollPort = server.config?.port ?? config.port;
   const phase = server.phase;
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
-    // A poll answered by Herd's own server must not read as an external one.
+    // A poll answered by Ion's own server must not read as an external one.
     if (phase === "stopped") setServerStatus(null);
 
     const tick = async () => {
@@ -65,7 +65,7 @@ export default function App() {
       } catch (e) {
         if (current()) {
           setServerStatus(null);
-          setStatusError(formatError(e, "Herd will check again shortly."));
+          setStatusError(formatError(e, "Ion will check again shortly."));
         }
       } finally {
         inFlight = false;
@@ -82,7 +82,7 @@ export default function App() {
 
   // Subscribe to server log/lifecycle events from the Rust side. Events from
   // a previous server are stale and ignored, so a late exit cannot mark the
-  // current server dead. Herd's lifecycle lines come from the backend's log.
+  // current server dead. Ion's lifecycle lines come from the backend's log.
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<Promise<() => void>> = [];
@@ -119,7 +119,7 @@ export default function App() {
         return loadLogBacklog(api, append, Date.now, live);
       })
       .catch((e) => {
-        if (!disposed) setServerError(formatError(e, "Quit and reopen Herd to reconnect."));
+        if (!disposed) setServerError(formatError(e, "Quit and reopen Ion to reconnect."));
       })
       .finally(() => live.release([]));
 
@@ -189,7 +189,7 @@ export default function App() {
     );
 
     Promise.all(unlisteners).catch((e) => {
-      if (!disposed) setDownloadError(formatError(e, "Quit and reopen Herd to reconnect."));
+      if (!disposed) setDownloadError(formatError(e, "Quit and reopen Ion to reconnect."));
     });
 
     return () => {
@@ -226,8 +226,8 @@ export default function App() {
           {platformError && (
             <div className="px-8 pt-6">
               <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-                Herd could not detect the platform, so engine-specific labels and options are
-                hidden. Restart Herd to try again. ({platformError})
+                Ion could not detect the platform, so engine-specific labels and options are
+                hidden. Restart Ion to try again. ({platformError})
               </div>
             </div>
           )}

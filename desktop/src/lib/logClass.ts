@@ -4,7 +4,7 @@ export type LogLevel = "info" | "ok" | "access" | "warn" | "error";
 
 // llama.cpp's level marker (common/log.cpp): an optional "M.ss.ms.us" timestamp,
 // then I, W, E or D and a space. Printed by default since 2026-05-14; older
-// builds print it only with --log-prefix, which Herd passes when --help lists it
+// builds print it only with --log-prefix, which Ion passes when --help lists it
 // and the Recommended flags toggle is on (without it, the content rules below decide).
 // Read on llama.cpp lines only: an MLX line may start with "I " too.
 const LLAMA_LEVEL = /^(?:\d+\.\d{2}\.\d{3}\.\d{3} )?([IWED]) /;
@@ -28,7 +28,7 @@ const PYTHON_EXCEPTION = /^(?:[A-Za-z_]\w*\.)*(?:[A-Z]\w*)?(?:Error|Exception)(?
 // Milestones: the model is loaded and the server is ready to serve. llama-server
 // prints "listening on http://..." after the model loads (older builds: "server is
 // listening on http://..."); the pre-load "HTTP server is listening, ..." is no milestone.
-const MILESTONE = /model loaded|listening on (?:https?|unix):\/\/|\[herd\] server ready/;
+const MILESTONE = /model loaded|listening on (?:https?|unix):\/\/|\[ion\] server ready/;
 
 // Classify an mlx_lm.server or llama-server log line by content.
 // Both write most output to stderr, so we cannot trust the stream alone.
@@ -65,7 +65,7 @@ export function classifyLine(message: string, engine: PlatformInfo["engine"] | u
   if (/log_server_r: request:|request: (?:GET|POST|PUT|DELETE|PATCH|OPTIONS) /.test(message)) return "access";
   if (/ "(?:GET|POST|PUT|DELETE|PATCH) [^"]+" [23]\d{2}\b/.test(message)) return "access";
 
-  // Everything else is info — " - INFO - ", load progress, our own [herd] prefixes, etc.
+  // Everything else is info — " - INFO - ", load progress, our own [ion] prefixes, etc.
   return "info";
 }
 

@@ -4,7 +4,7 @@
 SDD-01 MS-1: isolated, unelevated Task Scheduler registration/restart/tree-stop probe.
 .DESCRIPTION
 No task is created without -Execute. Run in a 64-bit, medium-integrity interactive
-session. This does not install Herd, start an engine, use a GPU, or test sign-in.
+session. This does not install Ion, start an engine, use a GPU, or test sign-in.
 With -Execute, -EvidenceDirectory must explicitly name a private evidence location:
 records include the current account SID and group membership. Evidence is retained
 in a unique subdirectory; only run-owned tasks/processes are removed.
@@ -15,7 +15,7 @@ Exit 0: observations completed and clean; 1: an observed limitation;
 .NOTES
 XML settings: SDD-01 C-6. The probe additionally expires its logon trigger after
 10 minutes; helper processes self-exit after 120 seconds. The production task
-name and existing Herd state are never used. Raw native stdout/stderr are saved.
+name and existing Ion state are never used. Raw native stdout/stderr are saved.
 References:
 https://learn.microsoft.com/windows/win32/taskschd/security-contexts-for-running-tasks
 https://learn.microsoft.com/windows/win32/taskschd/taskschedulerschema-restarttype-complextype
@@ -61,8 +61,8 @@ $Result = [ordered]@{
     evidence_directory = $OutputDirectory; status = 'running'; exit_code = 2
     preflight = $null; registration = @(); restart = $null; tree_end = $null
     commands = @(); cleanup = $null; error = $null
-    limitations = @('Manual /run does not prove sign-in delivery or a windowless Herd launcher.',
-        'The helper has no Windows Job Object; Herd job containment needs its separate MS-1 test.',
+    limitations = @('Manual /run does not prove sign-in delivery or a windowless Ion launcher.',
+        'The helper has no Windows Job Object; Ion job containment needs its separate MS-1 test.',
         'Only UTF-16LE with BOM and current-user SID are attempted; no claim about untested encodings/account forms.')
 }
 
@@ -155,13 +155,13 @@ function Assert-TaskOwnership($Definition, $Task) {
 }
 
 function New-ProbeTask([string]$Mode) {
-    $name = 'Herd MS1 Spike (' + $RunId + ') ' + $Mode
+    $name = 'Ion MS1 Spike (' + $RunId + ') ' + $Mode
     if ($null -ne (Find-Task $name)) { throw "Task already exists; refusing to replace $name" }
     $arguments = (@('-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
         '-ExecutionPolicy', 'Bypass', '-File', $PayloadPath, '-Mode', $Mode,
         '-OutputRoot', $MarkerDirectory, '-RunId', $RunId,
         '-PlannedExit', [string]$RestartExitCode) | ForEach-Object { Quote-Argument $_ }) -join ' '
-    $marker = 'herd-ms1-spike:' + $RunId + ':' + $Mode + ':' + $CurrentSid
+    $marker = 'ion-llm-ms1-spike:' + $RunId + ':' + $Mode + ':' + $CurrentSid
     $definition = [pscustomobject]@{ name = $name; mode = $Mode; marker = $marker; arguments = $arguments }
     $OwnedTasks.Add($definition) # Also inspect cleanup after an ambiguous /create result.
     $expiry = $RunStarted.AddMinutes(10).ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -241,7 +241,7 @@ try {
     $scheduler.Connect()
     $SchedulerFolder = $scheduler.GetFolder('\')
 
-    # One self-contained helper; it starts only itself and never touches Herd.
+    # One self-contained helper; it starts only itself and never touches Ion.
     $payload = @'
 param([ValidateSet('restart','parent','child','grandchild')][string]$Mode, [string]$OutputRoot, [string]$RunId, [ValidateSet(6, 7, 23)][int]$PlannedExit = 23)
 Set-StrictMode -Version Latest

@@ -16,7 +16,7 @@ it.each([false, true])("preserves a working window and gives recovery guidance f
     expect(container.textContent).toBe("Working window");
     await act(async () => { root.render(<AppErrorBoundary logWindow={logWindow}><Broken /></AppErrorBoundary>); });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(logWindow
-      ? "Close this log window and reopen it from Herd" : "Quit and reopen Herd");
+      ? "Close this log window and reopen it from Ion" : "Quit and reopen Ion");
     if (logWindow) expect(container.textContent).not.toContain("Quit");
     expect(container.textContent).not.toContain("Synthetic technical detail");
     expect(container.textContent).not.toContain("Working window");

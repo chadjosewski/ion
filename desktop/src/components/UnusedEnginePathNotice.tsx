@@ -38,7 +38,7 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
         The settings file holds the engine path <span className="mono break-all">{stored}</span>, which is not in use:
         the paths file sets {inEffect
           ? <span className="mono break-all">{inEffect}</span>
-          : "none, so Herd detects the binary"}.
+          : "none, so Ion detects the binary"}.
       </div>
       {confirmingForget ? (
         <div className="mt-2 text-orange-300">

@@ -1,4 +1,4 @@
-# Herd desktop development
+# Ion desktop development
 
 The primary application is `desktop/`. Read `CLAUDE.md` for the existing project
 context, `docs/conventions.md` for desktop rules, and
@@ -9,7 +9,7 @@ checkpoints; do not copy them or raw acceptance artifacts into this repo. It sta
 private until release, then becomes public with its full history.
 The legacy shell TUIs in `mac/`, `Linux-AMD/` and `Windows-Nvidia/` are
 read-only reference. The repository carries no project agents or skills; run
-`/herd-checks` before calling a change done.
+`/ion-checks` before calling a change done.
 
 - Preserve user changes in local settings and untracked working directories.
 - Use the approved milestone plan. Keep incomplete acceptance evidence explicit.

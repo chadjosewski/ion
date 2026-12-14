@@ -9,7 +9,7 @@
       {
         "field": "ctx_size",
         "value": "8192",
-        "provenance": "herd_default",
+        "provenance": "ion_default",
         "limit": null,
         "text": "Example finding."
       }

@@ -94,12 +94,12 @@ const lone = html({ views: { ...views, "setup:p1": v("setup", { text: "port take
 assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Try again/);
 assert.doesNotMatch(rowHtml(lone, "setup:p1"), />Check again</);
 // an unrecognised server's port is a setup problem: one banner, no "if you switch"
-const port = "127.0.0.1:8080 is already in use, probably by Herd's sign-in task or another app.";
+const port = "127.0.0.1:8080 is already in use, probably by Ion's sign-in task or another app.";
 const signIn = html({ views: { ...views, "model:/m/a.gguf": v("setup", { text: port }), "setup:p1": v("setup", { text: port }) }, setupBanner: port, runningRowId: null, switching: false });
 assert.equal(signIn.split("already in use").length - 1, 1);
 assert.match(rowHtml(signIn, "model:/m/c.gguf"), /◐ tight · context 8,192/, "rows on other ports show their fit");
 assert.doesNotMatch(signIn, /if you switch/);
-assert.equal(setupBanner([], v("setup", { text: "port taken" }), false), "port taken", "free Herd: the top card's setup problem");
+assert.equal(setupBanner([], v("setup", { text: "port taken" }), false), "port taken", "free Ion: the top card's setup problem");
 // format tag
 for (const r of rows) assert.match(rowHtml(all, r.id), /GGUF/);
 assert.match(rowHtml(html({ engine: "mlx" }), "model:/m/a.gguf"), /MLX/);
@@ -202,13 +202,13 @@ const record = { onSelect: (id) => calls.push(["select", id]), onMeasure: (id) =
   onDelete: (id) => calls.push(["delete", id]), onCancelDelete: () => calls.push(["cancel"]) };
 assert.equal(click(rowTree(record, "model:/m/b.gguf"), "Measure"), true, "Measure does not also select the row");
 assert.deepEqual(calls.splice(0), [["measure", "model:/m/b.gguf"]]);
-assert.doesNotMatch(all, /Herd can only promise a fit/, "the panel is closed until Measure is clicked");
+assert.doesNotMatch(all, /Ion can only promise a fit/, "the panel is closed until Measure is clicked");
 const measureViews = { ...views, "model:/m/b.gguf": v("not_measured", { text: "Your provider's documentation says how to measure a model." }) };
 const measured = html({ views: measureViews, measuring: "model:/m/b.gguf" });
 assert.match(rowHtml(measured, "model:/m/b.gguf"),
-  /Herd can only promise a fit for models your launch policy provider has measured\. This model hasn(?:'|&#x27;)t been measured yet\.[\s\S]*Your provider(?:'|&#x27;)s documentation says how to measure a model\./);
-assert.equal(measured.split("Herd can only promise a fit").length - 1, 1, "only the measured row has the panel");
-assert.doesNotMatch(html({ measuring: "model:/m/a.gguf" }), /Herd can only promise a fit/, "a row that fits has no Measure panel");
+  /Ion can only promise a fit for models your launch policy provider has measured\. This model hasn(?:'|&#x27;)t been measured yet\.[\s\S]*Your provider(?:'|&#x27;)s documentation says how to measure a model\./);
+assert.equal(measured.split("Ion can only promise a fit").length - 1, 1, "only the measured row has the panel");
+assert.doesNotMatch(html({ measuring: "model:/m/a.gguf" }), /Ion can only promise a fit/, "a row that fits has no Measure panel");
 assert.match(source, /<MeasurePanel text=\{view\.text\} \/>/, "the panel shows the row's unmeasured finding text");
 
 // The card retries its own row. The shared banner retries all affected rows.
@@ -355,8 +355,8 @@ const topSetup = v("setup", { text: "port taken" });
 const mixed = renderToStaticMarkup(createElement(ModelList, listProps({ topView: topSetup })));
 assert.match(rowHtml(mixed, "setup:p1"), /Setup problem: llama-server not found/, "a top card with another setup problem leaves no banner");
 const free = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup })));
-assert.doesNotMatch(free, /fits|checking fit|llama-server not found/, "free Herd rows show size and format only");
-assert.equal(free.split("port taken").length - 1, 1, "free Herd shows the top card's setup problem once");
+assert.doesNotMatch(free, /fits|checking fit|llama-server not found/, "free Ion rows show size and format only");
+assert.equal(free.split("port taken").length - 1, 1, "free Ion shows the top card's setup problem once");
 assert.match(source, /\r?\n\s*<DownloadStatus \/>\r?\n/, "the download status is always mounted, with + Download closed or open");
 // The banner's Check again reads Checking again… while the top card it came from rechecks.
 const topPending = renderToStaticMarkup(createElement(ModelList, listProps({ checksLaunches: false, topView: topSetup, queue: { ...queue, pending: (id) => id === "top" } })));

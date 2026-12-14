@@ -95,7 +95,7 @@ function sameConfig(a: ServerConfig, b: ServerConfig): boolean {
   return sameValue(launchConfig(a.model_path, a.host, a.port, a), launchConfig(b.model_path, b.host, b.port, b));
 }
 
-/** The row Herd's own running server was started from: the setup last started when its row
+/** The row Ion's own running server was started from: the setup last started when its row
  *  matches the running configuration, else the first row that does. */
 function runningRow(rows: HomeRow[], store: PresetStore, config: ServerConfig | null): string | null {
   if (!config) return null;
@@ -157,13 +157,13 @@ export function topCard(
   return first ? configCard(first, "Selected") : { kind: "empty" };
 }
 
-/** Whether Herd's own server slot holds a server. */
+/** Whether Ion's own server slot holds a server. */
 export function slotHasServer(server: ServerState): boolean {
   return server.phase !== "stopped";
 }
 
-/** The server a Start on another configuration replaces: Herd's own slot server first, then the
- *  sign-in task's server Herd recognises; null when there is none Home can switch from. */
+/** The server a Start on another configuration replaces: Ion's own slot server first, then the
+ *  sign-in task's server Ion recognises; null when there is none Home can switch from. */
 export function switchTarget(server: ServerState, signIn: SignInServer | null): "managed" | "sign_in" | null {
   if (slotHasServer(server)) return "managed";
   return signIn ? "sign_in" : null;

@@ -1,17 +1,17 @@
 [package]
-name = "herd"
+name = "ion-llm"
 version.workspace = true
 description = "Local LLM manager for Windows NVIDIA (CUDA), Apple Silicon (MLX), and Linux AMD (Vulkan)"
 authors = ["Chad Josewski"]
 edition = "2021"
 rust-version = "1.89"
 license-file = "../../LICENSE"
-repository = "https://github.com/cjosewski/aia-herd"
-homepage = "https://github.com/cjosewski/aia-herd"
+repository = "https://github.com/cjosewski/ion"
+homepage = "https://github.com/cjosewski/ion"
 publish = false
 
 [lib]
-name = "herd_lib"
+name = "ion_llm_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -20,6 +20,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-clipboard-manager = "2"
-herd-core = { path = "../crates/herd-core" }
+ion-llm-core = { path = "../crates/ion-llm-core" }
 tokio = { version = "1", features = ["full"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }

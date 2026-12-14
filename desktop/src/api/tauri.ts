@@ -1,13 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type HerdErrorCode = "validation.failed" | "not_found" | "conflict"
+export type IonErrorCode = "validation.failed" | "not_found" | "conflict"
   | "upstream.unavailable" | "dependency.missing" | "internal";
 
 /** In-process error envelope. HTTP request correlation belongs to the HTTP adapter. */
-export interface HerdErrorEnvelope {
+export interface IonErrorEnvelope {
   error: {
-    code: HerdErrorCode;
+    code: IonErrorCode;
     message: string;
     retryable: boolean;
     details?: Record<string, unknown>;
@@ -56,16 +56,16 @@ export interface PlatformInfo {
   engine: "mlx" | "llamacpp";
 }
 
-/** HTTP probe of host:port; answers for any server there, Herd's or not. */
+/** HTTP probe of host:port; answers for any server there, Ion's or not. */
 export interface ServerStatus {
   running: boolean;
   endpoint: string;
   model_id: string | null;
-  /** Herd's auto-start job, when it is the server answering. */
+  /** Ion's auto-start job, when it is the server answering. */
   autostart: AutostartServer | null;
 }
 
-/** Herd's auto-start job (systemd unit or LaunchAgent), found serving on the port. */
+/** Ion's auto-start job (systemd unit or LaunchAgent), found serving on the port. */
 export interface AutostartServer {
   label: string;
   preset_name: string | null;
@@ -73,7 +73,7 @@ export interface AutostartServer {
 
 export type ServerPhase = "stopped" | "starting" | "ready" | "stopping";
 
-/** Lifecycle of the server Herd manages (get_server_state and server://* events). */
+/** Lifecycle of the server Ion manages (get_server_state and server://* events). */
 export interface ServerState {
   /** The current server, or the last one once it has exited (0 before the first start). */
   id: number;
@@ -82,7 +82,7 @@ export interface ServerState {
   pid: number | null;
   /** Set when a stop gave up while the process may still be alive. */
   stop_error: string | null;
-  /** What Herd started; left out when there is none. */
+  /** What Ion started; left out when there is none. */
   launch?: LaunchRecord;
   /** Why a launch policy stopped this server, also once it has exited. */
   stop_reason?: StopReason | null;
@@ -168,10 +168,10 @@ export type ExtensionValues = Record<string, unknown>;
 export type DecisionOutcome = "admit" | "admit_watched" | "refuse";
 
 export type Provenance =
-  | "herd"
+  | "ion"
   | "launch"
   | "settings"
-  | "herd_default"
+  | "ion_default"
   | "recommended"
   | "extension"
   | "extra_args_settings"
@@ -210,7 +210,7 @@ export interface Decision {
   source?: string;
 }
 
-/** A launch advisor's proposal Herd applied to a checked launch; Herd fills it, not a provider. */
+/** A launch advisor's proposal Ion applied to a checked launch; Ion fills it, not a provider. */
 export interface AppliedProposal {
   extension_id: string;
   /** The option, as the launch record shows it. */
@@ -219,21 +219,21 @@ export interface AppliedProposal {
   values: string[];
   /** Why the advisor proposed it: one line of at most 300 characters. */
   reason: string;
-  /** The Herd-default words it replaces; empty when it replaces none. */
+  /** The Ion-default words it replaces; empty when it replaces none. */
   replaces: string[];
   /** The launch field the option sets, when it sets one. */
   field: "ctx_size" | "n_gpu_layers" | "threads" | null;
 }
 
-/** check_launch's answer: the decision, then what Herd applied to reach it. */
+/** check_launch's answer: the decision, then what Ion applied to reach it. */
 export interface LaunchCheck extends Decision {
-  /** The proposals Herd applied, in launch order. Older builds leave it out. */
+  /** The proposals Ion applied, in launch order. Older builds leave it out. */
   applied?: AppliedProposal[];
   /** The launch the providers decided on, secrets redacted; absent with no providers. */
   launch?: LaunchRecord;
 }
 
-/** The sign-in task's server Herd recognises (Windows only). No process id
+/** The sign-in task's server Ion recognises (Windows only). No process id
  *  crosses IPC: `since` is the engine's creation time, an opaque generation
  *  that changes when the sign-in server restarts on the same endpoint. */
 export interface SignInServer {
@@ -242,7 +242,7 @@ export interface SignInServer {
   since: string;
 }
 
-/** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts Herd's own
+/** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts Ion's own
  *  engine key on the system clipboard and returns only this. */
 export type CopyKeyStatus = { status: "copied" | "own_key" | "no_key" };
 
@@ -255,8 +255,8 @@ export interface LaunchRecheck {
 
 /** What the registered launch policy providers can do (get_launch_policy_features). */
 export interface LaunchPolicyFeatures {
-  /** A registered advisor may replace Herd defaults: mark them and offer Keep. */
-  replaces_herd_defaults: boolean;
+  /** A registered advisor may replace Ion defaults: mark them and offer Keep. */
+  replaces_ion_defaults: boolean;
   /** A registered provider checks launches: Home then checks every row and previews a switch. */
   checks_launches: boolean;
 }
@@ -396,7 +396,7 @@ export interface LogEvent {
   id: number | null;
   stream: "stdout" | "stderr";
   message: string;
-  /** The line's number in Herd's log, from 1, given when the backend records it; windows order
+  /** The line's number in Ion's log, from 1, given when the backend records it; windows order
    *  and deduplicate lines by it. A clear does not reuse numbers. */
   seq: number;
   /** The server the line belongs to, preparation notes included: the id its start took. */
@@ -495,18 +495,18 @@ export interface Settings {
   threads: number | null;
   extra_args: string | null;
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
-   *  --help lists; off adds none of them; --help still runs when Herd needs the option list. */
+   *  --help lists; off adds none of them; --help still runs when Ion needs the option list. */
   recommended_flags: boolean;
   extensions?: ExtensionValues;
 }
 
-/** Which launch defaults in Settings still hold the value Herd ships (get_herd_defaults). */
-export interface HerdDefaults {
-  /** The fields holding Herd's shipped default, with their values. */
+/** Which launch defaults in Settings still hold the value Ion ships (get_ion_defaults). */
+export interface IonDefaults {
+  /** The fields holding Ion's shipped default, with their values. */
   fields: Record<string, number>;
-  /** Each field Use Herd default can restore on this platform, with its shipped value. */
+  /** Each field Use Ion default can restore on this platform, with its shipped value. */
   shipped: Record<string, number>;
-  /** Herd recorded its defaults in an existing settings file and has not yet said so. */
+  /** Ion recorded its defaults in an existing settings file and has not yet said so. */
   notice: boolean;
 }
 
@@ -515,7 +515,7 @@ export interface ExtraArgsCheck {
   /** Why Start would refuse it, phrased to follow "These arguments", e.g. "have an unclosed
    *  quote."; null when it would not. */
   problem: string | null;
-  /** Set when Start splits it into other words than at whitespace alone, as Herd did before
+  /** Set when Start splits it into other words than at whitespace alone, as Ion did before
    *  quotes counted: a value saved back then may mean something else now. */
   resplit: Resplit | null;
 }
@@ -563,7 +563,7 @@ export interface UnitState {
   load_state: string;
   /** "active" | "activating" (also between restarts) | "inactive" | "failed" | ... */
   active_state: string;
-  /** e.g. "running", "auto-restart", "dead", "failed", or "start-pre" while Herd's unit waits
+  /** e.g. "running", "auto-restart", "dead", "failed", or "start-pre" while Ion's unit waits
    *  for llama-server and the model */
   sub_state: string;
   /** How the last run ended: "success", "exit-code", "signal", "timeout", "start-limit-hit", ... */
@@ -620,14 +620,14 @@ export const api = {
   /** Whether to check an unchanged launch again; changes nothing. */
   launchRecheck: () => invoke<LaunchRecheck>("launch_recheck"),
 
-  /** The sign-in task's server Herd recognises, or null; changes nothing. */
+  /** The sign-in task's server Ion recognises, or null; changes nothing. */
   signInServer: () => invoke<SignInServer | null>("sign_in_server"),
 
   /** Ends the sign-in task by the Stop task path and waits for its port to be free. */
   stopSignInServer: () => invoke<void>("stop_sign_in_server"),
 
-  /** Puts Herd's own engine key on the system clipboard for the chat page's key prompt, unless
-   *  the running launch passes its own key option or Herd has no key file yet. */
+  /** Puts Ion's own engine key on the system clipboard for the chat page's key prompt, unless
+   *  the running launch passes its own key option or Ion has no key file yet. */
   copyEngineKey: () => invoke<CopyKeyStatus>("copy_engine_key"),
 
   /** Opens `url` in the system browser. The backend accepts only https://huggingface.co/ pages
@@ -727,17 +727,17 @@ export const api = {
   setDefaultPreset: (id: string | null) => invoke<void>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
-  /** A Save drops the Herd-default record of each field whose value it changes; `dropMarkers`
+  /** A Save drops the Ion-default record of each field whose value it changes; `dropMarkers`
    *  names fields whose record it drops even at an unchanged value, as a decision action's
    *  Settings patch does. Resolves to the Settings the file holds after the save. */
   updateSettings: (settings: Settings, dropMarkers?: string[]) =>
     invoke<Settings>("update_settings", dropMarkers ? { settings, dropMarkers } : { settings }),
-  getHerdDefaults: () => invoke<HerdDefaults>("get_herd_defaults"),
+  getIonDefaults: () => invoke<IonDefaults>("get_ion_defaults"),
   /** The field's current value becomes the user's; the value does not change. */
-  keepSettingValue: (field: string) => invoke<HerdDefaults>("keep_setting_value", { field }),
-  /** The field gets this platform's shipped value back, as a Herd default (use_herd_default). */
-  restoreHerdDefault: (field: string) => invoke<HerdDefaults>("use_herd_default", { field }),
-  dismissDefaultsNotice: () => invoke<HerdDefaults>("dismiss_defaults_notice"),
+  keepSettingValue: (field: string) => invoke<IonDefaults>("keep_setting_value", { field }),
+  /** The field gets this platform's shipped value back, as an Ion default (use_ion_default). */
+  restoreIonDefault: (field: string) => invoke<IonDefaults>("use_ion_default", { field }),
+  dismissDefaultsNotice: () => invoke<IonDefaults>("dismiss_defaults_notice"),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
   getPaths: () => invoke<PathSettings>("get_paths"),
   /** The engine path settings.json holds where paths.json sets another or none; null otherwise. */
@@ -760,7 +760,7 @@ export const api = {
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),
   /** The last lines of the auto-start launcher's log, engine output included. */
   readAutostartLog: () => invoke<string[]>("read_autostart_log"),
-  /** The last 500 server log lines Herd's backend keeps, Herd's own lifecycle lines included, oldest first. */
+  /** The last 500 server log lines Ion's backend keeps, Ion's own lifecycle lines included, oldest first. */
   serverLog: () => invoke<LogEvent[]>("server_log"),
   /** Empties the kept server log; every window then receives `server://log-cleared`. */
   clearServerLog: () => invoke<void>("clear_server_log"),

@@ -1,8 +1,8 @@
-# cargo-deny policy for the Herd workspace (SDD-02 FR-3, C-4).
+# cargo-deny policy for the Ion workspace (SDD-02 FR-3, C-4).
 # Run from desktop/: cargo deny --locked check
 
 [graph]
-# The three shipped triples. Without this filter, crates for targets Herd
+# The three shipped triples. Without this filter, crates for targets Ion
 # never builds (Android's dom_query, the WASI path to foldhash) enter every check.
 targets = [
     "x86_64-pc-windows-msvc",
@@ -11,7 +11,7 @@ targets = [
 ]
 
 [advisories]
-# Unmaintained and unsound advisories fail only for Herd's own direct
+# Unmaintained and unsound advisories fail only for Ion's own direct
 # dependencies; vulnerabilities fail for every crate in the graph.
 unmaintained = "workspace"
 unsound = "workspace"
@@ -19,9 +19,9 @@ yanked = "deny"
 # Each entry has a reason and a review date. Advisories that an in-range
 # update fixes are fixed in Cargo.lock instead.
 ignore = [
-    # A direct dependency, not a transitive one: herd-core's log and file timestamps.
+    # A direct dependency, not a transitive one: ion-llm-core's log and file timestamps.
     # Recorded in SDD-02 section 9.3.
-    { id = "RUSTSEC-2026-0543", reason = "Direct-dependency exception approved by the maintainer on 2026-12-13: chrono, which herd-core uses directly, is unmaintained with no safe upgrade. Review 2027-03-12." },
+    { id = "RUSTSEC-2026-0543", reason = "Direct-dependency exception approved by the maintainer on 2026-12-13: chrono, which ion-llm-core uses directly, is unmaintained with no safe upgrade. Review 2027-03-12." },
 ]
 
 [licenses]
@@ -65,7 +65,7 @@ crate = "target-lexicon"
 allow = ["Apache-2.0 WITH LLVM-exception"]
 
 [licenses.private]
-# Herd's own crates are all rights reserved (LICENSE) and not published.
+# Ion's own crates are all rights reserved (LICENSE) and not published.
 ignore = true
 
 [bans]

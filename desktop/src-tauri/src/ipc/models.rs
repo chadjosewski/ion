@@ -4,20 +4,20 @@ use tauri::{AppHandle, State};
 
 use crate::commands::models::{self, CatalogEntry, DownloadOutcome, ModelEntry};
 use crate::tauri_sink::sink;
-use crate::{AppState, HerdResult};
+use crate::{AppState, IonResult};
 
 #[tauri::command]
-pub async fn list_models(state: State<'_, AppState>) -> HerdResult<Vec<ModelEntry>> {
+pub async fn list_models(state: State<'_, AppState>) -> IonResult<Vec<ModelEntry>> {
     models::list_models(state.inner().clone()).await
 }
 
 #[tauri::command]
-pub async fn delete_model(state: State<'_, AppState>, path: String) -> HerdResult<()> {
+pub async fn delete_model(state: State<'_, AppState>, path: String) -> IonResult<()> {
     models::delete_model(state.inner().clone(), path).await
 }
 
 #[tauri::command]
-pub async fn model_usage(state: State<'_, AppState>, path: String) -> HerdResult<Vec<String>> {
+pub async fn model_usage(state: State<'_, AppState>, path: String) -> IonResult<Vec<String>> {
     models::model_usage(state.inner().clone(), path).await
 }
 
@@ -27,7 +27,7 @@ pub fn list_model_catalog() -> Vec<CatalogEntry> {
 }
 
 #[tauri::command]
-pub async fn check_hf_auth() -> HerdResult<bool> {
+pub async fn check_hf_auth() -> IonResult<bool> {
     models::check_hf_auth().await
 }
 
@@ -39,7 +39,7 @@ pub async fn download_model(
     quant: Option<String>,
     confirm_all: Option<bool>,
     request_id: Option<String>,
-) -> HerdResult<DownloadOutcome> {
+) -> IonResult<DownloadOutcome> {
     models::download_model(
         state.inner().clone(),
         sink(&app),

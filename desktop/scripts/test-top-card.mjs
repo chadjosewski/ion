@@ -99,7 +99,7 @@ assert.doesNotMatch(html({ view: view("doesnt_fit"), badge: null }), /data-badge
 assert.match(html({ view: view("doesnt_fit"), badge: "Bold" }), /data-badge/, "the badge does not depend on the row state");
 const running = { owner: "managed", model: "a.gguf", endpoint: "127.0.0.1:8080", context: 16384, engine: "llamacpp", keyStatus: null };
 const runningCard = { kind: "running", owner: "managed", rowId: "setup:p1" };
-// a selection while Herd's own server runs: the running server stays shown with Stop, and Start is the switch
+// a selection while Ion's own server runs: the running server stays shown with Stop, and Start is the switch
 const candidate = html({ running });
 assert.match(candidate, /Running: a\.gguf · 127\.0\.0\.1:8080/);
 assert.match(candidate, /<button[^>]*>Stop<\/button>/);
@@ -118,7 +118,7 @@ assert.match(html({ running, view: view("doesnt_fit"), decision: refusal, canSta
 assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), new RegExp(RESTART_CONTEXT));
 const signInCard = { kind: "running", owner: "sign_in", rowId: "setup:p1" };
 const signInRunning = { ...running, owner: "sign_in", context: null };
-assert.match(html({ card: signInCard, running: signInRunning }), /Started by Herd(?:'|&#x27;)s sign-in task/, "the owner line names Herd's sign-in task");
+assert.match(html({ card: signInCard, running: signInRunning }), /Started by Ion(?:'|&#x27;)s sign-in task/, "the owner line names Ion's sign-in task");
 assert.match(html({ card: signInCard, running: signInRunning }), /<button[^>]*>Stop<\/button>/, "the sign-in server's stop button reads Stop");
 assert.doesNotMatch(html({ card: signInCard, running: signInRunning, view: view("fits", { context: null }) }), /context \d/, "the sign-in task's server has no launch record, so no context");
 assert.match(html({ running: signInRunning }), /<button[^>]*>Stop<\/button>/, "the switch candidate's running line has Stop too");
@@ -126,7 +126,7 @@ assert.match(read("../src/components/home/TopCard.tsx"), /stopSignInServer\(/, "
 assert.match(html({ card: runningCard, running }), /Stop[\s\S]*127\.0\.0\.1:8080|127\.0\.0\.1:8080[\s\S]*Stop/);
 assert.match(html({ card: runningCard, running }), /context 16,384/, "values from the running server's launch record");
 assert.match(html({ card: runningCard, running }), /Open chat/);
-// Herd's own server is Running only once it is ready: while it loads or stops the header says so and Open chat waits
+// Ion's own server is Running only once it is ready: while it loads or stops the header says so and Open chat waits
 const loading = html({ card: runningCard, running: { ...running, phase: "starting" } });
 assert.match(loading, />Starting</);
 assert.doesNotMatch(loading, />Running<|Open chat|Copy API key/);
@@ -141,14 +141,14 @@ assert.doesNotMatch(lan, />Open chat</, "no Open chat button for a LAN bind");
 assert.match(lan, /only on a loopback address[\s\S]*http:\/\/192\.168\.1\.20:8080\/[\s\S]*in your browser/);
 assert.match(html({ card: runningCard, running: { ...running, endpoint: "0.0.0.0:8080" } }), />Open chat</, "a wildcard bind opens on loopback");
 // chatUrl's outputs are the loopback URLs the backend's allowlist accepts (open_url.rs tests)
-const { chatUrl, opensInHerd } = await load("src/components/OpenChatButton.tsx");
+const { chatUrl, opensInIon } = await load("src/components/OpenChatButton.tsx");
 for (const [endpoint, url] of [
   ["127.0.0.1:8080", "http://127.0.0.1:8080/"], ["0.0.0.0:8080", "http://127.0.0.1:8080/"],
   ["[::]:8080", "http://localhost:8080/"], ["[::1]:8080", "http://localhost:8080/"],
   ["localhost:9000", "http://localhost:9000/"], ["192.168.1.20:8080", "http://192.168.1.20:8080/"],
 ]) assert.equal(chatUrl(endpoint), url, endpoint);
-for (const url of ["http://127.0.0.1:8080/", "http://127.2.3.4:9000/", "http://localhost:8080/", "http://[::1]:8080/"]) assert.ok(opensInHerd(url), url);
-for (const url of ["http://192.168.1.20:8080/", "http://10.0.0.5/", "http://example.test:8080/"]) assert.ok(!opensInHerd(url), url);
+for (const url of ["http://127.0.0.1:8080/", "http://127.2.3.4:9000/", "http://localhost:8080/", "http://[::1]:8080/"]) assert.ok(opensInIon(url), url);
+for (const url of ["http://192.168.1.20:8080/", "http://10.0.0.5/", "http://example.test:8080/"]) assert.ok(!opensInIon(url), url);
 assert.throws(() => chatUrl("127.0.0.1:8080/x"));
 assert.match(read("../src/components/OpenChatButton.tsx"), /api\.openExternalUrl\(chatUrl\(endpoint\)\)/, "Open chat opens chatUrl's output");
 assert.match(html({ card: runningCard, running: { ...running, keyStatus: { status: "own_key" } } }), /passes its own API key option/);
@@ -176,7 +176,7 @@ const container = (q) => renderToStaticMarkup(createElement(TopCardContainer, { 
 assert.doesNotMatch(startButton(container(queue("r1", "r1"))), disabled, "a fresh answer enables Start");
 assert.match(startButton(container(queue("r1", "r2"))), disabled, "an answer for an older revision is kept, rechecking, and never enables Start");
 const unanswered = container({ ...queue("r1", "r1"), answer: () => null });
-assert.match(startButton(unanswered), / disabled=""[^>]*>Checking…/, "with no answer yet, free Herd included, the card is Checking and Start waits");
+assert.match(startButton(unanswered), / disabled=""[^>]*>Checking…/, "with no answer yet, free Ion included, the card is Checking and Start waits");
 // a transient refusal of a plain Start, or of a save, is shown as the card's own check state:
 // the container rechecks "top", and until that answer the card is Can't check (or Checking for
 // checking_files) with the headline, and Start waits
@@ -241,7 +241,7 @@ const refusedHtml = html({ view: refusedCard.view, canStart: refusedCard.canStar
 assert.doesNotMatch(refusedHtml, /Fits/);
 assert.match(startButton(refusedHtml), disabled);
 assert.deepEqual(withStartRefusal(view("fits"), true, null, { checksLaunches: true, revision: "r1", now: 7 }), { view: view("fits"), canStart: true });
-assert.equal(withStartRefusal(view("fits"), true, startRefusal, { checksLaunches: false, revision: "r1", now: 7 }).view.kind, "doesnt_fit", "free Herd too");
+assert.equal(withStartRefusal(view("fits"), true, startRefusal, { checksLaunches: false, revision: "r1", now: 7 }).view.kind, "doesnt_fit", "free Ion too");
 // a kept Start refusal shows under its neutral heading, with its actions unless the card's own refusal shows them
 const { LAST_START_REFUSED, admittedNotes } = await load("src/components/home/TopCard.tsx");
 const keptHtml = html({ lastStartRefusal: refusal });
@@ -279,7 +279,7 @@ assert.match(previousRefused, new RegExp(`${PREVIOUS_CONTEXT}[\\s\\S]*Needs more
 const previousTransient = html({ previous: cfg, previousDecision: later });
 assert.match(previousTransient, /Still checking\./);
 assert.doesNotMatch(previousTransient, /rose-|Couldn(?:'|&#x27;)t check/, "never drawn as an error, nor as the card's own check");
-// the Start's steps while a switch replaces Herd's own server: the request, not the old server's phase
+// the Start's steps while a switch replaces Ion's own server: the request, not the old server's phase
 const { startStage } = await load("src/components/home/StartProgress.tsx");
 assert.equal(startStage("ready", "checking"), "ready");
 assert.equal(startStage("ready", "checking", true), "checking", "the replacing check shows while the old server still runs");
@@ -300,7 +300,7 @@ assert.doesNotMatch(html(), /rose-/);
 // an exit after the user's own Stop is no failure
 assert.deepEqual(exitView({ id: 3, code: 1, signal: null, message: "exited with code 1" }, true), { kind: "stopped" });
 assert.deepEqual(exitView({ id: 3, code: 1, signal: null, message: "exited with code 1" }, false), { kind: "failed", reason: "exited with code 1" });
-assert.deepEqual(exitView({ id: 3, code: 0, signal: null, message: "exited", stop_reason: { source: "herd", headline: "h" } }, true), { kind: "policy_stop" });
+assert.deepEqual(exitView({ id: 3, code: 0, signal: null, message: "exited", stop_reason: { source: "ion", headline: "h" } }, true), { kind: "policy_stop" });
 
 // ---- The container's Start wiring, with the store it shares one bundle with ----
 const { TopCardContainer: Container, useAppStore: cardStore } = await loadTogether([
@@ -409,7 +409,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.equal(refusedMarkup.match(/Needs more memory\./g).length, 1, "shown once, not also as the card's check");
   const newer = { ...q, answer: (id) => (id === "top" ? { check: base, error: null, revision: "r1", transientSince: null, checkedAt: 9 } : null) };
   const newerMarkup = renderToStaticMarkup(createElement(Container, cardProps(newer)));
-  assert.doesNotMatch(newerMarkup, /✕ Doesn/, "the check line follows the newer answer (free Herd here: no fit line)");
+  assert.doesNotMatch(newerMarkup, /✕ Doesn/, "the check line follows the newer answer (free Ion here: no fit line)");
   assert.doesNotMatch(startButton(newerMarkup), disabled, "and so does Start");
   assert.match(newerMarkup, new RegExp(`${LAST_START_REFUSED}[\\s\\S]*Needs more memory\\.`), "the refusal stays until the user acts");
   assert.match(newerMarkup, new RegExp(`text-zinc-400[^"]*">${LAST_START_REFUSED}<`), "under a neutral heading");

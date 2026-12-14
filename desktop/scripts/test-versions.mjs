@@ -15,10 +15,10 @@ function fixture(version = "1.2.3") {
     "Cargo.toml": `[workspace]\nmembers = []\n\n[workspace.package]\nversion = "${version}"\n\n[profile.release]\nlto = true\n`,
     ...Object.fromEntries(MEMBERS.map((m) => [`${m}/Cargo.toml`, member(m)])),
     ...Object.fromEntries(TAURI_CONFIGS.map((path) => [path, JSON.stringify({ bundle: { targets: ["app"] } })])),
-    "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Herd", identifier: "x.y" }),
-    "package.json": JSON.stringify({ name: "herd", version }),
-    "package-lock.json": JSON.stringify({ name: "herd", version, packages: { "": { name: "herd", version } } }),
-    [CHANGELOG]: `# Changelog\n\n## [Unreleased]\n\n## [${version}] - 2026-12-14\n\n### Added\n\n- Herd.\n`,
+    "src-tauri/tauri.conf.json": JSON.stringify({ productName: "Ion", identifier: "x.y" }),
+    "package.json": JSON.stringify({ name: "ion-llm", version }),
+    "package-lock.json": JSON.stringify({ name: "ion-llm", version, packages: { "": { name: "ion-llm", version } } }),
+    [CHANGELOG]: `# Changelog\n\n## [Unreleased]\n\n## [${version}] - 2026-12-14\n\n### Added\n\n- Ion.\n`,
   };
 }
 
@@ -26,7 +26,7 @@ function fixture(version = "1.2.3") {
 assert.deepEqual(versionProblems(readVersionFiles(desktop)), []);
 const ok = spawnSync(process.execPath, [script], { encoding: "utf8" });
 assert.equal(ok.status, 0, ok.stderr);
-assert.match(ok.stdout, /^Herd version \d+\.\d+\.\d+/);
+assert.match(ok.stdout, /^Ion version \d+\.\d+\.\d+/);
 
 // An agreeing fixture passes, with and without the matching tag.
 assert.deepEqual(versionProblems(fixture()), []);
@@ -41,7 +41,7 @@ const one = (files, tag) => {
 };
 {
   const files = fixture();
-  files["package.json"] = JSON.stringify({ name: "herd", version: "1.2.4" });
+  files["package.json"] = JSON.stringify({ name: "ion-llm", version: "1.2.4" });
   assert.match(one(files), /package\.json has version 1\.2\.4, not 1\.2\.3/);
 }
 {
@@ -51,13 +51,13 @@ const one = (files, tag) => {
 }
 {
   const files = fixture();
-  files["crates/herd-core/Cargo.toml"] = `[package]\nname = "herd-core"\nversion = "1.2.3"\n`;
-  assert.match(one(files), /crates\/herd-core\/Cargo\.toml sets version 1\.2\.3; use version\.workspace = true/);
+  files["crates/ion-llm-core/Cargo.toml"] = `[package]\nname = "ion-llm-core"\nversion = "1.2.3"\n`;
+  assert.match(one(files), /crates\/ion-llm-core\/Cargo\.toml sets version 1\.2\.3; use version\.workspace = true/);
 }
 {
   const files = fixture();
   // A version key in another table is not the package's.
-  files["src-tauri/Cargo.toml"] = `[package]\nname = "herd"\n\n[dependencies]\nversion.workspace = true\n`;
+  files["src-tauri/Cargo.toml"] = `[package]\nname = "ion-llm"\n\n[dependencies]\nversion.workspace = true\n`;
   assert.match(one(files), /src-tauri\/Cargo\.toml sets no version/);
 }
 {
@@ -84,11 +84,11 @@ assert.match(one(fixture(), "1.2.3"), /tag 1\.2\.3 does not name/);
 // A tag needs the version's dated changelog section; without a tag it is not
 // checked, so main's CI passes while the entries are still under [Unreleased].
 for (const changelog of [
-  "# Changelog\n\n## [Unreleased]\n\n- Herd.\n",
-  "# Changelog\n\n## [1.2.3]\n\n- Herd.\n",
-  "# Changelog\n\n## [1.2.3] - Unreleased\n\n- Herd.\n",
-  "# Changelog\n\n## [1.2.30] - 2026-12-14\n\n- Herd.\n",
-  "# Changelog\n\n### [1.2.3] - 2026-12-14\n\n- Herd.\n",
+  "# Changelog\n\n## [Unreleased]\n\n- Ion.\n",
+  "# Changelog\n\n## [1.2.3]\n\n- Ion.\n",
+  "# Changelog\n\n## [1.2.3] - Unreleased\n\n- Ion.\n",
+  "# Changelog\n\n## [1.2.30] - 2026-12-14\n\n- Ion.\n",
+  "# Changelog\n\n### [1.2.3] - 2026-12-14\n\n- Ion.\n",
 ]) {
   const files = { ...fixture(), [CHANGELOG]: changelog };
   assert.equal(

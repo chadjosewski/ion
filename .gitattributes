@@ -3,11 +3,13 @@ patches/**/*.patch text eol=lf -whitespace
 # Technical-contract hashes identify portable LF content.
 docs/sdd/*.md text eol=lf
 # Pinned upstream inputs are verified by exact SHA-256, including line endings.
-desktop/crates/herd-core/native/draft-vocab/include/*.h text eol=lf
-desktop/crates/herd-core/native/draft-vocab/LICENSE.llama.cpp text eol=lf
+desktop/crates/ion-llm-core/native/draft-vocab/include/*.h text eol=lf
+desktop/crates/ion-llm-core/native/draft-vocab/LICENSE.llama.cpp text eol=lf
 # Golden characterisation files are compared byte for byte.
 desktop/golden/** eol=lf
 # scripts/notices is a bash script, which a CRLF checkout would break.
 scripts/notices text eol=lf
+# Linux desktop-entry templates are packaged as-is; CR would end up in each value.
+desktop/src-tauri/linux/*.desktop text eol=lf
 # The VS Code workspace file keeps CRLF, matching the maintainer's local copy.
-aia-herd.code-workspace text eol=crlf
+ion.code-workspace text eol=crlf
