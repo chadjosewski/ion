@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, path::Path};
 
 const REVISION: &str = "cd959bae99ff4bed22bef2604f45241c09bbb8c8";
-const CHECK_MODE: &str = "--herd-draft-vocab-check-v1";
-const WORKER_MODE: &str = "--herd-draft-vocab-worker-v1";
+const CHECK_MODE: &str = "--ion-llm-draft-vocab-check-v1";
+const WORKER_MODE: &str = "--ion-llm-draft-vocab-worker-v1";
 const OUTPUT_LIMIT: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +105,7 @@ enum Mode {
 
 fn mode(args: &[OsString]) -> Option<Mode> {
     let first = args.first()?.to_string_lossy();
-    if !first.starts_with("--herd-draft-vocab-") {
+    if !first.starts_with("--ion-llm-draft-vocab-") {
         return None;
     }
     if args.len() != 4 {
@@ -221,7 +221,7 @@ mod tests {
         for v in [
             vec![CHECK_MODE],
             vec![WORKER_MODE, "a", "b"],
-            vec!["--herd-draft-vocab-worker-v2", "a", "b", "c"],
+            vec!["--ion-llm-draft-vocab-worker-v2", "a", "b", "c"],
         ] {
             assert!(matches!(mode(&args(&v)), Some(Mode::Invalid)));
         }

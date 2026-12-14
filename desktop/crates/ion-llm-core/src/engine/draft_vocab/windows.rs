@@ -330,7 +330,7 @@ mod tests {
             Outcome::Unavailable(Reason::OutputLimit)
         );
         let marker = std::env::temp_dir().join(format!(
-            "herd-draft-gate-{}-{}",
+            "ion-llm-draft-gate-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -338,9 +338,9 @@ mod tests {
                 .as_nanos()
         ));
         let reply = String::from_utf8(Outcome::Compatible.bytes()).unwrap();
-        let script = format!("if ([Console]::In.ReadLine() -ne 'HDVOC1') {{ exit 2 }}; [IO.File]::WriteAllText($env:HERD_DRAFT_TEST_MARKER, 'entered'); [Console]::Out.Write('{reply}')");
+        let script = format!("if ([Console]::In.ReadLine() -ne 'HDVOC1') {{ exit 2 }}; [IO.File]::WriteAllText($env:ION_DRAFT_TEST_MARKER, 'entered'); [Console]::Out.Write('{reply}')");
         let mut blocked = shell(&script);
-        blocked.env("HERD_DRAFT_TEST_MARKER", &marker);
+        blocked.env("ION_DRAFT_TEST_MARKER", &marker);
         assert_eq!(
             run(&mut blocked, DEADLINE, |_, _| false),
             Outcome::Unavailable(Reason::Containment)
@@ -350,7 +350,7 @@ mod tests {
             "assignment failure released the work gate"
         );
         let mut allowed = shell(&script);
-        allowed.env("HERD_DRAFT_TEST_MARKER", &marker);
+        allowed.env("ION_DRAFT_TEST_MARKER", &marker);
         assert_eq!(
             run(&mut allowed, DEADLINE, Job::assign),
             Outcome::Compatible

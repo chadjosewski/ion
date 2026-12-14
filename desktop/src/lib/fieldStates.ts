@@ -3,7 +3,7 @@ import { PROVENANCE_LABEL } from "./launchPolicy";
 
 /** How a launch field's value came about, as the desktop words it. A user value keeps its
  *  provenance label (PROVENANCE_LABEL); these are the other states. */
-export const HERD_DEFAULT_LABEL = "Herd default";
+export const ION_DEFAULT_LABEL = "Herd default";
 export const CHOSEN_LABEL = "Chosen by a launch policy extension";
 export const ENGINE_SELECTED = "Engine-selected at startup";
 

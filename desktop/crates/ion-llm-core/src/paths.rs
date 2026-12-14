@@ -28,7 +28,7 @@ pub use data_root::DataRoot;
 static STORAGE: Mutex<()> = Mutex::new(());
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 const BOOTSTRAP: &str = "paths.json";
-const TEMP_PREFIX: &str = ".herd-write-";
+const TEMP_PREFIX: &str = ".ion-llm-write-";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PathSettings {
@@ -784,7 +784,7 @@ mod tests {
                 std::env::temp_dir()
             };
             let dir = base.join(format!(
-                "herd-paths-test-{}-{}-{}",
+                "ion-llm-paths-test-{}-{}-{}",
                 std::process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -868,7 +868,7 @@ mod tests {
     fn fr10_store_atomic_cleanup_failure_retains_publish_failure() {
         let f = Fixture::new();
         let destination = f.0.join("settings.json");
-        let temporary = f.0.join(".herd-write-changed.tmp");
+        let temporary = f.0.join(".ion-llm-write-changed.tmp");
         fs::write(&temporary, b"another writer's bytes").unwrap();
         let copy = OwnedCopy {
             path: temporary.clone(),
@@ -1129,7 +1129,7 @@ mod tests {
         assert!(prepare(&f.0, request).is_err());
         let mut request = f.request();
         request.settings_path =
-            f.0.join("moved/.herd-write-reserved.tmp")
+            f.0.join("moved/.ion-llm-write-reserved.tmp")
                 .to_string_lossy()
                 .into_owned();
         assert!(prepare(&f.0, request).is_err());
@@ -1193,7 +1193,7 @@ mod tests {
         // Syntax-only UNC fixture: do not contact a network share during tests.
         #[cfg(windows)]
         {
-            request.models_dir = r"\\herd-test.invalid\missing-share\models".into();
+            request.models_dir = r"\\ion-llm-test.invalid\missing-share\models".into();
         }
         #[cfg(not(windows))]
         {
@@ -1309,7 +1309,7 @@ mod tests {
     fn fr11_store_writes_cap_modes_at_creation_under_permissive_umask() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        const MARKER: &str = "HERD_TEST_STORE_MODE_MARKER";
+        const MARKER: &str = "ION_TEST_STORE_MODE_MARKER";
         let Some(marker) = std::env::var_os(MARKER) else {
             let f = Fixture::new();
             let marker = f.0.join("child-done");
@@ -1420,9 +1420,9 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::os::unix::net::UnixListener;
 
-        const CASE: &str = "HERD_TEST_PREFLIGHT_CASE";
-        const DIR: &str = "HERD_TEST_PREFLIGHT_DIR";
-        const OFFENDING: &str = "HERD_TEST_PREFLIGHT_OFFENDING";
+        const CASE: &str = "ION_TEST_PREFLIGHT_CASE";
+        const DIR: &str = "ION_TEST_PREFLIGHT_DIR";
+        const OFFENDING: &str = "ION_TEST_PREFLIGHT_OFFENDING";
         if let Some(case) = std::env::var_os(CASE) {
             let case = case.into_string().unwrap();
             // The parent owns and removes the fixture directory.

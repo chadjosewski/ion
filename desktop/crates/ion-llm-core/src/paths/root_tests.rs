@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use crate::commands::models::test_dirs::TempDir;
 use crate::paths::DataRoot;
 
-const DENY: &str = "HERD_DENY_KNOWN_FOLDERS";
-const CHILD_DIR: &str = "HERD_DATA_ROOT_TEST_DIR";
-const LOOKUP: &str = "HERD_DATA_ROOT_TEST_LOOKUP";
-const DENIED_MESSAGE: &str = "herd: known-folder lookup denied (HERD_DENY_KNOWN_FOLDERS=1)";
+const DENY: &str = "ION_DENY_KNOWN_FOLDERS";
+const CHILD_DIR: &str = "ION_DATA_ROOT_TEST_DIR";
+const LOOKUP: &str = "ION_DATA_ROOT_TEST_LOOKUP";
+const DENIED_MESSAGE: &str = "ion-llm: known-folder lookup denied (ION_DENY_KNOWN_FOLDERS=1)";
 
 /// A `Fixed` root in a new temporary folder: `config/` and `local/` below it.
 pub(crate) fn temp_root(tag: &str) -> (TempDir, DataRoot) {
@@ -52,16 +52,16 @@ pub(crate) fn files(dir: &Path) -> Vec<String> {
 
 #[test]
 fn known_folders_equal_the_previous_lookups() {
-    let config = dirs::config_dir().map(|p| p.join("com.herd.app"));
+    let config = dirs::config_dir().map(|p| p.join("com.ion-llm.app"));
     #[cfg(windows)]
-    let local = dirs::config_local_dir().map(|p| p.join("com.herd.app"));
+    let local = dirs::config_local_dir().map(|p| p.join("com.ion-llm.app"));
     #[cfg(not(windows))]
-    let local = dirs::data_local_dir().map(|p| p.join("com.herd.app"));
+    let local = dirs::data_local_dir().map(|p| p.join("com.ion-llm.app"));
     assert_eq!(DataRoot::KnownFolders.config_dir().ok(), config);
     assert_eq!(DataRoot::KnownFolders.local_data_dir().ok(), local);
     for path in [config.unwrap(), local.unwrap()] {
         assert!(path.is_absolute(), "{}", path.display());
-        assert!(path.ends_with("com.herd.app"), "{}", path.display());
+        assert!(path.ends_with("com.ion-llm.app"), "{}", path.display());
     }
 }
 

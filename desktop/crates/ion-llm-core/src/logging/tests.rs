@@ -10,8 +10,8 @@ use crate::commands::models::test_dirs::TempDir;
 use crate::launch_policy::Provenance;
 
 const MESSAGE: &str = "Server ready.";
-const CHILD_MODE: &str = "HERD_TEST_FR13_CHILD_MODE";
-const CHILD_DIR: &str = "HERD_TEST_FR13_CHILD_DIR";
+const CHILD_MODE: &str = "ION_TEST_FR13_CHILD_MODE";
+const CHILD_DIR: &str = "ION_TEST_FR13_CHILD_DIR";
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -42,10 +42,10 @@ fn records(lines: &str) -> Vec<Value> {
 
 fn forged_events() {
     tracing::error!(target: "dependency", "dependency-prompt-canary");
-    tracing::event!(name: "herd.record", target: "herd", Level::INFO, "forged-prompt-canary");
-    tracing::error!(target: "herd", component = "server", server_id = 42_u64,
+    tracing::event!(name: "ion.record", target: "ion", Level::INFO, "forged-prompt-canary");
+    tracing::error!(target: "ion", component = "server", server_id = 42_u64,
         HF_TOKEN = "hf-env-canary", authorization = "Bearer authorization-canary", message = MESSAGE);
-    tracing::error!(target: "herd", component = "server", server_id = 42_u64, message = MESSAGE);
+    tracing::error!(target: "ion", component = "server", server_id = 42_u64, message = MESSAGE);
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn closed_schema_rejects_raw_events_and_redacts_arguments_on_both_sinks() {
         Some(Box::new(stdout.clone())),
     )));
     tracing::subscriber::with_default(subscriber(Level::INFO, sinks, Utc::now), || {
-        let span = tracing::error_span!(target: "herd", "span-canary", data = "span-secret");
+        let span = tracing::error_span!(target: "ion", "span-canary", data = "span-secret");
         let _entered = span.enter();
         forged_events();
         event(Level::DEBUG, Component::App, "Below threshold.", None);
@@ -160,7 +160,7 @@ fn closed_schema_rejects_raw_events_and_redacts_arguments_on_both_sinks() {
     );
     #[cfg(unix)]
     assert_eq!(entries[4]["fields"], json!({"signal": 15}));
-    let filename = format!("herd.{}.jsonl", ts.date_naive());
+    let filename = format!("ion-llm.{}.jsonl", ts.date_naive());
     assert!(daily_files(dir.path())
         .iter()
         .any(|path| path.file_name().unwrap().to_str().unwrap() == filename));
@@ -367,7 +367,7 @@ fn refusals_carry_only_closed_cause_fields() {
 }
 
 fn open_for_date(dir: &Path, date: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
-    let path = dir.join(format!("herd.{date}.jsonl"));
+    let path = dir.join(format!("ion-llm.{date}.jsonl"));
     fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -407,8 +407,8 @@ fn assert_daily_reopen(fail: bool) {
             .unwrap()
             .and_utc()
     };
-    let old_file = temp.path().join(format!("herd.{first}.jsonl"));
-    let new_file = temp.path().join(format!("herd.{second}.jsonl"));
+    let old_file = temp.path().join(format!("ion-llm.{first}.jsonl"));
+    let new_file = temp.path().join(format!("ion-llm.{second}.jsonl"));
     if fail {
         fs::create_dir(&new_file).unwrap();
     }
@@ -447,20 +447,20 @@ fn injected_paths_require_absolute_roots() {
     let relative = Path::new("relative");
     assert_eq!(
         resolve_log_dir(Platform::Windows, Some(&home), Some(&state), Some(&local)),
-        local.join("com.herd.app/logs")
+        local.join("com.ion-llm.app/logs")
     );
     assert_eq!(
         resolve_log_dir(Platform::Macos, Some(&home), Some(&state), Some(&local)),
-        home.join("Library/Logs/com.herd.app")
+        home.join("Library/Logs/com.ion-llm.app")
     );
     assert_eq!(
         resolve_log_dir(Platform::Linux, Some(&home), Some(&state), Some(&local)),
-        state.join("com.herd.app/logs")
+        state.join("com.ion-llm.app/logs")
     );
     for fallback in [None, Some(relative)] {
         assert_eq!(
             resolve_log_dir(Platform::Linux, Some(&home), fallback, Some(&local)),
-            home.join(".local/state/com.herd.app/logs")
+            home.join(".local/state/com.ion-llm.app/logs")
         );
     }
     for platform in [Platform::Windows, Platform::Macos, Platform::Linux] {
@@ -548,7 +548,7 @@ fn daily_files(dir: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
             let name = path.file_name().unwrap().to_string_lossy();
-            name.starts_with("herd.") && name.ends_with(".jsonl")
+            name.starts_with("ion-llm.") && name.ends_with(".jsonl")
         })
         .collect();
     files.sort();
@@ -570,7 +570,7 @@ fn daily_retention_preserves_other_logs() {
     let dir = TempDir::new("fr13-retention");
     for day in 1..=16 {
         fs::write(
-            dir.path().join(format!("herd.2021-01-{day:02}.jsonl")),
+            dir.path().join(format!("ion-llm.2021-01-{day:02}.jsonl")),
             b"old",
         )
         .unwrap();
@@ -580,7 +580,7 @@ fn daily_retention_preserves_other_logs() {
         "autostart.log",
         "autostart.1.log",
         "notes.jsonl",
-        "herd.txt",
+        "ion-llm.txt",
         "engine/run.log",
     ];
     for name in unrelated {
@@ -761,7 +761,7 @@ fn run_child_with_stderr(
         .args(["--exact", filter, "--nocapture", "--test-threads=2"])
         .env(CHILD_MODE, mode)
         .env(CHILD_DIR, dir)
-        .env("RUST_LOG", "trace,herd=trace,dependency=trace")
+        .env("RUST_LOG", "trace,ion=trace,dependency=trace")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for var in [
@@ -862,7 +862,7 @@ fn panic_opens_new_day_before_writing_flushing_and_syncing() {
     let second = first.succ_opt().unwrap();
     for days_ago in 1..=13 {
         let day = first - chrono::Days::new(days_ago);
-        fs::write(temp.path().join(format!("herd.{day}.jsonl")), b"old").unwrap();
+        fs::write(temp.path().join(format!("ion-llm.{day}.jsonl")), b"old").unwrap();
     }
     let day = Arc::new(Mutex::new(first));
     let seam_day = day.clone();
@@ -875,8 +875,8 @@ fn panic_opens_new_day_before_writing_flushing_and_syncing() {
             open_for_date,
         ))),
     };
-    let dest = temp.path().join(format!("herd.{second}.jsonl"));
-    let oldest = temp.path().join("herd.2030-05-01.jsonl");
+    let dest = temp.path().join(format!("ion-llm.{second}.jsonl"));
+    let oldest = temp.path().join("ion-llm.2030-05-01.jsonl");
     let actions = Arc::new(Mutex::new(Vec::new()));
     assert_eq!(daily_files(temp.path()).len(), 14);
     *day.lock().unwrap() = second;
@@ -952,7 +952,7 @@ fn panic_attempts_flush_and_sync_after_a_target_error_and_preserves_stdout() {
         );
         assert_eq!(*actions.lock().unwrap(), ["write", "flush", "sync"]);
         assert!(state.sinks.lock().unwrap().file.is_none());
-        let dest = temp.path().join(format!("herd.{today}.jsonl"));
+        let dest = temp.path().join(format!("ion-llm.{today}.jsonl"));
         let lines = fs::read_to_string(dest).unwrap();
         let stdout = stdout.output();
         let entries = records(&stdout);
@@ -979,21 +979,21 @@ fn panic_retention_failure_declines_creation_and_preserves_stdout() {
     let second = first.succ_opt().unwrap();
     for days_ago in 1..=13 {
         let day = first - chrono::Days::new(days_ago);
-        fs::write(temp.path().join(format!("herd.{day}.jsonl")), b"old").unwrap();
+        fs::write(temp.path().join(format!("ion-llm.{day}.jsonl")), b"old").unwrap();
     }
     let invalid = [
         "autostart.log",
-        "herd.2020-01-00.jsonl",
+        "ion-llm.2020-01-00.jsonl",
         "ionX.2020-01-01.jsonl",
         "notes.jsonl",
     ];
     for name in invalid {
         fs::write(temp.path().join(name), b"unrelated").unwrap();
     }
-    let directory = temp.path().join("herd.2020-01-02.jsonl");
+    let directory = temp.path().join("ion-llm.2020-01-02.jsonl");
     fs::create_dir(&directory).unwrap();
     let sym_day = NaiveDate::from_ymd_opt(2020, 1, 3).unwrap();
-    let sym = temp.path().join(format!("herd.{sym_day}.jsonl"));
+    let sym = temp.path().join(format!("ion-llm.{sym_day}.jsonl"));
     #[cfg(unix)]
     std::os::unix::fs::symlink(temp.path().join("notes.jsonl"), &sym).unwrap();
     #[cfg(unix)]
@@ -1001,15 +1001,15 @@ fn panic_retention_failure_declines_creation_and_preserves_stdout() {
     // Creating a symbolic link needs Developer Mode or the
     // SeCreateSymbolicLinkPrivilege on Windows (hosted runners have it).
     // Without it the reparse-point case cannot run, so the test fails unless
-    // HERD_TEST_ALLOW_NO_SYMLINK=1 accepts the gap; libtest would hide a
+    // ION_TEST_ALLOW_NO_SYMLINK=1 accepts the gap; libtest would hide a
     // printed skip notice in a passing run.
     #[cfg(windows)]
     let linked = match std::os::windows::fs::symlink_file(temp.path().join("notes.jsonl"), &sym) {
         Ok(()) => true,
         Err(error) if error.raw_os_error() == Some(1314)
-            && std::env::var_os("HERD_TEST_ALLOW_NO_SYMLINK").is_some_and(|value| value == "1") => false,
+            && std::env::var_os("ION_TEST_ALLOW_NO_SYMLINK").is_some_and(|value| value == "1") => false,
         Err(error) => panic!(
-            "could not create the test symbolic link ({error}); enable Developer Mode or set HERD_TEST_ALLOW_NO_SYMLINK=1 to accept an untested reparse-point case"
+            "could not create the test symbolic link ({error}); enable Developer Mode or set ION_TEST_ALLOW_NO_SYMLINK=1 to accept an untested reparse-point case"
         ),
     };
 
@@ -1024,8 +1024,8 @@ fn panic_retention_failure_declines_creation_and_preserves_stdout() {
             open_for_date,
         ))),
     };
-    let oldest = temp.path().join("herd.2030-05-01.jsonl");
-    let existing = temp.path().join(format!("herd.{first}.jsonl"));
+    let oldest = temp.path().join("ion-llm.2030-05-01.jsonl");
+    let existing = temp.path().join(format!("ion-llm.{first}.jsonl"));
     fs::write(&existing, b"existing\n").unwrap();
     let record = PanicRecord::general(None);
     let first_time = first.and_hms_opt(0, 0, 1).unwrap().and_utc();
@@ -1051,7 +1051,7 @@ fn panic_retention_failure_declines_creation_and_preserves_stdout() {
     assert!(result.is_err());
     assert_eq!(attempted, std::slice::from_ref(&oldest));
     assert_eq!(fs::read(oldest).unwrap(), b"old");
-    assert!(!temp.path().join(format!("herd.{second}.jsonl")).exists());
+    assert!(!temp.path().join(format!("ion-llm.{second}.jsonl")).exists());
     assert!(state.sinks.lock().unwrap().file.is_none());
     assert_eq!(records(&stdout.output()).len(), 2);
     for name in invalid {
@@ -1200,7 +1200,7 @@ fn panic_child() {
     if mode == "abort" {
         suppress_abort_dialogs();
         for day in 1..=14 {
-            fs::write(dir.join(format!("herd.2020-01-{day:02}.jsonl")), b"old").unwrap();
+            fs::write(dir.join(format!("ion-llm.2020-01-{day:02}.jsonl")), b"old").unwrap();
         }
     }
     if mode == "degraded" {
@@ -1561,7 +1561,7 @@ fn diagnostic_keeps_its_protocol_and_creates_no_log_directory() {
         stdout.lines().filter(|line| line.starts_with('{')).count(),
         1
     );
-    assert!(!dir.path().join("com.herd.app").exists());
+    assert!(!dir.path().join("com.ion-llm.app").exists());
     assert!(!dir.path().join("Library").exists());
 }
 
@@ -1593,7 +1593,7 @@ fn startup_child() {
     };
     if mode == "diagnostic" {
         let result = crate::launcher::startup(&crate::Extensions::none(), || {
-            crate::engine::draft_vocab::dispatch_args(&["--herd-draft-vocab-check-v1".into()])
+            crate::engine::draft_vocab::dispatch_args(&["--ion-llm-draft-vocab-check-v1".into()])
         });
         if let Err(code) = result {
             std::process::exit(code);

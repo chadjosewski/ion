@@ -1,6 +1,6 @@
 //! The per-user stop event of the Windows preset launcher.
 //!
-//! A launcher creates `Local\HerdLauncherStop-<user SID>` in its session
+//! A launcher creates `Local\IonLauncherStop-<user SID>` in its session
 //! namespace, owned by the user, with a protected DACL whose one entry grants
 //! that user SYNCHRONIZE, READ_CONTROL and EVENT_MODIFY_STATE. Stop task
 //! signals it; every launcher of the user in that session then stops. The
@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Threading::{
 use crate::engine_key::{CurrentUser, Descriptor};
 use crate::{IonError, IonResult};
 
-pub(crate) const NAME_PREFIX: &str = r"Local\HerdLauncherStop-";
+pub(crate) const NAME_PREFIX: &str = r"Local\IonLauncherStop-";
 /// SYNCHRONIZE | READ_CONTROL | EVENT_MODIFY_STATE: the launcher's handle and the one ACE.
 pub(crate) const LAUNCHER_ACCESS: u32 = 0x0012_0002;
 /// READ_CONTROL | EVENT_MODIFY_STATE: the signalling handle.
@@ -151,7 +151,7 @@ impl StopEvent {
         let quit_value = quit.as_raw_handle() as usize;
         let event = self;
         let thread = std::thread::Builder::new()
-            .name("herd-launcher-stop".into())
+            .name("ion-llm-launcher-stop".into())
             .spawn(move || {
                 let event = event;
                 let handles = [event.0.as_raw_handle() as HANDLE, quit_value as HANDLE];
@@ -304,7 +304,7 @@ pub(crate) fn test_event_name() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     format!(
-        r"Local\HerdLauncherStopTest-{}-{}",
+        r"Local\IonLauncherStopTest-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
@@ -329,7 +329,7 @@ mod tests {
     fn the_stop_event_is_session_local_and_named_for_one_user() {
         assert_eq!(
             event_name("S-1-5-21-1-2-3-1001"),
-            r"Local\HerdLauncherStop-S-1-5-21-1-2-3-1001"
+            r"Local\IonLauncherStop-S-1-5-21-1-2-3-1001"
         );
         assert!(!event_name("S-1-5-21-1-2-3-1001").starts_with(r"Global\"));
         assert_eq!(
@@ -343,7 +343,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             current_event_name().unwrap(),
-            format!(r"Local\HerdLauncherStop-{sid}")
+            format!(r"Local\IonLauncherStop-{sid}")
         );
         assert!(!test_event_name().starts_with(NAME_PREFIX));
     }

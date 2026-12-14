@@ -1767,13 +1767,13 @@ fn bind_only(addr: SocketAddr) -> io::Result<()> {
 fn port_in_use_message(host: &str, port: u16) -> String {
     let (owners, how) = if cfg!(target_os = "linux") {
         (
-            "Herd's auto-start unit (herd-server.service), the Linux-AMD TUI service \
+            "Herd's auto-start unit (ion-llm.service), the Linux-AMD TUI service \
              (llama-server.service) or another app",
-            " (for the units: systemctl --user stop herd-server.service llama-server.service)",
+            " (for the units: systemctl --user stop ion-llm.service llama-server.service)",
         )
     } else if cfg!(target_os = "macos") {
         (
-            "Herd's auto-start LaunchAgent (com.herd.app), a server started from the mac \
+            "Herd's auto-start LaunchAgent (com.ion-llm.app), a server started from the mac \
              TUI or another app",
             "",
         )
@@ -1969,7 +1969,7 @@ mod tests {
 
         for refusal in [
             missing_extension("example.required"),
-            untrusted_policy("/etc/herd/policy.json", "It is not owned by root"),
+            untrusted_policy("/etc/ion-llm/policy.json", "It is not owned by root"),
         ] {
             assert!(
                 refusal
@@ -2438,7 +2438,7 @@ mod tests {
             "saves_and_installs_run_no_check_without_providers",
         );
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/none.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/none.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         assert_eq!(
             save_gate(
                 runtime.handle(),
@@ -3029,7 +3029,7 @@ mod tests {
         let msg = port_in_use_message("::1", 8080);
         assert!(msg.starts_with("[::1]:8080 is already in use"), "{msg}");
         if cfg!(target_os = "linux") {
-            assert!(msg.contains("herd-server.service"), "{msg}");
+            assert!(msg.contains("ion-llm.service"), "{msg}");
             assert!(msg.contains("llama-server.service"), "{msg}");
         }
     }
@@ -3224,7 +3224,7 @@ mod tests {
     }
     fn config_on(host: &str, port: u16) -> ServerConfig {
         serde_json::from_value(
-            serde_json::json!({"model_path": "/herd-test/x.gguf", "host": host, "port": port}),
+            serde_json::json!({"model_path": "/ion-llm-test/x.gguf", "host": host, "port": port}),
         )
         .unwrap()
     }
@@ -3945,7 +3945,7 @@ mod tests {
         let (_root_dir, root) = crate::paths::root_tests::temp_root(
             "checking_with_no_policy_providers_resolves_nothing",
         );
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         assert_eq!(
             check_config(
                 &crate::launch_policy::Extensions::none().without_machine_policy(),

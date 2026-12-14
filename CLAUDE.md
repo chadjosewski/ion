@@ -57,7 +57,7 @@ aia-herd/
 │   │   └── ion-llm-daemon/       # Headless server shell (refuses `serve` before MS-4)
 │   └── src-tauri/                # Tauri desktop package (ion-llm)
 │       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, ion-llm-core, tokio
-│       ├── tauri.conf.json       # io.github.cjosewski.herd bundle id, overlay title bar
+│       ├── tauri.conf.json       # io.github.cjosewski.ion-llm bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer and its hooks
 │       ├── tauri.macos.conf.json # app and dmg targets, ad-hoc signed, macOS 11.0 minimum
 │       ├── tauri.linux.conf.json # deb and rpm targets
@@ -83,7 +83,7 @@ aia-herd/
 
 Default locations, relocation and the Hugging Face token are in [Settings, paths and Hugging Face access](docs/settings-and-paths.md). The `--serve-preset` launcher, the Windows task, NSIS packaging, logs and uninstall order are in [Windows autostart and installation](docs/windows-autostart.md); Linux and macOS services are in [platform parity](docs/platform-parity.md); launcher exit codes are in SDD-01 FR-16 ([SDD-01](docs/sdd/SDD-01-herd-windows-port.md)). Facts those pages do not state:
 
-- The macOS LaunchAgent label is `com.herd.app`. Its log is `~/Library/Application Support/com.herd.app/logs/autostart.log`, with one rotated predecessor.
+- The macOS LaunchAgent label is `com.ion-llm.app`. Its log is `~/Library/Application Support/com.ion-llm.app/logs/autostart.log`, with one rotated predecessor.
 - Herd's default engine port is 8080, which is also `mlx_lm.server`'s own default. Herd always passes `--port`.
 - `task_running` reports scheduler state only; an absent value means unknown.
 

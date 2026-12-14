@@ -23,7 +23,7 @@ task from a development build binds it to that development executable.
    host needs explicit confirmation for its current value and engine
    authentication before it can be used by autostart.
 3. In **Settings → Auto-start on login**, choose **Install**. Herd registers
-   `Herd Server (<username>)` for that user's sign-in, using the interactive
+   `Ion Server (<username>)` for that user's sign-in, using the interactive
    user token and least privilege. It does not store an account password.
 4. Read the result message. Herd requests an immediate task start when its
    managed server is stopped and the preset endpoint is free. If another
@@ -40,7 +40,7 @@ relocation as described in [Settings and paths](settings-and-paths.md).
 
 ## What the launcher does
 
-The task invokes `herd.exe --serve-preset <id>`. Windows dispatches this mode
+The task invokes `ion-llm.exe --serve-preset <id>`. Windows dispatches this mode
 before Tauri creates a webview or window. It reads existing configuration
 without replacing unavailable custom stores with defaults. This launch mode
 serves one saved preset; the planned general headless daemon and web admin UI
@@ -115,21 +115,21 @@ is not the lifetime owner of a task-launched engine.
 
 ## Logs and data locations
 
-The bundle identifier is `io.github.cjosewski.herd`. Existing runtime paths
-deliberately retain `com.herd.app`; changing the bundle identifier does not
+The bundle identifier is `io.github.cjosewski.ion-llm`. Existing runtime paths
+deliberately retain `com.ion-llm.app`; changing the bundle identifier does not
 relocate user data.
 
 | Data | Location or behavior |
 | --- | --- |
-| Settings/preset locator | `%APPDATA%\com.herd.app\paths.json` |
-| Default settings and presets | `%APPDATA%\com.herd.app\settings.json` and `presets.json`, or the selected relocated files |
-| Settings and preset lock files | `%APPDATA%\com.herd.app\settings.lock` and `presets.lock`, also when the stores are relocated; Herd never deletes them |
-| Task ownership record | `%LOCALAPPDATA%\com.herd.app\autostart.json` |
-| Saved task definition | `%LOCALAPPDATA%\com.herd.app\autostart-task.xml` |
-| Engine output | `%LOCALAPPDATA%\com.herd.app\logs\autostart.log` |
+| Settings/preset locator | `%APPDATA%\com.ion-llm.app\paths.json` |
+| Default settings and presets | `%APPDATA%\com.ion-llm.app\settings.json` and `presets.json`, or the selected relocated files |
+| Settings and preset lock files | `%APPDATA%\com.ion-llm.app\settings.lock` and `presets.lock`, also when the stores are relocated; Herd never deletes them |
+| Task ownership record | `%LOCALAPPDATA%\com.ion-llm.app\autostart.json` |
+| Saved task definition | `%LOCALAPPDATA%\com.ion-llm.app\autostart-task.xml` |
+| Engine output | `%LOCALAPPDATA%\com.ion-llm.app\logs\autostart.log` |
 | Previous engine output | `autostart.1.log` in the same logs folder |
-| Herd's log, including the launcher's own messages | `herd.YYYY-MM-DD.jsonl` in the same logs folder, one file per UTC day |
-| Engine API key | `%LOCALAPPDATA%\com.herd.app\engine.key` by default |
+| Herd's log, including the launcher's own messages | `ion-llm.YYYY-MM-DD.jsonl` in the same logs folder, one file per UTC day |
+| Engine API key | `%LOCALAPPDATA%\com.ion-llm.app\engine.key` by default |
 | Models and explicit engine binary | Existing configured locations; they are not bundled or relocated by the installer |
 
 `autostart.log` holds only the engine's own output. At the next launcher
@@ -155,11 +155,11 @@ the engine API key and follows the [token settings guide](settings-and-paths.md#
 
 The NSIS installer carries three hooks (`desktop/src-tauri/windows/hooks.nsh`,
 SDD-02 FR-15). They act only when `autostart.json` and `autostart-task.xml`
-exist in `%LOCALAPPDATA%\com.herd.app` and the saved definition runs the
-`herd.exe` of the folder being installed or uninstalled; a task bound to
+exist in `%LOCALAPPDATA%\com.ion-llm.app` and the saved definition runs the
+`ion-llm.exe` of the folder being installed or uninstalled; a task bound to
 another copy of Herd, such as a development build, is left alone.
 
-- **Uninstall** first ends `Herd Server (<username>)` (`schtasks /end`),
+- **Uninstall** first ends `Ion Server (<username>)` (`schtasks /end`),
   which ends its launcher and, through the Job Object, its engine. The
   uninstaller then checks that Herd is not running; once that check passes
   and Herd's files are removed, it deletes the task (`schtasks /delete /f`).
@@ -182,7 +182,7 @@ those leaves its task in place. If that has already happened, inspect the
 named task in Windows Task Scheduler and remove it only after checking that it
 belongs to the removed Herd installation.
 
-The saved definition holds the absolute path of the `herd.exe` that created
+The saved definition holds the absolute path of the `ion-llm.exe` that created
 it. After installing into another folder, the installer does not restore it;
 remove and install autostart again in Settings so the task runs the new
 executable. Installer packaging does not migrate the existing runtime paths or

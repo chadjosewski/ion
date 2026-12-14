@@ -115,7 +115,7 @@ fn command(linger: bool) -> Admitted {
     let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "launch_policy::lifecycle::tests::engine_fixture"]);
     if linger {
-        cmd.env("HERD_LIFECYCLE_TEST_CHILD", "linger");
+        cmd.env("ION_LIFECYCLE_TEST_CHILD", "linger");
     }
     cmd.stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -124,7 +124,7 @@ fn command(linger: bool) -> Admitted {
 
 #[test]
 fn engine_fixture() {
-    if std::env::var("HERD_LIFECYCLE_TEST_CHILD").as_deref() == Ok("linger") {
+    if std::env::var("ION_LIFECYCLE_TEST_CHILD").as_deref() == Ok("linger") {
         std::thread::sleep(Duration::from_secs(30));
     }
 }

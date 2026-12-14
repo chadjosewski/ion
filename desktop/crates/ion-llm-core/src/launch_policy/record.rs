@@ -244,8 +244,8 @@ mod tests {
     fn log_words_preserve_readable_paths_and_unambiguous_boundaries() {
         for (word, shown) in [
             (
-                r"C:\Program Files\Herd\herd.exe",
-                r#""C:\Program Files\Herd\herd.exe""#,
+                r"C:\Program Files\Ion\ion-llm.exe",
+                r#""C:\Program Files\Ion\ion-llm.exe""#,
             ),
             (r"C:\Program Files\", r#""C:\Program Files\\""#),
             (r#"a"b"#, r#""a\"b""#),

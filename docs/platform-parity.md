@@ -102,7 +102,7 @@ Mac or suitable CI; source changes are still required before that test.
 | MLX capabilities | Remain loopback-only because upstream MLX lacks inbound authentication. Support applicable MLX extra arguments; do not present CUDA/Vulkan layer or thread controls as MLX options. |
 | Download admission | Query available space for the destination on every OS; unknown space or timeout refuses the download before target creation. |
 | Hardware diagnostics | Bound macOS commands; enumerate Linux GPU devices without double-counting unified memory or inventing CUDA metrics. |
-| Packaging | Keep common application identity and preserved `com.herd.app` configuration; use native packages, not the Windows NSIS configuration on Unix. |
+| Packaging | Keep common application identity and preserved `com.ion-llm.app` configuration; use native packages, not the Windows NSIS configuration on Unix. |
 
 ## Source gate
 
@@ -193,8 +193,8 @@ bound preset takes effect on its next start. To bind a different preset or move
 the executable, remove the owned service and install it again. Linux AppImage
 temporary mounts are not persistent executable locations.
 
-Linux uses the current user's `herd-server.service`; macOS uses
-`~/Library/LaunchAgents/com.herd.app.plist`. The executable and preset arguments
+Linux uses the current user's `ion-llm.service`; macOS uses
+`~/Library/LaunchAgents/com.ion-llm.app.plist`. The executable and preset arguments
 are checked against an owner-only binding record. Ambiguous older definitions,
 modified service files or Linux drop-ins are preserved with an inspection error;
 they are never silently adopted or removed. Review and remove an old definition
@@ -237,9 +237,9 @@ Service-running status is separate from model/API readiness.
 
 The launcher waits up to 300 seconds for its configured model and engine, and
 writes the engine's output to `logs/autostart.log` beneath the platform's local
-`com.herd.app` data directory. Its own messages go to Herd's JSON log, in
-`~/Library/Logs/com.herd.app` on macOS and `$XDG_STATE_HOME/com.herd.app/logs`
-(or `~/.local/state/com.herd.app/logs`) on Linux. macOS permits four total attempts, 60 seconds apart, with launchd
+`com.ion-llm.app` data directory. Its own messages go to Herd's JSON log, in
+`~/Library/Logs/com.ion-llm.app` on macOS and `$XDG_STATE_HOME/com.ion-llm.app/logs`
+(or `~/.local/state/com.ion-llm.app/logs`) on Linux. macOS permits four total attempts, 60 seconds apart, with launchd
 KeepAlive disabled. Stop, invalid configuration, refused binding, uncertain
 engine cleanup, a refusal before start (exit 6) and a stop by policy (exit 7)
 prevent retries; any other engine exit is reported as exit 1 and retried within

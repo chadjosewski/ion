@@ -46,19 +46,19 @@ impl DataRoot {
     }
 }
 
-/// Panics with a fixed message when `HERD_DENY_KNOWN_FOLDERS=1`, so a test
+/// Panics with a fixed message when `ION_DENY_KNOWN_FOLDERS=1`, so a test
 /// child can prove a path never reaches a known-folder lookup. Production
 /// never sets the variable.
 pub(crate) fn deny_known_folders() {
-    if std::env::var_os("HERD_DENY_KNOWN_FOLDERS").is_some_and(|v| v == "1") {
-        panic!("herd: known-folder lookup denied (HERD_DENY_KNOWN_FOLDERS=1)");
+    if std::env::var_os("ION_DENY_KNOWN_FOLDERS").is_some_and(|v| v == "1") {
+        panic!("ion-llm: known-folder lookup denied (ION_DENY_KNOWN_FOLDERS=1)");
     }
 }
 
 fn known_config_dir() -> IonResult<PathBuf> {
     deny_known_folders();
     dirs::config_dir()
-        .map(|p| p.join("com.herd.app"))
+        .map(|p| p.join("com.ion-llm.app"))
         .ok_or_else(|| IonError::internal("The configuration directory is unavailable. Check your user profile and reopen Herd.".into()))
 }
 
@@ -69,6 +69,6 @@ fn known_local_data_dir() -> IonResult<PathBuf> {
     #[cfg(not(windows))]
     let base = dirs::data_local_dir();
     base
-        .map(|p| p.join("com.herd.app"))
+        .map(|p| p.join("com.ion-llm.app"))
         .ok_or_else(|| IonError::internal("The local application data directory is unavailable. Check your user profile and reopen Herd.".into()))
 }

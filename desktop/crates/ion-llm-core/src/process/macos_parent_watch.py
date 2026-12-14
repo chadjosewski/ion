@@ -29,6 +29,6 @@ def watch_parent():
         time.sleep(0.05)
 
 
-threading.Thread(target=watch_parent, name="herd-parent-watch", daemon=True).start()
+threading.Thread(target=watch_parent, name="ion-llm-parent-watch", daemon=True).start()
 sys.argv = ["mlx_lm.server", *sys.argv[2:]]
 runpy.run_module("mlx_lm.server", run_name="__main__", alter_sys=True)

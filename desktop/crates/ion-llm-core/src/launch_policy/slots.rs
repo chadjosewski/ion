@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use super::decision::valid_extension_id;
 use super::{
     Decision, LaunchRecord, OptionGrammar, Provenance, ServerConfig, StopReason, PROVIDER_TIMEOUT,
-    REPLACES_HERD_DEFAULTS, SURFACE_VERSION,
+    REPLACES_ION_DEFAULTS, SURFACE_VERSION,
 };
 use crate::engine::launch::{assemble_with, resolved_from_view, ProposalError, Resolved};
 
@@ -195,7 +195,7 @@ impl LaunchView {
         let mut record = resolved.map(|launch| launch.record).map_err(error)?;
         record.preset = None;
         // Described as an advisor at this version is given launch records.
-        if version < REPLACES_HERD_DEFAULTS {
+        if version < REPLACES_ION_DEFAULTS {
             record.ion_defaults_as_settings();
         }
         Ok(record)
@@ -216,11 +216,11 @@ impl LaunchView {
             .and_then(|server| server.record.as_mut())
         {
             changed |= record.preset.take().is_some();
-            if version < REPLACES_HERD_DEFAULTS {
+            if version < REPLACES_ION_DEFAULTS {
                 changed |= record.ion_defaults_as_settings();
             }
         }
-        if version < REPLACES_HERD_DEFAULTS {
+        if version < REPLACES_ION_DEFAULTS {
             changed |= exposed.record.ion_defaults_as_settings();
         }
         if changed {
@@ -866,7 +866,7 @@ impl Extensions {
     pub(crate) fn replaces_ion_defaults(&self) -> bool {
         self.advisors
             .iter()
-            .any(|advisor| advisor.version >= REPLACES_HERD_DEFAULTS)
+            .any(|advisor| advisor.version >= REPLACES_ION_DEFAULTS)
     }
 
     /// Whether launches need the llama-server's option grammar: advisors and

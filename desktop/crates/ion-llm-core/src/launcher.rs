@@ -715,11 +715,11 @@ fn stop_refusal(
     match latch(record, fingerprint) {
         Latch::Clear => None,
         Latch::Stopped(stopped) => Some(crate::launch_policy::Decision::refuse(format!(
-            "This launch was stopped by policy at {}: {} Acknowledge the stop in Herd's Settings, run herd --acknowledge-policy-stop, or change the preset.",
+            "This launch was stopped by policy at {}: {} Acknowledge the stop in Herd's Settings, run ion-llm --acknowledge-policy-stop, or change the preset.",
             stopped.stopped_at, stopped.reason.headline
         ))),
         Latch::Unreadable => Some(crate::launch_policy::Decision::refuse(
-            "Cannot read the policy stop record; no engine started. Acknowledge the stop in Herd's Settings or run herd --acknowledge-policy-stop."
+            "Cannot read the policy stop record; no engine started. Acknowledge the stop in Herd's Settings or run ion-llm --acknowledge-policy-stop."
         )),
     }
 }
@@ -1581,7 +1581,7 @@ mod tests {
     /// Invoked as a separate process by the Windows arm below; a normal test run does nothing.
     #[test]
     fn wait_fixture() {
-        if std::env::var("HERD_LAUNCHER_TEST_ROLE").as_deref() == Ok("wait") {
+        if std::env::var("ION_LAUNCHER_TEST_ROLE").as_deref() == Ok("wait") {
             std::thread::sleep(Duration::from_secs(30));
         }
     }
@@ -1589,7 +1589,7 @@ mod tests {
 
     #[test]
     fn engine_output_fixture() {
-        let Ok(role) = std::env::var("HERD_LAUNCHER_TEST_ROLE") else {
+        let Ok(role) = std::env::var("ION_LAUNCHER_TEST_ROLE") else {
             return;
         };
         println!("{ENGINE_CANARY}");
@@ -1633,7 +1633,7 @@ mod tests {
                         "--nocapture",
                         "--test-threads=2",
                     ])
-                    .env("HERD_LAUNCHER_TEST_ROLE", role)
+                    .env("ION_LAUNCHER_TEST_ROLE", role)
                     .stdout(Stdio::from(log.try_clone().unwrap()))
                     .stderr(Stdio::from(log.try_clone().unwrap()));
                 crate::process::hide_console(command.as_std_mut());
@@ -1754,7 +1754,7 @@ mod tests {
         let cmd = {
             let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
             c.args(["--exact", "launcher::tests::wait_fixture", "--nocapture"])
-                .env("HERD_LAUNCHER_TEST_ROLE", "wait")
+                .env("ION_LAUNCHER_TEST_ROLE", "wait")
                 .stdout(std::process::Stdio::null());
             crate::process::hide_console(c.as_std_mut());
             c
@@ -1815,7 +1815,7 @@ mod tests {
         let cmd = {
             let mut c = tokio::process::Command::new(std::env::current_exe().unwrap());
             c.args(["--exact", "launcher::tests::wait_fixture", "--nocapture"])
-                .env("HERD_LAUNCHER_TEST_ROLE", "wait")
+                .env("ION_LAUNCHER_TEST_ROLE", "wait")
                 .stdout(std::process::Stdio::null());
             crate::process::hide_console(c.as_std_mut());
             c

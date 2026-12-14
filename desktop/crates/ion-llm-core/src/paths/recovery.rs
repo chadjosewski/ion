@@ -375,7 +375,7 @@ mod tests {
                 .as_nanos();
             let sequence = super::super::NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
-                "herd-recovery-test-{}-{nonce}-{sequence}",
+                "ion-llm-recovery-test-{}-{nonce}-{sequence}",
                 std::process::id()
             ));
             fs::create_dir(&dir).unwrap();
@@ -447,7 +447,7 @@ mod tests {
         use std::process::Command;
         use std::time::{Duration, Instant};
 
-        const DIR: &str = "HERD_TEST_RECOVERY_MODE_DIR";
+        const DIR: &str = "ION_TEST_RECOVERY_MODE_DIR";
         if let Some(dir) = std::env::var_os(DIR) {
             let dir = PathBuf::from(dir);
             let active = dir.join("store.json");
@@ -707,7 +707,7 @@ mod tests {
         use std::process::Command;
         use std::time::{Duration, Instant};
 
-        const MARKER: &str = "HERD_TEST_RECOVERY_FIFO_DIR";
+        const MARKER: &str = "ION_TEST_RECOVERY_FIFO_DIR";
         if let Some(dir) = std::env::var_os(MARKER) {
             let dir = PathBuf::from(dir);
             let active = dir.join("store.json");

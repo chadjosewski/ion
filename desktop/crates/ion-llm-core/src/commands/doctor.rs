@@ -1450,7 +1450,7 @@ mod linux {
 
     /// From the unit's real state (`systemctl --user show`), not just its file.
     pub fn systemd_autostart_check(status: &AutostartStatus) -> CheckResult {
-        let logs = "See journalctl --user -u herd-server.service, then re-install it from \
+        let logs = "See journalctl --user -u ion-llm.service, then re-install it from \
                     Settings → Auto-start on login.";
         let wait_min = crate::commands::settings::unit::FILE_WAIT_SECS / 60;
         let (mut level, detail, mut hint) = match (&status.unit, status.installed) {
@@ -1462,7 +1462,7 @@ mod linux {
             (None, true) => (
                 CheckStatus::Warn,
                 "Installed, but systemctl --user cannot report its state".to_string(),
-                Some("Is a systemd user session running? Check: systemctl --user status herd-server.service".into()),
+                Some("Is a systemd user session running? Check: systemctl --user status ion-llm.service".into()),
             ),
             (Some(u), true) if u.load_state != "loaded" => (
                 CheckStatus::Warn,
@@ -1479,7 +1479,7 @@ mod linux {
                 Some(
                     "Mount their drive, or point the default preset at a model that exists, \
                      then re-install it from Settings → Auto-start on login. journalctl --user \
-                     -u herd-server.service names the missing file."
+                     -u ion-llm.service names the missing file."
                         .into(),
                 ),
             ),
@@ -1495,7 +1495,7 @@ mod linux {
                 Some(format!(
                     "Their drive may not be mounted yet; the server starts once it is. Each \
                      start waits up to {wait_min} min, and systemd tries a few starts before it \
-                     gives up. journalctl --user -u herd-server.service says what it waits for."
+                     gives up. journalctl --user -u ion-llm.service says what it waits for."
                 )),
             ),
             (Some(u), true) if u.sub_state == "auto-restart" => (
@@ -1560,7 +1560,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "herd-doctor-stores-{}-{}-{}",
+                "ion-llm-doctor-stores-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1629,8 +1629,8 @@ mod tests {
         use std::process::Command;
         use std::time::{Duration, Instant};
 
-        const DIR: &str = "HERD_TEST_DOCTOR_FIFO_DIR";
-        const STORE: &str = "HERD_TEST_DOCTOR_FIFO_STORE";
+        const DIR: &str = "ION_TEST_DOCTOR_FIFO_DIR";
+        const STORE: &str = "ION_TEST_DOCTOR_FIFO_STORE";
         if let Some(dir) = std::env::var_os(DIR) {
             let dir = PathBuf::from(dir);
             let store = std::env::var(STORE).unwrap();
@@ -2315,8 +2315,8 @@ mod tests {
         AutostartStatus {
             kind: "systemd".into(),
             installed: true,
-            path: "/home/u/.config/systemd/user/herd-server.service".into(),
-            label: "herd-server.service".into(),
+            path: "/home/u/.config/systemd/user/ion-llm.service".into(),
+            label: "ion-llm.service".into(),
             loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
             task_running: None,
             bound_preset_name: Some("Big".into()),
@@ -2435,7 +2435,7 @@ mod tests {
         assert!(stopped
             .hint
             .unwrap()
-            .starts_with("See journalctl --user -u herd-server.service"));
+            .starts_with("See journalctl --user -u ion-llm.service"));
         let hint = systemd_autostart_check(&systemd_status(
             waiting("activating", "start-pre", "success"),
             None,

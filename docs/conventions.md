@@ -48,11 +48,11 @@ The windowless preset launcher uses the same engine builder and containment.
 
 The qualified llama.cpp build is b12110 with the official CUDA 13.4 engine and
 runtime pair. Its preferred folder is
-`%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
+`%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
 Verify archive digests against the upstream release before installing. The
 installer bundles neither the inference engine nor NVIDIA runtime DLLs.
 
-Engine keys and runtime data live under `%LOCALAPPDATA%\com.herd.app`.
+Engine keys and runtime data live under `%LOCALAPPDATA%\com.ion-llm.app`.
 The existing Roaming `paths.json` bootstrap and user-selected settings/preset
 locations remain authoritative. Never remove that bootstrap as a migration
 shortcut. Models can remain on UNC storage; mapped drive letters may be absent
@@ -62,9 +62,9 @@ user's click the backend puts Herd's own engine key on the system clipboard
 and returns only a status; clipboard history tools may keep it. Managed credential probes verify
 the same connected engine socket.
 
-The application identifier is `io.github.cjosewski.herd` and publisher is
+The application identifier is `io.github.cjosewski.ion-llm` and publisher is
 `Chad Josewski`. Windows packages use NSIS `currentUser` scope. Keeping package
-identity separate from `com.herd.app` protects engine/config data when optional
+identity separate from `com.ion-llm.app` protects engine/config data when optional
 WebView application-data deletion is selected during uninstall.
 
 The per-user logon task uses an interactive token and least privilege, no

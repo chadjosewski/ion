@@ -35,7 +35,7 @@ pub struct Settings {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
     /// The launch defaults that still hold Herd's shipped value (see
-    /// `HERD_DEFAULTS`), worked out from the file each time it is loaded.
+    /// `ION_DEFAULTS`), worked out from the file each time it is loaded.
     /// Never stored and never sent to the desktop.
     #[serde(skip)]
     pub(crate) held_defaults: std::collections::BTreeSet<String>,
@@ -67,7 +67,7 @@ impl Default for Settings {
 /// which takes the shipped value, or while its stored value equals the
 /// recorded one. An older build or a hand edit that changes the value makes
 /// it the user's value without touching the record.
-const HERD_DEFAULTS: &str = "ion_defaults";
+const ION_DEFAULTS: &str = "ion_defaults";
 /// `settings.json` key set when the desktop first recorded Herd defaults in an
 /// existing file, so the app can say so once.
 const DEFAULTS_NOTICE: &str = "defaults_notice";
@@ -271,13 +271,13 @@ impl Previous {
     /// answer without writing.
     fn marks(&self) -> Marks {
         let shipped = Settings::default();
-        let record = self.document.nested_object(HERD_DEFAULTS);
+        let record = self.document.nested_object(ION_DEFAULTS);
         ion_default_fields()
             .iter()
             .filter_map(|&field| {
                 let value = self.typed.field_value(field)?;
                 let marked = !self.document.contains_key(field)
-                    || if self.document.contains_key(HERD_DEFAULTS) {
+                    || if self.document.contains_key(ION_DEFAULTS) {
                         record
                             .as_ref()
                             .and_then(|record| record.value(field))
@@ -296,7 +296,7 @@ impl Previous {
     fn notice(&self, marks: &Marks) -> bool {
         match self.document.value(DEFAULTS_NOTICE) {
             Some(serde_json::Value::Bool(notice)) => notice,
-            _ => self.existed && !self.document.contains_key(HERD_DEFAULTS) && !marks.is_empty(),
+            _ => self.existed && !self.document.contains_key(ION_DEFAULTS) && !marks.is_empty(),
         }
     }
 
@@ -307,7 +307,7 @@ impl Previous {
     fn record(&self, marks: &Marks) -> IonResult<RawDocument> {
         let mut record = self
             .document
-            .nested_object(HERD_DEFAULTS)
+            .nested_object(ION_DEFAULTS)
             .unwrap_or_default();
         for &field in ion_default_fields() {
             match marks.get(field) {
@@ -330,7 +330,7 @@ fn with_markers(
     record: RawDocument,
     notice: bool,
 ) -> IonResult<Vec<u8>> {
-    document.replace_raw(HERD_DEFAULTS, &record)?;
+    document.replace_raw(ION_DEFAULTS, &record)?;
     document.set(DEFAULTS_NOTICE, &serde_json::Value::Bool(notice))?;
     document.to_bytes()
 }
@@ -343,7 +343,7 @@ fn migrated_document(contents: &str) -> Option<Vec<u8>> {
         return None;
     }
     let previous = Previous::read(Some(contents)).ok()?;
-    if previous.document.contains_key(HERD_DEFAULTS) {
+    if previous.document.contains_key(ION_DEFAULTS) {
         return None;
     }
     let marks = previous.marks();
@@ -400,7 +400,7 @@ fn restored_document(text: Option<&str>, field: &str) -> IonResult<Option<Vec<u8
     let notice = previous.notice(&marks);
     let recorded = previous
         .document
-        .nested_object(HERD_DEFAULTS)
+        .nested_object(ION_DEFAULTS)
         .and_then(|record| record.value(field))
         .as_ref()
         == Some(&shipped);
@@ -496,7 +496,7 @@ fn refused_install(
 /// Herd's auto-start job, found serving on a port.
 #[derive(Debug, Serialize)]
 pub struct AutostartServer {
-    /// "herd-server.service" (Linux) or "com.herd.app" (macOS).
+    /// "ion-llm.service" (Linux) or "com.ion-llm.app" (macOS).
     pub label: String,
     pub preset_name: Option<String>,
 }
@@ -1695,20 +1695,20 @@ pub(crate) mod unit {
         START_LIMIT_BURST * (START_TIMEOUT_SECS + RESTART_SECS) < START_LIMIT_INTERVAL_SECS
     );
 
-    /// The ExecStartPre script, run as `sh -c WAIT_SCRIPT herd-wait <seconds>
+    /// The ExecStartPre script, run as `sh -c WAIT_SCRIPT ion-llm-wait <seconds>
     /// <path>...`: it waits until each path exists, at most <seconds> in all,
     /// and says in the journal what it waits for and finds. When the time is
     /// up it says so and exits 1, which fails that start.
     #[cfg_attr(not(test), allow(dead_code))] // No caller outside the tests.
     pub const WAIT_SCRIPT: &str = "limit=$1; shift; waited=0; for f; do [ -e \"$f\" ] && continue; \
-                               echo \"herd: waiting up to $limit s for $f (is its drive mounted?)\"; \
+                               echo \"ion-llm: waiting up to $limit s for $f (is its drive mounted?)\"; \
                                until [ -e \"$f\" ]; do if [ \"$waited\" -ge \"$limit\" ]; then \
-                               echo \"herd: gave up: $f did not appear within $limit s. Mount its \
+                               echo \"ion-llm: gave up: $f did not appear within $limit s. Mount its \
                                drive, or point Herd's default preset at a model that exists and \
                                install auto-start again.\"; exit 1; fi; sleep 5; \
-                               waited=$((waited + 5)); done; echo \"herd: found $f\"; done";
+                               waited=$((waited + 5)); done; echo \"ion-llm: found $f\"; done";
 
-    /// The herd-server.service text; `program` must be absolute.
+    /// The ion-llm.service text; `program` must be absolute.
     ///
     /// There is no After=network.target: that target exists only in the
     /// system manager, and the server binds loopback by default.
@@ -1748,7 +1748,7 @@ pub(crate) mod unit {
         for arg in [
             "-c",
             WAIT_SCRIPT,
-            "herd-wait",
+            "ion-llm-wait",
             wait_secs.as_str(),
             program,
             model,
@@ -1761,7 +1761,7 @@ pub(crate) mod unit {
             env_lines.push_str(&format!("Environment={assignment}\n"));
         }
         Ok(format!(
-            "# herd-preset: {preset_name}\n\
+            "# ion-llm-preset: {preset_name}\n\
              [Unit]\n\
              Description=Herd inference server\n\
              StartLimitIntervalSec={START_LIMIT_INTERVAL_SECS}\n\
@@ -2199,7 +2199,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "herd-settings-test-{}-{}-{}",
+                "ion-llm-settings-test-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -2883,7 +2883,7 @@ mod tests {
             answer: Option<Proof>,
         ) -> Option<Proof> {
             let sign_in = SignIn::System {
-                root: crate::paths::root_tests::fixed(std::path::Path::new("herd-test-unused")),
+                root: crate::paths::root_tests::fixed(std::path::Path::new("ion-llm-test-unused")),
                 proof: std::sync::Mutex::new(answer),
                 asking: tokio::sync::Mutex::new(()),
             };
@@ -3143,7 +3143,7 @@ mod tests {
     fn fr11_settings_writes_keep_private_modes_under_permissive_umask() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        const MARKER: &str = "HERD_TEST_SETTINGS_MODE_MARKER";
+        const MARKER: &str = "ION_TEST_SETTINGS_MODE_MARKER";
         let Some(marker) = std::env::var_os(MARKER) else {
             let dir = Dir::new();
             let marker = dir.0.join("child-done");
@@ -4072,7 +4072,7 @@ mod tests {
         )
         .unwrap();
         let wait = format!(
-            "ExecStartPre=/bin/sh \"-c\" {} \"herd-wait\" \"300\" \
+            "ExecStartPre=/bin/sh \"-c\" {} \"ion-llm-wait\" \"300\" \
              \"/home/u/Llama-Manager/Linux-AMD/build/bin/llama-server\" \
              \"/home/u/models/My 100%% Models/x-Q4_K_M.gguf\"",
             systemd_quote(WAIT_SCRIPT).unwrap()
@@ -4080,7 +4080,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "# herd-preset: Llama 70B\n\
+                "# ion-llm-preset: Llama 70B\n\
                  [Unit]\n\
                  Description=Herd inference server\n\
                  StartLimitIntervalSec=3600\n\
@@ -4104,7 +4104,7 @@ mod tests {
         assert!(!text.contains("infinity"));
         // The script's $ reach sh doubled, so systemd expands none of them.
         assert!(
-            wait.contains(r#"waited=$$((waited + 5)); done; echo \"herd: found $$f\""#),
+            wait.contains(r#"waited=$$((waited + 5)); done; echo \"ion-llm: found $$f\""#),
             "{wait}"
         );
     }
@@ -4152,10 +4152,10 @@ mod tests {
         use std::io::{BufRead, BufReader, Read};
         use std::process::{Command, Stdio};
 
-        /// `sh -c WAIT_SCRIPT herd-wait <limit> <paths>`, as ExecStartPre runs it.
+        /// `sh -c WAIT_SCRIPT ion-llm-wait <limit> <paths>`, as ExecStartPre runs it.
         fn wait(limit: &str, paths: &[&str]) -> Command {
             let mut cmd = Command::new("/bin/sh");
-            cmd.args(["-c", WAIT_SCRIPT, "herd-wait", limit])
+            cmd.args(["-c", WAIT_SCRIPT, "ion-llm-wait", limit])
                 .args(paths);
             cmd
         }
@@ -4180,9 +4180,9 @@ mod tests {
             assert_eq!(
                 journal.lines().collect::<Vec<_>>(),
                 [
-                    format!("herd: waiting up to 0 s for {gone} (is its drive mounted?)"),
+                    format!("ion-llm: waiting up to 0 s for {gone} (is its drive mounted?)"),
                     format!(
-                        "herd: gave up: {gone} did not appear within 0 s. Mount its drive, or \
+                        "ion-llm: gave up: {gone} did not appear within 0 s. Mount its drive, or \
                          point Herd's default preset at a model that exists and install \
                          auto-start again."
                     ),
@@ -4205,7 +4205,7 @@ mod tests {
             journal.read_line(&mut first).unwrap();
             assert_eq!(
                 first.trim_end(),
-                format!("herd: waiting up to 60 s for {model_arg} (is its drive mounted?)")
+                format!("ion-llm: waiting up to 60 s for {model_arg} (is its drive mounted?)")
             );
             // The drive turns up while the script sleeps.
             write_file(&model, 1);
@@ -4213,7 +4213,7 @@ mod tests {
             let mut rest = String::new();
             journal.read_to_string(&mut rest).unwrap();
             assert!(status.success(), "{status:?}: {rest}");
-            assert_eq!(rest.trim_end(), format!("herd: found {model_arg}"));
+            assert_eq!(rest.trim_end(), format!("ion-llm: found {model_arg}"));
         }
     }
 
@@ -4255,13 +4255,13 @@ mod tests {
     #[test]
     fn show_output_is_split_per_unit() {
         // The layout systemd 259 prints for two units with -p.
-        let text = "Id=herd-server.service\nLoadState=loaded\nActiveState=failed\n\
+        let text = "Id=ion-llm.service\nLoadState=loaded\nActiveState=failed\n\
                     SubState=failed\nUnitFileState=enabled\nResult=start-limit-hit\n\
                     ExecMainPID=4242\n\n\
                     Id=llama-server.service\nLoadState=not-found\nActiveState=inactive\n\
                     SubState=dead\nUnitFileState=\nResult=success\nExecMainPID=0\n";
         let units = parse_show(text);
-        let ion = &units["herd-server.service"];
+        let ion = &units["ion-llm.service"];
         assert_eq!(
             *ion,
             UnitState {
@@ -4323,9 +4323,9 @@ mod tests {
         // What systemd 259 reports after `systemctl --user stop` while
         // ExecStartPre waits for a missing model: the wait is killed, which
         // fails the unit with Result=signal before llama-server ran.
-        let text = "Id=herd-server.service\nLoadState=loaded\nActiveState=failed\n\
+        let text = "Id=ion-llm.service\nLoadState=loaded\nActiveState=failed\n\
                     SubState=failed\nUnitFileState=enabled\nResult=signal\nExecMainPID=0\n";
-        let stopped = &parse_show(text)["herd-server.service"];
+        let stopped = &parse_show(text)["ion-llm.service"];
         assert!(!stopped.main_started);
         assert!(!stopped.gave_up_on_files() && !stopped.waits_for_files());
     }
@@ -4378,12 +4378,12 @@ mod tests {
 
     #[test]
     fn only_the_cgroup_v2_unit_itself_owns_a_process() {
-        let unit = "herd-server.service";
+        let unit = "ion-llm.service";
         let service =
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/herd-server.service\n";
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ion-llm.service\n";
         assert!(cgroup_in_unit(service, unit));
         assert!(!cgroup_in_unit(
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/not-herd-server.service\n",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/not-ion-llm.service\n",
             unit
         ));
         assert!(!cgroup_in_unit(
@@ -4391,7 +4391,7 @@ mod tests {
             unit
         ));
         assert!(!cgroup_in_unit(
-            "1:name=systemd:/user.slice/herd-server.service\n0::/\n",
+            "1:name=systemd:/user.slice/ion-llm.service\n0::/\n",
             unit
         ));
         assert!(!cgroup_in_unit("", unit));
@@ -4479,10 +4479,10 @@ mod tests {
     #[test]
     fn launchctl_pid_is_read_when_the_job_runs() {
         let running =
-            "{\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n\t\"Label\" = \"com.herd.app\";\n\
+            "{\n\t\"LimitLoadToSessionType\" = \"Aqua\";\n\t\"Label\" = \"com.ion-llm.app\";\n\
                        \t\"PID\" = 812;\n\t\"LastExitStatus\" = 0;\n};\n";
         assert_eq!(launchctl_pid(running), Some(812));
-        let loaded = "{\n\t\"Label\" = \"com.herd.app\";\n\t\"LastExitStatus\" = 256;\n};\n";
+        let loaded = "{\n\t\"Label\" = \"com.ion-llm.app\";\n\t\"LastExitStatus\" = 256;\n};\n";
         assert_eq!(launchctl_pid(loaded), None);
     }
 }

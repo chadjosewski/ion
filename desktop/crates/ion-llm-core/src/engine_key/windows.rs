@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(value["error"]["code"], "dependency.missing");
         let serialized = value.to_string();
         assert!(serialized.contains("engine.key"));
-        assert!(!serialized.contains("herd-engine-key-test-"));
+        assert!(!serialized.contains("ion-llm-engine-key-test-"));
         assert!(!serialized.contains("synthetic-private-key-content"));
     }
 
@@ -714,7 +714,7 @@ mod tests {
             "{serialized}"
         );
         assert!(serialized.contains(KEY_FILE));
-        assert!(!serialized.contains("herd-engine-key-test-"));
+        assert!(!serialized.contains("ion-llm-engine-key-test-"));
         assert!(!serialized.contains(&sid));
 
         let shared = Temp::new();
@@ -746,7 +746,7 @@ mod tests {
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["error"]["code"], "conflict");
         assert_eq!(value["error"]["retryable"], true);
-        assert!(!value.to_string().contains("herd-engine-key-test-"));
+        assert!(!value.to_string().contains("ion-llm-engine-key-test-"));
     }
 
     /// Runs the calling thread on a copy of the process token without the
@@ -817,7 +817,7 @@ mod tests {
     impl Temp {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "herd-engine-key-test-{}-{}-{}",
+                "ion-llm-engine-key-test-{}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
                 std::time::SystemTime::now()

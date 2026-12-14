@@ -281,7 +281,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
     let mut msg = format!(
         "llama-server not found. Extract llama-b{PINNED_BUILD}-bin-win-cuda-13.4-x64.zip and \
          cudart-llama-bin-win-cuda-13.4-x64.zip together into \
-         %LOCALAPPDATA%\\com.herd.app\\engines\\llama.cpp\\b{PINNED_BUILD}-win-cuda-13.4-x64, \
+         %LOCALAPPDATA%\\com.ion-llm.app\\engines\\llama.cpp\\b{PINNED_BUILD}-win-cuda-13.4-x64, \
          or set the executable path in Settings."
     );
     if !skipped.is_empty() {
@@ -1660,8 +1660,12 @@ mod tests {
             recommended_flags: false,
             ..settings
         };
-        let args =
-            server_args(&config, &off, Path::new("/herd-test/no-such/llama-server")).unwrap();
+        let args = server_args(
+            &config,
+            &off,
+            Path::new("/ion-llm-test/no-such/llama-server"),
+        )
+        .unwrap();
         assert_eq!(
             value(&args, "--n-gpu-layers"),
             cfg!(windows).then(|| "999".into())
@@ -2094,7 +2098,7 @@ mod tests {
             recommended_flags: false,
             ..settings.clone()
         };
-        let nowhere = Path::new("/herd-test/no-such/llama-server");
+        let nowhere = Path::new("/ion-llm-test/no-such/llama-server");
         assert_eq!(
             server_args(&config, &off, nowhere).unwrap(),
             [
@@ -2465,7 +2469,7 @@ mod tests {
         SearchEnv {
             home: Some(home.to_path_buf()),
             #[cfg(windows)]
-            local_data: Some(home.join("AppData/Local/com.herd.app")),
+            local_data: Some(home.join("AppData/Local/com.ion-llm.app")),
             exe: None,
             cwd: None,
             path_var: None,
@@ -2554,7 +2558,7 @@ mod tests {
         let home = dir.path().join("home");
         let mut search = search_from(&home);
         let repo = dir.path().join("repo");
-        search.exe = Some(repo.join("desktop/target/herd.exe"));
+        search.exe = Some(repo.join("desktop/target/ion-llm.exe"));
         search.cwd = Some(repo.join("desktop"));
         for root in [&home.join("Llama-Manager"), &repo, dir.path()] {
             plant(&root.join("Linux-AMD/build/bin").join(SERVER_EXE));
@@ -2672,7 +2676,7 @@ mod tests {
         let repo = dir.path().join("data/aia-herd");
         let work = dir.path().join("work");
         let mut search = search_from(&home);
-        search.exe = Some(repo.join("desktop/target/release/herd"));
+        search.exe = Some(repo.join("desktop/target/release/ion-llm"));
         search.cwd = Some(work.clone());
 
         // ~/Llama-Manager is not a search root.
@@ -2948,11 +2952,11 @@ mod tests {
         #[cfg(target_os = "linux")]
         #[test]
         fn check_resolution_plans_keys_without_creating_them_and_locates_extra_arguments() {
-            const MARKER: &str = "HERD_CHECK_RESOLUTION_TEST_ROOT";
+            const MARKER: &str = "ION_CHECK_RESOLUTION_TEST_ROOT";
             if let Some(root) = env::var_os(MARKER).map(PathBuf::from) {
                 let data_root = crate::paths::DataRoot::Fixed {
-                    config: root.join("config").join("com.herd.app"),
-                    local_data: root.join("data").join("com.herd.app"),
+                    config: root.join("config").join("com.ion-llm.app"),
+                    local_data: root.join("data").join("com.ion-llm.app"),
                 };
                 let settings_path = crate::paths::settings_path(&data_root).unwrap();
                 let key_path = data_root.local_data_dir().unwrap().join("engine.key");
@@ -3048,7 +3052,7 @@ mod tests {
             let dir = TempDir::new("check-resolution");
             let root = dir.path();
             chmod(root, 0o700);
-            let config_dir = root.join("config").join("com.herd.app");
+            let config_dir = root.join("config").join("com.ion-llm.app");
             fs::create_dir_all(&config_dir).unwrap();
             fs::write(root.join("model.gguf"), b"fixture").unwrap();
             fake_server(
@@ -3173,7 +3177,7 @@ mod tests {
             plant(&tmp.join("Linux-AMD/build/bin").join(SERVER_EXE));
             let home = dir.path().join("home");
             let mut search = search_from(&home);
-            search.exe = Some(tmp.join(".mount_Herd/usr/bin/herd"));
+            search.exe = Some(tmp.join(".mount_Ion/usr/bin/ion-llm"));
             search.cwd = Some(tmp.clone());
 
             let err = resolve_in(None, &search).unwrap_err().to_string();

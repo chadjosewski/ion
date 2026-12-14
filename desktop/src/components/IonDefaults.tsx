@@ -1,7 +1,7 @@
 import { formatError } from "../lib/errorText";
 import { useEffect, useState } from "react";
 import { api, type IonDefaults, type LaunchPolicyFeatures } from "../api/tauri";
-import { HERD_DEFAULT_LABEL, ionDefaultState, showsDefaultsNotice, type IonDefaultState } from "../lib/fieldStates";
+import { ION_DEFAULT_LABEL, ionDefaultState, showsDefaultsNotice, type IonDefaultState } from "../lib/fieldStates";
 import { useAppStore } from "../store/appStore";
 
 let featuresRequest: Promise<LaunchPolicyFeatures | null> | null = null;
@@ -87,7 +87,7 @@ export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
     <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4" role="status">
       <div className="font-semibold">Herd now marks its own defaults</div>
       <div className="mt-1">
-        Settings values that still hold the value Herd ships are marked {HERD_DEFAULT_LABEL}. A launch
+        Settings values that still hold the value Herd ships are marked {ION_DEFAULT_LABEL}. A launch
         policy extension may choose another value for them at launch; nothing stored changes. Choose
         Keep on a field in Settings to make its value yours.
       </div>
@@ -143,7 +143,7 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
       {state.kind === "ion_default" ? (
         <>
           <span className="px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
-            {HERD_DEFAULT_LABEL}
+            {ION_DEFAULT_LABEL}
           </span>
           <button type="button" className={`${button} border-zinc-700 text-zinc-300 hover:bg-zinc-800`}
             disabled={disabled || busy} onClick={onKeep}
@@ -166,7 +166,7 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
       ) : (
         <button type="button" className={`${button} border-zinc-700 text-zinc-400 hover:bg-zinc-800`}
           disabled={disabled || busy} onClick={onAsk}>
-          Use {HERD_DEFAULT_LABEL} ({state.shipped.toLocaleString()})
+          Use {ION_DEFAULT_LABEL} ({state.shipped.toLocaleString()})
         </button>
       )}
       {error && <span className="text-rose-400">{error}</span>}

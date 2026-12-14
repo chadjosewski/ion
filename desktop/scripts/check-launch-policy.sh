@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Exercise saved-preset launch policy in debug and release builds with real fixture processes,
 # with conformance providers declaring surface version 2 and surface version 3.
-# Linux and macOS; no model downloads. Set HERD_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
+# Linux and macOS; no model downloads. Set ION_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
 set -euo pipefail
 cd "$(dirname "$0")/../src-tauri"
-for policy_path in /etc/herd/required-extensions.json "/Library/Application Support/Herd/required-extensions.json"; do
+for policy_path in /etc/ion-llm/required-extensions.json "/Library/Application Support/Ion/required-extensions.json"; do
   if [[ -e "$policy_path" || -L "$policy_path" ]]; then
     echo "FAIL: an existing machine policy prevents an isolated conformance run: $policy_path" >&2
     exit 1
   fi
 done
 ulimit -c 0
-if [[ ${HERD_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
+if [[ ${ION_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
   examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example fake_engine)
   cargo build --locked -p ion-llm "${examples[@]}"
   cargo build --locked --release -p ion-llm "${examples[@]}"
@@ -99,7 +99,7 @@ def identity(pid):
 class Case:
     def __init__(self, profile):
         self.profile = profile
-        self.folder = tempfile.TemporaryDirectory(prefix="herd-policy-conformance-")
+        self.folder = tempfile.TemporaryDirectory(prefix="ion-llm-policy-conformance-")
         self.task_home = Path(self.folder.name)
         self.children = []
         self.engine = None
@@ -109,34 +109,34 @@ class Case:
         # a held reservation and a choose-then-release free-port race.
         port = 0
         if MAC:
-            self.cfg = self.task_home / "Library/Application Support/com.herd.app"
+            self.cfg = self.task_home / "Library/Application Support/com.ion-llm.app"
             self.data = self.cfg
         else:
-            self.cfg = self.task_home / "config/com.herd.app"
-            self.data = self.task_home / "data/com.herd.app"
+            self.cfg = self.task_home / "config/com.ion-llm.app"
+            self.data = self.task_home / "data/com.ion-llm.app"
         self.cfg.mkdir(parents=True)
         self.data.mkdir(parents=True, exist_ok=True)
         self.record = self.data / "policy-stop.json"
         self.pidfile = self.task_home / "engine.pid"
         self.log = self.data / "logs/autostart.log"
-        self.json_dir = (self.task_home / "Library/Logs/com.herd.app" if MAC else
-                         self.task_home / "state/com.herd.app/logs")
+        self.json_dir = (self.task_home / "Library/Logs/com.ion-llm.app" if MAC else
+                         self.task_home / "state/com.ion-llm.app/logs")
         self.env = dict(os.environ, HOME=str(self.task_home),
                         XDG_CONFIG_HOME=str(self.task_home / "config"),
                         XDG_DATA_HOME=str(self.task_home / "data"),
                         XDG_STATE_HOME=str(self.task_home / "state"),
-                        HERD_FAKE_ENGINE_LINE=ENGINE_LINE,
+                        ION_FAKE_ENGINE_LINE=ENGINE_LINE,
                         PYTHONPATH=str(self.task_home / "py"),
-                        HERD_FAKE_ENGINE_PID=str(self.pidfile))
-        for key in ("HERD_FAKE_ENGINE_EXIT", "HERD_FAKE_HELP_READY", "HERD_FAKE_HELP_CALLS",
-                    "HERD_CONFORMANCE_BLOCK_STOP_PATH", "HERD_FAKE_ENGINE_ARGS",
-                    "HERD_CONFORMANCE_PROPOSAL", "HERD_CONFORMANCE_HERD_DEFAULT", "LLAMA_ARG_CTX_SIZE"):
+                        ION_FAKE_ENGINE_PID=str(self.pidfile))
+        for key in ("ION_FAKE_ENGINE_EXIT", "ION_FAKE_HELP_READY", "ION_FAKE_HELP_CALLS",
+                    "ION_CONFORMANCE_BLOCK_STOP_PATH", "ION_FAKE_ENGINE_ARGS",
+                    "ION_CONFORMANCE_PROPOSAL", "ION_CONFORMANCE_ION_DEFAULT", "LLAMA_ARG_CTX_SIZE"):
             self.env.pop(key, None)
         settings = {"recommended_flags": False}
         if MAC:
             # A real interpreter executes the same module/bootstrap path as MLX,
             # from Herd's default environment.
-            interpreter = self.task_home / ".herd/mlx-venv/bin/python"
+            interpreter = self.task_home / ".ion-llm/mlx-venv/bin/python"
             interpreter.parent.mkdir(parents=True)
             interpreter.symlink_to(sys.executable)
             package = self.task_home / "py/mlx_lm"
@@ -145,8 +145,8 @@ class Case:
             (package / "server.py").write_text(
                 "import os, sys, time\n"
                 "if '--help' in sys.argv: print('--model MODEL --host HOST --port PORT'); sys.exit(0)\n"
-                "print(os.environ['HERD_FAKE_ENGINE_LINE'], flush=True)\n"
-                "with open(os.environ['HERD_FAKE_ENGINE_PID'], 'w') as out: out.write(str(os.getpid()))\n"
+                "print(os.environ['ION_FAKE_ENGINE_LINE'], flush=True)\n"
+                "with open(os.environ['ION_FAKE_ENGINE_PID'], 'w') as out: out.write(str(os.getpid()))\n"
                 "time.sleep(300)\n")
             model = self.task_home / "model"
             model.mkdir()
@@ -154,13 +154,13 @@ class Case:
             model = self.task_home / "model.gguf"
             model.touch()
             engine = self.task_home / "llama-server"
-            self.env["HERD_REAL_FAKE_ENGINE"] = str(TARGET / profile / "examples/fake_engine")
+            self.env["ION_REAL_FAKE_ENGINE"] = str(TARGET / profile / "examples/fake_engine")
             engine.write_text(
                 '#!/bin/sh\n'
                 'case "${1-}" in --help|--version|--list-devices) '
-                'exec "$HERD_REAL_FAKE_ENGINE" "$@";; esac\n'
-                'printf "%s\\n" "$HERD_FAKE_ENGINE_LINE"\n'
-                'exec "$HERD_REAL_FAKE_ENGINE" "$@"\n')
+                'exec "$ION_REAL_FAKE_ENGINE" "$@";; esac\n'
+                'printf "%s\\n" "$ION_FAKE_ENGINE_LINE"\n'
+                'exec "$ION_REAL_FAKE_ENGINE" "$@"\n')
             engine.chmod(0o700)
             settings["llama_server_path"] = str(engine)
         (self.cfg / "settings.json").write_text(json.dumps(settings))
@@ -222,7 +222,7 @@ class Case:
         self.last_stderr = self.task_home / f"launcher-{len(self.children)}.stderr"
         with self.last_stderr.open("wb") as stderr:
             child = subprocess.Popen(command + list(args or ("--serve-preset", "check")),
-                                     env=dict(self.env, HERD_CONFORMANCE=mode),
+                                     env=dict(self.env, ION_CONFORMANCE=mode),
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=stderr, start_new_session=True)
         self.children.append(child)
@@ -267,8 +267,8 @@ class Case:
     def all_events(self):
         live = any(child.poll() is None for child in self.children)
         events = {}
-        for path in sorted(self.json_dir.glob("herd.*.jsonl")):
-            if not path.is_file() or not re.fullmatch(r"herd\.\d{4}-\d{2}-\d{2}\.jsonl", path.name):
+        for path in sorted(self.json_dir.glob("ion-llm.*.jsonl")):
+            if not path.is_file() or not re.fullmatch(r"ion-llm\.\d{4}-\d{2}-\d{2}\.jsonl", path.name):
                 continue
             data = path.read_bytes()
             lines = data.split(b"\n")
@@ -325,8 +325,8 @@ try:
         command = TARGET / "debug/examples/launch_policy_conformance_v2"
         # The fixture's provider dispatch panics on an unknown mode before
         # run_with, so name the no-provider mode explicitly.
-        diagnostic = subprocess.run([str(command), "--herd-draft-vocab-check-v1"],
-                                    env=dict(case.env, HERD_CONFORMANCE="none"),
+        diagnostic = subprocess.run([str(command), "--ion-llm-draft-vocab-check-v1"],
+                                    env=dict(case.env, ION_CONFORMANCE="none"),
                                     capture_output=True, timeout=5)
         require(diagnostic.returncode == 2 and not diagnostic.stderr, "diagnostic protocol status changed")
         require(json.loads(diagnostic.stdout) == {
@@ -399,16 +399,16 @@ try:
             require(not case.record.exists(), "no providers wrote a policy-stop record")
         if not MAC:
             with Case(profile) as case:
-                case.env["HERD_FAKE_HELP_READY"] = str(case.task_home / "help-ready")
+                case.env["ION_FAKE_HELP_READY"] = str(case.task_home / "help-ready")
                 calls = case.task_home / "help-calls"
-                case.env["HERD_FAKE_HELP_CALLS"] = str(calls)
+                case.env["ION_FAKE_HELP_CALLS"] = str(calls)
                 child = case.launch("help-recovery")
                 until(lambda: case.logged("Launch is temporarily refused.", stage="admission", transient=True), 15,
                       "failed help probe did not produce a transient refusal", child)
                 require(calls.exists() and len(calls.read_text().splitlines()) == 1,
                         "expected exactly one initially failed help probe")
                 require(not case.pidfile.exists(), "engine started before help recovery")
-                Path(case.env["HERD_FAKE_HELP_READY"]).touch()
+                Path(case.env["ION_FAKE_HELP_READY"]).touch()
                 case.wait_engine(child, seconds=90)  # Includes the production 30-second failed-probe TTL.
                 require(len(calls.read_text().splitlines()) >= 2, "help was not probed again")
                 case.stop(child)
@@ -418,9 +418,9 @@ try:
             # shipped default: only a version-3 advisor may replace it.
             for version in (2, 3):
                 with Case(profile) as case:
-                    case.env["HERD_CONFORMANCE_PROPOSAL"] = "--ctx-size 4096"
+                    case.env["ION_CONFORMANCE_PROPOSAL"] = "--ctx-size 4096"
                     engine_args = case.task_home / "engine-args"
-                    case.env["HERD_FAKE_ENGINE_ARGS"] = str(engine_args)
+                    case.env["ION_FAKE_ENGINE_ARGS"] = str(engine_args)
                     if version == 2:
                         require(case.run("propose", version=2) == 6, "a version-2 advisor replaced a Herd default")
                         require(not case.pidfile.exists(), "a refused proposal started an engine")
@@ -453,9 +453,9 @@ try:
             # earlier one is given it as Settings, as before Herd defaults.
             for version, seen in ((2, "unseen"), (3, "seen")):
                 with Case(profile) as case:
-                    case.env.update(HERD_CONFORMANCE_PROPOSAL="--threads 1", HERD_CONFORMANCE_HERD_DEFAULT=seen)
+                    case.env.update(ION_CONFORMANCE_PROPOSAL="--threads 1", ION_CONFORMANCE_ION_DEFAULT=seen)
                     engine_args = case.task_home / "engine-args"
-                    case.env["HERD_FAKE_ENGINE_ARGS"] = str(engine_args)
+                    case.env["ION_FAKE_ENGINE_ARGS"] = str(engine_args)
                     child = case.launch("propose", version=version)
                     case.wait_engine(child)
                     words = engine_args.read_text().splitlines()
@@ -479,7 +479,7 @@ try:
                 for version in (2, 3):
                     with Case(profile) as case:
                         case.update(settings=settings, preset=preset)
-                        case.env.update(env, HERD_CONFORMANCE_PROPOSAL=proposal)
+                        case.env.update(env, ION_CONFORMANCE_PROPOSAL=proposal)
                         require(case.run("propose", version=version) == 6,
                                 f"a version-{version} advisor replaced a value from {source}")
                         require(not case.pidfile.exists(), f"a refused proposal over {source} started an engine")
@@ -487,7 +487,7 @@ try:
                                 f"refusal event missing for {source}")
     if not MAC:  # macOS intentionally retries engine failure at 60-second intervals.
         with Case("debug") as case:
-            case.env["HERD_FAKE_ENGINE_EXIT"] = "23"
+            case.env["ION_FAKE_ENGINE_EXIT"] = "23"
             require(case.run("none") == 1, "engine exit 23 was not remapped to exit 1")
             require(case.logged("Engine exited.", exit_code=23), "raw numeric engine exit 23 missing")
             require(case.logged("Launcher exited.", exit_code=1), "mapped launcher exit 1 missing")
@@ -505,7 +505,7 @@ try:
         require(not case.pidfile.exists(), "timed-out provider started an engine")
         case.retry_and_acknowledge("slow-panic")
     with Case("release") as case:
-        case.env["HERD_CONFORMANCE_BLOCK_STOP_PATH"] = str(case.record)
+        case.env["ION_CONFORMANCE_BLOCK_STOP_PATH"] = str(case.record)
         require(case.run("panic-record-failure") == 134, "unwritable stop destination did not abort")
         require(case.record.is_dir(), "fixture did not block the stop-record destination")
         require(not case.pidfile.exists(), "record-write failure allowed an engine to start")

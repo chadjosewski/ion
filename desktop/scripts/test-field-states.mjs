@@ -41,13 +41,13 @@ const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 const fields = await load("src/lib/fieldStates.ts");
 const { reasonLine, proposalText, proposalHints, showsIonDefaults, showsDefaultsNotice, ionDefaultState,
-  blankFieldsNote, restartDiff, HERD_DEFAULT_LABEL, CHOSEN_LABEL, ENGINE_SELECTED } = fields;
+  blankFieldsNote, restartDiff, ION_DEFAULT_LABEL, CHOSEN_LABEL, ENGINE_SELECTED } = fields;
 const { serverContext } = await load("src/lib/contextCapacity.ts");
 const { PROVENANCE_LABEL } = await load("src/lib/launchPolicy.ts");
 
 // Wording.
-assert.equal(HERD_DEFAULT_LABEL, "Herd default");
-assert.equal(PROVENANCE_LABEL.ion_default, HERD_DEFAULT_LABEL, "the mark and the finding label agree");
+assert.equal(ION_DEFAULT_LABEL, "Herd default");
+assert.equal(PROVENANCE_LABEL.ion_default, ION_DEFAULT_LABEL, "the mark and the finding label agree");
 assert.equal(CHOSEN_LABEL, `Chosen by a ${PROVENANCE_LABEL.extension}`);
 assert.equal(ENGINE_SELECTED, "Engine-selected at startup");
 const chosen = { extension_id: "example.advisor", option: "--ctx-size", values: ["4096"], reason: "fits the example budget", replaces: ["--ctx-size", "8192"], field: "ctx_size" };

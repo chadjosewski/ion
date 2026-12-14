@@ -461,7 +461,7 @@ fn replaceable(
             })
     };
     if setting.is_empty()
-        || (proposal.surface_version >= crate::launch_policy::REPLACES_HERD_DEFAULTS
+        || (proposal.surface_version >= crate::launch_policy::REPLACES_ION_DEFAULTS
             && setting
                 .iter()
                 .all(|&index| only_the_option(&resolved.groups[index])))

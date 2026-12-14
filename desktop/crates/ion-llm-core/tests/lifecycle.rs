@@ -3,12 +3,12 @@
 //!
 //! The binary has no libtest harness (`harness = false`), because it is also
 //! the engine: Herd runs the configured llama-server path, and the scenario
-//! configures this binary's own path. With both `HERD_LIFECYCLE_ENGINE` and
-//! `HERD_LIFECYCLE_PARENT` set, as the scenario sets them for its children,
+//! configures this binary's own path. With both `ION_LIFECYCLE_ENGINE` and
+//! `ION_LIFECYCLE_PARENT` set, as the scenario sets them for its children,
 //! it acts as llama-server: it answers `--help` with the help fixture, serves
 //! `GET /health` on the loopback `--host`/`--port` it is given, and exits when
 //! Herd ends it or after 60 s. It records its calls only in the temporary root
-//! the parent names in `HERD_LIFECYCLE_ROOT`, and without one records nothing.
+//! the parent names in `ION_LIFECYCLE_ROOT`, and without one records nothing.
 //! Otherwise it parses libtest's arguments and runs the scenario, entirely
 //! under a new temporary root.
 //!
@@ -31,10 +31,10 @@ fn main() {
 #[cfg(not(target_os = "macos"))]
 fn main() {
     // Only the scenario's own children have both: a stray
-    // HERD_LIFECYCLE_ENGINE in the environment never turns a test run into a
+    // ION_LIFECYCLE_ENGINE in the environment never turns a test run into a
     // silent engine exit.
-    if std::env::var_os("HERD_LIFECYCLE_ENGINE").is_some()
-        && std::env::var_os("HERD_LIFECYCLE_PARENT").is_some()
+    if std::env::var_os("ION_LIFECYCLE_ENGINE").is_some()
+        && std::env::var_os("ION_LIFECYCLE_PARENT").is_some()
     {
         engine::run();
     }
@@ -48,11 +48,11 @@ const NAME: &str = "lifecycle";
 /// The variable through which the scenario names its temporary root to the
 /// engine children.
 #[cfg(not(target_os = "macos"))]
-const ROOT_VAR: &str = "HERD_LIFECYCLE_ROOT";
+const ROOT_VAR: &str = "ION_LIFECYCLE_ROOT";
 
 /// The start of every temporary root's name, inside the temporary folder.
 #[cfg(not(target_os = "macos"))]
-const ROOT_PREFIX: &str = "herd-lifecycle-";
+const ROOT_PREFIX: &str = "ion-llm-lifecycle-";
 
 /// The engine's call log, directly inside the temporary root.
 #[cfg(not(target_os = "macos"))]
@@ -201,7 +201,7 @@ unsupported), --test-threads N, --color WHEN, --logfile PATH, --shuffle-seed N,
         }
         // A spawned copy of this binary that is not in the engine role must
         // never run the scenario again.
-        if std::env::var_os("HERD_LIFECYCLE_PARENT").is_some() {
+        if std::env::var_os("ION_LIFECYCLE_PARENT").is_some() {
             eprintln!("error: the lifecycle scenario is already running in a parent process");
             return 1;
         }
@@ -324,9 +324,9 @@ mod engine {
         }
     }
 
-    /// The root the parent named in `HERD_LIFECYCLE_ROOT`, only if it is one
+    /// The root the parent named in `ION_LIFECYCLE_ROOT`, only if it is one
     /// of the scenario's temporary roots: an existing folder whose name starts
-    /// with `herd-lifecycle-`, directly inside the temporary folder.
+    /// with `ion-llm-lifecycle-`, directly inside the temporary folder.
     fn call_log_root() -> Option<PathBuf> {
         let named = PathBuf::from(std::env::var_os(ROOT_VAR)?);
         if !named.is_absolute() {
@@ -548,9 +548,9 @@ mod scenario {
         // Before any runtime or thread starts: the engine child inherits all
         // of these; this process has already taken the scenario branch.
         let env = [
-            ("HERD_DENY_KNOWN_FOLDERS", PathBuf::from("1")),
-            ("HERD_LIFECYCLE_PARENT", PathBuf::from("1")),
-            ("HERD_LIFECYCLE_ENGINE", PathBuf::from("1")),
+            ("ION_DENY_KNOWN_FOLDERS", PathBuf::from("1")),
+            ("ION_LIFECYCLE_PARENT", PathBuf::from("1")),
+            ("ION_LIFECYCLE_ENGINE", PathBuf::from("1")),
             (ROOT_VAR, root.path.clone()),
             ("HOME", root.join("home")),
             ("USERPROFILE", root.join("home")),

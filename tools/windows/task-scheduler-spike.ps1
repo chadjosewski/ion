@@ -161,7 +161,7 @@ function New-ProbeTask([string]$Mode) {
         '-ExecutionPolicy', 'Bypass', '-File', $PayloadPath, '-Mode', $Mode,
         '-OutputRoot', $MarkerDirectory, '-RunId', $RunId,
         '-PlannedExit', [string]$RestartExitCode) | ForEach-Object { Quote-Argument $_ }) -join ' '
-    $marker = 'herd-ms1-spike:' + $RunId + ':' + $Mode + ':' + $CurrentSid
+    $marker = 'ion-llm-ms1-spike:' + $RunId + ':' + $Mode + ':' + $CurrentSid
     $definition = [pscustomobject]@{ name = $name; mode = $Mode; marker = $marker; arguments = $arguments }
     $OwnedTasks.Add($definition) # Also inspect cleanup after an ambiguous /create result.
     $expiry = $RunStarted.AddMinutes(10).ToString('yyyy-MM-ddTHH:mm:ssZ')

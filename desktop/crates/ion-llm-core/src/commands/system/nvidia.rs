@@ -361,7 +361,7 @@ mod probe {
             assert!(output.is_none());
             assert!(started.elapsed() < Duration::from_secs(5));
             let result = run(
-                "herd-nonexistent-fixture.exe",
+                "ion-llm-nonexistent-fixture.exe",
                 &[],
                 Duration::from_millis(200),
             );

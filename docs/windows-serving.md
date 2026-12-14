@@ -8,7 +8,7 @@ launcher, installer and cross-platform checks.
 
 The qualified target is llama.cpp **b12110**, using the official Windows CUDA
 13.4 engine and runtime archives together. Install them under
-`%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
+`%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
 Check both archive digests against the
 [upstream release](https://github.com/ggml-org/llama.cpp/releases/tag/b12110).
 
@@ -28,7 +28,7 @@ and the Roaming bootstrap are preserved; see [settings and paths](settings-and-p
 ## Engine authentication
 
 Default Windows launches use the absolute path of
-`%LOCALAPPDATA%\com.herd.app\engine.key`. Herd creates a cryptographically random
+`%LOCALAPPDATA%\com.ion-llm.app\engine.key`. Herd creates a cryptographically random
 256-bit key with a protected current-user-only ACL before writing its contents.
 It validates an existing file and refuses malformed or insecure credentials
 without silently replacing them. The key is separate from the Hugging Face

@@ -200,13 +200,15 @@ fn resolve_log_dir(
     match platform {
         Platform::Windows => local
             .filter(|path| path.is_absolute())
-            .map(|path| path.join("com.herd.app").join("logs")),
-        Platform::Macos => home.map(|path| path.join("Library").join("Logs").join("com.herd.app")),
+            .map(|path| path.join("com.ion-llm.app").join("logs")),
+        Platform::Macos => {
+            home.map(|path| path.join("Library").join("Logs").join("com.ion-llm.app"))
+        }
         Platform::Linux => state
             .filter(|path| path.is_absolute())
             .map(Path::to_path_buf)
             .or_else(|| home.map(|path| path.join(".local").join("state")))
-            .map(|path| path.join("com.herd.app").join("logs")),
+            .map(|path| path.join("com.ion-llm.app").join("logs")),
     }
     .unwrap_or_default()
 }
@@ -467,8 +469,8 @@ pub(crate) fn launcher_exit(exit_code: i32) {
 // cannot supply either the private metadata address or a pending Record.
 static CALLSITE: DefaultCallsite = DefaultCallsite::new(&METADATA);
 static METADATA: Metadata<'static> = tracing::metadata! {
-    name: "herd.record",
-    target: "herd",
+    name: "ion.record",
+    target: "ion",
     level: Level::INFO,
     fields: &[],
     callsite: &CALLSITE,
@@ -631,7 +633,7 @@ impl Sinks {
 fn open_daily_appender(dir: &Path, _: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
     RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("herd")
+        .filename_prefix("ion-llm")
         .filename_suffix("jsonl")
         .max_log_files(MAX_LOG_FILES)
         .build(dir)
@@ -816,7 +818,7 @@ fn append_panic_with<F: PanicFile>(
 
 fn daily_name(name: &str) -> bool {
     let Some(date) = name
-        .strip_prefix("herd.")
+        .strip_prefix("ion-llm.")
         .and_then(|name| name.strip_suffix(".jsonl"))
     else {
         return false;
@@ -838,7 +840,7 @@ fn open_panic_file(active: &mut ActiveFile, day: NaiveDate) -> io::Result<fs::Fi
 }
 
 fn daily_path(dir: &Path, day: NaiveDate) -> PathBuf {
-    dir.join(format!("herd.{day}.jsonl"))
+    dir.join(format!("ion-llm.{day}.jsonl"))
 }
 
 fn open_panic_file_with(

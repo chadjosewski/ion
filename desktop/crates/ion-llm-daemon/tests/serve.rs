@@ -38,7 +38,7 @@ fn serve_refuses_with_exit_2_and_its_reason_on_stderr() {
     // scratch ones.
     let output = Command::new(env!("CARGO_BIN_EXE_ion-llm-daemon"))
         .arg("serve")
-        .env("HERD_DENY_KNOWN_FOLDERS", "1")
+        .env("ION_DENY_KNOWN_FOLDERS", "1")
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
         .env("XDG_CONFIG_HOME", root.join("xdg-config"))

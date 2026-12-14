@@ -17,8 +17,8 @@ enum Platform {
 impl Platform {
     fn label(self) -> &'static str {
         match self {
-            Self::Linux => "herd-server.service",
-            Self::Macos => "com.herd.app",
+            Self::Linux => "ion-llm.service",
+            Self::Macos => "com.ion-llm.app",
         }
     }
     fn kind(self) -> &'static str {
@@ -90,7 +90,7 @@ fn definition(platform: Platform, executable: &str, preset: &str) -> IonResult<S
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
                  <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
                  <plist version=\"1.0\"><dict>\n\
-                 <key>Label</key><string>com.herd.app</string>\n\
+                 <key>Label</key><string>com.ion-llm.app</string>\n\
                  <key>ProgramArguments</key><array><string>{executable}</string>\
                  <string>--serve-preset</string><string>{preset}</string></array>\n\
                  <key>RunAtLoad</key><true/>\n\
@@ -248,7 +248,7 @@ mod runtime {
         {
             Ok(dirs::config_dir()
                 .ok_or_else(|| IonError::internal("The configuration directory is unavailable. Check your user profile and retry.".into()))?
-                .join("systemd/user/herd-server.service"))
+                .join("systemd/user/ion-llm.service"))
         }
         #[cfg(target_os = "macos")]
         {
@@ -259,7 +259,7 @@ mod runtime {
                             .into(),
                     )
                 })?
-                .join("Library/LaunchAgents/com.herd.app.plist"))
+                .join("Library/LaunchAgents/com.ion-llm.app.plist"))
         }
     }
 
@@ -331,11 +331,11 @@ mod runtime {
         let text = String::from_utf8(bytes).ok()?;
         let recognized = match platform() {
             Platform::Linux => {
-                text.starts_with("# herd-preset:")
+                text.starts_with("# ion-llm-preset:")
                     && text.contains("Description=Herd inference server")
             }
             Platform::Macos => {
-                text.contains("<!-- herd-preset:")
+                text.contains("<!-- ion-llm-preset:")
                     && text.contains("<string>mlx_lm.server</string>")
             }
         };
@@ -629,7 +629,7 @@ mod runtime {
             )));
         }
         let temporary = parent.join(format!(
-            ".herd-autostart-{}-{}",
+            ".ion-llm-autostart-{}-{}",
             std::process::id(),
             STAGING_ID.fetch_add(1, Ordering::Relaxed)
         ));
@@ -912,7 +912,7 @@ mod runtime {
             let (dir, root) = crate::paths::root_tests::temp_root("root-unix-binding");
             let state = AppState::with_data_root(crate::Extensions::none(), root);
             assert_eq!(bound_preset_id(&state.data_root).unwrap(), None);
-            let executable = "/opt/Herd/herd".to_owned();
+            let executable = "/opt/Ion/ion-llm".to_owned();
             let binding = Binding {
                 version: 1,
                 platform: platform(),
@@ -1049,13 +1049,13 @@ mod tests {
 
     #[test]
     fn native_error_service_definition_validates_user_input() {
-        let error = definition(Platform::Linux, "relative/herd", "preset-1").unwrap_err();
+        let error = definition(Platform::Linux, "relative/ion-llm", "preset-1").unwrap_err();
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["error"]["code"], "validation.failed");
     }
 
     fn binding(platform: Platform) -> Binding {
-        let executable = "/opt/Herd/herd".to_owned();
+        let executable = "/opt/Ion/ion-llm".to_owned();
         let preset_id = "preset-1".to_owned();
         Binding {
             version: 1,
@@ -1070,19 +1070,19 @@ mod tests {
     }
     #[test]
     fn native_definitions_launch_only_ion_and_preset_id() {
-        let linux = definition(Platform::Linux, "/opt/Herd/herd", "a$b%p").unwrap();
-        assert!(linux.contains("ExecStart=/opt/Herd/herd --serve-preset \"a$$b%%p\""));
+        let linux = definition(Platform::Linux, "/opt/Ion/ion-llm", "a$b%p").unwrap();
+        assert!(linux.contains("ExecStart=/opt/Ion/ion-llm --serve-preset \"a$$b%%p\""));
         assert!(linux.contains("KillMode=control-group"));
         assert!(linux.contains("TimeoutStopSec=5"));
         assert!(!linux.contains("ExecStartPre="));
         assert!(!linux.contains("--model"));
         let mac = definition(
             Platform::Macos,
-            "/Applications/Herd & Tools.app/Contents/MacOS/herd",
+            "/Applications/Ion & Tools.app/Contents/MacOS/ion-llm",
             "x<&\"'",
         )
         .unwrap();
-        assert!(mac.contains("Herd &amp; Tools.app"));
+        assert!(mac.contains("Ion &amp; Tools.app"));
         assert!(mac.contains("x&lt;&amp;&quot;&apos;"));
         assert!(mac.contains("<key>AbandonProcessGroup</key><false/>"));
         assert!(mac.contains("<key>KeepAlive</key><false/>"));
@@ -1090,17 +1090,17 @@ mod tests {
         assert!(!mac.contains("mlx_lm"));
         assert!(!mac.contains("--api-key"));
         for platform in [Platform::Linux, Platform::Macos] {
-            assert!(definition(platform, "relative/herd", "p1").is_err());
-            assert!(definition(platform, "/opt/herd", "bad\nvalue").is_err());
+            assert!(definition(platform, "relative/ion-llm", "p1").is_err());
+            assert!(definition(platform, "/opt/ion-llm", "bad\nvalue").is_err());
         }
     }
     #[test]
     fn the_unit_never_restarts_refusals_or_policy_stops_and_older_units_stay_owned() {
-        assert!(definition(Platform::Linux, "/opt/Herd/herd", "preset-1")
+        assert!(definition(Platform::Linux, "/opt/Ion/ion-llm", "preset-1")
             .unwrap()
             .contains("RestartPreventExitStatus=2 4 5 6 7\n"));
         let mut saved = binding(Platform::Linux);
-        saved.definition = previous_definition(Platform::Linux, "/opt/Herd/herd", "preset-1")
+        saved.definition = previous_definition(Platform::Linux, "/opt/Ion/ion-llm", "preset-1")
             .unwrap()
             .unwrap();
         assert!(
@@ -1120,8 +1120,8 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
             "<plist version=\"1.0\"><dict>\n",
-            "<key>Label</key><string>com.herd.app</string>\n",
-            "<key>ProgramArguments</key><array><string>/opt/Herd/herd</string>",
+            "<key>Label</key><string>com.ion-llm.app</string>\n",
+            "<key>ProgramArguments</key><array><string>/opt/Ion/ion-llm</string>",
             "<string>--serve-preset</string><string>preset-1</string></array>\n",
             "<key>RunAtLoad</key><true/>\n",
             "<key>KeepAlive</key><false/>\n",
@@ -1144,7 +1144,7 @@ mod tests {
             assert!(saved.validate(Platform::Macos, 502).is_err());
             assert!(saved.validate(Platform::Linux, 501).is_err());
             for (original, replacement) in [
-                ("/opt/Herd/herd", "/opt/Other/herd"),
+                ("/opt/Ion/ion-llm", "/opt/Other/ion-llm"),
                 ("preset-1", "preset-2"),
                 (
                     "<key>KeepAlive</key><false/>",
@@ -1184,11 +1184,11 @@ mod tests {
             "/etc/systemd/user/service.d/10-timeout-abort.conf /usr/local/lib/systemd/user/service.d/x.conf"
         ));
         for refused in [
-            "/home/u/.config/systemd/user/herd-server.service.d/override.conf",
-            "/run/user/1000/systemd/transient/herd-server.service.d/50-x.conf",
-            "/usr/lib/systemd/user/service.d/a.conf /home/u/.config/systemd/user/herd-server.service.d/b.conf",
+            "/home/u/.config/systemd/user/ion-llm.service.d/override.conf",
+            "/run/user/1000/systemd/transient/ion-llm.service.d/50-x.conf",
+            "/usr/lib/systemd/user/service.d/a.conf /home/u/.config/systemd/user/ion-llm.service.d/b.conf",
             "/etc/systemd/user/../../../home/u/x.conf",
-            "/home/u/.config/systemd/user/herd-server.service.d/a /etc/systemd/user/b.conf",
+            "/home/u/.config/systemd/user/ion-llm.service.d/a /etc/systemd/user/b.conf",
             "/usr/lib/systemd/user-x/service.d/a.conf",
         ] {
             assert!(!vendor_drop_ins_only(refused), "{refused}");
@@ -1206,8 +1206,8 @@ mod tests {
     #[test]
     fn launchd_ownership_requires_exact_program_path_and_argument_block() {
         let saved = binding(Platform::Macos);
-        let text = "gui/501/com.herd.app = {\npath = /Users/test/Library/LaunchAgents/com.herd.app.plist\nprogram = /opt/Herd/herd\narguments = {\n/opt/Herd/herd\n--serve-preset\npreset-1\n}\nstate = running\npid = 123\n}\n";
-        let path = "/Users/test/Library/LaunchAgents/com.herd.app.plist";
+        let text = "gui/501/com.ion-llm.app = {\npath = /Users/test/Library/LaunchAgents/com.ion-llm.app.plist\nprogram = /opt/Ion/ion-llm\narguments = {\n/opt/Ion/ion-llm\n--serve-preset\npreset-1\n}\nstate = running\npid = 123\n}\n";
+        let path = "/Users/test/Library/LaunchAgents/com.ion-llm.app.plist";
         assert!(launchd_matches(text, path, &saved));
         assert!(!launchd_matches(
             &text.replace("preset-1", "different"),
@@ -1215,17 +1215,17 @@ mod tests {
             &saved
         ));
         assert!(!launchd_matches(
-            &text.replace("program = /opt/Herd/herd", "program = /bin/other"),
+            &text.replace("program = /opt/Ion/ion-llm", "program = /bin/other"),
             path,
             &saved
         ));
         assert!(!launchd_matches(
             text,
-            "/elsewhere/com.herd.app.plist",
+            "/elsewhere/com.ion-llm.app.plist",
             &saved
         ));
         assert!(!launchd_matches(
-            &format!("{text}program = /opt/Herd/herd\n"),
+            &format!("{text}program = /opt/Ion/ion-llm\n"),
             path,
             &saved
         ));

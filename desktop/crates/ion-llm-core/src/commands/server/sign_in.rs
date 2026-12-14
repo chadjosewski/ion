@@ -493,13 +493,13 @@ mod tests {
         let now = Instant::now();
         let expected = Expected {
             program: Path::new(r"C:\engines\llama-server.exe"),
-            launcher: Path::new(r"C:\Apps\Herd\herd.exe"),
+            launcher: Path::new(r"C:\Apps\Ion\ion-llm.exe"),
             own_pid: 9,
         };
         let launcher = Parent {
             pid: 30,
             birth: Some(5),
-            image: PathBuf::from(r"C:\Apps\Herd\herd.exe"),
+            image: PathBuf::from(r"C:\Apps\Ion\ion-llm.exe"),
         };
         let listener = |image: &str, parent: Option<Parent>| Listener {
             pid: 40,

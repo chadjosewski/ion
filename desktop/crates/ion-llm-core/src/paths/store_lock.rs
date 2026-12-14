@@ -179,7 +179,7 @@ pub(crate) mod tests {
     use crate::paths::root_tests::{files, fixed};
     use crate::paths::DataRoot;
 
-    const HOLDER_DIR: &str = "HERD_STORE_LOCK_HOLDER_DIR";
+    const HOLDER_DIR: &str = "ION_STORE_LOCK_HOLDER_DIR";
 
     fn lock_path(root: &DataRoot, store: Store) -> std::path::PathBuf {
         root.config_dir().unwrap().join(store.file_name())
@@ -210,7 +210,7 @@ pub(crate) mod tests {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", test, "--nocapture", "--test-threads", "1"])
-            .env("HERD_DENY_KNOWN_FOLDERS", "1")
+            .env("ION_DENY_KNOWN_FOLDERS", "1")
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         for (key, value) in env {

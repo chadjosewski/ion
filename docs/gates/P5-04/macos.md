@@ -16,23 +16,23 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 1. Download and verify
 
-- [ ] Downloaded `Herd_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page
+- [ ] Downloaded `Ion_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page
 - [ ] `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
 
 ## 2. Install
 
 - [ ] Opening the dmg showed the Herd LICENSE as a license agreement; chose Agree: yes / no
 - [ ] Dragged Herd to Applications
-- [ ] `codesign -dv /Applications/Herd.app` reports `Signature=adhoc`: ______
+- [ ] `codesign -dv /Applications/Ion.app` reports `Signature=adhoc`: ______
 - [ ] First open refused; opened through System Settings → Privacy & Security → Open Anyway: yes / no. Messages seen: ______
 - [ ] Elevation or password prompts (list each, or "none"): ______
-- [ ] `/Applications/Herd.app/Contents/Resources/THIRD-PARTY-NOTICES.md` present: yes / no
+- [ ] `/Applications/Ion.app/Contents/Resources/THIRD-PARTY-NOTICES.md` present: yes / no
 
 ## 3. MLX environment
 
 - [ ] `python3 --version`: ______
 - [ ] `mlx-lm` version installed (copy into docs/install.md): ______
-- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so Herd uses `~/.herd/mlx-venv`)
+- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so Herd uses `~/.ion-llm/mlx-venv`)
 
 ## 4. Doctor
 
@@ -50,13 +50,13 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 During one model download:
 
-- [ ] `lsof -i -a -p <pid of herd>` remote hosts: ______
+- [ ] `lsof -i -a -p <pid of ion-llm>` remote hosts: ______
 - [ ] Every host is loopback, Hugging Face or a host the download redirected to: yes / no
 - [ ] Hosts to copy into docs/install.md "Network access": ______
 
 ## 7. Autostart
 
-- [ ] Settings → Auto-start on login → Install; `~/Library/LaunchAgents/com.herd.app.plist` exists: yes / no
+- [ ] Settings → Auto-start on login → Install; `~/Library/LaunchAgents/com.ion-llm.app.plist` exists: yes / no
 - [ ] Logged out and in; `CHK-completion` against the autostart server: content ______
 - [ ] Settings → Auto-start on login → Remove; the plist is gone: yes / no
 
@@ -64,15 +64,15 @@ During one model download:
 
 - [ ] Stop server: the `mlx_lm.server` process ended: yes / no
 - [ ] Start again, then quit Herd: the engine ended with it: yes / no
-- [ ] Moved Herd.app to the Trash; elevation or password prompts: ______
+- [ ] Moved Ion.app to the Trash; elevation or password prompts: ______
 - [ ] No Herd or `mlx_lm.server` process left: yes / no
 
 ## 9. What remains after uninstall
 
-- [ ] `~/Library/Application Support/com.herd.app` contents: ______
-- [ ] `~/Library/Logs/com.herd.app` contents: ______
-- [ ] `~/Library/WebKit/io.github.cjosewski.herd`, `~/Library/Caches/io.github.cjosewski.herd`: ______
-- [ ] `~/Library/LaunchAgents/com.herd.app.plist` exists: yes / no (expect no)
+- [ ] `~/Library/Application Support/com.ion-llm.app` contents: ______
+- [ ] `~/Library/Logs/com.ion-llm.app` contents: ______
+- [ ] `~/Library/WebKit/io.github.cjosewski.ion-llm`, `~/Library/Caches/io.github.cjosewski.ion-llm`: ______
+- [ ] `~/Library/LaunchAgents/com.ion-llm.app.plist` exists: yes / no (expect no)
 - [ ] MLX environment, models and token untouched: yes / no
 
 ## Notes

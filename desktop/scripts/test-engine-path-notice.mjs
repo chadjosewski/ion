@@ -113,7 +113,7 @@ assert.equal(ionErrorDetail(undefined, "fallback"), "fallback");
 assert.equal(ionErrorDetail(new Error("io error: disk full"), "fallback"), "disk full");
 const policyNotice = read("../src/components/PolicyStopNotice.tsx");
 assert.match(policyNotice, /import \{ ionErrorDetail \} from "\.\.\/lib\/errorText";/);
-assert.doesNotMatch(policyNotice, /HERD_ERROR_PREFIXES =/, "the prefixes have one home");
+assert.doesNotMatch(policyNotice, /ION_ERROR_PREFIXES =/, "the prefixes have one home");
 
 // Settings: the production handlers run against stubbed state and IPC.
 const settingsSource = read("../src/pages/Settings.tsx");

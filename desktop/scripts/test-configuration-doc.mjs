@@ -45,7 +45,7 @@ const keys = {
 assert.ok(keys.Settings.includes("default_host") && !keys.Settings.includes("held_defaults"));
 assert.ok(!keys.Preset.includes("other"), "flattened unknown fields are not a key");
 // Keys Settings writes besides its struct fields.
-keys.Settings.push(...[...settings.matchAll(/^const (?:HERD_DEFAULTS|DEFAULTS_NOTICE): &str = "([a-z_]+)";$/gm)].map((m) => m[1]));
+keys.Settings.push(...[...settings.matchAll(/^const (?:ION_DEFAULTS|DEFAULTS_NOTICE): &str = "([a-z_]+)";$/gm)].map((m) => m[1]));
 assert.ok(keys.Settings.includes("ion_defaults") && keys.Settings.includes("defaults_notice"));
 
 /** The text of the `## heading` section, up to the next `## ` heading. */

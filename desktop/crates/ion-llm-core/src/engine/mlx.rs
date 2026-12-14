@@ -12,11 +12,11 @@ use crate::{IonError, IonResult};
 pub struct Mlx;
 
 /// The Python environment MLX uses when Settings names none, under the home folder.
-const DEFAULT_VENV: [&str; 2] = [".herd", "mlx-venv"];
+const DEFAULT_VENV: [&str; 2] = [".ion-llm", "mlx-venv"];
 /// The environment the legacy macOS scripts created, used while it is the only one.
 const LEGACY_VENV: &str = "traveller-referee-env";
 
-/// `~/.herd/mlx-venv`, unless only the legacy environment (`LEGACY_VENV`)
+/// `~/.ion-llm/mlx-venv`, unless only the legacy environment (`LEGACY_VENV`)
 /// has a `bin/python`.
 pub(crate) fn default_venv_dir(home: &Path) -> PathBuf {
     let default = home.join(DEFAULT_VENV[0]).join(DEFAULT_VENV[1]);
@@ -360,7 +360,7 @@ mod tests {
         );
         assert_eq!(
             resolve_venv_dir(None, home).unwrap(),
-            Some(fixture.path().join(".herd").join("mlx-venv"))
+            Some(fixture.path().join(".ion-llm").join("mlx-venv"))
         );
         assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
         assert!(resolve_venv_dir(None, None).unwrap().is_none());
@@ -370,7 +370,7 @@ mod tests {
     fn the_default_environment_is_ions_then_the_legacy_one() {
         let fixture = TempDir::new("mlx-venv-order");
         let home = fixture.path();
-        let ion = home.join(".herd").join("mlx-venv");
+        let ion = home.join(".ion-llm").join("mlx-venv");
         let legacy = home.join("traveller-referee-env");
         let python = |dir: &Path| {
             fs::create_dir_all(dir.join("bin")).unwrap();

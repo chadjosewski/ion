@@ -19,11 +19,11 @@ export function formatError(e: unknown, fallback: string): string {
 export const errorText = formatError;
 
 /** The prefixes Rust's IonError puts before a message. */
-export const HERD_ERROR_PREFIXES = ["system detection failed: ", "server request failed: ", "io error: ", "tauri error: "];
+export const ION_ERROR_PREFIXES = ["system detection failed: ", "server request failed: ", "io error: ", "tauri error: "];
 
 /** `errorText` without a leading IonError prefix, for a message written to be shown as it is. */
 export function ionErrorDetail(e: unknown, fallback: string): string {
   const text = formatError(e, fallback);
-  const prefix = HERD_ERROR_PREFIXES.find((p) => text.startsWith(p));
+  const prefix = ION_ERROR_PREFIXES.find((p) => text.startsWith(p));
   return prefix ? text.slice(prefix.length) : text;
 }

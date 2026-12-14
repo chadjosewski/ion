@@ -374,7 +374,7 @@ pub(crate) mod windows {
         };
 
         const FIXTURE: &str = "process::windows::tests::job_child_fixture";
-        const ROLE: &str = "HERD_PROCESS_TEST_ROLE";
+        const ROLE: &str = "ION_PROCESS_TEST_ROLE";
 
         fn fixture(role: &str) -> std::process::Command {
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
@@ -397,7 +397,7 @@ pub(crate) mod windows {
                 "console" => {
                     // SAFETY: GetConsoleWindow takes no pointers or owned handles.
                     println!(
-                        "HERD_CONSOLE_HIDDEN={}",
+                        "ION_CONSOLE_HIDDEN={}",
                         unsafe { GetConsoleWindow() }.is_null()
                     );
                 }
@@ -408,7 +408,7 @@ pub(crate) mod windows {
                     let mut cmd = fixture("wait");
                     cmd.stdin(Stdio::null()).stdout(Stdio::null());
                     let mut leaf = cmd.spawn().unwrap();
-                    println!("HERD_LEAF={}", leaf.id());
+                    println!("ION_LEAF={}", leaf.id());
                     std::io::stdout().flush().unwrap();
                     leaf.wait().unwrap();
                 }
@@ -425,7 +425,7 @@ pub(crate) mod windows {
                         } else {
                             cmd.kill_on_drop(true).spawn().unwrap()
                         };
-                        println!("HERD_ENGINE={}", engine.id().unwrap());
+                        println!("ION_ENGINE={}", engine.id().unwrap());
                         std::io::stdout().flush().unwrap();
                         engine.wait().await.unwrap();
                     });
@@ -488,7 +488,7 @@ pub(crate) mod windows {
             let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
             let leaf_pid = tokio::time::timeout(Duration::from_secs(10), async {
                 while let Some(line) = lines.next_line().await.unwrap() {
-                    if let Some(pid) = line.strip_prefix("HERD_LEAF=") {
+                    if let Some(pid) = line.strip_prefix("ION_LEAF=") {
                         return pid.parse::<u32>().unwrap();
                     }
                 }
@@ -582,7 +582,7 @@ pub(crate) mod windows {
                     WAIT_TIMEOUT
                 );
                 let blocked = spawn_assigned(
-                    Command::new("herd-test-no-such-binary"),
+                    Command::new("ion-llm-test-no-such-binary"),
                     |_| panic!("a blocked Start must never reach assignment"),
                     &mut failed,
                 )
@@ -656,7 +656,7 @@ pub(crate) mod windows {
                 let mut lines = BufReader::new(supervisor.stdout.take().unwrap()).lines();
                 let engine_pid = tokio::time::timeout(Duration::from_secs(10), async {
                     while let Some(line) = lines.next_line().await.unwrap() {
-                        if let Some(pid) = line.strip_prefix("HERD_ENGINE=") {
+                        if let Some(pid) = line.strip_prefix("ION_ENGINE=") {
                             return pid.parse::<u32>().unwrap();
                         }
                     }
@@ -709,7 +709,7 @@ pub(crate) mod windows {
         async fn hidden_tokio_child_has_no_console() {
             let output = Command::from(fixture("console")).output().await.unwrap();
             assert!(output.status.success());
-            assert!(String::from_utf8_lossy(&output.stdout).contains("HERD_CONSOLE_HIDDEN=true"));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("ION_CONSOLE_HIDDEN=true"));
         }
 
         #[test]
@@ -723,7 +723,7 @@ pub(crate) mod windows {
                     .unwrap()
                     .unwrap();
             assert!(output.status.success());
-            assert!(String::from_utf8_lossy(&output.stdout).contains("HERD_CONSOLE_HIDDEN=true"));
+            assert!(String::from_utf8_lossy(&output.stdout).contains("ION_CONSOLE_HIDDEN=true"));
             let began = std::time::Instant::now();
             assert!(crate::commands::system::run_with_timeout(
                 &mut fixture("wait"),
@@ -815,7 +815,7 @@ pub(crate) mod linux_spawner {
         }
         let (tx, rx) = mpsc::channel::<Job>();
         std::thread::Builder::new()
-            .name("herd-spawner".into())
+            .name("ion-llm-spawner".into())
             .spawn(move || {
                 for (mut cmd, runtime, reply) in rx {
                     // tokio registers the child's pipes and reaper with the

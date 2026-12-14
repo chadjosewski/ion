@@ -157,7 +157,7 @@ pub(crate) fn start_watches(
         );
         let crash = super::crash::capture();
         let started = std::thread::Builder::new()
-            .name("herd-watch".into())
+            .name("ion-llm-watch".into())
             .spawn(move || {
                 let server = ctx.clone();
                 let watched = catch_unwind(AssertUnwindSafe(|| {

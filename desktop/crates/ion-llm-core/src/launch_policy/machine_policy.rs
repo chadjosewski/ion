@@ -115,14 +115,14 @@ pub(crate) fn machine_decision(present: &BTreeSet<String>) -> Option<Decision> {
 /// write there.
 #[cfg(target_os = "macos")]
 pub(crate) fn policy_path() -> Result<PathBuf, String> {
-    Ok(Path::new("/Library/Application Support/Herd").join(POLICY_FILE))
+    Ok(Path::new("/Library/Application Support/Ion").join(POLICY_FILE))
 }
 
 /// Where this computer's launch policy file lives. Only administrators can
 /// write there.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn policy_path() -> Result<PathBuf, String> {
-    Ok(Path::new("/etc/herd").join(POLICY_FILE))
+    Ok(Path::new("/etc/ion-llm").join(POLICY_FILE))
 }
 
 /// Where this computer's launch policy file lives: `Herd` in the Program
@@ -133,7 +133,7 @@ pub(crate) fn policy_path() -> Result<PathBuf, String> {
 /// maintainer checks it on Windows before release.
 #[cfg(windows)]
 pub(crate) fn policy_path() -> Result<PathBuf, String> {
-    windows::program_files().map(|folder| folder.join("Herd").join(POLICY_FILE))
+    windows::program_files().map(|folder| folder.join("Ion").join(POLICY_FILE))
 }
 
 /// Reads the policy file at `path`: the file and every folder above it must
@@ -421,13 +421,13 @@ mod tests {
         let untrusted = decision_for(
             Err("the file is writable by other accounts".into()),
             &present,
-            "/etc/herd/required-extensions.json",
+            "/etc/ion-llm/required-extensions.json",
         )
         .unwrap();
         assert!(
             untrusted.headline.contains("cannot be used")
                 && untrusted.findings[0].value.as_deref()
-                    == Some("/etc/herd/required-extensions.json")
+                    == Some("/etc/ion-llm/required-extensions.json")
         );
     }
     #[cfg(unix)]
@@ -437,7 +437,7 @@ mod tests {
         let dir = TempDir::new("machine-policy");
         let (root, owner) = (dir.path(), unsafe { libc::geteuid() });
         // Two folders between the file and stop_at, so the walk must go past the first.
-        let (above, folder) = (root.join("a"), root.join("a").join("herd"));
+        let (above, folder) = (root.join("a"), root.join("a").join("ion-llm"));
         let file = folder.join(POLICY_FILE);
         let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
         mode(root, 0o755);
@@ -635,7 +635,7 @@ mod tests {
             machine_policy: Some(refusing),
             ..Extensions::none()
         };
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         let d = crate::commands::server::check_config(&ext, &root, config, Purpose::Check, None)
             .await
             .unwrap();
@@ -656,7 +656,7 @@ mod tests {
             machine_policy: Some(refusing),
             ..Extensions::none()
         };
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         let request = Request {
             config: config.clone(),
             purpose: Purpose::Start,
@@ -693,7 +693,7 @@ mod tests {
     #[tokio::test]
     async fn a_policy_check_that_panics_or_does_not_finish_refuses() {
         use crate::launch_policy::pipeline::{admit_by, Request, Verdict};
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         let request = Request {
             config,
             purpose: Purpose::Start,
@@ -774,7 +774,7 @@ mod tests {
             ext.problems.len() == 1 && requires_example_policy(&ext.extension_ids()).is_some(),
             "both problems are present"
         );
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/no-such/model.gguf", "host": "127.0.0.1", "port": 1})).unwrap();
         let request = Request {
             config: config.clone(),
             purpose: Purpose::Start,
@@ -872,9 +872,9 @@ mod tests {
     #[test]
     fn the_policy_file_lives_where_only_administrators_write() {
         let expected = if cfg!(target_os = "macos") {
-            "/Library/Application Support/Herd/required-extensions.json"
+            "/Library/Application Support/Ion/required-extensions.json"
         } else {
-            "/etc/herd/required-extensions.json"
+            "/etc/ion-llm/required-extensions.json"
         };
         assert_eq!(policy_path().unwrap(), Path::new(expected));
     }

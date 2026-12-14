@@ -18,10 +18,10 @@ connect to it directly. Every setting and file mentioned here is described in
 
    | Platform | File |
    | --- | --- |
-   | Windows 10 or 11, x64 | `Herd_<version>_x64-setup.exe` |
-   | macOS, Apple Silicon | `Herd_<version>_aarch64.dmg` |
-   | Fedora and other rpm distributions, x86_64 | `Herd-<version>-1.x86_64.rpm` |
-   | Debian, Ubuntu and other deb distributions, x86_64 | `Herd_<version>_amd64.deb` |
+   | Windows 10 or 11, x64 | `Ion_<version>_x64-setup.exe` |
+   | macOS, Apple Silicon | `Ion_<version>_aarch64.dmg` |
+   | Fedora and other rpm distributions, x86_64 | `Ion-<version>-1.x86_64.rpm` |
+   | Debian, Ubuntu and other deb distributions, x86_64 | `Ion_<version>_amd64.deb` |
 
 2. Check the download against the sums file. Each command prints the
    installer's name followed by `OK`, or a mismatch; do not install a file
@@ -33,7 +33,7 @@ connect to it directly. Every setting and file mentioned here is described in
    - Windows PowerShell, in that folder:
 
      ```powershell
-     $file = Get-Item .\Herd_*_x64-setup.exe
+     $file = Get-Item .\Ion_*_x64-setup.exe
      $expected = (Select-String -Path .\SHA256SUMS.txt -Pattern $file.Name -SimpleMatch).Line.Split(' ')[0]
      if ((Get-FileHash $file -Algorithm SHA256).Hash -eq $expected) { "$($file.Name): OK" } else { "$($file.Name): MISMATCH" }
      ```
@@ -48,14 +48,14 @@ Herd for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
 
 ### Install
 
-1. Run `Herd_<version>_x64-setup.exe`. The installer is not code-signed, so
+1. Run `Ion_<version>_x64-setup.exe`. The installer is not code-signed, so
    Windows SmartScreen may show **Windows protected your PC**. Choose
-   **More info**, check that the app is `Herd_<version>_x64-setup.exe`, then
+   **More info**, check that the app is `Ion_<version>_x64-setup.exe`, then
    choose **Run anyway**. Smart App Control or a company policy can block
    unsigned installers outright; Herd cannot be installed on such a machine
    until signed releases are available.
 2. The installer installs for your account only, into
-   `%LOCALAPPDATA%\Herd`, and needs no administrator rights, so no
+   `%LOCALAPPDATA%\Ion`, and needs no administrator rights, so no
    elevation (UAC) prompt is expected.
 3. Accept the license, keep the default folder, and finish. Start Herd from
    the Start menu.
@@ -77,7 +77,7 @@ Herd is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
    | `cudart-llama-bin-win-cuda-13.4-x64.zip` | `738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668` |
 
 2. Extract both archives into the same folder:
-   `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
+   `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
    `llama-server.exe` must be directly in that folder. Herd finds it there
    without any setting.
 3. Install a current NVIDIA driver that supports CUDA 13.
@@ -85,7 +85,7 @@ Herd is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
 ### Engine API key
 
 On Windows, Herd creates the engine API key itself the first time it starts
-a server: `%LOCALAPPDATA%\com.herd.app\engine.key`, readable only by your
+a server: `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, readable only by your
 account. Herd passes it to every llama-server it starts, so every request to
 the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
 running card puts the key on the clipboard for a client or the browser chat.
@@ -100,11 +100,11 @@ copies the same key into the gateway.
    [Hugging Face access](#hugging-face-access)), select it and choose
    **Start server**. Wait until the top card shows the server running.
 3. Send one request from PowerShell, with the key from
-   `%LOCALAPPDATA%\com.herd.app\engine.key`:
+   `%LOCALAPPDATA%\com.ion-llm.app\engine.key`:
 
    ```powershell
    '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}' | Set-Content -Encoding ascii body.json
-   $key = (Get-Content "$env:LOCALAPPDATA\com.herd.app\engine.key" -Raw).Trim()
+   $key = (Get-Content "$env:LOCALAPPDATA\com.ion-llm.app\engine.key" -Raw).Trim()
    curl.exe -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $key" -d "@body.json"
    ```
 
@@ -113,7 +113,7 @@ copies the same key into the gateway.
 ### Autostart
 
 **Settings → Auto-start on login → Install** registers the task
-`Herd Server (<your user name>)`, which serves your sign-in default setup
+`Ion Server (<your user name>)`, which serves your sign-in default setup
 without opening a window. See [Windows autostart and installation](windows-autostart.md).
 
 ### Upgrade
@@ -137,22 +137,22 @@ another folder, install autostart again in Settings.
    removed. If you cancel when it says Herd is running, Herd and its task
    stay, and the task's server starts again at the next sign-in.
 3. The uninstaller offers to delete application data. That box removes only
-   the window's WebView2 data (`%APPDATA%\io.github.cjosewski.herd` and
-   `%LOCALAPPDATA%\io.github.cjosewski.herd`), never Herd's own data.
+   the window's WebView2 data (`%APPDATA%\io.github.cjosewski.ion-llm` and
+   `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never Herd's own data.
 
 Uninstalling leaves these, so a reinstall finds your setup again:
 
 | What | Where |
 | --- | --- |
-| Settings, presets, the path locator and lock files | `%APPDATA%\com.herd.app` |
-| Engine, engine API key, autostart record and saved task definition, logs | `%LOCALAPPDATA%\com.herd.app` |
+| Settings, presets, the path locator and lock files | `%APPDATA%\com.ion-llm.app` |
+| Engine, engine API key, autostart record and saved task definition, logs | `%LOCALAPPDATA%\com.ion-llm.app` |
 | Models | `%USERPROFILE%\models`, or the folder chosen in Settings |
 | Hugging Face token | `%USERPROFILE%\.cache\huggingface\token`, shared with other Hugging Face tools |
 
 To remove them, after uninstalling, in PowerShell:
 
 ```powershell
-Remove-Item -Recurse -Force "$env:APPDATA\com.herd.app", "$env:LOCALAPPDATA\com.herd.app"
+Remove-Item -Recurse -Force "$env:APPDATA\com.ion-llm.app", "$env:LOCALAPPDATA\com.ion-llm.app"
 ```
 
 Delete the models folder and the token file separately, and only if no other
@@ -166,7 +166,7 @@ Macs are not supported.
 
 ### Install
 
-1. Open `Herd_<version>_aarch64.dmg`. macOS first shows Herd's license
+1. Open `Ion_<version>_aarch64.dmg`. macOS first shows Herd's license
    agreement; choose **Agree**. Then drag **Herd** to **Applications**.
 2. Open Herd from Applications. The app is signed ad hoc, not by an
    identified developer, and not notarized, so macOS refuses the first open
@@ -189,15 +189,15 @@ MLX runs from a Python virtual environment that you create once.
    smoke test records (v0.1.0: `mlx-lm` 0.31.2 with `mlx` 0.31.1):
 
    ```bash
-   python3 -m venv ~/.herd/mlx-venv
-   ~/.herd/mlx-venv/bin/python -m pip install 'mlx-lm==0.31.2' 'mlx==0.31.1'
+   python3 -m venv ~/.ion-llm/mlx-venv
+   ~/.ion-llm/mlx-venv/bin/python -m pip install 'mlx-lm==0.31.2' 'mlx==0.31.1'
    ```
 
    Pin `mlx` too: on its own, `mlx-lm==0.31.2` installs the newest `mlx`
    (0.32.5 at the time of writing), and with it every chat request fails with
    "There is no Stream(gpu, 0) in current thread" and never answers.
 
-3. Herd uses `~/.herd/mlx-venv` while **Settings → Paths → Python venv
+3. Herd uses `~/.ion-llm/mlx-venv` while **Settings → Paths → Python venv
    folder** is empty, so leave it empty. If you created the environment
    elsewhere, enter its absolute path there (the field does not expand `~`)
    and choose **Save paths**.
@@ -219,7 +219,7 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 ### Autostart
 
 **Settings → Auto-start on login → Install** writes the LaunchAgent
-`~/Library/LaunchAgents/com.herd.app.plist`.
+`~/Library/LaunchAgents/com.ion-llm.app.plist`.
 
 ### Uninstall
 
@@ -232,13 +232,13 @@ Deleting the app leaves:
 
 | What | Where |
 | --- | --- |
-| Settings, presets, the path locator, lock files, autostart log | `~/Library/Application Support/com.herd.app` |
-| Herd's log | `~/Library/Logs/com.herd.app` |
-| The window's web data | `~/Library/WebKit/io.github.cjosewski.herd`, `~/Library/Caches/io.github.cjosewski.herd` |
-| MLX environment | `~/.herd/mlx-venv`, or the folder you chose |
+| Settings, presets, the path locator, lock files, autostart log | `~/Library/Application Support/com.ion-llm.app` |
+| Herd's log | `~/Library/Logs/com.ion-llm.app` |
+| The window's web data | `~/Library/WebKit/io.github.cjosewski.ion-llm`, `~/Library/Caches/io.github.cjosewski.ion-llm` |
+| MLX environment | `~/.ion-llm/mlx-venv`, or the folder you chose |
 | Models and the Hugging Face token | `~/models` and `~/.cache/huggingface/token` |
 
-To remove Herd's own data: `rm -rf ~/Library/Application\ Support/com.herd.app ~/Library/Logs/com.herd.app ~/Library/WebKit/io.github.cjosewski.herd ~/Library/Caches/io.github.cjosewski.herd`.
+To remove Herd's own data: `rm -rf ~/Library/Application\ Support/com.ion-llm.app ~/Library/Logs/com.ion-llm.app ~/Library/WebKit/io.github.cjosewski.ion-llm ~/Library/Caches/io.github.cjosewski.ion-llm`.
 Remove the environment, models and token separately if nothing else uses them.
 
 ## Linux
@@ -252,11 +252,11 @@ test.
 Installing a package needs administrator rights; Herd itself runs as your
 user.
 
-- Fedora: `sudo dnf install ./Herd-<version>-1.x86_64.rpm`
-- Debian and Ubuntu: `sudo apt install ./Herd_<version>_amd64.deb`
+- Fedora: `sudo dnf install ./Ion-<version>-1.x86_64.rpm`
+- Debian and Ubuntu: `sudo apt install ./Ion_<version>_amd64.deb`
 
 The package manager installs the WebKitGTK and GTK libraries Herd needs.
-Start Herd from the applications menu or with `herd`.
+Start Herd from the applications menu or with `ion-llm`.
 
 ### Engine: llama.cpp b12110 with Vulkan
 
@@ -289,8 +289,8 @@ find on `PATH` first. Point Herd at your build: in **Settings → Paths**, set
 ### Engine API key
 
 On Linux, Herd creates the engine API key itself the first time it starts
-a server: `engine.key` in its local data folder (`~/.local/share/com.herd.app`,
-or `$XDG_DATA_HOME/com.herd.app`), readable only by your account. Herd passes
+a server: `engine.key` in its local data folder (`~/.local/share/com.ion-llm.app`,
+or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. Herd passes
 it to every llama-server it starts with `--api-key-file`, so every request to
 the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
 running card puts the key on the clipboard for a client or the browser chat.
@@ -308,34 +308,34 @@ Settings') replaces Herd's key. If the AIA gateway fronts this machine,
 
    ```bash
    curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
-     -H "Authorization: Bearer $(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.herd.app/engine.key")" \
+     -H "Authorization: Bearer $(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.ion-llm.app/engine.key")" \
      -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
    ```
 
 ### Autostart
 
 **Settings → Auto-start on login → Install** writes the systemd user unit
-`~/.config/systemd/user/herd-server.service`.
+`~/.config/systemd/user/ion-llm.service`.
 
 ### Uninstall
 
 1. In Herd, choose **Settings → Auto-start on login → Remove** if autostart
    is installed. Removing the package does not remove the user unit.
 2. Quit Herd (the engine stops with it), then remove the package:
-   - Fedora: `sudo dnf remove "$(rpm -qf --qf '%{NAME}' /usr/bin/herd)"`
-   - Debian and Ubuntu: `sudo apt remove "$(dpkg -S /usr/bin/herd | cut -d: -f1)"`
+   - Fedora: `sudo dnf remove "$(rpm -qf --qf '%{NAME}' /usr/bin/ion-llm)"`
+   - Debian and Ubuntu: `sudo apt remove "$(dpkg -S /usr/bin/ion-llm | cut -d: -f1)"`
 
 Removing the package leaves:
 
 | What | Where |
 | --- | --- |
-| Settings, presets, the path locator and lock files | `~/.config/com.herd.app` (or `$XDG_CONFIG_HOME/com.herd.app`) |
-| Engine key, autostart record and other local data | `~/.local/share/com.herd.app` (or `$XDG_DATA_HOME/com.herd.app`) |
-| Herd's log | `~/.local/state/com.herd.app/logs` (or `$XDG_STATE_HOME/com.herd.app/logs`) |
-| The window's web data | `~/.local/share/io.github.cjosewski.herd`, `~/.cache/io.github.cjosewski.herd` |
+| Settings, presets, the path locator and lock files | `~/.config/com.ion-llm.app` (or `$XDG_CONFIG_HOME/com.ion-llm.app`) |
+| Engine key, autostart record and other local data | `~/.local/share/com.ion-llm.app` (or `$XDG_DATA_HOME/com.ion-llm.app`) |
+| Herd's log | `~/.local/state/com.ion-llm.app/logs` (or `$XDG_STATE_HOME/com.ion-llm.app/logs`) |
+| The window's web data | `~/.local/share/io.github.cjosewski.ion-llm`, `~/.cache/io.github.cjosewski.ion-llm` |
 | Engine build, models and the Hugging Face token | `~/llama.cpp`, `~/models`, `~/.cache/huggingface/token` |
 
-To remove Herd's own data: `rm -rf ~/.config/com.herd.app ~/.local/share/com.herd.app ~/.local/state/com.herd.app ~/.local/share/io.github.cjosewski.herd ~/.cache/io.github.cjosewski.herd`.
+To remove Herd's own data: `rm -rf ~/.config/com.ion-llm.app ~/.local/share/com.ion-llm.app ~/.local/state/com.ion-llm.app ~/.local/share/io.github.cjosewski.ion-llm ~/.cache/io.github.cjosewski.ion-llm`.
 
 ## Hugging Face access
 

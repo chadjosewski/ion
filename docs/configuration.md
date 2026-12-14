@@ -12,22 +12,22 @@ keys it does not recognize when it saves `settings.json` or `presets.json`.
 
 ## Where files live
 
-`com.herd.app` is Herd's data folder on every platform. It is independent of
-the app identifier `io.github.cjosewski.herd`, which names only the window's
+`com.ion-llm.app` is Herd's data folder on every platform. It is independent of
+the app identifier `io.github.cjosewski.ion-llm`, which names only the window's
 web data.
 
 | What | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.herd.app/` | `$XDG_CONFIG_HOME/com.herd.app/` (default `~/.config/com.herd.app/`) | `%APPDATA%\com.herd.app\` |
-| Autostart record and local data | `~/Library/Application Support/com.herd.app/` | `$XDG_DATA_HOME/com.herd.app/` (default `~/.local/share/com.herd.app/`) | `%LOCALAPPDATA%\com.herd.app\` (`autostart.json`, `autostart-task.xml`) |
-| Herd's log, `herd.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.herd.app/` | `$XDG_STATE_HOME/com.herd.app/logs/` (default `~/.local/state/com.herd.app/logs/`) | `%LOCALAPPDATA%\com.herd.app\logs\`, beside `autostart.log` |
-| Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.herd.app/engine.key` (default `~/.local/share`), created and passed by Herd | `%LOCALAPPDATA%\com.herd.app\engine.key`, created and passed by Herd |
-| Engines Herd finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.herd.app\engines\llama.cpp\<build>\` |
+| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_CONFIG_HOME/com.ion-llm.app/` (default `~/.config/com.ion-llm.app/`) | `%APPDATA%\com.ion-llm.app\` |
+| Autostart record and local data | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_DATA_HOME/com.ion-llm.app/` (default `~/.local/share/com.ion-llm.app/`) | `%LOCALAPPDATA%\com.ion-llm.app\` (`autostart.json`, `autostart-task.xml`) |
+| Herd's log, `ion-llm.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.ion-llm.app/` | `$XDG_STATE_HOME/com.ion-llm.app/logs/` (default `~/.local/state/com.ion-llm.app/logs/`) | `%LOCALAPPDATA%\com.ion-llm.app\logs\`, beside `autostart.log` |
+| Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.ion-llm.app/engine.key` (default `~/.local/share`), created and passed by Herd | `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, created and passed by Herd |
+| Engines Herd finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\<build>\` |
 | Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
-| MLX environment | the Python venv folder in Settings, else `~/.herd/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
-| Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.herd.app/policy-stop.json` | `$XDG_DATA_HOME/com.herd.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.herd.app\policy-stop.json` |
-| Launch policy file, writable only by administrators | `/Library/Application Support/Herd/required-extensions.json` | `/etc/herd/required-extensions.json` | `%ProgramFiles%\Herd\required-extensions.json` |
+| MLX environment | the Python venv folder in Settings, else `~/.ion-llm/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
+| Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.ion-llm.app/policy-stop.json` | `$XDG_DATA_HOME/com.ion-llm.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.ion-llm.app\policy-stop.json` |
+| Launch policy file, writable only by administrators | `/Library/Application Support/Ion/required-extensions.json` | `/etc/ion-llm/required-extensions.json` | `%ProgramFiles%\Ion\required-extensions.json` |
 
 The Settings page shows the resolved paths. `settings.json` and `presets.json`
 can be moved (**Settings → Paths**); `paths.json`, the lock files and the
@@ -43,7 +43,7 @@ looks for the other files.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `models_dir` | string, absolute path | The models folder: discovery, downloads and deletion use it. |
-| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.herd/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
+| `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.ion-llm/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
 | `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets Herd search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `PATH`, then `~/llama.cpp/build/bin`). |
 | `presets_path` | string, absolute path | Where `presets.json` is. |
 | `settings_path` | string, absolute path | Where `settings.json` is. |
@@ -160,7 +160,7 @@ saved setups.
 
 ## Windows autostart files
 
-`autostart.json` records which setup and which `herd.exe` the sign-in task
+`autostart.json` records which setup and which `ion-llm.exe` the sign-in task
 runs; `autostart-task.xml` is the task definition Herd registered. Herd
 writes both when Settings installs autostart and deletes both when Settings
 removes it. Uninstalling Herd keeps them, so installing Herd again into the

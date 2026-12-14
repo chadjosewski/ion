@@ -485,7 +485,7 @@ fn final_placement_guard_observes_environment_changes_and_legacy_switch() {
 #[tokio::test]
 async fn device_gate_uses_fresh_engine_inventory_before_admission() {
     let path = std::env::temp_dir().join(format!(
-        "herd-device-fixture-{}-{}.{}",
+        "ion-llm-device-fixture-{}-{}.{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -553,7 +553,7 @@ async fn device_gate_uses_fresh_engine_inventory_before_admission() {
 #[tokio::test]
 async fn n_cpu_moe_rechecks_changed_model_metadata_before_admission_and_zero_needs_none() {
     let path = std::env::temp_dir().join(format!(
-        "herd-moe-fixture-{}-{}.gguf",
+        "ion-llm-moe-fixture-{}-{}.gguf",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

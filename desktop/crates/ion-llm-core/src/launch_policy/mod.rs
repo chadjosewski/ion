@@ -41,7 +41,7 @@ pub const SURFACE_VERSION: u32 = 3;
 
 /// The first surface version whose providers see Herd defaults, and whose
 /// advisors may replace them.
-pub(crate) const REPLACES_HERD_DEFAULTS: u32 = 3;
+pub(crate) const REPLACES_ION_DEFAULTS: u32 = 3;
 
 /// How long Herd waits for a provider's answer.
 pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);

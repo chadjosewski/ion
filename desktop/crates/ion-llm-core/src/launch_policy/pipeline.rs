@@ -209,7 +209,7 @@ where
         // be able to shut down without joining an extension's blocked thread.
         let (sent, received) = tokio::sync::oneshot::channel();
         let thread = std::thread::Builder::new()
-            .name("herd-launch-callback".into())
+            .name("ion-llm-launch-callback".into())
             .spawn(move || {
                 let _ = sent.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                     invoke,
@@ -461,8 +461,8 @@ pub(crate) fn merged(
         {
             None => applied.push(proposal),
             Some(earlier) if earlier.values == proposal.values => {
-                if proposal.surface_version < super::REPLACES_HERD_DEFAULTS
-                    && earlier.surface_version >= super::REPLACES_HERD_DEFAULTS
+                if proposal.surface_version < super::REPLACES_ION_DEFAULTS
+                    && earlier.surface_version >= super::REPLACES_ION_DEFAULTS
                 {
                     *earlier = proposal;
                 }

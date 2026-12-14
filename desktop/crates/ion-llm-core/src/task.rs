@@ -20,7 +20,7 @@ pub(crate) fn task_name(username: &str) -> IonResult<String> {
                 .into(),
         ));
     }
-    Ok(format!("Herd Server ({username})"))
+    Ok(format!("Ion Server ({username})"))
 }
 
 fn xml_escape(text: &str) -> IonResult<String> {
@@ -751,7 +751,7 @@ $state=[int]$task.State; $enginePids=$null;
                 task_name: "Herd fixture".into(),
                 preset_id: "preset-1".into(),
                 preset_name: "Fixture".into(),
-                exe_path: r"C:\Herd\herd.exe".into(),
+                exe_path: r"C:\Ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             fs::write(
@@ -765,7 +765,7 @@ $state=[int]$task.State; $enginePids=$null;
             );
             assert_eq!(
                 bound_launcher(&state.data_root).unwrap(),
-                Some(("preset-1".into(), r"C:\Herd\herd.exe".into()))
+                Some(("preset-1".into(), r"C:\Ion\ion-llm.exe".into()))
             );
             assert_eq!(
                 crate::paths::root_tests::files(dir.path()),
@@ -819,7 +819,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
                 preset_name: "Test".into(),
-                exe_path: r"C:\Apps\Herd\herd.exe".into(),
+                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let mut info = TaskInfo {
@@ -847,7 +847,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
                 preset_name: "Test".into(),
-                exe_path: r"C:\Apps\Herd\herd.exe".into(),
+                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let mut info = TaskInfo {
@@ -864,7 +864,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             info.arguments.push_str(" --unexpected");
             assert!(!owned(&info, &binding, &identity));
             info.arguments = launcher_arguments("p1").unwrap();
-            info.command = r"C:\Other\herd.exe".into();
+            info.command = r"C:\Other\ion-llm.exe".into();
             assert!(!owned(&info, &binding, &identity));
             info.command = binding.exe_path.clone();
             info.user_id = "S-1-5-18".into();
@@ -881,7 +881,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
                 preset_name: "Test".into(),
-                exe_path: r"C:\Apps\Herd\herd.exe".into(),
+                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let running = |engine_pids: Option<Vec<u32>>| TaskInfo {
@@ -1068,7 +1068,7 @@ mod tests {
     #[test]
     fn task_xml_has_all_logon_lifetime_settings_and_no_model_arguments() {
         let text = xml(
-            r"C:\Program Files\Herd & Tools\herd.exe",
+            r"C:\Program Files\Ion & Tools\ion-llm.exe",
             "p1",
             "S-1-5-21-1-2-3-1001",
         )
@@ -1086,7 +1086,7 @@ mod tests {
         ] {
             assert!(text.contains(item), "{item}");
         }
-        assert!(text.contains("Herd &amp; Tools"));
+        assert!(text.contains("Ion &amp; Tools"));
         assert!(text.contains("--serve-preset &quot;p1&quot;"));
         assert!(!text.contains("--model"));
         assert!(!text.contains("--api-key"));
@@ -1106,16 +1106,16 @@ mod tests {
     fn task_fields_are_data_and_windows_quotes_cover_trailing_slashes() {
         assert_eq!(
             task_name("Fixture User").unwrap(),
-            "Herd Server (Fixture User)"
+            "Ion Server (Fixture User)"
         );
         assert!(task_name("wrong\\user").is_err());
         assert!(task_name("").is_err());
         assert_eq!(quote_argument("p\"x\\"), "\"p\\\"x\\\\\"");
-        let text = xml("C:\\a<b>\"'&\\herd.exe", "p<&\"x", "S-1-5-21-1").unwrap();
+        let text = xml("C:\\a<b>\"'&\\ion-llm.exe", "p<&\"x", "S-1-5-21-1").unwrap();
         assert!(text.contains("&lt;b&gt;&quot;&apos;&amp;"));
         assert!(text.contains("p&lt;&amp;\\&quot;x"));
-        assert!(xml("C:\\herd.exe\n", "p1", "S-1-5-21-1").is_err());
-        assert!(xml("C:\\herd.exe", "p1", "bad-sid").is_err());
+        assert!(xml("C:\\ion-llm.exe\n", "p1", "S-1-5-21-1").is_err());
+        assert!(xml("C:\\ion-llm.exe", "p1", "bad-sid").is_err());
     }
     fn stop_with(
         signal: IonResult<bool>,

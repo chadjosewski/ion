@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 #[test]
 fn http_fixture() {
-    let Some(dir) = std::env::var_os("HERD_TEST_READY_DIR") else {
+    let Some(dir) = std::env::var_os("ION_TEST_READY_DIR") else {
         return;
     };
     let dir = Path::new(&dir);
@@ -18,7 +18,7 @@ fn http_fixture() {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(10));
     }
-    let port = std::env::var("HERD_TEST_READY_PORT").unwrap();
+    let port = std::env::var("ION_TEST_READY_PORT").unwrap();
     let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
     listener.set_nonblocking(true).unwrap();
     while !dir.join("finish").exists() {
@@ -110,8 +110,8 @@ async fn only_a_healthy_owned_connection_notifies_the_attached_guard() {
         "--exact",
         "launch_policy::lifecycle::tests::readiness::http_fixture",
     ])
-    .env("HERD_TEST_READY_DIR", dir.path())
-    .env("HERD_TEST_READY_PORT", port.to_string());
+    .env("ION_TEST_READY_DIR", dir.path())
+    .env("ION_TEST_READY_PORT", port.to_string());
     let mut view = LaunchView::for_test();
     view.engine = "llamacpp".into();
     view.config.port = port;

@@ -1523,8 +1523,8 @@ mod tests {
             .all(|preset| preset.model_path == r"\\server\models\model.gguf"));
     }
 
-    const WRITER_DIR: &str = "HERD_PRESET_WRITER_DIR";
-    const WRITER_ID: &str = "HERD_PRESET_WRITER_ID";
+    const WRITER_DIR: &str = "ION_PRESET_WRITER_DIR";
+    const WRITER_ID: &str = "ION_PRESET_WRITER_ID";
     const WRITES: usize = 50;
 
     /// The child half of `fr1_two_processes_writing_50_presets_each_lose_none`:
@@ -1645,7 +1645,7 @@ mod tests {
     fn fr11_preset_writes_keep_private_modes_under_permissive_umask() {
         use std::os::unix::fs::PermissionsExt;
 
-        const MARKER: &str = "HERD_TEST_PRESETS_MODE_MARKER";
+        const MARKER: &str = "ION_TEST_PRESETS_MODE_MARKER";
         let Some(marker) = std::env::var_os(MARKER) else {
             let dir = TempDir::new("presets-mode-parent");
             let marker = dir.path().join("child-done");

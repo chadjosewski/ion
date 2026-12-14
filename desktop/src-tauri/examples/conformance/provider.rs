@@ -34,17 +34,14 @@ fn values_visible(launch: &LaunchView) -> bool {
 }
 
 /// Whether the record the provider was given holds a Herd default: never
-/// before surface version 3, and as HERD_CONFORMANCE_HERD_DEFAULT says
+/// before surface version 3, and as ION_CONFORMANCE_ION_DEFAULT says
 /// ("seen" or "unseen") when it is set.
 fn ion_defaults_as_expected(version: u32, record: &LaunchRecord) -> bool {
     let seen = record
         .args
         .iter()
         .any(|group| group.provenance == Provenance::IonDefault);
-    match std::env::var("HERD_CONFORMANCE_HERD_DEFAULT")
-        .ok()
-        .as_deref()
-    {
+    match std::env::var("ION_CONFORMANCE_ION_DEFAULT").ok().as_deref() {
         _ if version < 3 && seen => false,
         Some("seen") => seen,
         Some("unseen") => !seen,
@@ -52,9 +49,9 @@ fn ion_defaults_as_expected(version: u32, record: &LaunchRecord) -> bool {
     }
 }
 
-/// The proposal the "propose" mode makes: HERD_CONFORMANCE_PROPOSAL's words, the option first.
+/// The proposal the "propose" mode makes: ION_CONFORMANCE_PROPOSAL's words, the option first.
 fn proposals() -> Vec<Proposal> {
-    let words = std::env::var("HERD_CONFORMANCE_PROPOSAL").expect("fixture proposal");
+    let words = std::env::var("ION_CONFORMANCE_PROPOSAL").expect("fixture proposal");
     let mut words = words.split_whitespace().map(String::from);
     let option = words.next().expect("fixture proposal option");
     vec![Proposal::new(
@@ -82,10 +79,10 @@ impl Admission for Conformance {
     "panic-record-failure" => {
         // This executable is a fixture. Refuse any destination outside the
         // harness-created temporary home rather than modifying a user path.
-        let pidfile = std::path::PathBuf::from(std::env::var_os("HERD_FAKE_ENGINE_PID").expect("fixture pid path"));
+        let pidfile = std::path::PathBuf::from(std::env::var_os("ION_FAKE_ENGINE_PID").expect("fixture pid path"));
         let task_home = pidfile.parent().unwrap().canonicalize().unwrap();
-        assert!(task_home.file_name().unwrap().to_string_lossy().starts_with("herd-policy-conformance-"));
-        let destination = std::path::PathBuf::from(std::env::var_os("HERD_CONFORMANCE_BLOCK_STOP_PATH").expect("fixture stop path"));
+        assert!(task_home.file_name().unwrap().to_string_lossy().starts_with("ion-llm-policy-conformance-"));
+        let destination = std::path::PathBuf::from(std::env::var_os("ION_CONFORMANCE_BLOCK_STOP_PATH").expect("fixture stop path"));
         assert_eq!(destination.file_name().unwrap(), "policy-stop.json");
         assert!(destination.parent().unwrap().canonicalize().unwrap().starts_with(&task_home));
         std::fs::create_dir(destination).unwrap();
@@ -143,9 +140,9 @@ impl RuntimeWatch for Conformance {
     }
 }
 
-/// Runs the launcher with the providers HERD_CONFORMANCE names, each declaring `version`.
+/// Runs the launcher with the providers ION_CONFORMANCE names, each declaring `version`.
 pub fn run(version: u32) {
-    let mode = std::env::var("HERD_CONFORMANCE").unwrap_or_default();
+    let mode = std::env::var("ION_CONFORMANCE").unwrap_or_default();
     if mode == "none" {
         return ion_llm_lib::run_with(ion_llm_lib::Extensions::none());
     }

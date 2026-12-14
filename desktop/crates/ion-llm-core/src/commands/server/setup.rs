@@ -372,7 +372,7 @@ mod tests {
         let slot = Mutex::new(ServerSlot::default());
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
-        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/herd-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({"model_path": "/ion-llm-test/x.gguf", "host": "127.0.0.1", "port": port})).unwrap();
         assert!(
             setup
                 .refusal(&root, &config, &slot, None)

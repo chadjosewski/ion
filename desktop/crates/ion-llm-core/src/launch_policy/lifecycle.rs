@@ -263,7 +263,7 @@ impl Guards {
                 // Establish the finalization thread before the extension acquires
                 // anything. Dropping an unreturned guard only sends to this thread.
                 std::thread::Builder::new()
-                    .name("herd-launch-finish".into())
+                    .name("ion-llm-launch-finish".into())
                     .spawn(move || {
                         if let Ok((guard, end)) = receiver.recv() {
                             let _ = catch_unwind(AssertUnwindSafe(|| {

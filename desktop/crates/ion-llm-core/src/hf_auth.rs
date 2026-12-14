@@ -180,7 +180,10 @@ fn write_private_with_cleanup(
     let mut created = None;
     for _ in 0..16 {
         let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(".herd-token-{}-{sequence}.tmp", std::process::id()));
+        let temp = parent.join(format!(
+            ".ion-llm-token-{}-{sequence}.tmp",
+            std::process::id()
+        ));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

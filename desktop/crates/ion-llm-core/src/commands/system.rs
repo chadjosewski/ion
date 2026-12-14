@@ -1066,7 +1066,7 @@ GPU1:
             .is_none());
         assert!(started.elapsed() < Duration::from_secs(10));
 
-        let mut cmd = Command::new("herd-test-no-such-binary");
+        let mut cmd = Command::new("ion-llm-test-no-such-binary");
         let err = run_with_timeout(&mut cmd, Duration::from_secs(1)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }

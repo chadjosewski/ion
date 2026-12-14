@@ -179,8 +179,8 @@ const DISK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The manifest in a folder Herd's llama.cpp downloads write into (see
 /// `Manifest`), and the temporary file it is saved through.
-const MANIFEST: &str = ".herd-download.json";
-const MANIFEST_TMP: &str = ".herd-download.json.tmp";
+const MANIFEST: &str = ".ion-llm-download.json";
+const MANIFEST_TMP: &str = ".ion-llm-download.json.tmp";
 
 /// Every file a llama.cpp download wrote into its `owner__name` folder, by
 /// repo path (`<path>.part` while it is still downloading), with the repo
@@ -993,7 +993,7 @@ fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
 }
 
 /// Remove every file in `files` or none of them. Each is first renamed to a
-/// `.herd-delete` name beside it, which needs the same folder permissions as
+/// `.ion-llm-delete` name beside it, which needs the same folder permissions as
 /// removing it. If a rename fails, restore already staged files and report
 /// any that need manual recovery.
 fn remove_all_or_nothing(
@@ -1002,7 +1002,7 @@ fn remove_all_or_nothing(
 ) -> IonResult<()> {
     let mut staged: Vec<(&PathBuf, PathBuf)> = Vec::new();
     for file in files {
-        let tmp = with_suffix(file, ".herd-delete");
+        let tmp = with_suffix(file, ".ion-llm-delete");
         if let Err(e) = rename(file, &tmp) {
             let mut stuck = Vec::new();
             for (orig, tmp) in staged.iter().rev() {
@@ -2426,7 +2426,7 @@ pub(crate) mod test_dirs {
                 .map(|d| d.subsec_nanos())
                 .unwrap_or(0);
             let dir = std::env::temp_dir().join(format!(
-                "herd-test-{tag}-{}-{}-{nanos}",
+                "ion-llm-test-{tag}-{}-{}-{nanos}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -2511,7 +2511,7 @@ mod tests {
         let dir = TempDir::new("delete-incomplete-rollback");
         let first = dir.path().join("first.gguf");
         let busy = dir.path().join("busy.gguf");
-        let staged = with_suffix(&first, ".herd-delete");
+        let staged = with_suffix(&first, ".ion-llm-delete");
         write_file(&first, 1);
         write_file(&busy, 1);
         let error = remove_all_or_nothing(&[first.clone(), busy.clone()], |from, to| {
@@ -4297,7 +4297,7 @@ mod tests {
             write_file(&repo.join("M-00001-of-00002.gguf"), 4);
             write_file(&repo.join("M-00002-of-00002.gguf"), 4);
             // A folder in the way of the second shard's staging name.
-            write_file(&repo.join("M-00002-of-00002.gguf.herd-delete/keep"), 1);
+            write_file(&repo.join("M-00002-of-00002.gguf.ion-llm-delete/keep"), 1);
             let err = delete(&models, &repo.join("M-00001-of-00002.gguf"))
                 .unwrap_err()
                 .to_string();
@@ -4305,7 +4305,7 @@ mod tests {
             assert!(err.contains("Nothing was deleted"), "{err}");
             assert!(repo.join("M-00001-of-00002.gguf").exists());
             assert!(repo.join("M-00002-of-00002.gguf").exists());
-            assert!(!repo.join("M-00001-of-00002.gguf.herd-delete").exists());
+            assert!(!repo.join("M-00001-of-00002.gguf.ion-llm-delete").exists());
         }
 
         /// The verifier's case: a Herd folder from before manifests, with the
