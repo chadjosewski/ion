@@ -9,5 +9,7 @@ desktop/crates/ion-llm-core/native/draft-vocab/LICENSE.llama.cpp text eol=lf
 desktop/golden/** eol=lf
 # scripts/notices is a bash script, which a CRLF checkout would break.
 scripts/notices text eol=lf
+# Linux desktop-entry templates are packaged as-is; CR would end up in each value.
+desktop/src-tauri/linux/*.desktop text eol=lf
 # The VS Code workspace file keeps CRLF, matching the maintainer's local copy.
 ion.code-workspace text eol=crlf

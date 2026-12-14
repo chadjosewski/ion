@@ -6,9 +6,13 @@ installed before the upgrade, following [docs/install.md](../../install.md#windo
 For v0.1.0, the first Ion release, there is no previous Ion release. The
 workstation may still have a Herd build: in it choose Settings → Auto-start on
 login → Remove, uninstall Herd, and check that
-`schtasks /query /tn "Herd Server (<USERNAME>)"` exits 1. Then install an Ion
-build from `main` (record its CI run in the table) and install autostart in
-it; that build is the previous Ion build.
+`schtasks /query /tn "Herd Server (<USERNAME>)"` exits 1. Then build an Ion
+installer from a named `main` commit (`npm run tauri build` in `desktop/`; CI
+builds no installer), install it and install autostart in it; that build is
+the previous Ion build, and its commit goes in the "Previous Ion build" row.
+It is also version 0.1.0: steps 1 and 4 both read 0.1.0, and the reinstall
+page in step 3 is the same-version page, so record that page and the choice
+taken.
 
 | Field | Value |
 | --- | --- |
