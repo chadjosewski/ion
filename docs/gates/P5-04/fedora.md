@@ -16,13 +16,13 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 1. Download and verify
 
-- [ ] Downloaded `Ion-<version>-1.x86_64.rpm` and `SHA256SUMS.txt` from the release page
+- [ ] Downloaded `ion-llm-<version>-1.x86_64.rpm` and `SHA256SUMS.txt` from the release page
 - [ ] `sha256sum --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
-- [ ] `rpm -qpR Ion-<version>-1.x86_64.rpm` dependencies, all resolvable on this release: ______ (SDD-02 R-02.9)
+- [ ] `rpm -qpR ion-llm-<version>-1.x86_64.rpm` dependencies, all resolvable on this release: ______ (SDD-02 R-02.9)
 
 ## 2. Install
 
-- [ ] `sudo dnf install ./Ion-<version>-1.x86_64.rpm` output summary: ______
+- [ ] `sudo dnf install ./ion-llm-<version>-1.x86_64.rpm` output summary: ______
 - [ ] Elevation prompts (list each, or "none"): ______ (expect only the `sudo` for the package)
 - [ ] `rpm -qf --qf '%{NAME}\n' /usr/bin/ion-llm` prints the package name: ______
 - [ ] `THIRD-PARTY-NOTICES.md` installed (`rpm -ql <package> | grep THIRD-PARTY`): ______

@@ -1,6 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ion-llm",
   "bundle": {
-    "targets": ["deb", "rpm"]
+    "targets": ["deb", "rpm"],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "linux/ion-llm.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "linux/ion-llm.desktop"
+      }
+    }
   }
 }

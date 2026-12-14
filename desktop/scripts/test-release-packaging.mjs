@@ -42,6 +42,16 @@ assert.equal(macos.bundle.macOS.signingIdentity, "-", "macOS builds are ad-hoc s
 assert.equal(macos.bundle.macOS.minimumSystemVersion, "11.0");
 const linux = json("tauri.linux.conf.json");
 assert.deepEqual(linux.bundle.targets, ["deb", "rpm"]);
+// Tauri names the deb and rpm package after productName; the Linux file sets
+// ion-llm, so the package is not "ion" (Ubuntu 22.04 has an unrelated ion),
+// and the desktop template keeps the menu entry's name "Ion".
+assert.equal(linux.productName, "ion-llm");
+for (const pkg of ["deb", "rpm"]) {
+  assert.equal(linux.bundle.linux[pkg].desktopTemplate, "linux/ion-llm.desktop");
+}
+const desktopEntry = read(desktop, "src-tauri", "linux", "ion-llm.desktop");
+assert.match(desktopEntry, /^Name=Ion$/m);
+assert.match(desktopEntry, /^Exec=\{\{exec\}\}$/m);
 
 // The hooks and task.rs agree on the task name, the saved files and folder,
 // and the escaping of the executable path in the saved definition.

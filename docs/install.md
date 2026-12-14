@@ -20,8 +20,8 @@ connect to it directly. Every setting and file mentioned here is described in
    | --- | --- |
    | Windows 10 or 11, x64 | `Ion_<version>_x64-setup.exe` |
    | macOS, Apple Silicon | `Ion_<version>_aarch64.dmg` |
-   | Fedora and other rpm distributions, x86_64 | `Ion-<version>-1.x86_64.rpm` |
-   | Debian, Ubuntu and other deb distributions, x86_64 | `Ion_<version>_amd64.deb` |
+   | Fedora and other rpm distributions, x86_64 | `ion-llm-<version>-1.x86_64.rpm` |
+   | Debian, Ubuntu and other deb distributions, x86_64 | `ion-llm_<version>_amd64.deb` |
 
 2. Check the download against the sums file. Each command prints the
    installer's name followed by `OK`, or a mismatch; do not install a file
@@ -252,8 +252,8 @@ test.
 Installing a package needs administrator rights; Ion itself runs as your
 user.
 
-- Fedora: `sudo dnf install ./Ion-<version>-1.x86_64.rpm`
-- Debian and Ubuntu: `sudo apt install ./Ion_<version>_amd64.deb`
+- Fedora: `sudo dnf install ./ion-llm-<version>-1.x86_64.rpm`
+- Debian and Ubuntu: `sudo apt install ./ion-llm_<version>_amd64.deb`
 
 The package manager installs the WebKitGTK and GTK libraries Ion needs.
 Start Ion from the applications menu or with `ion-llm`.
