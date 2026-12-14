@@ -1816,7 +1816,7 @@ pub(crate) mod tests {
             Proposal::new("--ctx-size", vec!["4096".into()], "example"),
             Proposal::new("--parallel", vec!["2".into()], "example"),
         ];
-        for version in [2, 3] {
+        for version in [2, 3, 4] {
             let provider = Arc::new(Previews(
                 version,
                 proposals.clone(),
@@ -1950,7 +1950,12 @@ pub(crate) mod tests {
         assert!(as_settings.ion_defaults_as_settings());
         let mut request = start_request();
         request.replacing = Some(ReplacedServer::new(3, Some(9), Some(record.clone())));
-        for (version, expected) in [(1, &as_settings), (2, &as_settings), (3, &record)] {
+        for (version, expected) in [
+            (1, &as_settings),
+            (2, &as_settings),
+            (3, &record),
+            (4, &record),
+        ] {
             let seen = Arc::new(Mutex::new(Vec::new()));
             let provider = Arc::new(SeesAt(version, seen.clone()));
             let extensions = Extensions::none()
@@ -2003,7 +2008,7 @@ pub(crate) mod tests {
         }
         // A view with no Ion default is shared, not copied, at every version.
         let plain = Arc::new(LaunchView::for_test());
-        for version in [1, 2, 3] {
+        for version in [1, 2, 3, 4] {
             assert!(Arc::ptr_eq(
                 &LaunchView::for_surface(&plain, version),
                 &plain

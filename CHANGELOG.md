@@ -10,7 +10,9 @@ All notable changes to Ion are recorded here. The format follows
 
 The first release. It summarizes the work since the first public commit.
 
-Herd was renamed Ion on 2026-12-14 (before the first public release).
+Herd was renamed Ion on 2026-12-14 (before the first public release). The
+launch policy surface version became 4 to mark the provider-visible names
+the rename changed; version 4 adds no rule.
 
 ### Added
 
