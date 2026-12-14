@@ -41,7 +41,7 @@ for the launcher, task controls and qualification boundaries.
 
 ## Install
 
-Download the installer for your platform and `SHA256SUMS.txt` from the [GitHub Releases page](https://github.com/cjosewski/ion/releases), check the download against the sums file, and install it. [docs/install.md](docs/install.md) gives the steps for each operating system, including the engine, the engine API key, Hugging Face access, the first-launch warnings, uninstalling and the known issues. [docs/configuration.md](docs/configuration.md) describes every setting and file Ion keeps.
+Download the installer for your platform and `SHA256SUMS.txt` from the [GitHub Releases page](https://github.com/chadjosewski/ion/releases), check the download against the sums file, and install it. [docs/install.md](docs/install.md) gives the steps for each operating system, including the engine, the engine API key, Hugging Face access, the first-launch warnings, uninstalling and the known issues. [docs/configuration.md](docs/configuration.md) describes every setting and file Ion keeps.
 
 ## What it does
 
