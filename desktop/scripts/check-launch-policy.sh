@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercise saved-preset launch policy in debug and release builds with real fixture processes,
-# with conformance providers declaring surface version 2 and surface version 3.
+# with conformance providers declaring surface versions 2, 3 and 4.
 # Linux and macOS; no model downloads. Set ION_CONFORMANCE_SKIP_BUILD=1 to use existing builds.
 set -euo pipefail
 cd "$(dirname "$0")/../src-tauri"
@@ -12,7 +12,7 @@ for policy_path in /etc/ion-llm/required-extensions.json "/Library/Application S
 done
 ulimit -c 0
 if [[ ${ION_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
-  examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example fake_engine)
+  examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example launch_policy_conformance_v4 --example fake_engine)
   cargo build --locked -p ion-llm "${examples[@]}"
   cargo build --locked --release -p ion-llm "${examples[@]}"
 fi
@@ -216,7 +216,7 @@ class Case:
                 path.write_text(json.dumps(document))
 
     def launch(self, mode, *args, version=2):
-        # The same providers, declaring surface version 2 or 3.
+        # The same providers, declaring surface version 2, 3 or 4.
         command = [str(TARGET / self.profile / f"examples/launch_policy_conformance_v{version}")]
         self.event_offsets = {path: len(entries) for path, entries in self.all_events().items()}
         self.last_stderr = self.task_home / f"launcher-{len(self.children)}.stderr"
@@ -334,7 +334,7 @@ try:
             "status": "unavailable", "reason": "arguments",
         }, "diagnostic protocol output changed")
         require(not case.json_dir.exists() and not case.log.exists(), "diagnostic initialized logging")
-    for version in (2, 3):
+    for version in (2, 3, 4):
         for mode in ("refuse", "malformed", "panic-admission"):
             with Case("debug") as case:
                 require(case.run(mode, version=version) == 6, f"v{version} {mode} did not refuse with exit 6")
@@ -415,8 +415,8 @@ try:
                 case.engine_gone()
                 require(not case.record.exists(), "recovered help probe wrote a stop record")
             # The proposal rule. The case's settings leave the context at Ion's
-            # shipped default: only a version-3 advisor may replace it.
-            for version in (2, 3):
+            # shipped default: only an advisor of version 3 or later may replace it.
+            for version in (2, 3, 4):
                 with Case(profile) as case:
                     case.env["ION_CONFORMANCE_PROPOSAL"] = "--ctx-size 4096"
                     engine_args = case.task_home / "engine-args"
@@ -426,11 +426,11 @@ try:
                         require(not case.pidfile.exists(), "a refused proposal started an engine")
                         require(case.logged("Launch refused.", stage="admission"), "version-2 refusal event missing")
                         continue
-                    child = case.launch("propose", version=3)
+                    child = case.launch("propose", version=version)
                     case.wait_engine(child)
                     words = engine_args.read_text().splitlines()
                     require(words.count("--ctx-size") == 1 and words[words.index("--ctx-size") + 1] == "4096",
-                            f"the version-3 proposal did not replace the Ion default: {words}")
+                            f"the version-{version} proposal did not replace the Ion default: {words}")
                     require(case.logged("Engine launch arguments."), "projected launch arguments missing")
                     reviewed = {"--api-key", "--api-key-file", "--hf-token", "--hf_token",
                                 "--port", "--host", "--ctx-size", "[redacted]"}
@@ -448,10 +448,10 @@ try:
                     case.stop(child)
                     case.engine_gone()
                     require(not case.record.exists(), "an admitted proposal wrote a stop record")
-            # A proposal for an unset option is applied at both versions. Only a
-            # version-3 provider is given the context as an Ion default; an
+            # A proposal for an unset option is applied at every version. Only a
+            # provider of version 3 or later is given the context as an Ion default; an
             # earlier one is given it as Settings, as before Ion defaults.
-            for version, seen in ((2, "unseen"), (3, "seen")):
+            for version, seen in ((2, "unseen"), (3, "seen"), (4, "seen")):
                 with Case(profile) as case:
                     case.env.update(ION_CONFORMANCE_PROPOSAL="--threads 1", ION_CONFORMANCE_ION_DEFAULT=seen)
                     engine_args = case.task_home / "engine-args"
@@ -465,7 +465,7 @@ try:
                     case.stop(child)
                     case.engine_gone()
                     require(not case.record.exists(), "an admitted proposal wrote a stop record")
-            # Every other source of a set option is refused at both versions.
+            # Every other source of a set option is refused at every version.
             sources = [
                 ("this launch", "--ctx-size 4096", {}, {"ctx_size": 8192}, {}),
                 ("Settings", "--ctx-size 4096", {"ctx_size": 12345, "ion_defaults": {}}, {}, {}),
@@ -476,7 +476,7 @@ try:
                 ("Ion", "--port 1", {}, {}, {}),
             ]
             for source, proposal, settings, preset, env in sources:
-                for version in (2, 3):
+                for version in (2, 3, 4):
                     with Case(profile) as case:
                         case.update(settings=settings, preset=preset)
                         case.env.update(env, ION_CONFORMANCE_PROPOSAL=proposal)
@@ -516,7 +516,7 @@ try:
         require("conformance: stop destination" not in stderr, "provider panic payload leaked")
         require(case.run("panic-record-failure") == 6, "unreadable stop destination did not refuse")
         require(not case.pidfile.exists(), "unreadable stop destination allowed an engine to start")
-    print("launch policy conformance passed (debug and release, surface versions 2 and 3)")
+    print("launch policy conformance passed (debug and release, surface versions 2, 3 and 4)")
 except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
     print(f"FAIL: {error}", file=sys.stderr)
     sys.exit(1)

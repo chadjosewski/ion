@@ -37,7 +37,17 @@ pub use stop_record::PolicyStop;
 /// Providers that declare an earlier version keep the earlier surface: they
 /// see such a value as Settings, and an advisor's proposal for any option
 /// the launch already sets is refused.
-pub const SURFACE_VERSION: u32 = 3;
+///
+/// Version 4 marks the rename of Herd to Ion and adds no rule: a provider
+/// that declares 4 gets version 3's rules. The rename changed, at every
+/// version, the crate (`ion_llm_core`, and `ion_llm_lib` for the desktop
+/// root), [`Provenance::Ion`] and [`Provenance::IonDefault`] (serialized
+/// `ion` and `ion_default`, labelled "Ion" and "Ion default"), the reserved
+/// extension id `ion`, the `source` of Ion's own stops, the
+/// `required-extensions.json` folders (`/etc/ion-llm` on Linux, `Ion` under
+/// Application Support on macOS and under Program Files on Windows), the
+/// `com.ion-llm.app` data folders and the `[ion]` log prefix.
+pub const SURFACE_VERSION: u32 = 4;
 
 /// The first surface version whose providers see Ion defaults, and whose
 /// advisors may replace them.
@@ -163,18 +173,19 @@ mod tests {
             "ion names Ion's own stops"
         );
         assert!(Extensions::none().is_empty() && !Extensions::none().wants_grammar());
-        // Advisors built for the earlier surface still register, each keeping the version it declared.
-        let both = Extensions::none()
+        // Advisors built for any supported surface still register, each keeping the version it declared.
+        let all = Extensions::none()
             .with_advisor(Arc::new(Named("example.v2", 2)))
-            .with_advisor(Arc::new(Named("example.v3", 3)));
-        assert_eq!(SURFACE_VERSION, 3);
-        assert!(both.problems.is_empty());
+            .with_advisor(Arc::new(Named("example.v3", 3)))
+            .with_advisor(Arc::new(Named("example.v4", 4)));
+        assert_eq!(SURFACE_VERSION, 4);
+        assert!(all.problems.is_empty());
         assert_eq!(
-            both.advisors
+            all.advisors
                 .iter()
                 .map(|a| (a.id.as_str(), a.version))
                 .collect::<Vec<_>>(),
-            [("example.v2", 2), ("example.v3", 3)]
+            [("example.v2", 2), ("example.v3", 3), ("example.v4", 4)]
         );
     }
     #[test]

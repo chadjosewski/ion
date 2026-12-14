@@ -1027,7 +1027,7 @@ mod preset_display_boundary_tests {
             preview.args,
             crate::engine::launch::assemble(&resolved).record.args
         );
-        for version in [1, 3] {
+        for version in [1, 3, 4] {
             let exposed = LaunchView::for_surface(&Arc::new(view.clone()), version);
             assert!(exposed.config.preset_id.is_none());
             assert!(exposed.record.preset.is_none());
