@@ -984,7 +984,7 @@ fn panic_retention_failure_declines_creation_and_preserves_stdout() {
     let invalid = [
         "autostart.log",
         "ion-llm.2020-01-00.jsonl",
-        "ionX.2020-01-01.jsonl",
+        "ion-llmX.2020-01-01.jsonl",
         "notes.jsonl",
     ];
     for name in invalid {

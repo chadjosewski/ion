@@ -225,7 +225,7 @@ for (const { rel, module, text } of files) {
       || /\bprogress$/.test(text.slice(0, m.index))
       || tauriSink;
     const line = text.slice(0, m.index).split("\n").length;
-    assert.ok(known, `${rel}:${line}: an .emit( call that does not send a IonEvent through a sink`);
+    assert.ok(known, `${rel}:${line}: an .emit( call that does not send an IonEvent through a sink`);
   }
   for (const m of text.matchAll(/\.emit_to\(/g)) {
     const line = text.slice(0, m.index).split("\n").length;

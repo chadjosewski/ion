@@ -102,7 +102,7 @@ Mac or suitable CI; source changes are still required before that test.
 | MLX capabilities | Remain loopback-only because upstream MLX lacks inbound authentication. Support applicable MLX extra arguments; do not present CUDA/Vulkan layer or thread controls as MLX options. |
 | Download admission | Query available space for the destination on every OS; unknown space or timeout refuses the download before target creation. |
 | Hardware diagnostics | Bound macOS commands; enumerate Linux GPU devices without double-counting unified memory or inventing CUDA metrics. |
-| Packaging | Keep common application identity and preserved `com.ion-llm.app` configuration; use native packages, not the Windows NSIS configuration on Unix. |
+| Packaging | Keep common application identity and the shared `com.ion-llm.app` configuration folder; use native packages, not the Windows NSIS configuration on Unix. |
 
 ## Source gate
 

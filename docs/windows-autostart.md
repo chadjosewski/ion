@@ -115,9 +115,11 @@ is not the lifetime owner of a task-launched engine.
 
 ## Logs and data locations
 
-The bundle identifier is `io.github.cjosewski.ion-llm`. Existing runtime paths
-deliberately retain `com.ion-llm.app`; changing the bundle identifier does not
-relocate user data.
+The bundle identifier is `io.github.cjosewski.ion-llm`. Runtime paths use
+`com.ion-llm.app`, deliberately distinct from the bundle identifier: the
+uninstaller's "delete application data" box removes only the
+bundle-identifier folders, so settings, presets and the autostart record stay.
+Ion does not read the `com.herd.app` folder of builds released as Herd.
 
 | Data | Location or behavior |
 | --- | --- |
@@ -177,10 +179,11 @@ another copy of Ion, such as a development build, is left alone.
 
 To end autostart for good, choose **Settings → Auto-start on login → Remove**
 before uninstalling; that also deletes the two files, so a later install does
-not restore the task. Builds before v0.1.0 had no hooks: uninstalling one of
-those leaves its task in place. If that has already happened, inspect the
-named task in Windows Task Scheduler and remove it only after checking that it
-belongs to the removed Ion installation.
+not restore the task. Builds before v0.1.0 were released as Herd and had no
+hooks: uninstalling one of those leaves its `Herd Server (<username>)` task in
+place. If that has already happened, inspect that task in Windows Task
+Scheduler and remove it only after checking that it belongs to the removed
+Herd installation.
 
 The saved definition holds the absolute path of the `ion-llm.exe` that created
 it. After installing into another folder, the installer does not restore it;

@@ -68,7 +68,7 @@ assert.doesNotMatch(refreshing, /Auto-start stopped by policy|It blocks that lau
 assert.match(render({ stop, error: null, acknowledgeError: "permission denied" }), /role="alert"[^>]*>Could not acknowledge the stop: permission denied/);
 assert.match(render({ stop: null, error: "the policy stop record cannot be read" }), /cannot be read[\s\S]*Acknowledge stop/, "an unreadable record can still be cleared");
 assert.equal(render({ stop: null, error: null }), "");
-// A IonError prefix is stripped, so the record's own sentence is not doubled.
+// An IonError prefix is stripped, so the record's own sentence is not doubled.
 const doubled = render({ stop: null, error: "system detection failed: the policy stop record cannot be read" });
 assert.match(doubled, /The policy stop record cannot be read\./);
 assert.doesNotMatch(doubled, /cannot be read: /);

@@ -3,6 +3,12 @@
 Template; fill a copy outside the repository (see [README](README.md)).
 Install over the previous Ion build on the workstation, with autostart
 installed before the upgrade, following [docs/install.md](../../install.md#windows).
+For v0.1.0, the first Ion release, there is no previous Ion release. The
+workstation may still have a Herd build: in it choose Settings → Auto-start on
+login → Remove, uninstall Herd, and check that
+`schtasks /query /tn "Herd Server (<USERNAME>)"` exits 1. Then install an Ion
+build from `main` (record its CI run in the table) and install autostart in
+it; that build is the previous Ion build.
 
 | Field | Value |
 | --- | --- |

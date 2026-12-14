@@ -127,7 +127,7 @@ installers, `SHA256SUMS.txt` and `THIRD-PARTY-NOTICES.md`.
 4. Headless daemon mode with a web admin UI; the desktop app becomes one client
 5. Application user authentication, multi-user access and an audit trail
 6. Multi-model serving: several models pinned to GPUs on one node, routed by task
-7. A thin chat client for people, built into Ion and using Ion's API
+7. A thin chat client for people, built into Ion, that talks to the engine through its OpenAI-compatible API
 
 Ion is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
 
