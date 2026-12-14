@@ -86,10 +86,10 @@ fn with_sinks<T>(
     action: impl FnOnce(&mut Sinks) -> io::Result<T>,
 ) -> io::Result<T> {
     let _held = ThreadGuard::enter(&SINK_HELD)
-        .ok_or_else(|| io::Error::other("Herd log sink already held"))?;
+        .ok_or_else(|| io::Error::other("Ion log sink already held"))?;
     let mut sinks = sinks
         .lock()
-        .map_err(|_| io::Error::other("Herd log sink unavailable"))?;
+        .map_err(|_| io::Error::other("Ion log sink unavailable"))?;
     action(&mut sinks)
 }
 
@@ -104,10 +104,10 @@ static STATE: OnceLock<LogState> = OnceLock::new();
 pub(crate) fn init(opts: LogOptions) -> IonResult<LogGuard> {
     let _init = INIT
         .lock()
-        .map_err(|_| IonError::internal("Could not initialize Herd logging.".into()))?;
+        .map_err(|_| IonError::internal("Could not initialize Ion logging.".into()))?;
     if STATE.get().is_some() {
         return Err(IonError::conflict(
-            "Herd logging is already initialized.".into(),
+            "Ion logging is already initialized.".into(),
         ));
     }
 
@@ -124,7 +124,7 @@ pub(crate) fn init(opts: LogOptions) -> IonResult<LogGuard> {
         *sinks = Sinks::new(&opts.dir, stdout);
         Ok(())
     })
-    .map_err(|_| IonError::internal("Could not initialize Herd logging.".into()))?;
+    .map_err(|_| IonError::internal("Could not initialize Ion logging.".into()))?;
     let _ = STATE.set(LogState {
         dir: opts.dir,
         sinks: sinks.clone(),
@@ -239,7 +239,7 @@ enum Fields {
     Refusal {
         stage: RefusalStage,
         /// Whether the decision names one launch policy extension as its
-        /// source: it came from that extension, or Herd made it about that
+        /// source: it came from that extension, or Ion made it about that
         /// extension's answer. Never which one. Registration and
         /// machine-policy refusals name none.
         extension: bool,
@@ -366,7 +366,7 @@ pub(crate) fn launch_arguments(
     });
 }
 
-/// The Herd check that refused a launch.
+/// The Ion check that refused a launch.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RefusalStage {
@@ -376,9 +376,9 @@ pub(crate) enum RefusalStage {
     MachinePolicy,
     /// The policy-stop record latches this launch.
     PolicyStop,
-    /// Admission refused the launch, including proposals Herd cannot apply.
+    /// Admission refused the launch, including proposals Ion cannot apply.
     Admission,
-    /// The final command failed Herd's key check.
+    /// The final command failed Ion's key check.
     KeyCheck,
     /// A lifecycle provider refused while the engine was prepared or
     /// started.
@@ -638,7 +638,7 @@ fn open_daily_appender(dir: &Path, _: NaiveDate) -> io::Result<Box<dyn Write + S
         .max_log_files(MAX_LOG_FILES)
         .build(dir)
         .map(|appender| Box::new(appender) as Box<dyn Write + Send>)
-        .map_err(|_| io::Error::other("Cannot open the Herd log file"))
+        .map_err(|_| io::Error::other("Cannot open the Ion log file"))
 }
 
 struct SinkWriter(Arc<Mutex<Sinks>>);
@@ -696,7 +696,7 @@ struct PanicRecord(Record);
 
 impl PanicRecord {
     fn general(location: Option<(&str, u32, u32)>) -> Self {
-        Self::new("Herd panicked.", panic_location(location), None)
+        Self::new("Ion panicked.", panic_location(location), None)
     }
 
     fn new(
@@ -792,7 +792,7 @@ fn append_panic_with<F: PanicFile>(
     let mut line = record
         .0
         .json(now)
-        .map_err(|_| io::Error::other("Cannot serialize Herd panic record"))?;
+        .map_err(|_| io::Error::other("Cannot serialize Ion panic record"))?;
     line.push('\n');
     let line = line.as_bytes();
     with_sinks(&state.sinks, |sinks| {
@@ -870,7 +870,7 @@ fn reserve_panic_slot(
     for (index, entry) in fs::read_dir(dir)?.enumerate() {
         if index == MAX_DIRECTORY_ENTRIES {
             return Err(io::Error::other(
-                "Too many entries in the Herd log directory",
+                "Too many entries in the Ion log directory",
             ));
         }
         let entry = entry?;
@@ -911,7 +911,7 @@ fn open_panic_target(path: &Path, create: bool) -> io::Result<fs::File> {
     let file = options.open(path)?;
     if !regular_panic_file(&file.metadata()?) {
         return Err(io::Error::other(
-            "Herd panic log target is not a regular file",
+            "Ion panic log target is not a regular file",
         ));
     }
     Ok(file)

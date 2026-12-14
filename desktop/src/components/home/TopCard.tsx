@@ -50,7 +50,7 @@ export interface RunningServer {
   engine: "mlx" | "llamacpp";
   /** What the last Copy API key did. */
   keyStatus: CopyKeyStatus | null;
-  /** Herd's own server's phase; null for a server Herd's slot does not hold, which is running. */
+  /** Ion's own server's phase; null for a server Ion's slot does not hold, which is running. */
   phase: ServerPhase | null;
 }
 
@@ -94,14 +94,14 @@ export interface TopCardViewProps {
 const KEY_TEXT: Record<CopyKeyStatus["status"], string> = {
   copied: "Key copied. Paste it into the chat page's key prompt.",
   own_key: "This launch passes its own API key option.",
-  no_key: "Herd has no engine key file yet.",
+  no_key: "Ion has no engine key file yet.",
 };
 
 const OWNER_TEXT: Record<RunningServer["owner"], string> = {
-  managed: "Started by Herd",
-  sign_in: "Started by Herd's sign-in task",
-  autostart: "Started at sign-in by Herd's auto-start job",
-  external: "A server Herd does not manage. Herd cannot stop it: stop it where it was started, or choose another port.",
+  managed: "Started by Ion",
+  sign_in: "Started by Ion's sign-in task",
+  autostart: "Started at sign-in by Ion's auto-start job",
+  external: "A server Ion does not manage. Ion cannot stop it: stop it where it was started, or choose another port.",
 };
 
 const STOP_BUTTON =
@@ -303,7 +303,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
 
   if (card.kind === "running") {
     const owner = running?.owner ?? card.owner;
-    // Herd's own server is Running only once it is ready; while it loads or stops, the header says so
+    // Ion's own server is Running only once it is ready; while it loads or stops, the header says so
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
     return (
@@ -549,7 +549,7 @@ export function TopCardContainer(props: {
   const [switchCheck, setSwitchCheck] = useState<{ headline: string } | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
   const [request, setRequest] = useState<"checking" | "starting" | null>(null);
-  // Herd's own server a switch replaces, while the switch runs: its phase is not the start's.
+  // Ion's own server a switch replaces, while the switch runs: its phase is not the start's.
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   const [stopNote, setStopNote] = useState<string | null>(null);
@@ -597,7 +597,7 @@ export function TopCardContainer(props: {
     patchOutcome(NO_START_OUTCOME);
   }, [server.id, server.phase, patchOutcome]);
 
-  // The exit of the server Herd last stopped, or started, as the card shows it.
+  // The exit of the server Ion last stopped, or started, as the card shows it.
   const stopRequested = useRef<number | null>(null);
   const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
   const [exitError, setExitError] = useState<string | null>(null);
@@ -623,7 +623,7 @@ export function TopCardContainer(props: {
   const checkOpts = { checksLaunches, revision, now };
   const base = card.kind === "config" ? rowState(answer, { ...checkOpts, pending }) : NO_VIEW;
   const enabled = card.kind === "config" && startEnabled(answer, checkOpts);
-  // Only an answer enables Start, in free Herd too, where the top card is still checked: with none
+  // Only an answer enables Start, in free Ion too, where the top card is still checked: with none
   // yet (as right after an edit reaches the queue) the card shows Checking.
   const unanswered = card.kind === "config" && answer === null;
   const gated = cardGate(base, enabled && !unanswered, editPending || unanswered);
@@ -666,9 +666,9 @@ export function TopCardContainer(props: {
       model = signInConfig ? fileName(signInConfig.model_path) : "";
       endpoint = signIn.endpoint;
     } else if (owner === "autostart") {
-      model = status?.autostart?.preset_name ?? status?.model_id ?? "Herd's auto-start preset";
+      model = status?.autostart?.preset_name ?? status?.model_id ?? "Ion's auto-start preset";
     } else if (owner === "external") {
-      model = status?.model_id ?? "A server Herd does not manage";
+      model = status?.model_id ?? "A server Ion does not manage";
     }
     const phase = owner === "managed" ? server.phase : null;
     return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null, phase };
@@ -765,10 +765,10 @@ export function TopCardContainer(props: {
           break;
         }
         case "check_failed":
-          patchOutcome({ rowId: row, error: ["Herd could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
+          patchOutcome({ rowId: row, error: ["Ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
           break;
         case "stop_failed":
-          patchOutcome({ rowId: row, error: `Herd could not stop the running server, so nothing was started: ${outcome.error}` });
+          patchOutcome({ rowId: row, error: `Ion could not stop the running server, so nothing was started: ${outcome.error}` });
           break;
         case "start_failed":
           patchOutcome({ rowId: row, error: outcome.error, previous: offered(outcome.previous) });
@@ -828,8 +828,8 @@ export function TopCardContainer(props: {
     }
   };
 
-  // Stop ends the running server: the sign-in task's through Stop task, Herd's own through its
-  // Stop, the auto-start job through its service manager. A server Herd does not manage has none.
+  // Stop ends the running server: the sign-in task's through Stop task, Ion's own through its
+  // Stop, the auto-start job through its service manager. A server Ion does not manage has none.
   const handleStop = async () => {
     const st = useAppStore.getState();
     if (st.serverBusy || running === null) return;
@@ -852,7 +852,7 @@ export function TopCardContainer(props: {
         clearServerStatus();
       }
     } catch (e) {
-      setError(errorText(e, "Herd could not stop the server."));
+      setError(errorText(e, "Ion could not stop the server."));
     } finally {
       setStopNote(null);
       setServerBusy(false);
@@ -867,7 +867,7 @@ export function TopCardContainer(props: {
     try {
       setKeyStatus({ endpoint, status: await api.copyEngineKey() });
     } catch (e) {
-      setError(errorText(e, "Herd could not copy the API key."));
+      setError(errorText(e, "Ion could not copy the API key."));
     }
   };
 
@@ -898,7 +898,7 @@ export function TopCardContainer(props: {
         patchOutcome({ refusal: null });
       }
     } catch (e) {
-      setError(errorText(e, "Herd could not apply this change."));
+      setError(errorText(e, "Ion could not apply this change."));
     } finally {
       setServerBusy(false);
     }
@@ -944,7 +944,7 @@ export function TopCardContainer(props: {
       setConfirmation(null);
       onSaved();
     } catch (e) {
-      setError(errorText(e, "Herd could not save this setup."));
+      setError(errorText(e, "Ion could not save this setup."));
     } finally {
       savingRef.current = false;
       setSaving(false);

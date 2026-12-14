@@ -1,18 +1,18 @@
-# Installing Herd
+# Installing Ion
 
-This guide installs a Herd release on Windows, macOS or Linux, sets up the
-inference engine Herd starts, and explains what uninstalling leaves behind.
+This guide installs an Ion release on Windows, macOS or Linux, sets up the
+inference engine Ion starts, and explains what uninstalling leaves behind.
 The v0.1.0 smoke test follows these steps as written
 ([checklists](gates/P5-04/)); a step that changes must change here first.
 
-Herd manages the engine; it does not include one. The engine serves the
+Ion manages the engine; it does not include one. The engine serves the
 OpenAI-compatible API, normally at `http://127.0.0.1:8080/v1`, and clients
 connect to it directly. Every setting and file mentioned here is described in
 [Configuration](configuration.md).
 
 ## Before you start
 
-1. Open the [GitHub Releases page](https://github.com/cjosewski/aia-herd/releases)
+1. Open the [GitHub Releases page](https://github.com/cjosewski/ion/releases)
    and download, for your platform, the installer and `SHA256SUMS.txt` into
    the same folder:
 
@@ -38,13 +38,13 @@ connect to it directly. Every setting and file mentioned here is described in
      if ((Get-FileHash $file -Algorithm SHA256).Hash -eq $expected) { "$($file.Name): OK" } else { "$($file.Name): MISMATCH" }
      ```
 
-3. Decide where models live. Herd uses the `models` folder in your home folder
+3. Decide where models live. Ion uses the `models` folder in your home folder
    unless you choose another in **Settings → Paths**. Make sure the disk has
    room for the models you plan to use.
 
 ## Windows
 
-Herd for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
+Ion for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
 
 ### Install
 
@@ -52,12 +52,12 @@ Herd for Windows serves GGUF models with llama.cpp on NVIDIA GPUs (CUDA).
    Windows SmartScreen may show **Windows protected your PC**. Choose
    **More info**, check that the app is `Ion_<version>_x64-setup.exe`, then
    choose **Run anyway**. Smart App Control or a company policy can block
-   unsigned installers outright; Herd cannot be installed on such a machine
+   unsigned installers outright; Ion cannot be installed on such a machine
    until signed releases are available.
 2. The installer installs for your account only, into
    `%LOCALAPPDATA%\Ion`, and needs no administrator rights, so no
    elevation (UAC) prompt is expected.
-3. Accept the license, keep the default folder, and finish. Start Herd from
+3. Accept the license, keep the default folder, and finish. Start Ion from
    the Start menu.
 
 The installer may download the Microsoft Edge WebView2 runtime if Windows
@@ -65,7 +65,7 @@ does not have it; Windows 10 (April 2018 or later) and Windows 11 normally do.
 
 ### Engine
 
-Herd is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
+Ion is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
 
 1. From the [llama.cpp b12110 release](https://github.com/ggml-org/llama.cpp/releases/tag/b12110),
    download both archives and check their SHA-256 digests with
@@ -78,15 +78,15 @@ Herd is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
 
 2. Extract both archives into the same folder:
    `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\b12110-win-cuda-13.4-x64`.
-   `llama-server.exe` must be directly in that folder. Herd finds it there
+   `llama-server.exe` must be directly in that folder. Ion finds it there
    without any setting.
 3. Install a current NVIDIA driver that supports CUDA 13.
 
 ### Engine API key
 
-On Windows, Herd creates the engine API key itself the first time it starts
+On Windows, Ion creates the engine API key itself the first time it starts
 a server: `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, readable only by your
-account. Herd passes it to every llama-server it starts, so every request to
+account. Ion passes it to every llama-server it starts, so every request to
 the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
 running card puts the key on the clipboard for a client or the browser chat.
 If the AIA gateway fronts this machine, `aia-gateway keys engine --import`
@@ -122,23 +122,23 @@ Run the new installer over the installed one. It asks whether to uninstall
 the previous version first; either answer keeps your settings, presets,
 models, engine and key. If autostart is installed, the previous version's
 uninstaller removes its task and the new installer creates it again from the
-definition Herd saved, so autostart continues at the next sign-in. This
+definition Ion saved, so autostart continues at the next sign-in. This
 works when the new version goes into the same folder; after installing into
 another folder, install autostart again in Settings.
 
 ### Uninstall
 
 1. To end autostart for good, first choose
-   **Settings → Auto-start on login → Remove** in Herd. Otherwise a later
-   install of Herd restores it (see Upgrade).
-2. Quit Herd. Open **Settings → Apps → Installed apps**, find **Herd** and
-   choose **Uninstall**. The uninstaller stops Herd's sign-in task if it
-   belongs to this installation, and removes the task once Herd's files are
-   removed. If you cancel when it says Herd is running, Herd and its task
+   **Settings → Auto-start on login → Remove** in Ion. Otherwise a later
+   install of Ion restores it (see Upgrade).
+2. Quit Ion. Open **Settings → Apps → Installed apps**, find **Ion** and
+   choose **Uninstall**. The uninstaller stops Ion's sign-in task if it
+   belongs to this installation, and removes the task once Ion's files are
+   removed. If you cancel when it says Ion is running, Ion and its task
    stay, and the task's server starts again at the next sign-in.
 3. The uninstaller offers to delete application data. That box removes only
    the window's WebView2 data (`%APPDATA%\io.github.cjosewski.ion-llm` and
-   `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never Herd's own data.
+   `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never Ion's own data.
 
 Uninstalling leaves these, so a reinstall finds your setup again:
 
@@ -161,18 +161,18 @@ tool uses them. If `settings.json` or `presets.json` were moved in
 
 ## macOS
 
-Herd for macOS serves MLX models with `mlx_lm.server` on Apple Silicon. Intel
+Ion for macOS serves MLX models with `mlx_lm.server` on Apple Silicon. Intel
 Macs are not supported.
 
 ### Install
 
-1. Open `Ion_<version>_aarch64.dmg`. macOS first shows Herd's license
-   agreement; choose **Agree**. Then drag **Herd** to **Applications**.
-2. Open Herd from Applications. The app is signed ad hoc, not by an
+1. Open `Ion_<version>_aarch64.dmg`. macOS first shows Ion's license
+   agreement; choose **Agree**. Then drag **Ion** to **Applications**.
+2. Open Ion from Applications. The app is signed ad hoc, not by an
    identified developer, and not notarized, so macOS refuses the first open
-   with a message that it cannot verify Herd. Choose **Done** (or **OK**),
+   with a message that it cannot verify Ion. Choose **Done** (or **OK**),
    open **System Settings → Privacy & Security**, scroll to the message about
-   Herd and choose **Open Anyway**, then confirm with your password or Touch
+   Ion and choose **Open Anyway**, then confirm with your password or Touch
    ID. macOS asks this once per installed version.
 
 ### Engine: the MLX environment
@@ -197,7 +197,7 @@ MLX runs from a Python virtual environment that you create once.
    (0.32.5 at the time of writing), and with it every chat request fails with
    "There is no Stream(gpu, 0) in current thread" and never answers.
 
-3. Herd uses `~/.ion-llm/mlx-venv` while **Settings → Paths → Python venv
+3. Ion uses `~/.ion-llm/mlx-venv` while **Settings → Paths → Python venv
    folder** is empty, so leave it empty. If you created the environment
    elsewhere, enter its absolute path there (the field does not expand `~`)
    and choose **Save paths**.
@@ -223,9 +223,9 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 
 ### Uninstall
 
-1. In Herd, choose **Settings → Auto-start on login → Remove** if autostart
+1. In Ion, choose **Settings → Auto-start on login → Remove** if autostart
    is installed. Deleting the app does not remove the LaunchAgent.
-2. Quit Herd (the engine stops with it) and drag **Herd** from Applications
+2. Quit Ion (the engine stops with it) and drag **Ion** from Applications
    to the Trash.
 
 Deleting the app leaves:
@@ -233,30 +233,30 @@ Deleting the app leaves:
 | What | Where |
 | --- | --- |
 | Settings, presets, the path locator, lock files, autostart log | `~/Library/Application Support/com.ion-llm.app` |
-| Herd's log | `~/Library/Logs/com.ion-llm.app` |
+| Ion's log | `~/Library/Logs/com.ion-llm.app` |
 | The window's web data | `~/Library/WebKit/io.github.cjosewski.ion-llm`, `~/Library/Caches/io.github.cjosewski.ion-llm` |
 | MLX environment | `~/.ion-llm/mlx-venv`, or the folder you chose |
 | Models and the Hugging Face token | `~/models` and `~/.cache/huggingface/token` |
 
-To remove Herd's own data: `rm -rf ~/Library/Application\ Support/com.ion-llm.app ~/Library/Logs/com.ion-llm.app ~/Library/WebKit/io.github.cjosewski.ion-llm ~/Library/Caches/io.github.cjosewski.ion-llm`.
+To remove Ion's own data: `rm -rf ~/Library/Application\ Support/com.ion-llm.app ~/Library/Logs/com.ion-llm.app ~/Library/WebKit/io.github.cjosewski.ion-llm ~/Library/Caches/io.github.cjosewski.ion-llm`.
 Remove the environment, models and token separately if nothing else uses them.
 
 ## Linux
 
-Herd for Linux serves GGUF models with llama.cpp on AMD GPUs through Vulkan.
+Ion for Linux serves GGUF models with llama.cpp on AMD GPUs through Vulkan.
 Fedora is the qualified distribution; the deb package has not had a smoke
 test.
 
 ### Install
 
-Installing a package needs administrator rights; Herd itself runs as your
+Installing a package needs administrator rights; Ion itself runs as your
 user.
 
 - Fedora: `sudo dnf install ./Ion-<version>-1.x86_64.rpm`
 - Debian and Ubuntu: `sudo apt install ./Ion_<version>_amd64.deb`
 
-The package manager installs the WebKitGTK and GTK libraries Herd needs.
-Start Herd from the applications menu or with `ion-llm`.
+The package manager installs the WebKitGTK and GTK libraries Ion needs.
+Start Ion from the applications menu or with `ion-llm`.
 
 ### Engine: llama.cpp b12110 with Vulkan
 
@@ -281,21 +281,21 @@ On Debian and Ubuntu, install the equivalent packages (a compiler, CMake,
 Ninja, the Vulkan and SPIR-V headers, `glslc` and the OpenSSL headers) and
 run the same `git` and `cmake` commands.
 
-Fedora also ships an older `llama-server` in `/usr/bin`, which Herd would
-find on `PATH` first. Point Herd at your build: in **Settings → Paths**, set
+Fedora also ships an older `llama-server` in `/usr/bin`, which Ion would
+find on `PATH` first. Point Ion at your build: in **Settings → Paths**, set
 **llama-server binary** to the absolute path that
 `echo ~/llama.cpp/build/bin/llama-server` prints, and choose **Save paths**. Doctor shows the resolved binary and its version.
 
 ### Engine API key
 
-On Linux, Herd creates the engine API key itself the first time it starts
+On Linux, Ion creates the engine API key itself the first time it starts
 a server: `engine.key` in its local data folder (`~/.local/share/com.ion-llm.app`,
-or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. Herd passes
+or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. Ion passes
 it to every llama-server it starts with `--api-key-file`, so every request to
 the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
 running card puts the key on the clipboard for a client or the browser chat.
 An `--api-key` or `--api-key-file` in Extra arguments (the setup's or
-Settings') replaces Herd's key. If the AIA gateway fronts this machine,
+Settings') replaces Ion's key. If the AIA gateway fronts this machine,
 `aia-gateway keys engine --import` copies the same key into the gateway.
 
 ### Check and start
@@ -303,7 +303,7 @@ Settings') replaces Herd's key. If the AIA gateway fronts this machine,
 1. Open **Doctor** and work through any failing row.
 2. On **Home**, download a small model with **+ Download**, select it and
    choose **Start server**.
-3. Send one request, with the key from Herd's `engine.key` (or your own, if
+3. Send one request, with the key from Ion's `engine.key` (or your own, if
    Extra arguments pass one):
 
    ```bash
@@ -319,9 +319,9 @@ Settings') replaces Herd's key. If the AIA gateway fronts this machine,
 
 ### Uninstall
 
-1. In Herd, choose **Settings → Auto-start on login → Remove** if autostart
+1. In Ion, choose **Settings → Auto-start on login → Remove** if autostart
    is installed. Removing the package does not remove the user unit.
-2. Quit Herd (the engine stops with it), then remove the package:
+2. Quit Ion (the engine stops with it), then remove the package:
    - Fedora: `sudo dnf remove "$(rpm -qf --qf '%{NAME}' /usr/bin/ion-llm)"`
    - Debian and Ubuntu: `sudo apt remove "$(dpkg -S /usr/bin/ion-llm | cut -d: -f1)"`
 
@@ -331,25 +331,25 @@ Removing the package leaves:
 | --- | --- |
 | Settings, presets, the path locator and lock files | `~/.config/com.ion-llm.app` (or `$XDG_CONFIG_HOME/com.ion-llm.app`) |
 | Engine key, autostart record and other local data | `~/.local/share/com.ion-llm.app` (or `$XDG_DATA_HOME/com.ion-llm.app`) |
-| Herd's log | `~/.local/state/com.ion-llm.app/logs` (or `$XDG_STATE_HOME/com.ion-llm.app/logs`) |
+| Ion's log | `~/.local/state/com.ion-llm.app/logs` (or `$XDG_STATE_HOME/com.ion-llm.app/logs`) |
 | The window's web data | `~/.local/share/io.github.cjosewski.ion-llm`, `~/.cache/io.github.cjosewski.ion-llm` |
 | Engine build, models and the Hugging Face token | `~/llama.cpp`, `~/models`, `~/.cache/huggingface/token` |
 
-To remove Herd's own data: `rm -rf ~/.config/com.ion-llm.app ~/.local/share/com.ion-llm.app ~/.local/state/com.ion-llm.app ~/.local/share/io.github.cjosewski.ion-llm ~/.cache/io.github.cjosewski.ion-llm`.
+To remove Ion's own data: `rm -rf ~/.config/com.ion-llm.app ~/.local/share/com.ion-llm.app ~/.local/state/com.ion-llm.app ~/.local/share/io.github.cjosewski.ion-llm ~/.cache/io.github.cjosewski.ion-llm`.
 
 ## Hugging Face access
 
 Public models download without an account. For a gated or private model,
 request access on the model's Hugging Face page, create an access token in
 your Hugging Face account settings, then paste it into
-**Settings → Hugging Face** and choose **Save token**. Herd writes it to the
+**Settings → Hugging Face** and choose **Save token**. Ion writes it to the
 token file other Hugging Face tools read, and an `HF_TOKEN` environment
 variable takes precedence over the file. See
 [Settings, paths and Hugging Face access](settings-and-paths.md#hugging-face-tokens).
 
 ## Network access
 
-At run time Herd connects to loopback and to the hosts your own actions name.
+At run time Ion connects to loopback and to the hosts your own actions name.
 For an egress allowlist:
 
 - Model downloads you start: `huggingface.co` and the Hugging Face download
@@ -357,10 +357,10 @@ For an egress allowlist:
   public model came from `us.aws.cdn.hf.co`; the host depends on your region
   and the repository, so allow `*.hf.co` rather than one name.
 - The Windows installer may fetch the WebView2 runtime from Microsoft.
-- Setting up the engine (above) uses GitHub and, on macOS, PyPI; Herd itself
+- Setting up the engine (above) uses GitHub and, on macOS, PyPI; Ion itself
   does not.
 
-Herd sends no telemetry and has no update check.
+Ion sends no telemetry and has no update check.
 
 ## Known issues
 
@@ -368,11 +368,11 @@ Herd sends no telemetry and has no update check.
   the repository's current files rather than a fixed commit, and an
   interrupted MLX download starts over. GGUF downloads are pinned and resume.
   Fixed by SDD-02 FR-23 (later release).
-- **No VRAM-fit warning and no excluded-port check on Windows.** Herd does
+- **No VRAM-fit warning and no excluded-port check on Windows.** Ion does
   not warn before starting a model that does not fit in GPU memory, and does
   not check Windows' excluded port ranges, which can make a port unusable
   without any process holding it. Planned in SDD-01 FR-24 and FR-26.
-- **An engine can outlive a crashed Herd on macOS.** If Herd ends abnormally,
+- **An engine can outlive a crashed Ion on macOS.** If Ion ends abnormally,
   the MLX engine may keep running and hold port 8080. Find it with
   `lsof -nP -iTCP:8080 -sTCP:LISTEN` and stop it with `kill <pid>`.
 - **Unsigned installers.** Windows shows SmartScreen and macOS asks for

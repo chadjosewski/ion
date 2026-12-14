@@ -52,7 +52,7 @@ assert.match(homeSource, /panelOpen\(server, logs\.length, userOpen, autostart\)
 // the backlog loads into the store
 useAppStore.getState().clearLogs();
 const append = useAppStore.getState().appendLog;
-await loadLogBacklog({ serverLog: async () => [{ id: null, stream: "stdout", message: "[herd] server ready", seq: 1 }, { id: null, stream: "stderr", message: "E failed", seq: 2 }] }, append, () => 7);
+await loadLogBacklog({ serverLog: async () => [{ id: null, stream: "stdout", message: "[ion] server ready", seq: 1 }, { id: null, stream: "stderr", message: "E failed", seq: 2 }] }, append, () => 7);
 assert.equal(useAppStore.getState().logs.length, 2);
 assert.equal(useAppStore.getState().logs[0].ts, 7);
 // a cleared log empties the store, and App.tsx wires the event to it
@@ -65,9 +65,9 @@ const panel = renderToStaticMarkup(createElement(LogPanel, { collapsed: false, o
 for (const text of [/Server log/, /Clear/, /Pop out/]) assert.match(panel, text);
 assert.doesNotMatch(renderToStaticMarkup(createElement(LogWindow)), /Pop out/);
 // classification stays content-based
-assert.equal(classifyLine("[herd] server ready", "llamacpp"), "ok");
+assert.equal(classifyLine("[ion] server ready", "llamacpp"), "ok");
 assert.equal(classifyLine("E failed to load model", "llamacpp"), "error");
-assert.doesNotMatch(read("../src/App.tsx"), /\[herd\]/, "lifecycle lines come from the backend");
+assert.doesNotMatch(read("../src/App.tsx"), /\[ion\]/, "lifecycle lines come from the backend");
 assert.match(read("../src/components/LogPanel.tsx"), /readAutostartLog/);
 // live lines that arrive while the backlog loads are held, then merged with it by number
 const { holdLiveLog } = await load("src/lib/serverLog.ts");

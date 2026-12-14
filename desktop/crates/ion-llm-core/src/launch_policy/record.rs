@@ -1,4 +1,4 @@
-//! The effective-launch record: what Herd started, each argument with the
+//! The effective-launch record: what Ion started, each argument with the
 //! source it came from, the environment and the config.ini files llama.cpp
 //! reads. Secret values are already `[redacted]` in it.
 
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Provenance;
 
-/// A display snapshot of an effective launch. Herd redacts secrets while
+/// A display snapshot of an effective launch. Ion redacts secrets while
 /// assembling it; callers constructing records must redact their own values.
 /// This record is not an executable command or a credential store.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -21,7 +21,7 @@ pub struct LaunchRecord {
     pub engine: String,
     /// Resolved executable path for display.
     pub program: String,
-    /// Where Herd found the executable, when known.
+    /// Where Ion found the executable, when known.
     pub program_source: Option<String>,
     /// Argument groups in launch order.
     pub args: Vec<RecordedArgs>,
@@ -54,16 +54,16 @@ impl RecordedArgs {
     }
 }
 
-/// How Herd treated an environment variable for this launch.
+/// How Ion treated an environment variable for this launch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum EnvAction {
-    /// Herd explicitly set the variable.
+    /// Ion explicitly set the variable.
     Set,
-    /// Herd removed the variable from the engine environment.
+    /// Ion removed the variable from the engine environment.
     Removed,
-    /// The engine inherited the value from Herd's environment.
+    /// The engine inherited the value from Ion's environment.
     Inherited,
 }
 
@@ -111,9 +111,9 @@ impl ConfigFile {
 }
 
 impl LaunchRecord {
-    /// Describes each Herd-default group as the Settings group it is, as
+    /// Describes each Ion-default group as the Settings group it is, as
     /// launch fingerprints and providers built for a surface version before
-    /// Herd defaults were recorded see it. Returns whether any group changed.
+    /// Ion defaults were recorded see it. Returns whether any group changed.
     pub(crate) fn ion_defaults_as_settings(&mut self) -> bool {
         let mut changed = false;
         for group in &mut self.args {
@@ -225,7 +225,7 @@ fn shown_word(word: &str) -> String {
 /// A short, stable digest of `value`'s JSON: FNV-1a 64-bit, as 16 lowercase
 /// hex digits.
 pub(crate) fn fingerprint(value: &impl Serialize) -> String {
-    // Herd's records serialize without fail: every map key is a string.
+    // Ion's records serialize without fail: every map key is a string.
     let serialized = serde_json::to_vec(value);
     debug_assert!(serialized.is_ok(), "launch fingerprint must serialize");
     let bytes = serialized.unwrap_or_default();

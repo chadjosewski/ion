@@ -60,7 +60,7 @@ pub(super) fn build_number(text: &str) -> Option<u32> {
 }
 
 fn build_check(source: &str, probe: Probe, pin: u32, installed_build: Option<u32>) -> CheckResult {
-    let hint = format!("Use the verified b{pin} CUDA asset pair in Herd's engines folder, or select its executable in Settings. Start uses this same resolved binary.");
+    let hint = format!("Use the verified b{pin} CUDA asset pair in Ion's engines folder, or select its executable in Settings. Start uses this same resolved binary.");
     let (status, detail) = match probe {
         Probe::Text(version) => match build_number(&version) {
             Some(build) if build == pin && installed_build.is_some_and(|folder| folder != pin) => (
@@ -165,11 +165,11 @@ fn key_check(state: KeyState, overrides: Result<Vec<String>, String>) -> CheckRe
                 Some("Correct the settings or preset read error so Doctor can check their authentication arguments.".into())),
             Ok(sources) if !sources.is_empty() => (CheckStatus::Warn,
                 format!("Authentication overrides in {}", sources.join(", ")),
-                Some("Use --api-key-file with an absolute, owner-only file path. Doctor validates Herd's default key only; custom key-file overrides need separate validation. Literal --api-key values are visible to process inspection tools.".into())),
+                Some("Use --api-key-file with an absolute, owner-only file path. Doctor validates Ion's default key only; custom key-file overrides need separate validation. Literal --api-key values are visible to process inspection tools.".into())),
             Ok(_) => match state {
                 KeyState::Present(path) => (CheckStatus::Pass,
                     format!("Owner-only key: {path}. Default llama.cpp launches pass it by file."), None),
-                KeyState::Missing => (CheckStatus::Warn, "No Herd engine key has been created".into(),
+                KeyState::Missing => (CheckStatus::Warn, "No Ion engine key has been created".into(),
                     Some("Start a model to create the owner-only key. Explicit authentication arguments override automatic key injection.".into())),
                 KeyState::Invalid(_) => unreachable!(),
             },
@@ -211,7 +211,7 @@ pub(super) fn checks(
         }
         Err(error) => (
             result("llama_server", "llama-server binary", CheckStatus::Fail, super::error_text(&error),
-                Some("Fix or clear the engine path in Settings, or install the verified pinned CUDA pair in Herd's engines folder.".into())),
+                Some("Fix or clear the engine path in Settings, or install the verified pinned CUDA pair in Ion's engines folder.".into())),
             cuda_check(Probe::Failed("Cannot check CUDA devices without a resolved engine".into())),
         ),
     };

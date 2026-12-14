@@ -1,6 +1,6 @@
 //! Reads this computer's launch policy file on Windows. Neither the file nor
 //! a folder above it may be a reparse point, each of them must have an owner
-//! Herd trusts, and no access rule on any of them may let another account
+//! Ion trusts, and no access rule on any of them may let another account
 //! replace the policy. Errors name their reason, never a SID.
 
 use std::ffi::{c_void, OsString};
@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath,
 use super::acl_rules::{object_problem, AceView, ALLOWED, TRUSTED_SIDS, WRITABLE};
 use super::{parse_policy, MachinePolicy, MAX_POLICY_BYTES};
 
-/// The longest folder path Herd accepts from Windows, in UTF-16 units.
+/// The longest folder path Ion accepts from Windows, in UTF-16 units.
 const MAX_FOLDER: usize = 32_768;
 
 /// A buffer that Windows allocated with LocalAlloc.
@@ -60,7 +60,7 @@ impl Drop for TaskAllocation {
 }
 
 /// The Program Files folder, from Windows' known folders. Standard users
-/// cannot create anything in it. Herd itself never reads the ProgramFiles or
+/// cannot create anything in it. Ion itself never reads the ProgramFiles or
 /// SystemDrive variables, which any user can change. Whether
 /// SHGetKnownFolderPath follows a changed process environment is not
 /// verified yet: the maintainer checks it on Windows before release.
@@ -114,7 +114,7 @@ impl Trusted {
             if unsafe { ConvertStringSidToSidW(name.as_ptr(), &mut sid) } == 0 {
                 let code = unsafe { GetLastError() };
                 return Err(format!(
-                    "Windows cannot read the accounts Herd trusts (error {code})"
+                    "Windows cannot read the accounts Ion trusts (error {code})"
                 ));
             }
             sids.push(LocalAllocation(sid));
@@ -236,7 +236,7 @@ fn dacl_aces(dacl: *mut ACL, trusted: &Trusted) -> Vec<AceView> {
     aces
 }
 
-/// Whether an allow ACE's account is one Herd trusts, and the ACE's access
+/// Whether an allow ACE's account is one Ion trusts, and the ACE's access
 /// mask. None when the ACE, `size` bytes long, is too short for its SID or
 /// the SID is malformed.
 fn allowed_ace(raw: *mut c_void, size: u16, trusted: &Trusted) -> Option<(bool, u32)> {
@@ -263,12 +263,12 @@ fn allowed_ace(raw: *mut c_void, size: u16, trusted: &Trusted) -> Option<(bool, 
 }
 
 /// Checks one folder above the policy file: not a reparse point, an owner
-/// Herd trusts, and no access rule that lets another account delete or
+/// Ion trusts, and no access rule that lets another account delete or
 /// rename what it holds.
 fn check_folder(folder: &Path, trusted: &Trusted) -> Result<(), String> {
     let subject = format!("the folder {}", folder.display());
     let name = wide(folder)?;
-    // Herd relies on the folder's access rules, not on holding it, so it
+    // Ion relies on the folder's access rules, not on holding it, so it
     // shares the folder fully: another program's open handle is no reason
     // to refuse.
     let raw = unsafe {

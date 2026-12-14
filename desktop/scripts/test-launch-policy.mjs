@@ -59,7 +59,7 @@ assert.equal({}.polluted, undefined, "a valid key named __proto__ is data, not a
 assert.deepEqual(fieldMarks({ ...refusal, findings: [
   ...refusal.findings, { field: "ctx_size", text: "Second" }, { field: "unrecognized", text: "Ignored" },
 ] }), fieldMarks(refusal), "first field finding wins and unknown fields are ignored");
-// Only what Herd's decision validation lets an action patch: never the host or the model, and Settings has no port.
+// Only what Ion's decision validation lets an action patch: never the host or the model, and Settings has no port.
 const forbidden = { label: "Not allowed", patch: [{ field: "host", value: "0.0.0.0" }, { field: "model_path", value: "/other.gguf" },
   { field: "settings/port", value: 9090 }, { field: "settings/host", value: "0.0.0.0" }] };
 assert.deepEqual(applyAction(config, forbidden), { config, settings: [] }, "the config and Settings stay as they are");
@@ -69,8 +69,8 @@ assert.deepEqual(applyAction(config, { label: "Both", patch: [{ field: "port", v
   { config: { ...config, port: 9090 }, settings: [{ field: "threads", value: 4 }] });
 assert.equal(stableKey({ b: 1, a: [1, { d: 2, c: 3 }] }), stableKey({ a: [1, { c: 3, d: 2 }], b: 1 }));
 assert.equal(PROVENANCE_LABEL.extra_args_launch, "Extra arguments");
-assert.equal(PROVENANCE_LABEL.ion_default, "Herd default");
-// A finding on a Herd default marks its field and writes its action to Settings, as for Settings.
+assert.equal(PROVENANCE_LABEL.ion_default, "Ion default");
+// A finding on an Ion default marks its field and writes its action to Settings, as for Settings.
 const ionDefault = { ...refusal, findings: [{ ...refusal.findings[0], field: "ctx_size", provenance: "ion_default" }],
   actions: [{ label: "Use 8,192", patch: [{ field: "settings/ctx_size", value: 8192 }] }] };
 assert.deepEqual(fieldMarks(ionDefault), fieldMarks({ ...ionDefault, findings: [{ ...ionDefault.findings[0], provenance: "settings" }] }));
@@ -88,7 +88,7 @@ assert.doesNotMatch(html, /example_limit/, "limit names are not printed");
 assert.doesNotMatch(html, /Confirm/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal })), /Use 4,096/, "no action buttons without onAction");
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: { ...refusal, transient: true, blocks_save: false }, onRecheck() {} })), /role="status"[\s\S]*Check again/);
-// A refusal that is not transient (an untrusted machine policy file) may be fixed outside Herd, so it can be checked again too.
+// A refusal that is not transient (an untrusted machine policy file) may be fixed outside Ion, so it can be checked again too.
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal, onRecheck() {} })), /role="alert"[\s\S]*Check again/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal })), /Check again/, "no re-check without onRecheck");
 assert.equal(renderToStaticMarkup(createElement(DecisionPanel, { decision: admit })), "");
@@ -96,6 +96,6 @@ for (const outcome of ["admit", "admit_watched"]) {
   assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: { ...admit, outcome, headline: "Ready" } })), /role="status"/);
 }
 assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "Example stop.", findings: [], working: [], immediate: false } })), /Stopped by a launch policy extension[\s\S]*Example stop\./);
-assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "x", findings: [], working: [], immediate: false, source: "ion" } })), /Stopped by Herd/,
-  "Herd's own stop (MLX /health 503) never blames an extension");
+assert.match(renderToStaticMarkup(createElement(StopReasonPanel, { reason: { headline: "x", findings: [], working: [], immediate: false, source: "ion" } })), /Stopped by Ion/,
+  "Ion's own stop (MLX /health 503) never blames an extension");
 console.log("launch policy UI checks passed");

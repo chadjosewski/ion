@@ -1,14 +1,14 @@
-# Herd
+# Ion
 
 A cross-platform local LLM inference server manager supporting Windows (NVIDIA CUDA), Linux (AMD Vulkan), and macOS (Apple Silicon MLX). Model size, context capacity and offload settings depend on the machine's RAM and GPU memory; the Linux unified-memory tuning is not a Windows hardware assumption.
 
 **Current development surface:**
-- **Herd** — the primary Tauri 2 desktop app at `desktop/`, with Home, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are carried onto the Windows branch; see [Linux feature parity](docs/linux-feature-parity.md) for scope, source history, user workflows and remaining work.
+- **Ion** — the primary Tauri 2 desktop app at `desktop/`, with Home, Doctor and Settings. The `InferenceEngine` abstraction supports MLX and llama.cpp. The Linux desktop improvements through `a22d2fc` are carried onto the Windows branch; see [Linux feature parity](docs/linux-feature-parity.md) for scope, source history, user workflows and remaining work.
 - **Legacy shell TUIs** in `mac/`, `Linux-AMD/`, `Windows-Nvidia/` — historical reference, described in [Legacy shell TUIs](docs/legacy-shell-tuis.md). macOS and Linux retain their own workflows; the Windows batch implementation has known dispatch failures and is not the Windows desktop implementation.
 
-When extending local-LLM management features, default to **Herd (`desktop/`)** unless the user is explicitly working on a shell script.
+When extending local-LLM management features, default to **Ion (`desktop/`)** unless the user is explicitly working on a shell script.
 
-Read [AGENTS.md](AGENTS.md), [Herd desktop conventions](docs/conventions.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS configuration are implemented; their release, real sign-in and installer acceptance checks are not yet complete. Legacy shell notes in [Legacy shell TUIs](docs/legacy-shell-tuis.md) do not establish their completion.
+Read [AGENTS.md](AGENTS.md), [Ion desktop conventions](docs/conventions.md), [Windows process lifecycle](docs/windows-process-lifecycle.md), [Windows serving](docs/windows-serving.md), [Windows autostart and installation](docs/windows-autostart.md) and [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for current desktop contracts. Windows GPU/Doctor checks pass the workstation walkthrough. The windowless preset launcher, per-user scheduled task and NSIS configuration are implemented; their release, real sign-in and installer acceptance checks are not yet complete. Legacy shell notes in [Legacy shell TUIs](docs/legacy-shell-tuis.md) do not establish their completion.
 
 ## Tech Stack
 
@@ -27,8 +27,8 @@ Read [AGENTS.md](AGENTS.md), [Herd desktop conventions](docs/conventions.md), [W
 ## Project Structure
 
 ```
-aia-herd/
-├── desktop/                      # Herd — Tauri 2 desktop app (PRIMARY INTERFACE)
+ion/
+├── desktop/                      # Ion — Tauri 2 desktop app (PRIMARY INTERFACE)
 │   ├── package.json              # React 19 + Tailwind v4 + Zustand + Tauri CLI
 │   ├── vite.config.ts            # Vite dev on port 1420, strict, HMR; ignores src-tauri, crates, target
 │   ├── Cargo.toml                # Cargo workspace root: members, release and daemon profiles
@@ -84,17 +84,17 @@ aia-herd/
 Default locations, relocation and the Hugging Face token are in [Settings, paths and Hugging Face access](docs/settings-and-paths.md). The `--serve-preset` launcher, the Windows task, NSIS packaging, logs and uninstall order are in [Windows autostart and installation](docs/windows-autostart.md); Linux and macOS services are in [platform parity](docs/platform-parity.md); launcher exit codes are in SDD-01 FR-16 ([SDD-01](docs/sdd/SDD-01-herd-windows-port.md)). Facts those pages do not state:
 
 - The macOS LaunchAgent label is `com.ion-llm.app`. Its log is `~/Library/Application Support/com.ion-llm.app/logs/autostart.log`, with one rotated predecessor.
-- Herd's default engine port is 8080, which is also `mlx_lm.server`'s own default. Herd always passes `--port`.
+- Ion's default engine port is 8080, which is also `mlx_lm.server`'s own default. Ion always passes `--port`.
 - `task_running` reports scheduler state only; an absent value means unknown.
 
 ## Development Guidelines
 
 - **Shell TUIs (`mac/`, `Linux-AMD/`, `Windows-Nvidia/`):** legacy, read-only reference that gets no new work. Their platform READMEs and [Legacy shell TUIs](docs/legacy-shell-tuis.md) describe them. Carry nothing over from `Windows-Nvidia/*.bat`: `call common.bat :label` never reaches the label.
-- **Herd desktop (`desktop/`):** follow `AGENTS.md` and the current desktop code. Key rules: sky/cyan/orange palette only, inline delete confirmation (never `window.confirm`), an additional confirmation for named model references, inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based). Active model use and downloads are backend deletion blockers, not dismissible warnings.
+- **Ion desktop (`desktop/`):** follow `AGENTS.md` and the current desktop code. Key rules: sky/cyan/orange palette only, inline delete confirmation (never `window.confirm`), an additional confirmation for named model references, inline `WebkitAppRegion` style for drag regions, content-based log classification (never stream-based). Active model use and downloads are backend deletion blockers, not dismissible warnings.
 
 ## Testing Strategy
 
-Herd desktop changes are checked with `cargo test --locked --workspace` and
+Ion desktop changes are checked with `cargo test --locked --workspace` and
 `npm run build` in `desktop/`, the Cargo workspace root. `npm test` in `desktop/` runs every
 `scripts/test-*.mjs` frontend check. On Linux and macOS,
 `desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
@@ -110,7 +110,7 @@ Legacy shell checks are in [Legacy shell TUIs](docs/legacy-shell-tuis.md#testing
 
 ## Chat and API clients
 
-Herd exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat**, on Home's running card, opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not a Herd desktop dependency; its history is in [Legacy shell TUIs](docs/legacy-shell-tuis.md#traveller-ai-history).
+Ion exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat**, on Home's running card, opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not an Ion desktop dependency; its history is in [Legacy shell TUIs](docs/legacy-shell-tuis.md#traveller-ai-history).
 
 The optional [MCP image patch](patches/llama.cpp/mcp-images.patch) is a separate engine source artifact. It requires a compatible engine, a vision model and matching projector; the chat button does not enable those capabilities. See the qualification boundary in [Linux feature parity](docs/linux-feature-parity.md#optional-mcp-image-patch).
 

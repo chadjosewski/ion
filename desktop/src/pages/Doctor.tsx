@@ -98,7 +98,7 @@ export function Doctor() {
         setHardware(info);
         setHardwareError(null);
       })
-      .catch((e) => setHardwareError(formatError(e, "Herd could not read this computer's hardware.")));
+      .catch((e) => setHardwareError(formatError(e, "Ion could not read this computer's hardware.")));
   };
 
   const runChecks = async () => {
@@ -109,7 +109,7 @@ export function Doctor() {
       setReport(r);
       setLastRunAt(new Date());
     } catch (e) {
-      setError(formatError(e, "Herd could not run Doctor. Try again."));
+      setError(formatError(e, "Ion could not run Doctor. Try again."));
     } finally {
       setLoading(false);
     }
@@ -133,13 +133,13 @@ export function Doctor() {
       ? {
           bg: "bg-cyan-900/10 border-cyan-800/40",
           text: "text-cyan-300",
-          title: "Herd is healthy",
+          title: "Ion is healthy",
         }
       : overallStatus === "warn"
       ? {
           bg: "bg-orange-500/5 border-orange-500/30",
           text: "text-orange-300",
-          title: "Minor issues — Herd will still work",
+          title: "Minor issues — Ion will still work",
         }
       : overallStatus === "fail"
       ? {
@@ -155,7 +155,7 @@ export function Doctor() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Doctor</h1>
           <p className="text-xs text-zinc-500 mt-1">
-            System health checks for Herd's 5 journey checkpoints
+            System health checks for Ion's 5 journey checkpoints
           </p>
         </div>
         <button

@@ -1,5 +1,5 @@
 //! Saved-preset launcher. Dispatch happens before Tauri or a webview exists.
-//! Configuration is read-only. Engine output and Herd diagnostics go to separate logs.
+//! Configuration is read-only. Engine output and Ion diagnostics go to separate logs.
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -539,7 +539,7 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
                 Ok(path) => path,
                 Err(_) => {
                     set_stage(RefusalStage::PolicyStop);
-                    return Verdict::Refused(crate::launch_policy::Decision::refuse("Cannot read the policy stop record; acknowledge the stop in Herd's Settings."));
+                    return Verdict::Refused(crate::launch_policy::Decision::refuse("Cannot read the policy stop record; acknowledge the stop in Ion's Settings."));
                 }
             };
             // A newly resolved engine/settings snapshot must pass the latch too.
@@ -715,16 +715,16 @@ fn stop_refusal(
     match latch(record, fingerprint) {
         Latch::Clear => None,
         Latch::Stopped(stopped) => Some(crate::launch_policy::Decision::refuse(format!(
-            "This launch was stopped by policy at {}: {} Acknowledge the stop in Herd's Settings, run ion-llm --acknowledge-policy-stop, or change the preset.",
+            "This launch was stopped by policy at {}: {} Acknowledge the stop in Ion's Settings, run ion-llm --acknowledge-policy-stop, or change the preset.",
             stopped.stopped_at, stopped.reason.headline
         ))),
         Latch::Unreadable => Some(crate::launch_policy::Decision::refuse(
-            "Cannot read the policy stop record; no engine started. Acknowledge the stop in Herd's Settings or run ion-llm --acknowledge-policy-stop."
+            "Cannot read the policy stop record; no engine started. Acknowledge the stop in Ion's Settings or run ion-llm --acknowledge-policy-stop."
         )),
     }
 }
 
-/// Herd's id for the next engine this launcher starts. On macOS one launcher
+/// Ion's id for the next engine this launcher starts. On macOS one launcher
 /// makes up to four attempts, and every start gets a new id.
 fn next_server_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -753,7 +753,7 @@ fn files_available(root: &DataRoot, model: &str) -> Option<()> {
 /// Supervises the engine until it exits, Stop arrives or a watch stops it.
 /// Returns the launcher's exit code, with the reason when policy stopped
 /// the engine. A stop a watch asked for wins over the engine's own exit,
-/// also when the exit comes first; Herd's own stop for a failed watch does
+/// also when the exit comes first; Ion's own stop for a failed watch does
 /// not, when the engine had already exited.
 async fn wait_for_engine(
     child: &mut tokio::process::Child,
@@ -801,7 +801,7 @@ async fn wait_for_engine(
             stop = policy_stop => Ended::Policy(stop),
         }
     };
-    // A watch that saw the engine end before Herd did is not a policy stop.
+    // A watch that saw the engine end before Ion did is not a policy stop.
     let ended = match ended {
         Ended::Policy(stop) if stop.kind == StopKind::WatchFailed => match child.try_wait() {
             Ok(Some(status)) => Ended::Exited(Ok(status)),
@@ -1413,7 +1413,7 @@ mod tests {
         let stop = PolicyStop {
             version: 1,
             fingerprint: "00ff".into(),
-            stopped_at: "2026\n[herd] Engine started; launcher owns its lifetime.\u{202e}".into(),
+            stopped_at: "2026\n[ion] Engine started; launcher owns its lifetime.\u{202e}".into(),
             reason: StopReason::new("Example stop."),
         };
         write_at(&record, &stop).unwrap();
@@ -1474,7 +1474,7 @@ mod tests {
                 &["sk-example", "keysk"][..],
             ),
             (
-                "--example\n[herd] Engine started; launcher owns its lifetime.",
+                "--example\n[ion] Engine started; launcher owns its lifetime.",
                 "does not accept --example….",
                 &[],
             ),
@@ -1585,7 +1585,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(30));
         }
     }
-    const ENGINE_CANARY: &str = "[herd] raw engine HF_TOKEN=fixture-canary";
+    const ENGINE_CANARY: &str = "[ion] raw engine HF_TOKEN=fixture-canary";
 
     #[test]
     fn engine_output_fixture() {
@@ -1858,7 +1858,7 @@ mod tests {
         }
     }
 
-    /// A watch that ends at once: "early" returns ServerEnded, which Herd
+    /// A watch that ends at once: "early" returns ServerEnded, which Ion
     /// turns into its own stop; "stop" asks for a stop.
     #[cfg(target_os = "linux")]
     struct EndsAtOnce(&'static str);
@@ -1927,7 +1927,7 @@ mod tests {
         let _forks = crate::commands::server::FORKS.read().await;
         let dir = TempDir::new("launcher-engine-first");
         let _logs = test_logs(dir.path());
-        // Herd's own stop for the watch that ended early is queued before the
+        // Ion's own stop for the watch that ended early is queued before the
         // runtime sees the exit, so the select! sees it first.
         let (mut child, mut watches) = exited_engine("early").await;
         let (_tx, mut stop) = tokio::sync::watch::channel(false);

@@ -63,7 +63,7 @@ pub(crate) static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub(crate) fn lock_store(root: &DataRoot, store: Store) -> IonResult<StoreLock> {
     let dir = root.config_dir()?;
     let path = dir.join(store.file_name());
-    // A folder Herd cannot create names the lock file it was for, so the
+    // A folder Ion cannot create names the lock file it was for, so the
     // message asks the user to check the folder itself, not its parent.
     fs::create_dir_all(&dir).map_err(|e| {
         if lock_unavailable(&e) {
@@ -88,7 +88,7 @@ fn lock_at(path: &Path, store: Store, wait: Duration) -> IonResult<StoreLock> {
             }
             Err(TryLockError::WouldBlock) => {
                 return Err(IonError::conflict(format!(
-                    "Another Herd process is still changing the {}. Wait for it to finish, then try again.",
+                    "Another Ion process is still changing the {}. Wait for it to finish, then try again.",
                     store.label()
                 )))
             }
@@ -106,7 +106,7 @@ fn lock_error(path: &Path, error: io::Error) -> IonError {
     }
     let folder = path.parent().unwrap_or(path);
     IonError::dependency(format!(
-        "Herd cannot lock {}: {error}. Settings and presets need a local folder that supports file locks and that you can write to. Check {}, then try again.",
+        "Ion cannot lock {}: {error}. Settings and presets need a local folder that supports file locks and that you can write to. Check {}, then try again.",
         path.display(),
         folder.display()
     ))

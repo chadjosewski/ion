@@ -8,11 +8,11 @@ prompt.
 
 | Field | Value |
 | --- | --- |
-| Herd version and tag | |
+| Ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | Windows edition and build | |
-| Account type | standard local account, never signed in to Herd before |
+| Account type | standard local account, never signed in to Ion before |
 
 Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 
@@ -26,7 +26,7 @@ Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 - [ ] SmartScreen shown: yes / no. Steps taken: ______
 - [ ] Elevation prompts (list each, or "none"): ______ (expect none)
 - [ ] Installed folder: ______ (expect this account's `%LOCALAPPDATA%\Ion`)
-- [ ] **Settings → Apps → Installed apps** lists one Herd entry for this account: yes / no
+- [ ] **Settings → Apps → Installed apps** lists one Ion entry for this account: yes / no
 
 ## 3. Engine and Doctor
 
@@ -54,7 +54,7 @@ Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 ## 7. Stop, quit, uninstall
 
 - [ ] Stop server ended the engine: yes / no
-- [ ] Quit Herd ended the engine: yes / no
+- [ ] Quit Ion ended the engine: yes / no
 - [ ] Uninstall elevation prompts: ______ (expect none)
 - [ ] `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code after uninstall: ______ (expect 1)
 
@@ -62,7 +62,7 @@ Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 
 - [ ] `%APPDATA%\com.ion-llm.app` contents: ______
 - [ ] `%LOCALAPPDATA%\com.ion-llm.app` contents: ______
-- [ ] Other accounts' Herd installs and tasks unchanged: yes / no
+- [ ] Other accounts' Ion installs and tasks unchanged: yes / no
 
 ## Notes
 

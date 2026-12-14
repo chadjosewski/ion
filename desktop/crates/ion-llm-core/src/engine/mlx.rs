@@ -39,7 +39,7 @@ pub fn try_venv_dir(root: &DataRoot) -> IonResult<Option<PathBuf>> {
 pub(crate) fn venv_python(root: &DataRoot) -> IonResult<PathBuf> {
     let venv_python = try_venv_dir(root)?
         .ok_or_else(|| IonError::dependency(
-            "MLX has no Python environment and Herd could not locate your home directory. Set the environment path in Settings.".into(),
+            "MLX has no Python environment and Ion could not locate your home directory. Set the environment path in Settings.".into(),
         ))?
         .join("bin/python");
 
@@ -376,7 +376,7 @@ mod tests {
             fs::create_dir_all(dir.join("bin")).unwrap();
             fs::write(dir.join("bin/python"), "fixture only").unwrap();
         };
-        // Neither exists: Herd's own, which setup creates.
+        // Neither exists: Ion's own, which setup creates.
         assert_eq!(default_venv_dir(home), ion);
         // A legacy folder without bin/python does not count.
         fs::create_dir_all(&legacy).unwrap();
@@ -388,7 +388,7 @@ mod tests {
             resolve_venv_dir(None, Some(home.to_path_buf())).unwrap(),
             Some(legacy)
         );
-        // Both exist: Herd's own wins.
+        // Both exist: Ion's own wins.
         python(&ion);
         assert_eq!(default_venv_dir(home), ion);
         assert_eq!(

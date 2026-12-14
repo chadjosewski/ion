@@ -2,10 +2,10 @@
 //! bound preset's address counts only when its process runs the engine
 //! program Settings resolve to, has a readable creation time, was started by
 //! the task's launcher, and Task Scheduler reports that launcher as the one
-//! running instance of Herd's own task. Anything else on that port is not the
+//! running instance of Ion's own task. Anything else on that port is not the
 //! sign-in server.
 //!
-//! Herd recognises it on Windows only. It stops it through Stop task, which
+//! Ion recognises it on Windows only. It stops it through Stop task, which
 //! signals the per-user stop event, so any other `--serve-preset` launcher
 //! this user runs in the same session stops too, and then ends the task
 //! through Task Scheduler if it has not stopped. No process is ended by its id.
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use crate::launch_policy::ReplacedServer;
 use crate::{IonError, IonResult};
 
-/// The `server_id` a replacing check gives the sign-in engine. Herd's own
+/// The `server_id` a replacing check gives the sign-in engine. Ion's own
 /// slot ids start at 1, so 0 is never a slot server; providers identify the
 /// replaced process by its process id and creation time.
 pub(crate) const SIGN_IN_SERVER_ID: u64 = 0;
@@ -26,23 +26,23 @@ pub(crate) const SIGN_IN_SERVER_ID: u64 = 0;
 /// the engine and its port.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const SIGN_IN_STOP_WAIT: Duration = Duration::from_secs(10);
-/// How long Herd waits for Task Scheduler to name the task's instance.
+/// How long Ion waits for Task Scheduler to name the task's instance.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const SIGN_IN_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long an unread scheduler answer is kept before Herd asks again.
+/// How long an unread scheduler answer is kept before Ion asks again.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const SIGN_IN_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 #[cfg_attr(not(windows), allow(dead_code))]
 const UNREADABLE: &str =
-    "Herd could not read the sign-in task's server just now. Check again in a moment.";
+    "Ion could not read the sign-in task's server just now. Check again in a moment.";
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn unreadable() -> IonError {
     IonError::internal(UNREADABLE.into())
 }
 
-/// The sign-in task's engine, as Herd recognised it.
+/// The sign-in task's engine, as Ion recognised it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct SignInEngine {
@@ -55,7 +55,7 @@ pub(crate) struct SignInEngine {
 
 impl SignInEngine {
     /// The engine as the server a launch replaces: its process only. The
-    /// launcher keeps no launch record the desktop can read, and one Herd
+    /// launcher keeps no launch record the desktop can read, and one Ion
     /// assembled now could differ from what the launcher started.
     pub(crate) fn replaced(&self) -> ReplacedServer {
         ReplacedServer {
@@ -77,7 +77,7 @@ pub(crate) struct Parent {
 }
 
 /// The process listening on the bound preset's address. `parent` is None
-/// when it has none Herd can open, or that parent has exited.
+/// when it has none Ion can open, or that parent has exited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct Listener {
@@ -191,7 +191,7 @@ where
     }
 }
 
-/// The sign-in task's server as Herd recognises it.
+/// The sign-in task's server as Ion recognises it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum SignIn {
     /// This computer's task, with the answer kept for its listening process.
@@ -241,7 +241,7 @@ impl SignIn {
         }
     }
 
-    /// The sign-in engine, when Herd recognises it. `Ok(None)` when there is
+    /// The sign-in engine, when Ion recognises it. `Ok(None)` when there is
     /// nothing to recognise or it is not the sign-in engine; an error when a
     /// read fails or the scheduler's answer is unread.
     pub(crate) async fn current(&self) -> IonResult<Option<SignInEngine>> {
@@ -282,7 +282,7 @@ fn kept(proof: &std::sync::Mutex<Option<Proof>>) -> std::sync::MutexGuard<'_, Op
 }
 
 /// Ends the sign-in task through the existing Stop task path, whether or not
-/// Herd still recognises its engine, then waits up to `SIGN_IN_STOP_WAIT` for
+/// Ion still recognises its engine, then waits up to `SIGN_IN_STOP_WAIT` for
 /// the engine it recognised to exit and for the bound preset's port to be
 /// free. Only a binding or store that cannot be read stops nothing.
 #[cfg(windows)]
@@ -328,13 +328,13 @@ pub(crate) async fn stop(root: &crate::paths::DataRoot, sign_in: &SignIn) -> Ion
             |(host, port)| host_port(host, port),
         );
     Err(IonError::conflict(format!(
-        "Herd stopped the sign-in task, but {endpoint} is still in use. Check again in a moment."
+        "Ion stopped the sign-in task, but {endpoint} is still in use. Check again in a moment."
     )))
 }
 
 #[cfg(not(windows))]
 pub(crate) async fn stop(_root: &crate::paths::DataRoot, _sign_in: &SignIn) -> IonResult<()> {
-    Err(IonError::validation("Herd recognises the sign-in task's server only on Windows. Use this platform's auto-start controls instead.".into()))
+    Err(IonError::validation("Ion recognises the sign-in task's server only on Windows. Use this platform's auto-start controls instead.".into()))
 }
 
 /// The reads behind `current()` and `stop`, each on a blocking thread.
@@ -344,7 +344,7 @@ mod system {
     use super::*;
     use crate::paths::DataRoot;
 
-    /// The preset Herd's task is bound to (rule 1), and the launcher program
+    /// The preset Ion's task is bound to (rule 1), and the launcher program
     /// its binding records.
     pub(super) struct Bound {
         pub(super) preset_id: String,
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(
             recognise(&engine, &expected, now, || Some(Some(31)), unalive),
             proof(Some(false)),
-            "Herd's launcher program started by hand while the task's own launcher, pid 31, runs"
+            "Ion's launcher program started by hand while the task's own launcher, pid 31, runs"
         );
         assert_eq!(recognise(&engine, &expected, now, || Some(None), unalive), proof(Some(false)), "the task is not running, or has not exactly one instance: kept as not the sign-in engine");
         assert_eq!(
@@ -591,7 +591,7 @@ mod tests {
         );
         not_it(
             listener(r"C:\engines\llama-server.exe", None),
-            "no parent Herd can open",
+            "no parent Ion can open",
         );
         not_it(
             listener(
@@ -631,7 +631,7 @@ mod tests {
                     ..launcher.clone()
                 }),
             ),
-            "an engine the desktop started is Herd's own server",
+            "an engine the desktop started is Ion's own server",
         );
         assert_eq!(
             recognise(
@@ -713,7 +713,7 @@ mod tests {
             (SIGN_IN_SERVER_ID, Some(40), Some(7))
         );
         assert!(replaced.record.is_none());
-        assert_eq!(SIGN_IN_SERVER_ID, 0, "Herd's own slot ids start at 1");
+        assert_eq!(SIGN_IN_SERVER_ID, 0, "Ion's own slot ids start at 1");
     }
 
     #[tokio::test]

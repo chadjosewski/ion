@@ -6,9 +6,9 @@ import { useAppStore } from "../store/appStore";
 
 /** While `active`: a key that changes when the launch should be checked again although the
  *  form did not change. It follows the providers' recheck tokens and the engine program, the
- *  hardware, and Herd's server starting or stopping. Tokens, engine and hardware are polled
+ *  hardware, and Ion's server starting or stopping. Tokens, engine and hardware are polled
  *  only while a provider answers a token; once every answer is None they are read again only
- *  when the Herd window regains focus. */
+ *  when the Ion window regains focus. */
 export function useRecheckRevision(active: boolean): string {
   const [recheck, setRecheck] = useState("");
   const [hardware, setHardware] = useState("");

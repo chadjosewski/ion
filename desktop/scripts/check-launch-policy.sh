@@ -48,7 +48,7 @@ import time
 
 TARGET = Path(sys.argv[1])
 MAC = sys.platform == "darwin"
-ENGINE_LINE = "[herd] raw fixture engine HF_TOKEN=output-canary"
+ENGINE_LINE = "[ion] raw fixture engine HF_TOKEN=output-canary"
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 # Reap the real engine after an aborted launcher instead of leaving it to an
 # arbitrary container/service PID 1. No process outside this harness is adopted.
@@ -104,7 +104,7 @@ class Case:
         self.children = []
         self.engine = None
         self.event_offsets = {}
-        # No client connects to this fake engine. Port zero lets Herd's bind
+        # No client connects to this fake engine. Port zero lets Ion's bind
         # check ask the OS for an ephemeral port, avoiding both collisions with
         # a held reservation and a choose-then-release free-port race.
         port = 0
@@ -135,7 +135,7 @@ class Case:
         settings = {"recommended_flags": False}
         if MAC:
             # A real interpreter executes the same module/bootstrap path as MLX,
-            # from Herd's default environment.
+            # from Ion's default environment.
             interpreter = self.task_home / ".ion-llm/mlx-venv/bin/python"
             interpreter.parent.mkdir(parents=True)
             interpreter.symlink_to(sys.executable)
@@ -414,7 +414,7 @@ try:
                 case.stop(child)
                 case.engine_gone()
                 require(not case.record.exists(), "recovered help probe wrote a stop record")
-            # The proposal rule. The case's settings leave the context at Herd's
+            # The proposal rule. The case's settings leave the context at Ion's
             # shipped default: only a version-3 advisor may replace it.
             for version in (2, 3):
                 with Case(profile) as case:
@@ -422,7 +422,7 @@ try:
                     engine_args = case.task_home / "engine-args"
                     case.env["ION_FAKE_ENGINE_ARGS"] = str(engine_args)
                     if version == 2:
-                        require(case.run("propose", version=2) == 6, "a version-2 advisor replaced a Herd default")
+                        require(case.run("propose", version=2) == 6, "a version-2 advisor replaced an Ion default")
                         require(not case.pidfile.exists(), "a refused proposal started an engine")
                         require(case.logged("Launch refused.", stage="admission"), "version-2 refusal event missing")
                         continue
@@ -430,7 +430,7 @@ try:
                     case.wait_engine(child)
                     words = engine_args.read_text().splitlines()
                     require(words.count("--ctx-size") == 1 and words[words.index("--ctx-size") + 1] == "4096",
-                            f"the version-3 proposal did not replace the Herd default: {words}")
+                            f"the version-3 proposal did not replace the Ion default: {words}")
                     require(case.logged("Engine launch arguments."), "projected launch arguments missing")
                     reviewed = {"--api-key", "--api-key-file", "--hf-token", "--hf_token",
                                 "--port", "--host", "--ctx-size", "[redacted]"}
@@ -449,8 +449,8 @@ try:
                     case.engine_gone()
                     require(not case.record.exists(), "an admitted proposal wrote a stop record")
             # A proposal for an unset option is applied at both versions. Only a
-            # version-3 provider is given the context as a Herd default; an
-            # earlier one is given it as Settings, as before Herd defaults.
+            # version-3 provider is given the context as an Ion default; an
+            # earlier one is given it as Settings, as before Ion defaults.
             for version, seen in ((2, "unseen"), (3, "seen")):
                 with Case(profile) as case:
                     case.env.update(ION_CONFORMANCE_PROPOSAL="--threads 1", ION_CONFORMANCE_ION_DEFAULT=seen)
@@ -473,7 +473,7 @@ try:
                 ("Extra arguments", "--ctx-size 4096", {}, {"extra_args": "-c 2048"}, {}),
                 ("environment", "--ctx-size 4096", {}, {}, {"LLAMA_ARG_CTX_SIZE": "2048"}),
                 ("Recommended flags", "--log-prefix", {"recommended_flags": True}, {}, {}),
-                ("Herd", "--port 1", {}, {}, {}),
+                ("Ion", "--port 1", {}, {}, {}),
             ]
             for source, proposal, settings, preset, env in sources:
                 for version in (2, 3):

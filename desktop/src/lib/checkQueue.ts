@@ -38,7 +38,7 @@ interface Kept {
   answer: CheckAnswer;
 }
 
-const CHECK_FAILED = "Herd could not check this launch.";
+const CHECK_FAILED = "Ion could not check this launch.";
 
 /** Checks Home's configurations one `check_launch` at a time and keeps each one's last answer
  *  under its form key. `priority` is the id checked first (the top card). */

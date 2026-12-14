@@ -46,7 +46,7 @@ export function PolicyStopNotice(props: {
               ? "This stop applies to the current auto-start configuration. It blocks that launch until you acknowledge the stop or change its configuration."
               : applicability === "differs"
                 ? "This stop does not apply to the current auto-start configuration. The record is retained and will apply again if the stopped configuration returns."
-                : "Herd could not determine whether this stop applies to the current auto-start configuration. Check the auto-start preset and engine paths, then refresh. The record is retained."}
+                : "Ion could not determine whether this stop applies to the current auto-start configuration. Check the auto-start preset and engine paths, then refresh. The record is retained."}
         </div>
       )}
       {acknowledgeError && <div role="alert" className="mt-1 text-rose-400">Could not acknowledge the stop: {acknowledgeError}</div>}

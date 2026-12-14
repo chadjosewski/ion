@@ -1,6 +1,6 @@
-// Field states and their wording: a user value, a Herd default, a value chosen automatically
-// with its reason, and the engine's choice; Herd-default marks, Keep and the notice appear only
-// when a registered advisor may replace Herd defaults.
+// Field states and their wording: a user value, an Ion default, a value chosen automatically
+// with its reason, and the engine's choice; Ion-default marks, Keep and the notice appear only
+// when a registered advisor may replace Ion defaults.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -46,7 +46,7 @@ const { serverContext } = await load("src/lib/contextCapacity.ts");
 const { PROVENANCE_LABEL } = await load("src/lib/launchPolicy.ts");
 
 // Wording.
-assert.equal(ION_DEFAULT_LABEL, "Herd default");
+assert.equal(ION_DEFAULT_LABEL, "Ion default");
 assert.equal(PROVENANCE_LABEL.ion_default, ION_DEFAULT_LABEL, "the mark and the finding label agree");
 assert.equal(CHOSEN_LABEL, `Chosen by a ${PROVENANCE_LABEL.extension}`);
 assert.equal(ENGINE_SELECTED, "Engine-selected at startup");
@@ -66,7 +66,7 @@ const other = { ...chosen, option: "--parallel", values: ["2"], field: null };
 assert.deepEqual(proposalHints([chosen, other, { ...chosen, values: ["2048"] }]), { ctx_size: proposalText(chosen) });
 assert.deepEqual(proposalHints(undefined), {});
 
-// Gating: free Herd (no advisor that may replace defaults) shows nothing new.
+// Gating: free Ion (no advisor that may replace defaults) shows nothing new.
 const defaults = { fields: { ctx_size: 8192 }, shipped: { ctx_size: 8192, n_gpu_layers: 99 }, notice: true };
 const on = { replaces_ion_defaults: true };
 const off = { replaces_ion_defaults: false };
@@ -79,20 +79,20 @@ for (const features of [null, undefined, off]) {
 assert.equal(showsDefaultsNotice(defaults, on), true);
 assert.equal(showsDefaultsNotice({ ...defaults, notice: false }, on), false, "the notice shows once");
 assert.equal(showsDefaultsNotice(null, on), false);
-assert.match(blankFieldsNote("Blank fields use the defaults from Settings.", on), /^Blank fields use the defaults from Settings\. A launch policy extension may choose a value in place of a Herd default\.$/);
+assert.match(blankFieldsNote("Blank fields use the defaults from Settings.", on), /^Blank fields use the defaults from Settings\. A launch policy extension may choose a value in place of an Ion default\.$/);
 
 // Field states in Settings.
 assert.deepEqual(ionDefaultState("ctx_size", 8192, defaults, on), { kind: "ion_default", value: 8192 });
-assert.deepEqual(ionDefaultState("ctx_size", 4096, defaults, on), { kind: "user", shipped: 8192 }, "an edited value is the user's; Use Herd default restores");
+assert.deepEqual(ionDefaultState("ctx_size", 4096, defaults, on), { kind: "user", shipped: 8192 }, "an edited value is the user's; Use Ion default restores");
 assert.deepEqual(ionDefaultState("ctx_size", null, defaults, on), { kind: "user", shipped: 8192 });
 assert.deepEqual(ionDefaultState("n_gpu_layers", 99, defaults, on), { kind: "user", shipped: 99 }, "an unmarked value equal to the shipped one is still the user's");
-assert.equal(ionDefaultState("threads", 4, defaults, on), null, "a field with no Herd default shows nothing");
+assert.equal(ionDefaultState("threads", 4, defaults, on), null, "a field with no Ion default shows nothing");
 
-// Server context wording: chosen automatically, Herd default, user value, engine-selected.
+// Server context wording: chosen automatically, Ion default, user value, engine-selected.
 const llama = { os: "windows", engine: "llamacpp" };
 const config = { model_path: "/m.gguf", host: "127.0.0.1", port: 8080 };
 assert.equal(serverContext(config, { ctx_size: 8192 }, llama, { chosen: "4096" }), "4,096 tokens chosen by a launch policy extension");
-assert.equal(serverContext(config, { ctx_size: 8192 }, llama, { ionDefault: true }), "8,192 tokens requested (Herd default)");
+assert.equal(serverContext(config, { ctx_size: 8192 }, llama, { ionDefault: true }), "8,192 tokens requested (Ion default)");
 assert.equal(serverContext(config, { ctx_size: 8192 }, llama, { ionDefault: false }), "8,192 tokens requested");
 assert.equal(serverContext({ ...config, ctx_size: 2048 }, { ctx_size: 8192 }, llama, { ionDefault: true }), "2,048 tokens requested", "a launch value is the user's");
 assert.equal(serverContext(config, { ctx_size: null }, llama), ENGINE_SELECTED);
@@ -103,10 +103,10 @@ const record = (ctx, provenance) => ({ engine: "llamacpp", program: "/e/llama-se
   args: [{ provenance: "ion", words: ["--model", "/m.gguf"], note: null }, { provenance, words: ["--ctx-size", ctx], note: null }], env: [], config_files: [] });
 assert.deepEqual(restartDiff(record("8192", "ion_default"), record("8192", "ion_default")), { same: true, added: [], removed: [] });
 assert.deepEqual(restartDiff(record("8192", "ion_default"), record("4096", "extension")),
-  { same: false, added: ["launch policy extension: --ctx-size 4096"], removed: ["Herd default: --ctx-size 8192"] });
+  { same: false, added: ["launch policy extension: --ctx-size 4096"], removed: ["Ion default: --ctx-size 8192"] });
 assert.equal(restartDiff(undefined, record("8192", "settings")), null);
 assert.equal(restartDiff(record("8192", "settings"), undefined), null, "no preview without a provider's check");
-// The engine sees words, not sources: a kept Herd default now from Settings is the same launch.
+// The engine sees words, not sources: a kept Ion default now from Settings is the same launch.
 for (const [from, to] of [["ion_default", "settings"], ["settings", "ion_default"], ["extension", "settings"]]) {
   assert.deepEqual(restartDiff(record("8192", from), record("8192", to)), { same: true, added: [], removed: [] }, `${from} to ${to}`);
 }
@@ -118,12 +118,12 @@ const { RestartPreview } = await load("src/components/DecisionPanel.tsx");
 const admit = { outcome: "admit", transient: false, blocks_save: false, headline: "", findings: [], actions: [], working: [] };
 const preview = renderToStaticMarkup(createElement(RestartPreview, { check: { ...admit, applied: [chosen], launch: record("4096", "extension") }, running: record("8192", "ion_default") }));
 assert.match(preview, /If you restart the server now/);
-assert.match(preview, /Herd default: --ctx-size 8192/);
+assert.match(preview, /Ion default: --ctx-size 8192/);
 assert.match(preview, /launch policy extension: --ctx-size 4096/);
 assert.match(preview, /Chosen by a launch policy extension: 4096 — fits the example budget/);
 assert.match(preview, /running server keeps its settings/);
 assert.equal(renderToStaticMarkup(createElement(RestartPreview, { check: { ...admit, applied: [] }, running: record("8192", "settings") })), "",
-  "free Herd: no provider checked the launch, so no preview");
+  "free Ion: no provider checked the launch, so no preview");
 assert.match(renderToStaticMarkup(createElement(RestartPreview, { check: { ...admit, applied: [], launch: record("8192", "settings") }, running: record("8192", "ion_default") })),
   /A restart would start the same launch as the running server/, "a kept default is no change");
 // A refusal of a restart says what it is about.
@@ -137,7 +137,7 @@ const fieldsHtml = (options) => renderToStaticMarkup(createElement(LlamaOptionsF
 assert.match(fieldsHtml({}), /Chosen by a launch policy extension: 4096 — fits the example budget/);
 assert.doesNotMatch(fieldsHtml({ ctx_size: 2048 }), /Chosen by/, "a field the user set shows no chosen value");
 
-// The Herd-default controls, with the providers' features and the shared Herd-default state
+// The Ion-default controls, with the providers' features and the shared Ion-default state
 // already known, as when a page opens after the app asked.
 const ionDefaults = async (features) => {
   const module = await load({ source: 'export * from "./src/components/IonDefaults.tsx"; export { useAppStore } from "./src/store/appStore.ts";' });
@@ -148,24 +148,24 @@ const ionDefaults = async (features) => {
   const control = (value) => renderToStaticMarkup(createElement(module.IonDefaultControl, { field: "ctx_size", value, onValue() {} }));
   return { module, notice: renderToStaticMarkup(createElement(module.IonDefaultsNotice)), control };
 };
-{ // Before the features are known, and in free Herd, nothing new shows.
+{ // Before the features are known, and in free Ion, nothing new shows.
   for (const features of [null, off, { ...off, checks_launches: true }]) {
     const { notice, control } = await ionDefaults(features);
     assert.equal(notice, "", "no notice");
     assert.equal(control(8192), "", "no mark or Keep");
-    assert.equal(control(4096), "", "no Use Herd default");
+    assert.equal(control(4096), "", "no Use Ion default");
   }
 }
 const v3 = await ionDefaults({ ...on, checks_launches: true });
-assert.match(v3.notice, /Herd now marks its own defaults[\s\S]*Dismiss/);
-assert.match(v3.control(8192), /Herd default<\/span><button[^>]*>Keep<\/button>/, "a Herd default shows its mark and Keep");
-assert.doesNotMatch(v3.control(8192), /Use Herd default/);
-assert.match(v3.control(4096), /<button[^>]*>Use Herd default \(8,192\)<\/button>/, "a user value offers Use Herd default");
+assert.match(v3.notice, /Ion now marks its own defaults[\s\S]*Dismiss/);
+assert.match(v3.control(8192), /Ion default<\/span><button[^>]*>Keep<\/button>/, "an Ion default shows its mark and Keep");
+assert.doesNotMatch(v3.control(8192), /Use Ion default/);
+assert.match(v3.control(4096), /<button[^>]*>Use Ion default \(8,192\)<\/button>/, "a user value offers Use Ion default");
 assert.doesNotMatch(v3.control(4096), /Keep|Confirm/, "restoring asks first, inline");
 Object.assign(v3.module.useAppStore.getInitialState(), { ionDefaults: { ...defaults, notice: false } });
 assert.equal(renderToStaticMarkup(createElement(v3.module.IonDefaultsNotice)), "", "a dismissed notice stays away");
 
-// The control's buttons: Keep acts at once; Use Herd default asks inline, then Confirm or Cancel.
+// The control's buttons: Keep acts at once; Use Ion default asks inline, then Confirm or Cancel.
 const { IonDefaultControlView, IonDefaultsNoticeView, keepIonDefault, restoreIonDefault, dismissDefaultsNotice } = v3.module;
 const buttons = (element, found = []) => {
   if (Array.isArray(element)) { for (const child of element) buttons(child, found); return found; }
@@ -179,7 +179,7 @@ const handlers = { onKeep: () => pressed.push("keep"), onAsk: () => pressed.push
 const view = (props) => buttons(IonDefaultControlView({ busy: false, error: null, confirming: false, ...handlers, ...props }));
 const press = (list, text) => { const button = list.find((b) => b.text === text); assert.ok(button, `${text} is offered`); button.props.onClick(); };
 press(view({ state: { kind: "ion_default", value: 8192 } }), "Keep");
-press(view({ state: { kind: "user", shipped: 8192 } }), "Use Herd default (8,192)");
+press(view({ state: { kind: "user", shipped: 8192 } }), "Use Ion default (8,192)");
 const asking = view({ state: { kind: "user", shipped: 8192 }, confirming: true });
 assert.deepEqual(asking.map((b) => b.text), ["Confirm", "Cancel"]);
 press(asking, "Confirm");
@@ -193,7 +193,7 @@ let dismissed = 0;
 press(buttons(IonDefaultsNoticeView({ busy: false, error: null, onDismiss: () => dismissed++ })), "Dismiss");
 assert.equal(dismissed, 1);
 
-// The actions call the Herd-default commands and share their answer.
+// The actions call the Ion-default commands and share their answer.
 const updated = { ...defaults, notice: false };
 for (const command of ["keep_setting_value", "use_ion_default", "dismiss_defaults_notice"]) answers[command] = updated;
 const shared = [], restored = [];
@@ -209,7 +209,7 @@ assert.deepEqual(calls, [
 assert.deepEqual(shared, [updated, updated, updated]);
 assert.deepEqual(restored, [99], "the form shows the restored value");
 
-// Pages: inline actions only, wired to the Herd-default commands.
+// Pages: inline actions only, wired to the Ion-default commands.
 const ion = read("../src/components/IonDefaults.tsx");
 for (const call of ["api.keepSettingValue(field)", "api.restoreIonDefault(field)", "api.dismissDefaultsNotice()"]) {
   assert.ok(ion.includes(call), `${call} is wired`);

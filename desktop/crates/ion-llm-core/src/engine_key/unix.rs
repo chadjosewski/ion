@@ -24,7 +24,7 @@ fn unusable_key(reason: &str) -> IonError {
 
 fn access_lock() -> IonResult<std::sync::MutexGuard<'static, ()>> {
     ACCESS.lock().map_err(|_| {
-        IonError::internal("The credential lock is unavailable. Reopen Herd and retry.".into())
+        IonError::internal("The credential lock is unavailable. Reopen Ion and retry.".into())
     })
 }
 
@@ -212,7 +212,7 @@ fn ensure_at(dir: &Path) -> IonResult<PathBuf> {
     if unsafe { libc::getentropy(random.0.as_mut_ptr().cast(), random.0.len()) } != 0 {
         let error = std::io::Error::last_os_error();
         return Err(IonError::internal(format!(
-            "The operating-system random generator failed to create a value for engine.key: {error}. Reopen Herd and retry."
+            "The operating-system random generator failed to create a value for engine.key: {error}. Reopen Ion and retry."
         )));
     }
     let mut value = Secret([0u8; 64]);

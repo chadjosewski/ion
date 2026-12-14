@@ -1,7 +1,7 @@
 # Changelog
 
-All notable changes to Herd are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Herd uses
+All notable changes to Ion are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Ion uses
 [Semantic Versioning](https://semver.org/) from its first release, v0.1.0.
 
 ## [Unreleased]
@@ -9,6 +9,8 @@ All notable changes to Herd are recorded here. The format follows
 ## [0.1.0] - 2026-12-13
 
 The first release. It summarizes the work since the first public commit.
+
+Herd was renamed Ion on 2026-12-14 (before the first public release).
 
 ### Added
 

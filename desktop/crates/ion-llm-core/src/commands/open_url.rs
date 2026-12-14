@@ -1,4 +1,4 @@
-//! The one way Herd opens a page outside its window (SDD-02 FR-6, FR-33):
+//! The one way Ion opens a page outside its window (SDD-02 FR-6, FR-33):
 //! the system browser, for `https://huggingface.co/` pages and `http://`
 //! addresses on this computer. Every other URL is refused before anything
 //! runs, and no shell interprets the URL.
@@ -7,7 +7,7 @@ use reqwest::Url;
 
 use crate::{IonError, IonResult};
 
-/// `raw` as the URL Herd opens, or a validation error. The parsed URL's own
+/// `raw` as the URL Ion opens, or a validation error. The parsed URL's own
 /// serialization is what gets opened, so the checked form is the launched
 /// form: https with the host exactly `huggingface.co` on its default port,
 /// or http to `127.0.0.0/8`, `[::1]` or `localhost` on any port. Neither may
@@ -15,7 +15,7 @@ use crate::{IonError, IonResult};
 pub fn allowed_external_url(raw: &str) -> IonResult<Url> {
     let refused = || {
         IonError::validation(
-            "Herd opens only https://huggingface.co/ pages and http:// addresses on this \
+            "Ion opens only https://huggingface.co/ pages and http:// addresses on this \
              computer (127.0.0.1, [::1] or localhost). Open other addresses in your browser \
              yourself."
                 .into(),
@@ -54,7 +54,7 @@ pub async fn open_external_url(url: String) -> IonResult<()> {
 
 fn open_failed(url: &str, why: impl std::fmt::Display) -> IonError {
     IonError::dependency(format!(
-        "Herd could not open {url} in the default browser ({why}). Check that a default \
+        "Ion could not open {url} in the default browser ({why}). Check that a default \
          browser is set, or open the address in your browser yourself."
     ))
 }

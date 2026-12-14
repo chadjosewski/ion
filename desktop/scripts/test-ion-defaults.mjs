@@ -1,4 +1,4 @@
-// The Herd-default IPC wrappers send the commands and arguments the Rust side takes.
+// The Ion-default IPC wrappers send the commands and arguments the Rust side takes.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -43,4 +43,4 @@ assert.deepEqual(calls, [
   { command: "use_ion_default", args: { field: "ctx_size" } },
   { command: "dismiss_defaults_notice", args: undefined },
 ]);
-console.log("Herd default checks passed");
+console.log("Ion default checks passed");

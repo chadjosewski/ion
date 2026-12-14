@@ -188,7 +188,7 @@ publication remains the owner's step.
 ## Native startup and migration
 
 Choose and save a default preset before installing auto-start in Settings. Each
-service binds the installed Herd executable and that preset's ID. Editing the
+service binds the installed Ion executable and that preset's ID. Editing the
 bound preset takes effect on its next start. To bind a different preset or move
 the executable, remove the owned service and install it again. Linux AppImage
 temporary mounts are not persistent executable locations.
@@ -203,7 +203,7 @@ with its native service manager before using the new install control.
 New macOS registrations use launchd `ProcessType=Interactive` for the
 user-facing inference service. Apple's [launchd property-list reference](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
 places this class under application resource limits; `Background` applies
-background resource limits. Existing registrations with Herd's exact previous
+background resource limits. Existing registrations with Ion's exact previous
 `Background` definition and matching owner binding remain recognized for Stop
 and Remove. Remove and reinstall the owned service to apply the new definition;
 modified definitions remain refused. The scheduling class alone does not
@@ -237,7 +237,7 @@ Service-running status is separate from model/API readiness.
 
 The launcher waits up to 300 seconds for its configured model and engine, and
 writes the engine's output to `logs/autostart.log` beneath the platform's local
-`com.ion-llm.app` data directory. Its own messages go to Herd's JSON log, in
+`com.ion-llm.app` data directory. Its own messages go to Ion's JSON log, in
 `~/Library/Logs/com.ion-llm.app` on macOS and `$XDG_STATE_HOME/com.ion-llm.app/logs`
 (or `~/.local/state/com.ion-llm.app/logs`) on Linux. macOS permits four total attempts, 60 seconds apart, with launchd
 KeepAlive disabled. Stop, invalid configuration, refused binding, uncertain

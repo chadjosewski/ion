@@ -23,7 +23,7 @@ function useExtraArgsCheck(text: string) {
         if (current) setResult({ text, check });
       })
       .catch((e) => {
-        if (current) setResult({ text, error: formatError(e, "Herd checks these arguments at Start.") });
+        if (current) setResult({ text, error: formatError(e, "Ion checks these arguments at Start.") });
       });
     return () => {
       current = false;
@@ -48,7 +48,7 @@ interface Props {
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
  *  asks the backend what it would refuse (an unclosed quote, JSON outside
- *  single quotes, a flag Herd sets) and says why under it. A saved value is
+ *  single quotes, a flag Ion sets) and says why under it. A saved value is
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
@@ -93,13 +93,13 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
   );
 }
 
-/** Both splits of a value Start reads otherwise than Herd used to. */
+/** Both splits of a value Start reads otherwise than Ion used to. */
 function ResplitWarning({ subject, resplit }: { subject: string; resplit: Resplit }) {
   return (
     <div className="text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5 space-y-1">
       <div>Start reads {subject} differently now. It passes:</div>
       <Words words={resplit.now} />
-      <div>Split at whitespace alone, as Herd used to, they were:</div>
+      <div>Split at whitespace alone, as Ion used to, they were:</div>
       <Words words={resplit.before} />
       <div>Edit them if the old words are what you meant.</div>
     </div>

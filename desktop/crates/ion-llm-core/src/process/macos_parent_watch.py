@@ -1,6 +1,6 @@
 """Execute MLX in the retained child PID with a parent-death watcher.
 
-Herd creates this child's dedicated process group before exec. The watcher
+Ion creates this child's dedicated process group before exec. The watcher
 kills its own group, never a PID looked up later or an unrelated process name.
 Its scheduling bound must be qualified on macOS with a real model; this is not
 an assertion that Python threads can preempt arbitrary native code holding GIL.
@@ -15,7 +15,7 @@ import time
 parent_pid = int(sys.argv[1])
 engine_pid = os.getpid()
 if parent_pid <= 1 or os.getppid() != parent_pid or os.getpgrp() != engine_pid:
-    raise SystemExit("Herd parent/group identity changed before engine startup")
+    raise SystemExit("Ion parent/group identity changed before engine startup")
 
 
 def watch_parent():

@@ -1,5 +1,5 @@
-//! Where Herd keeps its configuration and machine-local data. Only this
-//! module reads Herd's config and local-data known folders; every caller goes
+//! Where Ion keeps its configuration and machine-local data. Only this
+//! module reads Ion's config and local-data known folders; every caller goes
 //! through a `DataRoot` it was given. Home-directory defaults (the MLX
 //! environment, `~/models`, LaunchAgents) and OS service paths are
 //! deliberately outside this seam.
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::{IonError, IonResult};
 
-/// The folders Herd's storage resolves against. There is no default:
+/// The folders Ion's storage resolves against. There is no default:
 /// production chooses `KnownFolders` explicitly, and tests choose `Fixed`.
 #[derive(Clone, Debug)]
 pub enum DataRoot {
@@ -59,7 +59,7 @@ fn known_config_dir() -> IonResult<PathBuf> {
     deny_known_folders();
     dirs::config_dir()
         .map(|p| p.join("com.ion-llm.app"))
-        .ok_or_else(|| IonError::internal("The configuration directory is unavailable. Check your user profile and reopen Herd.".into()))
+        .ok_or_else(|| IonError::internal("The configuration directory is unavailable. Check your user profile and reopen Ion.".into()))
 }
 
 fn known_local_data_dir() -> IonResult<PathBuf> {
@@ -70,5 +70,5 @@ fn known_local_data_dir() -> IonResult<PathBuf> {
     let base = dirs::data_local_dir();
     base
         .map(|p| p.join("com.ion-llm.app"))
-        .ok_or_else(|| IonError::internal("The local application data directory is unavailable. Check your user profile and reopen Herd.".into()))
+        .ok_or_else(|| IonError::internal("The local application data directory is unavailable. Check your user profile and reopen Ion.".into()))
 }

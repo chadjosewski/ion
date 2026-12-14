@@ -64,7 +64,7 @@ export function Sidebar() {
             <circle cx="14" cy="6.5" r=".7" fill="#0a0a0a" />
           </svg>
           <div>
-            <div className="text-[15px] font-semibold tracking-tight">Herd</div>
+            <div className="text-[15px] font-semibold tracking-tight">Ion</div>
             <div className="text-[10px] text-zinc-500 -mt-0.5 uppercase tracking-wider">
               Local LLM Manager
             </div>

@@ -1,4 +1,4 @@
-// Checks that Herd has one version (SDD-02 FR-16). The Cargo workspace's
+// Checks that Ion has one version (SDD-02 FR-16). The Cargo workspace's
 // [workspace.package] version in desktop/Cargo.toml is the source: every
 // package takes it with `version.workspace = true`, tauri.conf.json and the
 // per-OS files Tauri merges over it set no version of their own, and desktop/package.json and package-lock.json carry the
@@ -148,5 +148,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(1);
   }
   const version = stringKey(table(files["Cargo.toml"], "workspace.package"), "version");
-  console.log(`Herd version ${version}${tag ? `, matching tag ${tag}` : ""}.`);
+  console.log(`Ion version ${version}${tag ? `, matching tag ${tag}` : ""}.`);
 }

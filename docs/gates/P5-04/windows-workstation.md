@@ -1,17 +1,17 @@
 # P5-04 smoke test: Windows workstation
 
 Template; fill a copy outside the repository (see [README](README.md)).
-Install over the previous Herd build on the workstation, with autostart
+Install over the previous Ion build on the workstation, with autostart
 installed before the upgrade, following [docs/install.md](../../install.md#windows).
 
 | Field | Value |
 | --- | --- |
-| Herd version and tag | |
+| Ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | Windows edition and build | |
 | Account type | administrator |
-| Previous Herd build installed (version, how installed) | |
+| Previous Ion build installed (version, how installed) | |
 | Autostart installed before the upgrade (setup name) | |
 | GPU driver version | |
 
@@ -34,7 +34,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 - [ ] SmartScreen shown: yes / no. Steps taken: ______
 - [ ] Reinstall page choice (uninstall first / do not uninstall): ______
 - [ ] Elevation prompts during install (list each, or "none"): ______ (expect none)
-- [ ] License page showed the Herd LICENSE: yes / no
+- [ ] License page showed the Ion LICENSE: yes / no
 - [ ] Installed folder: ______ (expect `%LOCALAPPDATA%\Ion`)
 - [ ] `THIRD-PARTY-NOTICES.md` present in the installed folder: yes / no
 
@@ -45,7 +45,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 - [ ] `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code: ______ (expect 0)
 - [ ] Task action runs the installed `ion-llm.exe --serve-preset <id>` (Task Scheduler → Actions): yes / no
 - [ ] Settings → Auto-start on login shows the task installed, bound to: ______
-- [ ] **Settings → Apps → Installed apps** lists exactly one Herd entry: yes / no. Entries seen: ______
+- [ ] **Settings → Apps → Installed apps** lists exactly one Ion entry: yes / no. Entries seen: ______
 
 ## 5. Doctor
 
@@ -76,9 +76,9 @@ During one model download:
 ## 9. Stop, quit, uninstall
 
 - [ ] Stop server: the engine process (`llama-server.exe`) ended: yes / no
-- [ ] Start again, then quit Herd: the engine ended with it: yes / no
-- [ ] With Herd open, started the uninstall and chose Cancel at "Herd is running": Herd still installed, and `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code ______ (expect 0)
-- [ ] With Herd closed and only the sign-in task's server running, "Herd is running" prompts during the uninstall (list each, or "none"): ______
+- [ ] Start again, then quit Ion: the engine ended with it: yes / no
+- [ ] With Ion open, started the uninstall and chose Cancel at "Ion is running": Ion still installed, and `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code ______ (expect 0)
+- [ ] With Ion closed and only the sign-in task's server running, "Ion is running" prompts during the uninstall (list each, or "none"): ______
 - [ ] Uninstalled from Settings → Apps; "delete application data" box: ticked / not ticked
 - [ ] Elevation prompts during uninstall: ______ (expect none)
 - [ ] `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code: ______ (expect 1)

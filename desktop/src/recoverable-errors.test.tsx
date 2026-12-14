@@ -221,7 +221,7 @@ it("clears an old extra-arguments verdict while checking new input and reports t
   await render("--alias '");
   expect(container.textContent).toContain("contain an unclosed quote");
   expect(onValidity).toHaveBeenLastCalledWith("extra_args", false);
-  await render("--alias Herd");
+  await render("--alias Ion");
   expect(container.textContent).not.toContain("contain an unclosed quote");
   expect(container.textContent).toContain("Argument checker is unavailable.");
   expect(container.querySelector("input")?.getAttribute("aria-invalid")).toBe("false");

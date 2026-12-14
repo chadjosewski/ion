@@ -322,7 +322,7 @@ fn load_store_recovering_at(
 fn encode_store_at(path: &Path, store: &PresetStore) -> IonResult<Vec<u8>> {
     serde_json::to_vec_pretty(store).map_err(|e| {
         IonError::internal(format!(
-            "Cannot encode presets for {}: {e}. Restart Herd and try again.",
+            "Cannot encode presets for {}: {e}. Restart Ion and try again.",
             path.display()
         ))
     })
@@ -341,7 +341,7 @@ fn with_preset_storage<T>(
     let mut recovered = false;
     let result = {
         let _storage = crate::paths::storage_mutex().lock().map_err(|_| {
-            IonError::internal("Preset storage is unavailable. Restart Herd and try again.".into())
+            IonError::internal("Preset storage is unavailable. Restart Ion and try again.".into())
         })?;
         let _presets =
             crate::paths::store_lock::lock_store(root, crate::paths::store_lock::Store::Presets)?;
@@ -552,7 +552,7 @@ pub async fn list_presets(state: crate::state::AppState) -> IonResult<PresetStor
         .await
         .map_err(|e| {
             IonError::internal(format!(
-                "Preset read stopped: {e}. Restart Herd and try again."
+                "Preset read stopped: {e}. Restart Ion and try again."
             ))
         })?
 }
@@ -620,7 +620,7 @@ pub async fn create_preset(
     .await
     .map_err(|e| {
         IonError::internal(format!(
-            "Preset creation stopped: {e}. Restart Herd and check your presets before retrying."
+            "Preset creation stopped: {e}. Restart Ion and check your presets before retrying."
         ))
     })?
 }
@@ -671,7 +671,7 @@ pub async fn update_preset(
     .await
     .map_err(|e| {
         IonError::internal(format!(
-            "Preset update stopped: {e}. Restart Herd and check your presets before retrying."
+            "Preset update stopped: {e}. Restart Ion and check your presets before retrying."
         ))
     })?
 }
@@ -680,7 +680,11 @@ pub async fn delete_preset(state: crate::state::AppState, id: String) -> IonResu
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || delete_preset_at(&root, || store_location(&root), &id))
         .await
-        .map_err(|e| IonError::internal(format!("Preset deletion stopped: {e}. Restart Herd and check your presets before retrying.")))?
+        .map_err(|e| {
+            IonError::internal(format!(
+                "Preset deletion stopped: {e}. Restart Ion and check your presets before retrying."
+            ))
+        })?
 }
 
 /// Deletes preset `id`; `last_used` stays as it is, even when it names `id`.
@@ -715,7 +719,7 @@ pub async fn set_default_preset(
         })
     })
     .await
-    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Herd and check your default preset before retrying.")))?
+    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Ion and check your default preset before retrying.")))?
 }
 
 fn preset_not_found(id: &str) -> IonError {

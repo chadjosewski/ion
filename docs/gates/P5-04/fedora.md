@@ -6,11 +6,11 @@ Install the rpm on the Fedora qualification host (AMD, Vulkan), following
 
 | Field | Value |
 | --- | --- |
-| Herd version and tag | |
+| Ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | Fedora release, kernel, GPU, memory | |
-| Previous Herd install, if any | |
+| Previous Ion install, if any | |
 
 Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
@@ -26,14 +26,14 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 - [ ] Elevation prompts (list each, or "none"): ______ (expect only the `sudo` for the package)
 - [ ] `rpm -qf --qf '%{NAME}\n' /usr/bin/ion-llm` prints the package name: ______
 - [ ] `THIRD-PARTY-NOTICES.md` installed (`rpm -ql <package> | grep THIRD-PARTY`): ______
-- [ ] Herd starts from the applications menu: yes / no
+- [ ] Ion starts from the applications menu: yes / no
 
 ## 3. Engine
 
 - [ ] llama.cpp `b12110` built with Vulkan as docs/install.md says: yes / no. Problems: ______
 - [ ] llama-server binary saved in Settings → Paths: ______
 - [ ] After the first Start, `stat -c %a ~/.local/share/com.ion-llm.app/engine.key` prints: ______ (expect `600`)
-- [ ] Extra arguments carry no `--api-key` or `--api-key-file` (Herd's key is in use): yes / no
+- [ ] Extra arguments carry no `--api-key` or `--api-key-file` (Ion's key is in use): yes / no
 
 ## 4. Doctor
 
@@ -64,7 +64,7 @@ During one model download:
 ## 8. Stop, quit, uninstall
 
 - [ ] Stop server: the `llama-server` process ended: yes / no
-- [ ] Start again, then quit Herd: the engine ended with it: yes / no
+- [ ] Start again, then quit Ion: the engine ended with it: yes / no
 - [ ] `sudo dnf remove <package>`; elevation prompts: ______
 - [ ] No `ion-llm` or `llama-server` process left: yes / no
 

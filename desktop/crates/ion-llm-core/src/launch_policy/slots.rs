@@ -1,4 +1,4 @@
-//! The slots a launch policy extension's providers fill, what Herd shows
+//! The slots a launch policy extension's providers fill, what Ion shows
 //! them, and `Extensions`, the providers a composition root passes to
 //! `ion_llm_lib::run_with`.
 
@@ -19,38 +19,38 @@ use crate::engine::launch::{assemble_with, resolved_from_view, ProposalError, Re
 pub trait Provider: Send + Sync + 'static {
     /// The id of the extension the provider belongs to: 1 to 64 lowercase
     /// letters, digits, dots, underscores or hyphens, starting with a letter
-    /// or digit. `ion` is reserved for Herd itself.
+    /// or digit. `ion` is reserved for Ion itself.
     fn extension_id(&self) -> &str;
     /// The launch policy surface version the provider was built for, from 1
-    /// to [`SURFACE_VERSION`]. Herd applies that version's rules and views
+    /// to [`SURFACE_VERSION`]. Ion applies that version's rules and views
     /// to the provider. Return the version as a number the provider was
     /// written and tested against, not [`SURFACE_VERSION`]: that constant
-    /// grows with Herd, so a provider returning it takes on each new
+    /// grows with Ion, so a provider returning it takes on each new
     /// version's rules when it is rebuilt, without a change of its own.
     fn surface_version(&self) -> u32;
 }
 
 /// Proposes values for options a launch leaves unset.
 ///
-/// Herd refuses the launch when a proposal names an option the launch
+/// Ion refuses the launch when a proposal names an option the launch
 /// already sets. An advisor that declares surface version 3 or later may
 /// also propose an option that only [`Provenance::IonDefault`] groups set:
-/// Herd then drops those groups and notes the replaced words with the
+/// Ion then drops those groups and notes the replaced words with the
 /// proposal. Every other source, environment variables included, is refused
 /// at every version. [`LaunchView::preview`] shows the result in advance.
 pub trait LaunchAdvisor: Provider {
-    /// Return proposals for options the launch has not set. Herd validates them.
+    /// Return proposals for options the launch has not set. Ion validates them.
     fn propose(&self, launch: &LaunchView) -> Vec<Proposal>;
 }
 
 /// Returns a decision for a fully resolved launch.
 ///
 /// The desktop also calls [`LaunchAdvisor::propose`] and [`Admission::decide`]
-/// to check launches that start nothing, also while Herd runs a server: a
+/// to check launches that start nothing, also while Ion runs a server: a
 /// check with [`LaunchView`]'s `replacing` set previews a restart. In a
-/// release build a panic aborts Herd, and the running server ends with it.
+/// release build a panic aborts Ion, and the running server ends with it.
 pub trait Admission: Provider {
-    /// Return the admission outcome; Herd validates it and combines refusals.
+    /// Return the admission outcome; Ion validates it and combines refusals.
     fn decide(&self, launch: &LaunchView) -> Decision;
 
     /// An opaque value that changes when a check of an unchanged launch
@@ -61,23 +61,23 @@ pub trait Admission: Provider {
     /// While a launch form is open, the desktop asks every few seconds and
     /// checks the launch again only when a provider's value changes. It
     /// stops asking once every admission provider answers None, and asks
-    /// once more when the Herd window regains focus. Herd waits at most two
+    /// once more when the Ion window regains focus. Ion waits at most two
     /// seconds, on its own calls: a slow answer counts as no change and
-    /// never makes the provider busy for [`Admission::decide`], though Herd
+    /// never makes the provider busy for [`Admission::decide`], though Ion
     /// does not ask again until that call returns. Answer quickly and
     /// without side effects. Available at every surface version, because
     /// the default changes nothing.
     ///
-    /// The desktop asks while Herd runs a server, as it checks launches then
+    /// The desktop asks while Ion runs a server, as it checks launches then
     /// (Home's rows and its preview of a switch). Release
-    /// builds abort on a panic, which ends Herd and the server it runs, so
+    /// builds abort on a panic, which ends Ion and the server it runs, so
     /// neither this nor any other provider method may panic.
     fn recheck_token(&self) -> Option<u64> {
         None
     }
 }
 
-/// Runs for one server from its spawn until it ends, and may ask Herd to
+/// Runs for one server from its spawn until it ends, and may ask Ion to
 /// stop it.
 pub trait RuntimeWatch: Provider {
     /// Returns [`WatchEnd::ServerEnded`] once [`WatchContext::wait_end`] or
@@ -109,29 +109,29 @@ pub trait ExtensionCommands: Provider {
 pub struct LaunchView {
     /// The engine: "llamacpp" or "mlx".
     pub engine: String,
-    /// Why Herd asks.
+    /// Why Ion asks.
     pub purpose: Purpose,
-    /// The configuration being launched. Herd replaces `extra_args` with
+    /// The configuration being launched. Ion replaces `extra_args` with
     /// normalized, quoted words from the redacted launch record; engine
     /// credential values are never supplied here. Inspect `record` for
     /// effective arguments from both Settings and this launch.
     pub config: ServerConfig,
-    /// What Herd starts for it, each argument with its source.
+    /// What Ion starts for it, each argument with its source.
     pub record: LaunchRecord,
-    /// The llama-server's option grammar, when Herd read one.
+    /// The llama-server's option grammar, when Ion read one.
     pub grammar: Option<Arc<OptionGrammar>>,
     /// The running server this launch replaces, if any.
     pub replacing: Option<ReplacedServer>,
     /// The Settings-scope extension values, keyed by extension id.
     pub settings: ExtensionValues,
-    /// When Herd stops waiting for this call.
+    /// When Ion stops waiting for this call.
     pub deadline: Instant,
-    /// What Herd assembled `record` from, on the view it gives advisors.
+    /// What Ion assembled `record` from, on the view it gives advisors.
     assembly: Option<Assembly>,
 }
 
 /// The resolved launch behind a view, so that a preview assembles exactly as
-/// Herd does. It holds the real command words, so it is never shown.
+/// Ion does. It holds the real command words, so it is never shown.
 #[derive(Clone)]
 pub(crate) struct Assembly(pub(crate) Arc<Resolved>);
 
@@ -141,7 +141,7 @@ impl std::fmt::Debug for Assembly {
     }
 }
 
-/// Why Herd would not apply a previewed proposal: what Herd's refusal of the
+/// Why Ion would not apply a previewed proposal: what Ion's refusal of the
 /// launch would name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -161,19 +161,19 @@ impl std::fmt::Display for PreviewError {
 impl std::error::Error for PreviewError {}
 
 impl LaunchView {
-    /// The launch record Herd would assemble if `advisor` answered this view
-    /// with `proposals`, or why Herd would refuse them. It checks the answer
-    /// as Herd checks one advisor's answer (size, form, repeated options) and
+    /// The launch record Ion would assemble if `advisor` answered this view
+    /// with `proposals`, or why Ion would refuse them. It checks the answer
+    /// as Ion checks one advisor's answer (size, form, repeated options) and
     /// applies it under the rule of the surface version `advisor` declares:
     /// each proposal joins as its own [`Provenance::Extension`] group before
     /// the Extra arguments, in order, and from version 3 a proposal for an
-    /// option only Herd defaults set replaces them. It has no side effects,
+    /// option only Ion defaults set replaces them. It has no side effects,
     /// calls no provider and does not consider other advisors' proposals.
     ///
-    /// On the view Herd gives an advisor, and when no other advisor proposes
+    /// On the view Ion gives an advisor, and when no other advisor proposes
     /// anything, this is exactly the record the admission providers then
     /// see, as a provider at `advisor`'s version is given it (before version
-    /// 3, Herd defaults are described as Settings). On any other view, such
+    /// 3, Ion defaults are described as Settings). On any other view, such
     /// as one built with [`LaunchView::new`], the launch is taken from
     /// `record`, `grammar` and `engine`.
     pub fn preview<P: Provider + ?Sized>(
@@ -201,11 +201,11 @@ impl LaunchView {
         Ok(record)
     }
 
-    /// `view` as Herd gives it to a provider that declares surface
+    /// `view` as Ion gives it to a provider that declares surface
     /// `version`. Before version 3 a launch record had no
     /// [`Provenance::IonDefault`] groups, so for such a provider each one,
     /// in `record` and in the replaced server's record, is the Settings group
-    /// it is: the provider sees what it saw before Herd recorded defaults.
+    /// it is: the provider sees what it saw before Ion recorded defaults.
     pub(crate) fn for_surface(view: &Arc<LaunchView>, version: u32) -> Arc<LaunchView> {
         let mut exposed = LaunchView::clone(view);
         let mut changed = exposed.config.preset_id.take().is_some();
@@ -230,7 +230,7 @@ impl LaunchView {
         }
     }
 
-    /// This view, previewing proposals on `resolved`, the launch Herd
+    /// This view, previewing proposals on `resolved`, the launch Ion
     /// assembled its record from.
     pub(crate) fn with_assembly(mut self, resolved: Arc<Resolved>) -> Self {
         self.assembly = Some(Assembly(resolved));
@@ -259,7 +259,7 @@ impl LaunchView {
                     .iter()
                     .filter(|group| group.provenance == Provenance::ExtraArgsLaunch)
                     .flat_map(|group| &group.words)
-                    // Single-quoted segments preserve every word on both Herd
+                    // Single-quoted segments preserve every word on both Ion
                     // tokenizers, including Windows paths and embedded quotes.
                     .map(|word| format!("'{}'", word.replace('\'', "'\"'\"'")))
                     .collect::<Vec<_>>()
@@ -293,7 +293,7 @@ impl LaunchView {
     }
 }
 
-/// Why Herd asks about a launch.
+/// Why Ion asks about a launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Purpose {
@@ -309,13 +309,13 @@ pub enum Purpose {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ReplacedServer {
-    /// Herd's id for the server.
+    /// Ion's id for the server.
     pub server_id: u64,
     /// Its process id, when known.
     pub pid: Option<u32>,
     /// Windows creation time in FILETIME ticks from the owned child's handle, when available.
     pub windows_creation_time: Option<u64>,
-    /// What Herd started for it, when known.
+    /// What Ion started for it, when known.
     pub record: Option<LaunchRecord>,
 }
 
@@ -358,7 +358,7 @@ impl Proposal {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct WatchContext {
-    /// Herd's id for the server; every start gets a new one.
+    /// Ion's id for the server; every start gets a new one.
     pub server_id: u64,
     /// The engine's process id, when known.
     pub pid: Option<u32>,
@@ -371,7 +371,7 @@ pub struct WatchContext {
 }
 
 impl WatchContext {
-    /// A context as Herd builds one for each watch, so that a provider crate
+    /// A context as Ion builds one for each watch, so that a provider crate
     /// can drive its watches in tests.
     pub fn new(
         server_id: u64,
@@ -497,7 +497,7 @@ pub struct ControlDescriptor {
     /// when unset, as a badge on saved setups and on the configuration Start
     /// will launch. Only a `ControlKind::Choice` may set it, and each option
     /// label is then 1 to `MAX_BADGE_LABEL` printable ASCII characters with no
-    /// space at either end. Herd reads it only on Launch-scope controls and
+    /// space at either end. Ion reads it only on Launch-scope controls and
     /// shows at most one badge: the first such control in registration and
     /// catalog order. Available at every surface version, because the
     /// default changes nothing.
@@ -527,7 +527,7 @@ impl ControlDescriptor {
         self
     }
 
-    /// Whether Herd can show the control: why not, when it cannot.
+    /// Whether Ion can show the control: why not, when it cannot.
     pub fn validate(&self) -> Result<(), String> {
         let key_ok = (1..=64).contains(&self.key.chars().count())
             && self
@@ -709,12 +709,12 @@ pub(crate) struct Registered<P: ?Sized> {
     /// Done flags for calls whose waiters timed out or were cancelled,
     /// while their blocking work may still be running.
     pub(crate) stuck: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
-    /// Herd's side calls to the provider, kept apart from `stuck` so that a
+    /// Ion's side calls to the provider, kept apart from `stuck` so that a
     /// slow one never makes the provider busy for launches.
     pub(crate) side: Arc<SideCalls>,
 }
 
-/// The state of Herd's recheck-token calls to one provider.
+/// The state of Ion's recheck-token calls to one provider.
 #[derive(Default)]
 pub(crate) struct SideCalls {
     /// Done flags of side calls whose waiters timed out.
@@ -740,7 +740,7 @@ impl<P: ?Sized> Clone for Registered<P> {
 /// Checks the launch policy against the registered ids; see `Extensions::machine_policy`.
 pub(crate) type MachinePolicy = fn(&BTreeSet<String>) -> Option<Decision>;
 
-/// The launch policy providers Herd runs with, by slot. Each `with_*` call
+/// The launch policy providers Ion runs with, by slot. Each `with_*` call
 /// checks the provider's id and surface version first: a provider that
 /// fails is not registered, and the problem is recorded.
 #[derive(Clone, Default)]
@@ -862,7 +862,7 @@ impl Extensions {
     }
 
     /// Whether a registered advisor declares a surface version whose
-    /// proposals may replace Herd defaults.
+    /// proposals may replace Ion defaults.
     pub(crate) fn replaces_ion_defaults(&self) -> bool {
         self.advisors
             .iter()
@@ -917,12 +917,12 @@ fn registration_error(id: &str, surface_version: u32) -> Option<String> {
                 .into(),
         )
     } else if id == "ion" {
-        Some("the id ion is reserved for Herd itself".into())
+        Some("the id ion is reserved for Ion itself".into())
     } else if surface_version == 0 {
         Some("its surface version is 0, and versions start at 1".into())
     } else if surface_version > SURFACE_VERSION {
         Some(format!(
-            "it was built for surface version {surface_version}, and this Herd supports up to \
+            "it was built for surface version {surface_version}, and this Ion supports up to \
              version {SURFACE_VERSION}"
         ))
     } else {

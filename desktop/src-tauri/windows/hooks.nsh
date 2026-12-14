@@ -1,19 +1,19 @@
-; Herd's NSIS installer hooks (SDD-02 FR-15), wired through
+; Ion's NSIS installer hooks (SDD-02 FR-15), wired through
 ; bundle.windows.nsis.installerHooks in tauri.windows.conf.json.
 ;
-; Herd's per-user sign-in task is "Ion Server (<USERNAME>)" (task.rs,
-; task_name). When Settings installs it, Herd saves the task definition as
+; Ion's per-user sign-in task is "Ion Server (<USERNAME>)" (task.rs,
+; task_name). When Settings installs it, Ion saves the task definition as
 ; autostart-task.xml beside its ownership record autostart.json, in
-; %LOCALAPPDATA%\com.ion-llm.app (task.rs, install_binding). Herd's own Remove
+; %LOCALAPPDATA%\com.ion-llm.app (task.rs, install_binding). Ion's own Remove
 ; deletes both files; these hooks never do.
 ;
 ; - Before uninstalling, end the task, which ends its launcher. The launcher
-;   is ion-llm.exe too, so the uninstaller's "Herd is running" check, which runs
+;   is ion-llm.exe too, so the uninstaller's "Ion is running" check, which runs
 ;   next, would otherwise count it.
 ; - After uninstalling, delete the task, so no task is left pointing at a
 ;   removed ion-llm.exe. This waits for the uninstall: that check can stop it
-;   (the user cancels, or Herd cannot be closed), and an uninstall stopped
-;   there leaves Herd installed with its task, whose server starts again at
+;   (the user cancels, or Ion cannot be closed), and an uninstall stopped
+;   there leaves Ion installed with its task, whose server starts again at
 ;   the next sign-in. The data folder is still there: the uninstaller's
 ;   "delete application data" box removes the webview's folders only.
 ; - After installing, re-create the task from the saved definition. Tauri's
@@ -23,12 +23,12 @@
 ;
 ; They act only on the task this installation owns: autostart.json and
 ; autostart-task.xml exist, and the saved definition runs this folder's
-; ion-llm.exe. A task bound to another copy of Herd, such as a development
+; ion-llm.exe. A task bound to another copy of Ion, such as a development
 ; build, is left alone, and a definition saved by an install in another
 ; folder is not restored; Settings can install the task again.
 ;
 ; The installer is per-user (installMode currentUser), so $LOCALAPPDATA is
-; the user's own folder, the one Herd itself resolves. Tools run hidden
+; the user's own folder, the one Ion itself resolves. Tools run hidden
 ; through nsExec, and their exit codes are not treated as failures: a task
 ; that does not exist cannot be ended or deleted, and the install goes on.
 
@@ -132,7 +132,7 @@
     DetailPrint "Restoring the sign-in task $R1"
     !insertmacro ION_SCHTASKS '/create /xml "${ION_DATA_DIR}\autostart-task.xml" /tn "$R1" /f'
     ${If} $R2 != 0
-      DetailPrint "The sign-in task could not be restored (schtasks exit code $R2). Install it again in Herd's Settings."
+      DetailPrint "The sign-in task could not be restored (schtasks exit code $R2). Install it again in Ion's Settings."
     ${EndIf}
   ${EndIf}
   !insertmacro ION_POP_REGISTERS

@@ -93,7 +93,7 @@ pub async fn get_hardware_info() -> IonResult<HardwareInfo> {
         .await
         .map_err(|e| {
             IonError::internal(format!(
-                "Hardware detection stopped: {e}. Run Doctor again or restart Herd."
+                "Hardware detection stopped: {e}. Run Doctor again or restart Ion."
             ))
         })?
 }
@@ -281,7 +281,7 @@ fn platform_details(_sys: &System) -> PlatformDetails {
         _ => None,
     });
 
-    // Strix Halo (Ryzen AI Max) is the unified-memory part Herd targets on Linux.
+    // Strix Halo (Ryzen AI Max) is the unified-memory part Ion targets on Linux.
     let memory_bandwidth = if cpu_name.to_ascii_uppercase().contains("RYZEN AI MAX") {
         Some("~256 GB/s".to_string())
     } else {
@@ -499,7 +499,7 @@ fn probe_vulkan(max_age: Duration) -> Arc<VulkanProbe> {
 #[cfg(target_os = "linux")]
 fn run_vulkaninfo() -> VulkanProbe {
     let mut cmd = Command::new("vulkaninfo");
-    // Herd starts llama-server with this, so the probe sees the driver it gets.
+    // Ion starts llama-server with this, so the probe sees the driver it gets.
     cmd.arg("--summary").env("AMD_VULKAN_ICD", "RADV");
     match run_with_timeout(&mut cmd, VULKANINFO_TIMEOUT) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => VulkanProbe::Missing,

@@ -19,7 +19,7 @@ pub(crate) enum StopMode {
     Immediate,
 }
 
-/// Lifecycle of the server Herd manages.
+/// Lifecycle of the server Ion manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerPhase {
@@ -42,7 +42,7 @@ pub struct ServerHandle {
     #[cfg(target_os = "linux")]
     pub(crate) process_pin: Option<Arc<crate::commands::server::linux_probe::ProcessPin>>,
     pub config: ServerConfig,
-    /// What Herd started: the effective-launch record, secret values
+    /// What Ion started: the effective-launch record, secret values
     /// redacted.
     pub(crate) launch: Option<Arc<LaunchRecord>>,
     pub phase: ServerPhase,
@@ -252,7 +252,7 @@ impl ServerSlot {
     }
 }
 
-/// Herd's shared state: a cheap handle, so spawned tasks clone it instead of
+/// Ion's shared state: a cheap handle, so spawned tasks clone it instead of
 /// looking it up again. Fields are reached through `Deref`.
 #[derive(Clone)]
 pub struct AppState(Arc<AppStateInner>);
@@ -263,7 +263,7 @@ pub struct AppStateInner {
     pub(crate) path_change_lock: Arc<Mutex<()>>,
     /// One stop at a time, so concurrent callers do not double-signal the child.
     pub(crate) stop_lock: Mutex<()>,
-    /// The launch policy providers Herd runs with.
+    /// The launch policy providers Ion runs with.
     pub(crate) extensions: Extensions,
     /// `launch_recheck`'s engine revision reads, one at a time.
     pub(crate) engine_reads: Arc<crate::commands::server::EngineReads>,
@@ -288,13 +288,13 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
-    /// Herd's state on the platform's known folders: desktop app only; the
+    /// Ion's state on the platform's known folders: desktop app only; the
     /// daemon and tests use `with_data_root`.
     pub fn new(extensions: Extensions) -> Self {
         Self::with_data_root(extensions, DataRoot::KnownFolders)
     }
 
-    /// Herd's state on `data_root`.
+    /// Ion's state on `data_root`.
     pub fn with_data_root(extensions: Extensions, data_root: DataRoot) -> Self {
         Self(Arc::new(AppStateInner {
             server: Arc::new(Mutex::new(ServerSlot::default())),

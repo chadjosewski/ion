@@ -20,13 +20,13 @@ pub use ion_llm_core::{EventSink, IonEvent};
 #[doc(hidden)]
 pub use ion_llm_core::{IonError, IonResult};
 
-/// Runs Herd without launch policy providers.
+/// Runs Ion without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     run_with(Extensions::none())
 }
 
-/// Runs Herd with the launch policy providers in `extensions`: the
+/// Runs Ion with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
     let mut guard = match ion_llm_core::launcher::startup(
@@ -39,7 +39,7 @@ pub fn run_with(extensions: Extensions) {
     logging::event(
         tracing::Level::INFO,
         logging::Component::App,
-        "Herd started.",
+        "Ion started.",
         None,
     );
     tauri::Builder::default()
@@ -106,15 +106,15 @@ pub fn run_with(extensions: Extensions) {
             ipc::policy::list_controls,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Herd")
+        .expect("error while building Ion")
         .run(move |app, event| {
-            // The managed server must not outlive Herd.
+            // The managed server must not outlive Ion.
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(ipc::server::stop_on_exit(app));
                 logging::event(
                     tracing::Level::INFO,
                     logging::Component::App,
-                    "Herd shut down.",
+                    "Ion shut down.",
                     None,
                 );
                 drop(guard.take());

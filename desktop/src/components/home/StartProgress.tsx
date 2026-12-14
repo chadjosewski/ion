@@ -8,8 +8,8 @@ export const START_STEPS = ["Checking fit", "Starting engine", "Loading model", 
  *  loading its model (`server://started`), or ready (`server://ready`). */
 export type StartStage = "checking" | "starting" | "loading" | "ready";
 
-/** The stage from Herd's server phase and the start the card has asked for (`request`, until the
- *  lifecycle events take over); null when no start is under way. While a switch replaces Herd's
+/** The stage from Ion's server phase and the start the card has asked for (`request`, until the
+ *  lifecycle events take over); null when no start is under way. While a switch replaces Ion's
  *  own server (`replaced`: the phase is that server's), the request is the stage. */
 export function startStage(phase: ServerPhase, request: "checking" | "starting" | null, replaced = false): StartStage | null {
   if (replaced && request !== null) return request;

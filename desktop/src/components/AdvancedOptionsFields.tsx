@@ -232,7 +232,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
                     <input id="advanced-draft-model" value="Unavailable" disabled readOnly aria-describedby="advanced-draft-model-help"
                       className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
                     <p id="advanced-draft-model-help" className="mt-1 text-[11px] text-zinc-400">
-                      Herd cannot yet verify that the target and draft models are compatible and have enough memory to run together.
+                      Ion cannot yet verify that the target and draft models are compatible and have enough memory to run together.
                     </p>
                   </div>
                 )}

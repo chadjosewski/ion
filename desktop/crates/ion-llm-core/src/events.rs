@@ -1,4 +1,4 @@
-//! The events Herd sends to its windows, free of Tauri: each `IonEvent`
+//! The events Ion sends to its windows, free of Tauri: each `IonEvent`
 //! holds its payload and knows its name, and an `EventSink` delivers it. The
 //! desktop app's sink sends each event to its windows.
 
@@ -78,7 +78,7 @@ impl Serialize for IonEvent {
     }
 }
 
-/// Where Herd's events go. Sending never fails the sender.
+/// Where Ion's events go. Sending never fails the sender.
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: IonEvent);
 }
@@ -143,7 +143,7 @@ mod tests {
     use super::{BroadcastSink, IonEvent};
     use crate::commands::server_log::{self, LogBuffer};
 
-    /// Sends `count` lines through `sink` the way Herd does, numbered 1 up.
+    /// Sends `count` lines through `sink` the way Ion does, numbered 1 up.
     fn send(log: &LogBuffer, sink: &BroadcastSink, count: u64) {
         for line in 0..count {
             server_log::push(log, sink, server_log::ion_event(1, &line.to_string()));

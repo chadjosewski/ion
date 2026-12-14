@@ -90,7 +90,7 @@ pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> IonResult<Str
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Herd per-user model server</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Ion per-user model server</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -244,7 +244,7 @@ pub(crate) mod windows {
     }
 
     fn run_timed(tool: &str, args: &[&str], timeout: Duration) -> IonResult<Output> {
-        let executable = crate::process::system32(tool).map_err(|_| IonError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart Herd.".into()))?;
+        let executable = crate::process::system32(tool).map_err(|_| IonError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart Ion.".into()))?;
         let mut command = Command::new(&executable);
         command.args(args);
         crate::commands::system::run_with_timeout(&mut command, timeout)
@@ -391,7 +391,7 @@ $state=[int]$task.State; $enginePids=$null;
         Ok(read_binding(root)?.map(|binding| (binding.preset_id, binding.exe_path)))
     }
 
-    /// The process of the one running instance of Herd's own task: the
+    /// The process of the one running instance of Ion's own task: the
     /// task's launcher, not its engine. `Ok(None)` when the task is not
     /// running, is not the one its binding records, or has no instance or
     /// more than one; an error when its instances could not be read.
@@ -463,7 +463,7 @@ $state=[int]$task.State; $enginePids=$null;
                 .as_ref()
                 .is_some_and(|binding| owned(&info, binding, &identity))
         {
-            return Err(IonError::conflict("Windows auto-start: the registered task does not match its Herd binding; inspect it in Task Scheduler before changing it.".into()));
+            return Err(IonError::conflict("Windows auto-start: the registered task does not match its Ion binding; inspect it in Task Scheduler before changing it.".into()));
         }
         Ok(AutostartStatus {
             kind: "scheduledtask".into(),
@@ -489,7 +489,7 @@ $state=[int]$task.State; $enginePids=$null;
         let store = presets::list_presets_readonly(root)?;
         let id = store.default_id.ok_or_else(|| {
             IonError::validation(
-                "Windows auto-start: choose a default preset in Herd before enabling auto-start."
+                "Windows auto-start: choose a default preset in Ion before enabling auto-start."
                     .into(),
             )
         })?;
@@ -497,7 +497,7 @@ $state=[int]$task.State; $enginePids=$null;
             .presets
             .into_iter()
             .find(|preset| preset.id == id)
-            .ok_or_else(|| IonError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Herd.".into()))
+            .ok_or_else(|| IonError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Ion.".into()))
     }
 
     fn install_binding(root: &DataRoot, preset: &Preset) -> IonResult<String> {
@@ -507,13 +507,13 @@ $state=[int]$task.State; $enginePids=$null;
                 .as_ref()
                 .is_some_and(|binding| owned(&before, binding, &identity))
             {
-                return Err(IonError::conflict("Windows auto-start: a task with Herd's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
+                return Err(IonError::conflict("Windows auto-start: a task with Ion's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
             }
             if matches!(before.state, 2 | 4) {
                 return Err(IonError::conflict("Windows auto-start: stop the existing auto-start server before changing its binding.".into()));
             }
         }
-        let executable = std::env::current_exe().map_err(|e| IonError::internal(format!("Cannot resolve the running Herd executable: {e}. Reopen the installed app and try again.")))?;
+        let executable = std::env::current_exe().map_err(|e| IonError::internal(format!("Cannot resolve the running Ion executable: {e}. Reopen the installed app and try again.")))?;
         if !executable.is_absolute() || !executable.is_file() {
             return Err(internal_problem(
                 "current executable is not an absolute file",
@@ -580,7 +580,7 @@ $state=[int]$task.State; $enginePids=$null;
             };
             let _ = fs::remove_file(&staging);
             if rollback.is_err() || restore_xml.is_err() {
-                return Err(internal_problem("binding write and task rollback failed; inspect the named Herd task before retrying"));
+                return Err(internal_problem("binding write and task rollback failed; inspect the named Ion task before retrying"));
             }
             return Err(error);
         }
@@ -608,7 +608,7 @@ $state=[int]$task.State; $enginePids=$null;
         let root = state.data_root.clone();
         let name = blocking(move || install_binding(&root, &preset)).await?;
         let mut note = if ion_server || taken {
-            format!("Installed without starting now: {}. It starts at your next sign-in. Stop the existing server first to run the task sooner.", if ion_server { "Herd's server is running" } else { "the preset endpoint is already in use" })
+            format!("Installed without starting now: {}. It starts at your next sign-in. Stop the existing server first to run the task sooner.", if ion_server { "Ion's server is running" } else { "the preset endpoint is already in use" })
         } else {
             let run_name = name.clone();
             match blocking(move || task_ok(&["/run", "/tn", &run_name])).await {
@@ -682,7 +682,7 @@ $state=[int]$task.State; $enginePids=$null;
             .as_ref()
             .is_some_and(|binding| owned(&info, binding, &identity))
         {
-            return Err(IonError::conflict("Windows auto-start: refusing to end a task without a matching Herd ownership record. Check Task Scheduler and try again.".into()));
+            return Err(IonError::conflict("Windows auto-start: refusing to end a task without a matching Ion ownership record. Check Task Scheduler and try again.".into()));
         }
         end_and_wait(
             &name,
@@ -708,7 +708,7 @@ $state=[int]$task.State; $enginePids=$null;
                     .as_ref()
                     .is_some_and(|binding| owned(&info, binding, &identity))
                 {
-                    return Err(IonError::conflict("Windows auto-start: refusing to remove a task without a matching Herd ownership record. Check Task Scheduler and try again.".into()));
+                    return Err(IonError::conflict("Windows auto-start: refusing to remove a task without a matching Ion ownership record. Check Task Scheduler and try again.".into()));
                 }
                 if matches!(info.state, 2 | 4) {
                     end_and_wait(
@@ -748,7 +748,7 @@ $state=[int]$task.State; $enginePids=$null;
             let local = state.data_root.local_data_dir().unwrap();
             fs::create_dir_all(&local).unwrap();
             let binding = Binding {
-                task_name: "Herd fixture".into(),
+                task_name: "Ion fixture".into(),
                 preset_id: "preset-1".into(),
                 preset_name: "Fixture".into(),
                 exe_path: r"C:\Ion\ion-llm.exe".into(),
@@ -784,7 +784,7 @@ $current=[Security.Principal.WindowsIdentity]::GetCurrent();
 $account=$current.User.Translate([Security.Principal.NTAccount]).Value;
 $other='S-1-5-18'; if ($current.User.Value -eq $other) {{ $other='S-1-5-19' }}
 $otherAccount=[Security.Principal.SecurityIdentifier]::new($other).Translate([Security.Principal.NTAccount]).Value;
-$unknownRejected=$false; try {{ $null=Resolve-IonPrincipalSid ('Herd-NoSuchPrincipal-' + [Guid]::NewGuid().ToString('N')) }} catch {{ $unknownRejected=$true }}
+$unknownRejected=$false; try {{ $null=Resolve-IonPrincipalSid ('Ion-NoSuchPrincipal-' + [Guid]::NewGuid().ToString('N')) }} catch {{ $unknownRejected=$true }}
 $emptyRejected=$false; try {{ $null=Resolve-IonPrincipalSid '' }} catch {{ $emptyRejected=$true }}
 $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} catch {{ $badSidRejected=$true }}
 @{{current_sid=$current.User.Value;account_sid=(Resolve-IonPrincipalSid $account);bare_sid=(Resolve-IonPrincipalSid ($account.Split('\')[-1]));sid=(Resolve-IonPrincipalSid $current.User.Value);other_sid=(Resolve-IonPrincipalSid $otherAccount);unknown_rejected=$unknownRejected;empty_rejected=$emptyRejected;bad_sid_rejected=$badSidRejected}}|ConvertTo-Json -Compress
@@ -936,7 +936,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             assert_eq!(
                 task_engine(&changed, Some(&binding), &identity).ok(),
                 Some(None),
-                "a task whose action Herd did not register"
+                "a task whose action Ion did not register"
             );
             assert_eq!(
                 task_engine(&running(Some(vec![30])), None, &identity).ok(),

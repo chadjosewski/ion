@@ -6,11 +6,11 @@ Install the dmg on the macOS qualification host (Apple Silicon), following
 
 | Field | Value |
 | --- | --- |
-| Herd version and tag | |
+| Ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | macOS version, chip, memory | |
-| Previous Herd install, if any | |
+| Previous Ion install, if any | |
 
 Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
@@ -21,8 +21,8 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 2. Install
 
-- [ ] Opening the dmg showed the Herd LICENSE as a license agreement; chose Agree: yes / no
-- [ ] Dragged Herd to Applications
+- [ ] Opening the dmg showed the Ion LICENSE as a license agreement; chose Agree: yes / no
+- [ ] Dragged Ion to Applications
 - [ ] `codesign -dv /Applications/Ion.app` reports `Signature=adhoc`: ______
 - [ ] First open refused; opened through System Settings → Privacy & Security → Open Anyway: yes / no. Messages seen: ______
 - [ ] Elevation or password prompts (list each, or "none"): ______
@@ -32,7 +32,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 - [ ] `python3 --version`: ______
 - [ ] `mlx-lm` version installed (copy into docs/install.md): ______
-- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so Herd uses `~/.ion-llm/mlx-venv`)
+- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so Ion uses `~/.ion-llm/mlx-venv`)
 
 ## 4. Doctor
 
@@ -63,9 +63,9 @@ During one model download:
 ## 8. Stop, quit, uninstall
 
 - [ ] Stop server: the `mlx_lm.server` process ended: yes / no
-- [ ] Start again, then quit Herd: the engine ended with it: yes / no
+- [ ] Start again, then quit Ion: the engine ended with it: yes / no
 - [ ] Moved Ion.app to the Trash; elevation or password prompts: ______
-- [ ] No Herd or `mlx_lm.server` process left: yes / no
+- [ ] No Ion or `mlx_lm.server` process left: yes / no
 
 ## 9. What remains after uninstall
 

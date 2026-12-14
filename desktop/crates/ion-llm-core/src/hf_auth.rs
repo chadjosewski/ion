@@ -29,7 +29,7 @@ struct Inputs {
 
 fn lock() -> IonResult<MutexGuard<'static, ()>> {
     AUTH_LOCK.lock().map_err(|_| {
-        IonError::internal("Hugging Face credential storage is unavailable. Restart Herd.".into())
+        IonError::internal("Hugging Face credential storage is unavailable. Restart Ion.".into())
     })
 }
 
@@ -49,7 +49,7 @@ fn inputs(env: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> IonR
     let nonempty = |name| env(name).filter(|v| !v.is_empty());
     let no_home = || {
         IonError::internal(
-        "Cannot resolve the home directory for Hugging Face token storage. Set HF_TOKEN_PATH and restart Herd.".into()
+        "Cannot resolve the home directory for Hugging Face token storage. Set HF_TOKEN_PATH and restart Ion.".into()
     )
     };
     let expand = |value: OsString| -> IonResult<PathBuf> {
@@ -74,7 +74,7 @@ fn inputs(env: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> IonR
         if let Some(value) = nonempty(name) {
             let invalid_env = || {
                 IonError::validation(format!(
-                "{name} is not a valid Hugging Face token. Update or remove that environment variable and restart Herd. A token saved in Settings cannot override it."
+                "{name} is not a valid Hugging Face token. Update or remove that environment variable and restart Ion. A token saved in Settings cannot override it."
             ))
             };
             let raw = value.to_str().ok_or_else(invalid_env)?;
@@ -414,7 +414,7 @@ mod tests {
         );
         let message = result.err().unwrap().to_string();
         assert!(message.contains("HF_TOKEN"));
-        assert!(message.contains("restart Herd"));
+        assert!(message.contains("restart Ion"));
         assert!(!message.contains("invalid-secret-fixture"));
     }
 }

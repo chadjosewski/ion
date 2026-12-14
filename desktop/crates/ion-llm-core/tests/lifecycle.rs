@@ -1,13 +1,13 @@
-//! One fake-engine generation through Herd's Tauri-free core: start, ready,
+//! One fake-engine generation through Ion's Tauri-free core: start, ready,
 //! stop and exit, as the events an `EventSink` receives.
 //!
 //! The binary has no libtest harness (`harness = false`), because it is also
-//! the engine: Herd runs the configured llama-server path, and the scenario
+//! the engine: Ion runs the configured llama-server path, and the scenario
 //! configures this binary's own path. With both `ION_LIFECYCLE_ENGINE` and
 //! `ION_LIFECYCLE_PARENT` set, as the scenario sets them for its children,
 //! it acts as llama-server: it answers `--help` with the help fixture, serves
 //! `GET /health` on the loopback `--host`/`--port` it is given, and exits when
-//! Herd ends it or after 60 s. It records its calls only in the temporary root
+//! Ion ends it or after 60 s. It records its calls only in the temporary root
 //! the parent names in `ION_LIFECYCLE_ROOT`, and without one records nothing.
 //! Otherwise it parses libtest's arguments and runs the scenario, entirely
 //! under a new temporary root.
@@ -233,7 +233,7 @@ unsupported), --test-threads N, --color WHEN, --logfile PATH, --shuffle-seed N,
     }
 }
 
-/// The llama-server stand-in that Herd starts.
+/// The llama-server stand-in that Ion starts.
 #[cfg(not(target_os = "macos"))]
 mod engine {
     use std::io::{Read, Write};
@@ -496,7 +496,7 @@ mod scenario {
         fn finished(self: Box<Self>, _end: LaunchEnd) {}
     }
 
-    /// The temporary root: every folder Herd or the engine could reach.
+    /// The temporary root: every folder Ion or the engine could reach.
     struct Root {
         path: PathBuf,
     }

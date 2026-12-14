@@ -3,7 +3,7 @@ import type { LaunchCheck, LaunchRecord } from "../api/tauri";
 /** A transient refusal counts as Checking for this long, then as Can't check. */
 export const TRANSIENT_GIVE_UP_MS = 30000;
 
-/** The finding limit names Home gives a category. Providers set the first three, Herd's core the
+/** The finding limit names Home gives a category. Providers set the first three, Ion's core the
  *  last two; any other limit name carries no category. */
 export const RESERVED_LIMITS = ["unmeasured", "reduced_context", "checking_files", "provider_failure", "setup"] as const;
 
@@ -81,7 +81,7 @@ export function rowState(
 }
 
 /** Start is enabled only by an answer for the current revision that fits, is tight, or, in free
- *  Herd, refuses nothing. */
+ *  Ion, refuses nothing. */
 export function startEnabled(
   answer: CheckAnswer | null,
   opts: { checksLaunches: boolean; revision: string; now: number },

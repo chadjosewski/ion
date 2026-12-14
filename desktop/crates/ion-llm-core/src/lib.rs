@@ -1,4 +1,4 @@
-//! Herd's shared core: the logic that the desktop app (`ion-llm`) and
+//! Ion's shared core: the logic that the desktop app (`ion-llm`) and
 //! `ion-llm-daemon` both use.
 //!
 //! This crate never depends on Tauri, directly or through another crate.

@@ -541,7 +541,7 @@ fn formatter_does_not_reuse_the_inflight_record_during_nested_emission() {
     assert!(entries[1].get("server_id").is_none());
 }
 
-/// Herd's dated files in date order.
+/// Ion's dated files in date order.
 fn daily_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -898,7 +898,7 @@ fn panic_opens_new_day_before_writing_flushing_and_syncing() {
     assert_eq!(daily_files(temp.path()).len(), 14);
     let first_lines = records(&fs::read_to_string(&dest).unwrap());
     assert_eq!(first_lines.len(), 1);
-    assert_eq!(first_lines[0]["message"], "Herd panicked.");
+    assert_eq!(first_lines[0]["message"], "Ion panicked.");
     assert_eq!(first_lines[0]["ts"], panic_time.to_rfc3339());
     assert_eq!(
         state.sinks.lock().unwrap().file.as_ref().unwrap().opened_on,
@@ -959,7 +959,7 @@ fn panic_attempts_flush_and_sync_after_a_target_error_and_preserves_stdout() {
         assert_eq!(
             entries,
             [json!({
-                "ts": now.to_rfc3339(), "level": "ERROR", "component": "system", "message": "Herd panicked.",
+                "ts": now.to_rfc3339(), "level": "ERROR", "component": "system", "message": "Ion panicked.",
                 "fields": {"panic_message": "[redacted]", "location": "[unknown]"},
             })]
         );
@@ -1148,7 +1148,7 @@ fn panic_is_durable_before_explicit_abort() {
     assert_eq!(
         entry,
         &json!({
-            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "Herd panicked.",
+            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "Ion panicked.",
             "fields": {"panic_message": "[redacted]", "location": entry["fields"]["location"]},
         })
     );
@@ -1270,7 +1270,7 @@ fn panic_child() {
                 .iter()
                 .map(|entry| entry["message"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["Prior ordinary line.", "Herd panicked."]
+            ["Prior ordinary line.", "Ion panicked."]
         );
         return;
     }
@@ -1327,7 +1327,7 @@ fn panic_child() {
     drop(guard);
     let lines = records(&daily_text(&dir));
     let expected = if mode == "panic-flush" {
-        vec!["Complete ordinary line.", "Herd panicked."]
+        vec!["Complete ordinary line.", "Ion panicked."]
     } else {
         vec!["Complete ordinary line."]
     };
@@ -1389,7 +1389,7 @@ fn panic_reopen_failure_with_broken_stderr_keeps_unwinding_and_logs_to_stdout() 
     assert_eq!(
         entry,
         &json!({
-            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "Herd panicked.",
+            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "Ion panicked.",
             "fields": {"panic_message": "[redacted]", "location": entry["fields"]["location"]},
         })
     );
@@ -1519,7 +1519,7 @@ fn same_day_panic_fixture(dir: &Path) {
             .collect::<Vec<_>>(),
         [
             "Ordinary line before panic.",
-            "Herd panicked.",
+            "Ion panicked.",
             "Ordinary line after panic.",
         ]
     );

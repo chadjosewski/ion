@@ -166,7 +166,7 @@ fn server_log_with_a_null_id() {
     let event = LogEvent {
         id: None,
         stream: "stdout".into(),
-        message: "[herd] preparing launch".into(),
+        message: "[ion] preparing launch".into(),
         seq: 1,
         server_id: 3,
     };
@@ -495,7 +495,7 @@ fn every_event_has_its_inventory_name_and_its_payload_bytes() {
             IonEvent::ServerLog(LogEvent {
                 id: None,
                 stream: "stdout".into(),
-                message: "[herd] preparing launch".into(),
+                message: "[ion] preparing launch".into(),
                 seq: 1,
                 server_id: 3,
             }),
@@ -632,7 +632,7 @@ fn a_log_clear_reaches_the_sink_as_its_golden() {
     assert!(log.snapshot().is_empty());
 }
 
-/// A `[herd]` preparation note, written before its server exists, is kept in
+/// A `[ion]` preparation note, written before its server exists, is kept in
 /// the log, then sent through the sink with `id` null and its start's
 /// `server_id`.
 #[test]
@@ -645,7 +645,7 @@ fn an_ion_note_reaches_the_sink_as_its_golden() {
         LogEvent {
             id: None,
             stream: "stdout".into(),
-            message: "[herd] preparing launch".into(),
+            message: "[ion] preparing launch".into(),
             seq: 0,
             server_id: 3,
         },

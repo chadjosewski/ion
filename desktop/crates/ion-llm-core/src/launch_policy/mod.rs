@@ -31,19 +31,19 @@ pub use slots::{
 };
 pub use stop_record::PolicyStop;
 
-/// The newest launch policy surface version this Herd supports. Version 3
-/// records a Settings value that still holds Herd's shipped default as
+/// The newest launch policy surface version this Ion supports. Version 3
+/// records a Settings value that still holds Ion's shipped default as
 /// [`Provenance::IonDefault`] and lets a launch advisor replace it.
 /// Providers that declare an earlier version keep the earlier surface: they
 /// see such a value as Settings, and an advisor's proposal for any option
 /// the launch already sets is refused.
 pub const SURFACE_VERSION: u32 = 3;
 
-/// The first surface version whose providers see Herd defaults, and whose
+/// The first surface version whose providers see Ion defaults, and whose
 /// advisors may replace them.
 pub(crate) const REPLACES_ION_DEFAULTS: u32 = 3;
 
-/// How long Herd waits for a provider's answer.
+/// How long Ion waits for a provider's answer.
 pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
@@ -160,7 +160,7 @@ mod tests {
                 .problems
                 .len(),
             1,
-            "herd names Herd's own stops"
+            "ion names Ion's own stops"
         );
         assert!(Extensions::none().is_empty() && !Extensions::none().wants_grammar());
         // Advisors built for the earlier surface still register, each keeping the version it declared.

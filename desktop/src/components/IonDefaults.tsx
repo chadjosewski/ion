@@ -66,14 +66,14 @@ export async function keepIonDefault(field: string, setDefaults: SetDefaults): P
   setDefaults(await api.keepSettingValue(field));
 }
 
-/** Use Herd default: Settings takes the shipped value again, which the form then shows. */
+/** Use Ion default: Settings takes the shipped value again, which the form then shows. */
 export async function restoreIonDefault(field: string, shipped: number, setDefaults: SetDefaults,
   onValue: (value: number) => void): Promise<void> {
   setDefaults(await api.restoreIonDefault(field));
   onValue(shipped);
 }
 
-/** Dismiss: Herd records that the notice was shown. */
+/** Dismiss: Ion records that the notice was shown. */
 export async function dismissDefaultsNotice(setDefaults: SetDefaults): Promise<void> {
   setDefaults(await api.dismissDefaultsNotice());
 }
@@ -85,9 +85,9 @@ export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
 }) {
   return (
     <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4" role="status">
-      <div className="font-semibold">Herd now marks its own defaults</div>
+      <div className="font-semibold">Ion now marks its own defaults</div>
       <div className="mt-1">
-        Settings values that still hold the value Herd ships are marked {ION_DEFAULT_LABEL}. A launch
+        Settings values that still hold the value Ion ships are marked {ION_DEFAULT_LABEL}. A launch
         policy extension may choose another value for them at launch; nothing stored changes. Choose
         Keep on a field in Settings to make its value yours.
       </div>
@@ -100,7 +100,7 @@ export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
   );
 }
 
-/** The one-time notice that Herd recorded which launch defaults still hold its shipped values.
+/** The one-time notice that Ion recorded which launch defaults still hold its shipped values.
  *  Shown only when a registered advisor may replace them; Dismiss records that it was shown. */
 export function IonDefaultsNotice() {
   const features = useLaunchPolicyFeatures();
@@ -116,7 +116,7 @@ export function IonDefaultsNotice() {
       await dismissDefaultsNotice(setDefaults);
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Herd could not update defaults. Try again."));
+      setError(formatError(e, "Ion could not update defaults. Try again."));
     } finally {
       setBusy(false);
     }
@@ -124,7 +124,7 @@ export function IonDefaultsNotice() {
   return <IonDefaultsNoticeView busy={busy} error={error} onDismiss={dismiss} />;
 }
 
-/** A field's Herd-default mark with Keep, or Use Herd default, confirmed inline since it
+/** A field's Ion-default mark with Keep, or Use Ion default, confirmed inline since it
  *  replaces the value. */
 export function IonDefaultControlView({ state, confirming, busy, error, disabled, onKeep, onAsk, onConfirm, onCancel }: {
   state: IonDefaultState;
@@ -174,9 +174,9 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
   );
 }
 
-/** A Settings launch default's Herd-default mark, with Keep (one click: the value does not
- *  change) or Use Herd default (confirmed inline, since it replaces the value). Shown only when
- *  a registered advisor may replace Herd defaults. `onValue` receives a restored value. */
+/** A Settings launch default's Ion-default mark, with Keep (one click: the value does not
+ *  change) or Use Ion default (confirmed inline, since it replaces the value). Shown only when
+ *  a registered advisor may replace Ion defaults. `onValue` receives a restored value. */
 export function IonDefaultControl({ field, value, disabled, onValue }: {
   field: string;
   value: number | null;
@@ -201,7 +201,7 @@ export function IonDefaultControl({ field, value, disabled, onValue }: {
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Herd could not update defaults. Try again."));
+      setError(formatError(e, "Ion could not update defaults. Try again."));
     } finally {
       useAppStore.getState().setIonDefaultBusy(false);
       setBusy(false);

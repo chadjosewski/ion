@@ -28,13 +28,13 @@ pub struct Settings {
     pub extra_args: Option<String>,
     /// Add flash attention, mmap off (--load-mode none or --no-mmap) and
     /// --log-prefix, each in the form the llama-server binary's --help shows
-    /// it accepts. Off adds none of them; --help still runs when Herd needs the
+    /// it accepts. Off adds none of them; --help still runs when Ion needs the
     /// binary's option list, as for a server bound beyond loopback. Ignored by MLX.
     pub recommended_flags: bool,
     /// Launch policy extension values, keyed by extension id.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
-    /// The launch defaults that still hold Herd's shipped value (see
+    /// The launch defaults that still hold Ion's shipped value (see
     /// `ION_DEFAULTS`), worked out from the file each time it is loaded.
     /// Never stored and never sent to the desktop.
     #[serde(skip)]
@@ -59,20 +59,20 @@ impl Default for Settings {
 }
 
 // ========================================================================
-// Herd defaults
+// Ion defaults
 // ========================================================================
 
 /// `settings.json` key recording, field by field, the shipped value a launch
-/// default still holds. A field is a Herd default while its key is absent,
+/// default still holds. A field is an Ion default while its key is absent,
 /// which takes the shipped value, or while its stored value equals the
 /// recorded one. An older build or a hand edit that changes the value makes
 /// it the user's value without touching the record.
 const ION_DEFAULTS: &str = "ion_defaults";
-/// `settings.json` key set when the desktop first recorded Herd defaults in an
+/// `settings.json` key set when the desktop first recorded Ion defaults in an
 /// existing file, so the app can say so once.
 const DEFAULTS_NOTICE: &str = "defaults_notice";
 
-/// The launch-default fields that can hold Herd's shipped value on this platform.
+/// The launch-default fields that can hold Ion's shipped value on this platform.
 pub fn ion_default_fields() -> &'static [&'static str] {
     if cfg!(windows) {
         &["ctx_size"]
@@ -90,7 +90,7 @@ impl Settings {
         }
     }
 
-    /// Whether `field` still holds Herd's shipped default in the loaded file.
+    /// Whether `field` still holds Ion's shipped default in the loaded file.
     /// A launch then records its value as `Provenance::IonDefault`.
     #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX takes no launch default from Settings
     pub(crate) fn holds_ion_default(&self, field: &str) -> bool {
@@ -100,14 +100,14 @@ impl Settings {
 
 type Marks = std::collections::BTreeMap<String, serde_json::Value>;
 
-/// Which launch defaults hold Herd's shipped value, for the desktop.
+/// Which launch defaults hold Ion's shipped value, for the desktop.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct IonDefaults {
-    /// The fields holding Herd's shipped default, with their values.
+    /// The fields holding Ion's shipped default, with their values.
     pub fields: Marks,
-    /// Each field Use Herd default can restore on this platform, with its shipped value.
+    /// Each field Use Ion default can restore on this platform, with its shipped value.
     pub shipped: Marks,
-    /// Herd recorded its defaults in an existing file and has not yet said so.
+    /// Ion recorded its defaults in an existing file and has not yet said so.
     pub notice: bool,
 }
 
@@ -123,7 +123,7 @@ fn known_default_field(field: &str) -> IonResult<()> {
     if ion_default_fields().contains(&field) {
         Ok(())
     } else {
-        Err(IonError::validation(format!("{field} has no Herd default on this platform. Choose a field listed under Herd defaults.")))
+        Err(IonError::validation(format!("{field} has no Ion default on this platform. Choose a field listed under Ion defaults.")))
     }
 }
 
@@ -262,8 +262,8 @@ impl Previous {
         }
     }
 
-    /// The fields holding Herd's shipped default, with their values. An
-    /// absent key takes the shipped value, so it is a Herd default whatever
+    /// The fields holding Ion's shipped default, with their values. An
+    /// absent key takes the shipped value, so it is an Ion default whatever
     /// the record says. A stored value counts while it equals its record
     /// entry; with no record (a missing or older file), while it equals this
     /// platform's shipped value, the rule the desktop's one-time record
@@ -292,7 +292,7 @@ impl Previous {
     }
 
     /// The notice a write keeps: as stored, or for an older file, set when it
-    /// holds Herd defaults, as the one-time record would have set it.
+    /// holds Ion defaults, as the one-time record would have set it.
     fn notice(&self, marks: &Marks) -> bool {
         match self.document.value(DEFAULTS_NOTICE) {
             Some(serde_json::Value::Bool(notice)) => notice,
@@ -387,12 +387,12 @@ fn kept_document(text: Option<&str>, field: &str) -> IonResult<Option<Vec<u8>>> 
     with_markers(document, record, notice).map(Some)
 }
 
-/// Use Herd default: `field` gets the shipped value back, recorded as Herd's.
+/// Use Ion default: `field` gets the shipped value back, recorded as Ion's.
 fn restored_document(text: Option<&str>, field: &str) -> IonResult<Option<Vec<u8>>> {
     known_default_field(field)?;
     let shipped = Settings::default().field_value(field).ok_or_else(|| {
         IonError::internal(format!(
-            "Herd's shipped default for {field} is unavailable. Restart Herd and try again."
+            "Ion's shipped default for {field} is unavailable. Restart Ion and try again."
         ))
     })?;
     let previous = Previous::read(text)?;
@@ -442,7 +442,7 @@ pub struct AutostartStatus {
     /// when the user manager cannot be reached.
     pub unit: Option<unit::UnitState>,
     /// systemd: why the Linux-AMD TUI's llama-server.service conflicts with
-    /// Herd's unit, when it is enabled or running.
+    /// Ion's unit, when it is enabled or running.
     pub conflict: Option<String>,
     /// systemd: how long each start of the unit waits for llama-server and
     /// the model to appear, in seconds.
@@ -493,7 +493,7 @@ fn refused_install(
     }
 }
 
-/// Herd's auto-start job, found serving on a port.
+/// Ion's auto-start job, found serving on a port.
 #[derive(Debug, Serialize)]
 pub struct AutostartServer {
     /// "ion-llm.service" (Linux) or "com.ion-llm.app" (macOS).
@@ -575,7 +575,7 @@ fn with_settings_storage<T>(
         event(
             Level::WARN,
             Component::Settings,
-            "Could not record Herd defaults in settings.",
+            "Could not record Ion defaults in settings.",
             None,
         );
     }
@@ -642,8 +642,8 @@ fn a_failed_defaults_record_is_reported_once_after_the_storage_guard() {
     assert_eq!(
         messages,
         [
-            "Could not record Herd defaults in settings.",
-            "Could not record Herd defaults in settings."
+            "Could not record Ion defaults in settings.",
+            "Could not record Ion defaults in settings."
         ]
     );
     assert!(events
@@ -720,12 +720,12 @@ fn settings_parse_error(error: serde_json::Error) -> IonError {
 
 fn settings_serialization_error(error: impl std::fmt::Display) -> IonError {
     IonError::internal(format!(
-        "Cannot encode settings: {error}. Restart Herd and try again."
+        "Cannot encode settings: {error}. Restart Ion and try again."
     ))
 }
 
 /// Read-only for every caller, the sign-in launcher included. The fields
-/// that hold Herd defaults are worked out in memory by the rule the
+/// that hold Ion defaults are worked out in memory by the rule the
 /// desktop's record follows (`Previous::marks`), so the launcher gets the
 /// same answer without writing.
 /// This does not acquire the storage mutex. Callers taking a multi-store
@@ -809,7 +809,7 @@ fn save_settings_at(
     paths::atomic_write_store(path, &saved_document(previous.as_deref(), s, drop_markers)?)
 }
 
-/// The desktop's one-time record of Herd defaults in an existing file. A
+/// The desktop's one-time record of Ion defaults in an existing file. A
 /// missing, blank, unloadable, read-only or already recorded file is left as
 /// it is. Returns whether it wrote. Never called on the sign-in launcher's path.
 ///
@@ -857,7 +857,7 @@ fn prepare_desktop_settings_at(
     Ok(())
 }
 
-/// Read-only: the Herd-default answer for the file as it stands.
+/// Read-only: the Ion-default answer for the file as it stands.
 fn ion_defaults_at(path: &Path, configured: bool) -> IonResult<IonDefaults> {
     let text = read_settings_text(path, configured)?;
     let previous = Previous::read(text.as_deref())?;
@@ -924,7 +924,7 @@ fn merge_settings(document: &mut RawDocument, settings: &Settings) -> IonResult<
 }
 
 fn storage_lock_error(_: std::sync::PoisonError<std::sync::MutexGuard<'_, ()>>) -> IonError {
-    IonError::internal("Settings storage is unavailable. Restart Herd and try again.".into())
+    IonError::internal("Settings storage is unavailable. Restart Ion and try again.".into())
 }
 
 #[cfg(test)]
@@ -1038,7 +1038,7 @@ pub fn get_settings_sync(root: &DataRoot) -> IonResult<Settings> {
     load_settings_internal(root)
 }
 
-/// The desktop's settings load recovers corrupt data and records Herd defaults.
+/// The desktop's settings load recovers corrupt data and records Ion defaults.
 pub async fn get_settings(state: AppState) -> IonResult<Settings> {
     let root = state.data_root.clone();
     blocking(move || {
@@ -1051,7 +1051,7 @@ pub async fn get_settings(state: AppState) -> IonResult<Settings> {
     .await
 }
 
-/// A Save drops the Herd-default record of each field whose value it changes.
+/// A Save drops the Ion-default record of each field whose value it changes.
 /// `drop_markers` names fields whose record it drops even at an unchanged
 /// value, as for a decision action's Settings patch. The reply is what the
 /// file holds afterwards, read under the same storage guard: a save sends only
@@ -1109,7 +1109,7 @@ pub async fn keep_setting_value(state: AppState, field: String) -> IonResult<Ion
     blocking(move || rewrite_markers(&root, |text| kept_document(text, &field))).await
 }
 
-/// Use Herd default: the field gets this platform's shipped value back.
+/// Use Ion default: the field gets this platform's shipped value back.
 pub async fn use_ion_default(state: AppState, field: String) -> IonResult<IonDefaults> {
     let root = state.data_root.clone();
     blocking(move || rewrite_markers(&root, |text| restored_document(text, &field))).await
@@ -1125,7 +1125,7 @@ async fn blocking<T: Send + 'static>(
 ) -> IonResult<T> {
     tokio::task::spawn_blocking(work).await.map_err(|e| {
         IonError::internal(format!(
-            "Settings operation stopped: {e}. Restart Herd and check Settings before retrying."
+            "Settings operation stopped: {e}. Restart Ion and check Settings before retrying."
         ))
     })?
 }
@@ -1137,7 +1137,7 @@ fn get_paths_internal(root: &DataRoot) -> IonResult<PathSettings> {
     }
     let home = dirs::home_dir().ok_or_else(|| {
         IonError::internal(
-            "The home directory is unavailable. Check your user profile and reopen Herd.".into(),
+            "The home directory is unavailable. Check your user profile and reopen Ion.".into(),
         )
     })?;
     let defaults = root.config_dir()?;
@@ -1343,7 +1343,7 @@ pub struct ExtraArgsCheck {
     /// "have an unclosed quote."; None when it would not.
     pub problem: Option<String>,
     /// Set when Start splits it into other words than at whitespace alone,
-    /// as Herd split extra arguments before quotes counted.
+    /// as Ion split extra arguments before quotes counted.
     pub resplit: Option<Resplit>,
 }
 
@@ -1486,7 +1486,7 @@ pub async fn read_autostart_log(state: AppState) -> IonResult<Vec<String>> {
     })
     .await
     .map_err(|_| {
-        IonError::internal("Reading the auto-start log stopped. Restart Herd and try again.".into())
+        IonError::internal("Reading the auto-start log stopped. Restart Ion and try again.".into())
     })?
 }
 
@@ -1592,7 +1592,7 @@ pub(crate) fn autostart_text() -> Option<String> {
     None
 }
 
-/// Herd's systemd user unit: its text, the quoting each kind of value needs,
+/// Ion's systemd user unit: its text, the quoting each kind of value needs,
 /// and `systemctl show` parsing. Free of I/O, so it is tested on every platform.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod unit {
@@ -1636,7 +1636,7 @@ pub(crate) mod unit {
             )
         }
 
-        /// Herd's unit waits for llama-server and the model: in ExecStartPre,
+        /// Ion's unit waits for llama-server and the model: in ExecStartPre,
         /// or for its next start after one that ended before llama-server
         /// ran, e.g. one that gave up on them.
         pub fn waits_for_files(&self) -> bool {
@@ -1644,7 +1644,7 @@ pub(crate) mod unit {
                 || (self.sub_state == "auto-restart" && !self.main_started)
         }
 
-        /// Herd's unit failed before llama-server ran: its last start gave
+        /// Ion's unit failed before llama-server ran: its last start gave
         /// up waiting for llama-server and the model.
         pub fn gave_up_on_files(&self) -> bool {
             self.active_state == "failed" && self.start_gave_up()
@@ -1704,7 +1704,7 @@ pub(crate) mod unit {
                                echo \"ion-llm: waiting up to $limit s for $f (is its drive mounted?)\"; \
                                until [ -e \"$f\" ]; do if [ \"$waited\" -ge \"$limit\" ]; then \
                                echo \"ion-llm: gave up: $f did not appear within $limit s. Mount its \
-                               drive, or point Herd's default preset at a model that exists and \
+                               drive, or point Ion's default preset at a model that exists and \
                                install auto-start again.\"; exit 1; fi; sleep 5; \
                                waited=$((waited + 5)); done; echo \"ion-llm: found $f\"; done";
 
@@ -1763,7 +1763,7 @@ pub(crate) mod unit {
         Ok(format!(
             "# ion-llm-preset: {preset_name}\n\
              [Unit]\n\
-             Description=Herd inference server\n\
+             Description=Ion inference server\n\
              StartLimitIntervalSec={START_LIMIT_INTERVAL_SECS}\n\
              StartLimitBurst={START_LIMIT_BURST}\n\
              \n\
@@ -1877,7 +1877,7 @@ pub(crate) mod unit {
         units
     }
 
-    /// Why the Linux-AMD TUI's unit conflicts with Herd's, if it does: it
+    /// Why the Linux-AMD TUI's unit conflicts with Ion's, if it does: it
     /// starts its own llama-server, on port 8080 by default.
     pub fn tui_conflict(tui: &UnitState) -> Option<String> {
         let state = match (tui.enabled(), tui.running()) {
@@ -2145,7 +2145,7 @@ mod tests {
         assert_eq!(saved.ctx_size, Some(32768));
         assert_eq!(saved.n_gpu_layers, Some(999));
 
-        // Only this platform's launch defaults can be Herd defaults, and a
+        // Only this platform's launch defaults can be Ion defaults, and a
         // saved value counts only while it equals the shipped one.
         let fields: Vec<&str> = super::ion_default_fields().to_vec();
         assert_eq!(
@@ -2605,7 +2605,7 @@ mod tests {
     #[test]
     fn a_recorded_field_stays_an_ion_default_only_while_its_value_equals_the_record() {
         let ctx = shipped("ctx_size");
-        // n_gpu_layers is stored as null throughout: an absent key would be a Herd default.
+        // n_gpu_layers is stored as null throughout: an absent key would be an Ion default.
         let marked = |json: String| -> Vec<String> { marks(&json).into_keys().collect() };
         assert_eq!(
             marked(format!(
@@ -2633,7 +2633,7 @@ mod tests {
                 "{record}"
             );
         }
-        // Fields outside this platform's set are never Herd defaults.
+        // Fields outside this platform's set are never Ion defaults.
         assert!(marked(r#"{"ctx_size":null,"n_gpu_layers":null,"threads":4,"ion_defaults":{"threads":4,"recommended_flags":true}}"#.into()).is_empty());
     }
 
@@ -2651,7 +2651,7 @@ mod tests {
             );
             let loaded: super::Settings = serde_json::from_str(&text).unwrap();
             assert_eq!(loaded.field_value("ctx_size"), Some(shipped("ctx_size")));
-            // Use Herd default writes it out with its record; Keep makes it the user's.
+            // Use Ion default writes it out with its record; Keep makes it the user's.
             let restored = super::restored_document(Some(&text), "ctx_size")
                 .unwrap()
                 .expect("pinned with its record");
@@ -2669,7 +2669,7 @@ mod tests {
             assert_eq!(parsed(&kept)["ctx_size"], shipped("ctx_size"));
             assert!(!marks_of(&kept).contains_key("ctx_size"));
         }
-        // With the shipped value recorded, Use Herd default has nothing to do.
+        // With the shipped value recorded, Use Ion default has nothing to do.
         let current = format!(
             r#"{{"ion_defaults":{{"ctx_size":{}}}}}"#,
             shipped("ctx_size")
@@ -2837,7 +2837,7 @@ mod tests {
         std::fs::write(dir.file(), before).unwrap();
         let modified = std::fs::metadata(dir.file()).unwrap().modified().unwrap();
         // The launcher reads through load_settings_at (get_settings_sync); the
-        // Herd-default answer is computed from the file without writing it.
+        // Ion-default answer is computed from the file without writing it.
         let settings = super::load_settings_at(&dir.file(), None).unwrap();
         assert_eq!(settings.default_port, 8123);
         assert_eq!(
@@ -3717,7 +3717,7 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(dir.file()).unwrap(), bytes);
 
-        // Use Herd default after a user edit restores the value and its record.
+        // Use Ion default after a user edit restores the value and its record.
         let edited = super::saved_document(
             Some(std::str::from_utf8(&bytes).unwrap()),
             &super::Settings {
@@ -3808,7 +3808,7 @@ mod tests {
             ),
         )
         .unwrap();
-        // A build before Herd defaults read every Settings value as Settings
+        // A build before Ion defaults read every Settings value as Settings
         // and hashed the record as it stood.
         let mut before_marker = super::load_settings_at(&dir.file(), None).unwrap();
         before_marker.held_defaults.clear();
@@ -4082,7 +4082,7 @@ mod tests {
             format!(
                 "# ion-llm-preset: Llama 70B\n\
                  [Unit]\n\
-                 Description=Herd inference server\n\
+                 Description=Ion inference server\n\
                  StartLimitIntervalSec=3600\n\
                  StartLimitBurst=5\n\
                  \n\
@@ -4183,7 +4183,7 @@ mod tests {
                     format!("ion-llm: waiting up to 0 s for {gone} (is its drive mounted?)"),
                     format!(
                         "ion-llm: gave up: {gone} did not appear within 0 s. Mount its drive, or \
-                         point Herd's default preset at a model that exists and install \
+                         point Ion's default preset at a model that exists and install \
                          auto-start again."
                     ),
                 ]
@@ -4247,7 +4247,7 @@ mod tests {
             managed["problem"]
                 .as_str()
                 .unwrap()
-                .starts_with("set --port, which Herd manages"),
+                .starts_with("set --port, which Ion manages"),
             "{managed}"
         );
     }

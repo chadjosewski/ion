@@ -71,7 +71,7 @@ const macro = (name) => {
 const end = /'\/end \/tn "\$R1"'/;
 const remove = /'\/delete \/tn "\$R1" \/f'/;
 const create = /'\/create \/xml "\$\{ION_DATA_DIR\}\\autostart-task\.xml" \/tn "\$R1" \/f'/;
-// The uninstaller's "Herd is running" check runs between these two hooks and
+// The uninstaller's "Ion is running" check runs between these two hooks and
 // can stop the uninstall, so the task is only ended before it (its launcher is
 // ion-llm.exe too) and deleted after it, once the uninstall goes on.
 const preUninstall = macro("NSIS_HOOK_PREUNINSTALL");
@@ -88,7 +88,7 @@ assert.match(postInstall, create);
 // schtasks runs with a timeout, and the ownership test leaves no error flag.
 assert.match(hooks, /nsExec::Exec \/TIMEOUT=\d+ /);
 assert.match(macro("ION_FIND_OWNED_TASK"), /ClearErrors\r?\n$/);
-// The hooks never delete Herd's data files: a later install restores autostart.
+// The hooks never delete Ion's data files: a later install restores autostart.
 assert.doesNotMatch(hooks, /^\s*(Delete|RMDir)\b/im);
 
 console.log("release packaging: ok");

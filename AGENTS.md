@@ -1,4 +1,4 @@
-# Herd desktop development
+# Ion desktop development
 
 The primary application is `desktop/`. Read `CLAUDE.md` for the existing project
 context, `docs/conventions.md` for desktop rules, and

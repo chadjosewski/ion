@@ -1,7 +1,7 @@
 //! This computer's launch policy: `required-extensions.json`, a file that
 //! only administrators can write, which lists the launch policy extensions
 //! every start requires. When one of them is missing from this build of
-//! Herd, or the file cannot be trusted, every start is refused, with launch
+//! Ion, or the file cannot be trusted, every start is refused, with launch
 //! policy providers or without.
 
 use std::collections::BTreeSet;
@@ -21,7 +21,7 @@ pub(crate) use windows::read_policy_windows;
 /// The policy file's name.
 pub(crate) const POLICY_FILE: &str = "required-extensions.json";
 
-/// The largest policy file Herd reads, in bytes.
+/// The largest policy file Ion reads, in bytes.
 const MAX_POLICY_BYTES: u64 = 64 * 1024;
 
 /// The most extensions one policy may require.
@@ -60,14 +60,14 @@ pub(crate) fn parse_policy(bytes: &[u8]) -> Result<BTreeSet<String>, String> {
     // serde's message can quote the file's own text, so only the position is kept.
     let file: PolicyFile = serde_json::from_slice(bytes).map_err(|e| {
         format!(
-            "the file is not a launch policy Herd can read (line {}, column {})",
+            "the file is not a launch policy Ion can read (line {}, column {})",
             e.line(),
             e.column()
         )
     })?;
     if file.version != 1 {
         return Err(format!(
-            "the file has version {}, and this Herd reads version 1",
+            "the file has version {}, and this Ion reads version 1",
             file.version
         ));
     }
@@ -125,9 +125,9 @@ pub(crate) fn policy_path() -> Result<PathBuf, String> {
     Ok(Path::new("/etc/ion-llm").join(POLICY_FILE))
 }
 
-/// Where this computer's launch policy file lives: `Herd` in the Program
+/// Where this computer's launch policy file lives: `Ion` in the Program
 /// Files folder that Windows reports, where standard users cannot create a
-/// folder or a file. Herd itself never reads the ProgramFiles or SystemDrive
+/// folder or a file. Ion itself never reads the ProgramFiles or SystemDrive
 /// variables, which any user can change. Whether the known-folder call
 /// follows a changed process environment is not verified yet: the
 /// maintainer checks it on Windows before release.
@@ -176,7 +176,7 @@ pub(crate) fn read_policy_unix(
         }
         Err(e) => return Err(format!("the file cannot be opened ({e})")),
     };
-    // fstat: the checks apply to the file Herd opened, whatever the path
+    // fstat: the checks apply to the file Ion opened, whatever the path
     // names by now.
     let meta = file
         .metadata()
@@ -221,7 +221,7 @@ pub(crate) fn read_policy_unix(
 fn unix_protected(subject: &str, meta: &std::fs::Metadata, owner: u32) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     if meta.uid() != owner {
-        return Err(format!("{subject} has an owner Herd does not trust"));
+        return Err(format!("{subject} has an owner Ion does not trust"));
     }
     if meta.mode() & 0o022 != 0 {
         return Err(format!("{subject} is writable by other accounts"));
@@ -260,9 +260,9 @@ async fn refusal_within(ext: &Extensions, timeout: Duration) -> Option<Decision>
         .unwrap_or_else(|_| Some(unread_policy()))
 }
 
-/// Herd's refusal when it could not finish reading the policy.
+/// Ion's refusal when it could not finish reading the policy.
 fn unread_policy() -> Decision {
-    untrusted_policy(POLICY_FILE, "Herd could not finish reading the file")
+    untrusted_policy(POLICY_FILE, "Ion could not finish reading the file")
 }
 
 /// Windows' access rules, as `windows::read_policy_windows` checks them.
@@ -295,13 +295,13 @@ pub(crate) mod acl_rules {
     const DIRECTORY_TAMPERING: u32 = 0x1_0000 | 0x40 | 0x4_0000 | 0x8_0000 | 0x1000_0000;
 
     pub(crate) const WRITABLE: &str = "writable by other accounts";
-    pub(crate) const UNCHECKABLE: &str = "has an access rule Herd cannot check";
-    pub(crate) const UNTRUSTED_OWNER: &str = "has an owner Herd does not trust";
+    pub(crate) const UNCHECKABLE: &str = "has an access rule Ion cannot check";
+    pub(crate) const UNTRUSTED_OWNER: &str = "has an owner Ion does not trust";
 
     /// One access rule (ACE) as the reader saw it.
     #[derive(Debug, Clone, Copy)]
     pub(crate) enum AceView {
-        /// A rule Herd read: its type and flags, whether its account is in
+        /// A rule Ion read: its type and flags, whether its account is in
         /// `TRUSTED_SIDS`, and its access mask.
         Rule {
             ace_type: u8,
@@ -309,7 +309,7 @@ pub(crate) mod acl_rules {
             trusted: bool,
             mask: u32,
         },
-        /// A rule, or a list of rules, that Herd could not read.
+        /// A rule, or a list of rules, that Ion could not read.
         Unreadable,
     }
 
@@ -327,7 +327,7 @@ pub(crate) mod acl_rules {
     /// The problem with one access rule (ACE), if any. A rule that applies
     /// only to objects created inside, and a deny rule, which grants
     /// nothing, are skipped. Any other kind of rule but an allow rule is one
-    /// Herd cannot check. An allow rule for an account outside
+    /// Ion cannot check. An allow rule for an account outside
     /// `TRUSTED_SIDS` must not grant a tampering right.
     pub(crate) fn ace_problem(
         ace_type: u8,
@@ -619,7 +619,7 @@ mod tests {
         );
         assert!(
             ace_problem(9, 0, false, 0x2, false).is_some(),
-            "an ACE kind Herd does not check"
+            "an ACE kind Ion does not check"
         );
     }
     #[tokio::test]
@@ -821,21 +821,21 @@ mod tests {
         assert_eq!(
             object_problem(true, Some(&folder), true),
             None,
-            "a folder Herd trusts"
+            "a folder Ion trusts"
         );
         assert_eq!(
             object_problem(false, Some(&folder), true),
-            Some("has an owner Herd does not trust"),
+            Some("has an owner Ion does not trust"),
             "an untrusted folder owner"
         );
         assert_eq!(
             object_problem(false, Some(&[]), false),
-            Some("has an owner Herd does not trust"),
+            Some("has an owner Ion does not trust"),
             "an untrusted file owner"
         );
         assert_eq!(
             object_problem(false, Some(&[AceView::Unreadable]), true),
-            Some("has an owner Herd does not trust"),
+            Some("has an owner Ion does not trust"),
             "the owner comes first"
         );
         assert_eq!(
@@ -854,7 +854,7 @@ mod tests {
                 Some(&[rule(1, 0, false, 0x001F_01FF), AceView::Unreadable]),
                 false
             ),
-            Some("has an access rule Herd cannot check")
+            Some("has an access rule Ion cannot check")
         );
     }
     #[test]
@@ -890,7 +890,7 @@ mod tests {
         };
         let dir = TempDir::new("machine-policy-win");
         let file = dir.path().join(POLICY_FILE);
-        // An explicit user owner: an elevated token's default owner is the Administrators group, which Herd trusts.
+        // An explicit user owner: an elevated token's default owner is the Administrators group, which Ion trusts.
         let descriptor = Descriptor::owner_only(&CurrentUser::get().unwrap()).unwrap();
         let attributes = descriptor.attributes();
         let name: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();

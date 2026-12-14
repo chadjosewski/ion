@@ -1,4 +1,4 @@
-//! Herd's calls to launch policy providers, each on a blocking thread with a
+//! Ion's calls to launch policy providers, each on a blocking thread with a
 //! deadline, and what it makes of their answers: one decision from the
 //! admission providers, and the advisors' proposals. `admit_by` runs them
 //! for a launch and returns the `Admitted` token that
@@ -54,7 +54,7 @@ const MAX_VALUE: usize = 4096;
 /// The longest reason a proposal may give, in characters.
 const MAX_REASON: usize = 300;
 
-/// How Herd's call to one provider went.
+/// How Ion's call to one provider went.
 pub(crate) enum Call<T> {
     /// The provider answered in time.
     Done(T),
@@ -66,7 +66,7 @@ pub(crate) enum Call<T> {
     Panicked,
     /// The runtime cancelled the task before its blocking callback ran.
     Cancelled,
-    /// A call that timed out earlier has not returned yet, so Herd did not
+    /// A call that timed out earlier has not returned yet, so Ion did not
     /// call the provider again.
     Busy,
 }
@@ -98,7 +98,7 @@ where
     .await
 }
 
-/// `call_each` with each provider given `view` as Herd gives it to a
+/// `call_each` with each provider given `view` as Ion gives it to a
 /// provider at the surface version that provider declared
 /// (`LaunchView::for_surface`).
 async fn call_each_on<P, T>(
@@ -282,7 +282,7 @@ impl Drop for SetOnDrop {
 }
 
 /// The admission providers' decision on `view`: the strictest of their
-/// answers, each valid one with its provider's id as `source`, and Herd's
+/// answers, each valid one with its provider's id as `source`, and Ion's
 /// refusal for each provider that returned a decision failing validation,
 /// timed out, panicked or is still busy. The id replaces any source the
 /// provider gave before the decision is checked. A watched admission
@@ -313,7 +313,7 @@ pub(crate) async fn decide(ext: &Extensions, view: Arc<LaunchView>, deadline: In
     }))
 }
 
-/// How long Herd waits for each admission provider's recheck token.
+/// How long Ion waits for each admission provider's recheck token.
 pub(crate) const TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the admission providers' recheck tokens say now.
@@ -332,7 +332,7 @@ pub(crate) struct Recheck {
 /// Asks every admission provider for its recheck token, each until
 /// `deadline` at the latest, on calls of its own: such a call never makes
 /// the provider `Busy` for `decide`, and while one that timed out still
-/// runs, Herd does not ask that provider again.
+/// runs, Ion does not ask that provider again.
 pub(crate) async fn recheck(ext: &Extensions, deadline: Instant) -> Recheck {
     let answers = join_all(ext.admission.iter().map(|registered| async move {
         let call = call_tracked(
@@ -402,11 +402,11 @@ pub(crate) async fn propose(
 
 /// Why `merged` refuses proposals that give one option different values.
 const CONFLICT: &str = "proposed again with a different value";
-/// Why Herd refuses proposals past the 32nd.
+/// Why Ion refuses proposals past the 32nd.
 const TOO_MANY: &str = "more than 32 proposals";
 
-/// One advisor's answer as Herd applies it, each proposal with the
-/// advisor's id and declared surface version; or why Herd refuses it: it
+/// One advisor's answer as Ion applies it, each proposal with the
+/// advisor's id and declared surface version; or why Ion refuses it: it
 /// holds more than 32 proposals, naming the first past the limit, or a
 /// malformed one, naming the first.
 pub(crate) fn answer(
@@ -442,10 +442,10 @@ pub(crate) fn answer(
 
 /// `proposed` in order, with proposals whose options match once `_` counts
 /// as `-` in a `--` word counted once, in the earliest one's place, when
-/// their values are equal; or why Herd refuses them: such values differ
+/// their values are equal; or why Ion refuses them: such values differ
 /// (`CONFLICT`, naming the earlier option), or more than 32 remain. Of
 /// equal proposals the first is kept, except that one from an advisor below
-/// the version that may replace Herd defaults takes the place of an earlier
+/// the version that may replace Ion defaults takes the place of an earlier
 /// one from an advisor at or above it. Each advisor's proposal is then held to
 /// its own version's rule whatever order the advisors are registered in, and
 /// advisors that share a rule keep today's first-wins order.
@@ -487,7 +487,7 @@ pub(crate) fn merged(
 }
 
 /// Why `proposal` is malformed, if it is. The option and the reason reach
-/// Herd's log and refusals, so neither may hold a character that is not
+/// Ion's log and refusals, so neither may hold a character that is not
 /// `decision::showable`: a control, format or line-break character; a value
 /// may hold any character but NUL, since a chat template may span lines.
 fn malformed(proposal: &Proposal) -> Option<&'static str> {
@@ -521,7 +521,7 @@ fn option_key(option: &str) -> String {
     }
 }
 
-/// A launch to admit: its configuration, why Herd asks, and the running
+/// A launch to admit: its configuration, why Ion asks, and the running
 /// server it replaces, if any.
 #[derive(Clone)]
 pub(crate) struct Request {
@@ -536,9 +536,9 @@ pub(crate) struct Request {
 pub(crate) enum Verdict {
     /// Every check passed; the token is what `process::spawn_engine` takes.
     Admitted(Admitted),
-    /// Refused before start, by a provider or by Herd because of one.
+    /// Refused before start, by a provider or by Ion because of one.
     Refused(Decision),
-    /// The final command failed Herd's key check.
+    /// The final command failed Ion's key check.
     Failed(IonError),
     /// The key check did not finish within `PREPARE_TIMEOUT`.
     PrepareTimedOut,
@@ -567,7 +567,7 @@ impl Admitted {
     }
 
     /// Sets the engine's stdio. With `stdin` None, the engine inherits
-    /// Herd's.
+    /// Ion's.
     pub(crate) fn set_stdio(&mut self, stdin: Option<Stdio>, stdout: Stdio, stderr: Stdio) {
         if let Some(stdin) = stdin {
             self.command.stdin(stdin);
@@ -600,7 +600,7 @@ impl Admitted {
 }
 
 /// Admits `request`, waiting for providers up to `PROVIDER_TIMEOUT` from
-/// now, and names the check that refused, for Herd's log.
+/// now, and names the check that refused, for Ion's log.
 pub(crate) async fn admit_with_stage(
     ext: &Extensions,
     resolved: Arc<Resolved>,
@@ -624,7 +624,7 @@ pub(crate) async fn admit_by(
 /// not start. In order: a provider that failed registration refuses; this
 /// computer's launch policy refuses a start it does not allow, with
 /// providers or without; the advisors' proposals join the launch, and one
-/// Herd cannot apply refuses; the final command passes Herd's key check
+/// Ion cannot apply refuses; the final command passes Ion's key check
 /// within `PREPARE_TIMEOUT`; the admission providers decide on the final
 /// launch. Providers are waited for until `deadline`, which their views
 /// carry. The stage names the check that refused; it is `Admission` when
@@ -668,7 +668,7 @@ async fn admit_after_policy(
         Err(refusal) => return Verdict::Refused(refusal),
     };
     // The key check reads --api-key-file, which may sit on an unreachable
-    // share: it runs on a blocking thread, and Herd stops waiting in time.
+    // share: it runs on a blocking thread, and Ion stops waiting in time.
     let PreparedLaunch {
         command, grammar, ..
     } = prepared;
@@ -716,8 +716,8 @@ pub(crate) async fn check_by(
         .decision
 }
 
-/// A proposal Herd applied to a checked launch, as the desktop shows it.
-/// Herd fills it from what it applied, so no provider can add to it.
+/// A proposal Ion applied to a checked launch, as the desktop shows it.
+/// Ion fills it from what it applied, so no provider can add to it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct ShownProposal {
     /// The extension whose advisor proposed it.
@@ -728,15 +728,15 @@ pub(crate) struct ShownProposal {
     pub(crate) values: Vec<String>,
     /// Why the advisor proposed it: one line of at most 300 characters.
     pub(crate) reason: String,
-    /// The Herd-default words it replaces; empty when it replaces none.
+    /// The Ion-default words it replaces; empty when it replaces none.
     pub(crate) replaces: Vec<String>,
     /// The launch field the option sets (`ctx_size`, `n_gpu_layers` or
     /// `threads`), when it sets one.
     pub(crate) field: Option<&'static str>,
 }
 
-/// What a check found: the decision, the proposals Herd applied and the
-/// launch the admission providers decided on, when Herd got that far.
+/// What a check found: the decision, the proposals Ion applied and the
+/// launch the admission providers decided on, when Ion got that far.
 #[derive(Debug, Clone)]
 pub(crate) struct Checked {
     pub(crate) decision: Decision,
@@ -824,8 +824,8 @@ fn shown_proposals(
 
 /// `request`'s launch with the advisors' proposals applied, and the view of
 /// it that the admission providers decide on; or the refusal: a provider
-/// failed registration, an advisor refused, Herd cannot apply a proposal,
-/// or, for now, Herd has no option list to check proposals against.
+/// failed registration, an advisor refused, Ion cannot apply a proposal,
+/// or, for now, Ion has no option list to check proposals against.
 async fn proposed_launch(
     ext: &Extensions,
     resolved: &Arc<Resolved>,
@@ -890,7 +890,7 @@ async fn proposed_launch(
     })
 }
 
-/// What providers see of `request`'s launch when Herd would start `record`.
+/// What providers see of `request`'s launch when Ion would start `record`.
 fn launch_view(
     resolved: &Resolved,
     request: &Request,
@@ -1467,12 +1467,12 @@ pub(crate) mod tests {
         let one = |proposal: Proposal| {
             Extensions::none().with_advisor(Arc::new(Answers("example.a", vec![proposal])))
         };
-        // a line break in a reason would split Herd's log line and could forge one
+        // a line break in a reason would split Ion's log line and could forge one
         let reason = propose(
             &one(Proposal::new(
                 "--parallel",
                 vec!["2".into()],
-                "two\n[herd] Started",
+                "two\n[ion] Started",
             )),
             view.clone(),
             soon(),
@@ -1530,7 +1530,7 @@ pub(crate) mod tests {
         let mut accepted = Vec::new();
         for (proposal, part, shown) in [
             (
-                Proposal::new("--parallel", vec!["2".into()], "two\u{2028}[herd] Started"),
+                Proposal::new("--parallel", vec!["2".into()], "two\u{2028}[ion] Started"),
                 "the reason",
                 None,
             ),
@@ -1663,7 +1663,7 @@ pub(crate) mod tests {
                 vec![Proposal::new(
                     "--host",
                     vec!["127.0.0.1".into()],
-                    "Herd owns the host",
+                    "Ion owns the host",
                 )]
             }
         }
@@ -1864,7 +1864,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     Some(&preview),
                     seen.as_ref(),
-                    "the preview is the launch Herd assembled"
+                    "the preview is the launch Ion assembled"
                 );
                 assert!(preview
                     .args
@@ -1971,7 +1971,7 @@ pub(crate) mod tests {
             assert_eq!(
                 admitted.launch().record,
                 record,
-                "Herd keeps the record it assembled"
+                "Ion keeps the record it assembled"
             );
             let mut watches = super::super::watch::start_watches(
                 &extensions,
@@ -2001,7 +2001,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        // A view with no Herd default is shared, not copied, at every version.
+        // A view with no Ion default is shared, not copied, at every version.
         let plain = Arc::new(LaunchView::for_test());
         for version in [1, 2, 3] {
             assert!(Arc::ptr_eq(
@@ -2534,7 +2534,7 @@ pub(crate) mod tests {
         else {
             panic!("a start must not wait for a token call")
         };
-        // While that call runs Herd does not call again, so polls pile up no threads.
+        // While that call runs Ion does not call again, so polls pile up no threads.
         assert_eq!(recheck(&ext, Instant::now() + TOKEN_TIMEOUT).await, known);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // The waiting call holds the gate, so release it before taking it away.

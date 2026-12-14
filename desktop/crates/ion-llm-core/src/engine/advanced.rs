@@ -944,7 +944,7 @@ async fn active_catalog(root: crate::paths::DataRoot) -> IonResult<Catalog> {
     })
     .await
     .map_err(|error| {
-        let message = "Engine option discovery stopped. Retry discovery or restart Herd.".into();
+        let message = "Engine option discovery stopped. Retry discovery or restart Ion.".into();
         if error.is_cancelled() {
             IonError::upstream(message, true)
         } else {

@@ -1,4 +1,4 @@
-//! The server log Herd's backend keeps, so a window opened mid-run, or
+//! The server log Ion's backend keeps, so a window opened mid-run, or
 //! reopened, shows recent lines, and the pop-out log window.
 
 use std::collections::VecDeque;
@@ -20,7 +20,7 @@ const MAIN_WINDOW: &str = "main";
 const LOG_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
 pub const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
 
-/// The last `LOG_CAPACITY` log lines, engine output and Herd's own `[herd]`
+/// The last `LOG_CAPACITY` log lines, engine output and Ion's own `[ion]`
 /// lines alike, oldest first.
 #[derive(Default)]
 pub struct LogBuffer {
@@ -73,18 +73,18 @@ impl LogBuffer {
     }
 }
 
-/// Records `e` in Herd's log buffer, then sends it, with its number, through `sink` as `server://log`.
+/// Records `e` in Ion's log buffer, then sends it, with its number, through `sink` as `server://log`.
 pub(crate) fn push(log: &LogBuffer, sink: &dyn EventSink, e: LogEvent) {
     let e = log.push(e);
     sink.emit(IonEvent::ServerLog(e));
 }
 
-/// Herd's own lifecycle line for server `id`: `[herd] <message>` on stdout.
+/// Ion's own lifecycle line for server `id`: `[ion] <message>` on stdout.
 pub(crate) fn ion_event(id: u64, message: &str) -> LogEvent {
     LogEvent {
         id: Some(id),
         stream: "stdout".into(),
-        message: format!("[herd] {message}"),
+        message: format!("[ion] {message}"),
         seq: 0,
         server_id: id,
     }
@@ -95,7 +95,7 @@ pub fn log_window_size(remembered: Option<(f64, f64)>) -> (f64, f64) {
     remembered.unwrap_or(LOG_WINDOW_SIZE)
 }
 
-/// The lines Herd's backend keeps, oldest first.
+/// The lines Ion's backend keeps, oldest first.
 pub async fn server_log(state: AppState) -> IonResult<Vec<LogEvent>> {
     Ok(state.log.snapshot())
 }
@@ -249,7 +249,7 @@ mod tests {
         let line = ion_event(2, "server ready");
         assert_eq!(
             (line.id, line.stream.as_str(), line.message.as_str()),
-            (Some(2), "stdout", "[herd] server ready")
+            (Some(2), "stdout", "[ion] server ready")
         );
         assert_eq!(line.server_id, 2);
         assert_eq!(log_window_size(None), (900.0, 600.0));

@@ -163,7 +163,7 @@ mod tests {
                 true,
             ),
             (
-                IonError::internal("Restart Herd, then retry.".into()),
+                IonError::internal("Restart Ion, then retry.".into()),
                 "internal",
                 false,
             ),

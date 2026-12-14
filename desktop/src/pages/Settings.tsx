@@ -115,7 +115,7 @@ export function Settings() {
       if (valid() && setPresetStore(store.presets, store.default_id, pathsRevision)) {
         setPresetsLoaded(true);
       }
-    }).catch((e) => { if (valid()) setPresetError(formatError(e, "Herd could not read presets. Try again.")); });
+    }).catch((e) => { if (valid()) setPresetError(formatError(e, "Ion could not read presets. Try again.")); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, presetReload, setPresetStore]);
 
@@ -123,7 +123,7 @@ export function Settings() {
     let current = true;
     api.getHfAuthStatus().then((status) => {
       if (current) { setHfStatus(status); setHfAuthed(status.configured); }
-    }).catch((e) => { if (current) setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again.")); });
+    }).catch((e) => { if (current) setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again.")); });
     return () => { current = false; };
   }, [setHfAuthed]);
 
@@ -133,7 +133,7 @@ export function Settings() {
     const revision = useAppStore.getState().pathsRevision;
     const valid = () => current && revision === useAppStore.getState().pathsRevision;
     api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
-      .catch((e) => { if (valid()) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
+      .catch((e) => { if (valid()) setError(formatError(e, "Ion could not complete this Settings action. Try again.")); });
     api.getEnvironmentInfo().then((environment) => {
       if (valid()) {
         setEnv(environment);
@@ -143,15 +143,15 @@ export function Settings() {
       .catch((e) => {
         if (valid()) {
           setLoggingStatus((previous) => previous ?? null);
-          setPathError(formatError(e, "Herd could not complete the path action. Try again."));
+          setPathError(formatError(e, "Ion could not complete the path action. Try again."));
           setRefreshFailed(true);
         }
       });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
-      .catch((e) => { if (current) setError(formatError(e, "Herd could not complete this Settings action. Try again.")); });
+      .catch((e) => { if (current) setError(formatError(e, "Ion could not complete this Settings action. Try again.")); });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
-    }).catch((e) => { if (valid()) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); setRefreshFailed(true); } });
+    }).catch((e) => { if (valid()) { setPathError(formatError(e, "Ion could not complete the path action. Try again.")); setRefreshFailed(true); } });
     // This optional recovery read can only offer Forget for a verified stored path.
     // Settings and Doctor report the primary path and engine diagnostics independently.
     // A fresh answer also closes a Forget confirmation and its refusal, so the
@@ -173,7 +173,7 @@ export function Settings() {
     api.getPolicyStop().then((stop) => {
       if (current) { setPolicyStop(stop); setPolicyStopError(null); }
     }).catch((e) => {
-      if (current) { setPolicyStop(null); setPolicyStopError(formatError(e, "Herd could not read the last stop. Try again.")); }
+      if (current) { setPolicyStop(null); setPolicyStopError(formatError(e, "Ion could not read the last stop. Try again.")); }
     }).finally(() => { if (current) setPolicyStopRefreshing(false); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, settingsRevision, presets, agent, acknowledging, policyStopReload]);
@@ -197,7 +197,7 @@ export function Settings() {
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
     } finally {
       setSavingDefaults(false);
     }
@@ -292,7 +292,7 @@ export function Settings() {
       await refreshPathData(revision, selectedModel);
       return true;
     } catch (e) {
-      setPathError(formatError(e, "Herd could not complete the path action. Try again."));
+      setPathError(formatError(e, "Ion could not complete the path action. Try again."));
       setConfirmPaths(null);
       return false;
     } finally {
@@ -365,7 +365,7 @@ export function Settings() {
         setSavedPaths(loaded);
       }
       await refreshPathData(store.pathsRevision, store.serverConfig.model_path, pathsCommitted);
-    } catch (e) { setPathError(formatError(e, "Herd could not complete the path action. Try again.")); }
+    } catch (e) { setPathError(formatError(e, "Ion could not complete the path action. Try again.")); }
     finally { pathOperation.current = false; store.setPathsBusy(false); }
   };
 
@@ -400,7 +400,7 @@ export function Settings() {
         setInstallNote(outcome.status_error);
       }
     } catch (e) {
-      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -416,7 +416,7 @@ export function Settings() {
       setPolicyStop(null);
       setPolicyStopError(null);
     } catch (e) {
-      setAcknowledgeError(formatError(e, "Herd could not acknowledge the last stop. Try again."));
+      setAcknowledgeError(formatError(e, "Ion could not acknowledge the last stop. Try again."));
     } finally {
       setAcknowledging(false);
     }
@@ -446,7 +446,7 @@ export function Settings() {
       const status = await api.uninstallAutostart();
       setAgent(status);
     } catch (e) {
-      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -465,7 +465,7 @@ export function Settings() {
       }
       setAgent(await api.getAutostartStatus());
     } catch (e) {
-      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -486,7 +486,7 @@ export function Settings() {
       setPendingClearToken(false);
       setAuthNote("Token saved.");
     } catch (e) {
-      setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again."));
+      setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -508,7 +508,7 @@ export function Settings() {
         ? "Saved token cleared. The environment token is still active."
         : "Saved token cleared.");
     } catch (e) {
-      setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again."));
+      setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -524,7 +524,7 @@ export function Settings() {
       setHfStatus(status);
       setHfAuthed(status.configured);
       setAuthError(null);
-    } catch (e) { setAuthError(formatError(e, "Herd could not complete the Hugging Face token action. Try again.")); }
+    } catch (e) { setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again.")); }
     finally { authOperation.current = false; setAuthBusy(false); }
   };
 
@@ -537,7 +537,7 @@ export function Settings() {
       setPresetStore(store.presets, store.default_id, revision);
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Herd could not complete this Settings action. Try again."));
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
     }
   };
 
@@ -673,7 +673,7 @@ export function Settings() {
                         off (<span className="mono">--load-mode none</span>, or{" "}
                         <span className="mono">--no-mmap</span> on older builds) and the log prefix
                         (<span className="mono">--log-prefix</span>), each in the form this
-                        llama-server's <span className="mono">--help</span> lists. Off, Herd adds
+                        llama-server's <span className="mono">--help</span> lists. Off, Ion adds
                         none of them; it still reads <span className="mono">--help</span> when it
                         needs this llama-server's option list, for example to check a server that
                         listens beyond this computer. Extra arguments come after them and win.
@@ -787,7 +787,7 @@ export function Settings() {
                 <div className="space-y-2 mb-3">
                   <p className="text-[11px] text-zinc-500">
                     {agent.kind === "scheduledtask" ? "Task Scheduler" : agent.kind === "systemd" ? "systemd" : "launchd"} runs
-                    the saved preset without a Herd window. Service state does not establish model readiness.
+                    the saved preset without an Ion window. Service state does not establish model readiness.
                     Remove stops the owned service and disables future sign-in starts.
                   </p>
                   <div className="flex gap-2">
@@ -826,7 +826,7 @@ export function Settings() {
                   {agent.conflict}
                   {!agent.installed &&
                     pendingInstall &&
-                    " Click Confirm install to install Herd's unit anyway."}
+                    " Click Confirm install to install Ion's unit anyway."}
                 </div>
               )}
               <PolicyStopNotice
@@ -997,7 +997,7 @@ export function Settings() {
         {/* About */}
         <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5">
           <div className="text-xs uppercase tracking-wider text-zinc-500 mb-3">About</div>
-          <div className="text-sm mb-1">Herd {env?.app_version ?? ""}</div>
+          <div className="text-sm mb-1">Ion {env?.app_version ?? ""}</div>
           <div className="text-[11px] text-zinc-500">
             Built with Tauri 2 · Rust · React 19{engine && ` · ${isLlama ? "llama.cpp" : "MLX"}`}
           </div>
@@ -1010,13 +1010,13 @@ export function Settings() {
   );
 }
 
-/** Herd's unit waits for llama-server and the model: in ExecStartPre, or for its next start
+/** Ion's unit waits for llama-server and the model: in ExecStartPre, or for its next start
  *  after one that ended before llama-server ran, e.g. one that gave up on them. */
 function waitsForFiles(unit: UnitState): boolean {
   return unit.sub_state === "start-pre" || (unit.sub_state === "auto-restart" && !unit.main_started);
 }
 
-/** Herd's unit failed before llama-server ran: its last start gave up waiting for llama-server
+/** Ion's unit failed before llama-server ran: its last start gave up waiting for llama-server
  *  and the model. */
 function gaveUpOnFiles(unit: UnitState): boolean {
   return unit.active_state === "failed" && startGaveUp(unit);

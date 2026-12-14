@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::StopReason;
 use crate::{IonError, IonResult};
 
-/// The record's file name, in Herd's local data folder.
+/// The record's file name, in Ion's local data folder.
 pub(crate) const STOP_RECORD: &str = "policy-stop.json";
 
 /// The error for a record that cannot be read, whatever the cause.
@@ -131,10 +131,10 @@ pub(crate) fn latch(record: Result<Option<PolicyStop>, String>, fingerprint: &st
     }
 }
 
-/// The fingerprint the launcher latches on: what Herd would start, with the
+/// The fingerprint the launcher latches on: what Ion would start, with the
 /// preset's and Settings' extension values (control settings, never keys).
-/// A Herd-default group is hashed as the Settings group it is, so recording
-/// which Settings values hold Herd's defaults, keeping one or restoring one
+/// An Ion-default group is hashed as the Settings group it is, so recording
+/// which Settings values hold Ion's defaults, keeping one or restoring one
 /// at the same value leaves the fingerprint, and any recorded stop, as it was.
 pub(crate) fn launch_fingerprint(
     record: &super::LaunchRecord,
@@ -334,7 +334,7 @@ mod tests {
         let path = dir.path().join(STOP_RECORD);
         // A hand edit that would forge a log line, or reverse the rest of it.
         let read: Vec<String> = [
-            "2026\n[herd] Engine started; launcher owns its lifetime.",
+            "2026\n[ion] Engine started; launcher owns its lifetime.",
             "2026-11-13T10:00:00Z\u{202e}",
             "",
             "not a date",

@@ -85,7 +85,7 @@ pub async fn run_doctor_checks(state: crate::AppState) -> IonResult<DoctorReport
         .await
         .map_err(|e| {
             IonError::internal(format!(
-                "Doctor checks stopped: {e}. Run Doctor again or restart Herd."
+                "Doctor checks stopped: {e}. Run Doctor again or restart Ion."
             ))
         })?;
 
@@ -218,7 +218,7 @@ fn inspect_storage(root: &DataRoot) -> StoreInspection {
             false,
             CheckStatus::Fail,
             error.detail(),
-            "Check access to Herd's configuration directory. If paths.json is damaged, close Herd and restore it from a backup.",
+            "Check access to Ion's configuration directory. If paths.json is damaged, close Ion and restore it from a backup.",
         )]),
     }
 }
@@ -232,7 +232,7 @@ fn inspect_storage_with(
     // Keep selection, reads, and scans together across an in-app Paths save.
     // The strict at-path readers do not acquire this mutex or repair files.
     let _storage = storage.lock().map_err(|_| {
-        IonError::internal("Store inspection is unavailable. Restart Herd and rerun Doctor.".into())
+        IonError::internal("Store inspection is unavailable. Restart Ion and rerun Doctor.".into())
     })?;
     let configured = resolve()?;
     let (settings_path, presets_path) = match &configured {
@@ -303,7 +303,7 @@ fn store_issue(
                 .map(|archive| archive.display().to_string())
                 .collect::<Vec<_>>();
             details.push(format!("Retained copies found: {}", names.join(", ")));
-            hints.push("Keep these copies for review. Close Herd before you restore a known-good or repaired file.".into());
+            hints.push("Keep these copies for review. Close Ion before you restore a known-good or repaired file.".into());
         }
         Err(error) => {
             details.push(format!(
@@ -333,7 +333,7 @@ fn unavailable_settings_check(id: &str, label: &str) -> CheckResult {
         label,
         false,
         CheckStatus::Warn,
-        "Unavailable because Herd could not read Settings.".into(),
+        "Unavailable because Ion could not read Settings.".into(),
         "Resolve the Storage issue, then rerun Doctor.",
     )
 }
@@ -419,7 +419,7 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
             info.platform_family,
             info.memory_bandwidth.as_deref().unwrap_or("Unknown")
         ),
-        "Herd is optimized for Apple Silicon M1–M4 Macs.",
+        "Ion is optimized for Apple Silicon M1–M4 Macs.",
     ));
 
     // macOS version — 15+ (Sequoia) for full Metal GPU support
@@ -474,7 +474,7 @@ fn platform_hardware_checks(info: &system::HardwareInfo, checks: &mut Vec<CheckR
         is_fedora,
         CheckStatus::Warn,
         format!("{} {}", info.os_name, info.os_version),
-        "Herd's Linux build is tested on Fedora; other distros may need different packages.",
+        "Ion's Linux build is tested on Fedora; other distros may need different packages.",
     ));
 
     // Kernel params — the TTM limit sizes GTT, the RAM the iGPU can map
@@ -648,7 +648,7 @@ fn check_dependencies(
         CheckStatus::Warn,
         dnf.map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Not found".into()),
-        "Herd's Linux setup hints assume Fedora (dnf). Install equivalents with your package manager.",
+        "Ion's Linux setup hints assume Fedora (dnf). Install equivalents with your package manager.",
     ));
 
     // Vulkan: vulkaninfo, and the device list of the llama-server Start launches
@@ -663,7 +663,7 @@ fn check_dependencies(
         Err(_) => linux::ServerDevices::NotRun,
     };
     checks.push(linux::vulkan_check(&probe, &listed));
-    // RADV — Herd launches llama-server with AMD_VULKAN_ICD=RADV
+    // RADV — Ion launches llama-server with AMD_VULKAN_ICD=RADV
     checks.push(linux::radv_check(&probe, &listed));
 
     checks.push(llama_server_check(app_settings, &server));
@@ -708,7 +708,7 @@ fn check_dependencies(
 fn unused_engine_path_check(stored: &str, in_effect: Option<&str>) -> CheckResult {
     let instead = match in_effect {
         Some(path) => format!("sets {path}"),
-        None => "sets no engine path, so Herd detects one".into(),
+        None => "sets no engine path, so Ion detects one".into(),
     };
     CheckResult {
         id: "engine_path_unused".into(),
@@ -1432,7 +1432,7 @@ mod linux {
             (
                 CheckStatus::Warn,
                 "RADV driver not reported by vulkaninfo".to_string(),
-                Some("sudo dnf install mesa-vulkan-drivers (Herd sets AMD_VULKAN_ICD=RADV for the server)."),
+                Some("sudo dnf install mesa-vulkan-drivers (Ion sets AMD_VULKAN_ICD=RADV for the server)."),
             )
         };
         CheckResult {

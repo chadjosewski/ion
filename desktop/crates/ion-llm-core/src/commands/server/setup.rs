@@ -1,4 +1,4 @@
-//! Herd's own checks that concern this computer's setup or the launch's own
+//! Ion's own checks that concern this computer's setup or the launch's own
 //! address, port and key option, made by a launch check before any launch
 //! policy provider, in the order a start meets them; the first failure is a
 //! `setup` refusal. A start keeps its own errors for each of them, and a port
@@ -26,13 +26,13 @@ use crate::{IonError, IonResult};
 pub(crate) const FREE_PORT_REUSE: Duration = Duration::from_secs(5);
 
 const SETUP_TIMED_OUT: &str =
-    "Herd could not finish checking the engine, the key and the address in time. Check their paths and try again.";
+    "Ion could not finish checking the engine, the key and the address in time. Check their paths and try again.";
 
 /// What a setup read found wrong: `field` names what the finding marks.
 pub(crate) enum Problem {
-    /// Herd cannot verify the engine API key.
+    /// Ion cannot verify the engine API key.
     Key { field: &'static str, text: String },
-    /// Herd cannot find an engine program it can run.
+    /// Ion cannot find an engine program it can run.
     Engine { field: &'static str, text: String },
 }
 
@@ -51,7 +51,7 @@ impl Problem {
 pub(crate) struct SetupReads {
     /// The launch's own API key option, for a launch beyond loopback.
     pub(crate) remote_key: fn(&DataRoot, &ServerConfig) -> IonResult<Option<Problem>>,
-    /// The engine program, then Herd's own key file when the launch has no
+    /// The engine program, then Ion's own key file when the launch has no
     /// key option of its own.
     pub(crate) engine: fn(&DataRoot, &ServerConfig) -> IonResult<Option<Problem>>,
 }
@@ -75,7 +75,7 @@ impl SetupReads {
     }
 }
 
-/// Herd's setup checks, with the ports recently found free.
+/// Ion's setup checks, with the ports recently found free.
 pub(crate) struct Setup {
     reads: SetupReads,
     /// When each (host, port) last accepted no connection.
@@ -94,7 +94,7 @@ impl Setup {
     /// the bind address, the launch's own key option, the port (unless the
     /// server in `slot` holds that port number, or `sign_in`, the sign-in
     /// engine a switch replaces, holds `config`'s own address), then the
-    /// engine program and Herd's own key file. `None` when there is none.
+    /// engine program and Ion's own key file. `None` when there is none.
     pub(crate) async fn refusal(
         &self,
         root: &DataRoot,
@@ -116,9 +116,9 @@ impl Setup {
             .map(Problem::refusal))
     }
 
-    /// The port step. Herd's own server, in any phase, holds its port: a
+    /// The port step. Ion's own server, in any phase, holds its port: a
     /// switch stops it first, and a plain Start is refused while it runs. A
-    /// server Herd's app did not start is not in the slot, so its port is a
+    /// server Ion's app did not start is not in the slot, so its port is a
     /// setup problem, unless it is the sign-in engine a switch replaces and
     /// it holds this address.
     async fn port_refusal(
@@ -141,7 +141,7 @@ impl Setup {
         match bind_probe(host, port).await {
             BindProbe::NotHere => {
                 let text = format!(
-                    "{endpoint} is not an address of this computer, or Herd cannot look it up. \
+                    "{endpoint} is not an address of this computer, or Ion cannot look it up. \
                      Use 127.0.0.1, 0.0.0.0 or an address this computer has."
                 );
                 return Some(setup_bind_unavailable(host, &text));
@@ -241,7 +241,7 @@ async fn blocking_read(
     .map_err(|_| IonError::upstream(SETUP_TIMED_OUT.into(), true))?
     .map_err(|e| {
         IonError::internal(format!(
-            "Setup check stopped: {e}. Restart Herd and try again."
+            "Setup check stopped: {e}. Restart Ion and try again."
         ))
     })?
 }
@@ -263,7 +263,7 @@ fn system_remote_key(root: &DataRoot, config: &ServerConfig) -> IonResult<Option
     )
 }
 
-/// llama-server as a start resolves it, then Herd's own key file when the
+/// llama-server as a start resolves it, then Ion's own key file when the
 /// Extra arguments carry no key option, read without creating it.
 #[cfg(not(target_os = "macos"))]
 fn system_engine(root: &DataRoot, config: &ServerConfig) -> IonResult<Option<Problem>> {

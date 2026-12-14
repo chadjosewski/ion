@@ -1,5 +1,5 @@
 //! MLX options are not llama.cpp options. Only exact supported names are
-//! accepted so argparse abbreviations cannot override Herd's model/bind fields.
+//! accepted so argparse abbreviations cannot override Ion's model/bind fields.
 use crate::{IonError, IonResult};
 
 const VALUE_FLAGS: &[&str] = &[
@@ -74,7 +74,7 @@ pub(crate) fn words(value: &str) -> Result<Vec<String>, String> {
             }
         } else {
             // Do not echo unknown argument text: it may be a misplaced secret.
-            return Err("contain an unsupported MLX option. Model, host and port are managed by Herd; use complete MLX option names, not llama.cpp flags.".into());
+            return Err("contain an unsupported MLX option. Model, host and port are managed by Ion; use complete MLX option names, not llama.cpp flags.".into());
         }
     }
     Ok(args)

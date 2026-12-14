@@ -97,7 +97,7 @@ Object.assign(useAppStore.getInitialState(), { hfAuthed: true });
 assert.doesNotMatch(renderToStaticMarkup(createElement(DownloadPanel, { onClose() {} })), /without a token/,
   "a saved token hides the notice");
 
-// Cancel download, pressed on the status alone, asks Herd once to cancel this request.
+// Cancel download, pressed on the status alone, asks Ion once to cancel this request.
 let tree = null;
 function Probe() {
   tree = DownloadStatus();
