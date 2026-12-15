@@ -103,12 +103,14 @@ copies the same key into the gateway.
    `%LOCALAPPDATA%\com.ion-llm.app\engine.key`:
 
    ```powershell
-   '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}' | Set-Content -Encoding ascii body.json
+   '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":256}' | Set-Content -Encoding ascii body.json
    $key = (Get-Content "$env:LOCALAPPDATA\com.ion-llm.app\engine.key" -Raw).Trim()
    curl.exe -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer $key" -d "@body.json"
    ```
 
-   The answer is JSON whose `choices[0].message.content` holds text.
+   The answer is JSON whose `choices[0].message.content` holds text. A
+   reasoning model, such as gpt-oss, thinks before it answers; the 256-token
+   limit leaves room for both.
 
 ### Autostart
 
@@ -213,7 +215,7 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 
    ```bash
    curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
-     -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
+     -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":256}'
    ```
 
 ### Autostart
@@ -309,7 +311,7 @@ Settings') replaces Ion's key. If the AIA gateway fronts this machine,
    ```bash
    curl -s http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
      -H "Authorization: Bearer $(cat "${XDG_DATA_HOME:-$HOME/.local/share}/com.ion-llm.app/engine.key")" \
-     -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
+     -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":256}'
    ```
 
 ### Autostart
