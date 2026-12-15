@@ -466,7 +466,7 @@ git grep -niE -e 'llama[- ]?manager' -e traveller -- desktop/src desktop/src-tau
 git grep -n -e 'String(e)' -- desktop/src
 # CHK-completion (FR-18): prints JSON whose choices[0].message.content is non-empty.
 # Leave out the Authorization header on MLX nodes; on Windows run curl.exe with -d @body.json.
-curl -s http://127.0.0.1:<port>/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer <key>" -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":8}'
+curl -s http://127.0.0.1:<port>/v1/chat/completions -H "Content-Type: application/json" -H "Authorization: Bearer <key>" -d '{"messages":[{"role":"user","content":"Say OK"}],"max_tokens":256}'
 # CHK-hosts (FR-18, NFR-1, FR-27): remote hosts of Herd's process during a download.
 Get-NetTCPConnection -OwningProcess (Get-Process herd).Id   # Windows PowerShell
 lsof -i -a -p <pid of herd>                                  # macOS, Linux
