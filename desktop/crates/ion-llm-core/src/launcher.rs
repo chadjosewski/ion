@@ -79,13 +79,29 @@ fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
+            // A log an earlier version left readable stays private once rotated.
+            #[cfg(unix)]
+            let _ = fs::set_permissions(&path, owner_only());
             fs::rename(&path, previous)?;
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    OpenOptions::new().create(true).append(true).open(path)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // The log is owner-only; an existing one is tightened when it is opened.
+    #[cfg(unix)]
+    let _ = file.set_permissions(owner_only());
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn owner_only() -> fs::Permissions {
+    std::os::unix::fs::PermissionsExt::from_mode(0o600)
 }
 
 /// Any engine exit other than success is reported as 1; the codes 2 to 7
@@ -939,6 +955,32 @@ mod tests {
         writeln!(open_log(dir.path(), 4).unwrap(), "new").unwrap();
         assert_eq!(fs::read(&old).unwrap(), latest);
         assert_eq!(fs::read(&log).unwrap(), b"new\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn autostart_logs_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = TempDir::new("launcher-log-modes");
+        let log = dir.path().join("autostart.log");
+        // A new log is created owner-only.
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&log), 0o600);
+        // An existing readable log is tightened when it is opened.
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&log), 0o600);
+        // A readable log over the limit is rotated owner-only.
+        fs::write(&log, b"12345").unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log(dir.path(), 4).unwrap());
+        assert_eq!(
+            fs::read(dir.path().join("autostart.1.log")).unwrap(),
+            b"12345"
+        );
+        assert_eq!(mode(&dir.path().join("autostart.1.log")), 0o600);
+        assert_eq!(mode(&log), 0o600);
     }
 
     #[test]

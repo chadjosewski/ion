@@ -630,15 +630,24 @@ impl Sinks {
     }
 }
 
-fn open_daily_appender(dir: &Path, _: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
-    RollingFileAppender::builder()
+fn open_daily_appender(dir: &Path, day: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
+    let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("ion-llm")
         .filename_suffix("jsonl")
         .max_log_files(MAX_LOG_FILES)
         .build(dir)
-        .map(|appender| Box::new(appender) as Box<dyn Write + Send>)
-        .map_err(|_| io::Error::other("Cannot open the Ion log file"))
+        .map_err(|_| io::Error::other("Cannot open the Ion log file"))?;
+    // The appender creates its file with the default mode and has no option
+    // for one. Make the day's file owner-only before anything is written to it.
+    #[cfg(unix)]
+    if let Ok(file) = open_panic_target(&daily_path(dir, day), false) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = day;
+    Ok(Box::new(appender))
 }
 
 struct SinkWriter(Arc<Mutex<Sinks>>);
@@ -901,6 +910,8 @@ fn open_panic_target(path: &Path, create: bool) -> io::Result<fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        // Ion's logs are owner-only, as its settings and presets.
+        options.mode(0o600);
     }
     #[cfg(windows)]
     {

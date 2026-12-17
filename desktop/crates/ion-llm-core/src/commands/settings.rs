@@ -3201,9 +3201,10 @@ mod tests {
             .unwrap()
             .pop()
             .unwrap();
+        // The archive keeps the original's mode; the published store is owner-only.
         assert_eq!(
             (mode(&path), mode(&archive)),
-            (0o640, 0o640),
+            (0o600, 0o640),
             "marker write after recovery"
         );
         assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
@@ -3214,7 +3215,7 @@ mod tests {
         std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
         set(&dir.file(), 0o750);
         assert!(super::record_ion_defaults_at(&dir.file()).unwrap());
-        assert_eq!(mode(&dir.file()), 0o640, "one-time record");
+        assert_eq!(mode(&dir.file()), 0o600, "one-time record");
 
         // Forget keeps a private file private.
         let dir = Dir::new();

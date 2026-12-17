@@ -1697,7 +1697,7 @@ mod tests {
             Some("fixture")
         );
 
-        // An ordinary write keeps another restricted mode.
+        // An ordinary write tightens a group-readable store to owner-only.
         let dir = TempDir::new("presets-mode-write");
         let path = dir.path().join("presets.json");
         fs::write(&path, br#"{"presets":[],"default_id":null}"#).unwrap();
@@ -1711,7 +1711,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(mode(&path), 0o640, "last-used record");
+        assert_eq!(mode(&path), 0o600, "last-used record");
         assert!(load_store_at(&path, false).unwrap().last_used.is_some());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 

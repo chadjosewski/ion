@@ -1616,3 +1616,27 @@ fn startup_child() {
     println!("log guard closed");
     std::process::exit(code);
 }
+
+#[cfg(unix)]
+#[test]
+fn log_files_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let today = Utc::now().date_naive();
+    // The daily file the appender creates is owner-only.
+    let created = TempDir::new("log-mode-created");
+    drop(open_daily_appender(created.path(), today).unwrap());
+    assert_eq!(mode(&daily_path(created.path(), today)), 0o600);
+    // An existing readable daily file is tightened when Ion opens it.
+    let existing = TempDir::new("log-mode-existing");
+    let path = daily_path(existing.path(), today);
+    fs::write(&path, b"").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    drop(open_daily_appender(existing.path(), today).unwrap());
+    assert_eq!(mode(&path), 0o600);
+    // A file a panic record creates is owner-only too.
+    let panic = TempDir::new("log-mode-panic");
+    let path = daily_path(panic.path(), today);
+    drop(open_panic_target(&path, true).unwrap());
+    assert_eq!(mode(&path), 0o600);
+}

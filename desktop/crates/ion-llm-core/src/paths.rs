@@ -535,18 +535,18 @@ fn save_paths_at(
     let mut owned = Vec::new();
     let outcome = (|| -> IonResult<()> {
         for copy in prepared.copies {
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&copy.path)
-                .map_err(|e| {
-                    if e.kind() == io::ErrorKind::AlreadyExists {
-                        destination_exists(&copy.path)
-                    } else {
-                        IonError::io(&copy.path, e)
-                    }
-                })?;
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            // The relocated Settings and Presets stores are owner-only, as every store write.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&copy.path).map_err(|e| {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    destination_exists(&copy.path)
+                } else {
+                    IonError::io(&copy.path, e)
+                }
+            })?;
             let identity = file_identity(&file).map_err(|e| {
                 IonError::internal(format!(
                     "Cannot identify the newly created file {}: {e}. Inspect the retained file before retrying.",
@@ -616,10 +616,11 @@ pub(crate) fn read_store(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Publish a Settings or Presets store. On Unix, an existing regular target's
-/// read and write bits cap the temporary file's creation mode, before any
-/// bytes are written, so a save cannot broaden access. The umask may tighten
-/// it further; execute and set-ID bits are never copied.
+/// Publish a Settings or Presets store. On Unix the temporary file is created
+/// owner-only (0600) before any bytes are written, so a save tightens an
+/// existing group- or world-readable store and never broadens access: an
+/// existing regular target's owner read and write bits cap the mode. The
+/// umask may tighten it further; execute and set-ID bits are never copied.
 pub(crate) fn atomic_write_store(path: &Path, bytes: &[u8]) -> IonResult<()> {
     atomic_write_store_with(path, bytes, |temp, destination| {
         fs::rename(temp, destination)
@@ -639,10 +640,12 @@ fn atomic_write_store_with(
         // Metadata never opens the target, so a special file cannot block here.
         match fs::metadata(&destination) {
             Ok(metadata) if metadata.is_file() => {
-                options.mode(metadata.permissions().mode() & 0o666);
+                options.mode(metadata.permissions().mode() & 0o600);
             }
             Ok(_) => return Err(IonError::io(path, not_regular())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                options.mode(0o600);
+            }
             Err(e) => return Err(IonError::io(path, e)),
         }
         options
@@ -961,13 +964,17 @@ mod tests {
         let request = f.request();
         save_paths_at(&f.0, request.clone(), atomic_write).unwrap();
         let settings: Settings =
-            serde_json::from_slice(&fs::read(request.settings_path).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(&request.settings_path).unwrap()).unwrap();
         let presets: PresetStore =
-            serde_json::from_slice(&fs::read(request.presets_path).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(&request.presets_path).unwrap()).unwrap();
         assert_eq!(settings.default_port, Settings::default().default_port);
         assert!(presets.presets.is_empty());
         assert!(!f.0.join("settings.json").exists());
         assert!(!f.0.join("presets.json").exists());
+        #[cfg(unix)]
+        for path in [&request.settings_path, &request.presets_path] {
+            assert_eq!(mode(Path::new(path)), 0o600, "{path} is owner-only");
+        }
     }
 
     #[test]
@@ -1327,8 +1334,14 @@ mod tests {
         };
         // The test child runs only this fixture. Keep the parent's umask untouched.
         let previous_umask = unsafe { libc::umask(0) };
-        // Existing files: the access-bit ceiling applies before any bytes are written.
-        for (before, after) in [(0o600, 0o600), (0o640, 0o640), (0o755, 0o644)] {
+        // Existing files: the owner-only ceiling applies before any bytes are written.
+        for (before, after) in [
+            (0o600, 0o600),
+            (0o640, 0o600),
+            (0o644, 0o600),
+            (0o755, 0o600),
+            (0o400, 0o400),
+        ] {
             let path = f.0.join(format!("store-{before:o}.json"));
             fs::write(&path, b"old").unwrap();
             set(&path, before);
@@ -1341,10 +1354,10 @@ mod tests {
             assert_eq!(mode(&path), after, "published file for mode {before:o}");
             assert_eq!(fs::read(&path).unwrap(), b"new");
         }
-        // A missing file keeps its first-create behaviour.
+        // A missing file is created owner-only.
         let created = f.0.join("created.json");
         atomic_write_store(&created, b"new").unwrap();
-        assert_eq!(mode(&created), 0o666);
+        assert_eq!(mode(&created), 0o600);
         // A link to a regular file publishes at its target and keeps the target's mode.
         let target = f.0.join("target.json");
         let link = f.0.join("link.json");
