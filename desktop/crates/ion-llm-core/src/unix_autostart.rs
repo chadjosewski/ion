@@ -957,6 +957,43 @@ mod runtime {
         }
 
         #[test]
+        fn native_restarts_reads_the_saved_binding_definition() {
+            let (_dir, root) = crate::paths::root_tests::temp_root("root-unix-restarts");
+            let state = AppState::with_data_root(crate::Extensions::none(), root);
+            let root = &state.data_root;
+            assert!(!native_restarts(root));
+            let executable = "/opt/Ion/ion-llm".to_owned();
+            let path = binding_path(root).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let current = definition(platform(), &executable, "preset-1").unwrap();
+            let v010 = previous_definitions(platform(), &executable, "preset-1")
+                .unwrap()
+                .into_iter()
+                .find(|d| native_restart_in_unit(d))
+                .expect("v0.1.0 unit accepted");
+            for (definition, expected) in [(current, false), (v010, true)] {
+                let binding = Binding {
+                    version: 1,
+                    platform: platform(),
+                    uid: uid(),
+                    definition,
+                    executable: executable.clone(),
+                    preset_id: "preset-1".into(),
+                    preset_name: "Fixture".into(),
+                    installed_at: "2026-01-01T00:00:00Z".into(),
+                };
+                let _ = fs::remove_file(&path);
+                fs::write(&path, binding_bytes(&binding).unwrap()).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(native_restarts(root), expected);
+                assert_eq!(
+                    crate::commands::settings::autostart_native_restarts(root),
+                    expected
+                );
+            }
+        }
+
+        #[test]
         fn fr10_final_service_path_failure_publishes_nothing() {
             let dir = TempDir::new("unix-service-path-error");
             let service = dir.path().join("fixture.service");

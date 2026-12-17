@@ -389,8 +389,25 @@ $state=[int]$task.State; $enginePids=$null;
     pub(crate) fn native_restarts(root: &DataRoot) -> bool {
         data_dir(root)
             .ok()
-            .and_then(|dir| fs::read_to_string(dir.join("autostart-task.xml")).ok())
+            .and_then(|dir| fs::read(dir.join("autostart-task.xml")).ok())
+            .and_then(|bytes| decode_utf16_file(&bytes))
             .is_some_and(|xml| super::native_restart_in_xml(&xml))
+    }
+
+    /// Decodes a file written by `utf16_file`: BOM, then UTF-16LE. Anything
+    /// else (no BOM, odd length, bad surrogates) is unreadable.
+    fn decode_utf16_file(bytes: &[u8]) -> Option<String> {
+        let body = bytes.strip_prefix(&[0xff, 0xfe])?;
+        if body.len() % 2 != 0 {
+            return None;
+        }
+        String::from_utf16(
+            &body
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .ok()
     }
 
     /// Advisory model-use lookup; never performs a Task Scheduler mutation.
@@ -784,6 +801,30 @@ $state=[int]$task.State; $enginePids=$null;
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart.json"]
             );
+        }
+
+        #[test]
+        fn native_restarts_reads_the_saved_utf16_task_xml() {
+            let (_dir, root) = crate::paths::root_tests::temp_root("root-task-restarts");
+            let state = AppState::with_data_root(crate::Extensions::none(), root);
+            let root = &state.data_root;
+            assert!(!native_restarts(root));
+            let local = root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let path = local.join("autostart-task.xml");
+            let v010 = "<Task><Settings><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings></Task>";
+            fs::write(&path, super::super::utf16_file(v010)).unwrap();
+            assert!(native_restarts(root));
+            assert!(crate::commands::settings::autostart_native_restarts(root));
+            let current = super::super::xml(r"C:\Ion\ion-llm.exe", "p1", "S-1-5-21-1").unwrap();
+            fs::write(&path, super::super::utf16_file(&current)).unwrap();
+            assert!(!native_restarts(root));
+            fs::write(&path, v010.as_bytes()).unwrap();
+            assert!(!native_restarts(root), "UTF-8 without a BOM is unreadable");
+            let mut odd = super::super::utf16_file(v010);
+            odd.pop();
+            fs::write(&path, odd).unwrap();
+            assert!(!native_restarts(root));
         }
 
         #[test]
