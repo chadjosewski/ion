@@ -29,6 +29,16 @@ impl Platform {
     }
 }
 
+/// Manager commands that register the service. Registering never starts it:
+/// the service starts at the next sign-in (macOS loads the plist then).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn registration_commands(platform: Platform) -> Vec<Vec<&'static str>> {
+    match platform {
+        Platform::Linux => vec![vec!["daemon-reload"], vec!["enable", platform.label()]],
+        Platform::Macos => Vec::new(),
+    }
+}
+
 fn xml(value: &str) -> IonResult<String> {
     if value.chars().any(char::is_control) {
         return Err(IonError::validation(
@@ -221,9 +231,9 @@ fn vendor_drop_ins_only(value: &str) -> bool {
 mod runtime {
     use super::*;
     use crate::commands::presets;
-    use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::commands::settings::{AutostartInstall, AutostartStatus, INSTALLED_NOTE};
     use crate::paths::DataRoot;
-    use crate::state::{AppState, ServerPhase};
+    use crate::state::AppState;
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -848,8 +858,6 @@ mod runtime {
                 conflict,
             });
         }
-        let occupied = state.server.lock().await.snapshot().phase != ServerPhase::Stopped
-            || crate::commands::server::port_in_use(&preset.host, preset.port).await;
         let executable = std::env::current_exe()
             .map_err(|error| IonError::io(Path::new("Ion executable"), error))?;
         let executable = executable
@@ -876,37 +884,20 @@ mod runtime {
         };
         binding.validate(platform(), uid())?;
         let binding = save_new(root, binding).await?;
-        #[cfg(target_os = "linux")]
         let registered = async {
-            manager_ok(&["daemon-reload"]).await?;
-            manager_ok(&["enable", platform().label()]).await
+            for command in registration_commands(platform()) {
+                manager_ok(&command).await?;
+            }
+            Ok::<(), IonError>(())
         }
         .await;
-        #[cfg(target_os = "macos")]
-        let registered = Ok::<(), IonError>(()); // The owned plist is loaded at next login.
         if let Err(error) = registered {
             if remove_locked(root).await.is_err() {
                 return Err(IonError::internal("Auto-start registration and rollback could not be verified. Inspect the retained definition and binding before retrying.".into()));
             }
             return Err(error);
         }
-        let mut note = if occupied {
-            "Installed without starting now because the preset endpoint is occupied. It starts at your next sign-in.".to_owned()
-        } else {
-            #[cfg(target_os = "linux")]
-            let started = manager_ok(&["start", "--no-block", platform().label()]).await;
-            #[cfg(target_os = "macos")]
-            let started = manager_ok(&[
-                "bootstrap",
-                &format!("gui/{}", uid()),
-                &service_path()?.to_string_lossy(),
-            ])
-            .await;
-            match started {
-                Ok(()) => "Installed and start requested. The launcher waits up to 300 seconds for its model and engine; inspect logs/autostart.log if serving does not become ready.".to_owned(),
-                Err(error) => format!("Installed, but the immediate start request failed: {error}. The service definition and binding remain saved for next sign-in."),
-            }
-        };
+        let mut note = INSTALLED_NOTE.to_owned();
         let autostart = match status(root).await {
             Ok(status) => status,
             Err(_) => {
@@ -1102,6 +1093,19 @@ pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, un
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registering_never_starts_the_server() {
+        for platform in [Platform::Linux, Platform::Macos] {
+            let commands = registration_commands(platform);
+            assert!(commands.iter().flatten().all(|word| !matches!(
+                *word,
+                "start" | "restart" | "bootstrap" | "kickstart"
+            )));
+        }
+        assert_eq!(registration_commands(Platform::Linux)[1][0], "enable");
+        assert_eq!(registration_commands(Platform::Linux)[1][1], "ion-llm.service");
+    }
 
     #[test]
     fn native_error_service_definition_validates_user_input() {

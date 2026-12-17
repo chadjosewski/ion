@@ -189,7 +189,7 @@ pub(crate) mod windows {
     use crate::commands::presets::{self, Preset};
     use crate::commands::settings::{AutostartInstall, AutostartStatus};
     use crate::paths::DataRoot;
-    use crate::state::{AppState, ServerPhase};
+    use crate::state::AppState;
     use serde::{Deserialize, Serialize};
     use std::fs;
     use std::path::PathBuf;
@@ -631,21 +631,10 @@ $state=[int]$task.State; $enginePids=$null;
         )
         .await
         .map_err(|_| internal_problem("bind check timed out; no task was changed"))??;
-        let ion_server = state.server.lock().await.snapshot().phase != ServerPhase::Stopped;
-        let taken =
-            !ion_server && crate::commands::server::port_in_use(&preset.host, preset.port).await;
         let preset_name = preset.name.clone();
         let root = state.data_root.clone();
         let name = blocking(move || install_binding(&root, &preset)).await?;
-        let mut note = if ion_server || taken {
-            format!("Installed without starting now: {}. It starts at your next sign-in. Stop the existing server first to run the task sooner.", if ion_server { "Ion's server is running" } else { "the preset endpoint is already in use" })
-        } else {
-            let run_name = name.clone();
-            match blocking(move || task_ok(&["/run", "/tn", &run_name])).await {
-                Ok(()) => "Installed and start requested. The launcher waits up to 300 seconds for model and engine files; inspect logs/autostart.log if it does not become ready.".into(),
-                Err(error) => format!("Installed, but the immediate start request failed: {error}. The sign-in trigger remains installed; inspect Task Scheduler before retrying."),
-            }
-        };
+        let mut note = crate::commands::settings::INSTALLED_NOTE.to_owned();
         let autostart = match status(&state.data_root).await {
             Ok(status) => status,
             Err(_) => {

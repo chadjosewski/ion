@@ -454,6 +454,9 @@ pub struct AutostartStatus {
     pub file_wait_secs: Option<u64>,
 }
 
+/// Note shown after auto-start registers. Installing never starts a server.
+pub(crate) const INSTALLED_NOTE: &str = "Installed. It starts at your next sign-in.";
+
 /// What `install_autostart` did.
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
