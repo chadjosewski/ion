@@ -59,6 +59,7 @@ pub(crate) fn valid_preset_id(id: &str) -> bool {
 fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
     fs::create_dir_all(directory)?;
     let path = directory.join("autostart.log");
+    let previous = directory.join("autostart.1.log");
     match fs::symlink_metadata(&path) {
         Ok(meta) if !meta.file_type().is_file() => {
             return Err(io::Error::new(
@@ -67,7 +68,6 @@ fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
             ));
         }
         Ok(meta) if meta.len() > limit => {
-            let previous = directory.join("autostart.1.log");
             match fs::symlink_metadata(&previous) {
                 Ok(meta) if !meta.file_type().is_file() => {
                     return Err(io::Error::new(
@@ -79,15 +79,16 @@ fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            // A log an earlier version left readable stays private once rotated.
-            #[cfg(unix)]
-            let _ = fs::set_permissions(&path, owner_only());
-            fs::rename(&path, previous)?;
+            fs::rename(&path, &previous)?;
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    // A previous log that an earlier version left readable, or that rotation
+    // just moved, becomes owner-only too.
+    #[cfg(unix)]
+    logging::tighten_log(&previous);
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -981,6 +982,21 @@ mod tests {
         );
         assert_eq!(mode(&dir.path().join("autostart.1.log")), 0o600);
         assert_eq!(mode(&log), 0o600);
+        // An existing readable previous log, from an older version, is tightened
+        // without a rotation.
+        let previous = dir.path().join("autostart.1.log");
+        fs::set_permissions(&previous, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&previous), 0o600);
+        // A link in its place is not followed.
+        let other = TempDir::new("launcher-log-modes-link");
+        let target = other.path().join("elsewhere.log");
+        fs::write(&target, b"other").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_file(&previous).unwrap();
+        std::os::unix::fs::symlink(&target, &previous).unwrap();
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&target), 0o644);
     }
 
     #[test]
