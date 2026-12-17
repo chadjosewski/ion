@@ -163,8 +163,8 @@ tool uses them. If `settings.json` or `presets.json` were moved in
 
 ## macOS
 
-Ion for macOS serves MLX models with `mlx_lm.server` on Apple Silicon. Intel
-Macs are not supported.
+Ion for macOS serves MLX models with mlx-lm's server, which it starts as
+`python -m mlx_lm server`, on Apple Silicon. Intel Macs are not supported.
 
 ### Install
 
@@ -201,6 +201,9 @@ MLX runs from a Python virtual environment that you create once.
    Pin `mlx` too: on its own, `mlx-lm==0.31.2` installs the newest `mlx`
    (0.32.5 at the time of writing), and with it every chat request fails with
    "There is no Stream(gpu, 0) in current thread" and never answers.
+
+   Ion needs `mlx-lm` 0.22.4 or later, the first release with the
+   `python -m mlx_lm server` command it uses.
 
 3. Ion uses `~/.ion-llm/mlx-venv` while **Settings → Paths → Python venv
    folder** is empty, so leave it empty. If you created the environment

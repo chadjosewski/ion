@@ -30,5 +30,7 @@ def watch_parent():
 
 
 threading.Thread(target=watch_parent, name="ion-llm-parent-watch", daemon=True).start()
-sys.argv = ["mlx_lm.server", *sys.argv[2:]]
-runpy.run_module("mlx_lm.server", run_name="__main__", alter_sys=True)
+# `python -m mlx_lm server` (mlx-lm 0.22.4 and later); `python -m mlx_lm.server`
+# is deprecated.
+sys.argv = ["mlx_lm", "server", *sys.argv[2:]]
+runpy.run_module("mlx_lm", run_name="__main__", alter_sys=True)

@@ -142,6 +142,10 @@ class Case:
             package = self.task_home / "py/mlx_lm"
             package.mkdir(parents=True)
             (package / "__init__.py").write_text("")
+            # Ion runs `python -m mlx_lm server`, as mlx-lm's own __main__ dispatches it.
+            (package / "__main__.py").write_text(
+                "import importlib, sys\n"
+                "importlib.import_module('mlx_lm.' + sys.argv.pop(1))\n")
             (package / "server.py").write_text(
                 "import os, sys, time\n"
                 "if '--help' in sys.argv: print('--model MODEL --host HOST --port PORT'); sys.exit(0)\n"
