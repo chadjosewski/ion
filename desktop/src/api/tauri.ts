@@ -592,6 +592,8 @@ export interface AutostartStatus {
   conflict: string | null;
   /** systemd: how long each start waits for llama-server and the model to appear, in seconds. */
   file_wait_secs: number | null;
+  /** The launcher restarts a crashed server; false when not installed. */
+  recovery: boolean;
 }
 
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */
@@ -757,6 +759,8 @@ export const api = {
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
   installAutostart: (confirmConflict = false) =>
     invoke<AutostartInstall>("install_autostart", { confirmConflict }),
+  /** Saves whether the launcher restarts a crashed server; returns the refreshed status. */
+  setAutostartRecovery: (enabled: boolean) => invoke<AutostartStatus>("set_autostart_recovery", { enabled }),
   uninstallAutostart: () => invoke<AutostartStatus>("uninstall_autostart"),
   /** Stops the auto-start job's server; it starts again at the next login. */
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),

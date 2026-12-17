@@ -65,6 +65,7 @@ Ion's `Settings` type:
 | `threads` | number or null | null | CPU threads (`--threads`) when a setup sets none; null leaves the engine's default. llama.cpp only. |
 | `extra_args` | string or null | null | Extra arguments added to every llama.cpp launch, before a setup's own (see [Extra arguments](#extra-arguments)). |
 | `recommended_flags` | boolean | `true` | Adds flash attention, mmap off (`--load-mode none` or `--no-mmap`) and `--log-prefix`, each only in the form the engine's `--help` lists. llama.cpp only. |
+| `autostart_recovery` | boolean or null | null | Whether the auto-start launcher restarts a crashed server. Null (never set) counts as on; a first install sets `false`. Written only by **Settings → Auto-start**; Save defaults keeps it. |
 | `extensions` | object | absent | Values of launch policy extensions, keyed by extension id. Absent with no extension. |
 | `ion_defaults` | object | absent | Which launch defaults still hold Ion's shipped value, as field name to that value. Written by the desktop app; see [Ion defaults](settings-and-paths.md#ion-defaults). |
 | `defaults_notice` | boolean | absent | Set when the desktop app first recorded `ion_defaults`, until its one-time notice is dismissed. |

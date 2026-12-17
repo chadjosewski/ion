@@ -568,6 +568,7 @@ mod runtime {
             unit: native.and_then(|native| native.unit.clone()),
             conflict: native.and_then(|native| native.conflict.clone()),
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+            recovery: false,
         })
     }
 
@@ -710,6 +711,90 @@ mod runtime {
                 )));
             }
             return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes` to `path` only when it is missing: a file still in
+    /// place was not removed, and is never replaced.
+    fn put_back(path: &Path, bytes: &[u8]) -> IonResult<()> {
+        match read_file(path)? {
+            None => write_new(path, bytes),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Replaces the owned definition and binding: each old file is removed
+    /// only while it still holds the old bytes, then the new pair is
+    /// published. On a failure the old pair is put back.
+    fn replace_service_pair(
+        service: &Path,
+        (old_definition, definition): (&[u8], &[u8]),
+        binding: &Path,
+        (old_bytes, bytes): (&[u8], &[u8]),
+    ) -> IonResult<()> {
+        remove_matching(service, old_definition)?;
+        let replaced = remove_matching(binding, old_bytes).and_then(|_| {
+            publish_service_pair(
+                service,
+                definition,
+                || Ok(binding.to_path_buf()),
+                bytes,
+                remove_matching,
+            )
+        });
+        let Err(error) = replaced else {
+            return Ok(());
+        };
+        if let Err(rollback) =
+            put_back(service, old_definition).and_then(|_| put_back(binding, old_bytes))
+        {
+            return Err(IonError::internal(format!(
+                "Could not replace the service definition {} and binding {}: {error} Could not put the previous pair back: {rollback} Inspect both files before retrying.",
+                service.display(), binding.display()
+            )));
+        }
+        Err(error)
+    }
+
+    /// Rewrites the owned definition and binding with today's definition for
+    /// `preset`, keeping the bound executable; Linux then registers the unit
+    /// again. Never starts it, and is refused while it runs.
+    pub(crate) async fn rebind(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
+        let _mutation = MUTATION.lock().await;
+        let root = &state.data_root;
+        let (before, native) = snapshot(root).await?;
+        let before = before.ok_or_else(|| {
+            IonError::not_found(
+                "Auto-start is not installed. Install it before changing it.".into(),
+            )
+        })?;
+        if native.running {
+            return Err(IonError::conflict(
+                "Stop the auto-start server before changing its service.".into(),
+            ));
+        }
+        let binding = Binding {
+            definition: definition(platform(), &before.executable, &preset.id)?,
+            preset_id: preset.id.clone(),
+            preset_name: preset.name.clone(),
+            installed_at: chrono::Utc::now().to_rfc3339(),
+            ..before.clone()
+        };
+        binding.validate(platform(), uid())?;
+        let (old_bytes, bytes) = (binding_bytes(&before)?, binding_bytes(&binding)?);
+        let root = root.clone();
+        blocking(move || {
+            replace_service_pair(
+                &service_path()?,
+                (before.definition.as_bytes(), binding.definition.as_bytes()),
+                &binding_path(&root)?,
+                (&old_bytes, &bytes),
+            )
+        })
+        .await?;
+        for command in registration_commands(platform()) {
+            manager_ok(&command).await?;
         }
         Ok(())
     }
@@ -1057,6 +1142,60 @@ mod runtime {
         }
 
         #[test]
+        fn rebind_replaces_the_owned_pair() {
+            let dir = TempDir::new("unix-service-rebind");
+            let (service, binding) = (dir.path().join("service"), dir.path().join("binding"));
+            write_new(&service, b"old definition").unwrap();
+            write_new(&binding, b"old binding").unwrap();
+            replace_service_pair(
+                &service,
+                (b"old definition", b"new definition"),
+                &binding,
+                (b"old binding", b"new binding"),
+            )
+            .unwrap();
+            assert_eq!(read_file(&service).unwrap().unwrap(), b"new definition");
+            assert_eq!(read_file(&binding).unwrap().unwrap(), b"new binding");
+            assert_eq!(fs::metadata(&binding).unwrap().mode() & 0o777, 0o600);
+        }
+
+        #[test]
+        fn a_failed_rebind_puts_the_old_pair_back() {
+            let dir = TempDir::new("unix-service-rebind-error");
+            let (service, binding) = (dir.path().join("service"), dir.path().join("binding"));
+            // The binding changed since it was read: nothing new is published.
+            write_new(&service, b"old definition").unwrap();
+            write_new(&binding, b"edited binding").unwrap();
+            let error = replace_service_pair(
+                &service,
+                (b"old definition", b"new definition"),
+                &binding,
+                (b"old binding", b"new binding"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(&error).unwrap()["error"]["code"],
+                "conflict"
+            );
+            assert_eq!(fs::read(&service).unwrap(), b"old definition");
+            assert_eq!(fs::read(&binding).unwrap(), b"edited binding");
+            // A changed definition is refused before anything is removed.
+            let error = replace_service_pair(
+                &service,
+                (b"other definition", b"new definition"),
+                &binding,
+                (b"edited binding", b"new binding"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(&error).unwrap()["error"]["code"],
+                "conflict"
+            );
+            assert_eq!(fs::read(&service).unwrap(), b"old definition");
+            assert_eq!(fs::read(&binding).unwrap(), b"edited binding");
+        }
+
+        #[test]
         fn service_publication_is_complete_and_never_replaces_existing_content() {
             let dir = TempDir::new("unix-service-publication");
             let path = dir.path().join("service");
@@ -1085,10 +1224,10 @@ mod runtime {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use runtime::{bound_preset_id, install, legacy_text, rebind, status, stop, uninstall};
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::{native_restarts, serving};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, uninstall};
 
 #[cfg(test)]
 mod tests {
@@ -1098,13 +1237,16 @@ mod tests {
     fn registering_never_starts_the_server() {
         for platform in [Platform::Linux, Platform::Macos] {
             let commands = registration_commands(platform);
-            assert!(commands.iter().flatten().all(|word| !matches!(
-                *word,
-                "start" | "restart" | "bootstrap" | "kickstart"
-            )));
+            assert!(commands
+                .iter()
+                .flatten()
+                .all(|word| !matches!(*word, "start" | "restart" | "bootstrap" | "kickstart")));
         }
         assert_eq!(registration_commands(Platform::Linux)[1][0], "enable");
-        assert_eq!(registration_commands(Platform::Linux)[1][1], "ion-llm.service");
+        assert_eq!(
+            registration_commands(Platform::Linux)[1][1],
+            "ion-llm.service"
+        );
     }
 
     #[test]

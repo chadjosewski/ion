@@ -118,6 +118,14 @@ pub async fn install_autostart(
 }
 
 #[tauri::command]
+pub async fn set_autostart_recovery(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> IonResult<AutostartStatus> {
+    settings::set_autostart_recovery(state.inner().clone(), enabled).await
+}
+
+#[tauri::command]
 pub async fn uninstall_autostart(state: State<'_, AppState>) -> IonResult<AutostartStatus> {
     settings::uninstall_autostart(state.inner().clone()).await
 }

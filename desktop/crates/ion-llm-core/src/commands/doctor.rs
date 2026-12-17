@@ -2323,6 +2323,7 @@ mod tests {
             unit,
             conflict: conflict.map(String::from),
             file_wait_secs: Some(300),
+            recovery: false,
         }
     }
 

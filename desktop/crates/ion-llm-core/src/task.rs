@@ -512,6 +512,7 @@ $state=[int]$task.State; $enginePids=$null;
             unit: None,
             conflict: None,
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+            recovery: false,
         })
     }
 
@@ -650,6 +651,7 @@ $state=[int]$task.State; $enginePids=$null;
                     unit: None,
                     conflict: None,
                     file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+                    recovery: false,
                 }
             }
         };
@@ -657,6 +659,17 @@ $state=[int]$task.State; $enginePids=$null;
             autostart,
             note: Some(note),
         })
+    }
+
+    /// Rewrites the task and its binding with today's definition for
+    /// `preset`. Never starts it; refused while it runs, like any rebinding.
+    pub(crate) async fn rebind(state: &AppState, preset: &Preset) -> IonResult<()> {
+        let _mutation = MUTATION.lock().await;
+        let root = state.data_root.clone();
+        let preset = preset.clone();
+        blocking(move || install_binding(&root, &preset))
+            .await
+            .map(|_| ())
     }
 
     fn end_and_wait(name: &str, binding: &Binding, identity: &Identity) -> IonResult<()> {

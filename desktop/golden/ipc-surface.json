@@ -381,6 +381,14 @@
       "returns": "IonResult<AutostartInstall>"
     },
     {
+      "name": "set_autostart_recovery",
+      "async": true,
+      "args": [
+        "enabled"
+      ],
+      "returns": "IonResult<AutostartStatus>"
+    },
+    {
       "name": "uninstall_autostart",
       "async": true,
       "args": [],

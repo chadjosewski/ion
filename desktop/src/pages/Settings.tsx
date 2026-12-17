@@ -453,6 +453,21 @@ export function Settings() {
     }
   };
 
+  const handleRecoveryChange = async (enabled: boolean) => {
+    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
+    agentOperation.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      setAgent(await api.setAutostartRecovery(enabled));
+    } catch (e) {
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+    } finally {
+      agentOperation.current = false;
+      setBusy(false);
+    }
+  };
+
   const handleTaskStatus = async (stop = false) => {
     if (agentOperation.current || useAppStore.getState().pathsBusy) return;
     agentOperation.current = true;
@@ -783,6 +798,14 @@ export function Settings() {
                   </button>
                 )}
               </div>
+              {agent.installed && (
+                <label className="flex items-center gap-2 text-xs text-zinc-300 mb-3">
+                  <input type="checkbox" checked={agent.recovery} disabled={busy || pathsBusy}
+                    onChange={(e) => void handleRecoveryChange(e.currentTarget.checked)}
+                    className="accent-sky-500" />
+                  Restart the server after a crash
+                </label>
+              )}
               {agent.kind !== "unsupported" && (
                 <div className="space-y-2 mb-3">
                   <p className="text-[11px] text-zinc-500">
