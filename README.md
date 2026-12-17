@@ -10,10 +10,10 @@ v0.1.0 is the first packaged release. A platform is listed as released only afte
 
 | Platform | Package | Engine | v0.1.0 |
 | --- | --- | --- | --- |
-| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | pending smoke test |
-| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | pending smoke test |
-| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | pending smoke test |
-| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | pending smoke test |
+| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | released; smoke-tested on Windows 11, administrator and standard accounts |
+| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; smoke-tested on macOS 27 |
+| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; smoke-tested on Fedora 45 |
+| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; smoke-tested on Ubuntu 26.04 LTS |
 | Linux (NVIDIA) | – | vLLM | planned; not in v0.1.0 |
 
 The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. Ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.

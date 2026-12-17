@@ -246,8 +246,8 @@ Remove the environment, models and token separately if nothing else uses them.
 ## Linux
 
 Ion for Linux serves GGUF models with llama.cpp on AMD GPUs through Vulkan.
-Fedora is the qualified distribution; the deb package has not had a smoke
-test.
+The v0.1.0 smoke test ran the rpm on Fedora 45 and the deb on Ubuntu 26.04
+LTS, both on an AMD GPU.
 
 ### Install
 
