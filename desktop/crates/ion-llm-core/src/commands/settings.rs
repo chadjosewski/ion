@@ -31,6 +31,10 @@ pub struct Settings {
     /// it accepts. Off adds none of them; --help still runs when Ion needs the
     /// binary's option list, as for a server bound beyond loopback. Ignored by MLX.
     pub recommended_flags: bool,
+    /// Whether the auto-start launcher restarts a crashed server. None means
+    /// never set (a v0.1.0 install, or a machine without auto-start) and
+    /// counts as on.
+    pub autostart_recovery: Option<bool>,
     /// Launch policy extension values, keyed by extension id.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
@@ -52,6 +56,7 @@ impl Default for Settings {
             threads: None,
             extra_args: None,
             recommended_flags: true,
+            autostart_recovery: None,
             extensions: Default::default(),
             held_defaults: Default::default(),
         }
@@ -1562,6 +1567,24 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn stop_autostart_impl(root: &DataRoot) -> IonResult<()> {
     crate::unix_autostart::stop(root).await
+}
+
+/// True when the installed task or unit still asks the scheduler to restart
+/// the launcher (v0.1.0). Read-only; any read problem counts as false.
+pub(crate) fn autostart_native_restarts(root: &DataRoot) -> bool {
+    #[cfg(windows)]
+    {
+        crate::task::windows::native_restarts(root)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::unix_autostart::native_restarts(root)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = root;
+        false
+    }
 }
 
 /// Read-only advisory reference lookup; no service-manager calls or side effects.

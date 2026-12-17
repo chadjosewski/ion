@@ -218,6 +218,36 @@ async fn cancellable<T>(stop: &mut Stop, work: impl std::future::Future<Output =
     }
 }
 
+/// Serves one launcher run may start when recovery is on.
+pub(crate) const RECOVERY_SERVES: u8 = 4;
+/// Pause between a failed serve and the next one.
+pub(crate) const RECOVERY_DELAY_SECS: u64 = 60;
+/// A serve that ran this long was healthy: the serve count starts over.
+pub(crate) const RECOVERY_RESET_SECS: u64 = 600;
+
+/// Recovery is on unless the user turned it off, and always while the
+/// scheduler's own restart is still installed (a v0.1.0 task or unit).
+pub(crate) fn recovery_enabled(setting: Option<bool>, native_restarts: bool) -> bool {
+    native_restarts || setting.unwrap_or(true)
+}
+
+/// One serve while the scheduler restarts for us, so the two never stack.
+pub(crate) fn recovery_limit(setting: Option<bool>, native_restarts: bool) -> u8 {
+    if !native_restarts && recovery_enabled(setting, false) {
+        RECOVERY_SERVES
+    } else {
+        1
+    }
+}
+
+pub(crate) fn next_completed(completed: u8, ran_for: std::time::Duration) -> u8 {
+    if ran_for >= std::time::Duration::from_secs(RECOVERY_RESET_SECS) {
+        1
+    } else {
+        completed.saturating_add(1)
+    }
+}
+
 fn retry_allowed(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
     !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5 | 6 | 7)
 }
@@ -302,17 +332,25 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
     #[cfg(not(unix))]
     let _keep_stop_channel = stop_tx;
 
-    // Windows Task Scheduler and systemd own their bounded retry policy.
-    // launchd has no retry-count setting: one invocation gets four attempts,
-    // and the plist deliberately has no KeepAlive respawn rule.
-    let limit = if cfg!(target_os = "macos") { 4 } else { 1 };
+    // The launcher recovers a crashed serve itself (the task, unit and plist
+    // carry no restart rule), unless the user turned recovery off or a
+    // v0.1.0 task or unit still restarts it natively. An unreadable settings
+    // file means one serve.
+    let limit = match crate::commands::settings::get_settings_sync(root) {
+        Ok(settings) => recovery_limit(
+            settings.autostart_recovery,
+            crate::commands::settings::autostart_native_restarts(root),
+        ),
+        Err(_) => 1,
+    };
     let mut completed = 0;
     let code = loop {
         if *stop.borrow() {
             break 0;
         }
+        let started = std::time::Instant::now();
         let code = serve(root, id.clone(), log, &mut stop, ext).await;
-        completed += 1;
+        completed = next_completed(completed, started.elapsed());
         if !retry_allowed(completed, limit, code, *stop.borrow()) {
             break code;
         }
@@ -322,7 +360,7 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
         );
         if cancellable(
             &mut stop,
-            tokio::time::sleep(std::time::Duration::from_secs(60)),
+            tokio::time::sleep(std::time::Duration::from_secs(RECOVERY_DELAY_SECS)),
         )
         .await
         .is_none()
@@ -1013,15 +1051,47 @@ mod tests {
     #[test]
     fn retries_are_bounded_and_never_repeat_success_invalid_binding_or_stop() {
         for code in [1, 3, 9, -1] {
-            assert!(retry_allowed(1, 4, code, false));
-            assert!(retry_allowed(3, 4, code, false));
-            assert!(!retry_allowed(4, 4, code, false));
-            assert!(!retry_allowed(1, 4, code, true));
+            assert!(retry_allowed(1, RECOVERY_SERVES, code, false));
+            assert!(retry_allowed(3, RECOVERY_SERVES, code, false));
+            assert!(!retry_allowed(RECOVERY_SERVES, RECOVERY_SERVES, code, false));
+            assert!(!retry_allowed(1, RECOVERY_SERVES, code, true));
             assert!(!retry_allowed(1, 1, code, false));
         }
         for code in [0, 2, 4, 5] {
-            assert!(!retry_allowed(1, 4, code, false));
+            assert!(!retry_allowed(1, RECOVERY_SERVES, code, false));
         }
+    }
+
+    #[test]
+    fn recovery_limit_follows_the_setting_and_never_stacks_on_a_native_restart() {
+        assert_eq!(recovery_limit(Some(false), false), 1);
+        assert_eq!(recovery_limit(Some(true), false), RECOVERY_SERVES);
+        assert_eq!(recovery_limit(None, false), RECOVERY_SERVES); // v0.1.0 macOS keeps its 4 serves
+        assert_eq!(recovery_limit(None, true), 1); // v0.1.0 Windows/Linux: scheduler restarts
+        assert_eq!(recovery_limit(Some(true), true), 1);
+        assert!(
+            recovery_enabled(None, true)
+                && recovery_enabled(None, false)
+                && !recovery_enabled(Some(false), false)
+        );
+    }
+
+    #[test]
+    fn next_completed_resets_only_after_a_long_healthy_run() {
+        use std::time::Duration;
+        assert_eq!(next_completed(1, Duration::from_secs(5)), 2);
+        assert_eq!(next_completed(3, Duration::from_secs(599)), 4);
+        assert_eq!(next_completed(3, Duration::from_secs(600)), 1);
+    }
+
+    #[test]
+    fn recovery_never_repeats_refusals_or_policy_stops() {
+        for code in [0, 2, 4, 5, 6, 7] {
+            assert!(!retry_allowed(1, RECOVERY_SERVES, code, false), "code {code}");
+        }
+        assert!(retry_allowed(1, RECOVERY_SERVES, 1, false));
+        assert!(retry_allowed(3, RECOVERY_SERVES, 3, false));
+        assert!(!retry_allowed(RECOVERY_SERVES, RECOVERY_SERVES, 1, false));
     }
 
     #[test]

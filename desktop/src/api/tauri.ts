@@ -497,6 +497,8 @@ export interface Settings {
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
    *  --help lists; off adds none of them; --help still runs when Ion needs the option list. */
   recommended_flags: boolean;
+  /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
+  autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;
 }
 

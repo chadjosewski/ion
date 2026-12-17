@@ -72,7 +72,6 @@ pub(crate) fn launcher_arguments(preset_id: &str) -> IonResult<String> {
 
 /// True when a task definition still asks Task Scheduler to restart it; the
 /// launcher owns restarts, so only v0.1.0-era tasks carry this.
-#[allow(dead_code)] // read by the launcher once it takes over restarts
 pub(crate) fn native_restart_in_xml(xml: &str) -> bool {
     xml.contains("<RestartOnFailure>")
 }
@@ -384,6 +383,14 @@ $state=[int]$task.State; $enginePids=$null;
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(IonError::io(&path, e)),
         }
+    }
+
+    /// Whether the saved task definition still carries a native restart.
+    pub(crate) fn native_restarts(root: &DataRoot) -> bool {
+        data_dir(root)
+            .ok()
+            .and_then(|dir| fs::read_to_string(dir.join("autostart-task.xml")).ok())
+            .is_some_and(|xml| super::native_restart_in_xml(&xml))
     }
 
     /// Advisory model-use lookup; never performs a Task Scheduler mutation.

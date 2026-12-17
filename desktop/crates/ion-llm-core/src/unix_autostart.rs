@@ -46,7 +46,7 @@ fn xml(value: &str) -> IonResult<String> {
 
 /// True when the unit text asks systemd to restart the service itself. Ion's
 /// launcher owns restarts now; only v0.1.0-era units carry this.
-#[allow(dead_code)] // read by the launcher once it takes over restarts
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn native_restart_in_unit(definition: &str) -> bool {
     definition.contains("Restart=on-failure")
 }
@@ -339,6 +339,11 @@ mod runtime {
 
     pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
+    }
+    /// Whether the stored binding's unit still carries a native restart.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn native_restarts(root: &DataRoot) -> bool {
+        matches!(read_binding(root), Ok(Some(binding)) if super::native_restart_in_unit(&binding.definition))
     }
     pub(crate) fn legacy_text() -> Option<String> {
         let bytes = read_file(&service_path().ok()?).ok()??;
@@ -1053,7 +1058,7 @@ mod runtime {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use runtime::serving;
+pub(crate) use runtime::{native_restarts, serving};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, uninstall};
 
