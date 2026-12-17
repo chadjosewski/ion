@@ -728,7 +728,8 @@ export const api = {
 
   deletePreset: (id: string) => invoke<void>("delete_preset", { id }),
 
-  setDefaultPreset: (id: string | null) => invoke<void>("set_default_preset", { id }),
+  setDefaultPreset: (id: string | null) =>
+    invoke<{ rebound: boolean; note: string | null }>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
   /** A Save drops the Ion-default record of each field whose value it changes; `dropMarkers`

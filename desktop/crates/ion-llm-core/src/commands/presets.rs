@@ -702,24 +702,72 @@ fn delete_preset_at(
     })
 }
 
+/// What saving a default did to the installed auto-start.
+#[derive(Debug, Serialize)]
+pub struct DefaultPresetSaved {
+    /// Auto-start now launches the new default.
+    pub rebound: bool,
+    /// Why an installed auto-start still launches the previous default.
+    pub note: Option<String>,
+}
+
+/// `installed` is true when auto-start is installed for a different preset, so a
+/// re-bind was tried. `rebind` is its outcome.
+pub(crate) fn default_saved_note(installed: bool, rebind: Result<(), String>) -> DefaultPresetSaved {
+    match (installed, rebind) {
+        (false, _) => DefaultPresetSaved { rebound: false, note: None },
+        (true, Ok(())) => DefaultPresetSaved { rebound: true, note: None },
+        (true, Err(reason)) => DefaultPresetSaved {
+            rebound: false,
+            note: Some(format!(
+                "Auto-start still launches the previous default. {reason} Stop the auto-start server and choose the default again, or the change applies after the server stops."
+            )),
+        },
+    }
+}
+
 pub async fn set_default_preset(
     state: crate::state::AppState,
     id: Option<String>,
-) -> IonResult<()> {
+) -> IonResult<DefaultPresetSaved> {
     let root = state.data_root.clone();
-    tokio::task::spawn_blocking(move || {
+    let preset = tokio::task::spawn_blocking(move || {
         mutate_store(&root, || store_location(&root), |store| {
             if let Some(ref target_id) = id {
                 if !store.presets.iter().any(|p| &p.id == target_id) {
                     return Err(preset_not_found(target_id));
                 }
             }
+            let preset = id
+                .as_ref()
+                .and_then(|target| store.presets.iter().find(|p| &p.id == target).cloned());
             store.default_id = id;
-            Ok(())
+            Ok(preset)
         })
     })
     .await
-    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Ion and check your default preset before retrying.")))?
+    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Ion and check your default preset before retrying.")))??;
+    // A cleared default never re-binds.
+    let Some(preset) = preset else {
+        return Ok(default_saved_note(false, Ok(())));
+    };
+    let root = state.data_root.clone();
+    let bound = tokio::task::spawn_blocking(move || {
+        crate::commands::settings::autostart_bound_preset_id(&root)
+    })
+    .await
+    .map_err(|e| IonError::internal(format!("Auto-start lookup stopped: {e}.")))?;
+    // A lookup that fails leaves the saved default as the only change.
+    let Ok(Some(bound)) = bound else {
+        return Ok(default_saved_note(false, Ok(())));
+    };
+    if bound == preset.id {
+        return Ok(default_saved_note(false, Ok(())));
+    }
+    let outcome = crate::commands::settings::rebind_autostart_impl(&state, &preset)
+        .await
+        .map_err(|e| e.detail());
+    Ok(default_saved_note(true, outcome))
 }
 
 fn preset_not_found(id: &str) -> IonError {
@@ -739,6 +787,18 @@ mod tests {
             "host":host, "port":8080, "created_at":0
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn default_saved_note_explains_a_rebind_that_waits() {
+        let none = default_saved_note(false, Ok(()));
+        assert!(!none.rebound && none.note.is_none());
+        let done = default_saved_note(true, Ok(()));
+        assert!(done.rebound && done.note.is_none());
+        let waits = default_saved_note(true, Err("The auto-start task is running.".into()));
+        assert!(!waits.rebound);
+        let note = waits.note.unwrap();
+        assert!(note.contains("The auto-start task is running.") && note.contains("Stop"));
     }
 
     #[test]

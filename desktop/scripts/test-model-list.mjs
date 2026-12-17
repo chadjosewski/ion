@@ -260,7 +260,7 @@ for (const item of [rows[0], rows[1]]) {
 
 // Presets expose Edit and Delete directly, including when no retry is available.
 assert.doesNotMatch(rowHtml(all, "setup:p1"), /<details|<summary|⋯/);
-assert.doesNotMatch(all, /Set as sign-in default/, "the default-setting action belongs to the selected editor");
+assert.doesNotMatch(all, /Set as auto-start default/, "the default-setting action belongs to the selected editor");
 assert.equal(click(rowTree(record, "setup:p1"), "Edit"), true);
 assert.equal(click(rowTree(record, "setup:p1"), "Delete"), true);
 assert.deepEqual(calls.splice(0), [["edit", "setup:p1"], ["delete", "setup:p1"]]);

@@ -252,7 +252,7 @@
       "args": [
         "id"
       ],
-      "returns": "IonResult<()>"
+      "returns": "IonResult<DefaultPresetSaved>"
     },
     {
       "name": "get_settings",

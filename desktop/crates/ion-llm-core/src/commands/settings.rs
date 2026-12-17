@@ -1771,7 +1771,7 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn rebind_autostart_impl(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
+pub(crate) async fn rebind_autostart_impl(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
     crate::unix_autostart::rebind(state, preset).await
 }
 
@@ -2152,7 +2152,7 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(windows)]
-async fn rebind_autostart_impl(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
+pub(crate) async fn rebind_autostart_impl(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
     crate::task::windows::rebind(state, preset).await
 }
 
@@ -2195,7 +2195,7 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-async fn rebind_autostart_impl(_state: &AppState, _preset: &presets::Preset) -> IonResult<()> {
+pub(crate) async fn rebind_autostart_impl(_state: &AppState, _preset: &presets::Preset) -> IonResult<()> {
     Err(IonError::validation(
         "Auto-start is not supported on this platform. Start the server from Home.".into(),
     ))

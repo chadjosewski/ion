@@ -553,6 +553,7 @@ export function TopCardContainer(props: {
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   const [stopNote, setStopNote] = useState<string | null>(null);
+  const [defaultNote, setDefaultNote] = useState<string | null>(null);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
@@ -958,11 +959,13 @@ export function TopCardContainer(props: {
     savingRef.current = true;
     setSaving(true);
     setError(null);
+    setDefaultNote(null);
     try {
-      await api.setDefaultPreset(presetId);
+      const saved = await api.setDefaultPreset(presetId);
+      setDefaultNote(["Auto-Start Default Saved", saved.note].filter(Boolean).join(" "));
       onSaved();
     } catch (e) {
-      setError(`Could not set the sign-in default. ${errorText(e, "Try again.")}`);
+      setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -981,7 +984,7 @@ export function TopCardContainer(props: {
     <div className="space-y-4">
       {canSetDefault && (
         <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving} className={SECONDARY_BUTTON}>
-          Set as sign-in default
+          Set as auto-start default
         </button>
       )}
       {isLlama && <IonDefaultsNotice />}
@@ -1059,6 +1062,7 @@ export function TopCardContainer(props: {
     >
       {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
       {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}
+      {defaultNote && <p role="status" className="text-xs text-zinc-400">{defaultNote}</p>}
       {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
       {exitShown?.kind === "failed" && (
         <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">

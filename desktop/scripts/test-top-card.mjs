@@ -321,18 +321,18 @@ const pressWith = (q, extra) => {
 };
 const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await tick(); };
 const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes(s));
-// Preset Options own the sign-in default action. It addresses the saved preset by ID, even
+// Preset Options own the auto-start default action. It addresses the saved preset by ID, even
 // when the editor's launch fields have changed.
 {
   const calls = [];
   const q = queue("r1", "r1");
   setStore({ presets: [{ id: "p1" }], defaultPresetId: null, pathsBusy: false });
   const findAction = (extra) => pressWith(q, { onSaved: () => calls.push("reload"), ...extra })
-    .options.props.children.find((child) => child?.props?.children === "Set as sign-in default");
+    .options.props.children.find((child) => child?.props?.children === "Set as auto-start default");
   const action = findAction();
   assert.ok(action);
   assert.equal(action.props.disabled, false);
-  globalThis.fixtureInvoke = async (name, args) => calls.push([name, args]);
+  globalThis.fixtureInvoke = async (name, args) => { calls.push([name, args]); return { rebound: false, note: "Waits." }; };
   await action.props.onClick();
   assert.deepEqual(calls.splice(0), [["set_default_preset", { id: "p1" }], "reload"]);
   setStore({ pathsBusy: true });
@@ -344,7 +344,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   setStore({ defaultPresetId: null });
   globalThis.fixtureInvoke = async () => { throw new Error("Preset was removed."); };
   await action.props.onClick();
-  assert.match(cardStore.getState().startOutcome.error, /Could not set the sign-in default.*Preset was removed/);
+  assert.match(cardStore.getState().startOutcome.error, /Could not set the auto-start default.*Preset was removed/);
   assert.deepEqual(calls, []);
   assert.equal(findAction({ card: { ...card, rowId: "model:/m/a.gguf", setupName: null } }), undefined);
   setStore({ presets: [] });
