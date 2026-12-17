@@ -720,9 +720,28 @@ pub(crate) fn default_saved_note(installed: bool, rebind: Result<(), String>) ->
         (true, Err(reason)) => DefaultPresetSaved {
             rebound: false,
             note: Some(format!(
-                "Auto-start still launches the previous default. {reason} Stop the auto-start server and choose the default again, or the change applies after the server stops."
+                "Auto-start still launches the previous default. {reason} If the auto-start server is running, stop it, then choose the default again."
             )),
         },
+    }
+}
+
+enum RebindGate {
+    Skip(DefaultPresetSaved),
+    Rebind,
+}
+
+/// Only an installed auto-start bound to another preset needs a re-bind. A
+/// lookup that fails is reported, because auto-start may still launch the old one.
+fn rebind_gate(bound: IonResult<Option<String>>, new_id: &str) -> RebindGate {
+    match bound {
+        Ok(None) => RebindGate::Skip(default_saved_note(false, Ok(()))),
+        Ok(Some(b)) if b == new_id => RebindGate::Skip(default_saved_note(false, Ok(()))),
+        Ok(Some(_)) => RebindGate::Rebind,
+        Err(e) => RebindGate::Skip(default_saved_note(
+            true,
+            Err(format!("Ion could not check the installed auto-start: {}", e.detail())),
+        )),
     }
 }
 
@@ -757,16 +776,27 @@ pub async fn set_default_preset(
     })
     .await
     .map_err(|e| IonError::internal(format!("Auto-start lookup stopped: {e}.")))?;
-    // A lookup that fails leaves the saved default as the only change.
-    let Ok(Some(bound)) = bound else {
-        return Ok(default_saved_note(false, Ok(())));
-    };
-    if bound == preset.id {
-        return Ok(default_saved_note(false, Ok(())));
+    match rebind_gate(bound, &preset.id) {
+        RebindGate::Skip(saved) => return Ok(saved),
+        RebindGate::Rebind => {}
     }
-    let outcome = crate::commands::settings::rebind_autostart_impl(&state, &preset)
-        .await
-        .map_err(|e| e.detail());
+    let check_root = state.data_root.clone();
+    let check_preset = preset.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        crate::net::validate_preset_for_autostart(
+            &check_root,
+            &check_preset,
+            &check_preset.server_config(),
+        )
+    })
+    .await
+    .map_err(|e| IonError::internal(format!("Auto-start check stopped: {e}.")))?;
+    let outcome = match checked {
+        Ok(()) => crate::commands::settings::rebind_autostart_impl(&state, &preset)
+            .await
+            .map_err(|e| e.detail()),
+        Err(e) => Err(e.detail()),
+    };
     Ok(default_saved_note(true, outcome))
 }
 
@@ -798,7 +828,22 @@ mod tests {
         let waits = default_saved_note(true, Err("The auto-start task is running.".into()));
         assert!(!waits.rebound);
         let note = waits.note.unwrap();
-        assert!(note.contains("The auto-start task is running.") && note.contains("Stop"));
+        assert!(note.contains("The auto-start task is running.") && note.contains("stop it"));
+        assert!(!note.contains("applies after"));
+    }
+
+    #[test]
+    fn rebind_gate_reports_a_failed_lookup_and_skips_the_quiet_cases() {
+        let skip = |g: RebindGate| match g {
+            RebindGate::Skip(s) => s,
+            RebindGate::Rebind => panic!("expected skip"),
+        };
+        assert!(skip(rebind_gate(Ok(None), "a")).note.is_none());
+        assert!(skip(rebind_gate(Ok(Some("a".into())), "a")).note.is_none());
+        assert!(matches!(rebind_gate(Ok(Some("b".into())), "a"), RebindGate::Rebind));
+        let failed = skip(rebind_gate(Err(IonError::internal("unreadable binding".into())), "a"));
+        assert!(!failed.rebound);
+        assert!(failed.note.unwrap().contains("unreadable binding"));
     }
 
     #[test]
