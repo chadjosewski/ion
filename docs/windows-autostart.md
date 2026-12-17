@@ -25,18 +25,37 @@ task from a development build binds it to that development executable.
 3. In **Settings → Auto-start on login**, choose **Install**. Ion registers
    `Ion Server (<username>)` for that user's sign-in, using the interactive
    user token and least privilege. It does not store an account password.
-4. Read the result message. Ion requests an immediate task start when its
-   managed server is stopped and the preset endpoint is free. If another
-   server occupies the endpoint, installation succeeds without starting a
-   second server; the sign-in trigger remains installed.
+4. Read the result message. Install registers the task only and does not
+   start the server: `Installed. It starts at your next sign-in.` The server
+   first starts at the next sign-in. To serve now, start the preset from Home.
 5. Use **Refresh task status** to inspect the scheduler state. Check the
    launcher log and actual API behavior separately before relying on serving.
 
 The task binds a preset ID and executable path. On each launch, Ion reads
 that preset's current saved configuration through the current path locator.
-Selecting a different default does not retarget an installed task. Remove and
-reinstall it to change the binding or executable location; do this around path
-relocation as described in [Settings and paths](settings-and-paths.md).
+Choosing a new sign-in default re-binds an installed task to it and shows
+`Auto-Start Default Saved`. If the re-bind cannot happen, for example because
+the auto-start server is running, the default is still saved and a note says
+that auto-start keeps launching the previous default until it can be re-bound.
+To change the executable location, remove and reinstall the task; do this
+around path relocation as described in [Settings and paths](settings-and-paths.md).
+
+### Restart after a crash
+
+The task no longer restarts the server itself. The launcher restarts a
+crashed server when **Settings → Auto-start on login → Restart the server
+after a crash** is on. The setting is off for a new install. It allows at most
+3 restarts, 60 seconds apart; the count resets after the server has run for
+600 seconds. The launcher never restarts after exit code 0, 2, 4, 5, 6 or 7
+(a normal stop, a missing preset or invalid arguments, a refused
+non-loopback binding, unconfirmed engine cleanup, a refusal before start or a
+stop by policy).
+
+A task installed by v0.1.0 still carries the scheduler's own restart setting.
+Ion shows recovery as on for it and the task keeps working. Changing the
+checkbox rewrites the task, which is refused while the auto-start server is
+running, its normal state after sign-in. Choose **Stop task**, then change the
+checkbox.
 
 ## What the launcher does
 
@@ -49,13 +68,11 @@ remain separate roadmap work.
 The launcher waits up to 300 seconds for the engine and model files to become
 available. Preset-store loading has its own bounded read. Network paths must
 be accessible to the signed-in account; Ion does not establish NAS credentials
-or mount a share. Missing files produce a logged failure. Task XML requests up
-to three restarts at one-minute intervals, but actual automatic recovery at
-sign-in remains unverified. A launcher stopped through **Stop task** normally
-exits 0. If it exits with another code (5, or the code of a launch that had
-already ended), whether the task's restart-on-failure setting applies has not
-been verified. There is no execution time limit for a serving task, and
-duplicate task starts use `IgnoreNew`.
+or mount a share. Missing files produce a logged failure. The task XML does not
+restart the launcher; crash recovery is the launcher's own, described under
+[Restart after a crash](#restart-after-a-crash). A launcher stopped through
+**Stop task** normally exits 0. There is no execution time limit for a
+serving task, and duplicate task starts use `IgnoreNew`.
 
 Engine preparation uses the existing Windows API-key behavior and Job Object
 containment. An occupied endpoint refuses launch. A non-loopback preset whose

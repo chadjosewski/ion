@@ -6,6 +6,26 @@ All notable changes to Ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Install registers auto-start without starting the server. It first starts at
+  the next sign-in, and the result says so.
+- The Windows task and the Linux unit no longer restart the server natively.
+  The launcher restarts a crashed auto-start server on every platform: at most
+  3 restarts, 60 seconds apart, with the count reset after 600 seconds of
+  running, and never after exit codes 0, 2, 4, 5, 6 or 7.
+- Choosing a new sign-in default re-binds an installed auto-start. If it
+  cannot, for example while the server runs, the default is saved and a note
+  says auto-start still launches the previous default.
+
+### Added
+
+- Settings → Auto-start has **Restart the server after a crash**
+  (`autostart_recovery`). It is off for a new install. A v0.1.0 install whose
+  scheduler still restarts is shown with it on and keeps working; changing the
+  setting rewrites the task or unit and is refused while the auto-start server
+  runs, so stop it first.
+
 ## [0.1.0] - 2026-12-13
 
 The first release. It summarizes the work since the first public commit.

@@ -116,7 +116,8 @@ copies the same key into the gateway.
 
 **Settings → Auto-start on login → Install** registers the task
 `Ion Server (<your user name>)`, which serves your sign-in default setup
-without opening a window. See [Windows autostart and installation](windows-autostart.md).
+without opening a window. Install registers the task only; the server first
+starts at your next sign-in. See [Windows autostart and installation](windows-autostart.md).
 
 ### Upgrade
 
@@ -238,9 +239,16 @@ on Home. Set one up before installing:
    default**.
 3. In **Settings → Auto-start on login**, choose **Install**.
 
-Install starts the server at once, unless the preset's address and port are
-already in use, and again at every sign-in. To serve a different preset,
-make it the sign-in default, then choose **Remove** and **Install** again.
+Install registers the service only. The server first starts at your next
+sign-in, and again at every sign-in after that. Choosing a different sign-in
+default re-binds an installed service to it; if the service is running, the
+default is saved and auto-start keeps launching the previous default until
+you stop it and choose the default again.
+
+**Restart the server after a crash** is off for a new install. When on, the
+launcher restarts a crashed server at most 3 times, 60 seconds apart, and
+counts again from zero after 10 minutes of running. It never restarts after a
+stop, a refusal or a policy stop.
 
 ### Uninstall
 
@@ -351,9 +359,16 @@ on Home. Set one up before installing:
    default**.
 3. In **Settings → Auto-start on login**, choose **Install**.
 
-Install starts the server at once, unless the preset's address and port are
-already in use, and again at every sign-in. To serve a different preset,
-make it the sign-in default, then choose **Remove** and **Install** again.
+Install registers the service only. The server first starts at your next
+sign-in, and again at every sign-in after that. Choosing a different sign-in
+default re-binds an installed service to it; if the service is running, the
+default is saved and auto-start keeps launching the previous default until
+you stop it and choose the default again.
+
+**Restart the server after a crash** is off for a new install. When on, the
+launcher restarts a crashed server at most 3 times, 60 seconds apart, and
+counts again from zero after 10 minutes of running. It never restarts after a
+stop, a refusal or a policy stop.
 
 ### Uninstall
 
