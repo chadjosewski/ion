@@ -214,7 +214,7 @@ mod tests {
             "http://localhost.:8080/",
             "http://0.0.0.0:8080/",
             "http://[::]:8080/",
-            "http://192.168.1.20:8080/",
+            "http://192.0.2.20:8080/",
             "http://10.0.0.5/",
             "http://example.test:8080/",
             "file:///C:/Windows/System32/calc.exe",
