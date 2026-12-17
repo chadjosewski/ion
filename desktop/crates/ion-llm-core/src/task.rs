@@ -70,6 +70,13 @@ pub(crate) fn launcher_arguments(preset_id: &str) -> IonResult<String> {
     Ok(format!("--serve-preset {}", quote_argument(preset_id)))
 }
 
+/// True when a task definition still asks Task Scheduler to restart it; the
+/// launcher owns restarts, so only v0.1.0-era tasks carry this.
+#[allow(dead_code)] // read by the launcher once it takes over restarts
+pub(crate) fn native_restart_in_xml(xml: &str) -> bool {
+    xml.contains("<RestartOnFailure>")
+}
+
 pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> IonResult<String> {
     if !sid.starts_with("S-1-")
         || sid
@@ -100,7 +107,6 @@ pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> IonResult<Str
     <AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
   </Settings>
   <Actions Context="Author"><Exec><Command>{executable}</Command><Arguments>{arguments}</Arguments></Exec></Actions>
 </Task>
@@ -1081,8 +1087,6 @@ mod tests {
             "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
             "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
             "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
-            "<Interval>PT1M</Interval>",
-            "<Count>3</Count>",
         ] {
             assert!(text.contains(item), "{item}");
         }
@@ -1101,6 +1105,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decoded, text);
+    }
+    #[test]
+    fn task_xml_leaves_restarts_to_the_launcher() {
+        let xml = xml("C:\\Ion\\ion-llm.exe", "preset-1", "S-1-5-21-1").unwrap();
+        assert!(!xml.contains("RestartOnFailure"));
+        assert!(xml.contains("<LogonTrigger>") && xml.contains("IgnoreNew"));
+        assert!(!native_restart_in_xml(&xml));
+        assert!(native_restart_in_xml(
+            "<RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>"
+        ));
     }
     #[test]
     fn task_fields_are_data_and_windows_quotes_cover_trailing_slashes() {
