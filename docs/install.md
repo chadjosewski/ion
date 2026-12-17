@@ -186,7 +186,10 @@ MLX runs from a Python virtual environment that you create once.
    `python3` is 3.9 on recent macOS releases; if yours is older than 3.10,
    install Python 3.12 or later from [python.org](https://www.python.org/downloads/macos/)
    or Homebrew (`brew install python@3.12`), open a new Terminal window and
-   check again.
+   check again. If `python3 --version` still prints 3.9, another `python3`
+   comes first on your `PATH` (Homebrew's comes after `/usr/bin`). Check
+   that `python3.12 --version` works and use `python3.12` in place of
+   `python3` in step 2.
 2. Create the environment and install `mlx-lm` and `mlx` at the versions the
    smoke test records (v0.1.0: `mlx-lm` 0.31.2 with `mlx` 0.31.1):
 
@@ -222,6 +225,19 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 
 **Settings → Auto-start on login → Install** writes the LaunchAgent
 `~/Library/LaunchAgents/com.ion-llm.app.plist`.
+
+Auto-start serves your **sign-in default** preset, not the model selected
+on Home. Set one up before installing:
+
+1. On **Home**, choose the model and its options, then **Save Preset**. Save
+   Preset is shown only while no server is running.
+2. With that preset selected, open **Options** and choose **Set as sign-in
+   default**.
+3. In **Settings → Auto-start on login**, choose **Install**.
+
+Install starts the server at once, unless the preset's address and port are
+already in use, and again at every sign-in. To serve a different preset,
+make it the sign-in default, then choose **Remove** and **Install** again.
 
 ### Uninstall
 
@@ -279,9 +295,13 @@ web chat page for that number. Without it the build stops at
 "Provisioning UI assets". `llama-server --version` then prints
 `build 12110`.
 
-On Debian and Ubuntu, install the equivalent packages (a compiler, CMake,
-Ninja, the Vulkan and SPIR-V headers, `glslc` and the OpenSSL headers) and
-run the same `git` and `cmake` commands.
+On Debian and Ubuntu, install these packages instead (package names checked on
+Ubuntu 26.04 LTS) and run the same `git` and `cmake` commands:
+
+```bash
+sudo apt install git cmake ninja-build g++ libvulkan-dev spirv-headers glslang-tools glslc \
+  libssl-dev mesa-vulkan-drivers vulkan-tools
+```
 
 Fedora also ships an older `llama-server` in `/usr/bin`, which Ion would
 find on `PATH` first. Point Ion at your build: in **Settings → Paths**, set
@@ -318,6 +338,19 @@ Settings') replaces Ion's key. If the AIA gateway fronts this machine,
 
 **Settings → Auto-start on login → Install** writes the systemd user unit
 `~/.config/systemd/user/ion-llm.service`.
+
+Auto-start serves your **sign-in default** preset, not the model selected
+on Home. Set one up before installing:
+
+1. On **Home**, choose the model and its options, then **Save Preset**. Save
+   Preset is shown only while no server is running.
+2. With that preset selected, open **Options** and choose **Set as sign-in
+   default**.
+3. In **Settings → Auto-start on login**, choose **Install**.
+
+Install starts the server at once, unless the preset's address and port are
+already in use, and again at every sign-in. To serve a different preset,
+make it the sign-in default, then choose **Remove** and **Install** again.
 
 ### Uninstall
 
@@ -368,7 +401,8 @@ Ion sends no telemetry and has no update check.
 
 - **MLX downloads are not pinned or resumable.** MLX model downloads fetch
   the repository's current files rather than a fixed commit, and an
-  interrupted MLX download starts over. GGUF downloads are pinned and resume.
+  interrupted or cancelled MLX download starts over from the beginning when
+  you try again. GGUF downloads are pinned and resume.
   Fixed by SDD-02 FR-23 (later release).
 - **No VRAM-fit warning and no excluded-port check on Windows.** Ion does
   not warn before starting a model that does not fit in GPU memory, and does

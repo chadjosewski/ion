@@ -16,7 +16,7 @@ Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 1. Download and verify
 
-- [ ] Downloaded `Ion_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page
+- [ ] Downloaded `Ion_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page in a browser. Not with `gh release download`, which sets no quarantine flag, so Gatekeeper would not check the app
 - [ ] `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
 
 ## 2. Install
