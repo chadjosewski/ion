@@ -1,4 +1,4 @@
-import { useAppStore, type Page } from "../store/appStore";
+import { formatEndpoint, serverDisplay, useAppStore, type Page } from "../store/appStore";
 
 interface NavItem {
   id: Page;
@@ -41,11 +41,18 @@ export function Sidebar() {
   const page = useAppStore((s) => s.page);
   const setPage = useAppStore((s) => s.setPage);
   const status = useAppStore((s) => s.serverStatus);
+  const server = useAppStore((s) => s.server);
   const platform = useAppStore((s) => s.platform);
   const overlayTitleBar = platform?.os === "macos";
 
   const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
   const noDragStyle = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
+  // The same phase Home's card shows: Ion's own server starting or stopping is a transition,
+  // not stopped.
+  const display = serverDisplay(server, status);
+  // Ion's own server names its configured endpoint; the status poll can still hold an older one.
+  const managed = display === "starting" || display === "ready" || display === "stopping";
+  const endpoint = managed && server.config ? formatEndpoint(server.config.host, server.config.port) : status?.endpoint ?? "";
 
   return (
     <aside className="w-[220px] bg-zinc-950 border-r border-zinc-800 flex flex-col flex-shrink-0">
@@ -93,13 +100,23 @@ export function Sidebar() {
       </nav>
 
       <div style={noDragStyle} className="px-5 py-4 border-t border-zinc-800/50">
-        {status?.running ? (
+        {display === "starting" || display === "stopping" ? (
+          <>
+            <div className="flex items-center gap-2 mb-1">
+              <span className="w-2.5 h-2.5 rounded-full bg-orange-400 animate-pulse" />
+              <span className="text-[11px] text-orange-400 font-medium">
+                {display === "starting" ? "Server starting" : "Server stopping"}
+              </span>
+            </div>
+            <div className="mono text-[10px] text-zinc-500">{endpoint}</div>
+          </>
+        ) : display !== "stopped" ? (
           <>
             <div className="flex items-center gap-2 mb-1">
               <span className="pulse-dot" />
               <span className="text-[11px] text-cyan-400 font-medium">Server running</span>
             </div>
-            <div className="mono text-[10px] text-zinc-500">{status.endpoint}</div>
+            <div className="mono text-[10px] text-zinc-500">{endpoint}</div>
           </>
         ) : (
           <>
