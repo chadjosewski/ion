@@ -248,8 +248,28 @@ pub(crate) fn next_completed(completed: u8, ran_for: std::time::Duration) -> u8 
     }
 }
 
+/// Codes the launcher never serves again after: a normal stop, a missing
+/// preset or invalid arguments, a refused binding, unconfirmed engine
+/// cleanup, a refusal before start and a stop by policy.
+fn never_retried(code: i32) -> bool {
+    matches!(code, 0 | 2 | 4 | 5 | 6 | 7)
+}
+
 fn retry_allowed(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
-    !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5 | 6 | 7)
+    !stopped && completed < limit && !never_retried(code)
+}
+
+/// Recovery was on and its last allowed serve failed with a code it would
+/// otherwise retry: the server stays stopped.
+fn gave_up(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
+    limit > 1 && !stopped && completed >= limit && !never_retried(code)
+}
+
+/// The launcher's last run failed: one of its own codes 1 to 7 (SDD-01
+/// FR-16). Anything else, such as 0, Task Scheduler's running, never-run and
+/// terminated values or another program's status, is no launcher failure.
+pub(crate) fn failed_exit_code(code: i64) -> Option<i32> {
+    (1..=7).contains(&code).then_some(code as i32)
 }
 
 /// Admits the launch, checking a transient refusal again every `interval`
@@ -351,7 +371,14 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
         let started = std::time::Instant::now();
         let code = serve(root, id.clone(), log, &mut stop, ext).await;
         completed = next_completed(completed, started.elapsed());
-        if !retry_allowed(completed, limit, code, *stop.borrow()) {
+        let stopped = *stop.borrow();
+        if !retry_allowed(completed, limit, code, stopped) {
+            if gave_up(completed, limit, code, stopped) {
+                launcher_event(
+                    Level::WARN,
+                    "Recovery stopped: the server failed after its last allowed restart and stays stopped.",
+                );
+            }
             break code;
         }
         launcher_event(
@@ -1053,7 +1080,12 @@ mod tests {
         for code in [1, 3, 9, -1] {
             assert!(retry_allowed(1, RECOVERY_SERVES, code, false));
             assert!(retry_allowed(3, RECOVERY_SERVES, code, false));
-            assert!(!retry_allowed(RECOVERY_SERVES, RECOVERY_SERVES, code, false));
+            assert!(!retry_allowed(
+                RECOVERY_SERVES,
+                RECOVERY_SERVES,
+                code,
+                false
+            ));
             assert!(!retry_allowed(1, RECOVERY_SERVES, code, true));
             assert!(!retry_allowed(1, 1, code, false));
         }
@@ -1087,11 +1119,53 @@ mod tests {
     #[test]
     fn recovery_never_repeats_refusals_or_policy_stops() {
         for code in [0, 2, 4, 5, 6, 7] {
-            assert!(!retry_allowed(1, RECOVERY_SERVES, code, false), "code {code}");
+            assert!(
+                !retry_allowed(1, RECOVERY_SERVES, code, false),
+                "code {code}"
+            );
         }
         assert!(retry_allowed(1, RECOVERY_SERVES, 1, false));
         assert!(retry_allowed(3, RECOVERY_SERVES, 3, false));
         assert!(!retry_allowed(RECOVERY_SERVES, RECOVERY_SERVES, 1, false));
+    }
+
+    #[test]
+    fn recovery_gives_up_only_when_the_last_allowed_serve_fails() {
+        // The last allowed serve failed with a code recovery would retry.
+        assert!(gave_up(RECOVERY_SERVES, RECOVERY_SERVES, 1, false));
+        assert!(gave_up(RECOVERY_SERVES, RECOVERY_SERVES, 3, false));
+        // Recovery off (one serve) never "gives up": it never tried.
+        assert!(!gave_up(1, 1, 1, false));
+        // Serves left, a stop, or a code that is never retried.
+        assert!(!gave_up(2, RECOVERY_SERVES, 1, false));
+        assert!(!gave_up(RECOVERY_SERVES, RECOVERY_SERVES, 1, true));
+        for code in [0, 2, 4, 5, 6, 7] {
+            assert!(
+                !gave_up(RECOVERY_SERVES, RECOVERY_SERVES, code, false),
+                "code {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_launchers_own_failure_codes_count_as_a_failed_run() {
+        for code in 1..=7 {
+            assert_eq!(failed_exit_code(code), Some(code as i32));
+        }
+        // A normal stop; Task Scheduler's running (0x41301), never-run
+        // (0x41303) and terminated (0x41306) values; an HRESULT; a crash.
+        for code in [
+            0,
+            0x41301,
+            0x41303,
+            0x41306,
+            -2147160572,
+            0xC0000005_u32 as i32 as i64,
+            8,
+            255,
+        ] {
+            assert_eq!(failed_exit_code(code), None, "code {code}");
+        }
     }
 
     #[test]

@@ -466,6 +466,14 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.equal(outcomeAfterSelect(offerOnly, "setup:p1"), offerOnly);
   assert.deepEqual(outcomeAfterSelect({ ...offerOnly, rowId: null }, "setup:p1"), noOutcome, "an offer with no row would go on any click");
   assert.match(cardSource, /if \(outcome\.previous\) patchOutcome\(\{ rowId: row, previous: offered\(outcome\.previous\) \}\);/); }
+// The owner-fixed confirmation stands alone; a re-bind that has to wait is its own orange note.
+{ const { DefaultSavedNote } = await load("src/components/home/TopCard.tsx");
+  const saved = renderToStaticMarkup(createElement(DefaultSavedNote, { note: null }));
+  assert.match(saved, />Auto-Start Default Saved</);
+  assert.doesNotMatch(saved, /orange/);
+  const waits = renderToStaticMarkup(createElement(DefaultSavedNote, { note: "Auto-start still launches the previous default." }));
+  assert.match(waits, /<p[^>]*>Auto-Start Default Saved<\/p><p[^>]*text-orange-400[^>]*>Auto-start still launches the previous default\.<\/p>/);
+  assert.match(cardSource, /setDefaultNote\(\{ note: saved\.note \}\)/); }
 resetStore();
 globalThis.fixtureInvoke = async () => null;
 console.log("top card: ok");

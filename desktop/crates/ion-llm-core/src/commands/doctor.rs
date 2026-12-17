@@ -2324,6 +2324,7 @@ mod tests {
             conflict: conflict.map(String::from),
             file_wait_secs: Some(300),
             recovery: false,
+            failed_exit_code: None,
         }
     }
 

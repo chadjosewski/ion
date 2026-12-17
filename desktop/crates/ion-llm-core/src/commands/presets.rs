@@ -713,16 +713,29 @@ pub struct DefaultPresetSaved {
 
 /// `installed` is true when auto-start is installed for a different preset, so a
 /// re-bind was tried. `rebind` is its outcome.
-pub(crate) fn default_saved_note(installed: bool, rebind: Result<(), String>) -> DefaultPresetSaved {
+pub(crate) fn default_saved_note(
+    installed: bool,
+    rebind: Result<(), String>,
+) -> DefaultPresetSaved {
     match (installed, rebind) {
         (false, _) => DefaultPresetSaved { rebound: false, note: None },
         (true, Ok(())) => DefaultPresetSaved { rebound: true, note: None },
         (true, Err(reason)) => DefaultPresetSaved {
             rebound: false,
             note: Some(format!(
-                "Auto-start still launches the previous default. {reason} If the auto-start server is running, stop it, then choose the default again."
+                "Auto-start still launches the previous default. {reason} When that is fixed, choose Re-bind to default in Settings → Auto-start on login."
             )),
         },
+    }
+}
+
+/// The note for a re-bind that was tried: `Ok(false)` means no auto-start
+/// job is registered (a binding file can outlive it), so there is no
+/// previous default to report.
+pub(crate) fn rebind_outcome_note(outcome: Result<bool, String>) -> DefaultPresetSaved {
+    match outcome {
+        Ok(rebound) => default_saved_note(rebound, Ok(())),
+        Err(reason) => default_saved_note(true, Err(reason)),
     }
 }
 
@@ -740,7 +753,10 @@ fn rebind_gate(bound: IonResult<Option<String>>, new_id: &str) -> RebindGate {
         Ok(Some(_)) => RebindGate::Rebind,
         Err(e) => RebindGate::Skip(default_saved_note(
             true,
-            Err(format!("Ion could not check the installed auto-start: {}", e.detail())),
+            Err(format!(
+                "Ion could not check the installed auto-start: {}",
+                e.detail()
+            )),
         )),
     }
 }
@@ -797,7 +813,7 @@ pub async fn set_default_preset(
             .map_err(|e| e.detail()),
         Err(e) => Err(e.detail()),
     };
-    Ok(default_saved_note(true, outcome))
+    Ok(rebind_outcome_note(outcome))
 }
 
 fn preset_not_found(id: &str) -> IonError {
@@ -828,8 +844,24 @@ mod tests {
         let waits = default_saved_note(true, Err("The auto-start task is running.".into()));
         assert!(!waits.rebound);
         let note = waits.note.unwrap();
-        assert!(note.contains("The auto-start task is running.") && note.contains("stop it"));
-        assert!(!note.contains("applies after"));
+        assert!(note.contains("The auto-start task is running."));
+        // The retry is a control that exists: Settings' re-bind action, not
+        // choosing the already-saved default again.
+        assert!(
+            note.contains("Re-bind to default") && note.contains("Settings"),
+            "{note}"
+        );
+        assert!(!note.contains("choose the default again") && !note.contains("applies after"));
+    }
+
+    #[test]
+    fn a_binding_without_an_installed_job_is_no_previous_default() {
+        let quiet = rebind_outcome_note(Ok(false));
+        assert!(!quiet.rebound && quiet.note.is_none());
+        let done = rebind_outcome_note(Ok(true));
+        assert!(done.rebound && done.note.is_none());
+        let waits = rebind_outcome_note(Err("busy".into()));
+        assert!(!waits.rebound && waits.note.unwrap().contains("busy"));
     }
 
     #[test]
@@ -840,8 +872,14 @@ mod tests {
         };
         assert!(skip(rebind_gate(Ok(None), "a")).note.is_none());
         assert!(skip(rebind_gate(Ok(Some("a".into())), "a")).note.is_none());
-        assert!(matches!(rebind_gate(Ok(Some("b".into())), "a"), RebindGate::Rebind));
-        let failed = skip(rebind_gate(Err(IonError::internal("unreadable binding".into())), "a"));
+        assert!(matches!(
+            rebind_gate(Ok(Some("b".into())), "a"),
+            RebindGate::Rebind
+        ));
+        let failed = skip(rebind_gate(
+            Err(IonError::internal("unreadable binding".into())),
+            "a",
+        ));
         assert!(!failed.rebound);
         assert!(failed.note.unwrap().contains("unreadable binding"));
     }

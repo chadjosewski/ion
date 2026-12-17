@@ -36,7 +36,12 @@ that preset's current saved configuration through the current path locator.
 Choosing a new sign-in default re-binds an installed task to it and shows
 `Auto-Start Default Saved`. If the re-bind cannot happen, for example because
 the auto-start server is running, the default is still saved and a note says
-that auto-start keeps launching the previous default until it can be re-bound.
+that auto-start keeps launching the previous default. Settings then warns that
+the task is bound to another preset: choose **Stop task** if it runs, then
+**Re-bind to default** in that warning. A re-bind never registers a task that
+is not there: when the binding file outlived its task (the task was deleted in
+Task Scheduler, or Ion was uninstalled), choosing a default changes only the
+default, and **Install** registers the task again.
 To change the executable location, remove and reinstall the task; do this
 around path relocation as described in [Settings and paths](settings-and-paths.md).
 
@@ -51,11 +56,18 @@ after a crash** is on. The setting is off for a new install. It allows at most
 non-loopback binding, unconfirmed engine cleanup, a refusal before start or a
 stop by policy).
 
-A task installed by v0.1.0 still carries the scheduler's own restart setting.
-Ion shows recovery as on for it and the task keeps working. Changing the
-checkbox rewrites the task, which is refused while the auto-start server is
-running, its normal state after sign-in. Choose **Stop task**, then change the
-checkbox.
+A task installed by v0.1.0 still carries the scheduler's own restart setting
+(`RestartOnFailure`), and the launcher does not add its own restarts on top of
+it. Ion shows recovery as on for such a task and the task keeps working, but
+whether Task Scheduler actually restarts the launcher after a non-zero exit
+remains unverified (see [process lifecycle](windows-process-lifecycle.md)).
+To move to the launcher's own recovery, turn the checkbox off and on once.
+Changing the checkbox rewrites the task, which is refused while the auto-start
+server is running, its normal state after sign-in. Choose **Stop task**, then
+change the checkbox.
+
+When recovery has used up its restarts, the launcher logs that recovery
+stopped, and the server stays stopped until the next sign-in.
 
 ## What the launcher does
 
@@ -84,7 +96,12 @@ for the underlying contracts and evidence boundaries.
 
 The **task running** badge reports Task Scheduler's state. The task can be
 running while waiting for files or loading a model. **Task status unknown**
-means the state could not be refreshed. Internally, `task_running` is separate
+means the state could not be refreshed. When the task is not running and its
+last run ended with one of the launcher's failure codes (1 to 7, Task
+Scheduler's last run result), the badge reads **failed (exit N)**, for
+example after recovery used up its restarts or a launch was refused. A normal
+stop, a task that never ran and one ended by **Stop task** read **not
+running**. Internally, `task_running` is separate
 from `loaded`: Windows keeps `loaded` false because scheduler state cannot
 prove that an HTTP listener belongs to this launcher or is ready. An endpoint
 response alone is not proof of task ownership.

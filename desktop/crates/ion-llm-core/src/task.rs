@@ -183,6 +183,42 @@ pub(crate) fn poll_until_stopped(
     }
 }
 
+/// What writing the task for a binding may do, given the registered task.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BindingChange {
+    /// Create or replace the task and its binding.
+    Write,
+    /// No task is registered and the caller only changes an installed one:
+    /// nothing is written, so nothing is registered without an Install.
+    NotInstalled,
+}
+
+/// The rule `install_binding` applies before it writes. Install creates a
+/// missing task; a re-bind (`must_exist`) never does, because a binding file
+/// can outlive its task. An unowned task, and Ion's own while it is queued
+/// (2) or running (4), are never changed.
+pub(crate) fn binding_change(
+    exists: bool,
+    owned: bool,
+    state: u32,
+    must_exist: bool,
+) -> IonResult<BindingChange> {
+    if !exists {
+        return Ok(if must_exist {
+            BindingChange::NotInstalled
+        } else {
+            BindingChange::Write
+        });
+    }
+    if !owned {
+        return Err(IonError::conflict("Windows auto-start: a task with Ion's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
+    }
+    if matches!(state, 2 | 4) {
+        return Err(IonError::conflict("Windows auto-start: the auto-start server is running. Choose Stop task in Settings first.".into()));
+    }
+    Ok(BindingChange::Write)
+}
+
 #[cfg(windows)]
 pub(crate) mod windows {
     use super::*;
@@ -232,6 +268,10 @@ pub(crate) mod windows {
         /// (`query_with(.., true)`); None when not read or unreadable.
         #[serde(default)]
         engine_pids: Option<Vec<u32>>,
+        /// Task Scheduler's LastTaskResult: the launcher's exit code, or one
+        /// of the scheduler's own values (running, never run, terminated).
+        #[serde(default)]
+        last_result: Option<i64>,
         #[serde(default)]
         xml: String,
     }
@@ -363,7 +403,7 @@ $command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type 
 $principalSid=Resolve-IonPrincipalSid $definition.Principal.UserId;
 $state=[int]$task.State; $enginePids=$null;
 {instances}
-@{{exists=$true;state=$state;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;engine_pids=$enginePids;xml=$task.Xml}}|ConvertTo-Json -Compress
+@{{exists=$true;state=$state;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;engine_pids=$enginePids;last_result=[int64]$task.LastTaskResult;xml=$task.Xml}}|ConvertTo-Json -Compress
 "#
         );
         serde_json::from_slice(&powershell_timed(&script, timeout)?)
@@ -485,6 +525,15 @@ $state=[int]$task.State; $enginePids=$null;
         Ok((identity, name, info, binding))
     }
 
+    /// The launcher's failed exit code from the task's last run, while the
+    /// task is neither queued nor running.
+    fn failed_run(info: &TaskInfo) -> Option<i32> {
+        if !info.exists || matches!(info.state, 2 | 4) {
+            return None;
+        }
+        info.last_result.and_then(crate::launcher::failed_exit_code)
+    }
+
     pub(crate) async fn status(root: &DataRoot) -> IonResult<AutostartStatus> {
         let root = root.clone();
         let (identity, name, info, binding) = blocking(move || snapshot(&root)).await?;
@@ -513,6 +562,7 @@ $state=[int]$task.State; $enginePids=$null;
             conflict: None,
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
             recovery: false,
+            failed_exit_code: failed_run(&info),
         })
     }
 
@@ -531,18 +581,21 @@ $state=[int]$task.State; $enginePids=$null;
             .ok_or_else(|| IonError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Ion.".into()))
     }
 
-    fn install_binding(root: &DataRoot, preset: &Preset) -> IonResult<String> {
+    /// Writes the task and its binding for `preset`. With `must_exist`, a
+    /// missing task is left missing and `Ok(None)` returned.
+    fn install_binding(
+        root: &DataRoot,
+        preset: &Preset,
+        must_exist: bool,
+    ) -> IonResult<Option<String>> {
         let (identity, name, before, previous_binding) = snapshot(root)?;
-        if before.exists {
-            if !previous_binding
-                .as_ref()
-                .is_some_and(|binding| owned(&before, binding, &identity))
-            {
-                return Err(IonError::conflict("Windows auto-start: a task with Ion's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
-            }
-            if matches!(before.state, 2 | 4) {
-                return Err(IonError::conflict("Windows auto-start: stop the existing auto-start server before changing its binding.".into()));
-            }
+        let owned_before = previous_binding
+            .as_ref()
+            .is_some_and(|binding| owned(&before, binding, &identity));
+        if super::binding_change(before.exists, owned_before, before.state, must_exist)?
+            == super::BindingChange::NotInstalled
+        {
+            return Ok(None);
         }
         let executable = std::env::current_exe().map_err(|e| IonError::internal(format!("Cannot resolve the running Ion executable: {e}. Reopen the installed app and try again.")))?;
         if !executable.is_absolute() || !executable.is_file() {
@@ -616,7 +669,7 @@ $state=[int]$task.State; $enginePids=$null;
             return Err(error);
         }
         let _ = fs::remove_file(&staging);
-        Ok(name)
+        Ok(Some(name))
     }
 
     pub(crate) async fn install(state: &AppState) -> IonResult<AutostartInstall> {
@@ -634,7 +687,11 @@ $state=[int]$task.State; $enginePids=$null;
         .map_err(|_| internal_problem("bind check timed out; no task was changed"))??;
         let preset_name = preset.name.clone();
         let root = state.data_root.clone();
-        let name = blocking(move || install_binding(&root, &preset)).await?;
+        let name = blocking(move || {
+            install_binding(&root, &preset, false)?
+                .ok_or_else(|| internal_problem("the task was not written"))
+        })
+        .await?;
         let mut note = crate::commands::settings::INSTALLED_NOTE.to_owned();
         let autostart = match status(&state.data_root).await {
             Ok(status) => status,
@@ -652,6 +709,7 @@ $state=[int]$task.State; $enginePids=$null;
                     conflict: None,
                     file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
                     recovery: false,
+                    failed_exit_code: None,
                 }
             }
         };
@@ -663,13 +721,15 @@ $state=[int]$task.State; $enginePids=$null;
 
     /// Rewrites the task and its binding with today's definition for
     /// `preset`. Never starts it; refused while it runs, like any rebinding.
-    pub(crate) async fn rebind(state: &AppState, preset: &Preset) -> IonResult<()> {
+    /// False, with nothing changed, when no task is registered, even if a
+    /// binding file outlived it: a re-bind never installs auto-start.
+    pub(crate) async fn rebind(state: &AppState, preset: &Preset) -> IonResult<bool> {
         let _mutation = MUTATION.lock().await;
         let root = state.data_root.clone();
         let preset = preset.clone();
-        blocking(move || install_binding(&root, &preset))
+        blocking(move || install_binding(&root, &preset, true))
             .await
-            .map(|_| ())
+            .map(|name| name.is_some())
     }
 
     fn end_and_wait(name: &str, binding: &Binding, identity: &Identity) -> IonResult<()> {
@@ -897,11 +957,43 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 user_id: resolved.account_sid,
                 action_count: 1,
                 engine_pids: None,
+                last_result: None,
                 xml: String::new(),
             };
             assert!(owned(&info, &binding, &identity));
             info.user_id = resolved.other_sid;
             assert!(!owned(&info, &binding, &identity));
+        }
+
+        #[test]
+        fn a_failed_last_run_is_read_from_the_scheduler_answer() {
+            let info = |json: &str| serde_json::from_str::<TaskInfo>(json).unwrap();
+            // Ready (3) after the launcher exited 1: recovery used up, or off.
+            assert_eq!(
+                failed_run(&info(r#"{"exists":true,"state":3,"last_result":1}"#)),
+                Some(1)
+            );
+            assert_eq!(
+                failed_run(&info(r#"{"exists":true,"state":3,"last_result":6}"#)),
+                Some(6)
+            );
+            // A normal stop, never run (0x41303), terminated by /end (0x41306).
+            for last in [0, 267011, 267014] {
+                let json = format!(r#"{{"exists":true,"state":3,"last_result":{last}}}"#);
+                assert_eq!(failed_run(&info(&json)), None, "{last}");
+            }
+            // Queued or running: the last run is not the current state.
+            assert_eq!(
+                failed_run(&info(r#"{"exists":true,"state":4,"last_result":1}"#)),
+                None
+            );
+            assert_eq!(
+                failed_run(&info(r#"{"exists":true,"state":2,"last_result":1}"#)),
+                None
+            );
+            // An older answer without the field, and no task.
+            assert_eq!(failed_run(&info(r#"{"exists":true,"state":3}"#)), None);
+            assert_eq!(failed_run(&info(r#"{"exists":false}"#)), None);
         }
 
         #[test]
@@ -925,6 +1017,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 user_id: identity.sid.clone(),
                 action_count: 1,
                 engine_pids: None,
+                last_result: None,
                 xml: String::new(),
             };
             assert!(owned(&info, &binding, &identity));
@@ -1132,6 +1225,37 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_rebind_never_registers_a_task_that_is_not_there() {
+        // A binding file can outlive its task (deleted in Task Scheduler,
+        // or an uninstall that kept autostart.json): a re-bind changes nothing.
+        assert_eq!(
+            binding_change(false, false, 0, true).unwrap(),
+            BindingChange::NotInstalled
+        );
+        // Install creates the task when it is missing.
+        assert_eq!(
+            binding_change(false, false, 0, false).unwrap(),
+            BindingChange::Write
+        );
+        // An owned, idle task is rewritten either way.
+        for must_exist in [false, true] {
+            assert_eq!(
+                binding_change(true, true, 3, must_exist).unwrap(),
+                BindingChange::Write
+            );
+        }
+        // An unowned task, and an owned one that is queued or running, are refused.
+        for must_exist in [false, true] {
+            assert!(binding_change(true, false, 3, must_exist).is_err());
+            for state in [2, 4] {
+                let error = binding_change(true, true, state, must_exist).unwrap_err();
+                assert!(error.detail().contains("Stop task"), "{}", error.detail());
+            }
+        }
+    }
+
     #[test]
     fn task_xml_has_all_logon_lifetime_settings_and_no_model_arguments() {
         let text = xml(

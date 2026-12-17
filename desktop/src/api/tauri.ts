@@ -594,6 +594,9 @@ export interface AutostartStatus {
   file_wait_secs: number | null;
   /** The launcher restarts a crashed server; false when not installed. */
   recovery: boolean;
+  /** Scheduled task and LaunchAgent: the launcher's exit code (1 to 7) when it is not running
+   *  and its last run failed, e.g. after recovery used up its restarts. systemd uses `unit`. */
+  failed_exit_code: number | null;
 }
 
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */

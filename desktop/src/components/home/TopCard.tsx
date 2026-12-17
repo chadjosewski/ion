@@ -286,6 +286,17 @@ function ChatControls({ running, onCopyKey, busy }: { running: RunningServer; on
 }
 
 /** Home's top card, pure: the configuration Start will launch, or the running server. */
+/** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
+ *  why an installed auto-start still launches the previous default. */
+export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element {
+  return (
+    <div role="status" className="space-y-1">
+      <p className="text-xs text-zinc-400">Auto-Start Default Saved</p>
+      {note && <p className="text-xs text-orange-400">{note}</p>}
+    </div>
+  );
+}
+
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, view, decision, canStart, format, badge, options, optionsOpen, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
@@ -553,7 +564,7 @@ export function TopCardContainer(props: {
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   const [stopNote, setStopNote] = useState<string | null>(null);
-  const [defaultNote, setDefaultNote] = useState<string | null>(null);
+  const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
@@ -962,7 +973,7 @@ export function TopCardContainer(props: {
     setDefaultNote(null);
     try {
       const saved = await api.setDefaultPreset(presetId);
-      setDefaultNote(["Auto-Start Default Saved", saved.note].filter(Boolean).join(" "));
+      setDefaultNote({ note: saved.note });
       onSaved();
     } catch (e) {
       setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
@@ -1062,7 +1073,7 @@ export function TopCardContainer(props: {
     >
       {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
       {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}
-      {defaultNote && <p role="status" className="text-xs text-zinc-400">{defaultNote}</p>}
+      {defaultNote && <DefaultSavedNote note={defaultNote.note} />}
       {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
       {exitShown?.kind === "failed" && (
         <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">

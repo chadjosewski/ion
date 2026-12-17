@@ -456,6 +456,12 @@ pub struct AutostartStatus {
     /// The launcher restarts a crashed server (`launcher::recovery_enabled`);
     /// false when not installed. Filled in by the auto-start commands.
     pub recovery: bool,
+    /// Scheduled task and LaunchAgent: the launcher's exit code when it is
+    /// not running and its last run failed (`launcher::failed_exit_code`),
+    /// for example after recovery used up its restarts. None when it runs,
+    /// never ran, stopped normally or the scheduler could not say. systemd
+    /// reports a failed run through `unit`.
+    pub failed_exit_code: Option<i32>,
 }
 
 /// Note shown after auto-start registers. Installing never starts a server.
@@ -1631,6 +1637,7 @@ pub async fn set_autostart_recovery(state: AppState, enabled: bool) -> IonResult
                 .ok_or_else(missing)
         })
         .await?;
+        // False only when no job is registered; nothing to rewrite then.
         rebind_autostart_impl(&state, &preset).await?;
     }
     let root = state.data_root.clone();
@@ -1771,7 +1778,10 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn rebind_autostart_impl(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
+pub(crate) async fn rebind_autostart_impl(
+    state: &AppState,
+    preset: &presets::Preset,
+) -> IonResult<bool> {
     crate::unix_autostart::rebind(state, preset).await
 }
 
@@ -2152,7 +2162,10 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(windows)]
-pub(crate) async fn rebind_autostart_impl(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
+pub(crate) async fn rebind_autostart_impl(
+    state: &AppState,
+    preset: &presets::Preset,
+) -> IonResult<bool> {
     crate::task::windows::rebind(state, preset).await
 }
 
@@ -2176,6 +2189,7 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         conflict: None,
         file_wait_secs: None,
         recovery: false,
+        failed_exit_code: None,
     })
 }
 
@@ -2195,7 +2209,10 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub(crate) async fn rebind_autostart_impl(_state: &AppState, _preset: &presets::Preset) -> IonResult<()> {
+pub(crate) async fn rebind_autostart_impl(
+    _state: &AppState,
+    _preset: &presets::Preset,
+) -> IonResult<bool> {
     Err(IonError::validation(
         "Auto-start is not supported on this platform. Start the server from Home.".into(),
     ))
@@ -2347,6 +2364,7 @@ mod tests {
             conflict: None,
             file_wait_secs: None,
             recovery: false,
+            failed_exit_code: None,
         };
         let v = serde_json::to_value(super::refused_install(
             crate::launch_policy::Decision::refuse("No."),

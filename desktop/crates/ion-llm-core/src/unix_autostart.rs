@@ -39,6 +39,42 @@ fn registration_commands(platform: Platform) -> Vec<Vec<&'static str>> {
     }
 }
 
+/// What a re-bind does with the native job before it replaces the pair.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+enum RebindStep {
+    /// The server runs: nothing is changed under it.
+    Refuse,
+    /// launchd keeps the arguments it loaded, so a loaded job whose launcher
+    /// has exited is unloaded first (this starts nothing; the new plist
+    /// loads at the next sign-in).
+    UnloadThenReplace,
+    Replace,
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn rebind_step(platform: Platform, exists: bool, running: bool) -> RebindStep {
+    match (platform, exists, running) {
+        (_, _, true) => RebindStep::Refuse,
+        (Platform::Macos, true, false) => RebindStep::UnloadThenReplace,
+        _ => RebindStep::Replace,
+    }
+}
+
+/// The `last exit code` that `launchctl print` reports for the job; None
+/// when it never exited, or the text has no single numeric answer.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn launchd_last_exit(details: &str) -> Option<i64> {
+    let mut codes = details
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("last exit code = "));
+    let code = codes.next()?;
+    if codes.next().is_some() {
+        return None;
+    }
+    code.trim().parse().ok()
+}
+
 fn xml(value: &str) -> IonResult<String> {
     if value.chars().any(char::is_control) {
         return Err(IonError::validation(
@@ -569,6 +605,12 @@ mod runtime {
             conflict: native.and_then(|native| native.conflict.clone()),
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
             recovery: false,
+            // macOS: the loaded job's last launcher exit, while it is not
+            // running. Linux reports a failed run through the unit state.
+            failed_exit_code: native
+                .filter(|native| platform() == Platform::Macos && native.exists && !native.running)
+                .and_then(|native| launchd_last_exit(&native.details))
+                .and_then(crate::launcher::failed_exit_code),
         })
     }
 
@@ -759,20 +801,26 @@ mod runtime {
 
     /// Rewrites the owned definition and binding with today's definition for
     /// `preset`, keeping the bound executable; Linux then registers the unit
-    /// again. Never starts it, and is refused while it runs.
-    pub(crate) async fn rebind(state: &AppState, preset: &presets::Preset) -> IonResult<()> {
+    /// again. Never starts it, and is refused while it runs. False, with
+    /// nothing changed, when auto-start is not installed.
+    pub(crate) async fn rebind(state: &AppState, preset: &presets::Preset) -> IonResult<bool> {
         let _mutation = MUTATION.lock().await;
         let root = &state.data_root;
         let (before, native) = snapshot(root).await?;
-        let before = before.ok_or_else(|| {
-            IonError::not_found(
-                "Auto-start is not installed. Install it before changing it.".into(),
-            )
-        })?;
-        if native.running {
-            return Err(IonError::conflict(
-                "Stop the auto-start server before changing its service.".into(),
-            ));
+        // Not installed: a re-bind never installs auto-start.
+        let Some(before) = before else {
+            return Ok(false);
+        };
+        match rebind_step(platform(), native.exists, native.running) {
+            RebindStep::Refuse => {
+                return Err(IonError::conflict(
+                    "The auto-start server is running. Choose Stop service in Settings first."
+                        .into(),
+                ))
+            }
+            // Boots the idle job out and verifies it is gone.
+            RebindStep::UnloadThenReplace => stop_locked(root).await?,
+            RebindStep::Replace => {}
         }
         let binding = Binding {
             definition: definition(platform(), &before.executable, &preset.id)?,
@@ -796,7 +844,7 @@ mod runtime {
         for command in registration_commands(platform()) {
             manager_ok(&command).await?;
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn save_new(root: &DataRoot, binding: Binding) -> IonResult<Binding> {
@@ -935,7 +983,7 @@ mod runtime {
         let root = &state.data_root;
         let (before, native) = snapshot(root).await?;
         if let Some(binding) = before.as_ref() {
-            return Ok(AutostartInstall::Installed { autostart: make_status(Some(binding), Some(&native))?, note: Some("Already installed. Remove this owned service before changing its bound preset or executable, then install again.".into()) });
+            return Ok(AutostartInstall::Installed { autostart: make_status(Some(binding), Some(&native))?, note: Some("Already installed. To serve the current default preset, choose Re-bind to default; to change the executable, Remove it and install again.".into()) });
         }
         if let Some(conflict) = native.conflict.clone().filter(|_| !confirm_conflict) {
             return Ok(AutostartInstall::ConfirmConflict {
@@ -1243,6 +1291,53 @@ pub(crate) use runtime::{native_restarts, serving};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebind_unloads_an_idle_launch_agent_first() {
+        // launchd keeps the arguments it loaded: a job loaded at sign-in
+        // whose launcher has exited must be unloaded before its plist changes,
+        // or the job and its binding disagree until the next sign-in.
+        assert_eq!(
+            rebind_step(Platform::Macos, true, false),
+            RebindStep::UnloadThenReplace
+        );
+        assert_eq!(
+            rebind_step(Platform::Macos, false, false),
+            RebindStep::Replace
+        );
+        // systemd reads the new unit at daemon-reload.
+        assert_eq!(
+            rebind_step(Platform::Linux, true, false),
+            RebindStep::Replace
+        );
+        assert_eq!(
+            rebind_step(Platform::Linux, false, false),
+            RebindStep::Replace
+        );
+        // A running server is never changed under it.
+        for platform in [Platform::Linux, Platform::Macos] {
+            for exists in [false, true] {
+                assert_eq!(rebind_step(platform, exists, true), RebindStep::Refuse);
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_exit_code_comes_from_launchd_print() {
+        let print = "gui/501/com.ion-llm.app = {\n\tactive count = 0\n\tpath = /Users/a/Library/LaunchAgents/com.ion-llm.app.plist\n\tstate = not running\n\truns = 1\n\tlast exit code = 6\n}\n";
+        assert_eq!(launchd_last_exit(print), Some(6));
+        assert_eq!(launchd_last_exit("\tlast exit code = 0\n"), Some(0));
+        assert_eq!(
+            launchd_last_exit("\tlast exit code = (never exited)\n"),
+            None
+        );
+        assert_eq!(launchd_last_exit("\tstate = running\n\tpid = 42\n"), None);
+        // Two answers are no answer.
+        assert_eq!(
+            launchd_last_exit("\tlast exit code = 1\n\tlast exit code = 2\n"),
+            None
+        );
+    }
 
     #[test]
     fn registering_never_starts_the_server() {

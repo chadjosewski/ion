@@ -192,7 +192,10 @@ service binds the installed Ion executable and that preset's ID. Editing the
 bound preset takes effect on its next start. Choosing a new sign-in default
 re-binds an installed service; if the re-bind cannot happen, for example
 because the service is running, the default is saved and auto-start keeps
-launching the previous default. To move the executable, remove the owned
+launching the previous default; stop the service, then choose **Re-bind to
+default** in Settings' warning. On macOS a re-bind first unloads a LaunchAgent
+that is loaded but no longer running, because launchd keeps the arguments it
+loaded; the new plist loads at the next sign-in. To move the executable, remove the owned
 service and install it again. Linux AppImage
 temporary mounts are not persistent executable locations.
 
@@ -250,9 +253,14 @@ restarts 60 seconds apart, and the count resets after 600 seconds of running.
 Stop, invalid configuration, refused binding, uncertain engine cleanup, a
 refusal before start (exit 6) and a stop by policy (exit 7) prevent restarts;
 any other engine exit is reported as exit 1 and restarted within the bounded
-policy. A service or task installed by v0.1.0 keeps its scheduler restart rule
-and is shown with recovery on; changing the setting rewrites the definition and
-is refused while the service is running, so stop it first.
+policy. A Windows task or Linux unit installed by v0.1.0 keeps its scheduler
+restart rule and is shown with recovery on; the launcher then serves once and
+leaves restarts to the scheduler. On Windows, whether Task Scheduler honours
+that rule after a non-zero exit is unverified. Changing the setting rewrites
+the definition and is refused while the service is running, so stop it first.
+When recovery has used up its restarts the launcher logs that it stopped; the
+Windows and macOS badge then reads **failed (exit N)**, and Linux shows the
+unit as failed.
 
 Linux llama.cpp receives a generated owner-only engine key unless an explicit
 user authentication option is present. Existing invalid or unsafe key files are

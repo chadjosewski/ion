@@ -242,8 +242,9 @@ on Home. Set one up before installing:
 Install registers the service only. The server first starts at your next
 sign-in, and again at every sign-in after that. Choosing a different sign-in
 default re-binds an installed service to it; if the service is running, the
-default is saved and auto-start keeps launching the previous default until
-you stop it and choose the default again.
+default is saved and auto-start keeps launching the previous default. Settings
+then warns that the service is bound to another preset: choose **Stop
+service**, then **Re-bind to default** in that warning.
 
 **Restart the server after a crash** is off for a new install. When on, the
 launcher restarts a crashed server at most 3 times, 60 seconds apart, and
@@ -362,8 +363,9 @@ on Home. Set one up before installing:
 Install registers the service only. The server first starts at your next
 sign-in, and again at every sign-in after that. Choosing a different sign-in
 default re-binds an installed service to it; if the service is running, the
-default is saved and auto-start keeps launching the previous default until
-you stop it and choose the default again.
+default is saved and auto-start keeps launching the previous default. Settings
+then warns that the service is bound to another preset: choose **Stop
+service**, then **Re-bind to default** in that warning.
 
 **Restart the server after a crash** is off for a new install. When on, the
 launcher restarts a crashed server at most 3 times, 60 seconds apart, and

@@ -16,15 +16,22 @@ All notable changes to Ion are recorded here. The format follows
   running, and never after exit codes 0, 2, 4, 5, 6 or 7.
 - Choosing a new sign-in default re-binds an installed auto-start. If it
   cannot, for example while the server runs, the default is saved and a note
-  says auto-start still launches the previous default.
+  says auto-start still launches the previous default; Settings' warning then
+  offers **Re-bind to default**. A re-bind never registers a task or service
+  that is not installed.
+- On Windows and macOS, the auto-start badge reads **failed (exit N)** when
+  the launcher's last run failed and it is not running, for example after
+  recovery used up its restarts. The launcher logs when recovery stops.
 
 ### Added
 
 - Settings → Auto-start has **Restart the server after a crash**
-  (`autostart_recovery`). It is off for a new install. A v0.1.0 install whose
-  scheduler still restarts is shown with it on and keeps working; changing the
-  setting rewrites the task or unit and is refused while the auto-start server
-  runs, so stop it first.
+  (`autostart_recovery`). It is off for a new install. A v0.1.0 task or unit
+  still asks its scheduler to restart it and is shown with recovery on; it
+  keeps working. Whether the Windows Task Scheduler honours that restart after
+  a non-zero exit is unverified; turning the setting off and on once moves it
+  to the launcher's recovery. Changing the setting rewrites the task or unit
+  and is refused while the auto-start server runs, so stop it first.
 
 ## [0.1.0] - 2026-12-13
 
