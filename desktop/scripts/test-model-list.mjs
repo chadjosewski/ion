@@ -47,7 +47,7 @@ const all = html();
 assert.match(rowHtml(all, "model:/m/a.gguf"), /✓ fits · context 32,768/);
 assert.match(rowHtml(all, "model:/m/c.gguf"), /◐ tight · context 8,192/);
 assert.match(rowHtml(all, "model:/m/b.gguf"), /○ not measured yet[\s\S]*Measure/);
-assert.match(rowHtml(all, "model:/m/d.gguf"), /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Try again/);
+assert.match(rowHtml(all, "model:/m/d.gguf"), /Couldn(?:'|&#x27;)t check: Still checking\.[\s\S]*Check fit/);
 assert.match(rowHtml(all, "model:/m/e.gguf"), /checking fit…/);
 assert.match(rowHtml(all, "model:/m/g.gguf"), /rechecking/);
 // The recheck label has its own fixed slot on every row, so showing it never moves the row's text or controls.
@@ -91,7 +91,7 @@ assert.equal(setupBanner([v("setup", { text: "a" }), v("setup", { text: "b" })],
 assert.equal(setupBanner([v("fits")], null, true), null);
 // a setup row the banner does not cover shows its own text
 const lone = html({ views: { ...views, "setup:p1": v("setup", { text: "port taken" }) }, setupBanner: null });
-assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Try again/);
+assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Check fit/);
 assert.doesNotMatch(rowHtml(lone, "setup:p1"), />Check again</);
 // an unrecognised server's port is a setup problem: one banner, no "if you switch"
 const port = "127.0.0.1:8080 is already in use by another program. Stop that program or choose another port. If it is Ion's own auto-start task, stop it in Settings.";
@@ -214,9 +214,9 @@ assert.match(source, /<MeasurePanel text=\{view\.text\} \/>/, "the panel shows t
 // The card retries its own row. The shared banner retries all affected rows.
 rowTree(record, "model:/m/a.gguf").props.onClick();
 assert.deepEqual(calls.splice(0), [["select", "model:/m/a.gguf"]]);
-assert.equal(click(rowTree(record, "model:/m/d.gguf"), "Try again"), true);
+assert.equal(click(rowTree(record, "model:/m/d.gguf"), "Check fit"), true);
 assert.deepEqual(calls.splice(0), [["recheck", "model:/m/d.gguf"]]);
-assert.equal(click(rowTree({ ...record, views: { ...views, "setup:p1": v("setup", { text: "port taken" }) } }, "setup:p1"), "Try again"), true);
+assert.equal(click(rowTree({ ...record, views: { ...views, "setup:p1": v("setup", { text: "port taken" }) } }, "setup:p1"), "Check fit"), true);
 assert.deepEqual(calls.splice(0), [["recheck", "setup:p1"]]);
 const bannerButton = elements(ModelListView(props({ ...record, views: setupViews, setupBanner: "llama-server not found" }))).find((el) => el.type === "button" && textOf(el) === "Check again");
 bannerButton.props.onClick({ stopPropagation() {} });
@@ -228,7 +228,7 @@ assert.ok(warning, "the full warning is available inline");
 assert.equal(warning.props.tabIndex, 0, "keyboard users can scroll the full warning");
 assert.match(warning.props.className, /text-(?:orange|yellow|amber)-/);
 assert.match(warning.props.className, /whitespace-nowrap/);
-const retry = warningNodes.find((el) => el.type === "button" && textOf(el) === "Try again");
+const retry = warningNodes.find((el) => el.type === "button" && textOf(el) === "Check fit");
 assert.ok(retry && !retry.props.disabled, "a failed check has an enabled retry button");
 assert.match(retry.props.className, /text-(?:sky|blue)-/);
 function primaryButtons(card) {
@@ -238,10 +238,10 @@ function primaryButtons(card) {
 }
 function checkActions(card, kind, retryDisabled) {
   const buttons = primaryButtons(card);
-  const labels = kind === "setup" ? ["Edit", "Try again", "Delete"] : ["Try again", "Delete"];
+  const labels = kind === "setup" ? ["Edit", "Check fit", "Delete"] : ["Check fit", "Delete"];
   assert.deepEqual(buttons.map(textOf), labels, "primary action labels and order stay stable");
   assert.equal(Boolean(buttons.at(-2).props.disabled), retryDisabled);
-  assert.equal(elements(card).filter((el) => el.type === "button" && textOf(el) === "Try again").length, 1);
+  assert.equal(elements(card).filter((el) => el.type === "button" && textOf(el) === "Check fit").length, 1);
   return buttons;
 }
 for (const item of [rows[0], rows[1]]) {
@@ -250,7 +250,7 @@ for (const item of [rows[0], rows[1]]) {
     const disabled = kind === "checking" || kind === "no_info";
     checkActions(card, item.kind, disabled);
     if (!disabled) {
-      assert.equal(click(card, "Try again"), true, "retry leaves the selection alone");
+      assert.equal(click(card, "Check fit"), true, "retry leaves the selection alone");
       assert.deepEqual(calls.splice(0), [["recheck", item.id]]);
     }
   }

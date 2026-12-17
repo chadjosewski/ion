@@ -215,7 +215,7 @@ function CardActions({ onEdit, onRetry, retryTitle, onDelete, onCancel, deleteKe
             className={`${ACTION_BUTTON} border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700`}>Edit</button>
         )}
         <button type="button" onClick={act(onRetry)} disabled={Boolean(retryTitle)} title={retryTitle}
-          className={`${ACTION_BUTTON} border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20`}>Try again</button>
+          className={`${ACTION_BUTTON} border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20`}>Check fit</button>
         <button type="button" onClick={act(onDelete)} disabled={armed || deleteLocked || checking || deleting}
           title={checking ? "Checking use..." : deleting ? "Deleting..." : undefined} aria-busy={checking || deleting}
           className={`${ACTION_BUTTON} border-zinc-700 bg-zinc-800 text-rose-400 hover:bg-zinc-700`}>Delete</button>
