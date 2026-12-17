@@ -2844,7 +2844,7 @@ mod tests {
         ] {
             assert!(is_local_host(host), "{host}");
         }
-        for host in ["192.168.1.20", "10.0.0.5", "studio.local", "[fe80::1]"] {
+        for host in ["192.0.2.20", "10.0.0.5", "studio.local", "[fe80::1]"] {
             assert!(!is_local_host(host), "{host}");
         }
     }
@@ -2860,11 +2860,7 @@ mod tests {
         assert_eq!(autostart_peer("localhost", 9090, Some(v4)), None);
         assert_eq!(autostart_peer("remote.example", 8080, Some(v4)), None);
         assert_eq!(
-            autostart_peer(
-                "localhost",
-                8080,
-                Some("192.168.0.55:8080".parse().unwrap())
-            ),
+            autostart_peer("localhost", 8080, Some("192.0.2.55:8080".parse().unwrap())),
             None
         );
         assert_eq!(

@@ -55,7 +55,7 @@ Ported the Windows-Nvidia batch file architecture (5 files: llama-manager.bat, c
 - Fix: inlined the vswhere + vcvars64 logic directly in setup.bat
 
 **4. Git safe directory error**
-- C:\llama.cpp owned by BUILTIN\Administrators, user running as LANDSHARK\cjose
+- C:\llama.cpp owned by BUILTIN\Administrators, not by the account running setup.bat
 - Fix: setup.bat auto-adds safe.directory via `git config --global --add`
 
 **5. Stale cmake build cache**
