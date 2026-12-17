@@ -195,7 +195,8 @@ because the service is running, the default is saved and auto-start keeps
 launching the previous default; stop the service, then choose **Re-bind to
 default** in Settings' warning. On macOS a re-bind first unloads a LaunchAgent
 that is loaded but no longer running, because launchd keeps the arguments it
-loaded; the new plist loads at the next sign-in. To move the executable, remove the owned
+loaded; the new plist loads at the next sign-in (implemented, not yet run on
+macOS). To move the executable, remove the owned
 service and install it again. Linux AppImage
 temporary mounts are not persistent executable locations.
 
@@ -259,8 +260,10 @@ leaves restarts to the scheduler. On Windows, whether Task Scheduler honours
 that rule after a non-zero exit is unverified. Changing the setting rewrites
 the definition and is refused while the service is running, so stop it first.
 When recovery has used up its restarts the launcher logs that it stopped; the
-Windows and macOS badge then reads **failed (exit N)**, and Linux shows the
-unit as failed.
+Windows and macOS badge then reads **failed (exit N)**, from Task Scheduler's
+last run result or launchd's last exit code, and Linux shows the unit as
+failed. The Windows and macOS badges are implemented but unverified until
+native acceptance.
 
 Linux llama.cpp receives a generated owner-only engine key unless an explicit
 user authentication option is present. Existing invalid or unsafe key files are

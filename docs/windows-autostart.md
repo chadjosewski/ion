@@ -101,7 +101,8 @@ last run ended with one of the launcher's failure codes (1 to 7, Task
 Scheduler's last run result), the badge reads **failed (exit N)**, for
 example after recovery used up its restarts or a launch was refused. A normal
 stop, a task that never ran and one ended by **Stop task** read **not
-running**. Internally, `task_running` is separate
+running**. That Ion's own task reports the launcher's exit code as its last
+run result is implemented but unverified until native acceptance. Internally, `task_running` is separate
 from `loaded`: Windows keeps `loaded` false because scheduler state cannot
 prove that an HTTP listener belongs to this launcher or is ready. An endpoint
 response alone is not proof of task ownership.

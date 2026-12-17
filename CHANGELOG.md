@@ -21,7 +21,10 @@ All notable changes to Ion are recorded here. The format follows
   that is not installed.
 - On Windows and macOS, the auto-start badge reads **failed (exit N)** when
   the launcher's last run failed and it is not running, for example after
-  recovery used up its restarts. The launcher logs when recovery stops.
+  recovery used up its restarts. The launcher logs when recovery stops. The
+  badge and the macOS re-bind (which first unloads an idle LaunchAgent) are
+  implemented and unit-tested; native acceptance on Windows and macOS is
+  pending.
 
 ### Added
 
