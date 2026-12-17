@@ -1679,16 +1679,25 @@ fn log_files_are_owner_only() {
 fn opening_the_daily_log_keeps_the_appenders_retention() {
     // The appender keeps MAX_LOG_FILES files when it creates the day's file;
     // Ion creating that file first must not keep one fewer.
-    let dir = TempDir::new("log-retention");
-    let today = Utc::now().date_naive();
-    for days in (1..=20).rev() {
-        fs::write(
-            daily_path(dir.path(), today - chrono::Days::new(days)),
-            b"old",
-        )
-        .unwrap();
+    // The appender reads its own clock: an attempt that crosses UTC midnight
+    // may open the next day's file, so it is repeated.
+    for _ in 0..3 {
+        let dir = TempDir::new("log-retention");
+        let today = Utc::now().date_naive();
+        for days in (1..=20).rev() {
+            fs::write(
+                daily_path(dir.path(), today - chrono::Days::new(days)),
+                b"old",
+            )
+            .unwrap();
+        }
+        drop(open_daily_appender(dir.path(), today).unwrap());
+        if Utc::now().date_naive() != today {
+            continue;
+        }
+        assert_eq!(daily_files(dir.path()).len(), MAX_LOG_FILES);
+        assert!(daily_path(dir.path(), today).is_file());
+        return;
     }
-    drop(open_daily_appender(dir.path(), today).unwrap());
-    assert_eq!(daily_files(dir.path()).len(), MAX_LOG_FILES);
-    assert!(daily_path(dir.path(), today).is_file());
+    panic!("the UTC day changed during every attempt");
 }
