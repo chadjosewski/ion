@@ -3496,6 +3496,10 @@ mod tests {
         assert!(refuse_serving_model(&path, &ion, &external).is_err());
         bootstrap[3] = "print('mlx_lm.server')".into();
         assert!(!is_server_process("python", &bootstrap));
+        // An engine the v0.1.0 bootstrap started still blocks deleting its model.
+        bootstrap[3] = crate::process::MLX_BOOTSTRAP_V0_1_0.into();
+        assert!(is_server_process("python", &bootstrap));
+        assert_eq!(model_arg(&bootstrap), Some(path.as_str()));
     }
 
     #[tokio::test]

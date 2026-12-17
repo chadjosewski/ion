@@ -33,6 +33,9 @@ fn not_created(error: std::io::Error) -> std::io::Error {
 }
 
 const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
+/// The exact bootstrap Ion v0.1.0 ran (`runpy.run_module("mlx_lm.server")`).
+/// An engine it started, from an older launcher or app, can outlive an upgrade.
+pub(crate) const MLX_BOOTSTRAP_V0_1_0: &str = include_str!("process/macos_parent_watch_v0_1_0.py");
 
 /// Model deletion also protects MLX launched by Ion's same-process bootstrap.
 /// Match the real argument shape, never a substring in arbitrary Python code.
@@ -41,7 +44,7 @@ pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
     cmd.get(offset..offset + 4).is_some_and(|args| {
         args[0] == "-u"
             && args[1] == "-c"
-            && args[2] == MLX_BOOTSTRAP
+            && (args[2] == MLX_BOOTSTRAP || args[2] == MLX_BOOTSTRAP_V0_1_0)
             && args[3].parse::<u32>().is_ok_and(|pid| pid > 1)
     })
 }
@@ -145,6 +148,29 @@ pub(crate) mod macos {
         assert!(!super::is_mlx_bootstrap(&misplaced));
         command[3] = "print('mlx_lm.server')".into();
         assert!(!super::is_mlx_bootstrap(&command));
+    }
+
+    #[test]
+    fn the_v0_1_0_bootstrap_is_still_recognised() {
+        let old = super::MLX_BOOTSTRAP_V0_1_0;
+        // .gitattributes keeps it LF, byte for byte as v0.1.0 passed it.
+        assert!(!old.contains('\r'));
+        assert!(old.contains("runpy.run_module(\"mlx_lm.server\""));
+        assert_ne!(old, super::MLX_BOOTSTRAP);
+        let command = [
+            "/venv/bin/python3",
+            "-u",
+            "-c",
+            old,
+            "4242",
+            "--model",
+            "/m/dir",
+        ]
+        .map(String::from);
+        assert!(super::is_mlx_bootstrap(&command));
+        let mut edited = command.clone();
+        edited[3] = old.replacen("mlx_lm.server", "mlx_lm.other", 1);
+        assert!(!super::is_mlx_bootstrap(&edited));
     }
 }
 
