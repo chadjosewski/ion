@@ -803,6 +803,17 @@ $state=[int]$task.State; $enginePids=$null;
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart.json"]
             );
+            // An existing install keeps a never-set recovery choice: nothing is written.
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(crate::commands::settings::record_new_install_recovery(
+                    &state,
+                ))
+                .unwrap();
+            assert_eq!(
+                crate::paths::root_tests::files(dir.path()),
+                ["local/autostart.json"]
+            );
         }
 
         #[test]
