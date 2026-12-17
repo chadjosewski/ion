@@ -1279,7 +1279,7 @@ mod tests {
             ),
             setup_port_taken(
                 "127.0.0.1:8080",
-                "127.0.0.1:8080 is already in use, probably by another app.",
+                "127.0.0.1:8080 is already in use by another program.",
             ),
         ] {
             assert!(

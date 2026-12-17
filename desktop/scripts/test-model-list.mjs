@@ -94,7 +94,7 @@ const lone = html({ views: { ...views, "setup:p1": v("setup", { text: "port take
 assert.match(rowHtml(lone, "setup:p1"), /Setup problem: port taken[\s\S]*Try again/);
 assert.doesNotMatch(rowHtml(lone, "setup:p1"), />Check again</);
 // an unrecognised server's port is a setup problem: one banner, no "if you switch"
-const port = "127.0.0.1:8080 is already in use, probably by Ion's sign-in task or another app.";
+const port = "127.0.0.1:8080 is already in use by another program. Stop that program or choose another port. If it is Ion's own auto-start task, stop it in Settings.";
 const signIn = html({ views: { ...views, "model:/m/a.gguf": v("setup", { text: port }), "setup:p1": v("setup", { text: port }) }, setupBanner: port, runningRowId: null, switching: false });
 assert.equal(signIn.split("already in use").length - 1, 1);
 assert.match(rowHtml(signIn, "model:/m/c.gguf"), /◐ tight · context 8,192/, "rows on other ports show their fit");
