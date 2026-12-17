@@ -381,7 +381,8 @@ fn gpu_summary(gpus: &[DrmGpu]) -> Option<String> {
     )
 }
 
-/// Read every DRM card once. Connector and render-node entries are not GPUs.
+/// Read every DRM card once. Connector and render-node entries are not GPUs,
+/// nor are cards without a PCI vendor id (DisplayLink's evdi, simpledrm).
 /// Canonical device paths identify duplicates; Vulkan adds names/type only
 /// when the device's PCI ids match rather than assigning another GPU's name.
 #[cfg(target_os = "linux")]
@@ -425,20 +426,19 @@ fn read_drm_gpus_at(root: &std::path::Path, devices: &[vulkan::VulkanDevice]) ->
             if !device.is_dir() || !seen.insert(device.clone()) {
                 return None;
             }
-            let vendor = read(device.join("vendor")).and_then(|s| vulkan::parse_hex(s.trim()));
+            // A real GPU is a PCI device with a vendor id. Virtual display cards
+            // (DisplayLink's evdi, simpledrm) are platform devices without one.
+            let vendor = read(device.join("vendor")).and_then(|s| vulkan::parse_hex(s.trim()))?;
             let device_id = read(device.join("device")).and_then(|s| vulkan::parse_hex(s.trim()));
-            let matched = match (vendor, device_id) {
-                (Some(v), Some(d)) => vulkan::find_device(devices, v, d),
-                _ => None,
-            };
+            let matched = device_id.and_then(|d| vulkan::find_device(devices, vendor, d));
             let name = read(device.join("product_name"))
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .or_else(|| matched.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
                 .unwrap_or_else(|| match vendor {
-                    Some(0x1002) => "AMD GPU".into(),
-                    Some(0x10de) => "NVIDIA GPU".into(),
-                    Some(0x8086) => "Intel GPU".into(),
+                    0x1002 => "AMD GPU".into(),
+                    0x10de => "NVIDIA GPU".into(),
+                    0x8086 => "Intel GPU".into(),
                     _ => "Unknown GPU".into(),
                 });
             Some(DrmGpu {
@@ -935,6 +935,28 @@ mod tests {
         );
         assert_eq!((figures.total_gb, figures.used_gb), (32, 4));
         assert!(gpu_summary(&gpus).unwrap().contains("NVIDIA GPU"));
+    }
+
+    #[test]
+    fn drm_inventory_skips_virtual_display_cards_without_a_pci_vendor() {
+        use crate::commands::models::test_dirs::TempDir;
+        use std::fs;
+        let root = TempDir::new("drm-evdi");
+        let apu = root.path().join("card1").join("device");
+        fs::create_dir_all(&apu).unwrap();
+        fs::write(apu.join("vendor"), "0x1002").unwrap();
+        fs::write(apu.join("device"), "0x1586").unwrap();
+        // DisplayLink's evdi cards are platform devices: no PCI vendor or device id.
+        for card in ["card2", "card3", "card4", "card5"] {
+            let evdi = root.path().join(card).join("device");
+            fs::create_dir_all(&evdi).unwrap();
+            fs::write(evdi.join("modalias"), "platform:evdi").unwrap();
+            fs::write(evdi.join("uevent"), "DRIVER=evdi\n").unwrap();
+        }
+        let gpus = read_drm_gpus_at(root.path(), &parse_summary(STRIX_HALO_SUMMARY));
+        assert_eq!(gpus.iter().map(|gpu| gpu.index).collect::<Vec<_>>(), [1]);
+        assert!(gpus[0].name.as_deref().unwrap().contains("8060S"));
+        assert!(!gpu_summary(&gpus).unwrap().contains("Unknown GPU"));
     }
 
     #[cfg(unix)]
