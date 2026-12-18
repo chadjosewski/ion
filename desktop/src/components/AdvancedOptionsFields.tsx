@@ -73,8 +73,11 @@ export type AdvancedFieldsProps = Props;
 
 type Details = Awaited<ReturnType<typeof api.getAdvancedDetails>>;
 
-const generationKeys = new Set<Key>(groups.find(group => group.title === "Generation")!.fields.map(field => field.key));
-const placementKeys = new Set<Key>(["devices", "tensor_split", "main_gpu"]);
+/** The Runtime and Generation fields' labels, in the order their tabs show them. */
+export const ADVANCED_LABELS: readonly (readonly [Key, string])[] = groups.flatMap(group => group.fields.map(field => [field.key, field.label] as const));
+
+export const generationKeys: ReadonlySet<Key> = new Set<Key>(groups.find(group => group.title === "Generation")!.fields.map(field => field.key));
+export const placementKeys: ReadonlySet<Key> = new Set<Key>(["devices", "tensor_split", "main_gpu"]);
 /** Whether `key` belongs to the shown group; with no group, to any. Runtime includes placement. */
 const inGroup = (title: string | null, key: Key) => title === null
   || (title === "Generation" ? generationKeys.has(key) : title === "Placement" ? placementKeys.has(key) : !generationKeys.has(key));

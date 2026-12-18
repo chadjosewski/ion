@@ -18,7 +18,7 @@ task from a development build binds it to that development executable.
 
 1. Configure accessible model and engine locations in **Settings → Paths**.
    Run Doctor and verify the intended saved setup starts from Home.
-2. Save it with **Save Preset** on Home's top card. In **Your models**,
+2. Save it with **Save as preset…** on Home's server panel. In **Your models**,
    click **Edit** on the preset, then **Set as sign-in default** in **Options**. A non-loopback
    host needs explicit confirmation for its current value and engine
    authentication before it can be used by autostart.

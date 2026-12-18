@@ -32,7 +32,8 @@ it("reads the engine's options once, on the first field tab opened, and keeps dr
   document.body.append(container);
   const root = createRoot(container);
   const open = async (label: string) => {
-    const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === label)!;
+    // A tab holding an invalid value shows a "!" after its label.
+    const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent?.replace(/!$/, "") === label)!;
     await act(async () => { tab.click(); });
   };
   try {
@@ -56,6 +57,11 @@ it("reads the engine's options once, on the first field tab opened, and keeps dr
     });
     await open("Basics");
     expect(split().closest("[hidden]")).not.toBeNull();
+    // The invalid value on the hidden tab is named, and its tab marked: Start and the saves say why they wait.
+    const placementTab = [...container.querySelectorAll('[role="tab"]')].find(button => button.textContent?.startsWith("Placement"))!;
+    expect(placementTab.getAttribute("aria-label")).toBe("Placement (invalid value)");
+    expect(placementTab.textContent).toBe("Placement!");
+    expect(container.querySelector('[data-notice="invalid"]')?.textContent).toBe("Start and saving wait for a valid value: Tensor split weights (Placement)");
     await open("Placement");
     expect(split().value).toBe("1, x");
     expect(capabilities).toHaveBeenCalledTimes(1);

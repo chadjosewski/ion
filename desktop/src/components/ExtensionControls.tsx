@@ -24,6 +24,9 @@ interface ViewProps {
   /** For a place with a fixed height (Home's Fit check): one row of controls at a time, with a
    *  picker naming which of how many show, and each text held to a line or two. */
   bounded?: boolean;
+  /** The `onValidity` names of the controls whose values are invalid: a bounded view's picker marks
+   *  the row holding one. */
+  invalid?: ReadonlySet<string>;
 }
 
 /** How many controls a bounded view shows at a time: one row of three. */
@@ -117,9 +120,14 @@ function NumberControl({ id, name, min, max, value, placeholder, describedBy, ma
   );
 }
 
+/** A control's name in `onValidity`. */
+function controlName(extensionId: string, key: string): string {
+  return `ext:${extensionId}/${key}`;
+}
+
 function Control({ id, extensionId, control, value, onValue, onValidity, disabled, mark, tone }: ControlProps) {
   const { kind } = control;
-  const name = `ext:${extensionId}/${control.key}`;
+  const name = controlName(extensionId, control.key);
   const help = control.help ? `${id}-help` : undefined;
   const placeholder = control.default == null ? undefined : String(control.default);
   // The integer and number fields show a finding themselves; the other kinds show it here.
@@ -236,7 +244,7 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
  *  Renders nothing without groups. `bounded`: one row of a group's controls at a time; the rows not
  *  shown stay mounted, hidden, so what was typed in them and their validity stay, and the picker
  *  marks a row that holds a launch check finding. */
-export function ExtensionControlsView({ groups, values, onChange, onValidity, disabled, marks, tone = "error", bounded = false }: ViewProps) {
+export function ExtensionControlsView({ groups, values, onChange, onValidity, disabled, marks, tone = "error", bounded = false, invalid }: ViewProps) {
   const [chosen, setChosen] = useState(0);
   if (groups.length === 0) return null;
   const markOf = (group: ControlGroup, control: ControlDescriptor) => marks?.[`extensions/${group.extension_id}/${control.key}`];
@@ -279,7 +287,9 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
     const option = (row: (typeof rows)[number]): string => {
       const last = row.first + row.controls.length;
       const range = row.controls.length === 0 ? "no controls" : row.controls.length === 1 ? `Control ${last} of ${row.group.controls.length}` : `Controls ${row.first + 1}–${last} of ${row.group.controls.length}`;
-      return `${range}: ${row.group.extension_id}${row.controls.some((control) => markOf(row.group, control)) ? " · marked" : ""}`;
+      const marked = row.controls.some((control) => markOf(row.group, control)) ? " · marked" : "";
+      const bad = row.controls.some((control) => invalid?.has(controlName(row.group.extension_id, control.key))) ? " · invalid value" : "";
+      return `${range}: ${row.group.extension_id}${marked}${bad}`;
     };
     return (
       <div data-control-rows className="min-w-0 space-y-1">

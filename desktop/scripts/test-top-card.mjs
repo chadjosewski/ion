@@ -63,7 +63,7 @@ const card = { kind: "config", rowId: "setup:p1", config: cfg, label: "Last used
 const view = (kind, extra = {}) => ({ kind, text: "", context: 32768, rechecking: false, pending: false, checkedAt: null, ...extra });
 const fields = { basics: createElement("div", null, "BASICS"), runtime: createElement("div", null, "RUNTIME"), generation: createElement("div", null, "GENERATION"), placement: createElement("div", null, "PLACEMENT") };
 const props = (extra = {}) => ({ card, kind: "preset", view: view("fits"), decision: null, canStart: true, format: "GGUF", badge: null, fields, tab: "basics", onTab() {}, menu: [], running: null, switchCheck: null, stopping: null, previous: null,
-  onStart() {}, onStop() {}, onRecheck() {}, onAction() {}, onStartPrevious() {}, onSaveSetup() {}, onCopyKey() {}, onClearSelection() {}, ...extra });
+  onStart() {}, onStop() {}, onRecheck() {}, onAction() {}, onStartPrevious() {}, onUpdate() {}, onCreate() {}, onCopyKey() {}, onClearSelection() {}, ...extra });
 const html = (extra) => renderToStaticMarkup(createElement(TopCardView, props(extra)));
 const startButton = (markup) => markup.match(/<button[^>]*>(?:Start server|Switch to this|Checking…|Switching…)<\/button>/)?.[0] ?? null;
 // The server panel: a kind label, the fit line, then tabs; Live only while the panel shows the running server.
@@ -79,6 +79,19 @@ assert.match(html(), />PRESET</, "a setup row's panel says PRESET");
 const modelCard = { ...card, rowId: "model:/m/a.gguf", setupName: null };
 assert.match(html({ card: modelCard, kind: "model" }), />MODEL</, "a model row's panel says MODEL");
 assert.doesNotMatch(html({ card: modelCard, kind: "model" }), />PRESET</);
+// Saving names where it goes: a preset's Save to "name" and Save as new…, a model's Save as preset…
+{ const coding = html({ card: { ...card, setupName: "coding-32k" } });
+  assert.match(coding, /<button[^>]*>Save to &quot;coding-32k&quot;<\/button>/);
+  assert.match(coding, /<button[^>]*>Save as new…<\/button>/);
+  assert.doesNotMatch(coding, /Save as preset…/);
+  const modelSaves = html({ card: modelCard, kind: "model" });
+  assert.match(modelSaves, /<button[^>]*>Save as preset…<\/button>/);
+  assert.doesNotMatch(modelSaves, /Save to |Save as new…/);
+  assert.doesNotMatch(html({ canSave: false }), /<button(?![^>]*disabled)[^>]*>Save (?:to|as)/, "an invalid field or a refusal disables every save");
+  // the unsaved changes, on one line of the header
+  assert.match(html({ unsaved: ["Context size", "Temperature"] }), /<span data-unsaved[^>]*><span[^>]*title="2 unsaved changes: Context size, Temperature"[^>]*text-orange-300[^>]*>2 unsaved changes: Context size, Temperature<\/span><\/span>/);
+  assert.match(html({ unsaved: ["Context size"] }), />1 unsaved change: Context size</);
+  assert.doesNotMatch(html({ unsaved: [] }), /unsaved/); }
 assert.doesNotMatch(html(), /<details/, "no collapsible sections");
 assert.match(html(), /BASICS/);
 assert.doesNotMatch(html(), /RUNTIME|GENERATION|PLACEMENT/, "a tab's content mounts when it first opens");
@@ -95,6 +108,23 @@ assert.match(html({ card: { kind: "running", owner: "managed", rowId: "setup:p1"
 assert.doesNotMatch(html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed }), /role="tablist"/, "no live content, no tabs");
 assert.match(html({ running: managed }), /<button[^>]*>Switch to this<\/button>/);
 assert.doesNotMatch(html({ running: managed }), /Start server/);
+// a value invalid in a hidden panel or control row marks the picker option that holds it
+{ const controlsFit = html({ tab: "fit", controls: createElement("div", null, "CONTROLS"), controlsInvalid: true, restart: createElement("div", null, "RESTART") });
+  assert.match(controlsFit, /<option value="1">Panel 2 of 2: Launch policy controls · invalid value<\/option>/);
+  const { ExtensionControlsView: Controls } = await load("src/components/ExtensionControls.tsx");
+  const many = [{ extension_id: "example.policy", problem: null, controls: ["a", "b", "c", "d"].map((key) => ({ key, label: key, help: "", kind: { type: "integer", min: 0, max: 9 }, default: null, restart: "next_request", provenance: null })) }];
+  const rows = renderToStaticMarkup(createElement(Controls, { bounded: true, groups: many, values: {}, onChange() {}, onValidity() {}, invalid: new Set(["ext:example.policy/d"]) }));
+  assert.match(rows, /<option value="0" selected="">Controls 1–3 of 4: example\.policy<\/option><option value="1">Control 4 of 4: example\.policy · invalid value<\/option>/);
+  // a long preset name is cut short on its button, and whole in its title
+  assert.match(html({ card: { ...card, setupName: "a very long preset name for coding" } }), /<button type="button" title="Save to &quot;a very long preset name for coding&quot;"[^>]*max-w-\[10rem\] truncate[^>]*>/); }
+// the running row's tabs stay editable: its fields and Fit check beside Live, and its save buttons beside Open chat, Copy API key and Stop
+{ const editable = html({ card: { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" }, running: managed, tab: "basics", live: "LIVE",
+    unsaved: ["Context size"] });
+  assert.match(editable, />Live<[\s\S]*>Basics<[\s\S]*>Fit check</);
+  assert.match(editable, /BASICS/);
+  assert.match(editable, /Open chat[\s\S]*Copy API key[\s\S]*>Stop<\/button>[\s\S]*>Save to &quot;Long context&quot;<\/button>[\s\S]*>Save as new…<\/button>/);
+  assert.match(editable, />1 unsaved change: Context size</);
+  assert.doesNotMatch(editable, /Start server|Switch to this/); }
 const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
 assert.doesNotMatch(external, />Stop<|Copy API key/, "a server Ion does not manage has no Stop and no Copy");
 assert.doesNotMatch(read("../src/components/home/TopCard.tsx"), /overflow-(?:y-|x-)?(?:auto|scroll)/, "the server panel never scrolls");
@@ -224,7 +254,7 @@ const pressable = (q) => {
   renderToStaticMarkup(createElement(Probe));
   return captured;
 };
-for (const [press, command] of [[(p) => p.onStart(), "start_server"], [(p) => p.onSaveSetup("Plain"), "create_preset"]]) {
+for (const [press, command] of [[(p) => p.onStart(), "start_server"], [(p) => p.onCreate("Plain"), "create_preset"]]) {
   const steps = [];
   const q = { ...queue("r1", "r1"), hold: (on) => steps.push(["hold", on]), recheck: (id) => steps.push(["recheck", id]) };
   globalThis.fixtureInvoke = async (name) => { steps.push([name]); return name === command ? { status: "refused", decision: later } : null; };
@@ -409,9 +439,45 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   await action.props.onClick();
   assert.match(cardStore.getState().startOutcome.error, /Could not set the auto-start default.*Preset was removed/);
   assert.deepEqual(calls, []);
-  assert.equal(findAction({ card: { ...card, rowId: "model:/m/a.gguf", setupName: null } }), undefined);
   setStore({ presets: [] });
   assert.equal(findAction(), undefined);
+  resetStore();
+}
+// A model row's Set as auto-start default saves the panel's configuration as a preset named after the model file, then
+// makes that preset the default; the confirmation is the same fixed text.
+{
+  const calls = [];
+  setStore({ presets: [], defaultPresetId: null, pathsBusy: false });
+  const modelRow = { ...card, rowId: "model:/m/a.gguf", setupName: null, config: { ...cfg, ctx_size: 4096 } };
+  const action = pressWith(queue("r1", "r1"), { card: modelRow, onSaved: () => calls.push("reload") })
+    .fields.basics.props.children.find((child) => child?.props?.children === "Set as auto-start default");
+  assert.ok(action, "a model row offers it too");
+  globalThis.fixtureInvoke = async (name, args) => { calls.push([name, args]); return name === "create_preset" ? { ...cfg, id: "p9", name: args.name, created_at: 1 } : { rebound: false, note: null }; };
+  await action.props.onClick();
+  await until(() => calls.includes("reload"));
+  assert.deepEqual(calls.map((c) => (Array.isArray(c) ? c[0] : c)), ["create_preset", "set_default_preset", "reload"]);
+  assert.deepEqual([calls[0][1].name, calls[0][1].modelPath, calls[0][1].ctxSize], ["a · auto-start", "/m/a.gguf", 4096]);
+  assert.deepEqual(calls[1][1], { id: "p9" });
+  const { defaultSavedNotice, autoStartName } = await load("src/components/home/TopCard.tsx");
+  assert.equal(defaultSavedNotice(null).text, "Auto-Start Default Saved", "the set-default success text, exactly");
+  assert.equal(autoStartName("/m/Qwen3-8B.Q4_K_M.gguf"), "Qwen3-8B.Q4_K_M · auto-start");
+  assert.equal(autoStartName("/models/mlx-community/Qwen3.5-4B-4bit"), "Qwen3.5-4B-4bit · auto-start", "an MLX model directory keeps its dots");
+  resetStore();
+}
+// Save to "name" always updates the selected preset; Save as new… always creates one, whatever its name
+{
+  resetStore();
+  const calls = [];
+  globalThis.fixtureInvoke = async (name, args) => { calls.push([name, args]); return { ...cfg, id: "p1", name: args.name, created_at: 1 }; };
+  const p = pressWith(queue("r1", "r1"), { onSaved: () => calls.push("reload") });
+  p.onUpdate();
+  await until(() => calls.includes("reload"));
+  assert.deepEqual([calls[0][0], calls[0][1].id, calls[0][1].name], ["update_preset", "p1", "Long context"]);
+  calls.splice(0);
+  pressWith(queue("r1", "r1"), { onSaved: () => calls.push("reload") }).onCreate("Long context");
+  await until(() => calls.includes("reload"));
+  assert.deepEqual([calls[0][0], calls[0][1].name], ["create_preset", "Long context"], "the same name makes a new preset");
+  assert.doesNotMatch(cardSource, /trimmed === card\.setupName/, "no name-matching rule");
   resetStore();
 }
 // Measure this model opens its text in Fit check
@@ -531,11 +597,27 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.deepEqual(outcomeAfterSelect(refusedOnly, "model:/m/b.gguf"), noOutcome);
   assert.equal(outcomeAfterSelect(noOutcome, "model:/m/b.gguf"), noOutcome);
   const homeSource = read("../src/pages/Home.tsx");
-  assert.match(homeSource, /const onSelect = \(id: string\) => \{\s*selectRowOutcome\(id\);/);
-  assert.match(homeSource, /const onClearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/);
+  assert.match(homeSource, /const selectRow = \(id: string\) => \{\s*selectRowOutcome\(id\);/);
+  assert.match(homeSource, /const clearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/);
+  // a click on another row, Back to the running server and Edit first wait on unsaved changes, before anything changes
+  assert.match(homeSource, /const onSelect = \(id: string\) => leave\(\{ id, edit: false \}\);\s*const onClearSelection = \(\) => leave\(\{ id: null, edit: false \}\);\s*const onEdit = \(id: string\) => leave\(\{ id, edit: true \}\);/);
+  const { leaveWaits } = await load("src/pages/Home.tsx");
+  const changed = { rowId: "setup:p1", changes: ["Context size"] };
+  assert.equal(leaveWaits({ id: "model:/m/b.gguf", edit: false }, "setup:p1", changed), true);
+  assert.equal(leaveWaits({ id: null, edit: false }, "setup:p1", changed), true, "Back to the running server drops the edits too");
+  assert.equal(leaveWaits({ id: "setup:p1", edit: true }, "setup:p1", changed), false, "the same row keeps them");
+  assert.equal(leaveWaits({ id: "model:/m/b.gguf", edit: false }, "setup:p1", { ...changed, changes: [] }), false);
+  assert.equal(leaveWaits({ id: "model:/m/b.gguf", edit: false }, "setup:p1", { ...changed, rowId: "setup:p2" }), false, "changes another row reported are not the shown row's");
+  // the running row's panel edits that row's configuration, which the queue checks as "top" (for the restart preview)
+  const { withRunningConfig, queueEntries } = await load("src/pages/Home.tsx");
+  const homeRows = [{ id: "setup:p1", kind: "setup", model: { name: "a.gguf", path: "/m/a.gguf", size_bytes: 1 }, preset: { id: "p1", name: "Long context" }, config: cfg, isDefault: false }];
+  const runningRow = withRunningConfig({ kind: "running", owner: "managed", rowId: "setup:p1" }, homeRows);
+  assert.deepEqual(runningRow, { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" });
+  assert.deepEqual(queueEntries(runningRow, homeRows, false), [{ id: "top", config: cfg }]);
+  assert.deepEqual(withRunningConfig({ kind: "running", owner: "autostart", rowId: null }, homeRows), { kind: "running", owner: "autostart", rowId: null }, "no row, Live only");
   // the server panel's tab is kept per card: a new card opens on Basics, the running server on Live; Edit opens Basics
   assert.match(homeSource, /const tab: ServerTab = panelTab\?\.panel === panel \? panelTab\.tab : card\.kind === "running" \? "live" : "basics";/);
-  assert.match(homeSource, /const onEdit = \(id: string\) => \{[^}]*setPanelTab\(\{ panel: `config:\$\{id\}`, tab: "basics" \}\);/);
+  assert.match(homeSource, /const editRow = \(id: string\) => \{[^}]*setPanelTab\(\{ panel: `config:\$\{id\}`, tab: "basics" \}\);/);
   assert.match(homeSource, /<TopCardContainer[\s\S]*?tab=\{tab\}[\s\S]*?onTab=\{\(next\) => setPanelTab\(\{ panel, tab: next \}\)\}[\s\S]*?menu=\{\[\]\}/);
   // the offer a refused switch leaves names the Start's row, so selecting that row again keeps it
   const offerOnly = { ...noOutcome, rowId: "setup:p1", previous: { config: cfg, presetId: null, decision: null } };

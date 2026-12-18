@@ -203,7 +203,8 @@ await api.updatePreset("p1", "P", stored.model_path, stored.host, stored.port, p
 assert.deepEqual(calls.at(-1).args.extensions, stored.extensions, "an edit sends the stored values back");
 // A setup row's Edit opens that setup, as saved, in the top card's Options.
 assert.match(read("../src/lib/homeModel.ts"), /kind: "setup", model, preset: p, config: presetConfig\(p\)/);
-assert.match(read("../src/pages/Home.tsx"), /const onEdit = \(id: string\) => \{\s*onSelect\(id\);\s*setOptionsFor\(id\);/);
+assert.match(read("../src/pages/Home.tsx"), /const editRow = \(id: string\) => \{\s*selectRow\(id\);\s*setOptionsFor\(id\);/);
+assert.match(read("../src/pages/Home.tsx"), /const onEdit = \(id: string\) => leave\(\{ id, edit: true \}\);/, "Edit waits on unsaved changes like any other click");
 assert.match(topCard, /const decision: LaunchCheck \| null = saveRefused \? refusal!\.decision : startRefused \? null : check;/,
   "a refused save outranks the live check; a refused Start shows under its own heading, never as the check");
 // A Start that fails stays on the card with its reason; a refusal is shown as a decision.

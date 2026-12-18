@@ -46,7 +46,7 @@ type ViewProps = ComponentProps<typeof TopCardView>;
 const props = (extra: Partial<ViewProps> = {}): ViewProps => ({
   card: { kind: "config", rowId: "setup:p1", config: cfg, label: "Last used", setupName: "Long context" }, kind: "preset", view: view("fits"), decision: null,
   canStart: true, format: "GGUF", badge: null, fields, tab: "basics", onTab() {}, menu: [], running: null, switchCheck: null, stopping: null, previous: null,
-  onStart() {}, onStop() {}, onRecheck() {}, onAction() {}, onStartPrevious() {}, onSaveSetup() {}, onCopyKey() {}, onClearSelection() {}, ...extra,
+  onStart() {}, onStop() {}, onRecheck() {}, onAction() {}, onStartPrevious() {}, onUpdate() {}, onCreate() {}, onCopyKey() {}, onClearSelection() {}, ...extra,
 });
 
 const note = (id: string, rank: number, extra: Partial<Notice> = {}): Notice => ({ id, rank, label: id, text: `${id} text.`, tone: "text-zinc-400", ...extra });

@@ -1,7 +1,9 @@
 import { useId, type JSX, type KeyboardEvent, type ReactNode } from "react";
 
+/** `mark`: why a tab wants attention, such as an invalid value on it. The tab shows a "!" after its
+ *  label and says the reason in its name. */
 export function Tabs<T extends string>({ tabs, active, onChange, children }: {
-  tabs: { id: T; label: string }[];
+  tabs: { id: T; label: string; mark?: string }[];
   active: T;
   onChange(id: T): void;
   children: ReactNode;
@@ -29,10 +31,12 @@ export function Tabs<T extends string>({ tabs, active, onChange, children }: {
           return (
             <button key={tab.id} id={`${base}-tab-${tab.id}`} type="button" role="tab"
               aria-selected={selected} aria-controls={`${base}-panel`} tabIndex={selected ? 0 : -1}
+              aria-label={tab.mark ? `${tab.label} (${tab.mark})` : undefined} title={tab.mark}
               onClick={() => onChange(tab.id)}
               className={`-mb-px border-b-2 px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
                 selected ? "border-sky-500 text-sky-300" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}>
               {tab.label}
+              {tab.mark && <span aria-hidden className="ml-1 font-semibold text-rose-400">!</span>}
             </button>
           );
         })}

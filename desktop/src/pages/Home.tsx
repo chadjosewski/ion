@@ -47,9 +47,39 @@ const EMPTY_STORE: PresetStore = { presets: [], default_id: null, last_used: nul
  *  policy provider checks launches, every row whose model file is there. A running card has no
  *  configuration to check; a row on a missing or incomplete file shows that file's reason instead. */
 export function queueEntries(card: TopCard, rows: HomeRow[], checksLaunches: boolean): { id: string; config: ServerConfig }[] {
-  const entries: { id: string; config: ServerConfig }[] = card.kind === "config" ? [{ id: "top", config: card.config }] : [];
+  const top = cardConfig(card);
+  const entries: { id: string; config: ServerConfig }[] = top ? [{ id: "top", config: top }] : [];
   if (checksLaunches) for (const row of rows) if (!row.model?.incomplete) entries.push({ id: row.id, config: row.config });
   return entries;
+}
+
+/** The configuration the top card edits: a selected row's, or the running row's once Home gave the
+ *  running card one (`withRunningConfig`). */
+function cardConfig(card: TopCard): ServerConfig | null {
+  return card.kind === "config" ? card.config : card.kind === "running" ? card.config ?? null : null;
+}
+
+/** The row whose configuration the top card edits, or null when it edits none. */
+export function cardRow(card: TopCard): string | null {
+  return cardConfig(card) !== null && card.kind !== "empty" ? card.rowId : null;
+}
+
+/** The running card with its row's configuration and preset name, so its tabs can edit them; any
+ *  other card as it is. A running server Home matched to no row keeps Live only. */
+export function withRunningConfig(card: TopCard, rows: HomeRow[]): TopCard {
+  if (card.kind !== "running" || card.rowId === null) return card;
+  const row = rows.find((r) => r.id === card.rowId);
+  return row ? { ...card, config: row.config, setupName: row.preset?.name ?? null } : card;
+}
+
+/** Where a click takes the panel: a row (with its Basics open, for Edit), or back to the running
+ *  server (`id` null). */
+export interface Leave { id: string | null; edit: boolean }
+
+/** Whether a click to `to` waits on the panel's unsaved changes: they are on the row the panel
+ *  shows, and the click leaves that row. */
+export function leaveWaits(to: Leave, shownRow: string | null, unsaved: { rowId: string; changes: string[] } | null): boolean {
+  return shownRow !== null && to.id !== shownRow && unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
 }
 
 /** Whether Home's checks are previews of a switch: only while a server Home can switch from runs. */
@@ -299,6 +329,13 @@ export function Home(): JSX.Element {
   const [selected, setSelected] = useState<string | null>(() => restoredSelection(useAppStore.getState().startOutcome));
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
   const [optionsFor, setOptionsFor] = useState<string | null>(null);
+  // The unsaved changes the top card reports for the row it shows, and a click waiting on them.
+  const [unsaved, setUnsaved] = useState<{ rowId: string; changes: string[] } | null>(null);
+  const unsavedRef = useRef(unsaved);
+  unsavedRef.current = unsaved;
+  const [pendingSelect, setPendingSelect] = useState<(Leave & { from: string }) | null>(null);
+  const pendingRef = useRef(pendingSelect);
+  pendingRef.current = pendingSelect;
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -325,8 +362,12 @@ export function Home(): JSX.Element {
   }, [pathsRevision]);
 
   const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
-  const shown = topCard(rows, store, server, status, selected, signIn, selected !== null && optionsFor === selected);
-  const card: TopCard = shown.kind === "config" && edited?.rowId === shown.rowId ? { ...shown, config: edited.config } : shown;
+  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn, selected !== null && optionsFor === selected), rows);
+  const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
+    ? { ...shown, config: edited.config } : shown;
+  const shownRow = cardRow(card);
+  // What the shown row has saved: the unsaved changes are counted from it.
+  const savedConfig = rows.find((r) => r.id === shownRow)?.config ?? null;
   const target = switchTarget(server, signIn);
   const signInPreset = signIn ? store.presets.find((p) => p.id === signIn.preset_id) : undefined;
   const signInConfig = signInPreset ? presetConfig(signInPreset) : null;
@@ -396,29 +437,50 @@ export function Home(): JSX.Element {
 
   const onConfigChange = (config: ServerConfig) => {
     const current = cardRef.current;
-    if (current.kind !== "config" || queue === null) return;
+    if ((current.kind !== "config" && current.kind !== "running") || cardConfig(current) === null || current.rowId === null || queue === null) return;
     queue.setConfigs(queueEntries({ ...current, config }, rowsRef.current, checksLaunches));
     setEdited({ rowId: current.rowId, config });
   };
-  const onSelect = (id: string) => {
+  const selectRow = (id: string) => {
     selectRowOutcome(id);
-    if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) {
+    if (cardRow(cardRef.current) !== id) {
       setEdited(null);
       setOptionsFor(null);
     }
     setSelected(id);
   };
-  const onClearSelection = () => {
+  const clearSelection = () => {
     selectRowOutcome("running");
     setSelected(null);
     setEdited(null);
     setOptionsFor(null);
   };
-  const onEdit = (id: string) => {
-    onSelect(id);
+  const editRow = (id: string) => {
+    selectRow(id);
     setOptionsFor(id);
     setPanelTab({ panel: `config:${id}`, tab: "basics" });
   };
+  const go = (to: Leave) => {
+    setPendingSelect(null);
+    if (to.id === null) clearSelection();
+    else if (to.edit) editRow(to.id);
+    else selectRow(to.id);
+  };
+  // A click that would drop unsaved changes waits for the panel's Save, Discard or Cancel; nothing
+  // changes before that, not even what the last Start left.
+  const leave = (to: Leave) => {
+    const from = cardRow(cardRef.current);
+    if (leaveWaits(to, from, unsavedRef.current)) setPendingSelect({ ...to, from: from! });
+    else go(to);
+  };
+  const onSelect = (id: string) => leave({ id, edit: false });
+  const onClearSelection = () => leave({ id: null, edit: false });
+  const onEdit = (id: string) => leave({ id, edit: true });
+
+  // A waiting click shows only while the row it waits on is shown and still has unsaved changes.
+  const unsavedShown = unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
+  const pendingShown = pendingSelect !== null && pendingSelect.from === shownRow && unsavedShown;
+  useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
@@ -445,7 +507,14 @@ export function Home(): JSX.Element {
                   signInConfig={signInConfig}
                   onConfigChange={onConfigChange}
                   onSaved={() => void reload()}
-                  onClearSelection={onClearSelection}
+                  onClearSelection={clearSelection}
+                  onBack={onClearSelection}
+                  saved={savedConfig}
+                  onUnsaved={(rowId, changes) => setUnsaved({ rowId, changes })}
+                  leaving={pendingShown ? {
+                    onProceed: () => { const to = pendingRef.current; if (to) go(to); },
+                    onCancel: () => setPendingSelect(null),
+                  } : null}
                   onServersChanged={() => void readSignIn()}
                   tab={tab}
                   onTab={(next) => setPanelTab({ panel, tab: next })}
@@ -461,6 +530,7 @@ export function Home(): JSX.Element {
                   queue={queue}
                   checksLaunches={checksLaunches}
                   selected={card.kind === "config" ? card.rowId : null}
+                  unsaved={shownRow !== null && shownRow.startsWith("setup:") && unsavedShown ? shownRow : null}
                   badges={setupBadges(rows, groups)}
                   topView={topView}
                   runningRowId={runningRowId}

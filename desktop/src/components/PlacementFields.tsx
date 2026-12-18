@@ -5,6 +5,9 @@ import { IntField } from "./IntField";
 import { ValueOrigin } from "./ValueOrigin";
 import { HelpTip } from "./ui/HelpTip";
 
+/** The placement fields' labels, in the order the Placement tab shows them. */
+export const PLACEMENT_LABELS = { devices: "Device placement", tensor_split: "Tensor split weights", main_gpu: "Main GPU index" } as const;
+
 const INPUT = "w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs";
 const BUTTON = "text-xs text-zinc-400 underline disabled:opacity-50";
 const RESET = "text-[11px] text-zinc-400 underline disabled:opacity-50";
@@ -98,10 +101,10 @@ export function PlacementFields({ value, onChange, onValidity, disabled, capabil
   const metadata = (key: keyof AdvancedOptions) => <p className="text-[11px] text-zinc-500">
     {supported(key) ? `Engine default: ${details[key]?.server_default ?? "unavailable"}` : "Unavailable for this engine build; support or build qualification has not been established."}
   </p>;
-  return <div role="group" aria-label="Device placement" className="space-y-3 text-xs text-zinc-400">
+  return <div role="group" aria-label={PLACEMENT_LABELS.devices} className="space-y-3 text-xs text-zinc-400">
     <div className="mb-2 flex items-center gap-1.5 text-xs text-zinc-300">
-      Device placement · machine dependent · needs restart
-      <HelpTip label="Device placement">
+      {PLACEMENT_LABELS.devices} · machine dependent · needs restart
+      <HelpTip label={PLACEMENT_LABELS.devices}>
         These are engine device names. Their order determines placement indices; operating-system GPU numbers are not interchangeable. Device discovery does not establish memory fit.
       </HelpTip>
     </div>
@@ -142,7 +145,7 @@ export function PlacementFields({ value, onChange, onValidity, disabled, capabil
         </select>
       </FieldRow>
     </div>
-    <FieldRow label="Tensor split weights" htmlFor="advanced-tensor_split" descriptionId="advanced-tensor_split-help"
+    <FieldRow label={PLACEMENT_LABELS.tensor_split} htmlFor="advanced-tensor_split" descriptionId="advanced-tensor_split-help"
       help="Comma-separated weights in the effective device order, up to 15. All zeros select automatic distribution. Select an explicit device list here or supply one through engine options; the launch check verifies the effective count."
       meta={<>{metadata("tensor_split")}{origin("tensor_split")}</>}
       reset={<button type="button" className={RESET} disabled={disabled} aria-label="Reset tensor split override" title="Reset tensor split override"
@@ -150,7 +153,7 @@ export function PlacementFields({ value, onChange, onValidity, disabled, capabil
       <TensorWeights key={resetWeights} value={value?.tensor_split} disabled={disabled || !supported("tensor_split")}
         onChange={next => change("tensor_split", next)} onValidity={onValidity} />
     </FieldRow>
-    <FieldRow label="Main GPU index" htmlFor="advanced-main_gpu" descriptionId="advanced-main_gpu-help"
+    <FieldRow label={PLACEMENT_LABELS.main_gpu} htmlFor="advanced-main_gpu" descriptionId="advanced-main_gpu-help"
       help="Index into the effective ordered engine-device list. Negative values select CPU placement in split mode none. Mode and device-count constraints are checked before launch."
       meta={<>{metadata("main_gpu")}{origin("main_gpu")}</>}
       reset={<button type="button" className={RESET} disabled={disabled} aria-label="Reset main GPU override" title="Reset main GPU override"

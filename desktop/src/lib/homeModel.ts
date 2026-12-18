@@ -28,7 +28,12 @@ export interface HomeRow {
 
 /** What Home's top card shows: a running server, a configuration Start would launch, or nothing. */
 export type TopCard =
-  | { kind: "running"; owner: "managed" | "sign_in" | "autostart" | "external"; rowId: string | null }
+  | {
+      kind: "running"; owner: "managed" | "sign_in" | "autostart" | "external"; rowId: string | null;
+      /** The running row's configuration and preset name, which Home gives the card so its tabs
+       *  can edit them; `topCard` leaves them out. */
+      config?: ServerConfig; setupName?: string | null;
+    }
   | { kind: "config"; rowId: string; config: ServerConfig; label: "Last used" | "Sign-in default" | "Selected"; setupName: string | null }
   | { kind: "empty" };
 

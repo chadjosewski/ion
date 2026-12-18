@@ -40,6 +40,7 @@ import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
+import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import { RecheckSlot } from "./RecheckSlot";
@@ -76,11 +77,12 @@ export function serverTabs(engine: "mlx" | "llamacpp", running: boolean): Server
   return running ? ["live", ...tabs] : tabs;
 }
 
-/** The tabs a card shows: a configuration's, with Live when it has live content; the running
- *  card holds no configuration, so only Live (and no tabs at all without live content). */
+/** The tabs a card shows: a configuration's, with Live when it has live content. The running card
+ *  holds its row's configuration when Home gives it one; without, only Live (and no tabs at all
+ *  without live content). */
 export function panelTabs(card: TopCard, engine: "mlx" | "llamacpp", live: boolean): ServerTab[] {
-  if (card.kind !== "config") return ["live"];
-  return serverTabs(engine, live);
+  if (card.kind === "config" || (card.kind === "running" && card.config)) return serverTabs(engine, live);
+  return ["live"];
 }
 
 /** `tab` when the card has it, else its first tab. */
@@ -133,13 +135,22 @@ export interface TopCardViewProps {
   onRecheck(): void;
   onAction(action: DecisionAction): void;
   onStartPrevious(): void;
-  onSaveSetup(name: string): void;
+  /** Save to "name": writes the panel's configuration into the selected preset. */
+  onUpdate(): void;
+  /** Save as new… or Save as preset…: a new preset named `name`. */
+  onCreate(name: string): void;
   onCopyKey(): void;
   onClearSelection(): void;
   /** Opens the Measure panel (the container renders it below the check line). */
   onMeasure?(): void;
-  /** Whether Save setup and Save Preset may run (no invalid field, no refusal that blocks a save). */
+  /** Whether the save buttons may run (no invalid field, no refusal that blocks a save). */
   canSave?: boolean;
+  /** The labels of the fields the panel changes from what is saved (`unsavedChanges`). */
+  unsaved?: string[];
+  /** The tabs holding a field whose value is invalid; `controlsInvalid`: one of the launch policy
+   *  controls is. Each is marked, so a field on a tab or panel not shown can be found. */
+  invalidTabs?: ServerTab[];
+  controlsInvalid?: boolean;
   /** A start, stop or save is under way: Stop, actions and saves wait. */
   busy?: boolean;
   /** The framing of a refusal shown below the check line, as for a refused switch preview. */
@@ -306,35 +317,59 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** Save setup (when the card holds a saved setup) and Save Preset, with its name field. */
-function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | null; canSave: boolean; onSaveSetup(name: string): void }) {
-  const [name, setName] = useState<string | null>(null);
-  if (name === null) {
+/** A secondary button in the header that holds a preset's name: cut short, whole on hover. */
+const NAMED_BUTTON = `${SECONDARY_BUTTON} max-w-[10rem] truncate`;
+
+/** The save buttons: on a preset, Save to "name" (that preset) and Save as new…; on a model, Save
+ *  as preset…. A new preset's name is asked for inline, on the same line. `compact`: one line high,
+ *  for the notice slot. */
+function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false }: {
+  kind: "model" | "preset"; name: string | null; canSave: boolean; onUpdate(): void; onCreate(name: string): void; compact?: boolean;
+}): JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null);
+  const button = compact ? COMPACT_BUTTON : SECONDARY_BUTTON;
+  if (draft === null) {
+    const label = name !== null ? `Save to "${name}"` : "";
     return (
-      <div className="flex gap-2">
-        {setupName !== null && (
-          <button type="button" onClick={() => onSaveSetup(setupName)} disabled={!canSave} className={SECONDARY_BUTTON}>
-            Save setup
-          </button>
+      <div className="flex shrink-0 items-center gap-2">
+        {kind === "preset" && name !== null && (
+          <button type="button" onClick={onUpdate} disabled={!canSave} title={label} className={compact ? `${COMPACT_BUTTON} max-w-[10rem] truncate` : NAMED_BUTTON}>{label}</button>
         )}
-        <button type="button" onClick={() => setName("")} disabled={!canSave} className={SECONDARY_BUTTON}>
-          Save Preset
+        <button type="button" onClick={() => setDraft("")} disabled={!canSave} className={button}>
+          {kind === "preset" ? "Save as new…" : "Save as preset…"}
         </button>
       </div>
     );
   }
+  const create = () => {
+    if (!canSave || draft.trim() === "") return;
+    onCreate(draft.trim());
+    setDraft(null);
+  };
   return (
-    <div className="flex gap-2">
-      <input type="text" aria-label="Preset name" placeholder="Preset name" value={name} onChange={(e) => setName(e.target.value)} autoFocus
-        className="w-36 bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs" />
-      <button type="button" disabled={!canSave || name.trim() === ""}
-        onClick={() => { onSaveSetup(name.trim()); setName(null); }}
-        className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded">
+    <div className="flex shrink-0 items-center gap-2">
+      <input type="text" aria-label="Preset name" placeholder="Preset name" value={draft} autoFocus
+        onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") create(); else if (e.key === "Escape") setDraft(null); }}
+        className={`w-36 rounded border border-zinc-800 bg-zinc-900 px-3 text-xs ${compact ? "" : "py-1.5"}`} />
+      <button type="button" disabled={!canSave || draft.trim() === ""} onClick={create}
+        className={`px-3 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${compact ? "" : "py-1.5"}`}>
         Save
       </button>
-      <button type="button" onClick={() => setName(null)} className={SECONDARY_BUTTON}>Cancel</button>
+      <button type="button" onClick={() => setDraft(null)} className={button}>Cancel</button>
     </div>
   );
+}
+
+/** "2 unsaved changes: Context size, Temperature": one line, cut short, whole on focus. */
+function UnsavedLine({ changes }: { changes: string[] }): JSX.Element | null {
+  if (changes.length === 0) return null;
+  const text = `${unsavedCount(changes.length)}: ${changes.join(", ")}`;
+  return <span data-unsaved className="flex min-w-0 shrink-[60]"><FullText text={text} className="text-[11px] text-orange-300" /></span>;
+}
+
+/** "1 unsaved change", "2 unsaved changes". */
+export function unsavedCount(n: number): string {
+  return `${n} unsaved change${n === 1 ? "" : "s"}`;
 }
 
 /** The header's chat buttons of a running llama.cpp server: Open chat, and Copy API key on a
@@ -352,12 +387,16 @@ function ChatButtons({ running, onCopyKey, busy }: { running: RunningServer; onC
 
 /** The panel's tabs: each tab's content mounts when it first opens and stays mounted, hidden,
  *  after that, so a field's draft survives a tab change and its reads happen on first open. */
-function PanelTabs({ tabs, active, onTab, content }: { tabs: ServerTab[]; active: ServerTab; onTab(tab: ServerTab): void; content(tab: ServerTab): ReactNode }) {
+function PanelTabs({ tabs, active, onTab, content, invalid = [] }: {
+  tabs: ServerTab[]; active: ServerTab; onTab(tab: ServerTab): void; content(tab: ServerTab): ReactNode;
+  /** Tabs holding a field whose value is invalid: marked. */
+  invalid?: ServerTab[];
+}) {
   const opened = useRef(new Set<ServerTab>());
   opened.current.add(active);
   return (
     <div className="min-h-0 flex-1 overflow-hidden">
-      <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id] }))} active={active} onChange={onTab}>
+      <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id], mark: invalid.includes(id) ? INVALID_MARK : undefined }))} active={active} onChange={onTab}>
         {tabs.filter((t) => opened.current.has(t)).map((t) => (
           <div key={t} hidden={t !== active} data-tab={t} className="@container relative space-y-3 pt-2">{content(t)}</div>
         ))}
@@ -387,11 +426,18 @@ export interface Notice {
   detail?: ReactNode;
 }
 
-/** The slot's order. A bind confirmation comes first: it is the question the click just made waits
- *  on, and an error kept from before that click (a stop error, an exit that could not be read) must
- *  not put its Confirm and Cancel behind the count. Then what failed, a launch policy's stop, what is
- *  under way, the offer of the previous configuration, the start's steps, and the notes. */
-export const NOTICE_RANK = { bind: 0, error: 1, exit: 2, policyStop: 3, stopping: 4, previous: 5, progress: 6, defaultSaved: 7, stopped: 8, tight: 9, admitted: 10 } as const;
+/** The slot's order. A bind confirmation and the unsaved-changes prompt come first (the bind
+ *  confirmation first, as a Save from the prompt waits on it): each is the question a click just
+ *  made waits on, and an error kept from before that click (a stop error, an exit that could not be
+ *  read) must not put their buttons behind the count. Then what failed, why
+ *  Start and the saves wait (an invalid value), a launch policy's stop, what is under way, the offer
+ *  of the previous configuration, the start's steps, and the notes. */
+export const NOTICE_RANK = {
+  bind: 0, unsaved: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, stopped: 9, tight: 10, admitted: 11,
+} as const;
+
+/** What a tab or a picker option holding an invalid value says. */
+const INVALID_MARK = "invalid value";
 
 function byRank(notices: (Notice | null | false | undefined | "")[]): Notice[] {
   return notices.filter((n): n is Notice => !!n).map((n, i) => ({ n, i })).sort((a, b) => a.n.rank - b.n.rank || a.i - b.i).map(({ n }) => n);
@@ -455,13 +501,15 @@ function NoticeList({ notices, slotId }: { notices: Notice[]; slotId: string | n
 }
 
 /** What Fit check's picker calls the launch policy extensions' controls. */
-export const CONTROLS_PANEL = "Launch policy controls";
+export const CONTROLS_PANEL = CONTROLS_LABEL;
 
 /** Fit check's panels, one at a time: the decisions, the Measure panel and the restart preview,
  *  then the launch policy controls. A picker names which of how many shows, so Fit check is as high
  *  for five panels as for one. A new first panel is the one shown. The controls stay mounted,
  *  hidden, while another panel shows, so what was typed in them and their validity stay. */
-function FitPanels({ panels, controls, controlsMarked }: { panels: { name: string; panel: ReactNode }[]; controls?: ReactNode; controlsMarked: boolean }): JSX.Element | null {
+function FitPanels({ panels, controls, controlsMarked, controlsInvalid = false }: {
+  panels: { name: string; panel: ReactNode }[]; controls?: ReactNode; controlsMarked: boolean; controlsInvalid?: boolean;
+}): JSX.Element | null {
   const [chosen, setChosen] = useState(0);
   // A new first panel is the one shown. Not by a key: that would mount the controls anew.
   const first = panels[0]?.name;
@@ -470,7 +518,7 @@ function FitPanels({ panels, controls, controlsMarked }: { panels: { name: strin
     setShownFirst(first);
     setChosen(0);
   }
-  const names = [...panels.map((p) => p.name), ...(controls != null ? [`${CONTROLS_PANEL}${controlsMarked ? " · marked" : ""}`] : [])];
+  const names = [...panels.map((p) => p.name), ...(controls != null ? [`${CONTROLS_PANEL}${controlsMarked ? " · marked" : ""}${controlsInvalid ? ` · ${INVALID_MARK}` : ""}`] : [])];
   if (names.length === 0) return null;
   const at = Math.min(chosen, names.length - 1);
   return (
@@ -519,8 +567,8 @@ export function defaultSavedNotice(note: string | null): Notice {
  *  its fields, Fit check and Live content in tabs. */
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
-    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false } = props;
+    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onClearSelection, onMeasure,
+    canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -537,16 +585,55 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     );
   }
 
+  // The configuration the panel edits: the selected row's, or the running row's when Home gives it one.
+  const config = card.kind === "config" ? card.config : card.config ?? null;
+  const setupName = card.kind === "config" ? card.setupName : card.setupName ?? null;
+  const saveActions = config !== null && (
+    <SaveActions kind={kind} name={kind === "preset" ? setupName : null} canSave={canSave && !busy} onUpdate={onUpdate} onCreate={onCreate} />
+  );
+  // Fit check's content, set below for the card's kind.
+  let fitContent: ReactNode = null;
+  const fieldContent = (t: ServerTab) => (t === "fit" ? fitContent : t === "live" ? live : fields[t]);
+  const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
+  // Fit check's panels, one at a time: the Measure panel just opened, then the card's own refusal,
+  // which carries the actions, then what earlier tries left, and the controls last. The running
+  // card shows its own stop reason, and keeps no Start's refusal or offer.
+  const panels: { name: string; panel: ReactNode }[] = [];
+  if (measure != null) panels.push({ name: "Measure this model", panel: measure });
+  if (refusalShown && decision) panels.push({ name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
+  if (card.kind === "config" && showsDecision(lastStartRefusal)) {
+    panels.push({
+      name: LAST_START_REFUSED,
+      panel: (
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
+          <DecisionPanel decision={lastStartRefusal!} onAction={refusalShown ? undefined : onAction} busy={busy} />
+        </div>
+      ),
+    });
+  }
+  if (card.kind === "config" && previous && showsDecision(previousDecision)) panels.push({ name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
+  if (card.kind === "config" && stopReason) panels.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
+  if (restart != null) panels.push({ name: RESTART_CONTEXT, panel: restart });
+
   if (card.kind === "running") {
     const owner = running?.owner ?? card.owner;
     // Ion's own server is Running only once it is ready; while it loads or stops, the header says so
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
+    const hasFit = tabs.includes("fit");
+    fitContent = hasFit && (
+      <>
+        <NoticeList notices={ownNotices} slotId={actingNotice(ownNotices, ownNotices[0])?.id ?? null} />
+        <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} controlsInvalid={controlsInvalid} />
+        {fit}
+      </>
+    );
     return (
       <section aria-label="Running server" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-3">
         <div className="flex shrink-0 items-start justify-between gap-4">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             {phase === "starting" || phase === "stopping" ? (
               <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-orange-400 font-semibold">
                 <Spinner />{phase === "starting" ? "Starting" : "Stopping"}
@@ -556,9 +643,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
                 <span className="pulse-dot" />Running
               </div>
             )}
-            <div className="flex items-center gap-2 mt-0.5">
+            <div className="flex min-w-0 items-center gap-2 mt-0.5">
               <span className="text-sm font-semibold truncate">{running?.model ?? ""}</span>
-              <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+              <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+              <UnsavedLine changes={unsaved} />
             </div>
             {running && (
               <div className="text-[11px] text-zinc-400 mt-0.5 mono">
@@ -567,11 +655,13 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
             )}
             <div className="text-[11px] text-zinc-500 mt-0.5">{OWNER_TEXT[owner]}</div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-start justify-end gap-2">
+          {/* Two rows at most beside the four lines on the left: the server's buttons, then the saves. */}
+          <div className="flex min-w-0 max-w-[70%] flex-wrap items-start justify-end gap-2">
             {ready && <ChatButtons running={running} onCopyKey={onCopyKey} busy={busy} />}
             {owner !== "external" && (
               <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
             )}
+            {saveActions}
             {actionMenu}
           </div>
         </div>
@@ -579,15 +669,14 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <p role="status" className="shrink-0 text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>
         )}
         {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
-        {ownNotices.length > 0 && <NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={false} />}
+        {ownNotices.length > 0 && <NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
         {stopReason && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
-        {live != null && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />}
+        {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />}
       </section>
     );
   }
 
   const ifSwitch = running?.owner === "managed" || running?.owner === "sign_in";
-  const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
   const startLabel = stopping ? "Switching…" : switchCheck || view.kind === "checking" ? "Checking…" : ifSwitch ? "Switch to this" : "Start server";
   const startDisabled = !canStart || stopping !== null || switchCheck !== null || busy;
   const showsRecheck = switchCheck === null && (view.pending || (view.kind !== "checking" && view.kind !== "no_info"));
@@ -612,29 +701,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     tightText && { id: "tight", rank: NOTICE_RANK.tight, label: "Tight", text: tightText, tone: "text-zinc-400" },
     ...notes.map((text, i) => ({ id: `note-${i}`, rank: NOTICE_RANK.admitted, label: `Note ${i + 1}`, text, tone: "text-zinc-400" })),
   ]);
-  // Fit check's panels, one at a time: the Measure panel just opened, then the card's own refusal,
-  // which carries the actions, then what earlier tries left, and the controls last.
-  const panels: { name: string; panel: ReactNode }[] = [];
-  if (measure != null) panels.push({ name: "Measure this model", panel: measure });
-  if (refusalShown && decision) panels.push({ name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
-  if (showsDecision(lastStartRefusal)) {
-    panels.push({
-      name: LAST_START_REFUSED,
-      panel: (
-        <div>
-          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
-          <DecisionPanel decision={lastStartRefusal!} onAction={refusalShown ? undefined : onAction} busy={busy} />
-        </div>
-      ),
-    });
-  }
-  if (previous && showsDecision(previousDecision)) panels.push({ name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
-  if (stopReason) panels.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
-  if (restart != null) panels.push({ name: RESTART_CONTEXT, panel: restart });
-  const fitContent = (
+  fitContent = (
     <>
       <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
-      <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} />
+      <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} controlsInvalid={controlsInvalid} />
       {fit}
     </>
   );
@@ -661,9 +731,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
           {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
           <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+          <UnsavedLine changes={unsaved} />
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <SaveSetup setupName={setupId(card.rowId) !== null ? card.setupName : null} canSave={canSave && !busy} onSaveSetup={onSaveSetup} />
+          {saveActions}
           {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
             <button type="button" onClick={() => onMeasure?.()} className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
               Measure this model
@@ -686,8 +757,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         )}
       </div>
       {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit onOpen={active !== "fit" ? () => onTab("fit") : undefined} />}
-      <PanelTabs tabs={tabs} active={active} onTab={onTab}
-        content={(t) => (t === "fit" ? fitContent : t === "live" ? live : fields[t])} />
+      <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />
     </section>
   );
 }
@@ -698,7 +768,18 @@ const VIEW_TICK_MS = 5000;
 
 const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 
-type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; name: string | null; revision: number };
+/** What a save writes: the selected preset (`update`), or a new preset named `name`; `asDefault`
+ *  then makes the new preset the auto-start default, `proceed` then takes the click that waited on
+ *  the unsaved changes on to its row. */
+type SaveTarget = { kind: "update"; proceed?: boolean } | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
+
+type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; save: SaveTarget | null; revision: number };
+
+/** The name `Set as auto-start default` gives the preset it makes from a model row: the model
+ *  file's name without `.gguf` (an MLX model is a folder, whose name keeps its dots). */
+export function autoStartName(modelPath: string): string {
+  return `${fileName(modelPath).replace(/\.gguf$/i, "")} · auto-start`;
+}
 
 async function clearLogBeforeLaunch(): Promise<void> {
   try {
@@ -710,8 +791,8 @@ async function clearLogBeforeLaunch(): Promise<void> {
 }
 
 /** The top card with its state: Start (a switch while a server Home
- *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
- *  Save Preset. The card's check is the queue's `"top"` entry. An Options edit is passed to
+ *  can switch from runs), the bind confirmation, refusals, the restart preview and the save
+ *  buttons. The card's check is the queue's `"top"` entry. An Options edit is passed to
  *  `onConfigChange` once no edit follows for `CHECK_DELAY_MS`; Home updates the queue's `"top"`
  *  entry there, before it renders the edited configuration back as `card.config`, and until it
  *  does the card shows Checking. `onSaved` means the preset store changed (a save, or a start
@@ -732,8 +813,19 @@ export function TopCardContainer(props: {
   menu?: MenuItem[];
   /** The launch-scope controls, when the caller has listed them already; else the card lists them. */
   groups?: ControlGroup[];
+  /** What the card's row has saved, which the unsaved changes are counted from; without it, the
+   *  configuration the card came with. */
+  saved?: ServerConfig | null;
+  /** Told the labels of the unsaved changes on the row `rowId` whenever they change. */
+  onUnsaved?(rowId: string, changes: string[]): void;
+  /** Back to the running server, which Home asks about first when changes are unsaved; without it,
+   *  `onClearSelection`, which is also how a start clears the selection. */
+  onBack?(): void;
+  /** A click on another row waits on the unsaved changes: the panel asks to save them first
+   *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). */
+  leaving?: { onProceed(): void; onCancel(): void } | null;
 }): JSX.Element {
-  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, menu = [], groups: givenGroups } = props;
+  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, menu = [], groups: givenGroups, onUnsaved, leaving = null } = props;
   const server = useAppStore((s) => s.server);
   const status = useAppStore((s) => s.serverStatus);
   const platform = useAppStore((s) => s.platform);
@@ -768,12 +860,15 @@ export function TopCardContainer(props: {
   const groups = givenGroups ?? ownGroups;
 
   // An Options edit applies while the card shows the row it was made on, and the configuration it
-  // was made from or the one last passed to onConfigChange.
-  const cardConfig = card.kind === "config" ? card.config : null;
+  // was made from or the one last passed to onConfigChange. The running card edits its row's
+  // configuration when Home gives it one.
+  const cardConfig = card.kind === "config" ? card.config : card.kind === "running" ? card.config ?? null : null;
   const cardKey = cardConfig ? stableKey(cardConfig) : "";
-  const rowId = card.kind === "config" ? card.rowId : null;
+  const rowId = card.kind === "empty" || cardConfig === null ? null : card.rowId;
+  const setupName = card.kind === "config" ? card.setupName : card.kind === "running" ? card.setupName ?? null : null;
   const presetId = rowId === null ? null : setupId(rowId);
-  const canSetDefault = useAppStore((s) => presetId !== null && s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId));
+  // A preset becomes the default as it is; a model row's configuration is saved as a preset first.
+  const canSetDefault = useAppStore((s) => presetId !== null ? s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId) : rowId !== null);
   const [edit, setEdit] = useState<{ rowId: string; from: string; config: ServerConfig } | null>(null);
   const sent = useRef<string | null>(null);
   const editApplies = edit !== null && edit.rowId === rowId && (edit.from === cardKey || sent.current === cardKey);
@@ -810,7 +905,7 @@ export function TopCardContainer(props: {
     }, CHECK_DELAY_MS);
   };
 
-  const [hasInvalid, reportValidity] = useInvalidFields();
+  const [hasInvalid, reportValidity, invalidNames] = useInvalidFields();
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const inFlight = useRef(false);
@@ -822,6 +917,8 @@ export function TopCardContainer(props: {
   const [measureOpen, setMeasureOpen] = useState(false);
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
+  // The note of a new default belongs to the row it was set on.
+  useEffect(() => { setDefaultNote(null); }, [rowId]);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
@@ -837,7 +934,7 @@ export function TopCardContainer(props: {
   const setError = (text: string | null) => patchOutcome(text === null ? { error: null } : { error: text, rowId: cardRow });
 
   const revision = queue.revision();
-  const answer = card.kind === "config" ? queue.answer("top") : null;
+  const answer = cardConfig !== null ? queue.answer("top") : null;
   const pending = queue.pending("top");
   const now = Date.now();
   // A Start's or a save's refusal shows while the configuration, paths and Settings are those it
@@ -901,7 +998,7 @@ export function TopCardContainer(props: {
   // While a server Home can switch from runs, the card's check is a replacing one: a preview of
   // the switch, which marks no Options field as an error and blocks no save.
   const target = switchTarget(server, signIn);
-  const preview = card.kind === "config" && target !== null;
+  const preview = card.kind !== "empty" && target !== null;
   // While an edit waits for its check, the answer for the previous configuration shows nothing.
   const check = answer?.error === null && !editPending ? answer.check : null;
   // A Start's refusal shows under its own heading (`lastStartRefusal`), never as the card's check.
@@ -954,6 +1051,21 @@ export function TopCardContainer(props: {
   };
 
   const startable = canStart && !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path;
+  const canSave = !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave;
+  const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
+
+  // What the panel changes from what its row has saved, told to Home so a click elsewhere can ask first.
+  const saved = props.saved ?? cardConfig;
+  const unsaved = saved && current ? unsavedChanges(saved, current) : [];
+  const unsavedKey = JSON.stringify([rowId, unsaved]);
+  const onUnsavedRef = useRef(onUnsaved);
+  onUnsavedRef.current = onUnsaved;
+  useEffect(() => {
+    const [row, changes] = JSON.parse(unsavedKey) as [string | null, string[]];
+    if (row !== null) onUnsavedRef.current?.(row, changes);
+  }, [unsavedKey]);
+  // Where each invalid value sits, so the panel can say why Start and the saves wait.
+  const invalidPlaces = [...invalidNames].map((name) => fieldPlace(name, groups));
 
   const handleStart = async (confirmed = false) => {
     if (card.kind !== "config" || current === null) return;
@@ -1012,7 +1124,7 @@ export function TopCardContainer(props: {
       const offered = (config: ServerConfig | null) => (config ? { config, presetId: previousId, decision: null } : null);
       switch (outcome.kind) {
         case "confirm":
-          setConfirmation({ action: "start", config: { ...config }, name: null, revision: st.pathsRevision });
+          setConfirmation({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
           break;
         case "started":
           started = true;
@@ -1079,7 +1191,7 @@ export function TopCardContainer(props: {
       if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
       if (outcome.kind === "confirm") {
-        setConfirmation({ action: "previous", config: { ...prev.config }, name: null, revision: st.pathsRevision });
+        setConfirmation({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
         setConfirmation(null);
         patchOutcome({ previous: { ...prev, decision: outcome.decision } });
@@ -1173,31 +1285,34 @@ export function TopCardContainer(props: {
     }
   };
 
-  const handleSave = async (name: string, confirmed = false) => {
-    if (card.kind !== "config" || current === null) return;
+  /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
+   *  default, set); false when it waits on a bind confirmation, was refused or failed. */
+  const writePreset = async (target: SaveTarget, confirmed = false): Promise<boolean> => {
+    if (current === null || rowId === null) return false;
     const st = useAppStore.getState();
-    if (st.pathsBusy || savingRef.current) return;
-    if (confirmed && currentConfirmation?.action !== "save") return;
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError("A setup needs a name.");
-      return;
+    if (st.pathsBusy || savingRef.current) return false;
+    if (confirmed && currentConfirmation?.action !== "save") return false;
+    const name = target.kind === "update" ? setupName ?? "" : target.name.trim();
+    if (!name) {
+      setError("A preset needs a name.");
+      return false;
     }
+    const id = setupId(rowId);
+    if (target.kind === "update" && id === null) return false;
     const config = current;
     const key = decisionKey;
     const configKey = currentKey;
-    const id = setupId(card.rowId);
-    const update = id !== null && trimmed === card.setupName;
     savingRef.current = true;
     setSaving(true);
     patchOutcome({ refusal: null, error: null });
+    if (target.kind === "create" && target.asDefault) setDefaultNote(null);
     try {
-      const outcome = update && id !== null
-        ? await api.updatePreset(id, trimmed, config.model_path, config.host, config.port, config, confirmed)
-        : await api.createPreset(trimmed, config.model_path, config.host, config.port, config, confirmed);
+      const outcome = target.kind === "update"
+        ? await api.updatePreset(id!, name, config.model_path, config.host, config.port, config, confirmed)
+        : await api.createPreset(name, config.model_path, config.host, config.port, config, confirmed);
       if (isBindConfirmation(outcome)) {
-        setConfirmation({ action: "save", config: { ...config }, name: trimmed, revision: st.pathsRevision });
-        return;
+        setConfirmation({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
+        return false;
       }
       if (isRefused(outcome)) {
         const after = queue.answer("top")?.checkedAt ?? null;
@@ -1208,22 +1323,44 @@ export function TopCardContainer(props: {
           patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
         }
         setConfirmation(null);
-        return;
+        return false;
       }
       setConfirmation(null);
+      if (target.kind === "create" && target.asDefault) {
+        try {
+          const saved = await api.setDefaultPreset(outcome.id);
+          setDefaultNote({ note: saved.note });
+        } catch (e) {
+          setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
+          onSaved();
+          return false;
+        }
+      }
       onSaved();
+      if (target.proceed) props.leaving?.onProceed();
+      return true;
     } catch (e) {
-      setError(errorText(e, "Ion could not save this setup."));
+      setError(errorText(e, "Ion could not save this preset."));
+      return false;
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   };
+  /** Save to "name": always the selected preset. */
+  const handleUpdate = (proceed = false) => writePreset({ kind: "update", proceed });
+  /** Save as new… or Save as preset…: always a new preset. */
+  const handleCreate = (name: string, proceed = false) => writePreset({ kind: "create", name, proceed });
 
   const handleSetDefault = async () => {
     const st = useAppStore.getState();
-    if (presetId === null || st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current ||
-        st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
+    if (st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current) return;
+    if (presetId === null) {
+      // A model row: its configuration becomes a preset named after the model, the default.
+      if (current !== null) await writePreset({ kind: "create", name: autoStartName(current.model_path), asDefault: true });
+      return;
+    }
+    if (st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
     savingRef.current = true;
     setSaving(true);
     setError(null);
@@ -1270,7 +1407,7 @@ export function TopCardContainer(props: {
   const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
   // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
   // panel; the engine's supported options are read once, when a tab that needs them first opens.
-  const panelKey = JSON.stringify([rowId ?? card.kind, pathsRevision, engine]);
+  const panelKey = JSON.stringify([card.kind === "running" ? `running:${rowId ?? ""}` : rowId ?? card.kind, pathsRevision, engine]);
   const [advancedFor, setAdvancedFor] = useState<string | null>(null);
   if (current !== null && (tab === "runtime" || tab === "generation" || tab === "placement") && advancedFor !== panelKey) setAdvancedFor(panelKey);
   const advancedProps = {
@@ -1282,7 +1419,7 @@ export function TopCardContainer(props: {
   const basics = current === null ? null : (
     <div className="space-y-3">
       {canSetDefault && (
-        <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving} className={SECONDARY_BUTTON}>
+        <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving || (presetId === null && !canSave)} className={SECONDARY_BUTTON}>
           Set as auto-start default
         </button>
       )}
@@ -1341,9 +1478,28 @@ export function TopCardContainer(props: {
           onConfirm={() => {
             if (currentConfirmation.action === "start") void handleStart(true);
             else if (currentConfirmation.action === "previous") void startPrevious(true);
-            else void handleSave(currentConfirmation.name ?? "", true);
+            else if (currentConfirmation.save) void writePreset(currentConfirmation.save, true);
           }}
           onCancel={() => setConfirmation(null)} />
+      ),
+    });
+  }
+  // After the bind confirmation, whose Confirm is what a Save just made waits on.
+  if (leaving && unsaved.length > 0 && current !== null) {
+    const name = kind === "preset" && setupName !== null ? setupName : fileName(current.model_path);
+    notices.push({
+      id: "unsaved", rank: NOTICE_RANK.unsaved, label: "Unsaved changes", tone: "text-orange-300", role: "alert",
+      text: `${unsavedCount(unsaved.length)} to ${name}`,
+      actions: (
+        <>
+          {kind === "preset" ? (
+            <button type="button" onClick={() => void handleUpdate(true)} disabled={!canSave || saving || serverBusy} className={COMPACT_BUTTON}>Save</button>
+          ) : (
+            <SaveActions compact kind="model" name={null} canSave={canSave && !saving && !serverBusy} onUpdate={() => {}} onCreate={(name) => void handleCreate(name, true)} />
+          )}
+          <button type="button" onClick={leaving.onProceed} className={COMPACT_BUTTON}>Discard</button>
+          <button type="button" onClick={leaving.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+        </>
       ),
     });
   }
@@ -1353,8 +1509,15 @@ export function TopCardContainer(props: {
   if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });
   if (defaultNote) notices.push(defaultSavedNotice(defaultNote.note));
   if (exitShown?.kind === "stopped") notices.push({ id: "stopped", rank: NOTICE_RANK.stopped, label: "Stopped", text: "Stopped.", tone: "text-zinc-400" });
+  if (invalidPlaces.length > 0) {
+    const waits = card.kind === "running" ? "Saving waits" : "Start and saving wait";
+    notices.push({
+      id: "invalid", rank: NOTICE_RANK.invalid, label: "Invalid value", tone: "text-rose-400",
+      text: `${waits} for ${invalidPlaces.length === 1 ? "a valid value" : "valid values"}: ${invalidPlaces.map((p) => `${p.label} (${TAB_LABELS[p.tab]})`).join(", ")}`,
+    });
+  }
 
-  const restartShown = card.kind === "config" && target === "managed" && check !== null && restartDiff(server.launch, check.launch) !== null;
+  const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff(server.launch, check.launch) !== null;
   const modelContext = view.kind === "no_info" && card.kind === "config" && model?.context_length != null ? `Model context: ${tokens(model.context_length)} tokens` : null;
   // Below Fit check's panels, on one line whatever it holds: the model's context, then the note, cut short.
   const fit = current !== null && (
@@ -1365,14 +1528,14 @@ export function TopCardContainer(props: {
   );
   const controls = current !== null && groups.length > 0 ? (
     <ExtensionControlsView bounded groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
-      onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
+      onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} invalid={invalidNames} />
   ) : undefined;
 
   return (
     <TopCardView
       key={panelKey}
       card={card}
-      kind={rowId !== null && setupId(rowId) !== null ? "preset" : "model"}
+      kind={kind}
       view={view}
       decision={decision}
       canStart={startable}
@@ -1384,6 +1547,9 @@ export function TopCardContainer(props: {
       restart={restartShown ? <RestartPreview check={check} running={server.launch} /> : undefined}
       controls={controls}
       controlsMarked={Object.keys(marks).some((field) => field.startsWith("extensions/"))}
+      controlsInvalid={invalidPlaces.some((p) => p.tab === "fit")}
+      invalidTabs={[...new Set(invalidPlaces.map((p) => p.tab))]}
+      unsaved={unsaved}
       notices={notices}
       live={live}
       tab={tab}
@@ -1400,15 +1566,16 @@ export function TopCardContainer(props: {
       onRecheck={handleRecheck}
       onAction={(action) => void handleAction(action)}
       onStartPrevious={() => void startPrevious()}
-      onSaveSetup={(name) => void handleSave(name)}
+      onUpdate={() => void handleUpdate()}
+      onCreate={(name) => void handleCreate(name)}
       onCopyKey={() => void handleCopyKey()}
-      onClearSelection={onClearSelection}
+      onClearSelection={props.onBack ?? onClearSelection}
       onMeasure={() => {
         // The measure text sits in Fit check: Measure opens it there.
         onTab("fit");
         setMeasureOpen(true);
       }}
-      canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave}
+      canSave={canSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
       stopReason={server.phase === "stopped" ? server.stop_reason ?? null : null}

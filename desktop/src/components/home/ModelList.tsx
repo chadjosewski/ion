@@ -69,6 +69,8 @@ export interface ModelListViewProps {
   pathsBusy?: boolean;
   /** A recheck the banner's Check again asked for is pending; by default, any setup row's. */
   bannerPending?: boolean;
+  /** The preset row whose edits in the server panel are not saved: it gets a dot. */
+  unsaved?: string | null;
   onEdit?(id: string): void;
   /** A Delete click on a setup row (its id) or a model (`model:<path>`). */
   onDelete?(id: string): void;
@@ -246,7 +248,7 @@ function CardActions({ onEdit, onRetry, retryTitle, onDelete, onCancel, deleteKe
 export function ModelListView(props: ModelListViewProps): JSX.Element {
   const { rows, views, selected, runningRowId, switching, engine, badges, setupBanner: banner, incomplete, totalBytes,
     onSelect, onMeasure, onRecheck, onRecheckSetup, measuring = null, confirming = NO_DELETE, pathsBusy = false,
-    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
+    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
   const format = engine === "mlx" ? "MLX" : "GGUF";
   const deleteLocked = (model: LocalModel) => model.downloading === true || pathsBusy || confirming.checking !== null;
   return (
@@ -295,6 +297,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
                 className="max-w-full justify-self-start truncate text-left text-sm font-semibold hover:text-sky-300">
                 {row.kind === "setup" && <span aria-hidden className="mr-1 text-zinc-600">└</span>}
                 {name}
+                {unsaved === row.id && <span role="img" aria-label="Unsaved changes" title="Unsaved changes" className="ml-1.5 text-orange-400">●</span>}
               </button>
               <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap">
                 {row.kind === "setup" && badges[row.id] !== undefined && (
@@ -377,6 +380,8 @@ export function ModelList(props: {
   queue: CheckQueue;
   checksLaunches: boolean;
   selected: string | null;
+  /** The preset row whose edits in the server panel are not saved. */
+  unsaved?: string | null;
   badges: Record<string, string>;
   topView: RowView | null;
   runningRowId: string | null;
@@ -518,6 +523,7 @@ export function ModelList(props: {
           rows={rows}
           views={views}
           selected={selected}
+          unsaved={props.unsaved ?? null}
           runningRowId={runningRowId}
           switching={switching}
           engine={engine}

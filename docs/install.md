@@ -233,8 +233,8 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 Auto-start serves your **sign-in default** preset, not the model selected
 on Home. Set one up before installing:
 
-1. On **Home**, choose the model and its options, then **Save Preset**. Save
-   Preset is shown only while no server is running.
+1. On **Home**, choose the model and its options, then **Save as preset…**.
+   Saving works while a server runs; a saved change applies at the next start.
 2. With that preset selected, open **Options** and choose **Set as sign-in
    default**.
 3. In **Settings → Auto-start on login**, choose **Install**.
@@ -354,8 +354,8 @@ Settings') replaces Ion's key. If the AIA gateway fronts this machine,
 Auto-start serves your **sign-in default** preset, not the model selected
 on Home. Set one up before installing:
 
-1. On **Home**, choose the model and its options, then **Save Preset**. Save
-   Preset is shown only while no server is running.
+1. On **Home**, choose the model and its options, then **Save as preset…**.
+   Saving works while a server runs; a saved change applies at the next start.
 2. With that preset selected, open **Options** and choose **Set as sign-in
    default**.
 3. In **Settings → Auto-start on login**, choose **Install**.
