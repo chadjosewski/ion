@@ -123,3 +123,12 @@ assert.match(app, /page === "home" && <Home \/>/);
 assert.doesNotMatch(app, /Dashboard|Models|Presets|<Server/);
 assert.doesNotMatch(app, /overflow-y-auto/, "no page scrolls");
 console.log("home page: ok");
+
+// Home lays out resizable panes: server panel | Your models over the log; no collapsing models, no scrolling wrappers
+const homePanes = read("../src/pages/Home.tsx");
+assert.match(homePanes, /<Splitter id="home-log" direction="column" fixed="b" defaultSize=\{260\} minA=\{420\} minB=\{32\} collapsedB=\{!logOpen\}>/);
+assert.match(homePanes, /<Splitter id="home-main" direction="row" defaultSize=\{1100\} minA=\{560\} minB=\{300\}>/);
+assert.doesNotMatch(homePanes, /modelsCollapsed/);
+assert.doesNotMatch(homePanes, /max-h-\[60%\]/);
+assert.doesNotMatch(homePanes, /HardwareLine/);
+assert.doesNotMatch(homePanes, /overflow-(?:y-|x-)?(?:auto|scroll)/, "Home's pane wrappers do not scroll");

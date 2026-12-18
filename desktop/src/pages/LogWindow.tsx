@@ -117,7 +117,9 @@ export function LogWindow() {
   return (
     <div className="flex h-screen flex-col bg-zinc-900 p-3 text-zinc-100">
       {logError && <p className="mb-2 text-xs text-rose-400" role="status">Server log updates may be incomplete. {logError}</p>}
-      <LogPanel collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} autostart={autostart} />
+      <div className={collapsed ? "shrink-0" : "min-h-0 flex-1"}>
+        <LogPanel collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} autostart={autostart} />
+      </div>
     </div>
   );
 }

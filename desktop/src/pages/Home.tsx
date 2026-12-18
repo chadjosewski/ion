@@ -9,12 +9,12 @@ import {
   type ServerStatus,
   type SignInServer,
 } from "../api/tauri";
-import { HardwareLine } from "../components/HardwareLine";
 import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
 import { ModelList } from "../components/home/ModelList";
 import { TopCardContainer } from "../components/home/TopCard";
+import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
 import { errorText } from "../lib/errorText";
 import { loadControls } from "../lib/extensionControls";
@@ -289,7 +289,6 @@ export function Home(): JSX.Element {
   const [selected, setSelected] = useState<string | null>(() => restoredSelection(useAppStore.getState().startOutcome));
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
   const [optionsFor, setOptionsFor] = useState<string | null>(null);
-  const [modelsCollapsed, setModelsCollapsed] = useState(false);
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -387,7 +386,6 @@ export function Home(): JSX.Element {
   };
   const onSelect = (id: string) => {
     selectRowOutcome(id);
-    setModelsCollapsed(true);
     if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) {
       setEdited(null);
       setOptionsFor(null);
@@ -412,50 +410,54 @@ export function Home(): JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 px-8 py-6">
-      <HardwareLine />
       {shownError && (
         <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>
       )}
-      {queue === null || !loaded || defaults === null ? (
-        <p className="shrink-0 text-xs text-zinc-500">Loading…</p>
-      ) : (
-        <>
-          <div className={modelsCollapsed && !logOpen ? "min-h-0 overflow-y-auto" : "shrink-0 max-h-[60%] overflow-y-auto"}>
-            <TopCardContainer
-              card={card}
-              queue={queue}
-              groups={groups}
-              signIn={signIn}
-              signInConfig={signInConfig}
-              onConfigChange={onConfigChange}
-              onSaved={() => void reload()}
-              onClearSelection={onClearSelection}
-              onServersChanged={() => void readSignIn()}
-              optionsOpen={card.kind === "config" && optionsFor === card.rowId}
-            />
-          </div>
-          <div className={modelsCollapsed ? "shrink-0" : "min-h-0 flex-1 overflow-y-auto"}>
-            <ModelList
-              collapsed={modelsCollapsed}
-              onToggle={() => setModelsCollapsed((value) => !value)}
-              rows={rows}
-              queue={queue}
-              checksLaunches={checksLaunches}
-              selected={card.kind === "config" ? card.rowId : null}
-              badges={setupBadges(rows, groups)}
-              topView={topView}
-              runningRowId={runningRowId}
-              switching={target !== null}
-              incomplete={incomplete}
-              totalBytes={totalBytes}
-              onSelect={onSelect}
-              onEdit={onEdit}
-              onChanged={() => void reload()}
-            />
-          </div>
-        </>
-      )}
-      <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+      <div className="min-h-0 flex-1">
+        <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={420} minB={32} collapsedB={!logOpen}>
+          {queue === null || !loaded || defaults === null ? (
+            <p className="text-xs text-zinc-500">Loading…</p>
+          ) : (
+            <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
+              <div className="h-full min-h-0 min-w-0 overflow-hidden pr-3">
+                <TopCardContainer
+                  card={card}
+                  queue={queue}
+                  groups={groups}
+                  signIn={signIn}
+                  signInConfig={signInConfig}
+                  onConfigChange={onConfigChange}
+                  onSaved={() => void reload()}
+                  onClearSelection={onClearSelection}
+                  onServersChanged={() => void readSignIn()}
+                  optionsOpen={card.kind === "config" && optionsFor === card.rowId}
+                />
+              </div>
+              <div className="h-full min-h-0 min-w-0 overflow-hidden pl-3">
+                {/* The list's own header toggle goes in a later task; the models pane no longer collapses. */}
+                <ModelList
+                  collapsed={false}
+                  onToggle={() => {}}
+                  rows={rows}
+                  queue={queue}
+                  checksLaunches={checksLaunches}
+                  selected={card.kind === "config" ? card.rowId : null}
+                  badges={setupBadges(rows, groups)}
+                  topView={topView}
+                  runningRowId={runningRowId}
+                  switching={target !== null}
+                  incomplete={incomplete}
+                  totalBytes={totalBytes}
+                  onSelect={onSelect}
+                  onEdit={onEdit}
+                  onChanged={() => void reload()}
+                />
+              </div>
+            </Splitter>
+          )}
+          <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+        </Splitter>
+      </div>
     </div>
   );
 }

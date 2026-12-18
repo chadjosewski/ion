@@ -61,6 +61,23 @@ it("Splitter keyboard arrows move the divider by 16 px and persist", async () =>
   expect(localStorage.getItem("ion.layout.v1.k")).toBe("416");
 });
 
+it("Splitter sized by pane B stores B's size and the divider moves the other way", async () => {
+  await act(async () => root.render(
+    <Splitter id="b" direction="column" fixed="b" defaultSize={260} minA={100} minB={32}>
+      {[<div key="a">A</div>, <div key="b">B</div>]}
+    </Splitter>));
+  const divider = container.querySelector('[role="separator"]') as HTMLElement;
+  const [a, , b] = Array.from(divider.parentElement!.children) as HTMLElement[];
+  expect(b.style.flex).toBe("0 0 260px");
+  expect(a.style.flex).toContain("1 1");
+  await act(async () => { divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  expect(localStorage.getItem("ion.layout.v1.b")).toBe("244");
+  await act(async () => { divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  expect(localStorage.getItem("ion.layout.v1.b")).toBe("260");
+  await act(async () => { divider.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(localStorage.getItem("ion.layout.v1.b")).toBe("260");
+});
+
 it("Tabs switch with ArrowRight", async () => {
   const onChange = vi.fn();
   const tabs = [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }];
