@@ -30,8 +30,8 @@ import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from 
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
 
-/** The least height of Home's top row (the server panel and the models), over the log: a budget,
- *  not a measurement. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
+/** The least height of the server panel, over the log on Home's left side: a budget, not a
+ *  measurement. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
  *  4 (the divider) + 120 (the log), and must stay under 1000, the height the app is designed at, so
  *  this may not pass 815. Every part of the server panel has a greatest height that fits in it at
  *  the narrowest panel (560 px), with 16 px to spare for other platforms' fonts: one notice line
@@ -574,11 +574,13 @@ export function Home(): JSX.Element {
         </div>
       )}
       <div className="min-h-0 flex-1">
-        <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={TOP_ROW_MIN} minB={32} collapsedB={!logOpen}>
-          {queue === null || !loaded || defaults === null ? (
-            <p className="text-xs text-zinc-500">Loading…</p>
-          ) : (
-            <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
+        {/* The server panel over the log on the left; Your models the full height on the right. The log
+            stays mounted while the models and presets are read. */}
+        <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
+          <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={TOP_ROW_MIN} minB={32} collapsedB={!logOpen}>
+            {queue === null || !loaded || defaults === null ? (
+              <p className="text-xs text-zinc-500">Loading…</p>
+            ) : (
               <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
                 {/* The form stays mounted, hidden, while the panel asks something over it: its typed
                     repo, quant filter and whole-repo confirmation keep. Close or a row chosen ends it,
@@ -618,32 +620,36 @@ export function Home(): JSX.Element {
                   />
                 </div>
               </div>
-              <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
-                <ModelList
-                  rows={rows}
-                  queue={queue}
-                  checksLaunches={checksLaunches}
-                  selected={card.kind === "config" ? card.rowId : null}
-                  unsaved={shownRow !== null && shownRow.startsWith("setup:") && unsavedShown ? shownRow : null}
-                  badges={setupBadges(rows, groups)}
-                  topView={topView}
-                  runningRowId={runningRowId}
-                  switching={target !== null}
-                  incomplete={incomplete}
-                  totalBytes={totalBytes}
-                  shownRow={shownRow}
-                  onSelect={onSelect}
-                  onSetDefault={onSetDefault}
-                  onDeletion={setDeletion}
-                  onChanged={() => void reload()}
-                  onDownload={toggleDownload}
-                  downloadOpen={panelMode === "download"}
-                  downloadWait={downloadWait}
-                />
-              </div>
-            </Splitter>
+            )}
+            <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
+              <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+            </div>
+          </Splitter>
+          {queue !== null && loaded && defaults !== null && (
+            <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
+              <ModelList
+                rows={rows}
+                queue={queue}
+                checksLaunches={checksLaunches}
+                selected={card.kind === "config" ? card.rowId : null}
+                unsaved={shownRow !== null && shownRow.startsWith("setup:") && unsavedShown ? shownRow : null}
+                badges={setupBadges(rows, groups)}
+                topView={topView}
+                runningRowId={runningRowId}
+                switching={target !== null}
+                incomplete={incomplete}
+                totalBytes={totalBytes}
+                shownRow={shownRow}
+                onSelect={onSelect}
+                onSetDefault={onSetDefault}
+                onDeletion={setDeletion}
+                onChanged={() => void reload()}
+                onDownload={toggleDownload}
+                downloadOpen={panelMode === "download"}
+                downloadWait={downloadWait}
+              />
+            </div>
           )}
-          <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
         </Splitter>
       </div>
     </div>

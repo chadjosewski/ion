@@ -48,8 +48,8 @@ Preserve unrelated local changes.
   window on a work area smaller than the floor has not been verified
   natively.
 - **The floor follows Home's minimums.** `minHeight` is 37 (status bar) + 24
-  (Home's vertical padding) + `TOP_ROW_MIN` + 4 (the divider) + 120 (the log)
-  = 978. `TOP_ROW_MIN` (`src/pages/Home.tsx`) is a budget, now 793, not a
+  (Home's vertical padding) + `TOP_ROW_MIN` (the server panel) + 4 (the
+  divider) + 120 (the log under it) = 978. `TOP_ROW_MIN` (`src/pages/Home.tsx`) is a budget, now 793, not a
   measurement: it may not pass 815, which keeps `minHeight` under the 1000 px
   design height. `minWidth` holds the 48 px icon rail, Home's 32 px
   horizontal padding, the 560 px server panel, the 4 px divider and the

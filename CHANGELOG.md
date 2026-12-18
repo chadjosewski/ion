@@ -22,10 +22,10 @@ All notable changes to ion are recorded here. The format follows
   one place that states the server's status, with the hardware line at its
   right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
   the model list and the server log scroll, each inside its own box.
-- Home has three panes with movable dividers: the server panel, **Your
-  models** and the server log along the bottom. ion remembers the divider
-  positions, and double-clicking a divider resets it. The log collapses to its
-  header bar.
+- Home has three panes with movable dividers: the server panel with the server
+  log under it, and **Your models** down the whole right side. ion remembers
+  the divider positions, and double-clicking a divider resets it. The log
+  collapses to its header bar.
 - Selecting a model or preset row loads it into the server panel, where its
   settings are edited in place; the separate **Options** and **Edit** are
   gone. The panel's tabs are Basics, Runtime, Generation, Placement (not on

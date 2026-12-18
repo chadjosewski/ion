@@ -431,9 +431,9 @@ ion sends no telemetry and has no update check.
   cannot shrink below that size, so that no page scrolls. Some supported
   screens are smaller after scaling: a 1920 × 1080 display at 125% or 150%
   scaling, or a 13-inch MacBook Air (about 900 logical pixels high). There ion
-  opens maximized, and the bottom of Home, the server log first, may fall off
-  the screen. How each platform shows the window on such a screen has not yet
-  been checked on the machines themselves.
+  opens maximized, and the bottom of Home, the server log and the end of Your
+  models, may fall off the screen. How each platform shows the window on such a
+  screen has not yet been checked on the machines themselves.
 - **MLX downloads are not pinned or resumable.** MLX model downloads fetch
   the repository's current files rather than a fixed commit, and an
   interrupted or cancelled MLX download starts over from the beginning when
