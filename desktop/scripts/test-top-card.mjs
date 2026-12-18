@@ -676,7 +676,9 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.match(breaking, /2 presets use it: coding-32k, chat-8k\. Deleting breaks them\./);
   assert.match(breaking, />Delete model and break 2 presets</);
   assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] } })), /1 preset uses it: coding-32k\. Deleting breaks it\.[\s\S]*>Delete model and break 1 preset</);
-  assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] }, step: "acknowledged" })), />Delete</, "the break is acknowledged: one more click deletes");
+  // The button that names the break deletes: no plain Delete follows it, and one Cancel.
+  assert.doesNotMatch(breaking, />Delete<\/button>/);
+  assert.equal(breaking.split(">Cancel</button>").length - 1, 1);
   assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] } })), /Auto-start loads it at login\. Deleting breaks it\.[\s\S]*>Delete anyway</);
   assert.match(slot(deletion({ kind: "preset", key: "setup:p1", name: "coding-32k", size: null, folder: null })), /Delete coding-32k\?[\s\S]*>Delete</);
   assert.match(slot(deletion({ kind: "partial", key: "model:/m/h.gguf", name: "h.gguf" })), /Delete the partial download h\.gguf \(4\.9 GB\) from \/m\?/);

@@ -13,7 +13,8 @@ interface Place { left: number; top: number; width: number; anchorTop: number }
 /** A text held to `lines` lines, so its box is as high for a long text as for a short one. It takes
  *  keyboard focus, and while it is focused or under the pointer and its text is cut short, the whole
  *  text shows in a tooltip over the page, which also describes it. Escape closes the tooltip. The
- *  tooltip is fixed to the window and takes no room in the layout, so no box grows or scrolls.
+ *  tooltip is fixed to the window and takes no room in the layout, so no box grows or scrolls. In a
+ *  dialog it is placed inside that dialog, as a modal dialog covers the rest of the page.
  *  `stop="cut"` is for a text among many short ones, such as a table's cells: it takes focus only
  *  while it is cut short, so the others are not all tab stops. */
 export function FullText({ text, lines = 1, className = "", stop = "always", children }: {
@@ -73,7 +74,7 @@ export function FullText({ text, lines = 1, className = "", stop = "always", chi
         <div ref={tip} role="tooltip" id={id} style={{ position: "fixed", left: place.left, top: place.top, width: place.width, maxHeight: window.innerHeight - 16 }}
           className="pointer-events-none z-50 overflow-hidden whitespace-pre-wrap break-words rounded-md border border-zinc-700 bg-zinc-900 p-2 text-xs font-normal text-zinc-200 shadow-lg">
           {text}
-        </div>, document.body)}
+        </div>, box.current?.closest("dialog") ?? document.body)}
     </>
   );
 }

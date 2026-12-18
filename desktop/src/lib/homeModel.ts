@@ -13,6 +13,17 @@ import { serverDisplay } from "../store/appStore";
 import { badgeLabel } from "./extensionControls";
 import { presetConfig } from "./launchPolicy";
 
+/** The last part of a model path, on either separator. */
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+/** The name `Set as auto-start default` gives the preset it makes from a model row: the model
+ *  file's name without `.gguf` (an MLX model is a folder, whose name keeps its dots). */
+export function autoStartName(modelPath: string): string {
+  return `${fileName(modelPath).replace(/\.gguf$/i, "")} · auto-start`;
+}
+
 /** One line of Home's model list: a model, or a saved setup listed under its model. */
 export interface HomeRow {
   /** `model:<path>` or `setup:<preset id>`. */

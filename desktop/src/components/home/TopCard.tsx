@@ -35,7 +35,7 @@ import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
-import { switchTarget, type TopCard } from "../../lib/homeModel";
+import { autoStartName, fileName, switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
@@ -47,6 +47,9 @@ import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, StartProgress, startStage } from "./StartProgress";
+
+// The model path helpers live with Home's model; their callers import them from here too.
+export { autoStartName, fileName };
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
 export interface RunningServer {
@@ -208,11 +211,6 @@ function tokens(n: number): string {
 function clockTime(ts: number): string {
   const d = new Date(ts);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
-}
-
-/** The last part of a model path, on either separator. */
-export function fileName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
 
 /** The saved setup a row stands for, or null for a model row. */
@@ -616,8 +614,7 @@ export function defaultSavedNotice(note: string | null): Notice {
 }
 
 /** The confirmation of a delete the models pane asked for, on the notice slot's one line: the
- *  question, what the delete breaks, Cancel and the delete button, whose label names the break.
- *  With anything using a model, that button acknowledges the break, and a plain Delete then deletes. */
+ *  question, what the delete breaks, Cancel and the delete button, whose label names the break. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
   const cancel = <button type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
@@ -636,7 +633,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
     others && `${others[0].toUpperCase()}${others.slice(1)}.`,
     breaks > 0 && `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
   ].filter(Boolean).join(" ");
-  const label = breaks === 0 || d.step === "acknowledged" ? "Delete"
+  const label = breaks === 0 ? "Delete"
     : presets.length > 0 ? `Delete model and break ${presets.length} ${presets.length === 1 ? "preset" : "presets"}` : "Delete anyway";
   return {
     id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200",
@@ -885,12 +882,6 @@ type SaveTarget = { kind: "update"; preset?: { id: string; name: string }; asDef
   | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
 
 type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; save: SaveTarget | null; revision: number };
-
-/** The name `Set as auto-start default` gives the preset it makes from a model row: the model
- *  file's name without `.gguf` (an MLX model is a folder, whose name keeps its dots). */
-export function autoStartName(modelPath: string): string {
-  return `${fileName(modelPath).replace(/\.gguf$/i, "")} · auto-start`;
-}
 
 async function clearLogBeforeLaunch(): Promise<void> {
   try {

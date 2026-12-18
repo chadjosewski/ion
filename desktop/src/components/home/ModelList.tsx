@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
 import { api, type LocalModel } from "../../api/tauri";
 import { BindActions, bindText } from "../BindConfirmation";
-import { DownloadPanel, DownloadStatus } from "../DownloadPanel";
+import { DownloadStatus } from "../DownloadPanel";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
 import { FullText } from "../ui/FullText";
 import { isBindConfirmation } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { formatBytes } from "../../lib/format";
-import type { HomeRow } from "../../lib/homeModel";
+import { autoStartName, type HomeRow } from "../../lib/homeModel";
 import { isRefused } from "../../lib/launchPolicy";
 import { rowState, type RowView } from "../../lib/rowState";
 import { useAppStore } from "../../store/appStore";
@@ -17,27 +17,31 @@ import { RecheckSlot } from "./RecheckSlot";
 
 /** Where a model or setup Delete stands. `armed` is the key whose Delete waits for its second
  *  click: a setup row's id, or `model:<path>` for a model (a row or an incomplete download).
- *  `uses` names what refers to an armed model; while it names anything, one more click
- *  (`acknowledged`) confirms. `checking` is the model whose usage is being read, `deleting` the
- *  key being deleted. */
+ *  `uses` names what refers to an armed model: the confirmation names them, and its button says
+ *  what the delete breaks. `checking` is the model whose usage is being read, `deleting` the key
+ *  being deleted. */
 export interface DeleteState {
   armed: string | null;
   uses: string[];
-  acknowledged: boolean;
   checking: string | null;
   deleting: string | null;
 }
 
-export const NO_DELETE: DeleteState = { armed: null, uses: [], acknowledged: false, checking: null, deleting: null };
+export const NO_DELETE: DeleteState = { armed: null, uses: [], checking: null, deleting: null };
 
 /** What a click on Delete for `key` does: arm a setup's confirmation, read what names a model
- *  first, acknowledge the setups that name it, or delete; nothing while a check or delete runs. */
-export function deleteStep(state: DeleteState, key: string): "arm" | "check_usage" | "acknowledge" | "delete" | null {
+ *  first (its confirmation then names them), or delete; nothing while a check or delete runs. */
+export function deleteStep(state: DeleteState, key: string): "arm" | "check_usage" | "delete" | null {
   if (state.checking !== null || state.deleting !== null) return null;
-  const isModel = key.startsWith("model:");
-  if (state.armed !== key) return isModel ? "check_usage" : "arm";
-  if (isModel && state.uses.length > 0 && !state.acknowledged) return "acknowledge";
+  if (state.armed !== key) return key.startsWith("model:") ? "check_usage" : "arm";
   return "delete";
+}
+
+/** Why no Delete can start now, or null when one can: a Delete during a models folder change, or
+ *  while another delete is checked or under way, would do nothing. */
+export function deleteWaitReason(pathsBusy: boolean, state: DeleteState): string | null {
+  if (pathsBusy) return "Wait for the models folder change to finish.";
+  return state.checking !== null || state.deleting !== null ? "Wait for the delete under way to finish." : null;
 }
 
 /** What uses a model, from `model_usage`'s answers: the presets that load it, by name (the default
@@ -71,8 +75,8 @@ export interface DeleteConfirmation {
   size: string | null;
   folder: string | null;
   uses: ModelUses;
-  /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
-  step: "checking" | "armed" | "acknowledged" | "deleting";
+  /** Reading what uses it, waiting on the click, or deleting. */
+  step: "checking" | "armed" | "deleting";
   onDelete(): void;
   onCancel(): void;
 }
@@ -92,7 +96,7 @@ function folderOf(path: string): string {
 function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onDelete" | "onCancel"> | null {
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
-  const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
+  const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : "armed";
   const uses = modelUses(state.uses);
   const row = rows.find((r) => r.id === key);
   if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, step };
@@ -109,6 +113,10 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
   retryTitle?: string;
   /** Why the model file cannot be loaded (it is missing or incomplete): it is not deleted either. */
   missing?: string | null;
+  /** Why no Delete can start now (`deleteWaitReason`). */
+  deleteWait?: string | null;
+  /** A model row whose own auto-start preset (`autoStartName`) is already the default. */
+  autoStartDefault?: boolean;
   onDelete(): void;
   onRename(): void;
   onSetDefault(): void;
@@ -119,17 +127,18 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
     : [{ id: "recheck", label: "Check fit again", disabledReason: ctx.retryTitle, onSelect: ctx.onRecheck }];
   const asDefault: MenuItem = {
     id: "default", label: "Set as auto-start default", onSelect: ctx.onSetDefault,
-    disabledReason: row.kind === "setup" && row.isDefault ? "This preset is the auto-start default." : undefined,
+    disabledReason: (row.kind === "setup" ? row.isDefault : ctx.autoStartDefault) ? "This preset is the auto-start default." : undefined,
   };
+  const wait = ctx.deleteWait ?? undefined;
   if (row.kind === "setup") {
     return [
       { id: "rename", label: "Rename", onSelect: ctx.onRename },
-      { id: "delete", label: "Delete preset", danger: true, onSelect: ctx.onDelete },
+      { id: "delete", label: "Delete preset", danger: true, disabledReason: wait, onSelect: ctx.onDelete },
       asDefault,
       ...again,
     ];
   }
-  const deleteBlocked = ctx.running ? "This model is running." : ctx.downloading ? "A download is writing this model." : ctx.missing ?? undefined;
+  const deleteBlocked = ctx.running ? "This model is running." : ctx.downloading ? "A download is writing this model." : ctx.missing ?? wait;
   return [
     { id: "delete", label: "Delete model…", danger: true, disabledReason: deleteBlocked, onSelect: ctx.onDelete },
     { id: "folder", label: "Show in folder", onSelect: ctx.onShowInFolder },
@@ -138,11 +147,11 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
   ];
 }
 
-/** The ⋯ menu of an incomplete download. */
-export function partialMenuItems(model: LocalModel, onDelete: () => void): MenuItem[] {
+/** The ⋯ menu of an incomplete download; `deleteWait` is why no Delete can start now. */
+export function partialMenuItems(model: LocalModel, onDelete: () => void, deleteWait: string | null = null): MenuItem[] {
   return [{
     id: "delete", label: "Delete partial download", danger: true, onSelect: onDelete,
-    disabledReason: model.downloading ? "A download is writing this model." : undefined,
+    disabledReason: model.downloading ? "A download is writing this model." : deleteWait ?? undefined,
   }];
 }
 
@@ -194,6 +203,8 @@ export interface ModelListViewProps {
   bannerPending?: boolean;
   /** The preset row whose edits in the server panel are not saved: it gets a dot. */
   unsaved?: string | null;
+  /** Why no Delete can start now (`deleteWaitReason`): every delete item is disabled with it. */
+  deleteWait?: string | null;
   /** Delete from a row's menu (its id) or an incomplete download's (`model:<path>`): the server
    *  panel confirms it. */
   onDelete?(id: string): void;
@@ -214,7 +225,8 @@ const MENU_BUTTON = "px-2 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:op
 const CHIP = "shrink-0 whitespace-nowrap px-1.5 rounded border text-[10px]";
 /** Every row and incomplete download is one line, of one height. */
 const ROW = "group flex h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded px-2 text-xs";
-const DIALOG = "m-auto w-96 max-w-[90vw] max-h-[80vh] overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-xs text-zinc-200 shadow-lg backdrop:bg-black/60";
+/** A row's dialog: its content is held to a few lines, so it never needs to scroll. */
+const DIALOG = "m-auto w-96 max-w-[90vw] rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-xs text-zinc-200 shadow-lg backdrop:bg-black/60";
 const NO_INFO: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 const GIB = 1024 ** 3;
 
@@ -290,7 +302,7 @@ function RowStatus(props: {
             }}>✕ doesn't fit</button>
           <dialog id={fitReasonId} aria-label="Why this doesn't fit" className={DIALOG} onClick={(event) => event.stopPropagation()}>
             <p className="font-semibold text-rose-300">Why this doesn't fit</p>
-            <p className="my-3 whitespace-pre-wrap wrap-anywhere">{view.text}</p>
+            <div className="my-3"><FullText lines={4} className="whitespace-pre-wrap wrap-anywhere" text={view.text} /></div>
             <button type="button" className={MENU_BUTTON} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
           </dialog>
         </>
@@ -340,11 +352,12 @@ function RowMenu({ items, label, shown, open, onClose }: {
 }
 
 /** Home's model list, pure: the setup banner, one line per model with its saved setups under it,
- *  the models still downloading or incomplete, and the models folder's total. */
+ *  the models still downloading or incomplete, and the models folder's total. The rows are the list
+ *  body, the one part that scrolls; the banner and the total stay put. */
 export function ModelListView(props: ModelListViewProps): JSX.Element {
   const { rows, views, selected, runningRowId, switching, badges, setupBanner: banner, incomplete, totalBytes,
     onSelect, onMeasure, onRecheck, onRecheckSetup, measuring = null,
-    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null,
+    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null, deleteWait = null,
     onDelete = () => {}, onRename = () => {}, onSetDefault = () => {}, onShowInFolder = () => {}, menuAt = null, onMenu = () => {},
     renaming = null, onRenamed = () => {}, onRenameConfirmed = () => {} } = props;
   /** A right-click on the row `id` opens its menu where it was clicked. */
@@ -356,9 +369,9 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
   // The model file the running row serves: a model is running whether its own row or a preset on it runs.
   const runningPath = rows.find((r) => r.id === runningRowId)?.model.path ?? null;
   return (
-    <div className="space-y-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       {banner !== null && (
-        <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs space-y-2">
+        <div role="alert" className="shrink-0 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs space-y-2">
           <p className="text-rose-300">{`Setup problem: ${banner}`}</p>
           <div className="flex flex-wrap gap-3">
             <button type="button" onClick={onRecheckSetup} disabled={bannerPending} className={LINK_BUTTON}>
@@ -370,12 +383,12 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
       )}
 
       {rows.length === 0 && incomplete.length === 0 && (
-        <div className="rounded-lg border border-zinc-800 bg-zinc-800/40 p-6 text-center text-xs text-zinc-400">
+        <div className="shrink-0 rounded-lg border border-zinc-800 bg-zinc-800/40 p-6 text-center text-xs text-zinc-400">
           No models yet. Click + Download above to get started.
         </div>
       )}
 
-      <div className="space-y-px">
+      <div data-list-body className="min-h-0 flex-1 space-y-px overflow-y-auto">
         {rows.map((row) => {
           const view = views[row.id] ?? NO_INFO;
           const isSelected = selected === row.id;
@@ -388,8 +401,11 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
           else if (running) retryTitle = "This model is running.";
           else if (view.pending || view.kind === "checking" || view.rechecking) retryTitle = "A fit check is in progress.";
           else if (view.kind === "no_info") retryTitle = "Fit checks are unavailable.";
+          // The model's own auto-start preset is the default already: as Set as auto-start default would find it.
+          const autoStartDefault = row.kind === "model" && rows.some((r) => r.kind === "setup" && r.isDefault
+            && r.preset?.name === autoStartName(row.model.path) && r.preset.model_path === row.model.path);
           const items = rowMenuItems(row, view, {
-            running: running || row.model.path === runningPath, downloading: row.model.downloading === true, retryTitle, missing,
+            running: running || row.model.path === runningPath, downloading: row.model.downloading === true, retryTitle, missing, deleteWait, autoStartDefault,
             onDelete: () => onDelete(row.id), onRename: () => onRename(row.id), onSetDefault: () => onSetDefault(row.id),
             onRecheck: () => onRecheck(row.id), onShowInFolder: () => onShowInFolder(row.model.path),
           });
@@ -456,13 +472,13 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               <FullText className="flex-1 text-[11px] text-orange-400/80" text={m.downloading
                 ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
                 : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`} />
-              <RowMenu items={partialMenuItems(m, () => onDelete(key))} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
+              <RowMenu items={partialMenuItems(m, () => onDelete(key), deleteWait)} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
             </div>
           );
         })}
       </div>
 
-      <p className="text-[11px] text-zinc-500">
+      <p className="shrink-0 text-[11px] text-zinc-500">
         {`${formatBytes(totalBytes)} total · in the configured models folder `}
         <button type="button" onClick={() => useAppStore.getState().setPage("settings")}
           className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Change in Settings</button>
@@ -476,10 +492,10 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
 const VIEW_TICK_MS = 5000;
 
 /** Home's model list with its state: the rows' views from the check queue, the setup banner from
- *  them and the top card's view, + Download with the download panel and its status, the row
- *  Measure panel, the rows' menus, deletion with its confirmations (which the server panel shows),
- *  rename and Show in folder. `onChanged` means models or presets changed (a delete, a rename):
- *  Home reloads them. */
+ *  them and the top card's view, + Download (the form opens in the server panel) with the
+ *  download's status pinned above the list body, the row Measure panel, the rows' menus, deletion
+ *  with its confirmations (which the server panel shows), rename and Show in folder. `onChanged`
+ *  means models or presets changed (a delete, a rename): Home reloads them. */
 export function ModelList(props: {
   rows: HomeRow[];
   queue: CheckQueue;
@@ -501,6 +517,10 @@ export function ModelList(props: {
   /** The delete the server panel confirms, whenever it changes; null once none waits. */
   onDeletion?(deletion: DeleteConfirmation | null): void;
   onChanged(): void;
+  /** + Download: Home opens the download form in the server panel. */
+  onDownload?(): void;
+  /** The download form is open in the server panel. */
+  downloadOpen?: boolean;
 }): JSX.Element {
   const { rows, queue, checksLaunches, selected, badges, topView, runningRowId, switching, incomplete, totalBytes, shownRow, onSelect, onChanged } = props;
   const pathsBusy = useAppStore((s) => s.pathsBusy);
@@ -514,7 +534,6 @@ export function ModelList(props: {
     return () => clearInterval(id);
   }, []);
 
-  const [showDownload, setShowDownload] = useState(false);
   const [measuring, setMeasuring] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuAt, setMenuAt] = useState<MenuAt | null>(null);
@@ -580,9 +599,6 @@ export function ModelList(props: {
       case "arm":
         setError(null);
         setConfirming({ ...NO_DELETE, armed: key });
-        return;
-      case "acknowledge":
-        setConfirming({ ...state, acknowledged: true });
         return;
       case "check_usage": {
         // First click on a model: arm its confirmation, naming the setups that use it.
@@ -679,25 +695,27 @@ export function ModelList(props: {
   };
 
   return (
-    <section aria-label="Your models">
-      <div className="flex items-center justify-between gap-3">
+    <section aria-label="Your models" className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Your models</h2>
-        <button type="button" onClick={() => setShowDownload((open) => !open)} aria-expanded={showDownload}
+        <button type="button" onClick={() => props.onDownload?.()} aria-pressed={props.downloadOpen === true}
           className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg">
           + Download
         </button>
       </div>
-      <div className="mt-3 space-y-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
         {error && (
-          <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{error}</div>
+          <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg px-3 py-2">
+            <FullText lines={2} text={error} />
+          </div>
         )}
-        {showDownload && <DownloadPanel onClose={() => setShowDownload(false)} />}
         <DownloadStatus />
         <ModelListView
           rows={rows}
           views={views}
           selected={selected}
           unsaved={props.unsaved ?? null}
+          deleteWait={deleteWaitReason(pathsBusy, confirming)}
           runningRowId={runningRowId}
           switching={switching}
           badges={badges}

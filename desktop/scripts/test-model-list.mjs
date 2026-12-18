@@ -116,7 +116,7 @@ assert.match(read("../src/components/home/ModelList.tsx"), /api\.modelUsage\(/, 
 
 // ---- The Measure panel, the row actions and deletion ----
 // One bundle per load: the container renders this bundle's ModelListView.
-const { ModelList, ModelListView: ContainerView, deleteStep, NO_DELETE, rowMenuItems, partialMenuItems, modelUses } = await load("src/components/home/ModelList.tsx");
+const { ModelList, ModelListView: ContainerView, deleteStep, deleteWaitReason, NO_DELETE, rowMenuItems, partialMenuItems, modelUses } = await load("src/components/home/ModelList.tsx");
 const source = read("../src/components/home/ModelList.tsx");
 
 /** The view's components that hold state: kept as elements, not expanded (the view itself is hook-free). */
@@ -277,6 +277,34 @@ assert.equal(deleteModelItem({ running: true }).disabledReason, "This model is r
 assert.equal(deleteModelItem({ downloading: true }).disabledReason, "A download is writing this model.");
 assert.equal(deleteModelItem({}).disabledReason, undefined);
 assert.equal(deleteModelItem({}).danger, true, "deleting is the menu's danger item");
+// While the models folder changes, or another delete is checked or under way, a Delete would do
+// nothing: every delete item says why it waits. A model's own reason comes first.
+const folderWait = "Wait for the models folder change to finish.";
+assert.equal(deleteWaitReason(true, NO_DELETE), folderWait);
+assert.equal(deleteWaitReason(false, { ...NO_DELETE, checking: "model:/m/c.gguf" }), "Wait for the delete under way to finish.");
+assert.equal(deleteWaitReason(false, { ...NO_DELETE, deleting: "setup:p1" }), "Wait for the delete under way to finish.");
+assert.equal(deleteWaitReason(true, { ...NO_DELETE, deleting: "setup:p1" }), folderWait);
+assert.equal(deleteWaitReason(false, { ...NO_DELETE, armed: "setup:p1" }), null, "an armed confirmation leaves the others' Delete enabled");
+assert.equal(deleteModelItem({ deleteWait: folderWait }).disabledReason, folderWait);
+for (const own of [{ running: true }, { downloading: true }, { missing: "model file not found" }]) {
+  assert.notEqual(deleteModelItem({ ...own, deleteWait: folderWait }).disabledReason, folderWait, "the model's own reason first");
+}
+assert.equal(rowMenuItems(rows[1], v("fits"), menuCtx({ deleteWait: folderWait })).find((i) => i.label === "Delete preset").disabledReason, folderWait);
+assert.equal(partialMenuItems(model("h.gguf"), () => {}, folderWait)[0].disabledReason, folderWait);
+assert.equal(partialMenuItems({ ...model("h.gguf"), downloading: true }, () => {}, folderWait)[0].disabledReason, "A download is writing this model.");
+for (const id of [baseId, setupId]) {
+  assert.equal(menuOf(rowTree({ deleteWait: folderWait }, id)).find((i) => i.danger).disabledReason, folderWait, `${id}'s Delete waits`);
+}
+assert.equal(menuOf(elements(ModelListView(props({ deleteWait: folderWait, incomplete: [{ ...model("h.gguf"), incomplete: "missing shard 2 of 3" }] })))
+  .find((el) => el.props?.["data-incomplete"] === "/m/h.gguf"))[0].disabledReason, folderWait, "Delete partial download waits too");
+// A model whose own auto-start preset is already the default is not set again.
+{
+  const auto = (name, isDefault) => row("setup:auto", "setup", a, { preset: { id: "auto", name, model_path: a.path }, isDefault });
+  const defaultItem = (setup) => menuOf(rowTree({ rows: [rows[0], setup] }, baseId)).find((i) => i.label === "Set as auto-start default");
+  assert.equal(defaultItem(auto("a · auto-start", true)).disabledReason, "This preset is the auto-start default.");
+  assert.equal(defaultItem(auto("a · auto-start", false)).disabledReason, undefined, "its auto-start preset is not the default yet");
+  assert.equal(defaultItem(auto("Long context", true)).disabledReason, undefined, "another preset on the model is the default");
+}
 // A model served through one of its presets is running too: its file cannot be deleted.
 assert.equal(menuOf(rowTree({ runningRowId: "setup:p1" }, baseId)).find((i) => i.label === "Delete model…").disabledReason, "This model is running.");
 assert.equal(menuOf(rowTree({ runningRowId: "setup:p1" }, "model:/m/b.gguf")).find((i) => i.label === "Delete model…").disabledReason, undefined);
@@ -324,8 +352,9 @@ assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are in
 // that setups name takes one more click, which names them.
 assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
 const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", uses: ["Long context"] };
-assert.equal(deleteStep(armedModel, "model:/m/a.gguf"), "acknowledge");
-assert.equal(deleteStep({ ...armedModel, acknowledged: true }, "model:/m/a.gguf"), "delete");
+// The confirmation names the setups that use it, and its button says it breaks them: that click deletes.
+assert.equal(deleteStep(armedModel, "model:/m/a.gguf"), "delete");
+assert.equal("acknowledged" in NO_DELETE, false, "no separate acknowledging click");
 assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "model:/m/a.gguf"), "delete", "a model nothing names takes two clicks");
 assert.equal(deleteStep({ ...NO_DELETE, checking: "model:/m/c.gguf" }, "model:/m/a.gguf"), null, "nothing starts while a usage check runs");
 assert.equal(deleteStep({ ...NO_DELETE, deleting: "setup:p1" }, "setup:p1"), null, "nothing starts while a delete runs");
@@ -418,12 +447,11 @@ renderToStaticMarkup(createElement(Probe, {}));
 assert.equal(findElement(listTree, (el) => el.type === "h2")?.props.children, "Your models");
 assert.equal(findElement(listTree, (el) => el.props?.["aria-expanded"] !== undefined && el.props?.["aria-controls"] === "home-models-content"), undefined);
 const viewProps = listView(listTree);
-// A model that setups name: the first click asks what names it, the second only acknowledges, the third deletes.
+// A model that setups name: the first click asks what names it, and the confirmation that names
+// them (Delete model and break 1 preset) deletes.
 usage = ["Long context"];
 await viewProps.onDelete("model:/m/a.gguf");
 assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
-await viewProps.onDelete("model:/m/a.gguf");
-assert.deepEqual(ipc.splice(0), [], "the additional confirmation for setups that name the model");
 assert.equal(changed, 0);
 await viewProps.onDelete("model:/m/a.gguf");
 assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/a.gguf" } }]);
@@ -500,6 +528,12 @@ assert.equal(changed, 3);
   await viewP.onDelete("model:/m/c.gguf");
   pendingUsage.splice(0).forEach((p) => p.resolve([]));
   assert.ok(!seen.includes("delete_model"), "an answer that lands during a paths operation arms nothing");
+  // During a paths operation every delete item says why it waits. Server rendering reads the
+  // store's initial state.
+  Object.assign(listStore.getInitialState(), { pathsBusy: true });
+  assert.equal(pressable().deleteWait, "Wait for the models folder change to finish.");
+  Object.assign(listStore.getInitialState(), { pathsBusy: false });
+  assert.equal(pressable().deleteWait, null);
   globalThis.fixtureInvoke = async () => null;
 }
 // Rechecks go to the queue: a row, and every setup problem with the top card's.

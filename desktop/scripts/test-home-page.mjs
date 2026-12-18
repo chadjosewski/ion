@@ -107,6 +107,15 @@ assert.match(home, /if \(request !== signInRequest\.current\) return;/, "an over
 assert.equal(home.match(/loadControls\(/g)?.length, 1, "the controls are listed once");
 assert.match(home, /<TopCardContainer[\s\S]*?groups=\{groups\}/, "the top card gets Home's controls, so it lists none itself");
 assert.match(home, /badges=\{setupBadges\(rows, groups\)\}/);
+// The server panel shows the download form after + Download, until its Close, a row chosen in the
+// list, or anything the panel must ask about: a delete's confirmation, a click waiting on unsaved
+// changes. The row's content stays mounted under the form, so its drafts and a Start under way keep.
+const { shownPanel } = await load("src/pages/Home.tsx");
+assert.equal(shownPanel("download", false), "download");
+assert.equal(shownPanel("download", true), "row", "the panel's question shows over the form");
+assert.equal(shownPanel("row", false), "row");
+assert.match(home, /const leave = \(to: Leave\) => \{\s*setPanelMode\("row"\);/, "a row chosen in the list shows its content");
+assert.match(home, /<div hidden=\{panelMode === "download"\}[^>]*>\s*<TopCardContainer/, "the row's content stays mounted under the form");
 assert.match(home, /api\.listAllModels\(\)/, "incomplete models are read too");
 assert.match(home, /Promise\.allSettled\(\[api\.listModelCatalog\(\), api\.checkHfAuth\(\)\]\)[\s\S]*?\}, \[settingsRevision/, "the catalog and token state load on open and after a Settings save");
 assert.match(home, /onSaved=\{\(\) => void reload\(\)\}/, "a start or a save reads the setups and the last used again");

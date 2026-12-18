@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clampSplit, loadSplit, saveSplit } from "../../lib/layout";
 import { ActionMenu, menuPlace, type MenuItem } from "./ActionMenu";
+import { FullText } from "./FullText";
 import { HelpTip } from "./HelpTip";
 import { Splitter } from "./Splitter";
 import { Tabs } from "./Tabs";
@@ -178,4 +179,16 @@ it("menuPlace keeps a menu inside the window", () => {
   expect(menuPlace({ x: 950, y: 50, alignRight: false }, size, view)).toEqual({ left: 832, top: 50 });
   expect(menuPlace({ x: 300, y: 560, alignRight: true }, size, view)).toEqual({ left: 140, top: 472 });
   expect(menuPlace({ x: 20, y: 2, alignRight: true }, size, view)).toEqual({ left: 8, top: 8 });
+});
+
+it("shows a cut text's whole text inside the dialog it is in, where a modal dialog does not cover it", async () => {
+  const text = "A long reason. ".repeat(30).trim();
+  await act(async () => root.render(<dialog open><FullText text={text} lines={4} /></dialog>));
+  const box = container.querySelector<HTMLElement>("[data-full-text]")!;
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 300 });
+  Object.defineProperty(box, "clientHeight", { configurable: true, value: 64 });
+  await act(async () => { box.focus(); });
+  const tip = document.querySelector<HTMLElement>('[role="tooltip"]')!;
+  expect(tip.textContent).toBe(text);
+  expect(tip.parentElement).toBe(container.querySelector("dialog"));
 });

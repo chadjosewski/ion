@@ -94,16 +94,17 @@ it("selects the row on Delete model…, confirms in the server panel and deletes
   expect(remove.mock.calls).toEqual([["/m/b.gguf"]]);
 });
 
-it("names the presets a model's deletion breaks, and asks once more", async () => {
+it("names the presets a model's deletion breaks, and its button that says so deletes", async () => {
   vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it', 'preset "chat-8k" (the default) loads it']);
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(row("model:/m/a.gguf"));
   await choose("Delete model…");
   expect(notice()?.textContent).toBe("Delete a.gguf (4.9 GB) from /m? 2 presets use it: coding-32k, chat-8k (the default). Deleting breaks them.");
-  await click(slotButton("Delete model and break 2 presets")!);
   expect(remove).not.toHaveBeenCalled();
-  await click(slotButton("Delete")!);
+  expect(slotButton("Delete")).toBeUndefined();
+  expect(slotButton("Cancel")).toBeDefined();
+  await click(slotButton("Delete model and break 2 presets")!);
   expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
 });
 

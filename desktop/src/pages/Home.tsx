@@ -11,6 +11,7 @@ import {
 } from "../api/tauri";
 import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
+import { DownloadPanel } from "../components/DownloadPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
 import { ModelList, type DeleteConfirmation } from "../components/home/ModelList";
 import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
@@ -79,6 +80,15 @@ export interface Leave { id: string | null }
  *  shows, and the click leaves that row. */
 export function leaveWaits(to: Leave, shownRow: string | null, unsaved: { rowId: string; changes: string[] } | null): boolean {
   return shownRow !== null && to.id !== shownRow && unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
+}
+
+/** What the server panel holds: the selected row's content, or the download form + Download opened. */
+export type PanelMode = "row" | "download";
+
+/** What the server panel shows: the download form while it is open, unless the panel asks about
+ *  something (`asks`: a delete's confirmation, a click waiting on unsaved changes), which shows over it. */
+export function shownPanel(mode: PanelMode, asks: boolean): PanelMode {
+  return asks ? "row" : mode;
 }
 
 /** Whether Home's checks are previews of a switch: only while a server Home can switch from runs. */
@@ -343,6 +353,8 @@ export function Home(): JSX.Element {
   // default for the panel to run once it shows that row.
   const [deletion, setDeletion] = useState<DeleteConfirmation | null>(null);
   const [defaultRequest, setDefaultRequest] = useState<{ rowId: string; n: number } | null>(null);
+  // What the server panel holds: the download form once + Download opens it, until its Close or a row is chosen.
+  const [chosenPanel, setPanelMode] = useState<PanelMode>("row");
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -466,6 +478,7 @@ export function Home(): JSX.Element {
   // A click that would drop unsaved changes waits for the panel's Save, Discard or Cancel; nothing
   // changes before that, not even what the last Start left.
   const leave = (to: Leave) => {
+    setPanelMode("row");
     const from = cardRow(cardRef.current);
     if (leaveWaits(to, from, unsavedRef.current)) setPendingSelect({ ...to, from: from! });
     else go(to);
@@ -496,6 +509,7 @@ export function Home(): JSX.Element {
   const unsavedShown = unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
   const pendingShown = pendingSelect !== null && pendingSelect.from === shownRow && unsavedShown;
   useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
+  const panelMode = shownPanel(chosenPanel, deletion !== null || pendingShown);
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
@@ -514,30 +528,34 @@ export function Home(): JSX.Element {
           ) : (
             <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
               <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
-                <TopCardContainer
-                  card={card}
-                  queue={queue}
-                  groups={groups}
-                  signIn={signIn}
-                  signInConfig={signInConfig}
-                  onConfigChange={onConfigChange}
-                  onSaved={() => void reload()}
-                  onCreated={onCreated}
-                  onClearSelection={clearSelection}
-                  onBack={onClearSelection}
-                  saved={savedConfig}
-                  onUnsaved={(rowId, changes) => setUnsaved({ rowId, changes })}
-                  leaving={pendingShown ? {
-                    onProceed: () => { const to = pendingRef.current; if (to) go(to); },
-                    onCancel: () => setPendingSelect(null),
-                  } : null}
-                  onServersChanged={() => void readSignIn()}
-                  deletion={deletion}
-                  setDefault={defaultRequest}
-                  tab={tab}
-                  onTab={(next) => setPanelTab({ panel, tab: next })}
-                  menu={[]}
-                />
+                {panelMode === "download" && <DownloadPanel onClose={() => setPanelMode("row")} />}
+                {/* The row's content stays mounted under the form: its drafts and a Start under way keep. */}
+                <div hidden={panelMode === "download"} className="h-full min-h-0">
+                  <TopCardContainer
+                    card={card}
+                    queue={queue}
+                    groups={groups}
+                    signIn={signIn}
+                    signInConfig={signInConfig}
+                    onConfigChange={onConfigChange}
+                    onSaved={() => void reload()}
+                    onCreated={onCreated}
+                    onClearSelection={clearSelection}
+                    onBack={onClearSelection}
+                    saved={savedConfig}
+                    onUnsaved={(rowId, changes) => setUnsaved({ rowId, changes })}
+                    leaving={pendingShown ? {
+                      onProceed: () => { const to = pendingRef.current; if (to) go(to); },
+                      onCancel: () => setPendingSelect(null),
+                    } : null}
+                    onServersChanged={() => void readSignIn()}
+                    deletion={deletion}
+                    setDefault={defaultRequest}
+                    tab={tab}
+                    onTab={(next) => setPanelTab({ panel, tab: next })}
+                    menu={[]}
+                  />
+                </div>
               </div>
               <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
                 <ModelList
@@ -557,6 +575,8 @@ export function Home(): JSX.Element {
                   onSetDefault={onSetDefault}
                   onDeletion={setDeletion}
                   onChanged={() => void reload()}
+                  onDownload={() => setPanelMode("download")}
+                  downloadOpen={panelMode === "download"}
                 />
               </div>
             </Splitter>
