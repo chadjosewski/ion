@@ -231,3 +231,11 @@ it("lists a Last used launch whose other Extra arguments differ from the preset,
   expect(update.mock.calls.map((call) => call[5]?.extra_args)).toEqual(["--api-key s3cret -fa off"]);
   expect(unsavedCount()).toBeNull();
 });
+
+it("lists nothing on a Last used card whose record still holds the preset's key, as one written before keys were dropped", async () => {
+  store = { presets: [{ ...coding, extra_args: "--api-key s3cret -fa on" }], default_id: null, last_used: { config: launch({ extra_args: "--api-key s3cret -fa on" }), preset_id: "p1", per_model: {} } };
+  await act(async () => root.render(<Home />));
+  await flush();
+  expect(extraArgs().value).toBe("--api-key s3cret -fa on");
+  expect(unsavedCount()).toBeNull();
+});

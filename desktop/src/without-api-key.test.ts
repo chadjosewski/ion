@@ -83,3 +83,11 @@ it("keeps the record when the preset holds no key or text the launch refuses", (
   expect(withPresetKey(`--api-key "s3cret -fa on`, "-fa on", true)).toBe("-fa on");
   expect(withPresetKey("-fa on", "-fa on", true)).toBe("-fa on");
 });
+
+it("reads a record written before keys were dropped as the same launch, without doubling the key", () => {
+  expect(withPresetKey("--api-key k -c 2", "--api-key k -c 2", true)).toBe("--api-key k -c 2");
+  expect(withPresetKey("--api-key k -c 2", "--api-key=old -c 2", false)).toBe("--api-key k -c 2");
+  expect(withPresetKey("--api-key k -c 2", "--api-key k -c 4", true)).toBe("--api-key k -c 4");
+  // A preset without a key leaves any record as it is.
+  expect(withPresetKey("-c 2", "--api-key k -c 2", true)).toBe("--api-key k -c 2");
+});

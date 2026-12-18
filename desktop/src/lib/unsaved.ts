@@ -232,15 +232,19 @@ export function withoutApiKey(extra: string | null | undefined, posix: boolean):
   return splitApiKey(extra, posix)?.kept ?? null;
 }
 
-/** A preset's own Extra arguments `own` with what its last launch was recorded with, `recorded`:
- *  `own` itself when the record is `own` without its key, so the key's removal is no change; the
- *  record with the preset's key put back in front when the record differs otherwise, so no save of
- *  it drops the key; the record as it is when `own` holds no key. */
+/** A preset's own Extra arguments `own` with what its last launch was recorded with, `recorded`.
+ *  When `own` holds a key: `own` itself when the record without any key is `own` without its key, so
+ *  the key's removal is no change; else the record, without any key of its own, behind the preset's
+ *  key, so no save of it drops the key. A record written before keys were dropped may still hold
+ *  one. When `own` holds no key, or text the launch refuses, the record as it is. */
 export function withPresetKey(own: string | null | undefined, recorded: string | null | undefined, posix: boolean): string | null {
   const blank = (text: string | null | undefined) => (text === null || text === undefined || text.trim() === "" ? null : text);
   const split = own === null || own === undefined ? null : splitApiKey(own, posix);
-  if (split === null) return recorded ?? null;
-  if (blank(split.kept) === blank(recorded)) return own ?? null;
+  // Text without a key comes back as it is.
+  if (split === null || split.kept === own) return recorded ?? null;
+  const record = recorded === null || recorded === undefined ? null : splitApiKey(recorded, posix);
+  const theirs = record === null ? recorded ?? null : record.kept;
+  if (blank(split.kept) === blank(theirs)) return own!;
   if (split.key.length === 0) return recorded ?? null;
-  return [...split.key, blank(recorded)].filter((part) => part !== null).join(" ");
+  return [...split.key, blank(theirs)].filter((part) => part !== null).join(" ");
 }
