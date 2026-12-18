@@ -172,6 +172,75 @@ it("ActionMenu shows a disabled item's reason and does not run it", async () => 
   expect(allowed).toHaveBeenCalledTimes(1);
 });
 
+it("ActionMenu is used by keyboard: focus on the first item, arrows, Enter, focus back on ⋯", async () => {
+  const picked: string[] = [];
+  const items: MenuItem[] = [
+    { id: "busy", label: "Delete model…", disabledReason: "Wait for the download to finish.", onSelect: () => picked.push("busy") },
+    { id: "rename", label: "Rename", onSelect: () => picked.push("rename") },
+    { id: "folder", label: "Show in folder", onSelect: () => picked.push("folder") },
+  ];
+  await act(async () => root.render(<ActionMenu items={items} label="Row actions" />));
+  const trigger = container.querySelector('button[aria-label="Row actions"]') as HTMLButtonElement;
+  const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  const key = async (key: string, init: KeyboardEventInit = {}) => {
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })); });
+  };
+  trigger.focus();
+  await act(async () => { trigger.click(); });
+  // Focus moves to the first item that can run; a disabled one is still reached by the arrows,
+  // so its reason can be read.
+  expect(document.activeElement?.textContent).toBe("Rename");
+  await key("ArrowDown");
+  expect(document.activeElement?.textContent).toBe("Show in folder");
+  await key("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("Delete model…");
+  await key("End");
+  expect(document.activeElement?.textContent).toBe("Show in folder");
+  await key("Home");
+  expect(document.activeElement?.textContent).toContain("Delete model…");
+  await key("ArrowUp");
+  expect(document.activeElement?.textContent).toBe("Show in folder");
+  // Escape closes the menu and gives focus back to the ⋯ button.
+  await key("Escape");
+  expect(menuItems()).toEqual([]);
+  expect(document.activeElement).toBe(trigger);
+  // A pick runs the item and gives focus back to the ⋯ button.
+  await act(async () => { trigger.click(); });
+  await key("ArrowDown");
+  await act(async () => { (document.activeElement as HTMLElement).click(); });
+  expect(picked).toEqual(["folder"]);
+  expect(menuItems()).toEqual([]);
+  expect(document.activeElement).toBe(trigger);
+  // Tab closes the menu from the ⋯ button's place, so the next Tab goes on from the row.
+  await act(async () => { trigger.click(); });
+  await key("Tab");
+  expect(menuItems()).toEqual([]);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("ActionMenu ignores a held key: Enter held on ⋯ opens the menu and picks nothing", async () => {
+  const picked = vi.fn();
+  await act(async () => root.render(<ActionMenu items={[{ id: "rename", label: "Rename", onSelect: picked }]} label="Row actions" />));
+  const trigger = container.querySelector('button[aria-label="Row actions"]') as HTMLButtonElement;
+  trigger.focus();
+  await act(async () => { trigger.click(); });
+  const item = document.activeElement as HTMLElement;
+  expect(item.textContent).toBe("Rename");
+  // The key's repeats land on the item that took focus: they are not a pick.
+  for (const key of ["Enter", " "]) {
+    const repeat = new KeyboardEvent("keydown", { key, repeat: true, bubbles: true, cancelable: true });
+    await act(async () => { item.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+  }
+  expect(picked).not.toHaveBeenCalled();
+  // A held key on the ⋯ button, once focus is back, does not open the menu again.
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(document.activeElement).toBe(trigger);
+  const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  await act(async () => { trigger.dispatchEvent(held); });
+  expect(held.defaultPrevented).toBe(true);
+});
+
 it("menuPlace keeps a menu inside the window", () => {
   const view = { width: 1000, height: 600 };
   const size = { width: 160, height: 120 };

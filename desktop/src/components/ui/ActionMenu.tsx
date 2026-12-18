@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 
 export interface MenuItem {
@@ -24,9 +24,21 @@ export function menuPlace(anchor: { x: number; y: number; alignRight: boolean },
   };
 }
 
+/** A held Enter or Space repeats its keydown, and each would click the focused button again. */
+function ignoreRepeat(e: KeyboardEvent): boolean {
+  if (e.repeat && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    return true;
+  }
+  return false;
+}
+
 /** A "⋯" button that opens a menu of actions under it. `open` opens it at a point (a right-click)
  *  instead. Either way the menu is laid over the page, fixed to the window and kept inside it, so no
- *  box it sits in cuts it off or places it. */
+ *  box it sits in cuts it off or places it. By keyboard: the menu opens with focus on its first item
+ *  that can run, the arrows, Home and End move through every item (a disabled one too, so its reason
+ *  is read), Enter picks, and Escape, Tab, a pick or a click outside closes it with focus back on
+ *  the ⋯ button. A held key's repeats pick nothing and do not open the menu again. */
 export function ActionMenu({ items, label, open = null, onClose }: {
   items: MenuItem[];
   label: string;
@@ -39,10 +51,37 @@ export function ActionMenu({ items, label, open = null, onClose }: {
   const menu = useRef<HTMLDivElement>(null);
   const shown = local !== null || open != null;
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const trigger = () => wrap.current?.querySelector<HTMLButtonElement>("button[aria-haspopup]") ?? null;
 
   const close = () => {
     setLocal(null);
     onClose?.();
+    trigger()?.focus();
+  };
+
+  // On opening, focus goes to the first item that can run, else the first.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (shown && !opened.current) {
+      const all = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+      (all.find((item) => item.getAttribute("aria-disabled") !== "true") ?? all[0])?.focus();
+    }
+    opened.current = shown;
+  });
+
+  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const all = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const go = (i: number) => {
+      e.preventDefault();
+      all[(i + all.length) % all.length]?.focus();
+    };
+    if (e.key === "ArrowDown") go(at + 1);
+    else if (e.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(all.length - 1);
+    // Tab leaves from the ⋯ button's place: focus goes back to it, and the key moves on from there.
+    else if (e.key === "Tab") close();
   };
 
   useEffect(() => {
@@ -71,6 +110,7 @@ export function ActionMenu({ items, label, open = null, onClose }: {
   return (
     <span ref={wrap} className="relative inline-flex">
       <button type="button" aria-label={label} aria-haspopup="menu" aria-expanded={shown}
+        onKeyDown={ignoreRepeat}
         onClick={(e) => {
           if (shown) return close();
           const at = e.currentTarget.getBoundingClientRect();
@@ -85,11 +125,13 @@ export function ActionMenu({ items, label, open = null, onClose }: {
             e.preventDefault();
             e.stopPropagation();
           }}
+          onKeyDown={onMenuKey}
           className="z-30 min-w-40 rounded-md border border-zinc-700 bg-zinc-900 py-1 text-sm shadow-lg">
           {items.map((item) => {
             const disabled = item.disabledReason !== undefined;
             return (
-              <button key={item.id} type="button" role="menuitem" aria-disabled={disabled}
+              <button key={item.id} type="button" role="menuitem" aria-disabled={disabled} tabIndex={-1}
+                onKeyDown={ignoreRepeat}
                 onClick={() => {
                   if (disabled) return;
                   close();

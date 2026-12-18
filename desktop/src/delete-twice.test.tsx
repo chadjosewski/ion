@@ -130,6 +130,9 @@ it("moves focus from Continue… to the second step's Cancel", async () => {
 
 it("moves focus to the second step's Cancel after a click on Continue… left it on the page", async () => {
   const proceed = await stepOne();
+  // The menu's pick gave focus back to the row's ⋯; a click elsewhere then left it on the page.
+  expect(document.activeElement?.getAttribute("aria-haspopup")).toBe("menu");
+  (document.activeElement as HTMLElement).blur();
   expect(document.activeElement).toBe(document.body);
   await act(async () => { proceed.click(); });
   await pass(0);
