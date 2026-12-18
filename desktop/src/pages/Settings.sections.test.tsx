@@ -140,3 +140,18 @@ it("holds a long extra-arguments problem and a resplit to their lines in Server 
   expect(warning.title).toBe("Start reads this saved value differently now. It passes: [--alias] [a b] "
     + "Split at whitespace alone, as Ion used to, they were: [--alias] ['a] [b] Edit them if the old words are what you meant.");
 });
+
+it("holds an MLX saved value's resplit warning to its lines in Server defaults", async () => {
+  useAppStore.setState({ platform: { os: "macos", engine: "mlx" } });
+  vi.spyOn(api, "getSettings").mockResolvedValue({
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false,
+  });
+  vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem: null, resplit: { now: ["--alias", "a b"], before: ["--alias", "'a", "b"] } });
+  await act(async () => { root.render(<Settings />); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
+  const block = container.querySelector<HTMLElement>('[data-settings-section="defaults"] [data-field-block]')!;
+  expect(block).not.toBeNull();
+  expect(block.querySelector<HTMLElement>("[data-full-text]")?.title).toContain("[--alias] [a b]");
+});

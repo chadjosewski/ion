@@ -30,7 +30,8 @@ export function MlxOptionsFields({ options, onChange, onValidity, disabled, defa
         </>}
         meta={!defaults && <ValueOrigin field="extra_args" configured={options.extra_args != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />}>
         <ExtraArgsField value={options.extra_args} placeholder="e.g. --max-tokens 1024 --temp 0.7"
-          onChange={(extra_args) => onChange({ extra_args })} onValidity={onValidity} disabled={disabled} mark={marks?.extra_args} tone={tone} hideHint />
+          onChange={(extra_args) => onChange({ extra_args })} onValidity={onValidity} disabled={disabled} mark={marks?.extra_args} tone={tone} hideHint
+            clampResplit={defaults} />
       </FieldRow>
     </div>
   );

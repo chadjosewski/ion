@@ -48,9 +48,11 @@ interface Props {
   /** Leave the quoting hint out because the caller shows it elsewhere, such as in a help tip.
    *  A problem with the arguments still shows. */
   hideHint?: boolean;
-  /** Hold each message, and the words of a resplit, to two lines with the whole text on focus: for a
+  /** Hold each message to two lines, and a resplit warning to one, with the whole text on focus: for a
    *  page that does not scroll. */
   clamp?: boolean;
+  /** Hold only the resplit warning to its line: for a field whose row already cuts its messages short. */
+  clampResplit?: boolean;
 }
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
@@ -59,7 +61,7 @@ interface Props {
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false, clampResplit = clamp }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
@@ -99,14 +101,14 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
       {validationError && <div data-field-alert className="mt-1 text-[10px] text-orange-400" role="status">{held(`Argument validation unavailable. ${validationError}`)}</div>}
       {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{held(mark)}</div>}
       {!problem && text === saved && check?.resplit && (
-        <ResplitWarning subject="this saved value" resplit={check.resplit} clamp={clamp} />
+        <ResplitWarning subject="this saved value" resplit={check.resplit} clamp={clampResplit} />
       )}
     </>
   );
 }
 
 /** Both splits of a value Start reads otherwise than Ion used to. `clamp`: the whole warning held to
- *  two lines, the chips inline, its whole text (each word bracketed) on focus. */
+ *  one line, the chips inline, its whole text (each word bracketed) on focus. */
 function ResplitWarning({ subject, resplit, clamp }: { subject: string; resplit: Resplit; clamp: boolean }) {
   const lead = `Start reads ${subject} differently now. It passes:`;
   const middle = "Split at whitespace alone, as Ion used to, they were:";
@@ -116,7 +118,7 @@ function ResplitWarning({ subject, resplit, clamp }: { subject: string; resplit:
     const bracketed = (words: string[]) => words.map((word) => `[${word}]`).join(" ");
     return (
       <div data-field-block className={box}>
-        <FullText lines={2} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}`}>
+        <FullText lines={1} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}`}>
           {lead} <Words words={resplit.now} inline /> {middle} <Words words={resplit.before} inline /> {close}
         </FullText>
       </div>

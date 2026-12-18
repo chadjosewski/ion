@@ -90,13 +90,16 @@ export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
 }) {
   return (
     <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4 flex items-start gap-3" role="status">
-      {/* Dismiss sits beside the text, and an error is held to two lines, so the notice stays short. */}
+      {/* Dismiss sits beside the text, the body is held to two lines and a Dismiss error to the rest of
+          the title's line, so the notice is as high with an error as without. */}
       <div className="min-w-0 flex-1">
-        <div className="font-semibold">Ion now marks its own defaults</div>
+        <div className="flex min-w-0 items-baseline gap-2">
+          <div className="shrink-0 font-semibold">Ion now marks its own defaults</div>
+          {error && <FullText lines={1} className="text-rose-400" text={error} />}
+        </div>
         <div className="mt-1">
           <FullText lines={2} text={NOTICE_BODY} />
         </div>
-        {error && <div className="mt-1 text-rose-400"><FullText lines={2} text={error} /></div>}
       </div>
       <button type="button" onClick={onDismiss} disabled={busy}
         className="shrink-0 px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50">
@@ -145,10 +148,11 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
 }) {
   const button = "px-2 py-0.5 text-[10px] rounded border disabled:opacity-50";
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+    // One line whatever it shows: the question and an error are cut short there, whole on focus.
+    <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[10px] [&>button]:shrink-0">
       {state.kind === "ion_default" ? (
         <>
-          <span className="px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+          <span className="shrink-0 px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
             {ION_DEFAULT_LABEL}
           </span>
           <button type="button" className={`${button} border-zinc-700 text-zinc-300 hover:bg-zinc-800`}
@@ -159,7 +163,7 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
         </>
       ) : confirming ? (
         <>
-          <span className="text-orange-300">Replace this value with {state.shipped.toLocaleString()}?</span>
+          <FullText lines={1} className="text-orange-300" text={`Replace this value with ${state.shipped.toLocaleString()}?`} />
           <button type="button" className={`${button} border-orange-500/40 text-orange-300 hover:bg-orange-500/10`}
             disabled={disabled || busy} onClick={onConfirm}>
             Confirm
@@ -175,7 +179,7 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
           Use {ION_DEFAULT_LABEL} ({state.shipped.toLocaleString()})
         </button>
       )}
-      {error && <span className="text-rose-400">{error}</span>}
+      {error && <FullText lines={1} className="text-rose-400" text={error} />}
     </div>
   );
 }
