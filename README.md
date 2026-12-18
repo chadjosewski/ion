@@ -1,6 +1,6 @@
-# Ion
+# ion
 
-**A cross-platform manager for local LLM inference servers.** Ion downloads models, starts and supervises an inference engine (llama.cpp or MLX), checks the hardware, keeps saved setups and starts a server at sign-in. The engine itself serves the OpenAI-compatible API, normally on `127.0.0.1:8080`; Ion is not in the request path.
+**A cross-platform manager for local LLM inference servers.** ion downloads models, starts and supervises an inference engine (llama.cpp or MLX), checks the hardware, keeps saved setups and starts a server at sign-in. The engine itself serves the OpenAI-compatible API, normally on `127.0.0.1:8080`; ion is not in the request path.
 
 Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zustand.
 
@@ -16,7 +16,7 @@ v0.1.0 is the first packaged release. A platform is listed as released only afte
 | Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; smoke-tested on Ubuntu 26.04 LTS |
 | Linux (NVIDIA) | – | vLLM | planned; not in v0.1.0 |
 
-The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. Ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
+The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
 
 The [technical design index](docs/sdd/README.md) owns the Windows Core, release
 hardening, headless/auth and vLLM/multi-model contracts. Full/Extended work and
@@ -41,24 +41,24 @@ for the launcher, task controls and qualification boundaries.
 
 ## Install
 
-Download the installer for your platform and `SHA256SUMS.txt` from the [GitHub Releases page](https://github.com/chadjosewski/ion/releases), check the download against the sums file, and install it. [docs/install.md](docs/install.md) gives the steps for each operating system, including the engine, the engine API key, Hugging Face access, the first-launch warnings, uninstalling and the known issues. [docs/configuration.md](docs/configuration.md) describes every setting and file Ion keeps.
+Download the installer for your platform and `SHA256SUMS.txt` from the [GitHub Releases page](https://github.com/chadjosewski/ion/releases), check the download against the sums file, and install it. [docs/install.md](docs/install.md) gives the steps for each operating system, including the engine, the engine API key, Hugging Face access, the first-launch warnings, uninstalling and the known issues. [docs/configuration.md](docs/configuration.md) describes every setting and file ion keeps.
 
 ## What it does
 
-- **Home** — one screen with movable dividers, under a status bar that states the server's status and the hardware line: the server panel with the configuration **Start server** launches (the last one started, or the server that runs) and its engine-specific launch fields in tabs, **Your models** beside it with their saved setups under each model, and the server log along the bottom. Selecting a row loads it into the server panel for editing; **Save to "name"**, **Save as new…** and **Save as preset…** save it, and each row's **⋯** menu (or a right-click) has its other actions. No page scrolls: Ion opens at 1840 × 1000, maximizes on a smaller screen and does not shrink below 1100 × 978. With a launch policy provider, every row is checked in the background and says whether it fits before you click; selecting a row while a server runs shows what a switch would start. The engine runs as a supervised subprocess with Starting/Ready/Stopping states, a port check and stop-on-quit. The server log is a panel on Home and a pop-out window.
+- **Home** — one screen with movable dividers, under a status bar that states the server's status and the hardware line: the server panel with the configuration **Start server** launches (the last one started, or the server that runs) and its engine-specific launch fields in tabs, **Your models** beside it with their saved setups under each model, and the server log along the bottom. Selecting a row loads it into the server panel for editing; **Save to "name"**, **Save as new…** and **Save as preset…** save it, and each row's **⋯** menu (or a right-click) has its other actions. No page scrolls: ion opens at 1840 × 1000, maximizes on a smaller screen and does not shrink below 1100 × 978. With a launch policy provider, every row is checked in the background and says whether it fits before you click; selecting a row while a server runs shows what a switch would start. The engine runs as a supervised subprocess with Starting/Ready/Stopping states, a port check and stop-on-quit. The server log is a panel on Home and a pop-out window.
 - **Models** — **+ Download** on Home opens a download form in the server panel that browses a catalog, filters quantizations, cancels downloads and resumes retained GGUF partials. Preparing, progress and final results stay pinned above the model list. Deletion asks in the server panel, names saved setup and autostart references with an additional confirmation, and refuses models currently serving or any deletion during a download. Configurable models folder (default `~/models`).
 - **Context** — without a launch policy provider, the server panel shows the model's own context length. With one, the context comes from the launch check's record, so no separate memory estimate can contradict the check.
 - **Saved setups** — saved model and server configurations, listed under their model on Home, with an auto-start default and **Start server** from the server panel.
 - **Doctor** — hardware detection (chip or GPU, memory, bandwidth), driver and dependency checks, in one column per checkpoint of the setup journey.
 - **Settings** — one section at a time: server defaults, auto-start, paths, Hugging Face, reset and about. Edit model, engine, settings and preset locations; save or clear the shared Hugging Face token. See [Settings, paths and Hugging Face access](docs/settings-and-paths.md) for migration and recovery behavior.
-- **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, and a per-user Windows scheduled task. Windows runs a saved preset without an Ion window; Settings can install, inspect, stop and remove its task. Task status does not establish that the model endpoint is ready.
-- **API** — the engine Ion starts serves `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect to it directly. Ion does not proxy, authenticate, audit or route those requests.
+- **Autostart** — a LaunchAgent on macOS, a systemd user service on Linux, and a per-user Windows scheduled task. Windows runs a saved preset without an ion window; Settings can install, inspect, stop and remove its task. Task status does not establish that the model endpoint is ready.
+- **API** — the engine ion starts serves `GET /v1/models` and `POST /v1/chat/completions`, so any OpenAI-compatible client can connect to it directly. ion does not proxy, authenticate, audit or route those requests.
 - **Chat access** — **Open chat** opens llama-server's built-in browser chat. On Mac, **Connect a chat client** shows the actual MLX API endpoint and a confirmed model ID for the model used to start the server, with copyable fields and connection guidance. Both actions are in the server panel's header while it shows the running server.
 
 ## Architecture
 
 ```
-Ion (Tauri desktop app)
+ion (Tauri desktop app)
   React UI ── Tauri IPC ── Rust backend
                               │  InferenceEngine trait: start, stop, probe
                               ├── MLX (macOS)
@@ -68,14 +68,14 @@ Ion (Tauri desktop app)
                      engine subprocess ← http://127.0.0.1:8080/v1 ← clients
 ```
 
-Clients talk to the engine, not to Ion.
+Clients talk to the engine, not to ion.
 
 The `InferenceEngine` abstraction (`desktop/crates/ion-llm-core/src/engine/`) is the seam for new engines; vLLM is next.
 
 ## Repository layout
 
 ```
-desktop/          Ion — the Tauri 2 desktop app (primary interface)
+desktop/          ion — the Tauri 2 desktop app (primary interface)
   src/            React frontend: pages, components, Zustand store, typed IPC wrappers
   src-tauri/      Tauri shell: IPC command wrappers, event sink and window setup
   crates/         ion-llm-core (shared logic, no Tauri) and ion-llm-daemon (headless server shell)
@@ -92,7 +92,7 @@ The shell TUIs predate the desktop app and are kept for reference; new work goes
 
 ## Running from source
 
-Requirements: Node 24, Rust 1.89 or newer, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location Ion's Doctor reports.
+Requirements: Node 24, Rust 1.89 or newer, and the Tauri 2 prerequisites for your platform. macOS additionally needs Python 3 with `mlx-lm`; Linux and Windows need a built `llama-server` on the path or in the location ion's Doctor reports.
 
 ```bash
 cd desktop
@@ -109,9 +109,9 @@ matching tools with `xcode-select`.
 Checks: from `desktop/`, `cargo test --locked --workspace`, `npm run build` and `npm test`.
 
 Windows builds use the NSIS `currentUser` installer configuration. Run the
-installed Ion executable before enabling autostart so its task points at the
-installed location. The installer removes Ion's sign-in task when Ion is
-uninstalled and restores it when Ion is installed again into the same folder;
+installed ion executable before enabling autostart so its task points at the
+installed location. The installer removes ion's sign-in task when ion is
+uninstalled and restores it when ion is installed again into the same folder;
 see the [install guide](docs/install.md#windows) and the
 [Windows guide](docs/windows-autostart.md#upgrade-and-uninstall).
 
@@ -127,13 +127,13 @@ installers, `SHA256SUMS.txt` and `THIRD-PARTY-NOTICES.md`.
 4. Headless daemon mode with a web admin UI; the desktop app becomes one client
 5. Application user authentication, multi-user access and an audit trail
 6. Multi-model serving: several models pinned to GPUs on one node, routed by task
-7. A thin chat client for people, built into Ion, that talks to the engine through its OpenAI-compatible API
+7. A thin chat client for people, built into ion, that talks to the engine through its OpenAI-compatible API
 
-Ion is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
+ion is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
 
 ## Security
 
-Ion assumes one trusted user on one machine. The engine binds to `127.0.0.1` by default; binding to any other address needs an explicit confirmation and an engine API key, and MLX always stays on loopback. Ion sends no telemetry and contacts only loopback and the hosts your actions name, such as Hugging Face for a download you start. See [SECURITY.md](SECURITY.md) for what is and is not protected and how to report a vulnerability privately.
+ion assumes one trusted user on one machine. The engine binds to `127.0.0.1` by default; binding to any other address needs an explicit confirmation and an engine API key, and MLX always stays on loopback. ion sends no telemetry and contacts only loopback and the hosts your actions name, such as Hugging Face for a download you start. See [SECURITY.md](SECURITY.md) for what is and is not protected and how to report a vulnerability privately.
 
 ## License
 

@@ -8,11 +8,11 @@ prompt.
 
 | Field | Value |
 | --- | --- |
-| Ion version and tag | |
+| ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | Windows edition and build | |
-| Account type | standard local account, never signed in to Ion before |
+| Account type | standard local account, never signed in to ion before |
 
 Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 
@@ -25,8 +25,8 @@ Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 
 - [ ] SmartScreen shown: yes / no. Steps taken: ______
 - [ ] Elevation prompts (list each, or "none"): ______ (expect none)
-- [ ] Installed folder: ______ (expect this account's `%LOCALAPPDATA%\Ion`)
-- [ ] **Settings → Apps → Installed apps** lists one Ion entry for this account: yes / no
+- [ ] Installed folder: ______ (expect this account's `%LOCALAPPDATA%\ion`)
+- [ ] **Settings → Apps → Installed apps** lists one ion entry for this account: yes / no
 
 ## 3. Engine and Doctor
 
@@ -42,9 +42,9 @@ Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 
 ## 5. Autostart
 
-- [ ] Saved the setup, set it as the sign-in default, Settings → Auto-start on login → Install
+- [ ] Saved the setup, set it as the auto-start default, Settings → Auto-start on login → Install
 - [ ] Elevation prompts: ______ (expect none)
-- [ ] `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code: ______ (expect 0)
+- [ ] `schtasks /query /tn "ion Server (<USERNAME>)"` exit code: ______ (expect 0)
 - [ ] Signed out and in; `CHK-completion` against the autostart server: content ______
 
 ## 6. Download hosts (CHK-hosts)
@@ -54,15 +54,15 @@ Result: **pass / fail** (circle one). Any elevation prompt is a fail.
 ## 7. Stop, quit, uninstall
 
 - [ ] Stop server ended the engine: yes / no
-- [ ] Quit Ion ended the engine: yes / no
+- [ ] Quit ion ended the engine: yes / no
 - [ ] Uninstall elevation prompts: ______ (expect none)
-- [ ] `schtasks /query /tn "Ion Server (<USERNAME>)"` exit code after uninstall: ______ (expect 1)
+- [ ] `schtasks /query /tn "ion Server (<USERNAME>)"` exit code after uninstall: ______ (expect 1)
 
 ## 8. What remains after uninstall
 
 - [ ] `%APPDATA%\com.ion-llm.app` contents: ______
 - [ ] `%LOCALAPPDATA%\com.ion-llm.app` contents: ______
-- [ ] Other accounts' Ion installs and tasks unchanged: yes / no
+- [ ] Other accounts' ion installs and tasks unchanged: yes / no
 
 ## Notes
 

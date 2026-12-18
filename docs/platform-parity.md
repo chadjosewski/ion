@@ -188,8 +188,8 @@ publication remains the owner's step.
 ## Native startup and migration
 
 Choose and save a default preset before installing auto-start in Settings. Each
-service binds the installed Ion executable and that preset's ID. Editing the
-bound preset takes effect on its next start. Choosing a new sign-in default
+service binds the installed ion executable and that preset's ID. Editing the
+bound preset takes effect on its next start. Choosing a new auto-start default
 re-binds an installed service; if the re-bind cannot happen, for example
 because the service is running, the default is saved and auto-start keeps
 launching the previous default; stop the service, then choose **Re-bind to
@@ -197,7 +197,10 @@ default** in Settings' warning. On macOS a re-bind first unloads a LaunchAgent
 that is loaded but no longer running, because launchd keeps the arguments it
 loaded; the new plist loads at the next sign-in (implemented, not yet run on
 macOS). To move the executable, remove the owned
-service and install it again. Linux AppImage
+service and install it again. The macOS app was `Ion.app` before it became
+`ion.app`: a LaunchAgent installed then still runs, because the default APFS
+volume ignores case, and a re-bind records the new path when it names the same
+file (implemented, not yet run on macOS). Linux AppImage
 temporary mounts are not persistent executable locations.
 
 Linux uses the current user's `ion-llm.service`; macOS uses
@@ -210,7 +213,7 @@ with its native service manager before using the new install control.
 New macOS registrations use launchd `ProcessType=Interactive` for the
 user-facing inference service. Apple's [launchd property-list reference](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
 places this class under application resource limits; `Background` applies
-background resource limits. Existing registrations with Ion's exact previous
+background resource limits. Existing registrations with ion's exact previous
 `Background` definition and matching owner binding remain recognized for Stop
 and Remove. Remove and reinstall the owned service to apply the new definition;
 modified definitions remain refused. The scheduling class alone does not
@@ -244,7 +247,7 @@ Service-running status is separate from model/API readiness.
 
 The launcher waits up to 300 seconds for its configured model and engine, and
 writes the engine's output to `logs/autostart.log` beneath the platform's local
-`com.ion-llm.app` data directory. Its own messages go to Ion's JSON log, in
+`com.ion-llm.app` data directory. Its own messages go to ion's JSON log, in
 `~/Library/Logs/com.ion-llm.app` on macOS and `$XDG_STATE_HOME/com.ion-llm.app/logs`
 (or `~/.local/state/com.ion-llm.app/logs`) on Linux. On every platform the launcher, not the scheduler or service manager, restarts
 a crashed server: launchd KeepAlive is disabled, and the systemd unit and

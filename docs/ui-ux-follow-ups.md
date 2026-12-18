@@ -6,7 +6,7 @@ recorded below; remaining acceptance checks are explicit.
 
 ## REQUESTED — engine settings — 2026-11-12
 
-**Owner direction:** Make Ion's engine settings easier to understand and set.
+**Owner direction:** Make ion's engine settings easier to understand and set.
 
 **Status:** Requirement recorded; scope and acceptance checks remain to be
 defined in the applicable milestone plan. Typed fields for common settings are
@@ -31,16 +31,16 @@ launches (the last started configuration, or the server that runs) and its
 **Options**, the model list with saved setups under their model, and the server
 log panel with **Pop out**. With a launch policy provider, every row is checked
 in the background, one check at a time, and shows Checking, Fits, Tight,
-Doesn't fit, Not measured, Can't check or Setup problem; free Ion checks only
-the top card. While Ion's own server, or the sign-in task's server Ion
+Doesn't fit, Not measured, Can't check or Setup problem; free ion checks only
+the top card. While ion's own server, or the sign-in task's server ion
 recognises, runs, rows read "if you switch" and Start on another row checks,
 stops, then starts. Doctor gains a System section with the processor,
 operating system, memory and GPU carve-out. Closing the main window also closes
-the log window, so the managed server stops as Ion exits.
+the log window, so the managed server stops as ion exits.
 
 Native acceptance, still open, on the Windows workstation:
 
-- Open Ion: the last started model is on top; **Start server** starts it, and
+- Open ion: the last started model is on top; **Start server** starts it, and
   the progress steps appear in order.
 - Pick another model: it moves to the top, its row's state matches the top
   card's fresh check, and Start starts it.
@@ -49,16 +49,16 @@ Native acceptance, still open, on the Windows workstation:
 - A model whose file is verified for the first time shows Checking with the
   provider's progress for as long as the verification runs, and then its real
   state.
-- With Ion's own server running, rows read "if you switch"; selecting another
+- With ion's own server running, rows read "if you switch"; selecting another
   row puts it in the top card with the running server still shown, and Start
   there checks, stops, then starts it, and the card shows the values the Start
   chose. A switch whose Start is refused after the stop offers **Start the
   previous configuration**, and nothing restarts by itself.
 - With the sign-in task's server running, Home opens on the Running card, owned
-  by Ion's sign-in task, and rows read "if you switch", those on its port
+  by ion's sign-in task, and rows read "if you switch", those on its port
   included. Start on another row checks, shows "Stopping the sign-in server…",
   ends the task, waits for the port, then starts the row and shows the values
-  the Start chose; the Running card then shows Ion's own server, and the task
+  the Start chose; the Running card then shows ion's own server, and the task
   stays stopped until the next sign-in or until it is run from Task Scheduler.
   **Stop** on the sign-in server's Running card ends the task. A switch whose
   replacing check refuses leaves the sign-in server running. This check waits
@@ -67,12 +67,12 @@ Native acceptance, still open, on the Windows workstation:
   Stop task can be refused because the stopped launch still holds its
   reservation, and the switch then ends with **Start the previous
   configuration**, which will probably be refused for the same reason.
-- With a server on the bound preset's port that Ion does not recognise as the
+- With a server on the bound preset's port that ion does not recognise as the
   sign-in task's (for example a llama-server started by hand, from another
   folder or from the same engine program), rows on that port show the one Setup
   banner naming the port, rows on other ports show their fit, and no row reads
   "if you switch".
-- With the sign-in task's server running, read Ion's real task from the
+- With the sign-in task's server running, read ion's real task from the
   desktop user's standard (not elevated) token: its principal uses
   `InteractiveToken` and `LeastPrivilege`, `GetInstances(0)` returns exactly one
   instance, and that instance's `EnginePID` is the launcher's process id, the
@@ -80,11 +80,11 @@ Native acceptance, still open, on the Windows workstation:
   binding's `exe_path` with `--serve-preset "<bound id>"`. Record the Windows
   build number, and whether a task with a raised run level is hidden from that
   token.
-- While Ion's task runs but its launcher does not hold the bound preset's port,
-  Ion's launcher program started by hand with `--serve-preset` for another
+- While ion's task runs but its launcher does not hold the bound preset's port,
+  ion's launcher program started by hand with `--serve-preset` for another
   saved setup on that address leaves rows on that port the one Setup banner
   naming the port, no row reads "if you switch", and the task is not stopped.
-- With another program on Ion's port, the top card and the banner show one
+- With another program on ion's port, the top card and the banner show one
   Setup problem with the program's port, and **Check again** clears it once the
   port is free.
 - **Open chat** on a running llama.cpp server, then **Copy API key**: the key
@@ -93,7 +93,7 @@ Native acceptance, still open, on the Windows workstation:
   with the recent history, a second click focuses it, **Clear** in either
   window clears both, and **Stop** shows Stopped, not a failure.
 - With the log window open, closing the main window closes the log window too,
-  Ion exits, and the managed server stops.
+  ion exits, and the managed server stops.
 - No raw byte counts anywhere; "Chosen automatically" and the marks inside
   Options are not rose.
 - A missing engine program, and an unverifiable key on a non-loopback launch,
@@ -105,7 +105,7 @@ Native acceptance, still open, on the Windows workstation:
   placeholders show the new Settings value without reopening Home.
 - With a provider that marks a badge control, saved setups and the top card
   show the chosen option's label as a neutral badge, under every row state;
-  free Ion shows none. No provider marks a badge control yet, so this stays
+  free ion shows none. No provider marks a badge control yet, so this stays
   open until one does.
 - Background checks for every row do not make the app laggy; how long a full
   pass takes is recorded.
@@ -163,7 +163,7 @@ Acceptance:
 pages, but the buttons are absent.
 
 **Confirmed behavior:** The shared button renders only for llama.cpp, where it
-opens the engine's built-in browser chat. Ion uses MLX on macOS; the installed
+opens the engine's built-in browser chat. ion uses MLX on macOS; the installed
 MLX server exposes an API and has no browser chat page at its root URL. Simply
 enabling the existing button would open a missing page.
 
@@ -173,7 +173,7 @@ fields with copy success/failure feedback. **Model ID** selects the model used
 to start the managed server; a fresh response must confirm that model. Stopped,
 loading and unavailable states give explicit guidance. Server changes and
 invalidated service status discard stale probes.
-API-key placeholder guidance applies to Ion's MLX server; unrelated external
+API-key placeholder guidance applies to ion's MLX server; unrelated external
 servers retain their own authentication requirements. The llama.cpp **Open
 chat** action is unchanged.
 

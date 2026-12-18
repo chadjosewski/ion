@@ -1,4 +1,4 @@
-# Ion desktop conventions
+# ion desktop conventions
 
 The primary application is `desktop/`. The legacy shell TUIs are reference
 surfaces with their own behavior and defects; their conventions do not apply to
@@ -26,7 +26,7 @@ Preserve unrelated local changes.
   Keep decision logic pure and test it across operating systems. Bound every
   external diagnostic tool by a timeout. Prefer small OS shims for isolated
   native calls. Errors should identify a useful next action.
-- Classify logs by content, not stdout/stderr origin. Ion's own engine-lifecycle
+- Classify logs by content, not stdout/stderr origin. ion's own engine-lifecycle
   lines start `[ion]`. Only the exit watcher clears the managed server slot;
   lifecycle events carry the server generation. A separate launcher reads
   settings and presets without rewriting them.
@@ -37,7 +37,7 @@ Preserve unrelated local changes.
 
 ## Layout: no page scrolls
 
-- **Design size and floor.** Ion is designed at 1840 × 1000 logical pixels,
+- **Design size and floor.** ion is designed at 1840 × 1000 logical pixels,
   the default window size in `src-tauri/tauri.conf.json`. On a monitor whose
   work area is smaller in either dimension, `src-tauri/src/lib.rs` maximizes
   the window at start. The window cannot be resized below its floor,
@@ -102,8 +102,8 @@ The existing Roaming `paths.json` bootstrap and user-selected settings/preset
 locations remain authoritative. Never remove that bootstrap as a migration
 shortcut. Models can remain on UNC storage; mapped drive letters may be absent
 at sign-in. Engine keys never travel through IPC, URLs or literal process
-arguments. **Copy API key** is the only way a key leaves Ion's files: on the
-user's click the backend puts Ion's own engine key on the system clipboard
+arguments. **Copy API key** is the only way a key leaves ion's files: on the
+user's click the backend puts ion's own engine key on the system clipboard
 and returns only a status; clipboard history tools may keep it. Managed credential probes verify
 the same connected engine socket.
 
@@ -114,7 +114,7 @@ WebView application-data deletion is selected during uninstall.
 
 The per-user logon task uses an interactive token and least privilege, no
 execution limit or battery stop, `IgnoreNew`, and three restart attempts one
-minute apart. Its action contains only the installed Ion executable and preset
+minute apart. Its action contains only the installed ion executable and preset
 ID. Save task XML and binding metadata separately from user settings/presets.
 The feasibility spike showed that ending a task can leave descendants alive;
 the Job Object is essential. Restart-on-failure was not observed within the
@@ -209,13 +209,13 @@ rules apply to Home and its components.
   level from its content, never from stdout or stderr: a level the line
   states wins (llama.cpp's `I`/`W`/`E`/`D` marker, the Python level name of
   `mlx_lm.server`), then content rules, then milestones and HTTP access lines.
-  Ion passes `--log-prefix` only when the binary's `--help` lists it and
+  ion passes `--log-prefix` only when the binary's `--help` lists it and
   Recommended flags is on. Engine output is decoded lossily, so bad UTF-8
   never ends the reader (`commands/server.rs`).
 - **C-11 Rust details.** An engine is a trait of associated functions chosen
   at compile time (`engine/mod.rs`, `InferenceEngine`). The engine never
-  outlives Ion: Ion stops it on `RunEvent::Exit` (`src-tauri/src/lib.rs`),
-  and on Windows the Job Object ends it with Ion's process.
+  outlives ion: ion stops it on `RunEvent::Exit` (`src-tauri/src/lib.rs`),
+  and on Windows the Job Object ends it with ion's process.
   `panic = "abort"` applies to release builds only (`desktop/Cargo.toml`), so
   a test observes abort behavior only by re-spawning a process. Logs go
   through `tracing` (`logging.rs`), not `println!` or `eprintln!`. Every

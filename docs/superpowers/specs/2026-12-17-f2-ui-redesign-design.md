@@ -4,14 +4,14 @@ Date: 2026-12-17. Part of the v0.1.0 fix round. Approved by the owner from HTML 
 
 ## Intent
 
-The owner's requirement (F2): "The UI needs to be redesigned. You shouldn't have to scroll for anything. Ever. This is a server grade application." Ion is an operator's tool for a machine that serves models. Every control and every piece of status should be on screen at once, the way an operator's console is, and the window should shrink only to a size where every element is still available. A hands-on macOS test found content cut off at the 960 × 640 minimum, the running card covering the catalog, and the model list and download progress reachable only by scrolling.
+The owner's requirement (F2): "The UI needs to be redesigned. You shouldn't have to scroll for anything. Ever. This is a server grade application." ion is an operator's tool for a machine that serves models. Every control and every piece of status should be on screen at once, the way an operator's console is, and the window should shrink only to a size where every element is still available. A hands-on macOS test found content cut off at the 960 × 640 minimum, the running card covering the catalog, and the model list and download progress reachable only by scrolling.
 
 F3 (owner): auto-start on login is confusing. The controls were close; the behaviour was wrong: installing started a server at once, and there was no deliberate recovery option.
 
 ## Goals
 
 1. **No page scrolls** (owner's rule A). Every page fits its window. The only regions that may scroll are those whose content has no fixed size, each inside its own fixed box: the model list and the server log. Everything else fits.
-2. **Design size about 1840 × 1000** (logical pixels), just under 1920 × 1080. Ion opens at that size, or at the screen's work area if that is smaller.
+2. **Design size about 1840 × 1000** (logical pixels), just under 1920 × 1080. ion opens at that size, or at the screen's work area if that is smaller.
 3. **A smaller floor** (owner's choice "design size, smaller floor"): the window may shrink below the design size, down to the sum of the panes' minimum sizes, in a tighter layout, so laptops at 150% scaling and MacBooks still work. Below the floor the window does not shrink.
 4. **Home**: layout A's frame with layout B's server panel (owner's choice), detailed below.
 5. **Doctor**: as drawn (owner approved).
@@ -64,7 +64,7 @@ F3 (owner): auto-start on login is confusing. The controls were close; the behav
 
 Three panes under the status bar: the **server panel** (left), **Your models** (right) and the **server log** (bottom, full width).
 
-**Movable dividers.** A vertical divider between the server panel and Your models; a horizontal divider above the log. Each pane has a minimum size: the server panel no narrower than its header buttons and two field columns need, Your models at least its header plus a few rows, the log down to its header bar alone (which replaces today's open/close toggle). Ion remembers divider positions across restarts; double-clicking a divider resets it. The window floor is the sum of these minimums plus the status bar and rail.
+**Movable dividers.** A vertical divider between the server panel and Your models; a horizontal divider above the log. Each pane has a minimum size: the server panel no narrower than its header buttons and two field columns need, Your models at least its header plus a few rows, the log down to its header bar alone (which replaces today's open/close toggle). ion remembers divider positions across restarts; double-clicking a divider resets it. The window floor is the sum of these minimums plus the status bar and rail.
 
 **Server panel.** Header: a kind label (**MODEL** or **PRESET**), the name, the model file and format tag, then the actions on the right. Under the header, the fit line exactly as today ("✓ Fits · context N", "◐ Tight", "✕ Doesn't fit…", "○ Not measured yet", "Setup problem…", "Couldn't check…", the checking spinner), with "Check again" and the "Checked HH:MM:SS" time. Then tabs:
 
@@ -112,7 +112,7 @@ Each field is one row: label, value or control, and the engine default or overri
 
 ### Doctor (as drawn, approved)
 
-- Summary strip on top: the status ("Ion is healthy" / "Minor issues — Ion will still work" / "Attention required"), "N passed · N warnings · N failures", "Last run HH:MM:SS", and Re-run checks.
+- Summary strip on top: the status ("ion is healthy" / "Minor issues — ion will still work" / "Attention required"), "N passed · N warnings · N failures", "Last run HH:MM:SS", and Re-run checks.
 - Below it, one column per checkpoint (Storage when present, Hardware, Dependencies, Models, Server) and a System column (CPU or Chip, GPU, OS, Memory used / free / total and the carve-out). Each check is one row, label and mono detail; its hint sits under it.
 - At the floor size the columns may wrap into two rows of cards; nothing scrolls.
 
@@ -130,14 +130,14 @@ Changes:
 
 1. **Install never starts a server.** It only registers the sign-in task (Windows), user unit (Linux) or LaunchAgent (macOS). Today all three start at once: Windows runs the task after creating it (`task.rs`, the `/run` after install), Linux runs `systemctl --user start --no-block`, macOS loads the agent with `RunAtLoad`. After this change the server first starts at the next sign-in. The confirmation reads that way (for example "Installed. It starts at your next sign-in.").
 2. **Auto-start stays off by default.** Nothing is registered until the user installs it.
-3. **Recovery option**, off by default: "Restart the server after a crash" (wording the builder may tune). It covers **only the server the installed auto-start runs** (owner). It sits in Settings → Auto-start and is available once auto-start is installed; changing it updates the installed task or unit. It covers an engine or launcher crash while signed in; after a restart or power failure the server comes back at the next sign-in, which the sign-in trigger already does. A server started from the Ion window is not restarted.
+3. **Recovery option**, off by default: "Restart the server after a crash" (wording the builder may tune). It covers **only the server the installed auto-start runs** (owner). It sits in Settings → Auto-start and is available once auto-start is installed; changing it updates the installed task or unit. It covers an engine or launcher crash while signed in; after a restart or power failure the server comes back at the next sign-in, which the sign-in trigger already does. A server started from the ion window is not restarted.
    - *Claude's call, mechanism:* the requirement is the behaviour, not a particular scheduler setting. macOS `KeepAlive` and the Windows task's `RestartOnFailure` cannot exclude exit codes, so the builder may implement recovery as a bounded relaunch loop in the launcher, the same on all three platforms, with the scheduler's own restart settings removed. Whatever the mechanism: exit codes that mean refusal, invalid configuration or policy stop (today 2, 4, 5, 6, 7; SDD-01 FR-16) never restart, and the loop must not stack on top of the launcher's existing startup retries.
    - *Claude's call, limit:* restarts are bounded: at most 3 tries, one minute apart, then the server stays stopped and the failure is logged and shown in Settings' state badge. The count resets after the server has run for 10 minutes.
 4. **Default saved note.** When a model or preset is chosen as the auto-start default, the confirmation reads exactly **"Auto-Start Default Saved"** (owner). The chip and menu item use "Auto-start default" to match. **Set as auto-start default** is on the ⋯ menu for models as well as presets.
-   - **A model as the default** (owner): Ion saves the model's current settings as a preset behind the scenes and binds that preset; the user never has to create a preset first. The implicit preset is visible in Your models under its model (builder picks a clear name, for example "model · auto-start"), and editing it works like any preset.
+   - **A model as the default** (owner): ion saves the model's current settings as a preset behind the scenes and binds that preset; the user never has to create a preset first. The implicit preset is visible in Your models under its model (builder picks a clear name, for example "model · auto-start"), and editing it works like any preset.
    - *Claude's call, installed task follows the default:* choosing a new default while auto-start is installed re-registers the task or unit to the new preset (safe now that registering never starts a server), so the note is true. Today the installed task keeps its old preset and Settings warns "bound to X"; that warning goes.
 5. Saving a preset no longer requires the server to be stopped (see Presets).
-6. *Claude's call, existing v0.1.0 installs:* v0.1.0 tasks and units restart on failure today. On upgrade, Ion shows them with recovery **on**, matching what they actually do, and leaves them working; turning recovery off rewrites them. Nothing changes silently.
+6. *Claude's call, existing v0.1.0 installs:* v0.1.0 tasks and units restart on failure today. On upgrade, ion shows them with recovery **on**, matching what they actually do, and leaves them working; turning recovery off rewrites them. Nothing changes silently.
 
 ## Touches (other fix-round items this design settles)
 
@@ -161,7 +161,7 @@ Changes:
 
 Where the build differs from this design, and why.
 
-- **Six tabs kept; the floor raised to 1100 × 978.** The design allowed splitting a tab that did not fit and capped the floor at about 1280 × 690. Measured with every field on one line, the tallest tabs still needed about twice the floor's height, and splitting Runtime and Generation was set aside in favour of the six approved tabs. The server panel's content is bounded instead (below), and the window's minimum height follows from a fixed budget for Home's top row: `TOP_ROW_MIN` = 793 px, at most 815, so the minimum stays under the 1000 px design height (status bar 37 + padding 24 + 793 + divider 4 + a 120 px log = 978). That floor does not fit a 1920 × 1080 display at 125% or 150% scaling, nor a 13-inch MacBook Air's screen of about 900 logical pixels in height. There Ion opens maximized, as on any screen smaller than the design size, but the window cannot shrink below the floor.
+- **Six tabs kept; the floor raised to 1100 × 978.** The design allowed splitting a tab that did not fit and capped the floor at about 1280 × 690. Measured with every field on one line, the tallest tabs still needed about twice the floor's height, and splitting Runtime and Generation was set aside in favour of the six approved tabs. The server panel's content is bounded instead (below), and the window's minimum height follows from a fixed budget for Home's top row: `TOP_ROW_MIN` = 793 px, at most 815, so the minimum stays under the 1000 px design height (status bar 37 + padding 24 + 793 + divider 4 + a 120 px log = 978). That floor does not fit a 1920 × 1080 display at 125% or 150% scaling, nor a 13-inch MacBook Air's screen of about 900 logical pixels in height. There ion opens maximized, as on any screen smaller than the design size, but the window cannot shrink below the floor.
 - **One notice slot above the tabs.** In place of several status lines under the header, one line shows the most urgent notice (an open question first, so a waiting Confirm or Cancel never hides behind an error), with a **Notice n of N** picker for the rest. Every notice and its actions stay reachable through it.
 - **Fit check one panel at a time.** Its decision, measure text, refused start, restart preview and launch policy controls show one at a time, chosen with a **Panel n of N** picker; long headlines and findings are held to a few lines with the whole text on focus.
 - **Launch policy controls paged.** They are Fit check's last panel and show one row (up to three controls) at a time; twelve controls together did not fit the budget.

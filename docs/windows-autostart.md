@@ -11,7 +11,7 @@ A successful build or task registration does not complete those checks.
 
 ## Install and enable autostart
 
-The Windows bundle uses NSIS with `installMode: currentUser`. Install Ion for
+The Windows bundle uses NSIS with `installMode: currentUser`. Install ion for
 the account that will serve models, then open the installed copy. Its task
 records the absolute path of the executable that creates it, so installing a
 task from a development build binds it to that development executable.
@@ -23,16 +23,21 @@ task from a development build binds it to that development executable.
    auto-start default**. A non-loopback
    host needs explicit confirmation for its current value and engine
    authentication before it can be used by autostart.
-3. In **Settings → Auto-start on login**, choose **Install**. Ion registers
-   `Ion Server (<username>)` for that user's sign-in, using the interactive
+3. In **Settings → Auto-start on login**, choose **Install**. ion registers
+   `ion Server (<username>)` for that user's sign-in, using the interactive
    user token and least privilege. It does not store an account password.
+   Task Scheduler names are not case-sensitive, so a task an older install
+   registered as `Ion Server (<username>)` is the same task: ion and the
+   installer hooks find, stop, remove and restore it. Task Scheduler keeps
+   showing the old capital until the task is deleted and created again, as
+   an upgrade through the installer, or Remove then Install, does.
 4. Read the result message. Install registers the task only and does not
    start the server: `Installed. It starts at your next sign-in.` The server
    first starts at the next sign-in. To serve now, start the preset from Home.
 5. Use **Refresh task status** to inspect the scheduler state. Check the
    launcher log and actual API behavior separately before relying on serving.
 
-The task binds a preset ID and executable path. On each launch, Ion reads
+The task binds a preset ID and executable path. On each launch, ion reads
 that preset's current saved configuration through the current path locator.
 Choosing a new auto-start default re-binds an installed task to it and shows
 `Auto-Start Default Saved`. If the re-bind cannot happen, for example because
@@ -41,7 +46,7 @@ that auto-start keeps launching the previous default. Settings then warns that
 the task is bound to another preset: choose **Stop task** if it runs, then
 **Re-bind to default** in that warning. A re-bind never registers a task that
 is not there: when the binding file outlived its task (the task was deleted in
-Task Scheduler, or Ion was uninstalled), choosing a default changes only the
+Task Scheduler, or ion was uninstalled), choosing a default changes only the
 default, and **Install** registers the task again.
 To change the executable location, remove and reinstall the task; do this
 around path relocation as described in [Settings and paths](settings-and-paths.md).
@@ -59,7 +64,7 @@ stop by policy).
 
 A task installed by v0.1.0 still carries the scheduler's own restart setting
 (`RestartOnFailure`), and the launcher does not add its own restarts on top of
-it. Ion shows recovery as on for such a task and the task keeps working, but
+it. ion shows recovery as on for such a task and the task keeps working, but
 whether Task Scheduler actually restarts the launcher after a non-zero exit
 remains unverified (see [process lifecycle](windows-process-lifecycle.md)).
 To move to the launcher's own recovery, turn the checkbox off and on once.
@@ -80,7 +85,7 @@ remain separate roadmap work.
 
 The launcher waits up to 300 seconds for the engine and model files to become
 available. Preset-store loading has its own bounded read. Network paths must
-be accessible to the signed-in account; Ion does not establish NAS credentials
+be accessible to the signed-in account; ion does not establish NAS credentials
 or mount a share. Missing files produce a logged failure. The task XML does not
 restart the launcher; crash recovery is the launcher's own, described under
 [Restart after a crash](#restart-after-a-crash). A launcher stopped through
@@ -102,7 +107,7 @@ last run ended with one of the launcher's failure codes (1 to 7, Task
 Scheduler's last run result), the badge reads **failed (exit N)**, for
 example after recovery used up its restarts or a launch was refused. A normal
 stop, a task that never ran and one ended by **Stop task** read **not
-running**. That Ion's own task reports the launcher's exit code as its last
+running**. That ion's own task reports the launcher's exit code as its last
 run result is implemented but unverified until native acceptance. Internally, `task_running` is separate
 from `loaded`: Windows keeps `loaded` false because scheduler state cannot
 prove that an HTTP listener belongs to this launcher or is ready. An endpoint
@@ -110,16 +115,16 @@ response alone is not proof of task ownership.
 
 **Stop task** first asks the task's launcher to stop. Each launcher creates a
 stop event in the signed-in session's namespace, named for the user's SID. Its
-access list grants only that user the right to signal it. Ion signals it and
+access list grants only that user the right to signal it. ion signals it and
 waits about 12 seconds; a status check that starts just before the 12 seconds
 are up may take up to 3 seconds more. A launcher stopped this way ends its
 engine, lets launch policy extensions finish their end-of-launch work,
-records `Launcher stop requested.` in Ion's log and exits with the code
+records `Launcher stop requested.` in ion's log and exits with the code
 below, which the `Launcher exited.` record carries. The code is 0, unless the engine's cleanup cannot be confirmed within
 five seconds (code 5) or the launch had already ended when the stop arrived
 (the code it would have exited with anyway, such as 1 after an engine
 failure). Every other `--serve-preset` launcher that the same user runs in
-that session shares the event and stops too. Ion ends the task through Task
+that session shares the event and stops too. ion ends the task through Task
 Scheduler (`schtasks /end`) and waits about five seconds for it to stop, with
 the same allowance of up to 3 seconds for a last status check, when:
 
@@ -128,9 +133,9 @@ the same allowance of up to 3 seconds for a last status check, when:
 - the signal fails;
 - the launcher is still running when the 12 seconds are up.
 
-If the task is still running when that wait is up, Ion reports an error
+If the task is still running when that wait is up, ion reports an error
 and keeps the task binding. A launcher that cannot set up its stop event records
-`Graceful launcher stop is unavailable.` in Ion's log at start; Stop task then
+`Graceful launcher stop is unavailable.` in ion's log at start; Stop task then
 ends it through Task Scheduler. An ended launcher writes no `Launcher exited.`
 record, and its extensions get no end-of-launch call. The task stays
 registered for the next sign-in. Starting another model or setup on Home
@@ -139,12 +144,12 @@ launch's check admits it. The task then stays stopped until the next sign-in.
 Stop task is available even when endpoint readiness is unknown, so a launcher
 waiting for files can be stopped.
 **Remove** stops an active task the same way, unregisters it, and removes
-Ion's task binding and saved XML. These operations verify the recorded
+ion's task binding and saved XML. These operations verify the recorded
 executable, arguments and current-user identity before changing an existing
-task. A mismatch produces an error for inspection in Task Scheduler; Ion does
+task. A mismatch produces an error for inspection in Task Scheduler; ion does
 not take over an unrelated task with the same name.
 
-However the launcher stops, its engine belongs to Ion's Windows Job Object.
+However the launcher stops, its engine belongs to ion's Windows Job Object.
 Release acceptance must still establish the engine, listener and GPU-memory
 outcomes for the packaged build. The desktop window is a separate process and
 is not the lifetime owner of a task-launched engine.
@@ -155,18 +160,18 @@ The bundle identifier is `io.github.cjosewski.ion-llm`. Runtime paths use
 `com.ion-llm.app`, deliberately distinct from the bundle identifier: the
 uninstaller's "delete application data" box removes only the
 bundle-identifier folders, so settings, presets and the autostart record stay.
-Ion does not read the `com.herd.app` folder of builds released as Herd.
+ion does not read the `com.herd.app` folder of builds released as Herd.
 
 | Data | Location or behavior |
 | --- | --- |
 | Settings/preset locator | `%APPDATA%\com.ion-llm.app\paths.json` |
 | Default settings and presets | `%APPDATA%\com.ion-llm.app\settings.json` and `presets.json`, or the selected relocated files |
-| Settings and preset lock files | `%APPDATA%\com.ion-llm.app\settings.lock` and `presets.lock`, also when the stores are relocated; Ion never deletes them |
+| Settings and preset lock files | `%APPDATA%\com.ion-llm.app\settings.lock` and `presets.lock`, also when the stores are relocated; ion never deletes them |
 | Task ownership record | `%LOCALAPPDATA%\com.ion-llm.app\autostart.json` |
 | Saved task definition | `%LOCALAPPDATA%\com.ion-llm.app\autostart-task.xml` |
 | Engine output | `%LOCALAPPDATA%\com.ion-llm.app\logs\autostart.log` |
 | Previous engine output | `autostart.1.log` in the same logs folder |
-| Ion's log, including the launcher's own messages | `ion-llm.YYYY-MM-DD.jsonl` in the same logs folder, one file per UTC day |
+| ion's log, including the launcher's own messages | `ion-llm.YYYY-MM-DD.jsonl` in the same logs folder, one file per UTC day |
 | Engine API key | `%LOCALAPPDATA%\com.ion-llm.app\engine.key` by default |
 | Models and explicit engine binary | Existing configured locations; they are not bundled or relocated by the installer |
 
@@ -176,7 +181,7 @@ This is rotation at startup, not a size limit on a running engine's output.
 Engine output can contain local paths or model output; inspect it locally and
 redact private details before sharing.
 
-Ion's log holds one JSON record per line, and Ion keeps the newest 14 daily
+ion's log holds one JSON record per line, and ion keeps the newest 14 daily
 files. Settings shows its folder. The launcher's messages go there: start,
 waits, refusals, retries, stops and the engine's numeric exit code or signal.
 A `Launch refused.` record names the check that refused the launch (`stage`),
@@ -185,7 +190,7 @@ involved, never the policy's own text or which extension. A refusal by the
 preset binding check or an occupied endpoint has its own message instead. The launch
 arguments record keeps a few reviewed option names, such as `--port` and
 `--ctx-size`, and each word's source, and writes every other word as
-`[redacted]`. Ion's log never holds an API key, a token, a prompt,
+`[redacted]`. ion's log never holds an API key, a token, a prompt,
 a file path or engine output. The Hugging Face token remains separate from
 the engine API key and follows the [token settings guide](settings-and-paths.md#hugging-face-tokens).
 
@@ -195,13 +200,13 @@ The NSIS installer carries three hooks (`desktop/src-tauri/windows/hooks.nsh`,
 SDD-02 FR-15). They act only when `autostart.json` and `autostart-task.xml`
 exist in `%LOCALAPPDATA%\com.ion-llm.app` and the saved definition runs the
 `ion-llm.exe` of the folder being installed or uninstalled; a task bound to
-another copy of Ion, such as a development build, is left alone.
+another copy of ion, such as a development build, is left alone.
 
-- **Uninstall** first ends `Ion Server (<username>)` (`schtasks /end`),
+- **Uninstall** first ends `ion Server (<username>)` (`schtasks /end`),
   which ends its launcher and, through the Job Object, its engine. The
-  uninstaller then checks that Ion is not running; once that check passes
-  and Ion's files are removed, it deletes the task (`schtasks /delete /f`).
-  If you cancel at that check, or Ion cannot be closed, Ion stays
+  uninstaller then checks that ion is not running; once that check passes
+  and ion's files are removed, it deletes the task (`schtasks /delete /f`).
+  If you cancel at that check, or ion cannot be closed, ion stays
   installed with its task, and the task's server starts again at the next
   sign-in. Uninstall keeps `autostart.json` and `autostart-task.xml`, like
   settings, presets, models, engine files, keys and logs.

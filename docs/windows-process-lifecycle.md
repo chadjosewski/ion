@@ -14,18 +14,18 @@ Once the exit watcher reaps the child, Start checks the new launch again. If thi
 check refuses, Home's top card offers to start the previous configuration on request.
 
 An attached launch extension can request a readiness notification on Windows.
-For desktop and sign-in launches, Ion sends an unauthenticated `GET /health`
+For desktop and sign-in launches, ion sends an unauthenticated `GET /health`
 on a loopback connection whose server-side TCP owner matches the live
-llama.cpp child. Ion checks the PID and creation time against the original
-child handle. A successful response lets Ion notify that launch's extension.
+llama.cpp child. ion checks the PID and creation time against the original
+child handle. A successful response lets ion notify that launch's extension.
 It can retry an unacknowledged notification after another successful response,
 for up to 30 minutes after attachment. A missing or unverifiable endpoint
 leaves readiness unknown.
 
 `desktop/crates/ion-llm-core/src/process.rs` creates one unnamed, non-inheritable Windows
 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The process keeps its handle
-for its lifetime. Only inference engines join it; Ion itself, diagnostic tools
-and installers do not. Windows closes the handle even if Ion is force-killed.
+for its lifetime. Only inference engines join it; ion itself, diagnostic tools
+and installers do not. Windows closes the handle even if ion is force-killed.
 Descendants created after assignment inherit job membership.
 
 The server command routes Windows launches through `spawn_engine` before
@@ -106,7 +106,7 @@ Two limitations were observed:
   Automatic recovery remains unverified before autostart acceptance.
 
 The real-model hard-kill check passed on November 6, 2026. A saved baseline
-build left its CUDA engine and model allocation alive after Ion was killed;
+build left its CUDA engine and model allocation alive after ion was killed;
 the patched build ended its engine in 173 ms, closed its listener and returned
 the model GPU to its pre-load memory baseline. Both runs served the same
 Llama 3.1 8B Q4_K_M model before the kill. A native owner-PID socket collector

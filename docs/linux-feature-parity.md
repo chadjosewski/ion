@@ -6,23 +6,23 @@ The integration preserves editable paths, settings and preset relocation, shared
 
 ## Downloading and deleting models
 
-In Models, **Cancel** stops the current download and keeps downloaded data. Start the same GGUF download again to resume matching partial files. Cancellation also works while waiting for network metadata or a stalled response; Ion finishes pending file writes before releasing the download. Only one model download is admitted at a time. A cancellation does not carry over to a later download.
+In Models, **Cancel** stops the current download and keeps downloaded data. Start the same GGUF download again to resume matching partial files. Cancellation also works while waiting for network metadata or a stalled response; ion finishes pending file writes before releasing the download. Only one model download is admitted at a time. A cancellation does not carry over to a later download.
 
 GGUF partial files and their manifests are retained for resume. MLX downloads keep completed files, but an incomplete MLX file is downloaded again; byte-level resume is not promised for that format. Public repositories can be downloaded without a token. Private and gated repositories use the token saved in Settings, with access still subject to the repository's permissions. See [Settings, paths and Hugging Face access](settings-and-paths.md).
 
-Model deletion uses inline confirmation. If a preset, the default preset or an installed autostart configuration references the model, Ion names those references and requires an additional confirmation. Deletion does not rewrite those configurations, so update or remove the references afterward.
+Model deletion uses inline confirmation. If a preset, the default preset or an installed autostart configuration references the model, ion names those references and requires an additional confirmation. Deletion does not rewrite those configurations, so update or remove the references afterward.
 
-Active use is a stronger restriction: the backend refuses deletion when Ion is starting, serving or stopping that model, when a recognized external inference server is serving it, or while any model download is active. Split GGUF shards are treated as one model. External process detection depends on the operating system exposing its command line; an advisory usage check cannot prevent another process from starting afterward. The backend repeats the active-use check at deletion time.
+Active use is a stronger restriction: the backend refuses deletion when ion is starting, serving or stopping that model, when a recognized external inference server is serving it, or while any model download is active. Split GGUF shards are treated as one model. External process detection depends on the operating system exposing its command line; an advisory usage check cannot prevent another process from starting afterward. The backend repeats the active-use check at deletion time.
 
 ## Server controls and chat
 
 The server controls now perform their displayed actions; they are on Home's top card, which has since replaced the Dashboard. Home's hardware line refreshes its memory readings every five seconds while Home is open and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
 
-**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. Ion opens only loopback addresses, so for a server bound to a specific LAN address the card shows that address to open in a browser instead of the button. The control appears on Home's running card for llama.cpp. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
+**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. ion opens only loopback addresses, so for a server bound to a specific LAN address the card shows that address to open in a browser instead of the button. The control appears on Home's running card for llama.cpp. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
 
-Traveller AI has been removed from the Ion desktop UI, Doctor and launch commands. Historical Traveller entries in the legacy shell TUIs remain outside this transfer.
+Traveller AI has been removed from the ion desktop UI, Doctor and launch commands. Historical Traveller entries in the legacy shell TUIs remain outside this transfer.
 
-On Linux and macOS, Ion can recognize its own autostart server and stop it through the platform service manager. It does not take ownership of an unrelated server. Stopping an autostart service from Home does not uninstall it; it can run at the next login. Linux also clears a failed systemd unit before reporting the current autostart state. These are platform-specific implementations, not Windows Task Scheduler support.
+On Linux and macOS, ion can recognize its own autostart server and stop it through the platform service manager. It does not take ownership of an unrelated server. Stopping an autostart service from Home does not uninstall it; it can run at the next login. Linux also clears a failed systemd unit before reporting the current autostart state. These are platform-specific implementations, not Windows Task Scheduler support.
 
 ## Scope and remaining work
 
@@ -41,7 +41,7 @@ Validation on the integrated branch: 165 Windows Rust tests passed, the native a
 
 ## Optional MCP image patch
 
-The source's image support change is preserved at [`patches/llama.cpp/mcp-images.patch`](../patches/llama.cpp/mcp-images.patch). It changes llama-server's native MCP bridge so image results can reach the built-in WebUI. Copying this patch into Ion does not modify an installed engine or enable vision in a text-only model.
+The source's image support change is preserved at [`patches/llama.cpp/mcp-images.patch`](../patches/llama.cpp/mcp-images.patch). It changes llama-server's native MCP bridge so image results can reach the built-in WebUI. Copying this patch into ion does not modify an installed engine or enable vision in a text-only model.
 
 The existing `b8702` engine predates the required native MCP bridge and remains unchanged. The patch passes `git apply --check` against `b12110`'s exact `server-mcp.cpp` preimage. A focused MSVC harness using the extracted function passes all 14 cases after patching, compared with 9 of 14 on the baseline. This qualifies the source change and function behavior only: it is not a full engine build, a Windows CUDA integration test or an end-to-end vision demonstration.
 
@@ -55,7 +55,7 @@ The intended setup is:
 
 1. Build and qualify a compatible llama.cpp engine with the patch applied. Keep the current engine available until the replacement passes its checks.
 2. Obtain a vision-capable model and its matching multimodal projector (`mmproj`), and configure the MCP server that supplies image results.
-3. Point Ion's engine path at the qualified executable. Use **Extra arguments** in Settings or the Server/preset options to supply the projector and MCP options supported by that build. This transfer adds no dedicated projector/MCP controls; changing the engine path alone is insufficient.
+3. Point ion's engine path at the qualified executable. Use **Extra arguments** in Settings or the Server/preset options to supply the projector and MCP options supported by that build. This transfer adds no dedicated projector/MCP controls; changing the engine path alone is insufficient.
 4. Open the engine's built-in chat and verify an actual MCP image result reaches the model and produces a grounded response. A visible image in the browser alone does not prove the model consumed it.
 
 An engine upgrade, vision-model selection, projector configuration and live MCP validation remain separate work. The new **Open chat** button does not by itself satisfy them.
