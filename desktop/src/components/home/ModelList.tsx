@@ -45,11 +45,14 @@ export function deleteStep(state: DeleteState, key: string, from: "menu" | "pane
   return "delete";
 }
 
+/** Why a control waits while a delete is checked or under way: the rows' Delete items, and + Download while a delete runs. */
+export const DELETE_UNDER_WAY = "Wait for the delete under way to finish.";
+
 /** Why no Delete can start now, or null when one can: a Delete during a models folder change, or
  *  while another delete is checked or under way, would do nothing. */
 export function deleteWaitReason(pathsBusy: boolean, state: DeleteState): string | null {
   if (pathsBusy) return "Wait for the models folder change to finish.";
-  return state.checking !== null || state.deleting !== null ? "Wait for the delete under way to finish." : null;
+  return state.checking !== null || state.deleting !== null ? DELETE_UNDER_WAY : null;
 }
 
 /** What uses a model, from `model_usage`'s answers: the presets that load it, by name (the default
@@ -541,7 +544,9 @@ export function ModelList(props: {
   onDownload?(): void;
   /** The download form is open in the server panel. */
   downloadOpen?: boolean;
-  /** Why + Download waits (the server panel asks something first), or null when it can be used. */
+  /** Why + Download waits (the server panel asks something first, or a delete is under way), or
+   *  null when it can be used. While it waits it stays focusable, marked aria-disabled, and ignores
+   *  activation, so its reason is read. */
   downloadWait?: string | null;
 }): JSX.Element {
   const { rows, queue, checksLaunches, selected, badges, topView, runningRowId, switching, incomplete, totalBytes, shownRow, onSelect, onChanged } = props;
@@ -739,9 +744,9 @@ export function ModelList(props: {
     <section aria-label="Your models" className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex shrink-0 items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Your models</h2>
-        <button type="button" onClick={() => props.onDownload?.()} aria-pressed={props.downloadOpen === true}
-          disabled={downloadWait !== null} title={downloadWait ?? undefined} aria-describedby={downloadWait !== null ? "download-wait" : undefined}
-          className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-sky-500 text-zinc-950 font-semibold rounded-lg">
+        <button type="button" onClick={() => { if (downloadWait === null) props.onDownload?.(); }} aria-pressed={props.downloadOpen === true}
+          aria-disabled={downloadWait !== null || undefined} title={downloadWait ?? undefined} aria-describedby={downloadWait !== null ? "download-wait" : undefined}
+          className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-sky-500 text-zinc-950 font-semibold rounded-lg">
           + Download
         </button>
         {downloadWait !== null && <span id="download-wait" className="sr-only">{downloadWait}</span>}

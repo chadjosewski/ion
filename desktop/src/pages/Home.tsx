@@ -13,7 +13,7 @@ import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
 import { DownloadPanel } from "../components/DownloadPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
-import { ModelList, type DeleteConfirmation } from "../components/home/ModelList";
+import { DELETE_UNDER_WAY, ModelList, type DeleteConfirmation } from "../components/home/ModelList";
 import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
 import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
@@ -521,6 +521,11 @@ export function Home(): JSX.Element {
     if (panelAsks) return;
     setPanelMode(panelMode === "download" ? "row" : "download");
   };
+  // Why it waits: a delete under way asks nothing, so it says to wait; a question shown with it
+  // (bind, unsaved) still says to answer.
+  const downloadWait = !panelAsks ? null
+    : deletion?.step === "deleting" && !pendingShown && !cardAsks ? DELETE_UNDER_WAY
+    : "Answer the question in the server panel first.";
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
@@ -595,7 +600,7 @@ export function Home(): JSX.Element {
                   onChanged={() => void reload()}
                   onDownload={toggleDownload}
                   downloadOpen={panelMode === "download"}
-                  downloadWait={panelAsks ? "Answer the question in the server panel first." : null}
+                  downloadWait={downloadWait}
                 />
               </div>
             </Splitter>

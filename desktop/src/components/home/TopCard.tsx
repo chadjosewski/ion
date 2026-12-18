@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { createRef, useEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
 import {
   api,
   events,
@@ -617,12 +617,22 @@ export function defaultSavedNotice(note: string | null): Notice {
  *  held key that answered Continue… lands on nothing that deletes. */
 export const CONFIRM_DELAY_MS = 600;
 
-/** The second step's delete button: visibly disabled for `CONFIRM_DELAY_MS` after it appears. */
-function DelayedDeleteButton({ label, onClick }: { label: string; onClick(): void }): JSX.Element {
+/** The second step's delete button: visibly disabled for `CONFIRM_DELAY_MS` after it appears. As
+ *  it appears it moves focus to the step's Cancel (`cancel`) when focus was on the step's buttons or
+ *  was left on the page because Continue… went away: a keyboard user keeps their place, and a held
+ *  Enter only cancels. Focus anywhere else stays where it is. */
+function DelayedDeleteButton({ label, onClick, cancel }: { label: string; onClick(): void; cancel?: RefObject<HTMLButtonElement | null> }): JSX.Element {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const id = setTimeout(() => setReady(true), CONFIRM_DELAY_MS);
     return () => clearTimeout(id);
+  }, []);
+  useEffect(() => {
+    const target = cancel?.current;
+    const active = document.activeElement;
+    if (target && (active === null || active === document.body || target.parentElement?.contains(active))) target.focus();
+    // Only as the step appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
     <button type="button" onClick={onClick} disabled={!ready} aria-disabled={!ready || undefined} className={`${DELETE_BUTTON} disabled:cursor-not-allowed`}>
@@ -636,7 +646,7 @@ function DelayedDeleteButton({ label, onClick }: { label: string; onClick(): voi
  *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
  *  acknowledges); then what it breaks, with the delete button, whose label names the break, and
  *  Cancel where Continue… was. That button is a new one, disabled for a moment as it appears, so one
- *  gesture never answers both steps. */
+ *  gesture never answers both steps; focus that was on Continue… goes to Cancel. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
   const cancel = <button key="cancel" type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
@@ -669,7 +679,13 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
   const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
   const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
-  return notice(`Delete ${what} anyway? ${broken}`, <><DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} />{cancel}</>);
+  const stay = createRef<HTMLButtonElement>();
+  return notice(`Delete ${what} anyway? ${broken}`, (
+    <>
+      <DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} />
+      <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+    </>
+  ));
 }
 
 /** Home's server panel, pure: the configuration Start will launch, or the running server, with

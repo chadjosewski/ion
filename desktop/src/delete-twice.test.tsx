@@ -2,7 +2,8 @@
 // A model something names asks twice before it is deleted, and one gesture never answers both
 // steps: Continue… only acknowledges, the second step's delete button stands where Continue… did
 // not, and it stays disabled for a moment after it appears, so a double-click or a held Enter on
-// Continue… deletes nothing.
+// Continue… deletes nothing. Focus goes from Continue… to the second step's Cancel, so a keyboard
+// user keeps their place and a held Enter only cancels.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
@@ -100,14 +101,84 @@ it("deletes nothing on a double-click of Continue…", async () => {
   expect(remove).not.toHaveBeenCalled();
 });
 
-it("deletes nothing while Enter is held on Continue…", async () => {
+/** The elements Tab and Shift+Tab move between, in document order: focusable, enabled, shown. */
+function tabbable(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]")]
+    .filter((el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && el.closest("[hidden]") === null);
+}
+/** Where Shift+Tab from the focused element goes. */
+const before = () => { const order = tabbable(); return order[order.indexOf(document.activeElement as HTMLElement) - 1]; };
+
+/** Enter once on the focused element, as a browser does: the key goes down and activates a button. */
+async function enter() {
+  const target = document.activeElement as HTMLElement | null;
+  await act(async () => {
+    target?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    if (target instanceof HTMLButtonElement && !target.disabled) target.click();
+  });
+  await pass(0);
+}
+
+it("moves focus from Continue… to the second step's Cancel", async () => {
+  const proceed = await stepOne();
+  proceed.focus();
+  await enter();
+  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 1 preset: coding-32k.");
+  expect(document.activeElement).toBe(slotButton("Cancel"));
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+it("moves focus to the second step's Cancel after a click on Continue… left it on the page", async () => {
+  const proceed = await stepOne();
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => { proceed.click(); });
+  await pass(0);
+  expect(document.activeElement).toBe(slotButton("Cancel"));
+});
+
+it("leaves focus where it is when it was outside the notice", async () => {
+  const proceed = await stepOne();
+  const field = document.createElement("input");
+  document.body.append(field);
+  field.focus();
+  await act(async () => { proceed.click(); });
+  await pass(0);
+  expect(slotButtons().map((b) => b.textContent)).toEqual([BREAK, "Cancel"]);
+  expect(document.activeElement).toBe(field);
+  field.remove();
+});
+
+it("cancels, and deletes nothing, while Enter is held on Continue… past the delay", async () => {
   const proceed = await stepOne();
   proceed.focus();
   expect(document.activeElement).toBe(proceed);
-  await holdEnter(2000);
+  const focused: (Element | null)[] = [];
+  for (let t = 0; t < 2000; t += 200) {
+    await holdEnter(200);
+    focused.push(document.activeElement);
+  }
   expect(remove).not.toHaveBeenCalled();
-  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 1 preset: coding-32k.");
-  expect(document.activeElement).not.toBe(slotButton(BREAK));
+  // The repeat landed on the second step's Cancel: the delete was cancelled, not answered.
+  expect(notice()).toBeNull();
+  expect(slotButtons()).toEqual([]);
+  expect(focused.some((el) => el instanceof HTMLButtonElement && el.textContent === BREAK)).toBe(false);
+});
+
+it("reaches the second step's delete button from Cancel with Shift+Tab once it is enabled", async () => {
+  const proceed = await stepOne();
+  proceed.focus();
+  await enter();
+  const cancel = slotButton("Cancel")!;
+  expect(document.activeElement).toBe(cancel);
+  // Disabled, it is skipped; Cancel comes right after it on the line.
+  expect(before()).not.toBe(slotButton(BREAK));
+  await pass(CONFIRM_DELAY_MS);
+  expect(document.activeElement).toBe(cancel);
+  expect(before()).toBe(slotButton(BREAK));
+  before().focus();
+  expect(document.activeElement).toBe(slotButton(BREAK));
+  await enter();
+  expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
 });
 
 it("puts the second step's delete button where Continue… was not, disabled for a moment, then deletes once", async () => {
