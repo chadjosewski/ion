@@ -74,7 +74,7 @@ export function serverTabs(engine: "mlx" | "llamacpp", running: boolean): Server
 }
 
 /** The tabs a card shows: a configuration's, with Live when it has live content; the running
- *  card holds no configuration, so only Live. */
+ *  card holds no configuration, so only Live (and no tabs at all without live content). */
 export function panelTabs(card: TopCard, engine: "mlx" | "llamacpp", live: boolean): ServerTab[] {
   if (card.kind !== "config") return ["live"];
   return serverTabs(engine, live);
@@ -99,8 +99,8 @@ export interface TopCardViewProps {
   /** The container's part of Fit check, below the refusals: measure text, restart preview, stop
    *  reason, launch policy controls. */
   fit?: ReactNode;
-  /** Live content: start progress, serving diagnostics, request observations. A configuration
-   *  card has a Live tab only when this is set. */
+  /** Live content: start progress, serving diagnostics, request observations. A card has a Live
+   *  tab only when this is set. */
   live?: ReactNode;
   tab: ServerTab;
   onTab(tab: ServerTab): void;
@@ -415,7 +415,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         )}
         {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
         {children && <div className="shrink-0 space-y-3">{children}</div>}
-        <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />
+        {live != null && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />}
       </section>
     );
   }
@@ -1079,14 +1079,16 @@ export function TopCardContainer(props: {
   const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
   const progress = stage !== null && stage !== "ready" ? <StartProgress stage={stage} /> : null;
   // Live: on the running card, its start progress, serving diagnostics and request values; on a
-  // configuration card, the running server's request values while Ion's own server runs.
-  const live = card.kind === "running" ? (
+  // configuration card, the running server's request values while Ion's own server runs. None:
+  // no Live tab.
+  const diagnosticsShown = owner === "managed" && engine === "llamacpp";
+  const live = card.kind === "running" ? (progress !== null || diagnosticsShown || requestsShown ? (
     <>
       {progress}
-      {owner === "managed" && <ServingDiagnostics />}
+      {diagnosticsShown && <ServingDiagnostics />}
       {requestsShown && <RequestObservations serverId={server.id} />}
     </>
-  ) : requestsShown ? <RequestObservations serverId={server.id} /> : null;
+  ) : null) : requestsShown ? <RequestObservations serverId={server.id} /> : null;
   const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
   // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
   // panel; the engine's supported options are read once, when a tab that needs them first opens.
@@ -1148,6 +1150,9 @@ export function TopCardContainer(props: {
   const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
     .filter(Boolean).join(" ");
 
+  // From the store, so a launch policy's stop stays shown after a reload or a page change. In Fit
+  // check on a configuration card; above the tabs on a card that has none.
+  const stopReason = server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />;
   const fit = (
     <>
       {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
@@ -1155,8 +1160,7 @@ export function TopCardContainer(props: {
         <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
       )}
       {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
-      {/* From the store, so a launch policy's stop stays shown after a reload or a page change. */}
-      {server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
+      {stopReason}
       {current !== null && (
         <>
           <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
@@ -1198,9 +1202,9 @@ export function TopCardContainer(props: {
       onCopyKey={() => void handleCopyKey()}
       onClearSelection={onClearSelection}
       onMeasure={() => {
-        // The measure text sits in Fit check: opening it shows that tab.
-        if (!measureOpen) onTab("fit");
-        setMeasureOpen((open) => !open);
+        // The measure text sits in Fit check: Measure opens it there.
+        onTab("fit");
+        setMeasureOpen(true);
       }}
       canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave}
       busy={serverBusy || saving}
@@ -1216,6 +1220,7 @@ export function TopCardContainer(props: {
         </div>
       )}
       {exitShown?.kind === "stopped" && <p className="text-xs text-zinc-400">Stopped.</p>}
+      {card.kind !== "config" && stopReason}
       {currentConfirmation && (
         <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
           action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}

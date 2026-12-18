@@ -115,6 +115,12 @@ const queue = { subscribe: () => () => {}, revision: () => "", pending: () => fa
 const cardHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card, queue, signIn: null, signInConfig: null, tab: "fit",
   onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
 assert.match(cardHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./);
+// A card with no Fit check (another server running, or no model) still shows it.
+for (const other of [{ kind: "running", owner: "external", rowId: null }, { kind: "empty" }]) {
+  const otherHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card: other, queue, signIn: null, signInConfig: null,
+    onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
+  assert.match(otherHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./, other.kind);
+}
 assert.match(read("../src/components/home/TopCard.tsx"), /server\.phase === "stopped" && server\.stop_reason && <StopReasonPanel reason=\{server\.stop_reason\} \/>/);
 
 

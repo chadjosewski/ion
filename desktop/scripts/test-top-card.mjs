@@ -88,10 +88,11 @@ assert.doesNotMatch(html(), /aria-haspopup="menu"/, "no ⋯ menu without items")
 assert.match(html({ menu: [{ id: "rename", label: "Rename", onSelect() {} }] }), /aria-haspopup="menu"/);
 // the header's actions: Open chat, Copy API key and Stop on the running server; Switch to this on another row while it runs
 const managed = { owner: "managed", model: "a.gguf", endpoint: "127.0.0.1:8080", context: 16384, engine: "llamacpp", keyStatus: null, phase: "ready" };
-const runningPanel = html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed, tab: "live" });
+const runningPanel = html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed, tab: "live", live: createElement("div", null, "LIVE") });
 assert.match(runningPanel, /Open chat[\s\S]*Copy API key[\s\S]*<button[^>]*>Stop<\/button>/);
-assert.match(runningPanel, />Live</);
-assert.match(html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed, tab: "basics" }), /aria-selected="true"[^>]*>Live</, "the running card has no fields: Live shows");
+assert.match(runningPanel, />Live<[\s\S]*LIVE/);
+assert.match(html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed, tab: "basics", live: "LIVE" }), /aria-selected="true"[^>]*>Live</, "the running card has no fields: Live shows");
+assert.doesNotMatch(html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed }), /role="tablist"/, "no live content, no tabs");
 assert.match(html({ running: managed }), /<button[^>]*>Switch to this<\/button>/);
 assert.doesNotMatch(html({ running: managed }), /Start server/);
 const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
