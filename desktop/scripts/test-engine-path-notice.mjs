@@ -67,7 +67,8 @@ assert.match(render({ stored, inEffect: other, confirmingForget: true, forgettin
 assert.match(asking, /bg-rose-500 hover:bg-rose-400[^"]*">Confirm forget/, "Confirm forget is the rose destructive action");
 // A refusal or failure of any length is held to two lines, its whole text on focus (FullText), so Paths
 // is as high for a long message as for a short one.
-const clamped = (markup, text) => new RegExp(`role="alert"[^>]*><span [^>]*data-full-text="true" title="${text.replace(/[.]/g, "\\.")}"[^>]*class="line-clamp-2 [^"]*">${text.replace(/[.]/g, "\\.")}</span>`).test(markup);
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const clamped = (markup, text) => new RegExp(`role="alert"[^>]*><span [^>]*data-full-text="true" title="${escapeRegExp(text)}"[^>]*class="line-clamp-2 [^"]*">${escapeRegExp(text)}</span>`).test(markup);
 const refusedMarkup = render({ stored, inEffect: other, forgetError: "The paths file now sets this engine path. Nothing was changed." });
 assert.ok(clamped(refusedMarkup, "The paths file now sets this engine path. Nothing was changed."), refusedMarkup);
 // A refusal stays visible after the notice goes, with no action left, held to two lines the same way.
