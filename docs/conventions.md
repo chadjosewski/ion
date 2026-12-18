@@ -38,9 +38,12 @@ Preserve unrelated local changes.
 ## Layout: no page scrolls
 
 - **Design size and floor.** ion is designed at 1840 × 1000 logical pixels,
-  the default window size in `src-tauri/tauri.conf.json`. On a monitor whose
-  work area is smaller in either dimension, `src-tauri/src/lib.rs` maximizes
-  the window at start. The window cannot be resized below its floor,
+  the default window size in `src-tauri/tauri.conf.json`, which opens it
+  centred and hidden. Before showing it, `src-tauri/src/lib.rs` maximizes the
+  window when the monitor's work area cannot hold its outer size (the design
+  size plus the frame and title bar) in either dimension; `DESIGN_SIZE` there
+  must match the config's width and height, which
+  `scripts/test-home-page.mjs` checks. The window cannot be resized below its floor,
   1100 × 978 (`minWidth`, `minHeight`). How each platform shows a maximized
   window on a work area smaller than the floor has not been verified
   natively.
@@ -113,9 +116,10 @@ identity separate from `com.ion-llm.app` protects engine/config data when option
 WebView application-data deletion is selected during uninstall.
 
 The per-user logon task uses an interactive token and least privilege, no
-execution limit or battery stop, `IgnoreNew`, and three restart attempts one
-minute apart. Its action contains only the installed ion executable and preset
-ID. Save task XML and binding metadata separately from user settings/presets.
+execution limit or battery stop, and `IgnoreNew`. It has no scheduler restart
+(`RestartOnFailure`): the launcher restarts a crashed auto-start server itself
+(see [Windows autostart and installation](windows-autostart.md)). Its action
+contains only the installed ion executable and preset ID. Save task XML and binding metadata separately from user settings/presets.
 The feasibility spike showed that ending a task can leave descendants alive;
 the Job Object is essential. Restart-on-failure was not observed within the
 spike's 95-second window and does not establish recovery behavior.
@@ -182,11 +186,15 @@ These add the details the application contracts above leave out
 rules apply to Home and its components.
 
 - **C-8 Confirmation.** A confirmation is two inline clicks, never
-  `window.confirm`: the first click arms the control (rose fill, a
-  "Confirm …" label, a Cancel button), the second acts. Model and saved-setup
-  deletion (its state in `components/home/ModelList.tsx`, its question in the
-  server panel's notice slot in `components/home/TopCard.tsx`) and the
-  Settings page (`pages/Settings.tsx`) are the reference. Deleting a model
+  `window.confirm`, in one of two forms. In Settings (`pages/Settings.tsx`)
+  and the server panel's bind confirmation, the first click arms the control
+  in place (rose fill, a "Confirm …" label, a Cancel button) and the second
+  acts. A delete asks in the server panel's notice slot instead: the row's
+  menu item puts a question there with **Cancel** and the named action
+  (**Delete**), which acts; its state is in `components/home/ModelList.tsx`
+  and its question in `deleteNotice` in `components/home/TopCard.tsx`. A delete
+  the backend would refuse (a model a server is serving, any model while a
+  download runs) is shown as blocked, never as a question. Deleting a model
   that presets use takes a further step: **Continue…** acknowledges the
   presets it breaks, and only then does a new, briefly disabled delete
   button appear. This applies to confirmations

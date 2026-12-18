@@ -45,7 +45,8 @@ pub use stop_record::PolicyStop;
 /// `ion` and `ion_default`, labelled "ion" and "ion default"), the reserved
 /// extension id `ion`, the `source` of ion's own stops, the
 /// `required-extensions.json` folders (`/etc/ion-llm` on Linux, `Ion` under
-/// Application Support on macOS and under Program Files on Windows), the
+/// Application Support on macOS, and under Program Files on Windows, since
+/// written `ion`, the same folder on NTFS), the
 /// `com.ion-llm.app` data folders and the `[ion]` log prefix.
 pub const SURFACE_VERSION: u32 = 4;
 

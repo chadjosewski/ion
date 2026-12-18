@@ -16,9 +16,9 @@ Active use is a stronger restriction: the backend refuses deletion when ion is s
 
 ## Server controls and chat
 
-The server controls now perform their displayed actions; they are on Home's top card, which has since replaced the Dashboard. Home's hardware line refreshes its memory readings every five seconds while Home is open and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
+The server controls now perform their displayed actions; they are in Home's server panel, which has since replaced the Dashboard. The hardware line, now at the right end of the status bar on every page, refreshes its memory readings every five seconds and when the displayed server state changes. The readings use each platform's existing hardware probe; this does not complete Windows GPU detection.
 
-**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. ion opens only loopback addresses, so for a server bound to a specific LAN address the card shows that address to open in a browser instead of the button. The control appears on Home's running card for llama.cpp. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
+**Open chat** opens the running llama-server's built-in chat page in the default browser. It uses the displayed endpoint and translates wildcard bind addresses into a local browser address. ion opens only loopback addresses, so for a server bound to a specific LAN address the card shows that address to open in a browser instead of the button. The control appears in Home's server panel, while a llama.cpp server runs. MLX has no built-in chat page, so it continues to use an OpenAI-compatible client.
 
 Traveller AI has been removed from the ion desktop UI, Doctor and launch commands. Historical Traveller entries in the legacy shell TUIs remain outside this transfer.
 

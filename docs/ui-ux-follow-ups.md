@@ -19,6 +19,13 @@ November 8 working tree.
 
 ## IMPLEMENTED — native checks open: Home screen — 2026-11-26
 
+**Superseded in part (2026-12-18):** the no-scroll layout has since replaced
+the sidebar with an icon rail, moved the hardware line into the status bar and
+replaced the top card's **Options** with the server panel's tabs. This entry's
+description of those parts records the earlier Home; the design and its As
+built section are in
+[the F2 UI redesign](superpowers/specs/2026-12-17-f2-ui-redesign-design.md).
+
 **Observed:** Starting a model took three tabs: **Select** on Models quietly set
 the server's model, and **Launch** on Presets jumped to Server by another route.
 Between clicks it was unclear what was happening, a refused launch check looked

@@ -41,6 +41,8 @@ connect to it directly. Every setting and file mentioned here is described in
 3. Decide where models live. ion uses the `models` folder in your home folder
    unless you choose another in **Settings → Paths**. Make sure the disk has
    room for the models you plan to use.
+4. Check the screen. ion's window needs at least 1100 × 978 logical pixels
+   (the screen's size after display scaling); see Known issues.
 
 ## Windows
 
@@ -87,8 +89,8 @@ ion is qualified with llama.cpp build `b12110` and its CUDA 13.4 runtime.
 On Windows, ion creates the engine API key itself the first time it starts
 a server: `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, readable only by your
 account. ion passes it to every llama-server it starts, so every request to
-the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
-running card puts the key on the clipboard for a client or the browser chat.
+the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
+server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
 If the AIA gateway fronts this machine, `aia-gateway keys engine --import`
 copies the same key into the gateway.
 
@@ -98,7 +100,7 @@ copies the same key into the gateway.
    found, the engine's version and the GPUs it sees.
 2. On **Home**, download a small model with **+ Download** (see
    [Hugging Face access](#hugging-face-access)), select it and choose
-   **Start server**. Wait until the top card shows the server running.
+   **Start server**. Wait until the server panel shows the server running.
 3. Send one request from PowerShell, with the key from
    `%LOCALAPPDATA%\com.ion-llm.app\engine.key`:
 
@@ -141,7 +143,9 @@ another folder, install autostart again in Settings.
    stay, and the task's server starts again at the next sign-in.
 3. The uninstaller offers to delete application data. That box removes only
    the window's WebView2 data (`%APPDATA%\io.github.cjosewski.ion-llm` and
-   `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never ion's own data.
+   `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never ion's own data. That
+   data also keeps where Home's dividers were moved, so the layout returns to
+   its defaults after a reinstall.
 
 Uninstalling leaves these, so a reinstall finds your setup again:
 
@@ -328,8 +332,8 @@ On Linux, ion creates the engine API key itself the first time it starts
 a server: `engine.key` in its local data folder (`~/.local/share/com.ion-llm.app`,
 or `$XDG_DATA_HOME/com.ion-llm.app`), readable only by your account. ion passes
 it to every llama-server it starts with `--api-key-file`, so every request to
-the engine needs `Authorization: Bearer <key>`. **Copy API key** on Home's
-running card puts the key on the clipboard for a client or the browser chat.
+the engine needs `Authorization: Bearer <key>`. **Copy API key** in Home's
+server panel, while a server runs, puts the key on the clipboard for a client or the browser chat.
 An `--api-key` or `--api-key-file` in Extra arguments (the setup's or
 Settings') replaces ion's key. If the AIA gateway fronts this machine,
 `aia-gateway keys engine --import` copies the same key into the gateway.
@@ -423,6 +427,13 @@ ion sends no telemetry and has no update check.
 
 ## Known issues
 
+- **ion needs a screen of at least 1100 × 978 logical pixels.** The window
+  cannot shrink below that size, so that no page scrolls. Some supported
+  screens are smaller after scaling: a 1920 × 1080 display at 125% or 150%
+  scaling, or a 13-inch MacBook Air (about 900 logical pixels high). There ion
+  opens maximized, and the bottom of Home, the server log first, may fall off
+  the screen. How each platform shows the window on such a screen has not yet
+  been checked on the machines themselves.
 - **MLX downloads are not pinned or resumable.** MLX model downloads fetch
   the repository's current files rather than a fixed commit, and an
   interrupted or cancelled MLX download starts over from the beginning when

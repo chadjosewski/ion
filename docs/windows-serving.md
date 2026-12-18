@@ -50,8 +50,8 @@ that same socket; it cannot reconnect with the credential to a replacement
 listener. Public probes never carry the key.
 
 **Open chat** opens llama.cpp's browser interface. A browser origin with no saved
-engine API key shows an authentication prompt; click **Copy API key** on Home's
-running card and paste the key into that prompt.
+engine API key shows an authentication prompt; click **Copy API key** in Home's
+server panel and paste the key into that prompt.
 This is separate from the Hugging Face token. The upstream browser interface
 stores the submitted key in that browser origin's local storage. ion does not
 place the key in a URL or automatically populate browser authentication.
@@ -59,14 +59,14 @@ place the key in a URL or automatically populate browser authentication.
 ## GPU and storage reporting
 
 Home shows no pre-load memory estimate of its own, so no estimate can
-contradict a launch check. Without a launch policy provider, the top card shows
+contradict a launch check. Without a launch policy provider, the server panel shows
 the model's own context length; with one, the context a launch would use comes
 from the check's launch record, and whether the model fits is the check's
 answer. The earlier context summary, with its warning that CPU offload is
 likely when model files are at least as large as the known discrete-GPU
 capacity, is no longer shown.
 
-Home's running card retains the current managed engine's reported GPU-layer count,
+Home's server panel retains, while ion's server runs, the current managed engine's reported GPU-layer count,
 last measured output-token rate and cancellation count separately from the
 500-line console. Prompt-processing speed is not generation speed. Clearing the
 console preserves those measurements; replacing/stopping the engine or reloading
@@ -82,7 +82,7 @@ not override a shorter timeout in an external client. Diagnose actual offload an
 latency before changing settings; additional waiting does not improve throughput.
 
 Windows uses a hidden, bounded `nvidia-smi` probe, caching results for 60 seconds
-and refreshing them for each Doctor run. Home's hardware line lists each CUDA
+and refreshing them for each Doctor run. The status bar's hardware line lists each CUDA
 GPU's free and total memory, separately from system RAM. Unknown capacity stays unknown. If the NVIDIA
 probe fails, a bounded CIM query supplies adapter names without treating its
 32-bit `AdapterRAM` property as usable VRAM.

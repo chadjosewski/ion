@@ -14,7 +14,10 @@ keys it does not recognize when it saves `settings.json` or `presets.json`.
 
 `com.ion-llm.app` is ion's data folder on every platform. It is independent of
 the app identifier `io.github.cjosewski.ion-llm`, which names only the window's
-web data.
+web data. That web data holds one piece of ion's state: the positions of Home's
+movable dividers, kept in the window's local storage. Deleting the web data
+(the uninstaller's application-data box on Windows, or the web data folder
+itself) resets the dividers to their defaults and touches nothing else.
 
 | What | macOS | Linux | Windows |
 | --- | --- | --- | --- |

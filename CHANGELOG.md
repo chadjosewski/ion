@@ -8,11 +8,16 @@ All notable changes to ion are recorded here. The format follows
 
 ### Changed
 
-- The product name is now written "ion", lowercase everywhere, including
-  the window title and the installed app's name. The Windows sign-in task is
-  now named "ion Server (<user>)"; a task an older install created as
-  "Ion Server (<user>)" keeps working, and installs, upgrades, re-binds and
-  uninstalls find it.
+- The product name is now written "ion", lowercase, including the window
+  title, the installed app's name and the Windows machine policy folder
+  (`%ProgramFiles%\ion`). The Windows sign-in task is now named
+  "ion Server (<user>)"; a task an older install created as
+  "Ion Server (<user>)" keeps working, installs, upgrades and uninstalls find
+  it, and installing or re-binding auto-start registers it again under the
+  new name. Some names keep the capital for now: the Linux auto-start unit's
+  description, the macOS machine policy folder
+  (`/Library/Application Support/Ion`) and the MLX engine's exit message when
+  ion's process group changes.
 - A new layout in which no page scrolls. A status bar across the top is the
   one place that states the server's status, with the hardware line at its
   right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
@@ -62,7 +67,7 @@ All notable changes to ion are recorded here. The format follows
   The launcher restarts a crashed auto-start server on every platform: at most
   3 restarts, 60 seconds apart, with the count reset after 600 seconds of
   running, and never after exit codes 0, 2, 4, 5, 6 or 7.
-- Choosing a new sign-in default re-binds an installed auto-start. If it
+- Choosing a new auto-start default re-binds an installed auto-start. If it
   cannot, for example while the server runs, the default is saved and a note
   says auto-start still launches the previous default; Settings' warning then
   offers **Re-bind to default**. A re-bind never registers a task or service

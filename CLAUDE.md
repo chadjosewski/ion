@@ -110,7 +110,7 @@ Legacy shell checks are in [Legacy shell TUIs](docs/legacy-shell-tuis.md#testing
 
 ## Chat and API clients
 
-ion exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat**, on Home's running card, opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not an ion desktop dependency; its history is in [Legacy shell TUIs](docs/legacy-shell-tuis.md#traveller-ai-history).
+ion exposes an OpenAI-compatible inference API, normally at `http://localhost:8080/v1/chat/completions`. Clients should use the configured endpoint. **Open chat**, in Home's server panel while a server runs, opens llama-server's built-in page at that endpoint; it is absent on MLX, which has no built-in page. Traveller AI is not an ion desktop dependency; its history is in [Legacy shell TUIs](docs/legacy-shell-tuis.md#traveller-ai-history).
 
 The optional [MCP image patch](patches/llama.cpp/mcp-images.patch) is a separate engine source artifact. It requires a compatible engine, a vision model and matching projector; the chat button does not enable those capabilities. See the qualification boundary in [Linux feature parity](docs/linux-feature-parity.md#optional-mcp-image-patch).
 
