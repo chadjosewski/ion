@@ -6,6 +6,7 @@ import { clampSplit, loadSplit, saveSplit } from "../../lib/layout";
 import { ActionMenu, menuPlace, type MenuItem } from "./ActionMenu";
 import { FullText } from "./FullText";
 import { HelpTip } from "./HelpTip";
+import { Paged } from "./Paged";
 import { Splitter } from "./Splitter";
 import { Tabs } from "./Tabs";
 
@@ -191,4 +192,26 @@ it("shows a cut text's whole text inside the dialog it is in, where a modal dial
   const tip = document.querySelector<HTMLElement>('[role="tooltip"]')!;
   expect(tip.textContent).toBe(text);
   expect(tip.parentElement).toBe(container.querySelector("dialog"));
+});
+
+it("Paged keeps the first item shown in view when its page size changes, and returns to it", async () => {
+  const items = Array.from({ length: 9 }, (_, i) => `item ${i + 1}`);
+  const render = (size: number) => root.render(
+    <Paged items={items} size={size} noun="Item">{(page) => <ul>{page.map((item) => <li key={item}>{item}</li>)}</ul>}</Paged>,
+  );
+  const shown = () => Array.from(container.querySelectorAll("li")).map((li) => li.textContent);
+  await act(async () => { render(3); });
+  const picker = container.querySelector<HTMLSelectElement>("select[aria-label='Item shown']")!;
+  await act(async () => {
+    picker.value = "2";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(shown()).toEqual(["item 7", "item 8", "item 9"]);
+
+  await act(async () => { render(2); });
+  expect(shown()).toEqual(["item 7", "item 8"]);
+  await act(async () => { render(4); });
+  expect(shown()).toEqual(["item 5", "item 6", "item 7", "item 8"]);
+  await act(async () => { render(3); });
+  expect(shown()).toEqual(["item 7", "item 8", "item 9"]);
 });

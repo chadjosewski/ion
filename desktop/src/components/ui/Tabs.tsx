@@ -28,7 +28,7 @@ export function Tabs<T extends string>({ tabs, active, onChange, orientation = "
 
   return (
     <div className={`flex h-full min-h-0 ${vertical ? "flex-row gap-6" : "flex-col"}`}>
-      <div role="tablist" aria-orientation={vertical ? "vertical" : undefined}onKeyDown={onKeyDown}
+      <div role="tablist" aria-orientation={vertical ? "vertical" : undefined} onKeyDown={onKeyDown}
         className={vertical ? "flex w-48 shrink-0 flex-col gap-1 border-r border-zinc-800" : "flex shrink-0 gap-1 border-b border-zinc-800"}>
         {tabs.map((tab) => {
           const selected = tab.id === active;

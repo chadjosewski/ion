@@ -106,3 +106,34 @@ it("fits more checks on a page when they carry no hint, and every page of the si
   expect(checksPerPage(failing, 330)).toBe(3);
   expect(checksPerPage(failing.slice(0, 1), 40)).toBe(1);
 });
+
+it("keeps the first check shown in view when a resize changes how many checks a page holds", async () => {
+  let height = 300;
+  const observers: (() => void)[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private read: () => void) { observers.push(() => this.read()); }
+    observe() {}
+    disconnect() {}
+  });
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => height);
+  try {
+    await act(async () => { root.render(<Doctor />); });
+    const hardwareColumn = Array.from(container.querySelectorAll<HTMLElement>("[data-doctor-grid] > section"))
+      .find((column) => column.querySelector("h2")?.textContent === "2. Hardware")!;
+    const shown = () => Array.from(hardwareColumn.querySelectorAll("[data-check]")).map((row) => row.getAttribute("data-check"));
+    const picker = () => hardwareColumn.querySelector<HTMLSelectElement>("select[aria-label='Check shown']")!;
+    expect(shown()).toEqual(["Hardware-0", "Hardware-1", "Hardware-2"]);
+    await act(async () => {
+      picker().value = "2";
+      picker().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(shown()).toEqual(["Hardware-6", "Hardware-7", "Hardware-8"]);
+
+    height = 240;
+    await act(async () => { observers.forEach((read) => read()); });
+    expect(shown()).toEqual(["Hardware-6", "Hardware-7"]);
+    expect(picker().selectedOptions[0].textContent).toBe("Checks 7–8 of 9");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
