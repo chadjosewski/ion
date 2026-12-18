@@ -111,7 +111,9 @@ it("lets the same row be selected again without asking, and lists the changes in
   await type("ctx_size", "4096");
   await click(rowButton("a.gguf"));
   expect(prompt()).toBeNull();
-  expect(container.querySelector('[data-unsaved]')?.textContent).toBe("1 unsaved change: Context size");
+  expect(container.querySelector("[data-unsaved-count]")?.textContent).toBe("1 unsaved");
+  expect(container.querySelector("[data-unsaved]")?.textContent).toBe("Context size");
+  expect(container.querySelector("[data-unsaved] [data-full-text]")?.getAttribute("title")).toBe("1 unsaved change: Context size");
 });
 
 const preset = { id: "p1", name: "coding-32k", model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, created_at: 1 };

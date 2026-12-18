@@ -324,8 +324,9 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** A secondary button in the header that holds a preset's name: cut short, whole on hover. */
-const NAMED_BUTTON = `${SECONDARY_BUTTON} max-w-[10rem] truncate`;
+/** A secondary button in the header that holds a preset's name: cut short, whole on hover. In a
+ *  configuration card's header narrower than 40rem it narrows further, so the unsaved count keeps its room. */
+const NAMED_BUTTON = `${SECONDARY_BUTTON} max-w-[10rem] truncate @max-[40rem]/header:max-w-[5rem]`;
 
 /** The save buttons: on a preset, Save to "name" (that preset) and Save as new…; on a model, Save
  *  as preset…. A new preset's name is asked for inline, on the same line. `compact`: one line high,
@@ -359,7 +360,7 @@ function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false,
     <div className="flex shrink-0 items-center gap-2">
       <input type="text" aria-label="Preset name" placeholder="Preset name" value={draft} autoFocus
         onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") create(); else if (e.key === "Escape") setDraft(null); }}
-        className={`w-36 rounded border border-zinc-800 bg-zinc-900 px-3 text-xs ${compact ? "" : "py-1.5"}`} />
+        className={`w-36 rounded border border-zinc-800 bg-zinc-900 px-3 text-xs ${compact ? "" : "py-1.5 @max-[40rem]/header:w-24"}`} />
       <button type="button" disabled={!canSave || draft.trim() === ""} onClick={create}
         className={`px-3 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${compact ? "" : "py-1.5"}`}>
         Save
@@ -369,11 +370,19 @@ function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false,
   );
 }
 
-/** "2 unsaved changes: Context size, Temperature": one line, cut short, whole on focus. */
+/** The header's unsaved changes, on its one line: "2 unsaved" in orange, which never shrinks, then
+ *  the changed fields' names, which give way first and show whole on focus ("2 unsaved changes:
+ *  Context size, Temperature", also the count's title). Two items of the header's line, so the count
+ *  keeps its width however narrow the line is. */
 function UnsavedLine({ changes }: { changes: string[] }): JSX.Element | null {
   if (changes.length === 0) return null;
   const text = `${unsavedCount(changes.length)}: ${changes.join(", ")}`;
-  return <span data-unsaved className="flex min-w-0 shrink-[60]"><FullText text={text} className="text-[11px] text-orange-300" /></span>;
+  return (
+    <>
+      <span data-unsaved-count title={text} className="shrink-0 whitespace-nowrap text-[11px] text-orange-300">{`${changes.length} unsaved`}</span>
+      <span data-unsaved className="flex min-w-0 shrink-[60]"><FullText text={text} className="text-[11px] text-orange-300">{changes.join(", ")}</FullText></span>
+    </>
+  );
 }
 
 /** "1 unsaved change", "2 unsaved changes". */
@@ -757,15 +766,19 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           </div>
         </div>
       )}
-      <div className="flex shrink-0 items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-          <span className="shrink-0 text-[10px] tracking-wider text-zinc-500">{kind === "preset" ? "PRESET" : "MODEL"}</span>
-          {/* When the row is narrow the crumb, badge and file name give way before the name. */}
-          <span className="min-w-0 shrink-[50] truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
-          {badge !== null && <span data-badge className="min-w-0 shrink-[50] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
-          <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
-          {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
-          <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+      {/* The header is the container its named save button and name field narrow in (`/header`). */}
+      <div className="@container/header flex shrink-0 items-center justify-between gap-3">
+        {/* When the row is narrow the unsaved fields' names give way first, then the crumb, badge and file
+            name, then the name; the unsaved count, outside the box that cuts them, never does. */}
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            <span className="shrink-0 text-[10px] tracking-wider text-zinc-500">{kind === "preset" ? "PRESET" : "MODEL"}</span>
+            <span className="min-w-0 shrink-[50] truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
+            {badge !== null && <span data-badge className="min-w-0 shrink-[50] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
+            <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
+            {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
+            <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+          </div>
           <UnsavedLine changes={unsaved} />
         </div>
         <div className="flex shrink-0 items-center gap-2">

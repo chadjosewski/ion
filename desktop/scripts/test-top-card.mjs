@@ -89,8 +89,9 @@ assert.doesNotMatch(html({ card: modelCard, kind: "model" }), />PRESET</);
   assert.doesNotMatch(modelSaves, /Save to |Save as new…/);
   assert.doesNotMatch(html({ canSave: false }), /<button(?![^>]*disabled)[^>]*>Save (?:to|as)/, "an invalid field or a refusal disables every save");
   // the unsaved changes, on one line of the header
-  assert.match(html({ unsaved: ["Context size", "Temperature"] }), /<span data-unsaved[^>]*><span[^>]*title="2 unsaved changes: Context size, Temperature"[^>]*text-orange-300[^>]*>2 unsaved changes: Context size, Temperature<\/span><\/span>/);
-  assert.match(html({ unsaved: ["Context size"] }), />1 unsaved change: Context size</);
+  // an orange count that never shrinks, then the changed fields, cut short and whole on focus
+  assert.match(html({ unsaved: ["Context size", "Temperature"] }), /<span data-unsaved-count="true" title="2 unsaved changes: Context size, Temperature" class="[^"]*shrink-0 whitespace-nowrap[^"]*text-orange-300[^"]*">2 unsaved<\/span><span data-unsaved[^>]*><span[^>]*title="2 unsaved changes: Context size, Temperature"[^>]*text-orange-300[^>]*>Context size, Temperature<\/span><\/span>/);
+  assert.match(html({ unsaved: ["Context size"] }), />1 unsaved<\/span><span data-unsaved[^>]*><span[^>]*title="1 unsaved change: Context size"[^>]*>Context size</);
   assert.doesNotMatch(html({ unsaved: [] }), /unsaved/); }
 assert.doesNotMatch(html(), /<details/, "no collapsible sections");
 assert.match(html(), /BASICS/);
@@ -123,7 +124,7 @@ assert.doesNotMatch(html({ running: managed }), /Start server/);
   assert.match(editable, />Live<[\s\S]*>Basics<[\s\S]*>Fit check</);
   assert.match(editable, /BASICS/);
   assert.match(editable, /Open chat[\s\S]*Copy API key[\s\S]*>Stop<\/button>[\s\S]*>Save to &quot;Long context&quot;<\/button>[\s\S]*>Save as new…<\/button>/);
-  assert.match(editable, />1 unsaved change: Context size</);
+  assert.match(editable, />1 unsaved<\/span><span data-unsaved[^>]*><span[^>]*title="1 unsaved change: Context size"[^>]*>Context size</);
   assert.doesNotMatch(editable, /Start server|Switch to this/);
   // above full tabs, a stop and the key's status are notice lines; the stop's panel is one of Fit check's
   const stop = { source: "ion", headline: "Example stop.", findings: [], working: [], immediate: false };
