@@ -1,6 +1,5 @@
 import type { AdvancedOptions, ControlGroup, ServerConfig } from "../api/tauri";
-import { ADVANCED_LABELS, generationKeys, placementKeys } from "../components/AdvancedOptionsFields";
-import { PLACEMENT_LABELS } from "../components/PlacementFields";
+import { ADVANCED_LABELS, generationKeys, PLACEMENT_LABELS, placementKeys } from "./fieldLabels";
 
 /** The server panel's tabs that hold a configuration's fields. */
 export type FieldTab = "basics" | "runtime" | "generation" | "placement" | "fit";

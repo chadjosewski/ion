@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, type AdvancedCapabilities, type AdvancedDetails, type AdvancedOptions, type EngineDevice, type RecordedPreset } from "../api/tauri";
+import { PLACEMENT_LABELS } from "../lib/fieldLabels";
 import { FieldRow } from "./FieldRow";
 import { IntField } from "./IntField";
 import { ValueOrigin } from "./ValueOrigin";
 import { HelpTip } from "./ui/HelpTip";
 
-/** The placement fields' labels, in the order the Placement tab shows them. */
-export const PLACEMENT_LABELS = { devices: "Device placement", tensor_split: "Tensor split weights", main_gpu: "Main GPU index" } as const;
 
 const INPUT = "w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs";
 const BUTTON = "text-xs text-zinc-400 underline disabled:opacity-50";

@@ -1,5 +1,6 @@
 import { useEffect, useState, type JSX, type ReactNode } from "react";
 import { api, type AdvancedCapabilities, type AdvancedOptions, type RecordedPreset } from "../api/tauri";
+import { GENERATION_LABELS, generationKeys, placementKeys, RUNTIME_LABELS, type GenerationKey, type RuntimeKey } from "../lib/fieldLabels";
 import { FieldRow } from "./FieldRow";
 import { IntField, type IntBounds } from "./IntField";
 import { PlacementFields } from "./PlacementFields";
@@ -23,41 +24,36 @@ const machineDependent = new Set<Key>([
   "batch_size", "ubatch_size", "flash_attention", "cache_type_k", "cache_type_v",
   "cache_ram_mib", "parallel", "kv_unified", "kv_unified_per_slot", "load_mode", "split_mode", "cpu_moe", "n_cpu_moe",
 ]);
+/** Each Runtime and Generation field's help and bounds; its label and place come from fieldLabels. */
+const specs: Record<RuntimeKey | GenerationKey, Omit<Field, "key" | "label">> = {
+  batch_size: { help: "Tokens processed together during prompt evaluation.", bounds: { min: 1, max: I32_MAX } },
+  ubatch_size: { help: "Tokens processed in each physical micro-batch.", bounds: { min: 1, max: I32_MAX } },
+  flash_attention: { help: "Attention implementation used while processing tokens." },
+  cache_type_k: { help: "Storage format for cached attention keys." },
+  cache_type_v: { help: "Storage format for cached attention values." },
+  cache_ram_mib: { help: "Memory available for cached prompts, in MiB. Use -1 for unlimited cache memory.", bounds: { min: -1, max: I32_MAX } },
+  context_checkpoints: { help: "Maximum context checkpoints retained for prompt reuse. Zero or negative values disable checkpoints.", bounds: { min: -2147483648, max: I32_MAX } },
+  parallel: { help: "Concurrent slots. Negative values select automatic concurrency; the usual automatic value is -1.", bounds: { min: -2147483648, max: I32_MAX, excludeZero: true } },
+  kv_unified: { help: "Shares the context cache across conversations. Automatic slot selection can enable this even when Off is requested." },
+  kv_unified_per_slot: { help: "Maximum context for each conversation. Positive values cap each slot; zero or negative values leave this cap unset. Actual capacity also depends on the context pool and model.", bounds: { min: -2147483648, max: I32_MAX } },
+  split_mode: { help: "How model work is split across devices." },
+  n_cpu_moe: { help: "Place expert weights within the first N model layers on the CPU.", bounds: { min: 0, max: 512 } },
+  cpu_moe: { help: "Keep mixture-of-experts weights on the CPU. Leaving this unset inherits existing settings; it does not force GPU placement." },
+  load_mode: { help: "How model weights are read into memory." },
+  temperature: { help: "Controls randomness. Lower values make output more predictable.", bounds: nonnegative },
+  top_p: { help: "Keeps likely tokens up to this combined probability.", bounds: probability },
+  top_k: { help: "Limits sampling to this many likely tokens. Zero disables this limit.", bounds: { min: 0, max: I32_MAX } },
+  min_p: { help: "Filters tokens relative to the most likely token.", bounds: probability },
+  repeat_penalty: { help: "Adjusts repeated tokens. Must be greater than zero. One leaves them unchanged.", bounds: repeatPenalty },
+  presence_penalty: { help: "Adjusts a token's score when it has already appeared. Positive values discourage reuse; negative values encourage it.", bounds: signedFloat },
+  frequency_penalty: { help: "Adjusts a token's score according to how often it appears. Positive values discourage repetition; negative values encourage it.", bounds: signedFloat },
+  seed: { help: "Random seed for sampling. Use -1 for a random seed.", bounds: { min: -1, max: U32_MAX } },
+  max_tokens: { help: "Default output token limit. Clients can override it per request.", bounds: { min: -1, max: I32_MAX } },
+  stop_strings: { help: "Stop generation when one of these exact strings appears. Spaces and line breaks are preserved. Clients can override these defaults." },
+};
 const groups: { title: string; fields: Field[] }[] = [
-  {
-    title: "Runtime",
-    fields: [
-      { key: "batch_size", help: "Tokens processed together during prompt evaluation.", label: "Batch size", bounds: { min: 1, max: I32_MAX } },
-      { key: "ubatch_size", help: "Tokens processed in each physical micro-batch.", label: "Micro-batch size", bounds: { min: 1, max: I32_MAX } },
-      { key: "flash_attention", help: "Attention implementation used while processing tokens.", label: "Flash attention" },
-      { key: "cache_type_k", help: "Storage format for cached attention keys.", label: "K cache type" },
-      { key: "cache_type_v", help: "Storage format for cached attention values.", label: "V cache type" },
-      { key: "cache_ram_mib", help: "Memory available for cached prompts, in MiB. Use -1 for unlimited cache memory.", label: "Prompt cache memory (MiB)", bounds: { min: -1, max: I32_MAX } },
-      { key: "context_checkpoints", help: "Maximum context checkpoints retained for prompt reuse. Zero or negative values disable checkpoints.", label: "Context checkpoints", bounds: { min: -2147483648, max: I32_MAX } },
-      { key: "parallel", help: "Concurrent slots. Negative values select automatic concurrency; the usual automatic value is -1.", label: "Parallel slots", bounds: { min: -2147483648, max: I32_MAX, excludeZero: true } },
-      { key: "kv_unified", help: "Shares the context cache across conversations. Automatic slot selection can enable this even when Off is requested.", label: "Unified context cache" },
-      { key: "kv_unified_per_slot", help: "Maximum context for each conversation. Positive values cap each slot; zero or negative values leave this cap unset. Actual capacity also depends on the context pool and model.", label: "Context per slot", bounds: { min: -2147483648, max: I32_MAX } },
-      { key: "split_mode", help: "How model work is split across devices.", label: "Split mode" },
-      { key: "n_cpu_moe", help: "Place expert weights within the first N model layers on the CPU.", label: "CPU expert placement: first N layers", bounds: { min: 0, max: 512 } },
-      { key: "cpu_moe", help: "Keep mixture-of-experts weights on the CPU. Leaving this unset inherits existing settings; it does not force GPU placement.", label: "CPU MoE weights" },
-      { key: "load_mode", help: "How model weights are read into memory.", label: "Load mode" },
-    ],
-  },
-  {
-    title: "Generation",
-    fields: [
-      { key: "temperature", help: "Controls randomness. Lower values make output more predictable.", label: "Temperature", bounds: nonnegative },
-      { key: "top_p", help: "Keeps likely tokens up to this combined probability.", label: "Top P", bounds: probability },
-      { key: "top_k", help: "Limits sampling to this many likely tokens. Zero disables this limit.", label: "Top K", bounds: { min: 0, max: I32_MAX } },
-      { key: "min_p", help: "Filters tokens relative to the most likely token.", label: "Min P", bounds: probability },
-      { key: "repeat_penalty", help: "Adjusts repeated tokens. Must be greater than zero. One leaves them unchanged.", label: "Repeat penalty", bounds: repeatPenalty },
-      { key: "presence_penalty", help: "Adjusts a token's score when it has already appeared. Positive values discourage reuse; negative values encourage it.", label: "Presence penalty", bounds: signedFloat },
-      { key: "frequency_penalty", help: "Adjusts a token's score according to how often it appears. Positive values discourage repetition; negative values encourage it.", label: "Frequency penalty", bounds: signedFloat },
-      { key: "seed", help: "Random seed for sampling. Use -1 for a random seed.", label: "Seed", bounds: { min: -1, max: U32_MAX } },
-      { key: "max_tokens", help: "Default output token limit. Clients can override it per request.", label: "Max tokens", bounds: { min: -1, max: I32_MAX } },
-      { key: "stop_strings", help: "Stop generation when one of these exact strings appears. Spaces and line breaks are preserved. Clients can override these defaults.", label: "Stop strings" },
-    ],
-  },
+  { title: "Runtime", fields: RUNTIME_LABELS.map(([key, label]) => ({ key, label, ...specs[key] })) },
+  { title: "Generation", fields: GENERATION_LABELS.map(([key, label]) => ({ key, label, ...specs[key] })) },
 ];
 
 interface Props {
@@ -73,11 +69,6 @@ export type AdvancedFieldsProps = Props;
 
 type Details = Awaited<ReturnType<typeof api.getAdvancedDetails>>;
 
-/** The Runtime and Generation fields' labels, in the order their tabs show them. */
-export const ADVANCED_LABELS: readonly (readonly [Key, string])[] = groups.flatMap(group => group.fields.map(field => [field.key, field.label] as const));
-
-export const generationKeys: ReadonlySet<Key> = new Set<Key>(groups.find(group => group.title === "Generation")!.fields.map(field => field.key));
-export const placementKeys: ReadonlySet<Key> = new Set<Key>(["devices", "tensor_split", "main_gpu"]);
 /** Whether `key` belongs to the shown group; with no group, to any. Runtime includes placement. */
 const inGroup = (title: string | null, key: Key) => title === null
   || (title === "Generation" ? generationKeys.has(key) : title === "Placement" ? placementKeys.has(key) : !generationKeys.has(key));
