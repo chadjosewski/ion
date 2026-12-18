@@ -190,7 +190,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
           )}
           {presetsLoaded && agent.installed && defaultPreset && !boundToDefault(agent, defaultPreset) && (
             <div className={`${ORANGE_NOTE} mt-2 flex items-start gap-2`}>
-              <FullText lines={3} text={`${mismatch(agent, defaultPreset)} If the auto-start server is running, stop it first, then choose Re-bind to default.`} />
+              <FullText lines={3} text={`${mismatch(agent, presets, defaultPreset)} If the auto-start server is running, stop it first, then choose Re-bind to default.`} />
               <button type="button" onClick={onRebind} disabled={busy || pathsBusy}
                 className="shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
                 Re-bind to default
@@ -227,11 +227,13 @@ function boundName(agent: AutostartStatus, presets: Preset[]): string {
   return bound?.name ?? agent.bound_preset_name ?? "unknown";
 }
 
-/** Which preset auto-start is bound to, against the default; two presets can share a name. */
-function mismatch(agent: AutostartStatus, preset: Preset): string {
-  return agent.bound_preset_name === preset.name
+/** Which preset auto-start is bound to, by its current name as the "Bound to preset" line shows it,
+ *  against the default; two presets can share a name. */
+function mismatch(agent: AutostartStatus, presets: Preset[], preset: Preset): string {
+  const name = boundName(agent, presets);
+  return name === preset.name
     ? `Auto-start is bound to another preset named "${preset.name}", not the default.`
-    : `Auto-start is bound to "${agent.bound_preset_name}" but the default preset is now "${preset.name}".`;
+    : `Auto-start is bound to "${name}" but the default preset is now "${preset.name}".`;
 }
 
 /** What a failed scheduled-task or LaunchAgent run means for the next sign-in. A launch a launch policy

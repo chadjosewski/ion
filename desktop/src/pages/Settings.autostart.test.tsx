@@ -195,10 +195,28 @@ it("falls back to the stored name when no preset has the bound id, or the status
   expect(container.textContent).toContain("Bound to preset: New");
 });
 
-it("offers a re-bind when the bound id is another preset's, even under the default's name", async () => {
+it("offers a re-bind when the bound id is another preset's, even under the default's name, and names it by its current name", async () => {
   vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "New", bound_preset_id: "old" });
   await act(async () => { root.render(<Settings />); });
 
+  expect(container.textContent).toContain("Bound to preset: Old");
+  expect(container.textContent).toContain('Auto-start is bound to "Old" but the default preset is now "New".');
+  expect(container.textContent).not.toContain("another preset named");
+  expect(rebindOffered()).toBe(true);
+});
+
+it("says another preset shares the default's name when the bound preset's current name is the default's", async () => {
+  vi.mocked(api.listPresets).mockResolvedValue({
+    presets: [
+      { id: "old", name: "New" },
+      { id: "new", name: "New" },
+    ],
+    default_id: "new",
+  } as unknown as Awaited<ReturnType<typeof api.listPresets>>);
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old", bound_preset_id: "old" });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).toContain("Bound to preset: New");
   expect(container.textContent).toContain('Auto-start is bound to another preset named "New", not the default.');
   expect(rebindOffered()).toBe(true);
 });
