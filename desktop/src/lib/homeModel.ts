@@ -24,6 +24,14 @@ export function autoStartName(modelPath: string): string {
   return `${fileName(modelPath).replace(/\.gguf$/i, "")} · auto-start`;
 }
 
+/** The model's own auto-start preset: the first preset named `autoStartName(modelPath)` that loads
+ *  that model file. Set as auto-start default writes over it, and a model row whose own preset is
+ *  the default already offers no Set as auto-start default. */
+export function ownAutoStartPreset(presets: Preset[], modelPath: string): Preset | undefined {
+  const name = autoStartName(modelPath);
+  return presets.find((p) => p.name === name && p.model_path === modelPath);
+}
+
 /** One line of Home's model list: a model, or a saved setup listed under its model. */
 export interface HomeRow {
   /** `model:<path>` or `setup:<preset id>`. */

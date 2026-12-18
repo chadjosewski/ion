@@ -35,7 +35,7 @@ import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
-import { autoStartName, fileName, switchTarget, type TopCard } from "../../lib/homeModel";
+import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
@@ -666,7 +666,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   if (card.kind === "empty") {
     return (
       <section className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 text-xs text-zinc-400">
-        No model to start yet. Download one below, or check the models folder in{" "}
+        No model to start yet. Use + Download in Your models, or check the models folder in{" "}
         <button type="button" onClick={() => useAppStore.getState().setPage("settings")} className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Settings</button>.
         {ownNotices.length > 0 && <div className="mt-2"><NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={false} /></div>}
         {stopReason && <div className="mt-2"><StopReasonPanel reason={stopReason} /></div>}
@@ -1498,9 +1498,8 @@ export function TopCardContainer(props: {
       // A model row: its configuration becomes the default as the model's auto-start preset, written
       // over when the model has one, else made.
       if (current === null) return;
-      const name = autoStartName(current.model_path);
-      const own = st.presets.find((p) => p.name === name && p.model_path === current.model_path);
-      await writePreset(own ? { kind: "update", preset: { id: own.id, name: own.name }, asDefault: true } : { kind: "create", name, asDefault: true });
+      const own = ownAutoStartPreset(st.presets, current.model_path);
+      await writePreset(own ? { kind: "update", preset: { id: own.id, name: own.name }, asDefault: true } : { kind: "create", name: autoStartName(current.model_path), asDefault: true });
       return;
     }
     if (st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;

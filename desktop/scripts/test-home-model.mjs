@@ -31,7 +31,7 @@ async function load(entry) {
   return module.exports;
 }
 
-const { homeRows, topCard, slotHasServer, switchTarget, setupBadges } = await load("src/lib/homeModel.ts");
+const { homeRows, topCard, slotHasServer, switchTarget, setupBadges, ownAutoStartPreset } = await load("src/lib/homeModel.ts");
 const gb = 1024 ** 3;
 const model = (name, extra = {}) => ({ name, path: `/m/${name}`, size_bytes: 5 * gb, context_length: null, incomplete: null, ...extra });
 const preset = (id, name, model_path, extra = {}) => ({ id, name, model_path, host: "127.0.0.1", port: 8080, created_at: 1, extensions: {}, ...extra });
@@ -123,4 +123,13 @@ assert.equal(topCard(rows, { ...lost, default_id: "p3" }, stopped, null, null).r
 assert.equal(topCard(partial, { presets: [preset("p4", "Half", "/m/c.gguf")], default_id: "p4" }, stopped, null, null).rowId, "model:/m/a.gguf");
 const onlyMissing = homeRows([], { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, defaults);
 assert.deepEqual(topCard(onlyMissing, { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, stopped, null, null), { kind: "empty" });
+// A model's own auto-start preset: the first preset with its auto-start name on that model file,
+// as Set as auto-start default writes over (TopCard) and the row menu reads (ModelList).
+{
+  const own = (id, name, path) => ({ id, name, model_path: path, host: "127.0.0.1", port: 8080, created_at: 1 });
+  const presets = [own("x", "a · auto-start", "/m/other/a.gguf"), own("p1", "Long context", "/m/a.gguf"), own("p2", "a · auto-start", "/m/a.gguf"), own("p3", "a · auto-start", "/m/a.gguf")];
+  assert.equal(ownAutoStartPreset(presets, "/m/a.gguf")?.id, "p2", "the first with its name and file");
+  assert.equal(ownAutoStartPreset(presets, "/m/b.gguf"), undefined);
+  assert.equal(ownAutoStartPreset([own("m", "Qwen3-MLX · auto-start", "/m/Qwen3-MLX")], "/m/Qwen3-MLX")?.id, "m");
+}
 console.log("home model: ok");

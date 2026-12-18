@@ -207,3 +207,12 @@ it("pins the download's status above the list body, outside it", async () => {
   expect(status.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect([...models_().querySelectorAll("*")].filter((el) => SCROLL.test(el.getAttribute("class") ?? ""))).toEqual([body]);
 });
+
+it("points the empty panel to + Download in Your models, which opens the form in its place", async () => {
+  vi.spyOn(api, "listAllModels").mockResolvedValue([]);
+  await render();
+  const empty = container.querySelector<HTMLElement>("section")!;
+  expect(empty.textContent).toBe("No model to start yet. Use + Download in Your models, or check the models folder in Settings.");
+  await openDownload();
+  expect(models_().contains(form())).toBe(false);
+});

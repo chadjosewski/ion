@@ -8,7 +8,7 @@ import { isBindConfirmation } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { formatBytes } from "../../lib/format";
-import { autoStartName, type HomeRow } from "../../lib/homeModel";
+import { ownAutoStartPreset, type HomeRow } from "../../lib/homeModel";
 import { isRefused } from "../../lib/launchPolicy";
 import { rowState, type RowView } from "../../lib/rowState";
 import { useAppStore } from "../../store/appStore";
@@ -383,6 +383,8 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
   const openAt = (id: string) => (menuAt?.id === id ? { x: menuAt.x, y: menuAt.y } : null);
   // The model file the running row serves: a model is running whether its own row or a preset on it runs.
   const runningPath = rows.find((r) => r.id === runningRowId)?.model.path ?? null;
+  // The presets the setup rows hold; presets of one name on one model keep the store's order, as ownAutoStartPreset needs.
+  const presets = rows.flatMap((r) => (r.kind === "setup" && r.preset ? [r.preset] : []));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       {banner !== null && (
@@ -417,8 +419,8 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
           else if (view.pending || view.kind === "checking" || view.rechecking) retryTitle = "A fit check is in progress.";
           else if (view.kind === "no_info") retryTitle = "Fit checks are unavailable.";
           // The model's own auto-start preset is the default already: as Set as auto-start default would find it.
-          const autoStartDefault = row.kind === "model" && rows.some((r) => r.kind === "setup" && r.isDefault
-            && r.preset?.name === autoStartName(row.model.path) && r.preset.model_path === row.model.path);
+          const own = row.kind === "model" ? ownAutoStartPreset(presets, row.model.path) : undefined;
+          const autoStartDefault = own !== undefined && rows.some((r) => r.kind === "setup" && r.isDefault && r.preset?.id === own.id);
           const items = rowMenuItems(row, view, {
             running: running || row.model.path === runningPath, downloading: row.model.downloading === true, retryTitle, missing, deleteWait, autoStartDefault,
             onDelete: () => onDelete(row.id), onRename: () => onRename(row.id), onSetDefault: () => onSetDefault(row.id),

@@ -304,6 +304,11 @@ assert.equal(menuOf(elements(ModelListView(props({ deleteWait: folderWait, incom
   assert.equal(defaultItem(auto("a · auto-start", true)).disabledReason, "This preset is the auto-start default.");
   assert.equal(defaultItem(auto("a · auto-start", false)).disabledReason, undefined, "its auto-start preset is not the default yet");
   assert.equal(defaultItem(auto("Long context", true)).disabledReason, undefined, "another preset on the model is the default");
+  // Two presets with its auto-start name: the first is the one Set as auto-start default writes over.
+  const pair = (firstDefault) => menuOf(rowTree({ rows: [rows[0], { ...auto("a · auto-start", firstDefault), id: "setup:auto1", preset: { id: "auto1", name: "a · auto-start", model_path: a.path } },
+    { ...auto("a · auto-start", !firstDefault), id: "setup:auto2", preset: { id: "auto2", name: "a · auto-start", model_path: a.path } }] }, baseId)).find((i) => i.label === "Set as auto-start default");
+  assert.equal(pair(true).disabledReason, "This preset is the auto-start default.");
+  assert.equal(pair(false).disabledReason, undefined, "the second is the default; the first would be set");
 }
 // A model served through one of its presets is running too: its file cannot be deleted.
 assert.equal(menuOf(rowTree({ runningRowId: "setup:p1" }, baseId)).find((i) => i.label === "Delete model…").disabledReason, "This model is running.");
