@@ -322,9 +322,10 @@ const NAMED_BUTTON = `${SECONDARY_BUTTON} max-w-[10rem] truncate`;
 
 /** The save buttons: on a preset, Save to "name" (that preset) and Save as new…; on a model, Save
  *  as preset…. A new preset's name is asked for inline, on the same line. `compact`: one line high,
- *  for the notice slot. */
-function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false }: {
-  kind: "model" | "preset"; name: string | null; canSave: boolean; onUpdate(): void; onCreate(name: string): void; compact?: boolean;
+ *  for the notice slot. `children`: buttons after the saves, which step aside while the name is
+ *  asked for (its own Cancel is then the only one). */
+function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false, children }: {
+  kind: "model" | "preset"; name: string | null; canSave: boolean; onUpdate(): void; onCreate(name: string): void; compact?: boolean; children?: ReactNode;
 }): JSX.Element {
   const [draft, setDraft] = useState<string | null>(null);
   const button = compact ? COMPACT_BUTTON : SECONDARY_BUTTON;
@@ -338,6 +339,7 @@ function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false 
         <button type="button" onClick={() => setDraft("")} disabled={!canSave} className={button}>
           {kind === "preset" ? "Save as new…" : "Save as preset…"}
         </button>
+        {children}
       </div>
     );
   }
@@ -433,7 +435,7 @@ export interface Notice {
  *  Start and the saves wait (an invalid value), a launch policy's stop, what is under way, the offer
  *  of the previous configuration, the start's steps, and the notes. */
 export const NOTICE_RANK = {
-  bind: 0, unsaved: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, stopped: 9, tight: 10, admitted: 11,
+  bind: 0, unsaved: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, key: 8, stopped: 9, tight: 10, admitted: 11,
 } as const;
 
 /** What a tab or a picker option holding an invalid value says. */
@@ -593,6 +595,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   );
   // Fit check's content, set below for the card's kind.
   let fitContent: ReactNode = null;
+  const hasFit = tabs.includes("fit");
   const fieldContent = (t: ServerTab) => (t === "fit" ? fitContent : t === "live" ? live : fields[t]);
   const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
   // Fit check's panels, one at a time: the Measure panel just opened, then the card's own refusal,
@@ -613,7 +616,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     });
   }
   if (card.kind === "config" && previous && showsDecision(previousDecision)) panels.push({ name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
-  if (card.kind === "config" && stopReason) panels.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
+  if (hasFit && stopReason) panels.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
   if (restart != null) panels.push({ name: RESTART_CONTEXT, panel: restart });
 
   if (card.kind === "running") {
@@ -622,10 +625,17 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
-    const hasFit = tabs.includes("fit");
+    const keyText = ready && running.owner !== "external" && running.keyStatus ? KEY_TEXT[running.keyStatus.status] : null;
+    // Above full tabs every line is one notice line: the stop and the key's status join the notices,
+    // and the stop's whole panel is one of Fit check's.
+    const notices = hasFit ? byRank([
+      ...ownNotices,
+      stopReason && { id: "policy-stop", rank: NOTICE_RANK.policyStop, label: "Policy stop", text: `${stopSource(stopReason)}: ${stopReason.headline}`, tone: "text-orange-300" },
+      keyText && { id: "key", rank: NOTICE_RANK.key, label: "API key", text: keyText, tone: "text-zinc-400", role: "status" as const },
+    ]) : ownNotices;
     fitContent = hasFit && (
       <>
-        <NoticeList notices={ownNotices} slotId={actingNotice(ownNotices, ownNotices[0])?.id ?? null} />
+        <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
         <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} controlsInvalid={controlsInvalid} />
         {fit}
       </>
@@ -665,12 +675,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
             {actionMenu}
           </div>
         </div>
-        {ready && running.owner !== "external" && running.keyStatus && (
-          <p role="status" className="shrink-0 text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>
-        )}
+        {keyText && !hasFit && <p role="status" className="shrink-0 text-[11px] text-zinc-400">{keyText}</p>}
         {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
-        {ownNotices.length > 0 && <NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
-        {stopReason && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
+        {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
+        {stopReason && !hasFit && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
         {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />}
       </section>
     );
@@ -903,6 +911,17 @@ export function TopCardContainer(props: {
       sent.current = stableKey(next);
       onConfigChange(next);
     }, CHECK_DELAY_MS);
+  };
+
+  /** Drops the panel's own draft, and an edit still waiting to reach Home, then goes on: the row it
+   *  goes to can be the running card of the same row, which would otherwise keep the draft. */
+  const discardDraft = (then: () => void) => {
+    if (editTimer.current !== null) clearTimeout(editTimer.current);
+    editTimer.current = null;
+    sent.current = null;
+    currentRef.current = cardConfig;
+    setEdit(null);
+    then();
   };
 
   const [hasInvalid, reportValidity, invalidNames] = useInvalidFields();
@@ -1487,19 +1506,24 @@ export function TopCardContainer(props: {
   // After the bind confirmation, whose Confirm is what a Save just made waits on.
   if (leaving && unsaved.length > 0 && current !== null) {
     const name = kind === "preset" && setupName !== null ? setupName : fileName(current.model_path);
+    const discardAndCancel = (
+      <>
+        <button type="button" onClick={() => discardDraft(leaving.onProceed)} className={COMPACT_BUTTON}>Discard</button>
+        <button type="button" onClick={leaving.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+      </>
+    );
     notices.push({
       id: "unsaved", rank: NOTICE_RANK.unsaved, label: "Unsaved changes", tone: "text-orange-300", role: "alert",
       text: `${unsavedCount(unsaved.length)} to ${name}`,
-      actions: (
+      actions: kind === "preset" ? (
         <>
-          {kind === "preset" ? (
-            <button type="button" onClick={() => void handleUpdate(true)} disabled={!canSave || saving || serverBusy} className={COMPACT_BUTTON}>Save</button>
-          ) : (
-            <SaveActions compact kind="model" name={null} canSave={canSave && !saving && !serverBusy} onUpdate={() => {}} onCreate={(name) => void handleCreate(name, true)} />
-          )}
-          <button type="button" onClick={leaving.onProceed} className={COMPACT_BUTTON}>Discard</button>
-          <button type="button" onClick={leaving.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+          <button type="button" onClick={() => void handleUpdate(true)} disabled={!canSave || saving || serverBusy} className={COMPACT_BUTTON}>Save</button>
+          {discardAndCancel}
         </>
+      ) : (
+        <SaveActions compact kind="model" name={null} canSave={canSave && !saving && !serverBusy} onUpdate={() => {}} onCreate={(name) => void handleCreate(name, true)}>
+          {discardAndCancel}
+        </SaveActions>
       ),
     });
   }

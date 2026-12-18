@@ -124,7 +124,15 @@ assert.doesNotMatch(html({ running: managed }), /Start server/);
   assert.match(editable, /BASICS/);
   assert.match(editable, /Open chat[\s\S]*Copy API key[\s\S]*>Stop<\/button>[\s\S]*>Save to &quot;Long context&quot;<\/button>[\s\S]*>Save as new…<\/button>/);
   assert.match(editable, />1 unsaved change: Context size</);
-  assert.doesNotMatch(editable, /Start server|Switch to this/); }
+  assert.doesNotMatch(editable, /Start server|Switch to this/);
+  // above full tabs, a stop and the key's status are notice lines; the stop's panel is one of Fit check's
+  const stop = { source: "ion", headline: "Example stop.", findings: [], working: [], immediate: false };
+  const editableCard = { kind: "running", owner: "sign_in", rowId: "setup:p1", config: cfg, setupName: "Long context" };
+  const stopped = html({ card: editableCard, running: { ...managed, owner: "sign_in", phase: null, keyStatus: { status: "copied" } }, stopReason: stop, tab: "basics" });
+  assert.match(stopped, /<div data-notice="policy-stop"[^>]*>[\s\S]*?Example stop\.[\s\S]*?<button[^>]*>1 more<\/button>/);
+  assert.doesNotMatch(stopped, /data-decision-panel|<p role="status"/, "no block above the tabs");
+  const stoppedFit = html({ card: editableCard, running: { ...managed, owner: "sign_in", phase: null }, stopReason: stop, tab: "fit" });
+  assert.match(stoppedFit, /data-tab="fit"[\s\S]*Example stop\./); }
 const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
 assert.doesNotMatch(external, />Stop<|Copy API key/, "a server Ion does not manage has no Stop and no Copy");
 assert.doesNotMatch(read("../src/components/home/TopCard.tsx"), /overflow-(?:y-|x-)?(?:auto|scroll)/, "the server panel never scrolls");

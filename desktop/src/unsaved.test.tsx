@@ -51,6 +51,7 @@ beforeEach(() => {
   vi.spyOn(api, "checkHfAuth").mockResolvedValue(false);
   vi.spyOn(api, "signInServer").mockResolvedValue(null);
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(api, "listControls").mockResolvedValue([]);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
   useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" }, serverBusy: false, pathsBusy: false });
   container = document.createElement("div");
@@ -111,4 +112,82 @@ it("lets the same row be selected again without asking, and lists the changes in
   await click(rowButton("a.gguf"));
   expect(prompt()).toBeNull();
   expect(container.querySelector('[data-unsaved]')?.textContent).toBe("1 unsaved change: Context size");
+});
+
+const preset = { id: "p1", name: "coding-32k", model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, created_at: 1 };
+const setupButton = () => container.querySelector<HTMLButtonElement>('[data-row-id="setup:p1"] button[aria-pressed]')!;
+const slotButton = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("[data-notice-actions] button")].filter((b) => b.textContent === label);
+
+it("marks the preset row and saves to it from the prompt, then moves on", async () => {
+  vi.spyOn(api, "listPresets").mockResolvedValue({ presets: [preset], default_id: null, last_used: null });
+  const update = vi.spyOn(api, "updatePreset").mockImplementation(async (id, name) => ({ ...preset, id, name, ctx_size: 4096 }));
+  await act(async () => { root.render(<Home />); });
+  await click(setupButton());
+  await type("ctx_size", "4096");
+  expect(container.querySelector('[data-row-id="setup:p1"] [aria-label="Unsaved changes"]')).not.toBeNull();
+  expect(container.querySelector('[data-row-id="model:/m/a.gguf"] [aria-label="Unsaved changes"]')).toBeNull();
+  await click(rowButton("b.gguf"));
+  expect(prompt()).toContain("1 unsaved change to coding-32k");
+  await click(button("Save"));
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(update.mock.calls[0].slice(0, 2)).toEqual(["p1", "coding-32k"]);
+  expect(update.mock.calls[0][5]).toMatchObject({ ctx_size: 4096 });
+  expect(selectedRow()).toBe("b.gguf");
+});
+
+it("repeats the same save when a non-loopback bind is confirmed", async () => {
+  vi.spyOn(api, "listPresets").mockResolvedValue({ presets: [preset], default_id: null, last_used: null });
+  const update = vi.spyOn(api, "updatePreset").mockImplementation(async (id, name, _m, _h, _p, _o, confirmed) =>
+    (confirmed ? { ...preset, id, name, host: "0.0.0.0" } : { status: "confirm_nonloopback" }));
+  const create = vi.spyOn(api, "createPreset");
+  await act(async () => { root.render(<Home />); });
+  await click(setupButton());
+  const host = container.querySelector<HTMLInputElement>("#top-card-host")!;
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(host, "0.0.0.0");
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click([...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === 'Save to "coding-32k"')!);
+  await click(slotButton("Confirm save")[0]);
+  expect(update.mock.calls.map((call) => [call[0], call[1], call[6]])).toEqual([["p1", "coding-32k", false], ["p1", "coding-32k", true]]);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("saves a model's changes as a new preset from the prompt, one Cancel at a time", async () => {
+  const create = vi.spyOn(api, "createPreset").mockImplementation(async (name, model_path, host, port) => ({ id: "p2", name, model_path, host, port, created_at: 2 }));
+  await act(async () => { root.render(<Home />); });
+  await click(rowButton("a.gguf"));
+  await type("ctx_size", "4096");
+  await click(rowButton("b.gguf"));
+  await click(button("Save as preset…"));
+  // While the name is asked for, the prompt's own Discard and Cancel step aside.
+  expect(slotButton("Cancel")).toHaveLength(1);
+  expect(slotButton("Discard")).toHaveLength(0);
+  const name = container.querySelector<HTMLInputElement>('[data-notice-actions="unsaved"] input[aria-label="Preset name"]')!;
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    set.call(name, "a 4k");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(slotButton("Save")[0]);
+  expect(create.mock.calls.map((call) => [call[0], call[4]?.ctx_size])).toEqual([["a 4k", 4096]]);
+  expect(selectedRow()).toBe("b.gguf");
+});
+
+it("drops the edit on Discard when the click goes back to the running server on the same preset", async () => {
+  vi.spyOn(api, "listPresets").mockResolvedValue({ presets: [preset], default_id: null, last_used: null });
+  const running = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
+  useAppStore.setState({ server: { id: 1, phase: "ready", config: running, pid: 1, stop_error: null } });
+  await act(async () => { root.render(<Home />); });
+  expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+  const edit = [...container.querySelectorAll<HTMLButtonElement>('[data-row-id="setup:p1"] button')].find((b) => b.textContent === "Edit")!;
+  await click(edit);
+  await type("ctx_size", "4096");
+  await click([...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Back to the running server")!);
+  expect(prompt()).toContain("1 unsaved change to coding-32k");
+  await click(button("Discard"));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
+  expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+  expect(container.querySelector("[data-unsaved]")).toBeNull();
 });
