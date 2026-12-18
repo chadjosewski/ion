@@ -103,6 +103,38 @@ it("re-binds an installed auto-start to the saved default from the mismatch warn
   expect(container.textContent).toContain("Choose Stop task in Settings first.");
 });
 
+it("says a run a launch policy stopped (exit 7) stays refused, without promising the next sign-in serves", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, failed_exit_code: 7 });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(badge()).toBe("failed (exit 7)");
+  expect(container.textContent).toContain("A launch policy stopped the last auto-start run (exit code 7)");
+  expect(container.textContent).toContain("Fit check");
+  expect(container.textContent).not.toContain("until your next sign-in");
+});
+
+for (const [button, call] of [["Stop task", "stopAutostartServer"], ["Refresh status", "getAutostartStatus"]] as const) {
+  it(`clears the re-bind note on ${button}`, async () => {
+    vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old" });
+    vi.spyOn(api, "setDefaultPreset").mockResolvedValue({
+      rebound: false,
+      note: "Auto-start still launches the previous default. Choose Stop task in Settings first.",
+    });
+    vi.spyOn(api, "stopAutostartServer").mockResolvedValue(undefined);
+    await act(async () => { root.render(<Settings />); });
+    const click = async (label: string) => {
+      const target = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label)!;
+      await act(async () => { target.click(); });
+    };
+    await click("Re-bind to default");
+    expect(container.textContent).toContain("Choose Stop task in Settings first.");
+
+    await click(button);
+    expect(vi.mocked(api[call])).toHaveBeenCalled();
+    expect(container.textContent).not.toContain("Choose Stop task in Settings first.");
+  });
+}
+
 it("offers no re-bind while the bound preset is the default", async () => {
   vi.spyOn(api, "getAutostartStatus").mockResolvedValue(task);
   await act(async () => { root.render(<Settings />); });

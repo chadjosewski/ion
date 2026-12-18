@@ -232,10 +232,13 @@ const ion = read("../src/components/IonDefaults.tsx");
 for (const call of ["api.keepSettingValue(field)", "api.restoreIonDefault(field)", "api.dismissDefaultsNotice()"]) {
   assert.ok(ion.includes(call), `${call} is wired`);
 }
-for (const file of ["../src/components/IonDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/Home.tsx", "../src/components/home/TopCard.tsx", "../src/components/home/ModelList.tsx"]) {
+for (const file of ["../src/components/IonDefaults.tsx", "../src/pages/Settings.tsx", "../src/pages/settings/ServerDefaults.tsx", "../src/pages/settings/Autostart.tsx",
+  "../src/pages/settings/Paths.tsx", "../src/pages/settings/HuggingFace.tsx", "../src/pages/settings/Reset.tsx", "../src/pages/Home.tsx", "../src/components/home/TopCard.tsx",
+  "../src/components/home/ModelList.tsx"]) {
   assert.doesNotMatch(read(file), /window\.confirm|\bconfirm\(/, `${file} confirms inline`);
 }
-const settingsPage = read("../src/pages/Settings.tsx");
+// Settings' Server defaults section.
+const settingsPage = read("../src/pages/settings/ServerDefaults.tsx");
 assert.match(settingsPage, /<IonDefaultControl field="ctx_size"/);
 assert.match(settingsPage, /<IonDefaultControl field="n_gpu_layers"/);
 assert.match(settingsPage, /<IonDefaultsNotice \/>/);

@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api, type EnvironmentInfo } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+import { Settings } from "./Settings";
+
+// Unrelated IPC reads stay pending while the Settings view renders.
+vi.mock("@tauri-apps/api/core", () => ({ invoke: () => new Promise(() => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+
+const paths = {
+  models_dir: "/fixture/models",
+  venv_path: null,
+  llama_server_path: null,
+  presets_path: "/fixture/presets.json",
+  settings_path: "/fixture/settings.json",
+};
+const environment: EnvironmentInfo = { ...paths, app_version: "0.1.0", log_dir: "/fixture/logs", file_log: true };
+const initialStore = useAppStore.getState();
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" } });
+  vi.spyOn(api, "getEnvironmentInfo").mockResolvedValue(environment);
+  vi.spyOn(api, "getPaths").mockResolvedValue(paths);
+  vi.spyOn(api, "getSettings").mockResolvedValue({
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, recommended_flags: false,
+  });
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({
+    kind: "scheduledtask", installed: false, path: "Ion Server (fixture)", label: "Ion Server (fixture)", loaded: false,
+    task_running: null, bound_preset_name: null, unit: null, conflict: null, file_wait_secs: 300, recovery: false, failed_exit_code: null,
+  });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  useAppStore.setState(initialStore);
+  vi.restoreAllMocks();
+});
+
+const tabs = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]'));
+const shown = () => Array.from(container.querySelectorAll<HTMLElement>("[data-settings-section]"))
+  .filter((section) => !section.hidden).map((section) => section.dataset.settingsSection);
+
+it("lists the sections in a vertical tablist, in order", async () => {
+  await act(async () => { root.render(<Settings />); });
+
+  const list = container.querySelector('[role="tablist"]')!;
+  expect(list.getAttribute("aria-orientation")).toBe("vertical");
+  expect(tabs().map((tab) => tab.textContent)).toEqual(["Server defaults", "Auto-start on login", "Paths", "Hugging Face", "Reset", "About"]);
+  expect(tabs()[0].getAttribute("aria-selected")).toBe("true");
+});
+
+it("shows only Server defaults at first, and Paths once it is chosen", async () => {
+  await act(async () => { root.render(<Settings />); });
+
+  expect(shown()).toEqual(["defaults"]);
+  const visibleText = () => Array.from(container.querySelectorAll<HTMLElement>("[data-settings-section]"))
+    .filter((section) => !section.hidden).map((section) => section.textContent).join(" ");
+  expect(visibleText()).toContain("Save defaults");
+  expect(visibleText()).not.toContain("Save paths");
+
+  const paths = tabs().find((tab) => tab.textContent === "Paths")!;
+  await act(async () => { paths.click(); });
+  expect(shown()).toEqual(["paths"]);
+  expect(paths.getAttribute("aria-selected")).toBe("true");
+  expect(visibleText()).toContain("Save paths");
+  expect(visibleText()).not.toContain("Save defaults");
+});
+
+it("moves between sections with the up and down arrows", async () => {
+  await act(async () => { root.render(<Settings />); });
+
+  const list = container.querySelector<HTMLElement>('[role="tablist"]')!;
+  await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  expect(shown()).toEqual(["autostart"]);
+  expect(document.activeElement?.textContent).toBe("Auto-start on login");
+  await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  await act(async () => { list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  expect(shown()).toEqual(["about"]);
+});
+
+it("keeps a section's draft when another section is chosen and it comes back", async () => {
+  await act(async () => { root.render(<Settings />); });
+
+  const host = container.querySelector<HTMLInputElement>("[data-settings-section='defaults'] input[type='text']")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(host, "127.0.0.2");
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { tabs().find((tab) => tab.textContent === "Paths")!.click(); });
+  await act(async () => { tabs().find((tab) => tab.textContent === "Server defaults")!.click(); });
+  expect(container.querySelector<HTMLInputElement>("[data-settings-section='defaults'] input[type='text']")!.value).toBe("127.0.0.2");
+});
+
+it("keeps help paragraphs behind help buttons", async () => {
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).not.toContain("Adds flash attention");
+  const help = container.querySelector<HTMLButtonElement>("button[aria-label='Help: Recommended flags']")!;
+  expect(help).not.toBeNull();
+  await act(async () => { help.focus(); });
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("Adds flash attention");
+  expect(container.querySelector("button[aria-label='Help: Auto-start on login']")).not.toBeNull();
+  expect(container.querySelector("button[aria-label='Help: Hugging Face']")).not.toBeNull();
+});
