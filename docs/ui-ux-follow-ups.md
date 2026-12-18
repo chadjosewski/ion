@@ -12,8 +12,6 @@ recorded below; remaining acceptance checks are explicit.
 defined in the applicable milestone plan. Typed fields for common settings are
 planned in [SDD-02](sdd/SDD-02-herd-release-hardening.md) FR-32.
 
-For the newer context-capacity guidance, November 8 automated results and the
-AI Accelerator handoff, see [Mac capstone handoff](mac-capstone-handoff.md).
 The November 7 results below do not validate that later feature or the full
 November 8 working tree.
 

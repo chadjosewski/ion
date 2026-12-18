@@ -2,8 +2,7 @@
 
 **November 8 documentation update:** Native macOS spot-checks were recorded on
 November 7, followed by a fresh Mac frontend build, five regression scripts and
-187 Rust tests on November 8. See the [Mac capstone handoff](mac-capstone-handoff.md)
-for their exact scope and source identity. These later results supersede the
+187 Rust tests on November 8. These later results supersede the
 blanket Mac-unavailable status below only for the checks they cover. They do not
 complete native service, forced-exit, packaging or cross-platform qualification.
 The November 6 snapshot and its pending checks below remain a historical record.

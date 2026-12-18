@@ -11,7 +11,7 @@ in a unique subdirectory; only run-owned tasks/processes are removed.
 Exit 0: observations completed and clean; 1: an observed limitation;
 2: preflight/probe/cleanup failed. A limitation is evidence, not a product waiver.
 .EXAMPLE
-& .\tools\windows\task-scheduler-spike.ps1 -Execute -EvidenceDirectory D:\_Repos\_AIA\docs\gates\P1-02
+& .\tools\windows\task-scheduler-spike.ps1 -Execute -EvidenceDirectory <private evidence folder>
 .NOTES
 XML settings: SDD-01 C-6. The probe additionally expires its logon trigger after
 10 minutes; helper processes self-exit after 120 seconds. The production task
