@@ -95,7 +95,8 @@ assert.doesNotMatch(html({ card: modelCard, kind: "model" }), />PRESET</);
   assert.doesNotMatch(html({ unsaved: [] }), /unsaved/); }
 assert.doesNotMatch(html(), /<details/, "no collapsible sections");
 assert.match(html(), /BASICS/);
-assert.doesNotMatch(html(), /RUNTIME|GENERATION|PLACEMENT/, "a tab's content mounts when it first opens");
+assert.doesNotMatch(html(), /GENERATION|PLACEMENT/, "a tab's content mounts when it first opens");
+assert.match(html(), /<div inert="" data-tab="runtime" class="[^"]*\binvisible absolute\b[^"]*">[\s\S]*RUNTIME/, "Runtime is laid out unseen from the start: the log may come up to its bottom");
 assert.match(html({ tab: "runtime" }), /RUNTIME/);
 assert.match(html({ tab: "placement", format: "MLX" }), /BASICS/, "a tab the engine lacks shows the first tab");
 assert.doesNotMatch(html(), /aria-haspopup="menu"/, "no ⋯ menu without items");

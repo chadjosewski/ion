@@ -1,12 +1,36 @@
-import { useId, useState, type JSX, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
-/** A small "?" button whose children show in a tooltip on hover and on focus; Escape closes it. */
+/** The least gap in px between a tip and the edge of the tab panel or section around it. */
+const EDGE = 4;
+
+/** A small "?" button whose children show in a tooltip on hover and on focus; Escape closes it.
+ *  The tip stands level with the button, or higher where the bottom of the tab panel or section
+ *  around it would cut it off. */
 export function HelpTip({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const id = useId();
   const visible = (hover || focus) && !dismissed;
+  const tip = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = tip.current;
+    const around = el?.closest('[role="tabpanel"], section');
+    if (!el || !around) return;
+    const place = () => {
+      el.style.marginTop = "";
+      const { top, bottom } = el.getBoundingClientRect();
+      const edges = around.getBoundingClientRect();
+      const up = Math.min(bottom - (edges.bottom - EDGE), top - (edges.top + EDGE));
+      if (up > 0) el.style.marginTop = `${-up}px`;
+    };
+    place();
+    // The panel can change height under an open tip: the divider under it moves.
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(around);
+    return () => observer.disconnect();
+  }, [visible]);
 
   return (
     <span className="relative inline-flex"
@@ -20,7 +44,7 @@ export function HelpTip({ label, children }: { label: string; children: ReactNod
         ?
       </button>
       {visible && (
-        <span role="tooltip" id={id}
+        <span ref={tip} role="tooltip" id={id}
           className="absolute left-5 top-1/2 z-20 w-56 -translate-y-1/2 rounded-md border border-zinc-700 bg-zinc-900 p-2 text-xs font-normal text-zinc-200 shadow-lg">
           {children}
         </span>

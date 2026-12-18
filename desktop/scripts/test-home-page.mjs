@@ -134,22 +134,23 @@ assert.doesNotMatch(app, /Dashboard|Models|Presets|<Server/);
 assert.doesNotMatch(app, /overflow-y-auto/, "no page scrolls");
 console.log("home page: ok");
 
-// Home lays out resizable panes: server panel | Your models over the log; no collapsing models, no scrolling wrappers
+// Home lays out resizable panes: the server panel over the log on the left, Your models the full height on
+// the right; no collapsing models, no scrolling wrappers (src/home-panes.test.tsx renders them)
 const homePanes = read("../src/pages/Home.tsx");
-assert.match(homePanes, /<Splitter id="home-log" direction="column" fixed="b" defaultSize=\{260\} minA=\{TOP_ROW_MIN\} minB=\{32\} collapsedB=\{!logOpen\}>/);
+assert.match(homePanes, /<Splitter id="home-log" direction="column" fixed="b" defaultSize=\{260\} minA=\{serverPanelMin\} minB=\{32\} collapsedB=\{!logOpen\}>/);
 assert.match(homePanes, /<Splitter id="home-main" direction="row" defaultSize=\{1100\} minA=\{560\} minB=\{300\}>/);
 assert.doesNotMatch(homePanes, /modelsCollapsed/);
 assert.doesNotMatch(homePanes, /max-h-\[60%\]/);
 assert.doesNotMatch(homePanes, /HardwareLine/);
 assert.doesNotMatch(homePanes, /overflow-(?:y-|x-)?(?:auto|scroll)/, "Home's pane wrappers do not scroll");
 
-// The window's minimum holds the top row's minimum over a 120 px log: status bar 37, Home's
+// The window's minimum holds the server panel's minimum over a 120 px log: status bar 37, Home's
 // vertical padding 24 and the 4 px divider; and the 560 px panel beside the 300 px models pane:
 // rail 48, Home's horizontal padding 32 and the divider.
 const topRowMin = Number(/export const TOP_ROW_MIN = (\d+);/.exec(homePanes)?.[1]);
 const mainWindow = JSON.parse(read("../src-tauri/tauri.conf.json")).app.windows[0];
-assert.equal(mainWindow.minHeight, 37 + 24 + topRowMin + 4 + 120, `minHeight ${mainWindow.minHeight} is the top row ${topRowMin} over a 120 px log`);
-assert.ok(topRowMin <= 815, `the top row's minimum ${topRowMin} is a budget of at most 815`);
+assert.equal(mainWindow.minHeight, 37 + 24 + topRowMin + 4 + 120, `minHeight ${mainWindow.minHeight} is the server panel ${topRowMin} over a 120 px log`);
+assert.ok(topRowMin <= 815, `the server panel's minimum ${topRowMin} is a budget of at most 815`);
 assert.ok(mainWindow.minHeight < 1000, `minHeight ${mainWindow.minHeight} is under the 1000 px the app is designed at`);
 assert.ok(mainWindow.minWidth >= 48 + 32 + 560 + 4 + 300, `minWidth ${mainWindow.minWidth} holds the 560 px panel and the 300 px models pane`);
 assert.ok(mainWindow.width >= mainWindow.minWidth && mainWindow.height >= mainWindow.minHeight, "the default size is not below the minimum");

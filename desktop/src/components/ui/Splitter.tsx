@@ -73,7 +73,10 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
-      commit(start + sign * ((row ? e.clientX : e.clientY) - origin));
+      const moved = (row ? e.clientX : e.clientY) - origin;
+      // Nothing moved in the end: the size stays the one before, which can be more than fits for now.
+      if (moved !== 0) commit(start + sign * moved);
+      else setSize(size);
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
@@ -101,7 +104,11 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
         aria-valuenow={Math.round(shown)} aria-valuemin={valueMin} aria-valuemax={total > 0 ? Math.round(valueMax) : undefined}
         aria-label="Resize panes"
         onPointerDown={onPointerDown} onKeyDown={onKeyDown}
-        onDoubleClick={() => { if (!collapsedB) commit(defaultSize); }}
+        onDoubleClick={() => {
+          if (collapsedB) return;
+          setSize(defaultSize);
+          saveSplit(id, defaultSize);
+        }}
         className={`shrink-0 bg-zinc-800 transition-colors hover:bg-sky-500/60 focus-visible:bg-sky-500/60 focus-visible:outline-none ${
           collapsedB ? "" : row ? "w-1 cursor-col-resize" : "h-1 cursor-row-resize"} ${collapsedB ? (row ? "w-px" : "h-px") : ""}`}
         style={{ touchAction: "none" }} />
