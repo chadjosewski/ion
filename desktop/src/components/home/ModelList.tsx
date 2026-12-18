@@ -249,6 +249,13 @@ function act(fn: () => void) {
   };
 }
 
+/** Opens a row's dialog on its Close: a cut text, the first thing in it that takes focus, would
+ *  otherwise open its whole text over the dialog as it opens. */
+function openDialog(dialog: HTMLDialogElement): void {
+  dialog.showModal();
+  dialog.querySelector<HTMLButtonElement>("button[data-dialog-close]")?.focus();
+}
+
 function Spinner() {
   return <span aria-hidden className="w-2 h-2 shrink-0 rounded-full bg-orange-400 animate-pulse" />;
 }
@@ -298,12 +305,12 @@ function RowStatus(props: {
             onClick={(event) => {
               event.stopPropagation();
               const dialog = document.getElementById(fitReasonId);
-              if (dialog instanceof HTMLDialogElement) dialog.showModal();
+              if (dialog instanceof HTMLDialogElement) openDialog(dialog);
             }}>✕ doesn't fit</button>
           <dialog id={fitReasonId} aria-label="Why this doesn't fit" className={DIALOG} onClick={(event) => event.stopPropagation()}>
             <p className="font-semibold text-rose-300">Why this doesn't fit</p>
             <div className="my-3"><FullText lines={4} className="whitespace-pre-wrap wrap-anywhere" text={view.text} /></div>
-            <button type="button" className={MENU_BUTTON} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
+            <button type="button" data-dialog-close className={MENU_BUTTON} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
           </dialog>
         </>
       ) : <Cut text="✕ doesn't fit" title={title} className="text-rose-300" />;
@@ -453,10 +460,10 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               <RowMenu items={items} label={`Actions for ${name}`} shown={isSelected} open={openAt(row.id)} onClose={() => onMenu(null)} />
               {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
                 <dialog aria-label="Measure this model" className={DIALOG}
-                  ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+                  ref={(dialog) => { if (dialog && !dialog.open) openDialog(dialog); }}
                   onClick={(event) => event.stopPropagation()} onClose={() => onMeasure(row.id)}>
                   <MeasurePanel text={view.text} />
-                  <button type="button" className={`${MENU_BUTTON} mt-3`} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
+                  <button type="button" data-dialog-close className={`${MENU_BUTTON} mt-3`} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
                 </dialog>
               )}
             </div>

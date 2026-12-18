@@ -510,6 +510,14 @@ export function Home(): JSX.Element {
   const pendingShown = pendingSelect !== null && pendingSelect.from === shownRow && unsavedShown;
   useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
   const panelMode = shownPanel(chosenPanel, deletion !== null || pendingShown);
+  // + Download answers what the panel asks first: a delete waiting on its click (or on its usage
+  // check) is cancelled, and a click waiting on unsaved changes is dropped, so the form shows at once.
+  // A delete already under way finishes first.
+  const openDownload = () => {
+    if (deletion !== null && deletion.step !== "deleting") deletion.onCancel();
+    setPendingSelect(null);
+    setPanelMode("download");
+  };
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
@@ -575,7 +583,7 @@ export function Home(): JSX.Element {
                   onSetDefault={onSetDefault}
                   onDeletion={setDeletion}
                   onChanged={() => void reload()}
-                  onDownload={() => setPanelMode("download")}
+                  onDownload={openDownload}
                   downloadOpen={panelMode === "download"}
                 />
               </div>

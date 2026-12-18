@@ -348,8 +348,8 @@ const armedSetup = html({ confirming: { ...NO_DELETE, armed: "setup:p1" } });
 assert.doesNotMatch(armedSetup, />Cancel<|Confirm delete|Delete anyway|>Delete</);
 assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are inline, never window.confirm");
 
-// The model deletion's DeleteControls. The first click asks what names the model; a model
-// that setups name takes one more click, which names them.
+// A model's deletion. The first click asks what names the model; the confirmation names them,
+// and the second click deletes.
 assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
 const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", uses: ["Long context"] };
 // The confirmation names the setups that use it, and its button says it breaks them: that click deletes.

@@ -157,5 +157,6 @@ assert.doesNotMatch(listSource, /<DownloadPanel|import \{[^}]*\bDownloadPanel\b[
 assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /scrollIntoView/);
 const homeSource = read("../src/pages/Home.tsx");
 assert.match(homeSource, /panelMode === "download"[\s\S]{0,300}<DownloadPanel onClose=\{\(\) => setPanelMode\("row"\)\} \/>/, "Home renders the form in the server panel");
-assert.match(homeSource, /<ModelList[\s\S]*?onDownload=\{\(\) => setPanelMode\("download"\)\}/, "+ Download opens it there");
+assert.match(homeSource, /<ModelList[\s\S]*?onDownload=\{openDownload\}/, "+ Download opens it there");
+assert.match(homeSource, /const openDownload = \(\) => \{[\s\S]*?setPanelMode\("download"\);/);
 console.log("download status: ok");

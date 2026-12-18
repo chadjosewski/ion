@@ -35,6 +35,7 @@ beforeEach(() => {
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
   vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
   useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" }, serverBusy: false, pathsBusy: false });
   container = document.createElement("div");
@@ -103,6 +104,19 @@ it("shows a partial download's delete confirmation over the form, and the form a
   expect(notice?.textContent).toMatch(/^Delete the partial download c\.gguf/);
   await click(button("Cancel", container.querySelector("[data-notice-actions]")!)!);
   expect(form()).not.toBeNull();
+});
+
+it("opens the form at once while the panel asks about a delete, dropping that delete", async () => {
+  await render();
+  const target = container.querySelector<HTMLElement>('[data-row-id="model:/m/b.gguf"]')!;
+  await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
+  await click([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === "Delete model…")!);
+  expect(container.querySelector('[data-notice="delete"]')).not.toBeNull();
+  await click(button("+ Download", models_())!);
+  expect(form()).not.toBeNull();
+  await click(button("Close", form()!)!);
+  expect(container.querySelector('[data-notice="delete"]')).toBeNull();
+  expect(api.deleteModel).not.toHaveBeenCalled();
 });
 
 it("pins the download's status above the list body, outside it", async () => {
