@@ -139,7 +139,7 @@ assert.doesNotMatch(fieldsHtml({ ctx_size: 2048 }), /Chosen by/, "a field the us
 // One row per field: the help sits behind a tip, not in a paragraph under the field.
 assert.match(fieldsHtml({}), /aria-label="Help: Context size"/);
 assert.match(fieldsHtml({}), /aria-label="Help: Extra arguments"/);
-assert.doesNotMatch(fieldsHtml({}), /depend on this machine/, "the field help shows only in its tip");
+assert.doesNotMatch(fieldsHtml({}), /Tokens of conversation the model can hold/, "the field help shows only in its tip");
 assert.doesNotMatch(fieldsHtml({}), /Split like a shell command line/, "the quoting help shows only in its tip");
 const { RuntimeFields, GenerationFields, AdvancedOptionsFields } = await load("src/components/AdvancedOptionsFields.tsx");
 const advancedProps = { value: null, onChange() {}, onValidity() {} };
