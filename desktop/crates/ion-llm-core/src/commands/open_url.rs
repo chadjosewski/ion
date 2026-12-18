@@ -1,9 +1,10 @@
 //! The one way ion opens a page outside its window (SDD-02 FR-6, FR-33):
 //! the system browser, for `https://huggingface.co/` pages and `http://`
 //! addresses on this computer. Every other URL is refused before anything
-//! runs, and no shell interprets the URL. Show in folder opens the folder
-//! that holds a model, in the system file manager, through the same opener;
-//! only folders inside the models folder are opened.
+//! runs, and no shell interprets the URL. Show in folder shows the folder
+//! that holds a model in the system file manager; only folders inside the
+//! models folder are shown, and never through a path the shell could take
+//! for a program of the same name (`<folder>.bat` beside `<folder>`).
 
 use std::ffi::OsStr;
 use std::fs;
@@ -70,11 +71,12 @@ fn open_failed(url: &str, why: impl std::fmt::Display) -> IonError {
 }
 
 /// The canonical folder that holds the model at `path`, once `path` lies
-/// strictly inside `models_dir`, every step below it a plain name. Folder
-/// symlinks on the way are followed, so a folder that links out of the models
-/// folder is refused; the model's own name is kept, so a model that is itself
-/// a link shows the folder holding the link. A top-level model shows the
-/// models folder itself.
+/// strictly inside `models_dir`, every step below it a plain name, and what
+/// holds it is a folder. Folder symlinks on the way are followed, so a folder
+/// that links out of the models folder is refused; the model's own name is
+/// kept, so a model that is itself a link shows the folder holding the link.
+/// A top-level model shows the models folder itself. A path whose parent is
+/// a file (`<models>/org__repo/run.bat/x`) is refused: only folders are shown.
 pub(crate) fn model_folder(models_dir: &Path, path: &Path) -> IonResult<PathBuf> {
     let refused = || {
         IonError::validation(format!(
@@ -104,22 +106,25 @@ pub(crate) fn model_folder(models_dir: &Path, path: &Path) -> IonResult<PathBuf>
         rel.components().next().is_some()
             && rel.components().all(|c| matches!(c, Component::Normal(_)))
     });
-    if inside {
+    let is_folder = fs::metadata(&folder).is_ok_and(|meta| meta.is_dir());
+    if inside && is_folder {
         Ok(folder)
     } else {
         Err(refused())
     }
 }
 
-/// Opens the folder that holds the model at `path` in the system file
+/// Shows the folder that holds the model at `path` in the system file
 /// manager, once `model_folder` accepts it against the configured models
 /// folder.
 pub async fn open_model_folder(state: AppState, path: String) -> IonResult<()> {
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let models = crate::commands::models::models_dir(&root)?;
-        let folder = shell_path(model_folder(&models, Path::new(&path))?);
-        os::open(folder.as_os_str()).map_err(|why| {
+        let path = Path::new(&path);
+        let folder = shell_path(model_folder(&models, path)?);
+        let item = folder.join(path.file_name().unwrap_or_default());
+        os::show_folder(&folder, &item).map_err(|why| {
             IonError::dependency(format!(
                 "ion could not open the folder {} ({why}). Open it in your file manager yourself.",
                 folder.display()
@@ -132,6 +137,20 @@ pub async fn open_model_folder(state: AppState, path: String) -> IonResult<()> {
             "Opening the folder stopped: {e}. Open it in your file manager yourself."
         ))
     })?
+}
+
+/// What Windows is asked to do to show `folder`: the "explore" verb on the
+/// folder with one trailing separator. The "open" verb on a bare folder path
+/// lets the shell look for a program first, so `<folder>.bat` (or .cmd, .exe,
+/// .com) beside the folder would run in its place; a path ending in a
+/// separator names only the folder.
+#[cfg(windows)]
+fn explore_request(folder: &Path) -> (&'static str, std::ffi::OsString) {
+    let mut target = folder.as_os_str().to_owned();
+    if !target.to_string_lossy().ends_with('\\') {
+        target.push("\\");
+    }
+    ("explore", target)
 }
 
 /// `path` as the file manager takes it: on Windows, without the `\\?\`
@@ -153,6 +172,7 @@ fn shell_path(path: PathBuf) -> PathBuf {
 mod os {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
     use std::ptr;
 
     use windows_sys::Win32::System::Com::{
@@ -165,11 +185,23 @@ mod os {
         text.encode_wide().chain(Some(0)).collect()
     }
 
-    /// ShellExecuteW hands a URL to its registered protocol handler, the
-    /// default browser, and a folder to the file manager; COM is initialized
-    /// first, as its documentation asks. An error is why it failed.
+    /// ShellExecuteW with "open" hands a URL to its registered protocol
+    /// handler, the default browser. An error is why it failed.
     pub(super) fn open(target: &OsStr) -> Result<(), String> {
-        let verb = wide(OsStr::new("open"));
+        shell_execute("open", target)
+    }
+
+    /// Shows `folder` in File Explorer through `explore_request`, never the
+    /// "open" verb on a bare folder path. `_item` is for macOS's reveal.
+    pub(super) fn show_folder(folder: &Path, _item: &Path) -> Result<(), String> {
+        let (verb, target) = super::explore_request(folder);
+        shell_execute(verb, &target)
+    }
+
+    /// ShellExecuteW with `verb` on `target`; COM is initialized first, as
+    /// its documentation asks. An error is why it failed.
+    fn shell_execute(verb: &str, target: &OsStr) -> Result<(), String> {
+        let verb = wide(OsStr::new(verb));
         let file = wide(target);
         // SAFETY: both strings are NUL-terminated and outlive the calls;
         // CoUninitialize balances only a successful CoInitializeEx.
@@ -203,6 +235,7 @@ mod os {
 #[cfg(unix)]
 mod os {
     use std::ffi::OsStr;
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -211,13 +244,30 @@ mod os {
     #[cfg(not(target_os = "macos"))]
     const OPENER: &str = "xdg-open";
 
-    /// Runs the desktop's opener with the URL or folder as its one argument.
-    /// A quick failure is reported, as why it failed; an opener still running
-    /// after a few seconds (xdg-open can wait for the browser it started) is
-    /// left to exit on its own, reaped by a thread.
+    /// Runs the desktop's opener with the URL as its one argument.
     pub(super) fn open(target: &OsStr) -> Result<(), String> {
+        run_opener(&[target])
+    }
+
+    /// Shows `folder` in the file manager. On macOS the model `item` is
+    /// revealed in it (`open -R`), so a folder that is an app bundle
+    /// (`<name>.app`) is shown, never launched; elsewhere the folder is the
+    /// opener's one argument.
+    pub(super) fn show_folder(folder: &Path, item: &Path) -> Result<(), String> {
+        if cfg!(target_os = "macos") {
+            run_opener(&[OsStr::new("-R"), item.as_os_str()])
+        } else {
+            run_opener(&[folder.as_os_str()])
+        }
+    }
+
+    /// Runs the desktop's opener with `args`. A quick failure is reported,
+    /// as why it failed; an opener still running after a few seconds
+    /// (xdg-open can wait for the browser it started) is left to exit on its
+    /// own, reaped by a thread.
+    fn run_opener(args: &[&OsStr]) -> Result<(), String> {
         let mut child = Command::new(OPENER)
-            .arg(target)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -273,6 +323,7 @@ mod tests {
         let models = dir.path().join("models");
         write_file(&models.join("a.gguf"), 1);
         fs::create_dir_all(models.join("org")).unwrap();
+        write_file(&models.join("org__repo").join("run.bat"), 1);
         write_file(&dir.path().join("elsewhere").join("x.gguf"), 1);
         for path in [
             dir.path().join("elsewhere").join("x.gguf"),
@@ -287,6 +338,9 @@ mod tests {
             models.join(".."),
             PathBuf::new(),
             PathBuf::from("a.gguf"),
+            // What holds the path is a file, not a folder: never handed to the opener.
+            models.join("org__repo").join("run.bat").join("x"),
+            models.join("a.gguf").join("x"),
         ] {
             assert_eq!(folder_code(&models, &path), "validation.failed", "{path:?}");
         }
@@ -304,6 +358,70 @@ mod tests {
             folder_code(&models, &models.join("link").join("x.gguf")),
             "validation.failed"
         );
+    }
+
+    /// A downloaded repo can hold `Q4/model.gguf` beside `Q4.bat`: Show in
+    /// folder on that model hands the shell only the folder `Q4\` with the
+    /// "explore" verb, which never resolves to a same-named program.
+    #[cfg(windows)]
+    #[test]
+    fn a_same_named_program_beside_the_folder_is_never_what_opens() {
+        let dir = TempDir::new("open-folder-sibling");
+        let models = dir.path().join("models");
+        let repo = models.join("org__repo");
+        write_file(&repo.join("Q4").join("model.gguf"), 1);
+        for ext in ["bat", "cmd", "exe", "com"] {
+            write_file(&repo.join(format!("Q4.{ext}")), 1);
+        }
+        let folder =
+            shell_path(model_folder(&models, &repo.join("Q4").join("model.gguf")).unwrap());
+        let (verb, target) = explore_request(&folder);
+        assert_eq!(verb, "explore");
+        let text = target.to_string_lossy().into_owned();
+        assert!(text.ends_with(r"Q4\") && !text.ends_with(r"\\"), "{text}");
+        let opened = fs::canonicalize(&target).unwrap();
+        assert!(opened.is_dir(), "{opened:?}");
+        assert_eq!(opened, fs::canonicalize(repo.join("Q4")).unwrap());
+        for ext in ["bat", "cmd", "exe", "com"] {
+            assert_ne!(
+                opened,
+                fs::canonicalize(repo.join(format!("Q4.{ext}"))).unwrap()
+            );
+        }
+        // A folder already ending in a separator (a drive or share root) gets no second one.
+        assert_eq!(
+            explore_request(Path::new(r"D:\")).1,
+            std::ffi::OsString::from(r"D:\")
+        );
+        assert_eq!(
+            explore_request(Path::new(r"\\server\share\models")).1,
+            std::ffi::OsString::from(r"\\server\share\models\")
+        );
+    }
+
+    /// The shell itself, given Show in folder's request, shows the folder and
+    /// runs no `<folder>.bat` or `<folder>.cmd` beside it. It opens an
+    /// Explorer window, so it runs only on request:
+    /// `cargo test -p ion-llm-core -- --ignored same_named_program_never_runs`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens an Explorer window; run by hand on Windows"]
+    fn a_same_named_program_never_runs_when_the_shell_shows_the_folder() {
+        let dir = TempDir::new("open-folder-native");
+        let repo = dir.path().join("models").join("org__repo");
+        write_file(&repo.join("Q4").join("model.gguf"), 1);
+        let marker = dir.path().join("ran.txt");
+        for ext in ["bat", "cmd"] {
+            fs::write(
+                repo.join(format!("Q4.{ext}")),
+                format!("@echo ran> \"{}\"\r\n", marker.display()),
+            )
+            .unwrap();
+        }
+        let folder = shell_path(fs::canonicalize(repo.join("Q4")).unwrap());
+        os::show_folder(&folder, &folder.join("model.gguf")).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(!marker.exists(), "a same-named program ran");
     }
 
     #[cfg(windows)]
