@@ -201,15 +201,15 @@ export function Home(): JSX.Element {
   const loadRequest = useRef(0);
 
   /** Reads the models and the preset store again. An answer for older paths, or overtaken by a
-   *  newer read, is dropped. */
-  const reload = useCallback(async () => {
+   *  newer read, is dropped. Resolves to the preset store read, once Home holds it. */
+  const reload = useCallback(async (): Promise<PresetStore | null> => {
     const st = useAppStore.getState();
-    if (st.pathsBusy) return;
+    if (st.pathsBusy) return null;
     const revision = st.pathsRevision;
     const request = ++loadRequest.current;
     const [all, presets] = await Promise.allSettled([api.listAllModels(), api.listPresets()]);
     const latest = useAppStore.getState();
-    if (request !== loadRequest.current || revision !== latest.pathsRevision || latest.pathsBusy) return;
+    if (request !== loadRequest.current || revision !== latest.pathsRevision || latest.pathsBusy) return null;
     const errors: string[] = [];
     if (all.status === "fulfilled") {
       // The store keeps loadable models only; incomplete ones are listed so they can be deleted.
@@ -217,14 +217,19 @@ export function Home(): JSX.Element {
     } else {
       errors.push(`Ion could not list the models. ${errorText(all.reason, "Check the models folder in Settings.")}`);
     }
+    let read: PresetStore | null = null;
     if (presets.status === "fulfilled") {
       const next = { ...presets.value, last_used: presets.value.last_used ?? null };
-      if (setPresetStore(next.presets, next.default_id, revision)) setStore(next);
+      if (setPresetStore(next.presets, next.default_id, revision)) {
+        setStore(next);
+        read = next;
+      }
     } else {
       errors.push(`Ion could not read the saved setups. ${errorText(presets.reason, "Check the presets file in Settings.")}`);
     }
     setLoadError(errors.length > 0 ? errors.join(" ") : null);
     setLoaded(true);
+    return read;
   }, [setModels, setPresetStore]);
 
   // A paths save empties what was read from the old locations; Home reads them again once the
@@ -477,6 +482,17 @@ export function Home(): JSX.Element {
   const onSelect = (id: string) => leave({ id, edit: false });
   const onClearSelection = () => leave({ id: null, edit: false });
   const onEdit = (id: string) => leave({ id, edit: true });
+  // A preset just made from the panel's configuration is selected once Home holds it, on the tab
+  // the panel showed: the edits now live there, so nothing is left unsaved. A row chosen meanwhile stays.
+  const onCreated = (id: string) => {
+    const shownTab = tab;
+    const from = cardRow(cardRef.current);
+    void reload().then((read) => {
+      if (!read?.presets.some((p) => p.id === id) || cardRow(cardRef.current) !== from) return;
+      go({ id: `setup:${id}`, edit: false });
+      setPanelTab({ panel: `config:setup:${id}`, tab: shownTab });
+    });
+  };
 
   // A waiting click shows only while the row it waits on is shown and still has unsaved changes.
   const unsavedShown = unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
@@ -508,6 +524,7 @@ export function Home(): JSX.Element {
                   signInConfig={signInConfig}
                   onConfigChange={onConfigChange}
                   onSaved={() => void reload()}
+                  onCreated={onCreated}
                   onClearSelection={clearSelection}
                   onBack={onClearSelection}
                   saved={savedConfig}

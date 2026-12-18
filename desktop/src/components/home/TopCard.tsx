@@ -791,10 +791,11 @@ const VIEW_TICK_MS = 5000;
 
 const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 
-/** What a save writes: the selected preset (`update`), or a new preset named `name`; `asDefault`
- *  then makes the new preset the auto-start default, `proceed` then takes the click that waited on
- *  the unsaved changes on to its row. */
-type SaveTarget = { kind: "update"; proceed?: boolean } | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
+/** What a save writes: the selected preset, or `preset` when it names one (`update`), or a new
+ *  preset named `name`; `asDefault` then makes the preset written the auto-start default, `proceed`
+ *  then takes the click that waited on the unsaved changes on to its row. */
+type SaveTarget = { kind: "update"; preset?: { id: string; name: string }; asDefault?: boolean; proceed?: boolean }
+  | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
 
 type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; save: SaveTarget | null; revision: number };
 
@@ -844,6 +845,9 @@ export function TopCardContainer(props: {
   /** Back to the running server, which Home asks about first when changes are unsaved; without it,
    *  `onClearSelection`, which is also how a start clears the selection. */
   onBack?(): void;
+  /** Save as new… or Save as preset… made the preset `id` from the panel's configuration: Home reads
+   *  the presets again and selects it. Without it, `onSaved`. */
+  onCreated?(id: string): void;
   /** A click on another row waits on the unsaved changes: the panel asks to save them first
    *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). */
   leaving?: { onProceed(): void; onCancel(): void } | null;
@@ -1328,12 +1332,12 @@ export function TopCardContainer(props: {
     const st = useAppStore.getState();
     if (st.pathsBusy || savingRef.current) return false;
     if (confirmed && currentConfirmation?.action !== "save") return false;
-    const name = target.kind === "update" ? setupName ?? "" : target.name.trim();
+    const name = target.kind === "update" ? target.preset?.name ?? setupName ?? "" : target.name.trim();
     if (!name) {
       setError("A preset needs a name.");
       return false;
     }
-    const id = setupId(rowId);
+    const id = target.kind === "update" && target.preset ? target.preset.id : setupId(rowId);
     if (target.kind === "update" && id === null) return false;
     const config = current;
     const key = decisionKey;
@@ -1341,7 +1345,7 @@ export function TopCardContainer(props: {
     savingRef.current = true;
     setSaving(true);
     patchOutcome({ refusal: null, error: null });
-    if (target.kind === "create" && target.asDefault) setDefaultNote(null);
+    if (target.asDefault) setDefaultNote(null);
     try {
       const outcome = target.kind === "update"
         ? await api.updatePreset(id!, name, config.model_path, config.host, config.port, config, confirmed)
@@ -1362,9 +1366,9 @@ export function TopCardContainer(props: {
         return false;
       }
       setConfirmation(null);
-      if (target.kind === "create" && target.asDefault) {
+      if (target.asDefault) {
         try {
-          const saved = await api.setDefaultPreset(outcome.id);
+          const saved = await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!);
           setDefaultNote({ note: saved.note });
         } catch (e) {
           setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
@@ -1372,7 +1376,9 @@ export function TopCardContainer(props: {
           return false;
         }
       }
-      onSaved();
+      // A new preset holds the panel's configuration: the panel moves to it, unless a click waits.
+      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id);
+      else onSaved();
       if (target.proceed) props.leaving?.onProceed();
       return true;
     } catch (e) {
@@ -1392,8 +1398,12 @@ export function TopCardContainer(props: {
     const st = useAppStore.getState();
     if (st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current) return;
     if (presetId === null) {
-      // A model row: its configuration becomes a preset named after the model, the default.
-      if (current !== null) await writePreset({ kind: "create", name: autoStartName(current.model_path), asDefault: true });
+      // A model row: its configuration becomes the default as the model's auto-start preset, written
+      // over when the model has one, else made.
+      if (current === null) return;
+      const name = autoStartName(current.model_path);
+      const own = st.presets.find((p) => p.name === name && p.model_path === current.model_path);
+      await writePreset(own ? { kind: "update", preset: { id: own.id, name: own.name }, asDefault: true } : { kind: "create", name, asDefault: true });
       return;
     }
     if (st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
