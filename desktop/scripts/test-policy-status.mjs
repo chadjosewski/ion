@@ -115,6 +115,12 @@ const queue = { subscribe: () => () => {}, revision: () => "", pending: () => fa
 const cardHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card, queue, signIn: null, signInConfig: null, tab: "fit",
   onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
 assert.match(cardHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./);
+assert.doesNotMatch(cardHtml, /data-stop-notice/, "in Fit check the panel itself shows the stop");
+// On another tab of a configuration card one line above the tabs names the stop and opens Fit check.
+const basicsHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card, queue, signIn: null, signInConfig: null, tab: "basics",
+  onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
+assert.match(basicsHtml, /<button[^>]*data-stop-notice[^>]*title="Stopped by a launch policy extension: Example stop\."[^>]*>[\s\S]*?Stopped by a launch policy extension: Example stop\.[\s\S]*?role="tablist"/,
+  "a config card on Basics with a stop reason shows the stop notice above the tabs");
 // A card with no Fit check (another server running, or no model) still shows it.
 for (const other of [{ kind: "running", owner: "external", rowId: null }, { kind: "empty" }]) {
   const otherHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card: other, queue, signIn: null, signInConfig: null,

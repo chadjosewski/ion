@@ -30,7 +30,7 @@ async function mount(initial?: AdvancedOptions, caps: AdvancedCapabilities = { d
   return get;
 }
 async function click(label: string) {
-  await act(async () => { [...container.querySelectorAll("button")].find(button => button.textContent === label)!.click(); });
+  await act(async () => { [...container.querySelectorAll("button")].find(button => (button.getAttribute("aria-label") ?? button.textContent) === label)!.click(); });
 }
 async function edit(id: string, value: string) {
   await act(async () => { const field = container.querySelector<HTMLInputElement | HTMLSelectElement>(`#advanced-${id}`)!;

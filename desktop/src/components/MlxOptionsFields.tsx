@@ -20,7 +20,7 @@ interface Props {
 
 export function MlxOptionsFields({ options, onChange, onValidity, disabled, defaults, marks, tone, preset, sourcePending, presetSelected }: Props) {
   return (
-    <div className="pt-3 border-t border-zinc-800/60 space-y-2">
+    <div className="space-y-1 border-t border-zinc-800/60 pt-2">
       <div className="text-[11px] uppercase tracking-wider text-zinc-500">MLX options · needs restart</div>
       <FieldRow label="Extra arguments"
         help={<>

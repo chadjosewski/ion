@@ -101,7 +101,7 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
 /** Both splits of a value Start reads otherwise than Ion used to. */
 function ResplitWarning({ subject, resplit }: { subject: string; resplit: Resplit }) {
   return (
-    <div className="text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5 space-y-1">
+    <div data-field-block className="text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5 space-y-1">
       <div>Start reads {subject} differently now. It passes:</div>
       <Words words={resplit.now} />
       <div>Split at whitespace alone, as Ion used to, they were:</div>

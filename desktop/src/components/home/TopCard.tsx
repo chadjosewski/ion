@@ -11,6 +11,7 @@ import {
   type ServerConfig,
   type ServerPhase,
   type SignInServer,
+  type StopReason,
 } from "../../api/tauri";
 import { BindConfirmation, NonLoopbackWarning } from "../BindConfirmation";
 import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../DecisionPanel";
@@ -130,6 +131,9 @@ export interface TopCardViewProps {
   busy?: boolean;
   /** The framing of a refusal shown below the check line, as for a refused switch preview. */
   context?: string;
+  /** Why a launch policy stopped the server. Its panel sits in Fit check; on another tab of a
+   *  configuration card one line above the tabs names it and opens Fit check. */
+  stopReason?: StopReason | null;
   /** Shown below the check line, above the tabs, whatever tab is open: errors, confirmations,
    *  progress notes. */
   children?: ReactNode;
@@ -267,11 +271,11 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     case "tight":
       return <span className="text-cyan-300">{`◐ Tight${context}${suffix}`}</span>;
     case "doesnt_fit":
-      return <span className="text-rose-300">{refusalShown || !view.text ? "✕ Doesn't fit" : `✕ Doesn't fit: ${view.text}`}</span>;
+      return <span title={refusalShown || !view.text ? undefined : view.text} className="min-w-0 truncate text-rose-300">{refusalShown || !view.text ? "✕ Doesn't fit" : `✕ Doesn't fit: ${view.text}`}</span>;
     case "not_measured":
       return <span className="text-zinc-300">○ Not measured yet</span>;
     case "setup":
-      return <span className="text-rose-300">{`Setup problem: ${view.text}`}</span>;
+      return <span title={view.text} className="min-w-0 truncate text-rose-300">{`Setup problem: ${view.text}`}</span>;
     case "no_info":
       return null;
   }
@@ -286,7 +290,7 @@ function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | nu
   const [name, setName] = useState<string | null>(null);
   if (name === null) {
     return (
-      <div className="flex flex-wrap gap-2">
+      <div className="flex gap-2">
         {setupName !== null && (
           <button type="button" onClick={() => onSaveSetup(setupName)} disabled={!canSave} className={SECONDARY_BUTTON}>
             Save setup
@@ -301,7 +305,7 @@ function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | nu
   return (
     <div className="flex gap-2">
       <input type="text" aria-label="Preset name" placeholder="Preset name" value={name} onChange={(e) => setName(e.target.value)} autoFocus
-        className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs" />
+        className="w-36 bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs" />
       <button type="button" disabled={!canSave || name.trim() === ""}
         onClick={() => { onSaveSetup(name.trim()); setName(null); }}
         className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded">
@@ -334,10 +338,23 @@ function PanelTabs({ tabs, active, onTab, content }: { tabs: ServerTab[]; active
     <div className="min-h-0 flex-1 overflow-hidden">
       <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id] }))} active={active} onChange={onTab}>
         {tabs.filter((t) => opened.current.has(t)).map((t) => (
-          <div key={t} hidden={t !== active} data-tab={t} className="space-y-3 pt-3">{content(t)}</div>
+          <div key={t} hidden={t !== active} data-tab={t} className="@container relative space-y-3 pt-2">{content(t)}</div>
         ))}
       </Tabs>
     </div>
+  );
+}
+
+/** One line naming a launch policy's stop, for a tab other than Fit check, where its panel is;
+ *  the whole reason is its tooltip, and it opens Fit check. */
+function StopNotice({ reason, onOpen }: { reason: StopReason; onOpen(): void }) {
+  const text = `${reason.source === "ion" ? "Stopped by Ion" : "Stopped by a launch policy extension"}: ${reason.headline}`;
+  return (
+    <button type="button" data-stop-notice onClick={onOpen} title={text}
+      className="flex min-w-0 shrink-0 items-center gap-2 text-left text-xs text-orange-300 hover:text-orange-200">
+      <span className="min-w-0 truncate">{text}</span>
+      <span className="shrink-0 text-[11px] text-orange-400 underline underline-offset-2">Fit check</span>
+    </button>
   );
 }
 
@@ -357,7 +374,7 @@ export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, context, children } = props;
+    canSave = true, busy = false, context, stopReason = null, children } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -379,7 +396,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
     return (
-      <section aria-label="Running server" className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-4">
+      <section aria-label="Running server" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-3">
         <div className="flex shrink-0 items-start justify-between gap-4">
           <div className="min-w-0">
             {phase === "starting" || phase === "stopping" ? (
@@ -414,7 +431,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <p role="status" className="shrink-0 text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>
         )}
         {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
-        {children && <div className="shrink-0 space-y-3">{children}</div>}
+        {children && <div className="shrink-0 space-y-2 empty:hidden">{children}</div>}
         {live != null && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />}
       </section>
     );
@@ -444,7 +461,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   );
 
   return (
-    <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-4">
+    <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3">
       {running && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-2 text-xs">
           <span className="text-cyan-300 min-w-0 truncate">{`Running: ${running.model} · ${running.endpoint}`}</span>
@@ -456,35 +473,29 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           </div>
         </div>
       )}
-      <div className="flex shrink-0 items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[10px] tracking-wider text-zinc-500">
-            <span>{kind === "preset" ? "PRESET" : "MODEL"}</span>
-            <span className="rounded bg-zinc-800 px-1.5 text-zinc-400">{card.label}</span>
-            {badge !== null && <span data-badge className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badge}</span>}
-          </div>
-          <div className="flex min-w-0 items-center gap-2 mt-0.5">
-            <span className="text-sm font-semibold truncate" title={card.config.model_path}>{name}</span>
-            {kind === "preset" && <span className="min-w-0 truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
-            <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
-          </div>
+      <div className="flex shrink-0 items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          <span className="shrink-0 text-[10px] tracking-wider text-zinc-500">{kind === "preset" ? "PRESET" : "MODEL"}</span>
+          <span className="min-w-0 shrink truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
+          {badge !== null && <span data-badge className="min-w-0 truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
+          <span className="min-w-0 text-sm font-semibold truncate" title={card.config.model_path}>{name}</span>
+          {kind === "preset" && <span className="min-w-0 truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
+          <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-2">
-          <div className="flex items-center gap-2">
-            {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
-              <button type="button" onClick={() => onMeasure?.()} className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
-                Measure this model
-              </button>
-            ) : (
-              <button type="button" onClick={onStart} disabled={startDisabled}
-                className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
-            )}
-            {actionMenu}
-          </div>
+        <div className="flex shrink-0 items-center gap-2">
           <SaveSetup setupName={setupId(card.rowId) !== null ? card.setupName : null} canSave={canSave && !busy} onSaveSetup={onSaveSetup} />
+          {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
+            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
+              Measure this model
+            </button>
+          ) : (
+            <button type="button" onClick={onStart} disabled={startDisabled}
+              className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
+          )}
+          {actionMenu}
         </div>
       </div>
-      <div className={`flex shrink-0 gap-x-3 gap-y-1 text-xs ${switchCheck || view.kind === "cant_check" || view.kind === "checking" ? "items-start" : "flex-wrap items-center"}`}>
+      <div className="flex shrink-0 items-center gap-x-3 text-xs">
         <CheckState view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={panelsShown} />
         {showsRecheck && (
           <button type="button" onClick={onRecheck} disabled={view.pending} className={`${LINK_BUTTON} shrink-0 whitespace-nowrap`}>{recheckLabel}</button>
@@ -507,7 +518,8 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <button type="button" onClick={onStartPrevious} disabled={busy} className={SECONDARY_BUTTON}>Start the previous configuration</button>
         </div>
       )}
-      {children && <div className="shrink-0 space-y-3">{children}</div>}
+      {children && <div className="shrink-0 space-y-2 empty:hidden">{children}</div>}
+      {stopReason && active !== "fit" && <StopNotice reason={stopReason} onOpen={() => onTab("fit")} />}
       <PanelTabs tabs={tabs} active={active} onTab={onTab}
         content={(t) => (t === "fit" ? fitContent : t === "live" ? live : fields[t])} />
     </section>
@@ -1102,7 +1114,7 @@ export function TopCardContainer(props: {
   const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
 
   const basics = current === null ? null : (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {canSetDefault && (
         <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving} className={SECONDARY_BUTTON}>
           Set as auto-start default
@@ -1209,6 +1221,7 @@ export function TopCardContainer(props: {
       canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
+      stopReason={server.phase === "stopped" ? server.stop_reason ?? null : null}
     >
       {card.kind !== "running" && progress}
       {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}

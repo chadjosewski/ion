@@ -48,8 +48,8 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
   }, [settingsRevision, pathsRevision]);
 
   return (
-    <div className="pt-3 border-t border-zinc-800/60 space-y-2">
-      <div className="text-[11px] uppercase tracking-wider text-zinc-500">llama.cpp options · needs restart</div>
+    <div className="grid items-start gap-x-6 gap-y-1 border-t border-zinc-800/60 pt-2 @4xl:grid-cols-2">
+      <div className="col-span-full text-[11px] uppercase tracking-wider text-zinc-500">llama.cpp options · needs restart</div>
       <FieldRow label="Context size" htmlFor="ctx_size" help="Tokens of conversation the model can hold. 0 takes the size from the model. Depends on this machine."
         meta={<ValueOrigin field="ctx_size" configured={options.ctx_size != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />}>
         <IntField
@@ -113,7 +113,7 @@ export function LlamaOptionsFields({ options, onChange, onValidity, disabled, no
           hideHint
         />
       </FieldRow>
-      <div className="text-[10px] text-zinc-600">{note}</div>
+      <div className="col-span-full text-[10px] text-zinc-600">{note}</div>
     </div>
   );
 }

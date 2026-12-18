@@ -28,6 +28,13 @@ import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from 
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
 
+/** The least height of Home's top row (the server panel and the models), over the log. It holds
+ *  the tallest server panel tab with its chrome, so no position of the log divider clips a tab:
+ *  measured, that is Runtime at the narrowest panel (560 px, one column of fields) on llama.cpp
+ *  with a launch policy's stop line above the tabs, 691 px. The window's minimum height follows
+ *  from it. */
+export const TOP_ROW_MIN = 692;
+
 /** Where new launches listen until Settings has been read, or when it cannot be. */
 const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };
 
@@ -416,17 +423,17 @@ export function Home(): JSX.Element {
   const shownError = [loadError, defaultsError, catalogError].filter(Boolean).join(" ");
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 px-8 py-6">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-3 px-4 py-3">
       {shownError && (
         <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>
       )}
       <div className="min-h-0 flex-1">
-        <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={420} minB={32} collapsedB={!logOpen}>
+        <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={TOP_ROW_MIN} minB={32} collapsedB={!logOpen}>
           {queue === null || !loaded || defaults === null ? (
             <p className="text-xs text-zinc-500">Loading…</p>
           ) : (
             <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
-              <div className="h-full min-h-0 min-w-0 overflow-hidden pr-3">
+              <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
                 <TopCardContainer
                   card={card}
                   queue={queue}
@@ -442,7 +449,7 @@ export function Home(): JSX.Element {
                   menu={[]}
                 />
               </div>
-              <div className="h-full min-h-0 min-w-0 overflow-hidden pl-3">
+              <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
                 {/* The list's own header toggle goes in a later task; the models pane no longer collapses. */}
                 <ModelList
                   collapsed={false}

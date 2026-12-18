@@ -61,6 +61,28 @@ it("Splitter keyboard arrows move the divider by 16 px and persist", async () =>
   expect(localStorage.getItem("ion.layout.v1.k")).toBe("416");
 });
 
+it("Splitter keeps both minimums beside the divider", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000, height: 1000 } as DOMRect);
+  try {
+    await act(async () => root.render(
+      <Splitter id="m" direction="row" defaultSize={900} minA={560} minB={300}>
+        {[<div key="a">A</div>, <div key="b">B</div>]}
+      </Splitter>));
+    const [a] = Array.from(container.querySelector('[role="separator"]')!.parentElement!.children) as HTMLElement[];
+    // 1000 less the 4 px divider leaves 996: pane B keeps its 300, so pane A gets 696, not 700.
+    expect(a.style.flex).toBe("0 0 696px");
+    await act(async () => root.render(
+      <Splitter id="c" direction="column" fixed="b" defaultSize={260} minA={692} minB={32}>
+        {[<div key="a">A</div>, <div key="b">B</div>]}
+      </Splitter>));
+    const [, , b] = Array.from(container.querySelector('[role="separator"]')!.parentElement!.children) as HTMLElement[];
+    // Pane A keeps its 692 beside the divider: pane B gets 1000 - 4 - 692.
+    expect(b.style.flex).toBe("0 0 304px");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
 it("Splitter sized by pane B stores B's size and the divider moves the other way", async () => {
   await act(async () => root.render(
     <Splitter id="b" direction="column" fixed="b" defaultSize={260} minA={100} minB={32}>

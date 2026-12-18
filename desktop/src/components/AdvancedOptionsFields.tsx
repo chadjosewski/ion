@@ -190,8 +190,8 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
   const { capabilities, details, resetCounts, change, reset } = advanced;
   const fields = groups.find(group => group.title === title)!.fields;
   return (
-    <fieldset className="space-y-2">
-      <legend className="mb-2 text-xs text-zinc-300">
+    <fieldset className="grid items-start gap-x-6 gap-y-1 @4xl:grid-cols-2">
+      <legend className="mb-1.5 text-xs text-zinc-300">
         {title} · needs restart
         {title === "Generation" && <span className="ml-2 text-[11px] text-zinc-400">Server defaults; clients can supply their own in each request.</span>}
       </legend>
@@ -264,11 +264,13 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
               {machineDependent.has(key) && <span>machine dependent</span>}
               {supported && <span>Engine default: {details[key]?.server_default ?? "unavailable"}</span>}
               <ValueOrigin field={`advanced/${key}`} configured={current != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />
-              <button type="button" aria-label={`Reset ${label} override`} disabled={disabled}
-                onClick={() => reset(key)} className="text-[11px] text-zinc-400 underline">
-                Reset override
+            </>}
+            reset={known && (
+              <button type="button" aria-label={`Reset ${label} override`} title={`Reset ${label} override`} disabled={disabled}
+                onClick={() => reset(key)} className="text-[11px] text-zinc-400 underline disabled:opacity-50">
+                Reset
               </button>
-            </>}>
+            )}>
             {control}
           </FieldRow>
         );

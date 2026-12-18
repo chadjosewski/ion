@@ -7,6 +7,7 @@ import { HelpTip } from "./ui/HelpTip";
 
 const INPUT = "w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs";
 const BUTTON = "text-xs text-zinc-400 underline disabled:opacity-50";
+const RESET = "text-[11px] text-zinc-400 underline disabled:opacity-50";
 
 function weights(text: string): { value: number[] | null; error: string | null } {
   if (!text.trim()) return { value: null, error: null };
@@ -143,19 +144,17 @@ export function PlacementFields({ value, onChange, onValidity, disabled, capabil
     </div>
     <FieldRow label="Tensor split weights" htmlFor="advanced-tensor_split" descriptionId="advanced-tensor_split-help"
       help="Comma-separated weights in the effective device order, up to 15. All zeros select automatic distribution. Select an explicit device list here or supply one through engine options; the launch check verifies the effective count."
-      meta={<>
-        {metadata("tensor_split")}{origin("tensor_split")}
-        <button type="button" className={BUTTON} disabled={disabled} onClick={() => { setResetWeights(n => n + 1); onValidity("advanced-tensor_split", true); change("tensor_split", null); }}>Reset tensor split override</button>
-      </>}>
+      meta={<>{metadata("tensor_split")}{origin("tensor_split")}</>}
+      reset={<button type="button" className={RESET} disabled={disabled} aria-label="Reset tensor split override" title="Reset tensor split override"
+        onClick={() => { setResetWeights(n => n + 1); onValidity("advanced-tensor_split", true); change("tensor_split", null); }}>Reset</button>}>
       <TensorWeights key={resetWeights} value={value?.tensor_split} disabled={disabled || !supported("tensor_split")}
         onChange={next => change("tensor_split", next)} onValidity={onValidity} />
     </FieldRow>
     <FieldRow label="Main GPU index" htmlFor="advanced-main_gpu" descriptionId="advanced-main_gpu-help"
       help="Index into the effective ordered engine-device list. Negative values select CPU placement in split mode none. Mode and device-count constraints are checked before launch."
-      meta={<>
-        {metadata("main_gpu")}{origin("main_gpu")}
-        <button type="button" className={BUTTON} disabled={disabled} onClick={() => { setResetMain(n => n + 1); onValidity("advanced-main_gpu", true); change("main_gpu", null); }}>Reset main GPU override</button>
-      </>}>
+      meta={<>{metadata("main_gpu")}{origin("main_gpu")}</>}
+      reset={<button type="button" className={RESET} disabled={disabled} aria-label="Reset main GPU override" title="Reset main GPU override"
+        onClick={() => { setResetMain(n => n + 1); onValidity("advanced-main_gpu", true); change("main_gpu", null); }}>Reset</button>}>
       <IntField key={resetMain} id="advanced-main_gpu" name="advanced-main_gpu" value={value?.main_gpu ?? null}
         bounds={{ min: -2147483648, max: 2147483647 }} disabled={disabled || !supported("main_gpu")}
         describedBy="advanced-main_gpu-help" placeholder="Inherit (no override)" onValidity={onValidity} onChange={next => change("main_gpu", next)} />

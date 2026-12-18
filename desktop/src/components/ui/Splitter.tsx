@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState, type JSX, type PointerEvent, 
 import { clampSplit, loadSplit, saveSplit } from "../../lib/layout";
 
 const KEY_STEP = 16;
+/** The divider's thickness in px: w-1 or h-1, and w-px or h-px while pane B is collapsed. */
+const DIVIDER_PX = 4;
+const COLLAPSED_DIVIDER_PX = 1;
 
 /** Two panes with a draggable divider. One pane has a fixed size in px (remembered per `id`): pane A, or pane B
  *  when `fixed="b"`, in which case `defaultSize` and the stored size are pane B's. The other pane takes the
@@ -38,11 +41,13 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
     return () => observer.disconnect();
   }, [row]);
 
-  // Before the first measurement the total is unknown (0), so nothing is clamped yet.
+  // Before the first measurement the total is unknown (0), so nothing is clamped yet. The panes
+  // share what the divider leaves, so both minimums hold beside it.
   const fit = useCallback((value: number) => {
     if (total <= 0) return value;
-    return bFixed ? total - clampSplit(total - value, total, minA, minB) : clampSplit(value, total, minA, minB);
-  }, [total, minA, minB, bFixed]);
+    const space = total - (collapsedB ? COLLAPSED_DIVIDER_PX : DIVIDER_PX);
+    return bFixed ? space - clampSplit(space - value, space, minA, minB) : clampSplit(value, space, minA, minB);
+  }, [total, minA, minB, bFixed, collapsedB]);
   const shown = fit(size);
 
   const commit = (value: number) => {
