@@ -242,7 +242,7 @@ on Home. Set one up before installing:
 3. In **Settings → Auto-start on login**, choose **Install**.
 
 Install registers the service only. The server first starts at your next
-sign-in, and again at every sign-in after that. Choosing a different sign-in
+sign-in, and again at every sign-in after that. Choosing a different auto-start
 default re-binds an installed service to it; if the service is running, the
 default is saved and auto-start keeps launching the previous default. Settings
 then warns that the service is bound to another preset: choose **Stop
@@ -365,7 +365,7 @@ on Home. Set one up before installing:
 3. In **Settings → Auto-start on login**, choose **Install**.
 
 Install registers the service only. The server first starts at your next
-sign-in, and again at every sign-in after that. Choosing a different sign-in
+sign-in, and again at every sign-in after that. Choosing a different auto-start
 default re-binds an installed service to it; if the service is running, the
 default is saved and auto-start keeps launching the previous default. Settings
 then warns that the service is bound to another preset: choose **Stop

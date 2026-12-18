@@ -40,9 +40,10 @@ Preserve unrelated local changes.
 - **Design size and floor.** Ion is designed at 1840 × 1000 logical pixels,
   the default window size in `src-tauri/tauri.conf.json`. On a monitor whose
   work area is smaller in either dimension, `src-tauri/src/lib.rs` maximizes
-  the window at start. The window cannot shrink below its floor,
-  1100 × 978 (`minWidth`, `minHeight`), so on a smaller screen it stays
-  maximized and some of it may lie beyond the screen edge.
+  the window at start. The window cannot be resized below its floor,
+  1100 × 978 (`minWidth`, `minHeight`). How each platform shows a maximized
+  window on a work area smaller than the floor has not been verified
+  natively.
 - **The floor follows Home's minimums.** `minHeight` is 37 (status bar) + 24
   (Home's vertical padding) + `TOP_ROW_MIN` + 4 (the divider) + 120 (the log)
   = 978. `TOP_ROW_MIN` (`src/pages/Home.tsx`) is a budget, now 793, not a

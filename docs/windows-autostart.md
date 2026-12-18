@@ -34,7 +34,7 @@ task from a development build binds it to that development executable.
 
 The task binds a preset ID and executable path. On each launch, Ion reads
 that preset's current saved configuration through the current path locator.
-Choosing a new sign-in default re-binds an installed task to it and shows
+Choosing a new auto-start default re-binds an installed task to it and shows
 `Auto-Start Default Saved`. If the re-bind cannot happen, for example because
 the auto-start server is running, the default is still saved and a note says
 that auto-start keeps launching the previous default. Settings then warns that
