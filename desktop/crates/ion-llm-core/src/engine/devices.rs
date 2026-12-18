@@ -254,7 +254,7 @@ pub async fn get_engine_devices(state: crate::AppState) -> IonResult<EngineDevic
     .await
     .map_err(|_| {
         IonError::internal(
-            "Engine device discovery stopped. Retry discovery or restart Ion.".into(),
+            "Engine device discovery stopped. Retry discovery or restart ion.".into(),
         )
     })?
 }
@@ -548,7 +548,7 @@ pub(crate) async fn validate(
         .await
         .map_err(|_| {
             IonError::internal(
-                "Engine device verification stopped. Retry the launch or restart Ion.".into(),
+                "Engine device verification stopped. Retry the launch or restart ion.".into(),
             )
         })?
     }

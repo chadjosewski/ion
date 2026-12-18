@@ -85,8 +85,8 @@ pub(crate) fn explicit_key_args(
     // llama.cpp injects a protected canonical file if the explicit arguments
     // are absent or ambiguous. The prepared command is checked again before
     // spawn, after that injection and after any intervening Settings edit,
-    // with the binary's option grammar when Ion read one. This check runs
-    // before any --help, so Ion's built-in option table applies.
+    // with the binary's option grammar when ion read one. This check runs
+    // before any --help, so ion's built-in option table applies.
     #[cfg(any(windows, target_os = "linux"))]
     if !has_key_argument(&args) {
         return Ok(None);
@@ -94,7 +94,7 @@ pub(crate) fn explicit_key_args(
     Ok(Some(args))
 }
 
-/// Why Ion never serves on `host`, if it does not: MLX serves on loopback
+/// Why ion never serves on `host`, if it does not: MLX serves on loopback
 /// only, so on macOS every other address is a problem.
 pub(crate) fn bind_problem(host: &str) -> Option<String> {
     admission(host, true, cfg!(target_os = "macos"))
@@ -105,7 +105,7 @@ pub(crate) fn bind_problem(host: &str) -> Option<String> {
 /// Why the launch's own key option fails the key check a remote start makes
 /// (`validate_launch`), with `settings_extra` as Settings' extra arguments.
 /// `Ok(None)` on loopback, on macOS (`bind_problem` covers it), and on
-/// Windows and Linux when the arguments carry no key option, since Ion then
+/// Windows and Linux when the arguments carry no key option, since ion then
 /// adds its own key file. Arguments that cannot be split stay an error.
 pub(crate) fn remote_key_problem(
     config: &ServerConfig,
@@ -126,7 +126,7 @@ pub(crate) fn remote_key_problem(
 /// The final command, rather than a previous Settings snapshot, must carry
 /// authentication. Call immediately before spawning any remote-bound engine,
 /// with the option grammar of the binary it runs (`PreparedLaunch::grammar`);
-/// without one, Ion's built-in option table applies.
+/// without one, ion's built-in option table applies.
 pub(crate) fn validate_prepared_command(
     config: &ServerConfig,
     command: &tokio::process::Command,
@@ -159,18 +159,18 @@ pub(crate) fn validate_preset_for_autostart(
 ) -> IonResult<()> {
     if preset.host != config.host {
         return Err(IonError::validation(
-            "The launch host differs from its bound preset. Open the preset in Ion and save it with the intended host.".into(),
+            "The launch host differs from its bound preset. Open the preset in ion and save it with the intended host.".into(),
         ));
     }
     if !is_loopback(&config.host) && !preset_confirmation_matches(preset) {
         return Err(IonError::validation(
-            "Non-loopback preset has no confirmation for this host. Open the preset in Ion and confirm the bind before enabling autostart.".into(),
+            "Non-loopback preset has no confirmation for this host. Open the preset in ion and confirm the bind before enabling autostart.".into(),
         ));
     }
     match validate_launch(root, config, true)? {
         GuardDecision::Allowed => Ok(()),
         GuardDecision::ConfirmNonloopback => Err(IonError::validation(
-            "Non-loopback confirmation is required. Open the preset in Ion and confirm its host."
+            "Non-loopback confirmation is required. Open the preset in ion and confirm its host."
                 .into(),
         )),
     }
@@ -252,7 +252,7 @@ pub(crate) fn has_key_argument_with(args: &[String], grammar: Option<&OptionGram
     scan_keys(args, grammar).is_ok_and(|keys| !keys.is_empty())
 }
 
-/// `has_key_argument_with` on Ion's built-in option table, for a check made
+/// `has_key_argument_with` on ion's built-in option table, for a check made
 /// before the binary's `--help` is read.
 #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server takes a key option
 pub(crate) fn has_key_argument(args: &[String]) -> bool {
@@ -275,7 +275,7 @@ pub(crate) enum KeyScanError {
     /// word that does not start with `-`; `inline_value` is set for an option
     /// written `option=value`.
     Unknown { option: String, inline_value: bool },
-    /// An option Ion's built-in table does not know, a missing value, or a
+    /// An option ion's built-in table does not know, a missing value, or a
     /// key value that proves no key.
     Incomplete,
 }
@@ -283,7 +283,7 @@ pub(crate) enum KeyScanError {
 /// The key options in `args`, `--api-key` or `--api-key-file` each with its
 /// value, found by walking the words by arity: the binary's own when
 /// `grammar` is given (llama.cpp's token rules: `_` counts as `-` in a word
-/// that starts with `--`, and there is no `--option=value`), else Ion's
+/// that starts with `--`, and there is no `--option=value`), else ion's
 /// built-in table. Scanning every word is unsafe: `--alias "--api-key"`
 /// contains a value, not an authentication option.
 pub(crate) fn scan_keys<'a>(
@@ -385,7 +385,7 @@ fn proves_key(option: &str, value: &str) -> bool {
             .any(|c| c != ',' && c != '"' && !c.is_whitespace())
 }
 
-/// `scan_keys` on Ion's built-in table. Recognize an explicit override only
+/// `scan_keys` on ion's built-in table. Recognize an explicit override only
 /// when option boundaries are unambiguous. Unknown arities deliberately
 /// retain the canonical key injection. This is a bounded supported grammar,
 /// not a llama.cpp parser.
@@ -401,7 +401,7 @@ fn key_arguments(args: &[String]) -> Option<Vec<(&str, &str)>> {
             Some(1)
         } else {
             match option {
-                // Ion's generated options, current recommendations, and common
+                // ion's generated options, current recommendations, and common
                 // single-value server options. Arity changes must be reviewed.
                 "-m"
                 | "--model"
@@ -894,7 +894,7 @@ mod tests {
         assert!(!preset_confirmation_matches(&preset));
         preset.nonloopback_confirmed_host = Some(preset.host.clone());
         assert!(preset_confirmation_matches(&preset));
-        // Confirmed, it passes on Windows and Linux, where Ion adds its own
+        // Confirmed, it passes on Windows and Linux, where ion adds its own
         // key; MLX never leaves loopback.
         assert_eq!(
             validate_preset_for_autostart(&root, &preset, &preset.server_config()).is_ok(),
@@ -962,7 +962,7 @@ mod tests {
         assert_eq!(
             remote_key_problem(&config("192.0.2.15"), None).unwrap(),
             None,
-            "Ion adds its own key"
+            "ion adds its own key"
         );
     }
 }

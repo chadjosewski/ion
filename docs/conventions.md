@@ -1,4 +1,4 @@
-# Ion desktop conventions
+# ion desktop conventions
 
 The primary application is `desktop/`. The legacy shell TUIs are reference
 surfaces with their own behavior and defects; their conventions do not apply to
@@ -26,7 +26,7 @@ Preserve unrelated local changes.
   Keep decision logic pure and test it across operating systems. Bound every
   external diagnostic tool by a timeout. Prefer small OS shims for isolated
   native calls. Errors should identify a useful next action.
-- Classify logs by content, not stdout/stderr origin. Ion's own engine-lifecycle
+- Classify logs by content, not stdout/stderr origin. ion's own engine-lifecycle
   lines start `[ion]`. Only the exit watcher clears the managed server slot;
   lifecycle events carry the server generation. A separate launcher reads
   settings and presets without rewriting them.
@@ -34,6 +34,54 @@ Preserve unrelated local changes.
   127/8, `::1`, `[::1]` and case-insensitive `localhost`. Remote binding requires
   explicit confirmation and effective engine authentication; MLX remains on
   loopback. A saved approval is tied to the host that was confirmed.
+
+## Layout: no page scrolls
+
+- **Design size and floor.** ion is designed at 1840 × 1000 logical pixels,
+  the default window size in `src-tauri/tauri.conf.json`, which opens it
+  centred and hidden. Before showing it, `src-tauri/src/lib.rs` maximizes the
+  window when the monitor's work area cannot hold its outer size (the design
+  size plus the frame and title bar) in either dimension; `DESIGN_SIZE` there
+  must match the config's width and height, which
+  `scripts/test-home-page.mjs` checks. The window cannot be resized below its floor,
+  1100 × 978 (`minWidth`, `minHeight`). How each platform shows a maximized
+  window on a work area smaller than the floor has not been verified
+  natively.
+- **The floor follows Home's minimums.** `minHeight` is 37 (status bar) + 24
+  (Home's vertical padding) + `TOP_ROW_MIN` + 4 (the divider) + 120 (the log)
+  = 978. `TOP_ROW_MIN` (`src/pages/Home.tsx`) is a budget, now 793, not a
+  measurement: it may not pass 815, which keeps `minHeight` under the 1000 px
+  design height. `minWidth` holds the 48 px icon rail, Home's 32 px
+  horizontal padding, the 560 px server panel, the 4 px divider and the
+  300 px models pane. `scripts/test-home-page.mjs` checks these sums.
+- **No page scrolls.** Every page fits its window at the floor and at the
+  design size. A scroll class (`overflow-auto`, `overflow-y-scroll` and the
+  like) may appear only in the boxes whose content has no fixed size: the
+  model list body (`components/home/ModelList.tsx`, once), the log body
+  (`components/LogPanel.tsx`, once) and the pop-out log
+  (`pages/LogWindow.tsx`). `scripts/test-no-scroll.mjs`, which `npm test`
+  runs, fails on any other. Bound the content; do not widen that list.
+- **Bounded height in the server panel.** Every region of the server panel
+  has a greatest height that fits the panel at its narrowest (560 px): show
+  one item at a time with an "n of N" picker, as the notice slot, Fit check's
+  panels, the launch policy controls and the stop strings do (`Paged` is the
+  shared picker), or hold a text to a fixed number of lines with `FullText`. A new region is
+  bounded the same way; `TOP_ROW_MIN` is not raised to fit it. Doctor and
+  Settings follow the same rule for their cards and sections.
+- **Layout primitives** (`src/components/ui/`):
+  - `Splitter`: two panes with a draggable divider and a minimum size for
+    each; the position is remembered and a double-click resets it; pane B
+    can collapse to its minimum (the log's header bar).
+  - `Tabs`: the server panel's tabs and Settings' section list, with a mark
+    on a tab that holds an invalid value.
+  - `HelpTip`: a "?" button whose help shows on hover or focus; it keeps
+    help text out of the layout.
+  - `ActionMenu`: the ⋯ menu, also opened at a point by a right-click, laid
+    over the page and kept inside the window; a disabled item says why.
+  - `FullText`: a text held to one to four lines that takes focus and shows
+    the whole text in a tooltip, which takes no room in the layout.
+  - `Paged`: a list shown a number of items at a time, with a picker naming
+    which of how many show; it keeps the user's place across a resize.
 
 ## Windows
 
@@ -57,8 +105,8 @@ The existing Roaming `paths.json` bootstrap and user-selected settings/preset
 locations remain authoritative. Never remove that bootstrap as a migration
 shortcut. Models can remain on UNC storage; mapped drive letters may be absent
 at sign-in. Engine keys never travel through IPC, URLs or literal process
-arguments. **Copy API key** is the only way a key leaves Ion's files: on the
-user's click the backend puts Ion's own engine key on the system clipboard
+arguments. **Copy API key** is the only way a key leaves ion's files: on the
+user's click the backend puts ion's own engine key on the system clipboard
 and returns only a status; clipboard history tools may keep it. Managed credential probes verify
 the same connected engine socket.
 
@@ -68,9 +116,10 @@ identity separate from `com.ion-llm.app` protects engine/config data when option
 WebView application-data deletion is selected during uninstall.
 
 The per-user logon task uses an interactive token and least privilege, no
-execution limit or battery stop, `IgnoreNew`, and three restart attempts one
-minute apart. Its action contains only the installed Ion executable and preset
-ID. Save task XML and binding metadata separately from user settings/presets.
+execution limit or battery stop, and `IgnoreNew`. It has no scheduler restart
+(`RestartOnFailure`): the launcher restarts a crashed auto-start server itself
+(see [Windows autostart and installation](windows-autostart.md)). Its action
+contains only the installed ion executable and preset ID. Save task XML and binding metadata separately from user settings/presets.
 The feasibility spike showed that ending a task can leave descendants alive;
 the Job Object is essential. Restart-on-failure was not observed within the
 spike's 95-second window and does not establish recovery behavior.
@@ -137,10 +186,18 @@ These add the details the application contracts above leave out
 rules apply to Home and its components.
 
 - **C-8 Confirmation.** A confirmation is two inline clicks, never
-  `window.confirm`: the first click arms the control (rose fill, a
-  "Confirm …" label, a Cancel button), the second acts. Model and saved-setup
-  deletion in `components/home/ModelList.tsx` and the Settings page
-  (`pages/Settings.tsx`) are the reference. This applies to confirmations
+  `window.confirm`, in one of two forms. In Settings (`pages/Settings.tsx`)
+  and the server panel's bind confirmation, the first click arms the control
+  in place (rose fill, a "Confirm …" label, a Cancel button) and the second
+  acts. A delete asks in the server panel's notice slot instead: the row's
+  menu item puts a question there with **Cancel** and the named action
+  (**Delete**), which acts; its state is in `components/home/ModelList.tsx`
+  and its question in `deleteNotice` in `components/home/TopCard.tsx`. A delete
+  the backend would refuse (a model a server is serving, any model while a
+  download runs) is shown as blocked, never as a question. Deleting a model
+  that presets use takes a further step: **Continue…** acknowledges the
+  presets it breaks, and only then does a new, briefly disabled delete
+  button appear. This applies to confirmations
   that destroy nothing, too. The backend mirrors it with two-phase commands
   that return a `confirm_*` status or take a `confirm_*` argument
   (`confirm_nonloopback` for a start or a setup save beyond loopback,
@@ -153,19 +210,20 @@ rules apply to Home and its components.
   `text-2xl font-semibold tracking-tight`; page padding `px-8 py-6`; system UI
   fonts (`index.css`); `.mono` for paths, endpoints and logs; the running
   indicator dot is `#22d3ee` (`index.css`). Drag regions are inline
-  `WebkitAppRegion` styles (`App.tsx`, `components/Sidebar.tsx`), never a CSS
+  `WebkitAppRegion` styles (`components/StatusBar.tsx`,
+  `components/IconRail.tsx`), never a CSS
   class, because Tailwind v4's layer ordering drops it.
 - **C-10 Log lines.** `classifyLine` (`lib/logClass.ts`) decides a line's
   level from its content, never from stdout or stderr: a level the line
   states wins (llama.cpp's `I`/`W`/`E`/`D` marker, the Python level name of
   `mlx_lm.server`), then content rules, then milestones and HTTP access lines.
-  Ion passes `--log-prefix` only when the binary's `--help` lists it and
+  ion passes `--log-prefix` only when the binary's `--help` lists it and
   Recommended flags is on. Engine output is decoded lossily, so bad UTF-8
   never ends the reader (`commands/server.rs`).
 - **C-11 Rust details.** An engine is a trait of associated functions chosen
   at compile time (`engine/mod.rs`, `InferenceEngine`). The engine never
-  outlives Ion: Ion stops it on `RunEvent::Exit` (`src-tauri/src/lib.rs`),
-  and on Windows the Job Object ends it with Ion's process.
+  outlives ion: ion stops it on `RunEvent::Exit` (`src-tauri/src/lib.rs`),
+  and on Windows the Job Object ends it with ion's process.
   `panic = "abort"` applies to release builds only (`desktop/Cargo.toml`), so
   a test observes abort behavior only by re-spawning a process. Logs go
   through `tracing` (`logging.rs`), not `println!` or `eprintln!`. Every

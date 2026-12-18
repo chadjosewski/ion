@@ -56,16 +56,16 @@ export interface PlatformInfo {
   engine: "mlx" | "llamacpp";
 }
 
-/** HTTP probe of host:port; answers for any server there, Ion's or not. */
+/** HTTP probe of host:port; answers for any server there, ion's or not. */
 export interface ServerStatus {
   running: boolean;
   endpoint: string;
   model_id: string | null;
-  /** Ion's auto-start job, when it is the server answering. */
+  /** ion's auto-start job, when it is the server answering. */
   autostart: AutostartServer | null;
 }
 
-/** Ion's auto-start job (systemd unit or LaunchAgent), found serving on the port. */
+/** ion's auto-start job (systemd unit or LaunchAgent), found serving on the port. */
 export interface AutostartServer {
   label: string;
   preset_name: string | null;
@@ -73,7 +73,7 @@ export interface AutostartServer {
 
 export type ServerPhase = "stopped" | "starting" | "ready" | "stopping";
 
-/** Lifecycle of the server Ion manages (get_server_state and server://* events). */
+/** Lifecycle of the server ion manages (get_server_state and server://* events). */
 export interface ServerState {
   /** The current server, or the last one once it has exited (0 before the first start). */
   id: number;
@@ -82,7 +82,7 @@ export interface ServerState {
   pid: number | null;
   /** Set when a stop gave up while the process may still be alive. */
   stop_error: string | null;
-  /** What Ion started; left out when there is none. */
+  /** What ion started; left out when there is none. */
   launch?: LaunchRecord;
   /** Why a launch policy stopped this server, also once it has exited. */
   stop_reason?: StopReason | null;
@@ -210,7 +210,7 @@ export interface Decision {
   source?: string;
 }
 
-/** A launch advisor's proposal Ion applied to a checked launch; Ion fills it, not a provider. */
+/** A launch advisor's proposal ion applied to a checked launch; ion fills it, not a provider. */
 export interface AppliedProposal {
   extension_id: string;
   /** The option, as the launch record shows it. */
@@ -219,21 +219,21 @@ export interface AppliedProposal {
   values: string[];
   /** Why the advisor proposed it: one line of at most 300 characters. */
   reason: string;
-  /** The Ion-default words it replaces; empty when it replaces none. */
+  /** The ion-default words it replaces; empty when it replaces none. */
   replaces: string[];
   /** The launch field the option sets, when it sets one. */
   field: "ctx_size" | "n_gpu_layers" | "threads" | null;
 }
 
-/** check_launch's answer: the decision, then what Ion applied to reach it. */
+/** check_launch's answer: the decision, then what ion applied to reach it. */
 export interface LaunchCheck extends Decision {
-  /** The proposals Ion applied, in launch order. Older builds leave it out. */
+  /** The proposals ion applied, in launch order. Older builds leave it out. */
   applied?: AppliedProposal[];
   /** The launch the providers decided on, secrets redacted; absent with no providers. */
   launch?: LaunchRecord;
 }
 
-/** The sign-in task's server Ion recognises (Windows only). No process id
+/** The sign-in task's server ion recognises (Windows only). No process id
  *  crosses IPC: `since` is the engine's creation time, an opaque generation
  *  that changes when the sign-in server restarts on the same endpoint. */
 export interface SignInServer {
@@ -242,7 +242,7 @@ export interface SignInServer {
   since: string;
 }
 
-/** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts Ion's own
+/** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts ion's own
  *  engine key on the system clipboard and returns only this. */
 export type CopyKeyStatus = { status: "copied" | "own_key" | "no_key" };
 
@@ -255,7 +255,7 @@ export interface LaunchRecheck {
 
 /** What the registered launch policy providers can do (get_launch_policy_features). */
 export interface LaunchPolicyFeatures {
-  /** A registered advisor may replace Ion defaults: mark them and offer Keep. */
+  /** A registered advisor may replace ion defaults: mark them and offer Keep. */
   replaces_ion_defaults: boolean;
   /** A registered provider checks launches: Home then checks every row and previews a switch. */
   checks_launches: boolean;
@@ -396,7 +396,7 @@ export interface LogEvent {
   id: number | null;
   stream: "stdout" | "stderr";
   message: string;
-  /** The line's number in Ion's log, from 1, given when the backend records it; windows order
+  /** The line's number in ion's log, from 1, given when the backend records it; windows order
    *  and deduplicate lines by it. A clear does not reuse numbers. */
   seq: number;
   /** The server the line belongs to, preparation notes included: the id its start took. */
@@ -495,20 +495,20 @@ export interface Settings {
   threads: number | null;
   extra_args: string | null;
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
-   *  --help lists; off adds none of them; --help still runs when Ion needs the option list. */
+   *  --help lists; off adds none of them; --help still runs when ion needs the option list. */
   recommended_flags: boolean;
   /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
   autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;
 }
 
-/** Which launch defaults in Settings still hold the value Ion ships (get_ion_defaults). */
+/** Which launch defaults in Settings still hold the value ion ships (get_ion_defaults). */
 export interface IonDefaults {
-  /** The fields holding Ion's shipped default, with their values. */
+  /** The fields holding ion's shipped default, with their values. */
   fields: Record<string, number>;
-  /** Each field Use Ion default can restore on this platform, with its shipped value. */
+  /** Each field Use ion default can restore on this platform, with its shipped value. */
   shipped: Record<string, number>;
-  /** Ion recorded its defaults in an existing settings file and has not yet said so. */
+  /** ion recorded its defaults in an existing settings file and has not yet said so. */
   notice: boolean;
 }
 
@@ -517,7 +517,7 @@ export interface ExtraArgsCheck {
   /** Why Start would refuse it, phrased to follow "These arguments", e.g. "have an unclosed
    *  quote."; null when it would not. */
   problem: string | null;
-  /** Set when Start splits it into other words than at whitespace alone, as Ion did before
+  /** Set when Start splits it into other words than at whitespace alone, as ion did before
    *  quotes counted: a value saved back then may mean something else now. */
   resplit: Resplit | null;
 }
@@ -565,7 +565,7 @@ export interface UnitState {
   load_state: string;
   /** "active" | "activating" (also between restarts) | "inactive" | "failed" | ... */
   active_state: string;
-  /** e.g. "running", "auto-restart", "dead", "failed", or "start-pre" while Ion's unit waits
+  /** e.g. "running", "auto-restart", "dead", "failed", or "start-pre" while ion's unit waits
    *  for llama-server and the model */
   sub_state: string;
   /** How the last run ended: "success", "exit-code", "signal", "timeout", "start-limit-hit", ... */
@@ -585,7 +585,11 @@ export interface AutostartStatus {
   loaded: boolean;
   /** Native service manager reports running, including while waiting/loading; not endpoint readiness. */
   task_running?: boolean | null;
+  /** The bound preset's name when it was bound; a later rename does not change it. */
   bound_preset_name: string | null;
+  /** The bound preset's id, which still matches after a rename; null when nothing is bound or a
+   *  status from an older ion carries none. */
+  bound_preset_id: string | null;
   /** systemd: the installed unit's state; null when systemctl --user cannot tell. */
   unit: UnitState | null;
   /** systemd: why the Linux-AMD TUI's llama-server.service conflicts (enabled or running). */
@@ -627,19 +631,23 @@ export const api = {
   /** Whether to check an unchanged launch again; changes nothing. */
   launchRecheck: () => invoke<LaunchRecheck>("launch_recheck"),
 
-  /** The sign-in task's server Ion recognises, or null; changes nothing. */
+  /** The sign-in task's server ion recognises, or null; changes nothing. */
   signInServer: () => invoke<SignInServer | null>("sign_in_server"),
 
   /** Ends the sign-in task by the Stop task path and waits for its port to be free. */
   stopSignInServer: () => invoke<void>("stop_sign_in_server"),
 
-  /** Puts Ion's own engine key on the system clipboard for the chat page's key prompt, unless
-   *  the running launch passes its own key option or Ion has no key file yet. */
+  /** Puts ion's own engine key on the system clipboard for the chat page's key prompt, unless
+   *  the running launch passes its own key option or ion has no key file yet. */
   copyEngineKey: () => invoke<CopyKeyStatus>("copy_engine_key"),
 
   /** Opens `url` in the system browser. The backend accepts only https://huggingface.co/ pages
    *  and loopback http:// addresses, and refuses every other URL with a validation error. */
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
+
+  /** Opens the folder that holds the model at `path` in the file manager. The backend refuses a
+   *  path outside the configured models folder with a validation error. */
+  openModelFolder: (path: string) => invoke<void>("open_model_folder", { path }),
 
   getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 
@@ -735,7 +743,7 @@ export const api = {
     invoke<{ rebound: boolean; note: string | null }>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
-  /** A Save drops the Ion-default record of each field whose value it changes; `dropMarkers`
+  /** A Save drops the ion-default record of each field whose value it changes; `dropMarkers`
    *  names fields whose record it drops even at an unchanged value, as a decision action's
    *  Settings patch does. Resolves to the Settings the file holds after the save. */
   updateSettings: (settings: Settings, dropMarkers?: string[]) =>
@@ -743,7 +751,7 @@ export const api = {
   getIonDefaults: () => invoke<IonDefaults>("get_ion_defaults"),
   /** The field's current value becomes the user's; the value does not change. */
   keepSettingValue: (field: string) => invoke<IonDefaults>("keep_setting_value", { field }),
-  /** The field gets this platform's shipped value back, as an Ion default (use_ion_default). */
+  /** The field gets this platform's shipped value back, as an ion default (use_ion_default). */
   restoreIonDefault: (field: string) => invoke<IonDefaults>("use_ion_default", { field }),
   dismissDefaultsNotice: () => invoke<IonDefaults>("dismiss_defaults_notice"),
   getEnvironmentInfo: () => invoke<EnvironmentInfo>("get_environment_info"),
@@ -770,7 +778,7 @@ export const api = {
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),
   /** The last lines of the auto-start launcher's log, engine output included. */
   readAutostartLog: () => invoke<string[]>("read_autostart_log"),
-  /** The last 500 server log lines Ion's backend keeps, Ion's own lifecycle lines included, oldest first. */
+  /** The last 500 server log lines ion's backend keeps, ion's own lifecycle lines included, oldest first. */
   serverLog: () => invoke<LogEvent[]>("server_log"),
   /** Empties the kept server log; every window then receives `server://log-cleared`. */
   clearServerLog: () => invoke<void>("clear_server_log"),

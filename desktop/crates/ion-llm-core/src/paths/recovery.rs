@@ -110,7 +110,7 @@ fn recover_with(
     require_writable(path, &permissions)?;
     if bytes != observed {
         return Err(IonError::conflict(format!(
-            "{} changed while Ion was checking it. Review the current file and try again.",
+            "{} changed while ion was checking it. Review the current file and try again.",
             path.display()
         )));
     }
@@ -158,14 +158,14 @@ fn recover_with(
                     #[cfg(unix)]
                     if let Err(e) = sync_directory(&directory) {
                         return Err(IonError::conflict(format!(
-                            "Recovery stopped for {}. {verification_failure} Ion restored the moved file, but directory sync failed: {e}. Review the file before retrying.",
+                            "Recovery stopped for {}. {verification_failure} ion restored the moved file, but directory sync failed: {e}. Review the file before retrying.",
                             path.display()
                         )));
                     }
-                    "Ion restored the moved file. Review it and try again.".into()
+                    "ion restored the moved file. Review it and try again.".into()
                 }
                 Err(e) => format!(
-                    "Ion could not restore {} from {}: {e}. Review both paths and restore the moved file manually if the active path is vacant.",
+                    "ion could not restore {} from {}: {e}. Review both paths and restore the moved file manually if the active path is vacant.",
                     path.display(),
                     reported_archive.display()
                 ),
@@ -192,7 +192,7 @@ fn recover_with(
     #[cfg(unix)]
     sync_directory(&directory).map_err(|e| {
         IonError::internal(format!(
-            "Ion published a replacement at {} and retained {}. Directory sync failed: {e}. Check that both files are present before continuing.",
+            "ion published a replacement at {} and retained {}. Directory sync failed: {e}. Check that both files are present before continuing.",
             path.display(),
             reported_archive.display()
         ))
@@ -202,7 +202,7 @@ fn recover_with(
 
 fn partial_recovery(path: &Path, archive: &Path, error: &IonError) -> IonError {
     IonError::internal(format!(
-        "Ion retained {} but could not publish a replacement at {}. {} Review the archive. If the active path is vacant, restore a copy of the archive there.",
+        "ion retained {} but could not publish a replacement at {}. {} Review the archive. If the active path is vacant, restore a copy of the archive there.",
         archive.display(),
         path.display(),
         error.detail()
@@ -212,7 +212,7 @@ fn partial_recovery(path: &Path, archive: &Path, error: &IonError) -> IonError {
 fn require_writable(path: &Path, permissions: &Permissions) -> IonResult<()> {
     if permissions.readonly() {
         return Err(IonError::conflict(format!(
-            "Ion refused automatic recovery for the read-only file {}. Close Ion and repair the file or restore a known-good copy manually.",
+            "ion refused automatic recovery for the read-only file {}. Close ion and repair the file or restore a known-good copy manually.",
             path.display()
         )));
     }
@@ -241,7 +241,7 @@ fn read_regular(path: &Path) -> IonResult<(Vec<u8>, Permissions)> {
             Ok(())
         } else {
             Err(IonError::conflict(format!(
-                "Ion requires a regular file at {}. Review the store path and try again.",
+                "ion requires a regular file at {}. Review the store path and try again.",
                 path.display()
             )))
         }

@@ -21,9 +21,19 @@ function loadModule(code, scope = {}) {
   return module.exports;
 }
 const count = (text, pattern) => (text.match(pattern) ?? []).length;
+async function bundle(entry) {
+  const result = await build({
+    absWorkingDir: fileURLToPath(new URL("../", import.meta.url)), entryPoints: [entry], bundle: true, write: false,
+    platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+  });
+  const module = { exports: {} };
+  vm.runInThisContext(`(function (module, exports, require) {${result.outputFiles[0].text}\n})`, { filename: entry })(module, module.exports, require);
+  return module.exports;
+}
 
 // The notice renders only for a stored path that is not the one in effect.
-const { UnusedEnginePathNotice } = loadModule(read("../src/components/UnusedEnginePathNotice.tsx"));
+// Bundled, so its own imports (FullText) resolve.
+const { UnusedEnginePathNotice } = await bundle("src/components/UnusedEnginePathNotice.tsx");
 const noticeProps = { disabled: false, note: null, onUse: () => {}, confirmingForget: false, forgetting: false, forgetError: null,
   onForget: () => {}, onConfirmForget: () => {}, onCancelForget: () => {} };
 const render = (props) => renderToStaticMarkup(UnusedEnginePathNotice({ ...noticeProps, ...props }));
@@ -55,12 +65,18 @@ assert.doesNotMatch(asking, /Use this path|Forget stored path/);
 assert.match(render({ stored, inEffect: other, confirmingForget: true, disabled: true }), /<button[^>]*disabled=""[^>]*>Confirm forget/);
 assert.match(render({ stored, inEffect: other, confirmingForget: true, forgetting: true }), /Forgetting…/);
 assert.match(asking, /bg-rose-500 hover:bg-rose-400[^"]*">Confirm forget/, "Confirm forget is the rose destructive action");
+// A refusal or failure of any length is held to two lines, its whole text on focus (FullText), so Paths
+// is as high for a long message as for a short one.
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const clamped = (markup, text) => new RegExp(`role="alert"[^>]*><span [^>]*data-full-text="true" title="${escapeRegExp(text)}"[^>]*class="line-clamp-2 [^"]*">${escapeRegExp(text)}</span>`).test(markup);
 const refusedMarkup = render({ stored, inEffect: other, forgetError: "The paths file now sets this engine path. Nothing was changed." });
-assert.match(refusedMarkup, /role="alert"[^>]*>The paths file now sets this engine path\. Nothing was changed\./);
-// A refusal stays visible after the notice goes, with no action left.
+assert.ok(clamped(refusedMarkup, "The paths file now sets this engine path. Nothing was changed."), refusedMarkup);
+// A refusal stays visible after the notice goes, with no action left, held to two lines the same way.
 for (const inEffect of [stored, other]) {
   const gone = render({ stored: inEffect === stored ? stored : null, inEffect, forgetError: "Refused. Nothing was changed." });
-  assert.match(gone, /^<div class="text-\[11px\] text-rose-400" role="alert">Refused\. Nothing was changed\.<\/div>$/);
+  assert.match(gone, /^<div class="text-\[11px\] text-rose-400" role="alert"><span [^>]*>Refused\. Nothing was changed\.<\/span><\/div>$/);
+  assert.ok(clamped(gone, "Refused. Nothing was changed."), gone);
+  assert.doesNotMatch(gone, /<button/);
 }
 // Once used or forgotten, the notice gives way to the cyan note that says what happened.
 const used = render({ stored: null, inEffect: stored, note: `Save paths set the engine path to ${stored}.` });
@@ -115,24 +131,28 @@ const policyNotice = read("../src/components/PolicyStopNotice.tsx");
 assert.match(policyNotice, /import \{ ionErrorDetail \} from "\.\.\/lib\/errorText";/);
 assert.doesNotMatch(policyNotice, /ION_ERROR_PREFIXES =/, "the prefixes have one home");
 
-// Settings: the production handlers run against stubbed state and IPC.
+// Settings: the production handlers run against stubbed state and IPC. Settings holds them; its Paths
+// section shows the notice and Save paths, under the same names.
 const settingsSource = read("../src/pages/Settings.tsx");
+const pathsSource = read("../src/pages/settings/Paths.tsx");
 assert.doesNotMatch(settingsSource, /window\.confirm/);
+assert.doesNotMatch(pathsSource, /window\.confirm/);
 const page = ts.createSourceFile("Settings.tsx", settingsSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function findAll(predicate) {
+const section = ts.createSourceFile("Paths.tsx", pathsSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function findAll(predicate, file = page) {
   const found = [];
   function visit(node) { if (predicate(node)) found.push(node); ts.forEachChild(node, visit); }
-  visit(page);
+  visit(file);
   return found;
 }
-function find(predicate) {
-  const found = findAll(predicate);
+function find(predicate, file = page) {
+  const found = findAll(predicate, file);
   assert.equal(found.length, 1, "expected one production node");
   return found[0];
 }
 const initializer = (name) => find((node) => ts.isVariableDeclaration(node) && node.name.getText(page) === name).initializer.getText(page);
-const notice = find((node) => ts.isJsxSelfClosingElement(node) && node.tagName.getText(page) === "UnusedEnginePathNotice");
-const attribute = (name) => notice.attributes.properties.find((p) => p.name?.getText(page) === name)?.initializer?.getText(page);
+const notice = find((node) => ts.isJsxSelfClosingElement(node) && node.tagName.getText(section) === "UnusedEnginePathNotice", section);
+const attribute = (name) => notice.attributes.properties.find((p) => p.name?.getText(section) === name)?.initializer?.getText(section);
 assert.equal(attribute("onUse"), "{handleUseStoredEnginePath}");
 assert.equal(attribute("onForget"), "{handleForgetStoredEnginePath}");
 assert.equal(attribute("onConfirmForget"), "{handleConfirmForget}");
@@ -146,15 +166,25 @@ assert.equal(attribute("inEffect"), "{savedPaths?.llama_server_path ?? null}");
 // Both actions follow Save paths' gates, invalid paths included, and wait for a forget in flight.
 assert.equal(attribute("disabled"),
   "{pathsInvalid || pathsBusy || savingDefaults || busy || forgetting || pathBlockReason !== null || !engine}");
-const savePathsButton = find((node) => ts.isJsxOpeningElement(node) && node.tagName.getText(page) === "button"
-  && node.attributes.properties.some((p) => p.initializer?.getText(page) === "{() => void handleSavePaths()}"));
-const saveGates = savePathsButton.attributes.properties.find((p) => p.name?.getText(page) === "disabled").initializer.getText(page)
+const savePathsButton = find((node) => ts.isJsxOpeningElement(node) && node.tagName.getText(section) === "button"
+  && node.attributes.properties.some((p) => p.initializer?.getText(section) === "{() => void handleSavePaths()}"), section);
+const saveGates = savePathsButton.attributes.properties.find((p) => p.name?.getText(section) === "disabled").initializer.getText(section)
   .replace(/^\{|\}$/g, "").split(" || ").filter((gate) => gate !== "!pathsChanged");
 for (const gate of saveGates) assert.ok(attribute("disabled").includes(gate), `the notice is disabled when ${gate}`);
 // Only the llama.cpp engine has an engine path to show.
 const gate = notice.parent;
 assert.ok(ts.isBinaryExpression(gate) && gate.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
-  && gate.left.getText(page) === "isLlama", "the notice is gated by isLlama");
+  && gate.left.getText(section) === "isLlama", "the notice is gated by isLlama");
+// Settings hands the section its own handlers and the gates under their names.
+const pathsElement = find((node) => ts.isJsxSelfClosingElement(node) && node.tagName.getText(page) === "Paths");
+const passed = (name) => pathsElement.attributes.properties.find((p) => p.name?.getText(page) === name)?.initializer?.getText(page);
+for (const gate of ["pathsInvalid", "pathsBusy", "savingDefaults", "busy", "forgetting", "pathBlockReason", "engine", "unusedEngine", "engineNote",
+  "confirmForget", "forgetError", "savedPaths", "isLlama", "pathsChanged"]) {
+  assert.equal(passed(gate), `{${gate}}`, `Settings passes ${gate}`);
+}
+for (const handler of ["handleUseStoredEnginePath", "handleConfirmForget"]) assert.equal(passed(handler), `{() => void ${handler}()}`);
+for (const handler of ["handleForgetStoredEnginePath", "handleCancelForget"]) assert.equal(passed(handler), `{${handler}}`);
+assert.equal(passed("handleSavePaths"), "{() => handleSavePaths()}");
 
 function fixture({ stopped = true, result = "saved", invalid = false, forget = async () => {}, now = async () => stored } = {}) {
   const saved = { models_dir: "/m", venv_path: null, llama_server_path: other, presets_path: "/p.json", settings_path: "/s.json" };
@@ -298,7 +328,7 @@ assert.equal(vanished.view.unusedEngine, null);
 assert.equal(vanished.view.forgetError, inUse);
 const vanishedView = vanished.renderView();
 assert.doesNotMatch(vanishedView, /Use this path|Forget stored path|Confirm forget/);
-assert.match(vanishedView, /role="alert">The paths file now sets this engine path, so it is in use\. Nothing was changed\./);
+assert.match(vanishedView, /role="alert"><span [^>]*>The paths file now sets this engine path, so it is in use\. Nothing was changed\.<\/span>/);
 // A failed new answer keeps the notice as it was.
 const unanswered = fixture({ forget: async () => { throw "refused"; }, now: async () => { throw "unreadable"; } });
 unanswered.ask();

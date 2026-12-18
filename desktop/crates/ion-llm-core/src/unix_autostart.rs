@@ -1,4 +1,4 @@
-//! Native per-user services launch Ion by preset ID. Engine configuration is
+//! Native per-user services launch ion by preset ID. Engine configuration is
 //! resolved by the common launcher at every start, never embedded in a service.
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +90,33 @@ fn xml(value: &str) -> IonResult<String> {
         .replace('\'', "&apos;"))
 }
 
-/// True when the unit text asks systemd to restart the service itself. Ion's
+/// The executable a re-bind records: the bound one, except on macOS when the
+/// running executable is the same file under a path that differs only in
+/// letter case. v0.1.0 installed Ion.app, which is now ion.app; the default
+/// APFS volume ignores case, so the bound path still runs, and the re-bind
+/// records the current one. Another copy of ion is changed only by Remove and
+/// Install; Linux paths are case-sensitive and kept exactly.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn rebound_executable(
+    platform: Platform,
+    bound: &str,
+    current: Option<&str>,
+    same_file: impl FnOnce(&str, &str) -> bool,
+) -> String {
+    match current {
+        Some(current)
+            if platform == Platform::Macos
+                && current != bound
+                && current.eq_ignore_ascii_case(bound)
+                && same_file(bound, current) =>
+        {
+            current.to_owned()
+        }
+        _ => bound.to_owned(),
+    }
+}
+
+/// True when the unit text asks systemd to restart the service itself. ion's
 /// launcher owns restarts now; only v0.1.0-era units carry this.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn native_restart_in_unit(definition: &str) -> bool {
@@ -126,7 +152,7 @@ fn previous_definitions(
 fn definition(platform: Platform, executable: &str, preset: &str) -> IonResult<String> {
     if !executable.starts_with('/') || !crate::launcher::valid_preset_id(preset) {
         return Err(IonError::validation(
-            "Auto-start requires an absolute Ion executable path and a valid preset ID. Check the Ion installation and default preset, then retry.".into(),
+            "Auto-start requires an absolute ion executable path and a valid preset ID. Check the ion installation and default preset, then retry.".into(),
         ));
     }
     match platform {
@@ -245,7 +271,7 @@ fn launchd_matches(text: &str, service_path: &str, binding: &Binding) -> bool {
 /// package applies to every user service and which stays listed even when
 /// masked. The user cannot write here, so these cannot change what the owned
 /// unit runs. A drop-in anywhere else (~/.config, /run/user, a transient
-/// one) is a change Ion did not make.
+/// one) is a change ion did not make.
 const VENDOR_DROP_IN_DIRS: [&str; 3] = [
     "/etc/systemd/user/",
     "/usr/local/lib/systemd/user/",
@@ -283,7 +309,7 @@ mod runtime {
     static STAGING_ID: AtomicU64 = AtomicU64::new(1);
     const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
     const MAX_CONFIG: u64 = 1024 * 1024;
-    const LEGACY: &str = "an existing service has no matching Ion ownership record or was changed externally. Preserve it, inspect it with the native service manager, and remove the old service explicitly before installing this version";
+    const LEGACY: &str = "an existing service has no matching ion ownership record or was changed externally. Preserve it, inspect it with the native service manager, and remove the old service explicitly before installing this version";
 
     fn platform() -> Platform {
         if cfg!(target_os = "linux") {
@@ -301,7 +327,7 @@ mod runtime {
     }
     /// The OS service definition, outside the data root: read-only lookups
     /// reachable from status, serving and model_usage; writes only on install
-    /// and uninstall; not Ion's folders. T3.6 never calls them, and the
+    /// and uninstall; not ion's folders. T3.6 never calls them, and the
     /// harness redirects HOME/XDG_CONFIG_HOME.
     fn service_path() -> IonResult<PathBuf> {
         #[cfg(target_os = "linux")]
@@ -379,7 +405,7 @@ mod runtime {
     fn binding_bytes(binding: &Binding) -> IonResult<Vec<u8>> {
         serde_json::to_vec_pretty(binding)
             .map_err(|error| IonError::internal(format!(
-                "Cannot serialize the service binding for autostart-unix.json: {error}. Reopen Ion and retry."
+                "Cannot serialize the service binding for autostart-unix.json: {error}. Reopen ion and retry."
             )))
     }
 
@@ -412,7 +438,7 @@ mod runtime {
     ) -> IonResult<T> {
         tokio::task::spawn_blocking(work).await.map_err(|_| {
             IonError::internal(
-                "The service file operation stopped unexpectedly. Reopen Ion and retry.".into(),
+                "The service file operation stopped unexpectedly. Reopen ion and retry.".into(),
             )
         })?
     }
@@ -601,6 +627,7 @@ mod runtime {
             loaded: false,
             task_running: native.map(|native| native.running),
             bound_preset_name: binding.map(|binding| binding.preset_name.clone()),
+            bound_preset_id: binding.map(|binding| binding.preset_id.clone()),
             unit: native.and_then(|native| native.unit.clone()),
             conflict: native.and_then(|native| native.conflict.clone()),
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
@@ -748,7 +775,7 @@ mod runtime {
         if let Err(error) = write_new(&binding, bytes) {
             if let Err(rollback) = remove_service(service, definition) {
                 return Err(IonError::internal(format!(
-                    "Could not publish the service binding {}: {error} Could not roll back the service definition {}: {rollback} Before retrying installation, remove the file only if you can verify it still matches Ion's original service definition. Leave the file in place if it changed or you cannot verify it.",
+                    "Could not publish the service binding {}: {error} Could not roll back the service definition {}: {rollback} Before retrying installation, remove the file only if you can verify it still matches ion's original service definition. Leave the file in place if it changed or you cannot verify it.",
                     binding.display(), service.display()
                 )));
             }
@@ -800,7 +827,8 @@ mod runtime {
     }
 
     /// Rewrites the owned definition and binding with today's definition for
-    /// `preset`, keeping the bound executable; Linux then registers the unit
+    /// `preset`, keeping the bound executable (on macOS under its current
+    /// letter case, `rebound_executable`); Linux then registers the unit
     /// again. Never starts it, and is refused while it runs. False, with
     /// nothing changed, when auto-start is not installed.
     pub(crate) async fn rebind(state: &AppState, preset: &presets::Preset) -> IonResult<bool> {
@@ -822,8 +850,16 @@ mod runtime {
             RebindStep::UnloadThenReplace => stop_locked(root).await?,
             RebindStep::Replace => {}
         }
+        let current = std::env::current_exe().ok();
+        let executable = rebound_executable(
+            platform(),
+            &before.executable,
+            current.as_deref().and_then(Path::to_str),
+            same_file,
+        );
         let binding = Binding {
-            definition: definition(platform(), &before.executable, &preset.id)?,
+            definition: definition(platform(), &executable, &preset.id)?,
+            executable,
             preset_id: preset.id.clone(),
             preset_name: preset.name.clone(),
             installed_at: chrono::Utc::now().to_rfc3339(),
@@ -845,6 +881,14 @@ mod runtime {
             manager_ok(&command).await?;
         }
         Ok(true)
+    }
+
+    /// Whether both paths name one file (same device and inode).
+    fn same_file(a: &str, b: &str) -> bool {
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
     }
 
     async fn save_new(root: &DataRoot, binding: Binding) -> IonResult<Binding> {
@@ -992,18 +1036,18 @@ mod runtime {
             });
         }
         let executable = std::env::current_exe()
-            .map_err(|error| IonError::io(Path::new("Ion executable"), error))?;
+            .map_err(|error| IonError::io(Path::new("ion executable"), error))?;
         let executable = executable
             .to_str()
             .ok_or_else(|| IonError::validation(format!(
-                "Ion's executable path {} is not valid UTF-8. Move Ion to a path with a valid UTF-8 name and retry.", executable.display()
+                "ion's executable path {} is not valid UTF-8. Move ion to a path with a valid UTF-8 name and retry.", executable.display()
             )))?
             .to_owned();
         if !Path::new(&executable).is_absolute()
             || !Path::new(&executable).is_file()
             || executable.contains("/.mount_")
         {
-            return Err(IonError::validation("Install Ion at a persistent native path before enabling auto-start. Auto-start cannot use a temporary AppImage mount.".into()));
+            return Err(IonError::validation("Install ion at a persistent native path before enabling auto-start. Auto-start cannot use a temporary AppImage mount.".into()));
         }
         let binding = Binding {
             version: 1,
@@ -1055,7 +1099,7 @@ mod runtime {
             let (dir, root) = crate::paths::root_tests::temp_root("root-unix-binding");
             let state = AppState::with_data_root(crate::Extensions::none(), root);
             assert_eq!(bound_preset_id(&state.data_root).unwrap(), None);
-            let executable = "/opt/Ion/ion-llm".to_owned();
+            let executable = "/opt/ion/ion-llm".to_owned();
             let binding = Binding {
                 version: 1,
                 platform: platform(),
@@ -1091,6 +1135,26 @@ mod runtime {
             );
         }
 
+        #[test]
+        fn the_status_carries_the_bound_preset_id_beside_its_name() {
+            let executable = "/opt/ion/ion-llm".to_owned();
+            let binding = Binding {
+                version: 1,
+                platform: platform(),
+                uid: uid(),
+                definition: definition(platform(), &executable, "preset-1").unwrap(),
+                executable,
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let bound = serde_json::to_value(make_status(Some(&binding), None).unwrap()).unwrap();
+            assert_eq!(bound["bound_preset_id"], "preset-1");
+            assert_eq!(bound["bound_preset_name"], "Fixture");
+            let none = serde_json::to_value(make_status(None, None).unwrap()).unwrap();
+            assert!(none["bound_preset_id"].is_null() && none.get("bound_preset_id").is_some());
+        }
+
         #[cfg(target_os = "linux")]
         #[test]
         fn native_restarts_reads_the_saved_binding_definition() {
@@ -1098,7 +1162,7 @@ mod runtime {
             let state = AppState::with_data_root(crate::Extensions::none(), root);
             let root = &state.data_root;
             assert!(!native_restarts(root));
-            let executable = "/opt/Ion/ion-llm".to_owned();
+            let executable = "/opt/ion/ion-llm".to_owned();
             let path = binding_path(root).unwrap();
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let current = definition(platform(), &executable, "preset-1").unwrap();
@@ -1173,7 +1237,7 @@ mod runtime {
                 "already exists",
                 "fixture.service",
                 "binding.json",
-                "remove the file only if you can verify it still matches Ion's original service definition",
+                "remove the file only if you can verify it still matches ion's original service definition",
                 "Leave the file in place if it changed or you cannot verify it",
             ] {
                 assert!(message.contains(text), "{message}");
@@ -1364,7 +1428,7 @@ mod tests {
     }
 
     fn binding(platform: Platform) -> Binding {
-        let executable = "/opt/Ion/ion-llm".to_owned();
+        let executable = "/opt/ion/ion-llm".to_owned();
         let preset_id = "preset-1".to_owned();
         Binding {
             version: 1,
@@ -1377,21 +1441,77 @@ mod tests {
             installed_at: "2026-01-01T00:00:00Z".into(),
         }
     }
+    /// v0.1.0's app was Ion.app; it is now ion.app. On the default
+    /// case-insensitive APFS volume the bound path still names the running
+    /// file, so the LaunchAgent keeps working, and a re-bind records the
+    /// current path in the plist and the binding. Any other difference is
+    /// another copy of ion and is kept, as is every Linux path.
+    #[test]
+    fn a_macos_rebind_records_the_app_path_whose_case_changed() {
+        let old = "/Applications/Ion.app/Contents/MacOS/ion-llm";
+        let new = "/Applications/ion.app/Contents/MacOS/ion-llm";
+        let same = |_: &str, _: &str| true;
+        assert_eq!(
+            rebound_executable(Platform::Macos, old, Some(new), same),
+            new
+        );
+        assert_eq!(
+            rebound_executable(Platform::Macos, old, Some(new), |_, _| false),
+            old,
+            "a case-sensitive volume holding both apps keeps the bound one"
+        );
+        assert_eq!(
+            rebound_executable(Platform::Linux, old, Some(new), same),
+            old
+        );
+        assert_eq!(
+            rebound_executable(
+                Platform::Macos,
+                old,
+                Some("/Users/u/Applications/ion.app/Contents/MacOS/ion-llm"),
+                same
+            ),
+            old,
+            "another copy changes only through Remove and Install"
+        );
+        assert_eq!(rebound_executable(Platform::Macos, old, None, same), old);
+        assert_eq!(
+            rebound_executable(Platform::Macos, new, Some(new), same),
+            new
+        );
+
+        // The rewrite: the new plist and binding run the current path.
+        let executable = rebound_executable(Platform::Macos, old, Some(new), same);
+        let rebound = Binding {
+            definition: definition(Platform::Macos, &executable, "preset-1").unwrap(),
+            executable,
+            ..binding(Platform::Macos)
+        };
+        assert!(rebound.validate(Platform::Macos, 501).is_ok());
+        assert!(rebound
+            .definition
+            .contains("<array><string>/Applications/ion.app/Contents/MacOS/ion-llm</string>"));
+        let launchctl = format!(
+            "gui/501/com.ion-llm.app = {{\npath = /p.plist\nprogram = {new}\narguments = {{\n{new}\n--serve-preset\npreset-1\n}}\n}}\n"
+        );
+        assert!(launchd_matches(&launchctl, "/p.plist", &rebound));
+    }
+
     #[test]
     fn native_definitions_launch_only_ion_and_preset_id() {
-        let linux = definition(Platform::Linux, "/opt/Ion/ion-llm", "a$b%p").unwrap();
-        assert!(linux.contains("ExecStart=/opt/Ion/ion-llm --serve-preset \"a$$b%%p\""));
+        let linux = definition(Platform::Linux, "/opt/ion/ion-llm", "a$b%p").unwrap();
+        assert!(linux.contains("ExecStart=/opt/ion/ion-llm --serve-preset \"a$$b%%p\""));
         assert!(linux.contains("KillMode=control-group"));
         assert!(linux.contains("TimeoutStopSec=5"));
         assert!(!linux.contains("ExecStartPre="));
         assert!(!linux.contains("--model"));
         let mac = definition(
             Platform::Macos,
-            "/Applications/Ion & Tools.app/Contents/MacOS/ion-llm",
+            "/Applications/ion & Tools.app/Contents/MacOS/ion-llm",
             "x<&\"'",
         )
         .unwrap();
-        assert!(mac.contains("Ion &amp; Tools.app"));
+        assert!(mac.contains("ion &amp; Tools.app"));
         assert!(mac.contains("x&lt;&amp;&quot;&apos;"));
         assert!(mac.contains("<key>AbandonProcessGroup</key><false/>"));
         assert!(mac.contains("<key>KeepAlive</key><false/>"));
@@ -1436,7 +1556,7 @@ mod tests {
     fn older_and_v010_units_validate_but_edits_do_not() {
         let mut saved = binding(Platform::Linux);
         for definition in
-            previous_definitions(Platform::Linux, "/opt/Ion/ion-llm", "preset-1").unwrap()
+            previous_definitions(Platform::Linux, "/opt/ion/ion-llm", "preset-1").unwrap()
         {
             saved.definition = definition.clone();
             assert!(saved.validate(Platform::Linux, 501).is_ok());
@@ -1455,7 +1575,7 @@ mod tests {
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
             "<plist version=\"1.0\"><dict>\n",
             "<key>Label</key><string>com.ion-llm.app</string>\n",
-            "<key>ProgramArguments</key><array><string>/opt/Ion/ion-llm</string>",
+            "<key>ProgramArguments</key><array><string>/opt/ion/ion-llm</string>",
             "<string>--serve-preset</string><string>preset-1</string></array>\n",
             "<key>RunAtLoad</key><true/>\n",
             "<key>KeepAlive</key><false/>\n",
@@ -1476,7 +1596,7 @@ mod tests {
             assert!(saved.validate(Platform::Macos, 502).is_err());
             assert!(saved.validate(Platform::Linux, 501).is_err());
             for (original, replacement) in [
-                ("/opt/Ion/ion-llm", "/opt/Other/ion-llm"),
+                ("/opt/ion/ion-llm", "/opt/Other/ion-llm"),
                 ("preset-1", "preset-2"),
                 (
                     "<key>KeepAlive</key><false/>",
@@ -1538,7 +1658,7 @@ mod tests {
     #[test]
     fn launchd_ownership_requires_exact_program_path_and_argument_block() {
         let saved = binding(Platform::Macos);
-        let text = "gui/501/com.ion-llm.app = {\npath = /Users/test/Library/LaunchAgents/com.ion-llm.app.plist\nprogram = /opt/Ion/ion-llm\narguments = {\n/opt/Ion/ion-llm\n--serve-preset\npreset-1\n}\nstate = running\npid = 123\n}\n";
+        let text = "gui/501/com.ion-llm.app = {\npath = /Users/test/Library/LaunchAgents/com.ion-llm.app.plist\nprogram = /opt/ion/ion-llm\narguments = {\n/opt/ion/ion-llm\n--serve-preset\npreset-1\n}\nstate = running\npid = 123\n}\n";
         let path = "/Users/test/Library/LaunchAgents/com.ion-llm.app.plist";
         assert!(launchd_matches(text, path, &saved));
         assert!(!launchd_matches(
@@ -1547,7 +1667,7 @@ mod tests {
             &saved
         ));
         assert!(!launchd_matches(
-            &text.replace("program = /opt/Ion/ion-llm", "program = /bin/other"),
+            &text.replace("program = /opt/ion/ion-llm", "program = /bin/other"),
             path,
             &saved
         ));
@@ -1557,7 +1677,7 @@ mod tests {
             &saved
         ));
         assert!(!launchd_matches(
-            &format!("{text}program = /opt/Ion/ion-llm\n"),
+            &format!("{text}program = /opt/ion/ion-llm\n"),
             path,
             &saved
         ));

@@ -13,7 +13,7 @@ use std::{
 struct Conformance {
     mode: &'static str,
     version: u32,
-    /// What the advisor's preview gave, for admission to compare with the launch Ion assembled.
+    /// What the advisor's preview gave, for admission to compare with the launch ion assembled.
     preview: Mutex<Option<Result<LaunchRecord, PreviewError>>>,
 }
 
@@ -33,7 +33,7 @@ fn values_visible(launch: &LaunchView) -> bool {
             == Some("from-preset")
 }
 
-/// Whether the record the provider was given holds an Ion default: never
+/// Whether the record the provider was given holds an ion default: never
 /// before surface version 3, and as ION_CONFORMANCE_ION_DEFAULT says
 /// ("seen" or "unseen") when it is set.
 fn ion_defaults_as_expected(version: u32, record: &LaunchRecord) -> bool {
@@ -92,11 +92,11 @@ impl Admission for Conformance {
     "extension-values" if values_visible(launch) => Decision::admit_watched("conformance.check"),
     "extension-values" => Decision::refuse("Conformance extension values missing from admission."),
     "propose" if !ion_defaults_as_expected(self.version, &launch.record) =>
-        Decision::refuse("Conformance admission saw Ion defaults other than its surface version describes."),
+        Decision::refuse("Conformance admission saw ion defaults other than its surface version describes."),
     "propose" => match self.preview.lock().unwrap().take() {
         Some(Ok(record)) if record == launch.record => Decision::admit(),
-        Some(Ok(_)) => Decision::refuse("Conformance preview differs from the launch Ion assembled."),
-        Some(Err(_)) => Decision::refuse("Conformance preview refused a proposal Ion applied."),
+        Some(Ok(_)) => Decision::refuse("Conformance preview differs from the launch ion assembled."),
+        Some(Err(_)) => Decision::refuse("Conformance preview refused a proposal ion applied."),
         None => Decision::refuse("Conformance advisor was not asked before admission."),
     },
     _ => Decision::admit() }

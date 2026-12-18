@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, type ExtraArgsCheck, type Resplit } from "../api/tauri";
 import { formatError } from "../lib/errorText";
+import { FullText } from "./ui/FullText";
 
-const QUOTING_HINT =
+export const QUOTING_HINT =
   "Split like a shell command line: quote a value with spaces, and put JSON in single quotes.";
 
 /** A placeholder that shows both kinds of quoting. */
@@ -23,7 +24,7 @@ function useExtraArgsCheck(text: string) {
         if (current) setResult({ text, check });
       })
       .catch((e) => {
-        if (current) setResult({ text, error: formatError(e, "Ion checks these arguments at Start.") });
+        if (current) setResult({ text, error: formatError(e, "ion checks these arguments at Start.") });
       });
     return () => {
       current = false;
@@ -44,15 +45,23 @@ interface Props {
   mark?: string | null;
   /** How `mark` is drawn: "error" (the default) in rose, "note" as neutral text (IntField). */
   tone?: "error" | "note";
+  /** Leave the quoting hint out because the caller shows it elsewhere, such as in a help tip.
+   *  A problem with the arguments still shows. */
+  hideHint?: boolean;
+  /** Hold each message to two lines, and a resplit warning to one, with the whole text on focus: for a
+   *  page that does not scroll. */
+  clamp?: boolean;
+  /** Hold only the resplit warning to its line: for a field whose row already cuts its messages short. */
+  clampResplit?: boolean;
 }
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
  *  asks the backend what it would refuse (an unclosed quote, JSON outside
- *  single quotes, a flag Ion sets) and says why under it. A saved value is
+ *  single quotes, a flag ion sets) and says why under it. A saved value is
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error" }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint, clamp = false, clampResplit = clamp }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
@@ -68,6 +77,9 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
     return () => onValidity("extra_args", true);
   }, [problem, onValidity]);
 
+  // On a page that does not scroll, each message is held to two lines, its whole text on focus.
+  const held = (message: string) => (clamp ? <FullText lines={2} text={message} /> : message);
+
   return (
     <>
       <input
@@ -81,43 +93,57 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
           problem || markedError ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
-      <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
-        {problem ? `These arguments ${problem}` : QUOTING_HINT}
-      </div>
-      {validationError && <div className="mt-1 text-[10px] text-orange-400" role="status">Argument validation unavailable. {validationError}</div>}
-      {!problem && mark && <div className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{mark}</div>}
+      {(problem || !hideHint) && (
+        <div data-field-alert={problem ? true : undefined} className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
+          {held(problem ? `These arguments ${problem}` : QUOTING_HINT)}
+        </div>
+      )}
+      {validationError && <div data-field-alert className="mt-1 text-[10px] text-orange-400" role="status">{held(`Argument validation unavailable. ${validationError}`)}</div>}
+      {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{held(mark)}</div>}
       {!problem && text === saved && check?.resplit && (
-        <ResplitWarning subject="this saved value" resplit={check.resplit} />
+        <ResplitWarning subject="this saved value" resplit={check.resplit} clamp={clampResplit} />
       )}
     </>
   );
 }
 
-/** Both splits of a value Start reads otherwise than Ion used to. */
-function ResplitWarning({ subject, resplit }: { subject: string; resplit: Resplit }) {
+/** Both splits of a value Start reads otherwise than ion used to. `clamp`: the whole warning held to
+ *  one line, the chips inline, its whole text (each word bracketed) on focus. */
+function ResplitWarning({ subject, resplit, clamp }: { subject: string; resplit: Resplit; clamp: boolean }) {
+  const lead = `Start reads ${subject} differently now. It passes:`;
+  const middle = "Split at whitespace alone, as ion used to, they were:";
+  const close = "Edit them if the old words are what you meant.";
+  const box = "text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5";
+  if (clamp) {
+    const bracketed = (words: string[]) => words.map((word) => `[${word}]`).join(" ");
+    return (
+      <div data-field-block className={box}>
+        <FullText lines={1} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}`}>
+          {lead} <Words words={resplit.now} inline /> {middle} <Words words={resplit.before} inline /> {close}
+        </FullText>
+      </div>
+    );
+  }
   return (
-    <div className="text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5 space-y-1">
-      <div>Start reads {subject} differently now. It passes:</div>
+    <div data-field-block className={`${box} space-y-1`}>
+      <div>{lead}</div>
       <Words words={resplit.now} />
-      <div>Split at whitespace alone, as Ion used to, they were:</div>
+      <div>{middle}</div>
       <Words words={resplit.before} />
-      <div>Edit them if the old words are what you meant.</div>
+      <div>{close}</div>
     </div>
   );
 }
 
 /** One chip per argument, so spaces inside a word show. */
-function Words({ words }: { words: string[] }) {
-  return (
-    <div className="flex flex-wrap gap-1">
-      {words.map((word, i) => (
-        <span
-          key={i}
-          className="mono whitespace-pre px-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-300"
-        >
-          {word}
-        </span>
-      ))}
-    </div>
-  );
+function Words({ words, inline = false }: { words: string[]; inline?: boolean }) {
+  const chips = words.map((word, i) => (
+    <span
+      key={i}
+      className={`mono whitespace-pre px-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-300${inline ? " mr-1" : ""}`}
+    >
+      {word}
+    </span>
+  ));
+  return inline ? <>{chips}</> : <div className="flex flex-wrap gap-1">{chips}</div>;
 }

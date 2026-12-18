@@ -31,14 +31,14 @@ pub enum Outcome {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Provenance {
-    /// A value managed by Ion.
+    /// A value managed by ion.
     Ion,
     /// A value supplied by this launch configuration.
     Launch,
     /// A shared Settings value.
     Settings,
-    /// A shared Settings value that still holds the default Ion ships.
-    /// Ion treats it as [`Provenance::Settings`] in every check, patch and
+    /// A shared Settings value that still holds the default ion ships.
+    /// ion treats it as [`Provenance::Settings`] in every check, patch and
     /// launch fingerprint. Surface version 3 introduced it: a provider that
     /// declares an earlier version is given every launch record with it
     /// described as Settings, and only a launch advisor at version 3 or
@@ -64,10 +64,10 @@ impl Provenance {
     /// The user-facing name of this source.
     pub fn label(self) -> &'static str {
         match self {
-            Provenance::Ion => "Ion",
+            Provenance::Ion => "ion",
             Provenance::Launch => "this launch",
             Provenance::Settings => "Settings",
-            Provenance::IonDefault => "Ion default",
+            Provenance::IonDefault => "ion default",
             Provenance::Recommended => "Recommended flags",
             Provenance::Extension => "launch policy extension",
             Provenance::ExtraArgsSettings => "Extra arguments in Settings",
@@ -139,11 +139,11 @@ pub const LIMIT_REDUCED_CONTEXT: &str = "reduced_context";
 /// keeps the launch Checking, showing the headline, for as long as each
 /// re-check returns it.
 pub const LIMIT_CHECKING_FILES: &str = "checking_files";
-/// A reserved finding limit name set only by Ion's core, never by a
-/// provider: a provider failed, was cancelled, returned a decision Ion
+/// A reserved finding limit name set only by ion's core, never by a
+/// provider: a provider failed, was cancelled, returned a decision ion
 /// cannot read, or asked for a watched start without a registered watch.
 pub const LIMIT_PROVIDER_FAILURE: &str = "provider_failure";
-/// A reserved finding limit name set only by Ion's core, never by a
+/// A reserved finding limit name set only by ion's core, never by a
 /// provider: a provider is registered incorrectly, or this computer's launch
 /// policy cannot be met.
 pub const LIMIT_SETUP: &str = "setup";
@@ -225,7 +225,7 @@ impl WorkingTable {
 }
 
 /// The result of checking a launch or save. Constructors do not validate it;
-/// Ion validates provider answers before using them.
+/// ion validates provider answers before using them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Decision {
@@ -251,7 +251,7 @@ pub struct Decision {
     /// Supporting calculations in display order.
     pub working: Vec<WorkingTable>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    /// Registered provider id, assigned by Ion before validation.
+    /// Registered provider id, assigned by ion before validation.
     pub source: Option<String>,
 }
 
@@ -337,7 +337,7 @@ impl Decision {
     }
 }
 
-/// Why a runtime watch requests a stop. Ion validates the reason and sets
+/// Why a runtime watch requests a stop. ion validates the reason and sets
 /// its source to the registered provider before exposing it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -352,7 +352,7 @@ pub struct StopReason {
     /// Whether the watch requests immediate termination.
     pub immediate: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    /// Registered provider id assigned by Ion.
+    /// Registered provider id assigned by ion.
     pub source: Option<String>,
 }
 
@@ -412,14 +412,14 @@ pub(crate) fn strictest(decisions: impl IntoIterator<Item = Decision>) -> Decisi
     best.unwrap_or_default()
 }
 
-// Ion's own decisions and stops about launch policy extensions. Their
+// ion's own decisions and stops about launch policy extensions. Their
 // findings name the field `engine`, and a decision or stop about one
 // provider has its id as `source`.
 
 const ENGINE_FIELD: &str = "engine";
 
 const PROPOSAL_HEADLINE: &str =
-    "A launch policy extension proposed a setting Ion cannot apply, so Ion did not start the launch.";
+    "A launch policy extension proposed a setting ion cannot apply, so ion did not start the launch.";
 
 /// The most characters of a proposed option that a refusal shows.
 const SHOWN_OPTION: usize = 64;
@@ -430,7 +430,7 @@ fn about(mut decision: Decision, id: &str) -> Decision {
     decision
 }
 
-/// The provider `id` did not answer before Ion stopped waiting.
+/// The provider `id` did not answer before ion stopped waiting.
 pub(crate) fn provider_timed_out(id: &str) -> Decision {
     let headline = "A launch policy extension did not answer in time. Try again in a moment.";
     let text = format!("Extension \"{id}\" did not answer before this check's deadline.");
@@ -442,7 +442,7 @@ pub(crate) fn provider_timed_out(id: &str) -> Decision {
     )
 }
 
-/// The shared deadline expired before Ion could call provider `id`.
+/// The shared deadline expired before ion could call provider `id`.
 pub(crate) fn provider_not_called(id: &str) -> Decision {
     let headline = "Launch policy checking ran out of time before every extension could be called. Try again in a moment.";
     let text = format!(
@@ -458,7 +458,7 @@ pub(crate) fn provider_not_called(id: &str) -> Decision {
 
 /// The runtime cancelled provider `id`'s queued task before its callback ran.
 pub(crate) fn provider_cancelled(id: &str) -> Decision {
-    let headline = "Launch policy checking was interrupted, so Ion did not start the launch.";
+    let headline = "Launch policy checking was interrupted, so ion did not start the launch.";
     let text = format!("The task for extension \"{id}\" was cancelled before its check ran.");
     about(
         Decision::refuse(headline)
@@ -470,7 +470,7 @@ pub(crate) fn provider_cancelled(id: &str) -> Decision {
 /// The provider `id` panicked.
 pub(crate) fn provider_failed(id: &str) -> Decision {
     let headline =
-        "A launch policy extension failed while checking this launch, so Ion did not start it.";
+        "A launch policy extension failed while checking this launch, so ion did not start it.";
     let text = format!("Extension \"{id}\" stopped with an internal error.");
     about(
         Decision::refuse(headline)
@@ -481,7 +481,7 @@ pub(crate) fn provider_failed(id: &str) -> Decision {
 
 /// The provider `id` returned a decision that breaks the rule `why`.
 pub(crate) fn provider_unreadable(id: &str, why: &str) -> Decision {
-    let headline = "A launch policy extension returned a decision Ion cannot read, so Ion did not start the launch.";
+    let headline = "A launch policy extension returned a decision ion cannot read, so ion did not start the launch.";
     let text = format!("Extension \"{id}\": {why}.");
     about(
         Decision::refuse(headline)
@@ -498,15 +498,15 @@ pub(crate) fn provider_busy(id: &str) -> Decision {
     about(Decision::refuse(headline).transient(), id)
 }
 
-/// Ion has no option list for this llama-server (its `--help` failed or
-/// listed none), so it cannot check proposals against it. Transient: Ion
+/// ion has no option list for this llama-server (its `--help` failed or
+/// listed none), so it cannot check proposals against it. Transient: ion
 /// reads `--help` again after a while.
 pub(crate) fn option_list_unavailable() -> Decision {
-    let headline = "Ion could not read this llama-server's option list, so it cannot apply launch policy settings yet. Try again in a moment.";
+    let headline = "ion could not read this llama-server's option list, so it cannot apply launch policy settings yet. Try again in a moment.";
     Decision::refuse(headline).transient()
 }
 
-/// A proposal Ion cannot apply. The finding's value is the option, as
+/// A proposal ion cannot apply. The finding's value is the option, as
 /// `shown_option` shows it.
 pub(crate) fn proposal_rejected(error: &ProposalError) -> Decision {
     let text = format!("{} ({}).", error.why, error.extension_id);
@@ -627,7 +627,7 @@ pub(crate) fn showable(c: char) -> bool {
 
 /// Extension `id` requested a watched start without registering its own watch.
 pub(crate) fn watched_without_watch(id: &str) -> Decision {
-    let headline = "A launch policy extension asked for a watched start, but no watch from that extension is registered, so Ion did not start the launch.";
+    let headline = "A launch policy extension asked for a watched start, but no watch from that extension is registered, so ion did not start the launch.";
     let text = format!("Extension \"{id}\" asked for a watched start without registering a watch.");
     about(
         Decision::refuse(headline)
@@ -636,7 +636,7 @@ pub(crate) fn watched_without_watch(id: &str) -> Decision {
     )
 }
 
-/// Ion's stop because of the watch `id`, which it names as `source`.
+/// ion's stop because of the watch `id`, which it names as `source`.
 fn stop_about(headline: &str, id: &str) -> StopReason {
     StopReason {
         source: Some(id.to_string()),
@@ -647,7 +647,7 @@ fn stop_about(headline: &str, id: &str) -> StopReason {
 /// The watch `id` panicked, or ended before its server did.
 pub(crate) fn watch_stopped(id: &str) -> StopReason {
     stop_about(
-        "A launch policy extension stopped watching this server, so Ion stopped it.",
+        "A launch policy extension stopped watching this server, so ion stopped it.",
         id,
     )
 }
@@ -656,21 +656,21 @@ pub(crate) fn watch_stopped(id: &str) -> StopReason {
 pub(crate) fn engine_cannot_serve() -> StopReason {
     StopReason {
         source: Some("ion".to_string()),
-        ..StopReason::new("The engine reported that it can no longer serve requests (/health answered 503), so Ion stopped it.")
+        ..StopReason::new("The engine reported that it can no longer serve requests (/health answered 503), so ion stopped it.")
     }
 }
 
 /// The watch `id` asked for a stop with a reason that fails validation.
 pub(crate) fn stop_unreadable(id: &str) -> StopReason {
     stop_about(
-        "A launch policy extension stopped this server with a reason Ion cannot read.",
+        "A launch policy extension stopped this server with a reason ion cannot read.",
         id,
     )
 }
 
 /// A provider that failed registration (`Extensions::problems`).
 pub(crate) fn registration_problem(problem: &str) -> Decision {
-    let headline = "A launch policy extension is registered incorrectly, so Ion starts no server.";
+    let headline = "A launch policy extension is registered incorrectly, so ion starts no server.";
     Decision::refuse(headline)
         .with_finding(Finding::new(ENGINE_FIELD, problem).with_limit(LIMIT_SETUP))
 }
@@ -679,9 +679,9 @@ pub(crate) fn registration_problem(problem: &str) -> Decision {
 /// build does not include.
 pub(crate) fn missing_extension(id: &str) -> Decision {
     let headline = format!(
-        "This computer's launch policy requires the extension \"{id}\", which this build of Ion does not include."
+        "This computer's launch policy requires the extension \"{id}\", which this build of ion does not include."
     );
-    let text = "Ask your administrator for a build of Ion that includes it.";
+    let text = "Ask your administrator for a build of ion that includes it.";
     Decision::refuse(headline)
         .with_finding(Finding::new(ENGINE_FIELD, text).with_limit(LIMIT_SETUP))
 }
@@ -689,7 +689,7 @@ pub(crate) fn missing_extension(id: &str) -> Decision {
 /// This computer's launch policy file, at `path`, cannot be used, for the
 /// reason `why`.
 pub(crate) fn untrusted_policy(path: &str, why: &str) -> Decision {
-    let headline = "This computer's launch policy file cannot be used, so Ion starts no server.";
+    let headline = "This computer's launch policy file cannot be used, so ion starts no server.";
     let text = format!("{why}. Ask an administrator to fix or remove the file.");
     Decision::refuse(headline).with_finding(
         Finding::new(ENGINE_FIELD, text)
@@ -698,7 +698,7 @@ pub(crate) fn untrusted_policy(path: &str, why: &str) -> Decision {
     )
 }
 
-/// Ion's refusal of a launch for a problem with this computer's setup, or
+/// ion's refusal of a launch for a problem with this computer's setup, or
 /// with this launch's own address, port or key option: one finding on `field`, carrying `LIMIT_SETUP`.
 /// Not transient, and it never blocks a save.
 fn setup_refusal(headline: &str, field: &str, value: Option<&str>, text: &str) -> Decision {
@@ -728,25 +728,25 @@ fn setup_text(text: &str) -> String {
 /// The engine program cannot be found or trusted. `field` is `settings/llama_server_path` for a Settings path, else `engine`.
 pub(crate) fn setup_engine_unavailable(field: &str, text: &str) -> Decision {
     setup_refusal(
-        "Ion cannot find an engine program it can run, so it starts no server.",
+        "ion cannot find an engine program it can run, so it starts no server.",
         field,
         None,
         text,
     )
 }
-/// Ion never serves on `host`, or `host` is not an address of this computer.
+/// ion never serves on `host`, or `host` is not an address of this computer.
 pub(crate) fn setup_bind_unavailable(host: &str, text: &str) -> Decision {
     setup_refusal(
-        "Ion cannot serve on this address, so it does not start this launch.",
+        "ion cannot serve on this address, so it does not start this launch.",
         "host",
         Some(host),
         text,
     )
 }
-/// Ion's key check fails: on `extra_args` for the launch's own key option, on `engine` for Ion's key file.
+/// ion's key check fails: on `extra_args` for the launch's own key option, on `engine` for ion's key file.
 pub(crate) fn setup_key_unverified(field: &str, text: &str) -> Decision {
     setup_refusal(
-        "Ion cannot verify the engine API key for this launch, so it does not start it.",
+        "ion cannot verify the engine API key for this launch, so it does not start it.",
         field,
         None,
         text,
@@ -755,7 +755,7 @@ pub(crate) fn setup_key_unverified(field: &str, text: &str) -> Decision {
 /// Something already owns `endpoint` (`host:port`).
 pub(crate) fn setup_port_taken(endpoint: &str, text: &str) -> Decision {
     setup_refusal(
-        "Something else already uses this port, so Ion cannot start a server on it.",
+        "Something else already uses this port, so ion cannot start a server on it.",
         "port",
         Some(endpoint),
         text,
@@ -799,7 +799,7 @@ pub(crate) fn valid_warning(text: &str) -> bool {
 
 /// Why a provider's `text`, named `what`, is invalid, if it is: it holds
 /// fewer than `min` or more than `max` characters, or a character that is
-/// not `showable`, which Ion would otherwise write into a message, record
+/// not `showable`, which ion would otherwise write into a message, record
 /// or log line.
 fn check_text(what: &str, text: &str, min: usize, max: usize) -> Result<(), String> {
     let len = text.chars().count();
@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(strictest(Vec::new()), Decision::admit());
         assert_eq!(Decision::default(), Decision::admit());
         assert_eq!(Provenance::ExtraArgsLaunch.label(), "Extra arguments");
-        assert_eq!(Provenance::IonDefault.label(), "Ion default");
+        assert_eq!(Provenance::IonDefault.label(), "ion default");
         assert_eq!(
             serde_json::to_string(&Provenance::IonDefault).unwrap(),
             r#""ion_default""#
@@ -1287,7 +1287,7 @@ mod tests {
                 "{}",
                 d.headline
             );
-            assert_eq!(d.source, None, "Ion's core, not a provider");
+            assert_eq!(d.source, None, "ion's core, not a provider");
             assert_eq!(d.findings.len(), 1, "{}", d.headline);
             assert_eq!(
                 d.findings[0].limit.as_deref(),

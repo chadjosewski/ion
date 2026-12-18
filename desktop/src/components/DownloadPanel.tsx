@@ -1,10 +1,23 @@
-import { useEffect, useRef, useState, type JSX } from "react";
-import { api } from "../api/tauri";
+import { useEffect, useId, useRef, useState, type JSX } from "react";
+import { api, type CatalogEntry } from "../api/tauri";
 import { errorText } from "../lib/errorText";
 import { formatBytes } from "../lib/format";
 import { useAppStore, type DownloadState } from "../store/appStore";
+import { FullText } from "./ui/FullText";
+import { Paged } from "./ui/Paged";
 
 let nextDownloadRequest = 0;
+
+/** Catalog cards a page shows, two to a line, and quants a page shows, on one line: so the form
+ *  is as high for a long catalog or a repo of many quants as for a short one. */
+const CATALOG_PAGE = 10;
+const QUANT_PAGE = 4;
+const SECONDARY_BUTTON = "shrink-0 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-700";
+
+/** A catalog entry's context length, as the form names it. */
+function contextText(entry: CatalogEntry): string {
+  return `Model context: ${entry.context_length ? `${entry.context_length.toLocaleString("en-US")} tokens` : "Unknown"}`;
+}
 
 /** A whole-repo download (llama.cpp, no quant filter) waiting for its confirming click. */
 interface PendingAll {
@@ -13,9 +26,15 @@ interface PendingAll {
   bytes: number;
 }
 
-/** The download form: catalog, quant, custom repo and the whole-repo confirmation. The
- *  download itself lives in the store, and `DownloadStatus` shows its progress and result. */
-export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element {
+/** The download form, which Home's server panel shows in place of a row's content: catalog, quant,
+ *  custom repo and the whole-repo confirmation, each held to a fixed height (lists paged, long
+ *  texts cut with the whole text on focus). The download itself lives in the store, and
+ *  `DownloadStatus` shows its progress and result. */
+export function DownloadPanel({ onClose, onAsk }: {
+  onClose: () => void;
+  /** The whole-repo confirmation is asked: Home shows the form again if a row was chosen meanwhile. */
+  onAsk?: () => void;
+}): JSX.Element {
   const catalog = useAppStore((s) => s.catalog);
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
@@ -36,6 +55,8 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
   const [pendingAll, setPendingAll] = useState<PendingAll | null>(null);
   const downloadRequest = useRef<string | null>(null);
   const confirmationRevision = useRef(0);
+  const repoId = useId();
+  const quantId = useId();
 
   // The catalog can arrive after the panel opens: select its first entry then.
   useEffect(() => {
@@ -96,6 +117,7 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
         setDownload(null);
         if (revision === current.pathsRevision && !current.pathsBusy && confirmation === confirmationRevision.current) {
           setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+          onAsk?.();
         }
       } else if (outcome.status === "cancelled") {
         current.patchDownload(requestId, { status: "cancelled" });
@@ -106,7 +128,7 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
     } catch (e) {
       const current = useAppStore.getState();
       if (current.download?.request_id === requestId && current.download.status !== "error") {
-        current.patchDownload(requestId, { status: "error", error: errorText(e, "Ion could not finish the download.") });
+        current.patchDownload(requestId, { status: "error", error: errorText(e, "ion could not finish the download.") });
       }
     } finally {
       if (downloadRequest.current === requestId) downloadRequest.current = null;
@@ -114,165 +136,166 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
   };
 
   return (
-    <div className="bg-zinc-800/40 border border-zinc-800 rounded-xl p-5 mb-5">
-      <div className="flex items-center justify-between mb-4">
-        <div className="text-xs uppercase tracking-wider text-zinc-500">
-          Download a new model
-        </div>
-        <button onClick={onClose} className="text-xs text-zinc-400 hover:text-zinc-200">Close</button>
+    <section aria-label="Download a new model"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3 text-xs">
+      <div className="flex shrink-0 items-center justify-between gap-3">
+        <h2 className="min-w-0 truncate text-sm font-semibold">Download a new model</h2>
+        <button type="button" onClick={onClose} className={SECONDARY_BUTTON}>Close</button>
       </div>
 
       {error && (
-        <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4">
-          {error}
+        <div role="alert" className="shrink-0 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-rose-400">
+          <FullText lines={2} text={error} />
         </div>
       )}
 
       {!hfAuthed && (
-        <div className="bg-zinc-800/40 border border-zinc-700 text-zinc-400 text-xs rounded-lg p-3 mb-4">
-          Public models can be downloaded without a token. For gated or private models, save an access token in Settings.
+        <FullText stop="cut" className="shrink-0 text-zinc-400"
+          text="Public models can be downloaded without a token. For gated or private models, save an access token in Settings." />
+      )}
+
+      <div className="shrink-0 space-y-1">
+        <div className="text-[11px] text-zinc-400">Recommended models{engine && ` (${isLlama ? "GGUF" : "MLX format"})`}</div>
+        <Paged items={catalog} size={CATALOG_PAGE} noun="Model">
+          {(page) => (
+            <div className="grid grid-cols-2 gap-1">
+              {page.map((entry) => {
+                const chosen = selectedRepo === entry.repo_id && !customRepo;
+                return (
+                  <button
+                    type="button"
+                    key={entry.repo_id}
+                    data-catalog-card
+                    aria-pressed={chosen}
+                    title={`${entry.display_name} · ${entry.size_estimate}\n${entry.description}\n${contextText(entry)}`}
+                    onClick={() => {
+                      setSelectedRepo(entry.repo_id);
+                      setSelectedQuant(entry.quants[0] ?? "");
+                      setCustomRepo("");
+                    }}
+                    className={`flex h-8 min-w-0 items-center justify-between gap-2 rounded-lg border px-2 text-left transition-colors ${
+                      chosen ? "bg-sky-500/10 border-sky-500/40" : "bg-zinc-900/60 border-zinc-800 hover:border-zinc-700"
+                    }`}
+                  >
+                    <span className="min-w-0 truncate font-semibold">{entry.display_name}</span>
+                    <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500 mono">{entry.size_estimate}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </Paged>
+        {!customRepo && selectedEntry && (
+          <div data-catalog-detail>
+            <FullText stop="cut" className="text-[11px] text-zinc-400" text={`${selectedEntry.description} ${contextText(selectedEntry)}.`} />
+          </div>
+        )}
+      </div>
+
+      {!customRepo && selectedEntry && selectedEntry.quants.length > 0 && (
+        <div className="shrink-0 space-y-1">
+          <div className="text-[11px] text-zinc-400">Quantization</div>
+          <Paged items={selectedEntry.quants} size={QUANT_PAGE} noun="Quant" key={selectedEntry.repo_id}>
+            {(page) => (
+              <div className="grid grid-cols-4 gap-1">
+                {page.map((q) => (
+                  <button
+                    type="button"
+                    key={q}
+                    data-quant
+                    aria-pressed={selectedQuant === q}
+                    title={q}
+                    onClick={() => setSelectedQuant(q)}
+                    className={`h-7 min-w-0 truncate rounded border px-2 mono ${
+                      selectedQuant === q
+                        ? "bg-sky-500/10 border-sky-500/40 text-sky-400"
+                        : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:border-zinc-700"
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+          </Paged>
         </div>
       )}
 
-      <div className="space-y-4">
-        <div>
-          <label className="text-[11px] text-zinc-400 block mb-1.5">
-            Recommended models{engine && ` (${isLlama ? "GGUF" : "MLX format"})`}
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            {catalog.map((entry) => (
-              <button
-                key={entry.repo_id}
-                onClick={() => {
-                  setSelectedRepo(entry.repo_id);
-                  setSelectedQuant(entry.quants[0] ?? "");
-                  setCustomRepo("");
-                }}
-                className={`text-left p-3 rounded-lg border transition-colors ${
-                  selectedRepo === entry.repo_id && !customRepo
-                    ? "bg-sky-500/10 border-sky-500/40"
-                    : "bg-zinc-900/60 border-zinc-800 hover:border-zinc-700"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-0.5">
-                  <div className="text-sm font-semibold">{entry.display_name}</div>
-                  <div className="text-[10px] text-zinc-500 mono">
-                    {entry.size_estimate}
-                  </div>
-                </div>
-                <div className="text-[11px] text-zinc-500">{entry.description}</div>
-                <div className="text-[11px] text-zinc-400 mt-1">
-                  Model context: {entry.context_length ? `${entry.context_length.toLocaleString()} tokens` : "Unknown"}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {!customRepo && selectedEntry && selectedEntry.quants.length > 0 && (
-          <div>
-            <label className="text-[11px] text-zinc-400 block mb-1.5">Quantization</label>
-            <div className="flex flex-wrap gap-2">
-              {selectedEntry.quants.map((q) => (
-                <button
-                  key={q}
-                  onClick={() => setSelectedQuant(q)}
-                  className={`px-3 py-1.5 text-xs mono rounded border ${
-                    selectedQuant === q
-                      ? "bg-sky-500/10 border-sky-500/40 text-sky-400"
-                      : "bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:border-zinc-700"
-                  }`}
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="shrink-0 space-y-1">
+        <label htmlFor={repoId} className="block truncate text-[11px] text-zinc-400">Or enter a custom Hugging Face repo id</label>
+        <input
+          id={repoId}
+          type="text"
+          placeholder="owner/repo-name"
+          value={customRepo}
+          onChange={(e) => setCustomRepo(e.target.value)}
+          className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
+        />
+        {isLlama && (
+          <>
+            <label htmlFor={quantId} title="Quant filter for the custom repo (blank downloads every file)"
+              className="block truncate text-[11px] text-zinc-400">Quant filter for the custom repo (blank downloads every file)</label>
+            <input
+              id={quantId}
+              type="text"
+              placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
+              value={customQuant}
+              onChange={(e) => setCustomQuant(e.target.value)}
+              className="h-7 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 mono"
+            />
+          </>
         )}
-
-        <div>
-          <label className="text-[11px] text-zinc-400 block mb-1.5">
-            Or enter a custom Hugging Face repo id
-          </label>
-          <input
-            type="text"
-            placeholder="owner/repo-name"
-            value={customRepo}
-            onChange={(e) => setCustomRepo(e.target.value)}
-            className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
-          />
-          {isLlama && (
-            <>
-              <label className="text-[11px] text-zinc-400 block mt-3 mb-1.5">
-                Quant filter for the custom repo (blank downloads every file)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Q4_K_M or UD-Q4_K_XL"
-                value={customQuant}
-                onChange={(e) => setCustomQuant(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
-              />
-            </>
-          )}
-        </div>
-
-        {pendingAll && (
-          <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2">
-            No quant filter: this downloads every file in{" "}
-            <span className="mono">{pendingAll.repo}</span>, {pendingAll.files}{" "}
-            {pendingAll.files === 1 ? "file" : "files"} totalling{" "}
-            {formatBytes(pendingAll.bytes)}. Add a quant filter to fetch just one.
-          </div>
-        )}
-
-        <div className="flex gap-2">
-          <button
-            onClick={handleStartDownload}
-            disabled={download?.status === "downloading" || pathsBusy}
-            className={`px-4 py-2 text-sm disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg ${
-              pendingAll
-                ? "bg-orange-500 hover:bg-orange-400"
-                : "bg-sky-500 hover:bg-sky-400"
-            }`}
-          >
-            {download?.status === "downloading"
-              ? download.stage === "preparing" ? "Preparing..." : "Downloading..."
-              : pendingAll
-              ? `Confirm: download all ${formatBytes(pendingAll.bytes)}`
-              : "Start download"}
-          </button>
-          {pendingAll && (
-            <button
-              onClick={() => setPendingAll(null)}
-              className="px-4 py-2 text-sm bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg border border-zinc-700"
-            >
-              Cancel
-            </button>
-          )}
-        </div>
       </div>
-    </div>
+
+      {pendingAll && (
+        <div className="shrink-0 rounded border border-orange-500/20 bg-orange-500/5 px-2 py-1">
+          <div data-whole-repo>
+            <FullText lines={2} className="text-[11px] text-orange-400"
+              text={`No quant filter: this downloads every file in ${pendingAll.repo}, ${pendingAll.files} ${pendingAll.files === 1 ? "file" : "files"} totalling ${formatBytes(pendingAll.bytes)}. Add a quant filter to fetch just one.`} />
+          </div>
+        </div>
+      )}
+
+      <div className="flex shrink-0 gap-2">
+        <button
+          type="button"
+          onClick={handleStartDownload}
+          disabled={download?.status === "downloading" || pathsBusy}
+          className={`px-4 py-1.5 text-sm disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg ${
+            pendingAll
+              ? "bg-orange-500 hover:bg-orange-400"
+              : "bg-sky-500 hover:bg-sky-400"
+          }`}
+        >
+          {download?.status === "downloading"
+            ? download.stage === "preparing" ? "Preparing..." : "Downloading..."
+            : pendingAll
+            ? `Confirm: download all ${formatBytes(pendingAll.bytes)}`
+            : "Start download"}
+        </button>
+        {pendingAll && (
+          <button type="button" onClick={() => setPendingAll(null)} className={SECONDARY_BUTTON}>
+            Cancel
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
 /** The download's preparation, progress, Cancel download, result and error, read from the
- *  store. It renders whether or not the download form is open, and nothing while no download
- *  is shown. */
+ *  store, pinned above Your models' list. It renders whether or not the download form is open, and
+ *  nothing while no download is shown. Each part keeps its lines: a long repo id, file name, error
+ *  or hint is cut, with the whole text on focus. */
 export function DownloadStatus(): JSX.Element | null {
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
   const isLlama = useAppStore((s) => s.platform?.engine) === "llamacpp";
   const [cancelling, setCancelling] = useState(false);
-  const downloadFeedbackRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (download?.status !== "downloading") setCancelling(false);
   }, [download?.status]);
-
-  useEffect(() => {
-    if (download) downloadFeedbackRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [download?.request_id, download?.status]);
 
   const handleCancelDownload = async () => {
     const current = useAppStore.getState().download;
@@ -305,28 +328,24 @@ export function DownloadStatus(): JSX.Element | null {
     : 0;
 
   const downloadFeedback = download && (
-    <div ref={downloadFeedbackRef} role={download.status === "error" ? "alert" : "status"}
-      aria-live="polite" className="bg-zinc-900/60 border border-zinc-700 rounded-lg p-4 mb-5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs mono break-all text-zinc-400">{download.repo_id}</div>
-          <div className={`text-sm font-medium mt-1 ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}>
-            {download.status === "finished"
-              ? download.already_present
-                ? "Already downloaded — checked against repository file sizes."
-                : "Download complete."
-              : download.status === "error"
-              ? "Download failed."
-              : download.status === "cancelled"
-              ? "Download cancelled."
-              : download.stage === "preparing"
-              ? "Preparing download — checking repository files and available space…"
-              : "Downloading model files…"}
-          </div>
-        </div>
+    <div data-download-status role={download.status === "error" ? "alert" : "status"}
+      aria-live="polite" className="shrink-0 space-y-1 rounded-lg border border-zinc-700 bg-zinc-900/60 px-2 py-1.5 text-xs">
+      <div className="flex items-center gap-2">
+        <FullText stop="cut" className={`flex-1 font-medium ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}
+          text={download.status === "finished"
+            ? download.already_present
+              ? "Already downloaded — checked against repository file sizes."
+              : "Download complete."
+            : download.status === "error"
+            ? "Download failed."
+            : download.status === "cancelled"
+            ? "Download cancelled."
+            : download.stage === "preparing"
+            ? "Preparing download — checking repository files and available space…"
+            : "Downloading model files…"} />
         {download.status === "downloading" ? (
           <button onClick={handleCancelDownload} disabled={cancelling}
-            className="shrink-0 px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
+            className="shrink-0 whitespace-nowrap px-2 py-0.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
             {cancelling ? "Cancelling..." : "Cancel download"}
           </button>
         ) : (
@@ -334,34 +353,31 @@ export function DownloadStatus(): JSX.Element | null {
             className="shrink-0 text-xs text-zinc-400 hover:text-zinc-200">Dismiss</button>
         )}
       </div>
+      <FullText stop="cut" className="mono text-[11px] text-zinc-400" text={download.repo_id} />
       {download.status === "downloading" && download.stage === "transferring" && (
         <>
-          <div className="text-[11px] text-zinc-400 mt-3">
-            File {download.file_index} of {download.total_files}
-            {download.current_file && <span className="mono break-all"> · {download.current_file}</span>}
-            <span className="block mt-1 mono">{formatBytes(download.overall_bytes_done)} / {formatBytes(download.overall_bytes_total)} ({downloadPct}%)</span>
+          <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+            <FullText stop="cut" className="flex-1" text={`File ${download.file_index} of ${download.total_files}${download.current_file ? ` · ${download.current_file}` : ""}`} />
+            <span className="shrink-0 whitespace-nowrap mono">{formatBytes(download.overall_bytes_done)} / {formatBytes(download.overall_bytes_total)} ({downloadPct}%)</span>
           </div>
-          <div className="h-2 bg-zinc-800 rounded-full overflow-hidden mt-2">
+          <div className="h-1.5 bg-zinc-800 rounded-full overflow-hidden">
             <div className="h-full bg-sky-500 transition-all" style={{ width: `${downloadPct}%` }} />
           </div>
         </>
       )}
-      {download.error && <div className="text-xs text-rose-400 mt-2">{download.error}</div>}
+      {download.error && <FullText lines={2} className="text-rose-400" text={download.error} />}
       {download.status === "finished" && (
-        <div className="text-xs text-zinc-400 mt-2">
-          {download.already_present && "No files needed downloading. "}
-          Select the installed model under Your models, then click Start server.
-        </div>
+        <FullText stop="cut" lines={2} className="text-zinc-400"
+          text={`${download.already_present ? "No files needed downloading. " : ""}Select the installed model under Your models, then click Start server.`} />
       )}
       {download.status === "error" && (
-        <div className="text-xs text-zinc-400 mt-2">Resolve the issue above, then open + Download and use Start download to retry.</div>
+        <FullText stop="cut" lines={2} className="text-zinc-400" text="Resolve the issue above, then open + Download and use Start download to retry." />
       )}
       {download.status === "cancelled" && (
-        <div className="text-xs text-zinc-400 mt-2">
-          {isLlama
+        <FullText stop="cut" lines={2} className="text-zinc-400"
+          text={isLlama
             ? "Completed files are kept. Open + Download and start the download again to resume retained partial files."
-            : "Completed files are kept. Open + Download and start the download again; incomplete MLX files restart from the beginning."}
-        </div>
+            : "Completed files are kept. Open + Download and start the download again; incomplete MLX files restart from the beginning."} />
       )}
     </div>
   );

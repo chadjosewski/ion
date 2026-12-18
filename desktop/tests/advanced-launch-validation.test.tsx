@@ -34,7 +34,7 @@ it("keeps Start disabled for invalid advanced drafts and stale check answers unt
     const [config, setConfig] = useState(initial);
     return <TopCardContainer
       card={{ kind: "config", rowId: "model:/model.gguf", config, label: "Selected", setupName: null }}
-      queue={queue} signIn={null} signInConfig={null} optionsOpen groups={[]}
+      queue={queue} signIn={null} signInConfig={null} tab="generation" groups={[]}
       onConfigChange={next => { setConfig(next); queue.setConfigs([{ id: "top", config: next }]); }}
       onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />;
   }
@@ -52,8 +52,6 @@ it("keeps Start disabled for invalid advanced drafts and stale check answers unt
   };
   try {
     await act(async () => { root.render(<Harness />); queue.setConfigs([{ id: "top", config: initial }]); });
-    const advanced = [...container.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "Advanced")!;
-    await act(async () => { advanced.open = true; advanced.dispatchEvent(new Event("toggle")); });
     expect(pending).toHaveLength(1);
     await edit("0.7");
     await edit("2");

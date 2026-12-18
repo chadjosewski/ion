@@ -235,7 +235,7 @@ mod tests {
         let line: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
         assert!(lines.next().is_none());
         if mode == "unhandled" {
-            assert_eq!(line["message"], "Ion panicked.");
+            assert_eq!(line["message"], "ion panicked.");
         } else {
             let outcome = match mode.as_str() {
                 "active" => "persisted",

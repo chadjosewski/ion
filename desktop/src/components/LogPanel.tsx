@@ -8,7 +8,7 @@ import { useAppStore } from "../store/appStore";
 const AUTOSTART_LOG_POLL_MS = 2000;
 
 /** Whether the log panel is open. `userOpen` is the user's own toggle, which wins; without one
- *  the panel is open while a server starts, runs or stops (Ion's own, or the sign-in or auto-start
+ *  the panel is open while a server starts, runs or stops (ion's own, or the sign-in or auto-start
  *  server whose log file it shows, `autostart`), and after it has stopped or failed while lines
  *  remain, and collapsed with no server and no lines. */
 export function panelOpen(server: ServerState, lines: number, userOpen: boolean | null, autostart = false): boolean {
@@ -20,7 +20,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toTimeString().slice(0, 8);
 }
 
-/** The server log: Ion's own server's lines from the store or, while `autostart` is true, the
+/** The server log: ion's own server's lines from the store or, while `autostart` is true, the
  *  sign-in task's log file. It follows new lines unless the reader has scrolled up. */
 export function LogPanel(props: {
   collapsed: boolean;
@@ -33,7 +33,7 @@ export function LogPanel(props: {
   const engine = useAppStore((s) => s.platform?.engine);
   const [error, setError] = useState<string | null>(null);
 
-  // The sign-in task's server writes to the launcher's log file, not to Ion's log events.
+  // The sign-in task's server writes to the launcher's log file, not to ion's log events.
   const [autostartLog, setAutostartLog] = useState<string[]>([]);
   const [autostartLogError, setAutostartLogError] = useState<string | null>(null);
   useEffect(() => {
@@ -52,7 +52,7 @@ export function LogPanel(props: {
           setAutostartLogError(null);
         })
         .catch((e) => {
-          if (!cancelled) setAutostartLogError(errorText(e, "Ion could not read the auto-start log."));
+          if (!cancelled) setAutostartLogError(errorText(e, "ion could not read the auto-start log."));
         });
     read();
     const id = setInterval(read, AUTOSTART_LOG_POLL_MS);
@@ -77,24 +77,20 @@ export function LogPanel(props: {
 
   const clear = () => {
     setError(null);
-    api.clearServerLog().catch((e) => setError(errorText(e, "Ion could not clear the server log.")));
+    api.clearServerLog().catch((e) => setError(errorText(e, "ion could not clear the server log.")));
   };
   const popOut = () => {
     if (!onPopOut) return;
     setError(null);
     Promise.resolve()
       .then(onPopOut)
-      .catch((e) => setError(errorText(e, "Ion could not open the log window.")));
+      .catch((e) => setError(errorText(e, "ion could not open the log window.")));
   };
 
   const button = "text-[11px] text-zinc-400 hover:text-sky-400";
   return (
-    <section
-      className={`flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 ${
-        collapsed ? "shrink-0" : "min-h-0 flex-1"
-      }`}
-    >
-      <div className="flex items-center gap-3 border-b border-zinc-800 px-4 py-2">
+    <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+      <div className="flex h-[30px] shrink-0 items-center gap-3 border-b border-zinc-800 px-4">
         <button
           type="button"
           onClick={onToggle}

@@ -79,7 +79,7 @@ assert.equal(useAppStore.getState().download, transferring);
 // Home's model list with its download form closed still shows the download's progress and Cancel download.
 const queue = { subscribe: () => () => {}, revision: () => "", pending: () => false, recheck() {}, answer: () => null };
 const page = renderToStaticMarkup(createElement(ModelList, { rows: [], queue, checksLaunches: false, selected: null, badges: {},
-  topView: null, runningRowId: null, switching: false, incomplete: [], totalBytes: 0, onSelect() {}, onEdit() {}, onChanged() {} }));
+  topView: null, runningRowId: null, switching: false, incomplete: [], totalBytes: 0, onSelect() {}, onChanged() {} }));
 assert.doesNotMatch(page, /Download a new model/, "the download form is closed");
 assert.match(page, />\+ Download</, "the list offers to open the form");
 assert.match(page, /Downloading model files…/);
@@ -87,6 +87,32 @@ assert.match(page, /File 1 of 2/);
 assert.match(page, /5\.0 GB \/ 10\.0 GB \(50%\)/);
 assert.match(page, /Cancel download/);
 assert.doesNotMatch(page, /Public models can be downloaded without a token/, "the token notice is part of the form");
+// The status is pinned at the top of Your models, above the list body and outside it: the list
+// body is the list's one scroll region.
+const scrolling = [...page.matchAll(/<[^>]*\bclass="[^"]*\boverflow-(?:y-|x-)?(?:auto|scroll)\b[^"]*"[^>]*>/g)];
+assert.equal(scrolling.length, 1, "one scroll region in Your models");
+assert.match(scrolling[0][0], /data-list-body/, "the list body scrolls");
+assert.ok(page.indexOf("Downloading model files…") < scrolling[0].index, "the download status comes before the list body, outside it");
+// + Download opens the download form in the server panel: the list asks Home, and shows it open.
+{
+  let tree = null;
+  const opened = [];
+  const ListProbe = (props) => { tree = ModelList(props); return tree; };
+  const listProps = { rows: [], queue, checksLaunches: false, selected: null, badges: {}, topView: null, runningRowId: null, switching: false,
+    incomplete: [], totalBytes: 0, onSelect() {}, onChanged() {}, onDownload: () => opened.push("download") };
+  const find = (node, test) => {
+    if (Array.isArray(node)) return node.map((child) => find(child, test)).find(Boolean);
+    if (!node || typeof node !== "object") return undefined;
+    return test(node) ? node : find(node.props?.children, test);
+  };
+  const plus = () => find(tree, (el) => el.type === "button" && [el.props.children].flat().join("").trim() === "+ Download");
+  renderToStaticMarkup(createElement(ListProbe, listProps));
+  plus().props.onClick();
+  assert.deepEqual(opened, ["download"]);
+  assert.equal(plus().props["aria-pressed"], false);
+  renderToStaticMarkup(createElement(ListProbe, { ...listProps, downloadOpen: true }));
+  assert.equal(plus().props["aria-pressed"], true, "+ Download shows the form is open");
+}
 
 // The form itself no longer shows the download's feedback, and carries the token notice.
 const form = renderToStaticMarkup(createElement(DownloadPanel, { onClose() {} }));
@@ -97,7 +123,7 @@ Object.assign(useAppStore.getInitialState(), { hfAuthed: true });
 assert.doesNotMatch(renderToStaticMarkup(createElement(DownloadPanel, { onClose() {} })), /without a token/,
   "a saved token hides the notice");
 
-// Cancel download, pressed on the status alone, asks Ion once to cancel this request.
+// Cancel download, pressed on the status alone, asks ion once to cancel this request.
 let tree = null;
 function Probe() {
   tree = DownloadStatus();
@@ -124,4 +150,15 @@ Object.assign(useAppStore.getInitialState(), { download: null });
 assert.equal(renderToStaticMarkup(createElement(DownloadStatus)), "");
 
 assert.match(read("../src/components/home/ModelList.tsx"), /\r?\n\s*<DownloadStatus \/>\r?\n/, "the list renders the status outside the form's condition");
+// The download form is the server panel's: Home shows it in place of the row's content, and the
+// list no longer holds it. Nothing scrolls the window to the status.
+const listSource = read("../src/components/home/ModelList.tsx");
+assert.doesNotMatch(listSource, /<DownloadPanel|import \{[^}]*\bDownloadPanel\b[^}]*\}/, "the list holds no download form");
+assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /scrollIntoView/);
+const homeSource = read("../src/pages/Home.tsx");
+assert.match(homeSource, /\(chosenPanel === "download" \|\| downloadPreparing\)[\s\S]{0,300}hidden=\{panelMode !== "download"\}[\s\S]{0,200}<DownloadPanel onClose=\{\(\) => setPanelMode\("row"\)\} onAsk=\{\(\) => setPanelMode\("download"\)\} \/>/,
+  "Home renders the form in the server panel, kept mounted while hidden and while its download prepares (src/download-in-panel.test.tsx renders that)");
+assert.match(homeSource, /<ModelList[\s\S]*?onDownload=\{toggleDownload\}/, "+ Download toggles it there");
+assert.match(homeSource, /const toggleDownload = \(\) => \{\s*if \(panelAsks\) return;\s*setPanelMode\(panelMode === "download" \? "row" : "download"\);/,
+  "it opens or closes the form, and does nothing while the panel asks (src/download-in-panel.test.tsx renders that)");
 console.log("download status: ok");

@@ -22,7 +22,7 @@ it("leaves Loading and shows recovery guidance when platform detection rejects a
   const root = createRoot(container);
   try {
     await act(async () => { root.render(<App />); });
-    expect(container.textContent).toContain("Ion could not detect the platform");
+    expect(container.textContent).toContain("ion could not detect the platform");
     expect(container.textContent).not.toContain("Loading");
   } finally {
     await act(async () => root.unmount());

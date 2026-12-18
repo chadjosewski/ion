@@ -122,7 +122,7 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
         }`}
       />
       {message !== null && (
-        <div id={messageId} className={`text-[10px] mt-1 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
+        <div id={messageId} data-field-alert={invalid || undefined} className={`text-[10px] mt-1 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
           {message}
         </div>
       )}
@@ -130,9 +130,9 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
   );
 }
 
-/** Whether any IntField of a form holds something it cannot save, and the
- *  onValidity callback those fields report to. */
-export function useInvalidFields(): [boolean, (name: string, valid: boolean) => void] {
+/** Whether any IntField of a form holds something it cannot save, the onValidity callback those
+ *  fields report to, and the names of the fields that do. */
+export function useInvalidFields(): [boolean, (name: string, valid: boolean) => void, ReadonlySet<string>] {
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
   const report = useCallback((name: string, valid: boolean) => {
     setInvalid((cur) => {
@@ -143,5 +143,5 @@ export function useInvalidFields(): [boolean, (name: string, valid: boolean) => 
       return next;
     });
   }, []);
-  return [invalid.size > 0, report];
+  return [invalid.size > 0, report, invalid];
 }

@@ -33,6 +33,8 @@ const confirmEffect = find(panel, (node) => ts.isCallExpression(node) && node.ex
 const confirmDependencies = confirmEffect.arguments[1].elements.map((node) => node.getText(panel));
 assert.ok(confirmDependencies.includes("pathsRevision") && confirmDependencies.includes("pathsBusy"));
 const bytesFunction = find(format, (node) => ts.isFunctionDeclaration(node) && node.name?.text === "formatBytes").getText(format);
+// The status holds its texts to their lines with FullText: the real one renders them here.
+const { FullText } = loadModule(read("../src/components/ui/FullText.tsx"));
 assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /Server page/);
 
 function fixture({ llama = false } = {}) {
@@ -73,7 +75,7 @@ function fixture({ llama = false } = {}) {
   function render() {
     const download = state();
     return renderToStaticMarkup(loadModule(`${bytesFunction}\nmodule.exports = (${initializer("downloadFeedback")});`, {
-      download, downloadPct: 0, downloadFeedbackRef: { current: null },
+      download, downloadPct: 0, FullText,
       isLlama: context.isLlama, cancelling: context.cancelling,
       handleCancelDownload: cancel, setDownload: context.setDownload,
     }));

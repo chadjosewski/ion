@@ -1,20 +1,73 @@
 # Changelog
 
-All notable changes to Ion are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Ion uses
+All notable changes to ion are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and ion uses
 [Semantic Versioning](https://semver.org/) from its first release, v0.1.0.
 
 ## [Unreleased]
 
 ### Changed
 
+- The product name is now written "ion", lowercase, including the window
+  title, the installed app's name and the Windows machine policy folder
+  (`%ProgramFiles%\ion`). The Windows sign-in task is now named
+  "ion Server (<user>)"; a task an older install created as
+  "Ion Server (<user>)" keeps working, installs, upgrades and uninstalls find
+  it, and installing or re-binding auto-start registers it again under the
+  new name. Some names keep the capital for now: the Linux auto-start unit's
+  description, the macOS machine policy folder
+  (`/Library/Application Support/Ion`) and the MLX engine's exit message when
+  ion's process group changes.
+- A new layout in which no page scrolls. A status bar across the top is the
+  one place that states the server's status, with the hardware line at its
+  right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
+  the model list and the server log scroll, each inside its own box.
+- Home has three panes with movable dividers: the server panel, **Your
+  models** and the server log along the bottom. ion remembers the divider
+  positions, and double-clicking a divider resets it. The log collapses to its
+  header bar.
+- Selecting a model or preset row loads it into the server panel, where its
+  settings are edited in place; the separate **Options** and **Edit** are
+  gone. The panel's tabs are Basics, Runtime, Generation, Placement (not on
+  MLX), Fit check and, for the running server, Live. Fit check shows one
+  panel at a time with a **Panel n of N** picker, launch policy controls show
+  one row at a time, and stop strings one string at a time.
+- A one-line notice slot above the tabs shows the most urgent notice, with a
+  **Notice n of N** picker for the rest.
+- Two save buttons replace Save Preset's name matching: on a preset,
+  **Save to "name"** updates it and **Save as new…** creates another; on a
+  model, **Save as preset…**. Saving works while a server runs and applies
+  at the next start.
+- Selecting another row while the panel has unsaved changes asks first, in
+  the panel: **Save**, **Discard** or **Cancel**.
+- Each row has a **⋯** menu, also opened by right-clicking the row: **Delete
+  model…** and **Show in folder** for a model; **Rename**, **Delete preset**
+  and **Set as auto-start default** for a preset; **Delete partial download**
+  for an incomplete download. **Check fit again** appears only where a
+  retry means something. **Set as auto-start default** on a model saves its
+  current settings as a "model · auto-start" preset and binds that.
+- Deleting a model asks in the server panel. When presets use the model, the
+  question names them and needs two steps: **Continue…**, then **Delete
+  model and break n presets**, which is disabled for a moment after it
+  appears so one gesture cannot answer both.
+- **+ Download** opens the download form in the server panel. Download
+  progress is pinned at the top of Your models, so it stays in view after
+  the form closes. **+ Download** is disabled while the panel waits for an
+  answer to a question.
+- Doctor shows a summary strip and one column per checkpoint, plus a System
+  column; long lists show a page at a time.
+- Settings shows one section at a time beside a section list: Server
+  defaults, Auto-start on login, Paths, Hugging Face, Reset and About.
+  Auto-start names the bound preset by its current name after a rename.
+- ion opens at its design size, 1840 × 1000, and maximizes on a screen whose
+  work area is smaller. The window cannot shrink below 1100 × 978.
 - Install registers auto-start without starting the server. It first starts at
   the next sign-in, and the result says so.
 - The Windows task and the Linux unit no longer restart the server natively.
   The launcher restarts a crashed auto-start server on every platform: at most
   3 restarts, 60 seconds apart, with the count reset after 600 seconds of
   running, and never after exit codes 0, 2, 4, 5, 6 or 7.
-- Choosing a new sign-in default re-binds an installed auto-start. If it
+- Choosing a new auto-start default re-binds an installed auto-start. If it
   cannot, for example while the server runs, the default is saved and a note
   says auto-start still launches the previous default; Settings' warning then
   offers **Re-bind to default**. A re-bind never registers a task or service
@@ -40,7 +93,7 @@ All notable changes to Ion are recorded here. The format follows
 
 The first release. It summarizes the work since the first public commit.
 
-Herd was renamed Ion on 2026-12-14 (before the first public release). The
+Herd was renamed ion on 2026-12-14 (before the first public release). The
 launch policy surface version became 4 to mark the provider-visible names
 the rename changed; version 4 adds no rule.
 

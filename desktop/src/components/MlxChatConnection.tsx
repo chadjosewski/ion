@@ -41,23 +41,48 @@ function CopyableValue({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** MLX supplies an API, so show connection help instead of opening its 404 root URL. */
+/** MLX supplies an API, so show connection help instead of opening its 404 root URL: a button,
+ *  and the connection details below it while it is expanded. */
 export function MlxChatConnection({ className = "" }: { className?: string }) {
+  const engine = useAppStore((state) => state.platform?.engine);
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
+  if (engine !== "mlx") return null;
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <MlxChatButton expanded={expanded} controls={panelId} onClick={() => setExpanded(!expanded)} />
+      {expanded && <MlxConnectionDetails id={panelId} className="mt-3" />}
+    </div>
+  );
+}
+
+/** The button that shows the chat client connection details (`controls` is their id): a disclosure
+ *  when `expanded` is given, else it shows them where they are kept. */
+export function MlxChatButton({ expanded, controls, onClick, className = "" }: { expanded?: boolean; controls: string; onClick(): void; className?: string }) {
+  return (
+    <button type="button" aria-expanded={expanded} aria-controls={controls} onClick={onClick}
+      className={`rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs text-zinc-200 hover:bg-zinc-700 ${className}`}>
+      Connect a chat client
+    </button>
+  );
+}
+
+/** The chat client connection details of the running MLX server. The server's model ID is read
+ *  while they show, and again on Refresh. */
+export function MlxConnectionDetails({ id, className = "" }: { id: string; className?: string }) {
   const engine = useAppStore((state) => state.platform?.engine);
   const server = useAppStore((state) => state.server);
   const status = useAppStore((state) => state.serverStatus);
   const statusEpoch = useAppStore((state) => state.statusEpoch);
-  const [expanded, setExpanded] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [probe, setProbe] = useState<{ key: string; status: ServerStatus | null; error: boolean } | null>(null);
-  const panelId = useId();
   const connection = mlxConnectionState(server, status);
   const { target, phase } = connection;
   const snapshotKey = connectionSnapshotKey(server, status, statusEpoch);
   const key = JSON.stringify([snapshotKey, refresh]);
 
   useEffect(() => {
-    if (engine !== "mlx" || !expanded || phase !== "ready" || !target) return;
+    if (engine !== "mlx" || phase !== "ready" || !target) return;
     let current = true;
     const isCurrent = () => {
       const latest = useAppStore.getState();
@@ -68,7 +93,7 @@ export function MlxChatConnection({ className = "" }: { className?: string }) {
       .then((result) => { if (isCurrent()) setProbe({ key, status: result, error: false }); })
       .catch(() => { if (isCurrent()) setProbe({ key, status: null, error: true }); });
     return () => { current = false; };
-  }, [engine, expanded, phase, target?.host, target?.port, snapshotKey, key]);
+  }, [engine, phase, target?.host, target?.port, snapshotKey, key]);
 
   if (engine !== "mlx") return null;
   const currentProbe = probe?.key === key ? probe : null;
@@ -79,21 +104,13 @@ export function MlxChatConnection({ className = "" }: { className?: string }) {
     : currentProbe.error || !currentProbe.status?.running
       ? "The endpoint is not answering. Check the running server on Home, then refresh these details."
       : "The model ID is unavailable. Check the model used to start this server; a list of cached models does not identify it.";
-  return (
-    <div className={`min-w-0 ${className}`}>
-      <button type="button" aria-expanded={expanded} aria-controls={panelId}
-        onClick={() => { setProbe(null); setExpanded(!expanded); }}
-        className="rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs text-zinc-200 hover:bg-zinc-700">
-        Connect a chat client
-      </button>
-      {expanded && <MlxConnectionPanel id={panelId} connection={connection} modelId={modelId}
-        modelMessage={modelMessage} onRefresh={() => setRefresh((value) => value + 1)} />}
-    </div>
-  );
+  return <MlxConnectionPanel id={id} className={className} connection={connection} modelId={modelId}
+    modelMessage={modelMessage} onRefresh={() => setRefresh((value) => value + 1)} />;
 }
 
-export function MlxConnectionPanel({ id, connection, modelId, modelMessage, onRefresh }: {
+export function MlxConnectionPanel({ id, className = "", connection, modelId, modelMessage, onRefresh }: {
   id: string;
+  className?: string;
   connection: ReturnType<typeof mlxConnectionState>;
   modelId: string | null;
   modelMessage: string;
@@ -101,19 +118,19 @@ export function MlxConnectionPanel({ id, connection, modelId, modelMessage, onRe
 }) {
   const { target, phase, external } = connection;
   return (
-    <section id={id} aria-label="Chat client connection" className="mt-3 space-y-3 rounded-lg border border-zinc-700 bg-zinc-900/70 p-3">
+    <section id={id} aria-label="Chat client connection" className={`space-y-3 rounded-lg border border-zinc-700 bg-zinc-900/70 p-3 ${className}`}>
       <p className="text-xs leading-relaxed text-zinc-300">{connection.message}</p>
       {target && <CopyableValue key={`url-${target.baseUrl}`} label="API base URL" value={target.baseUrl} />}
       {phase === "ready" && target && (modelId
         ? <div className="space-y-1"><CopyableValue key={`model-${modelId}`} label="Model ID" value={modelId} />
-            <p className="text-[11px] text-zinc-400">This selects the model Ion used to start this server.</p></div>
+            <p className="text-[11px] text-zinc-400">This selects the model ion used to start this server.</p></div>
         : <p role="status" className="text-xs text-zinc-400">{modelMessage}</p>)}
       {phase === "ready" && target && <button type="button" onClick={onRefresh}
         className="text-xs text-sky-300 hover:text-sky-200">Refresh connection details</button>}
       <p className="text-[11px] leading-relaxed text-zinc-400">
         MLX has no built-in browser chat page. Use a chat client installed on this Mac.{" "}
         {external ? "External servers may require their own API key."
-          : <>Ion’s MLX server requires no API key; if your client requires a value, use a placeholder such as <span className="mono">local</span>.</>}
+          : <>ion’s MLX server requires no API key; if your client requires a value, use a placeholder such as <span className="mono">local</span>.</>}
       </p>
       <MlxAccessNotice />
     </section>

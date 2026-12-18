@@ -6,33 +6,33 @@ Install the dmg on the macOS qualification host (Apple Silicon), following
 
 | Field | Value |
 | --- | --- |
-| Ion version and tag | |
+| ion version and tag | |
 | Release run URL | |
 | Tester, date (UTC) | |
 | macOS version, chip, memory | |
-| Previous Ion install, if any | |
+| Previous ion install, if any | |
 
 Result: **pass / fail** (circle one). A failed step is a fail; note why.
 
 ## 1. Download and verify
 
-- [ ] Downloaded `Ion_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page in a browser. Not with `gh release download`, which sets no quarantine flag, so Gatekeeper would not check the app
+- [ ] Downloaded `ion_<version>_aarch64.dmg` and `SHA256SUMS.txt` from the release page in a browser. Not with `gh release download`, which sets no quarantine flag, so Gatekeeper would not check the app
 - [ ] `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` printed: ______ (expect `<file>: OK`)
 
 ## 2. Install
 
-- [ ] Opening the dmg showed the Ion LICENSE as a license agreement; chose Agree: yes / no
-- [ ] Dragged Ion to Applications
-- [ ] `codesign -dv /Applications/Ion.app` reports `Signature=adhoc`: ______
+- [ ] Opening the dmg showed the ion LICENSE as a license agreement; chose Agree: yes / no
+- [ ] Dragged ion to Applications
+- [ ] `codesign -dv /Applications/ion.app` reports `Signature=adhoc`: ______
 - [ ] First open refused; opened through System Settings → Privacy & Security → Open Anyway: yes / no. Messages seen: ______
 - [ ] Elevation or password prompts (list each, or "none"): ______
-- [ ] `/Applications/Ion.app/Contents/Resources/THIRD-PARTY-NOTICES.md` present: yes / no
+- [ ] `/Applications/ion.app/Contents/Resources/THIRD-PARTY-NOTICES.md` present: yes / no
 
 ## 3. MLX environment
 
 - [ ] `python3 --version`: ______
 - [ ] `mlx-lm` version installed (copy into docs/install.md): ______
-- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so Ion uses `~/.ion-llm/mlx-venv`)
+- [ ] Settings → Paths → Python venv folder: ______ (expect empty, so ion uses `~/.ion-llm/mlx-venv`)
 
 ## 4. Doctor
 
@@ -63,9 +63,9 @@ During one model download:
 ## 8. Stop, quit, uninstall
 
 - [ ] Stop server: the `mlx_lm.server` process ended: yes / no
-- [ ] Start again, then quit Ion: the engine ended with it: yes / no
-- [ ] Moved Ion.app to the Trash; elevation or password prompts: ______
-- [ ] No Ion or `mlx_lm.server` process left: yes / no
+- [ ] Start again, then quit ion: the engine ended with it: yes / no
+- [ ] Moved ion.app to the Trash; elevation or password prompts: ______
+- [ ] No ion or `mlx_lm.server` process left: yes / no
 
 ## 9. What remains after uninstall
 

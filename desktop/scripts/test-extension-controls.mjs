@@ -78,7 +78,7 @@ assert.doesNotMatch(moreHtml, /rose-400/, "valid values show no error");
 const marked = renderToStaticMarkup(createElement(ExtensionControlsView, { groups, values, onChange() {}, onValidity() {},
   marks: { "extensions/example.policy/level": "Example finding.", "extensions/other/level": "Another extension's finding." } }));
 assert.match(marked, /<input id="ext-example\.policy-level" aria-describedby="ext-example\.policy-level-help ext-example\.policy-level-message"[^>]*aria-invalid="true"/);
-assert.match(marked, /<div id="ext-example\.policy-level-message" class="[^"]*rose-400[^"]*">Example finding\.<\/div>/);
+assert.match(marked, /<div id="ext-example\.policy-level-message" data-field-alert="true" class="[^"]*rose-400[^"]*">Example finding\.<\/div>/);
 assert.equal(marked.match(/aria-invalid="true"/g)?.length, 1, "only the marked control");
 assert.doesNotMatch(marked, /Another extension/);
 const allKinds = [{ extension_id: "example.policy", problem: null, controls: [...more[0].controls, groups[0].controls[1]] }];
@@ -118,7 +118,7 @@ assert.match(read("../src/components/ExtensionControls.tsx"), /function NumberCo
 const flavor = (extra = {}) => ({ key: "flavor", label: "Flavor", help: "", kind: { type: "choice", options: [{ value: "plain", label: "Plain" }, { value: "bold", label: "Bold" }] }, default: null, restart: "needs_restart", provenance: null, ...extra });
 const badgeGroups = (extra) => [{ extension_id: "example.policy", problem: null, controls: [flavor(extra)] }];
 const bold = { "example.policy": { flavor: "bold" } };
-assert.equal(badgeLabel([], bold), null, "free Ion shows no badge");
+assert.equal(badgeLabel([], bold), null, "free ion shows no badge");
 assert.equal(badgeLabel(badgeGroups({}), bold), null, "a choice without the flag is no badge");
 assert.equal(badgeLabel(badgeGroups({ badge: true }), bold), "Bold");
 assert.equal(badgeLabel(badgeGroups({ badge: true, default: "plain" }), {}), "Plain", "unset shows the default's label");

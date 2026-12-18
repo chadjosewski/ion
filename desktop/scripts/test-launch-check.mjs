@@ -76,13 +76,13 @@ for (const fromStart of [false, true]) {
   }
 }
 assert.match(card, /createPreset\([\s\S]*?isRefused\(outcome\)/, "a refused save is shown, not treated as saved");
-const saveHandler = section("const handleSave", "const handleRecheck");
+const saveHandler = section("const writePreset", "const handleSetDefault");
 {
   const patches = [], saving = [], saved = [];
   const outcome = { status: "refused", decision: refusal("Save refused") };
   const savingRef = { current: false };
-  await vm.runInNewContext(compile(`${saveHandler}\nhandleSave("Example");`), {
-    card: { kind: "config", rowId: "model:/m.gguf", setupName: null }, current: pinned, currentConfirmation: null, savingRef, setupId: () => null,
+  await vm.runInNewContext(compile(`${saveHandler}\nhandleCreate("Example");`), {
+    rowId: "model:/m.gguf", setupName: null, current: pinned, currentConfirmation: null, savingRef, setupId: () => null, props: {}, setDefaultNote() {},
     useAppStore: { getState: () => ({ pathsBusy: false, pathsRevision: 0 }) }, decisionKey: "k", currentKey: "c", cardRow: "model:/m.gguf",
     setError() {}, errorText: (e) => { throw e; }, patchOutcome: p => patches.push(p), setSaving: b => saving.push(b),
     setConfirmation() {}, setGiveUp() { throw new Error("a refusal that is not transient is no give-up"); }, giveUpOf() {},
@@ -96,8 +96,27 @@ const saveHandler = section("const handleSave", "const handleRecheck");
   assert.deepEqual(saving, [true, false]);
   assert.equal(savingRef.current, false);
 }
-// While Ion's own server runs, the switch candidate's check is shown beside the running launch.
-assert.match(card, /card\.kind === "config" && target === "managed" && <RestartPreview check=\{check\} running=\{server\.launch\} \/>/);
+// Save to "name" writes the selected preset under its own name; a saved write reloads the presets
+// and takes a click that waited on the unsaved changes on to its row.
+{
+  const updates = [], order = [];
+  const savingRef = { current: false };
+  const saved = await vm.runInNewContext(compile(`${saveHandler}\nhandleUpdate(true);`), {
+    rowId: "setup:p1", setupName: "coding-32k", current: pinned, currentConfirmation: null, savingRef, setupId: (id) => id.slice("setup:".length),
+    props: { leaving: { onProceed: () => order.push("proceed") } }, setDefaultNote() {},
+    useAppStore: { getState: () => ({ pathsBusy: false, pathsRevision: 0 }) }, decisionKey: "k", currentKey: "c", cardRow: "setup:p1",
+    setError() {}, errorText: (e) => { throw e; }, patchOutcome() {}, setSaving() {}, setConfirmation() {}, setGiveUp() {}, giveUpOf() {},
+    queue: { answer: () => null, recheck() {} }, onSaved: () => order.push("reload"),
+    isBindConfirmation: o => o.status === "confirm_nonloopback", isRefused: o => o.status === "refused",
+    api: { async updatePreset(...args) { updates.push(args.slice(0, 2)); return { id: "p1" }; }, async createPreset() { throw new Error("Save to never creates"); } },
+  });
+  assert.equal(saved, true);
+  assert.deepEqual(updates, [["p1", "coding-32k"]]);
+  assert.deepEqual(order, ["reload", "proceed"]);
+}
+// While ion's own server runs, the switch candidate's check is shown beside the running launch.
+assert.match(card, /const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff\(server\.launch, check\.launch\) !== null;/,
+  "the restart preview is built only for a card that edits a configuration (a selected row, or the running row) while ion's own server runs (how Fit check shows it is checked as rendered in tests/panel-bounds.test.tsx)");
 // While a server Home can switch from runs, the top card's check is a replacing check: a preview
 // of a switch. It marks no Options field as an error and blocks no save, because a save's own check
 // counts no server as replaced; its findings still show, in the neutral tone. A Start's or a save's
@@ -109,7 +128,7 @@ assert.deepEqual(optionsGate(null, switchRefusal, false), { tone: "error", block
 assert.deepEqual(optionsGate(refusal("Start"), switchRefusal, true), { tone: "error", blocksSave: false }, "a Start's own refusal outranks the preview");
 assert.deepEqual(optionsGate(null, { ...switchRefusal, transient: true }, false), { tone: "note", blocksSave: true });
 assert.deepEqual(optionsGate(null, null, false), { tone: "note", blocksSave: false });
-// The top card's own selection, executed: Ion's own server or the recognised sign-in server is
+// The top card's own selection, executed: ion's own server or the recognised sign-in server is
 // a switch target; any other running server, or none, is not, so its refusal marks and blocks.
 const gateSection = section("const target = switchTarget", "const currentConfirmation");
 for (const [owner, startDecision, expected] of [
@@ -128,10 +147,10 @@ for (const [owner, startDecision, expected] of [
     `the top card's gate with ${owner} and ${startDecision ? "a Start refusal" : "no Start refusal"}`);
   assert.equal(result.marks.ctx_size, startDecision ? undefined : "Switch finding", "the preview's findings still show");
 }
-assert.match(card, /canSave=\{[^\n]*!gate\.blocksSave\}/, "the save buttons follow the gate, not the preview");
+assert.match(card, /const canSave = [^\n]*!gate\.blocksSave;/, "the save buttons follow the gate, not the preview");
 assert.doesNotMatch(card, /blocksSave\(check\)/, "no preview blocks a save");
 assert.match(card, /context=\{preview && startDecision === null \? RESTART_CONTEXT : undefined\}/, "a refused preview says that it concerns a restart");
-const actionHandler = section("const handleAction", "const handleSave");
+const actionHandler = section("const handleAction", "const writePreset");
 const { applyAction, applyPatches, stableKey } = await load("src/lib/launchPolicy.ts");
 const { changedExtensions } = await load("src/lib/extensionChanges.ts");
 const action = { label: "Apply", patch: [{ field: "ctx_size", value: 4096 }, { field: "settings/ctx_size", value: 4096 }] };
@@ -148,7 +167,7 @@ for (const mode of ["success", "failure", "newer-edit"]) {
       async getSettings() { return { ctx_size: 8192 }; },
       async updateSettings(value, dropMarkers) {
         assert.equal(value.ctx_size, 4096);
-        assert.deepEqual(dropMarkers, ["ctx_size"], "an action's Settings patch drops its fields' Ion-default record");
+        assert.deepEqual(dropMarkers, ["ctx_size"], "an action's Settings patch drops its fields' ion-default record");
         order.push("settings");
         if (mode === "failure") throw new Error("write failed");
         if (mode === "newer-edit") currentRef.current = { ...pinned, port: 9000 };

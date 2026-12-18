@@ -1,5 +1,6 @@
 import { type LlamaOptions, type RecordedPreset } from "../api/tauri";
-import { ExtraArgsField } from "./ExtraArgsField";
+import { ExtraArgsField, QUOTING_HINT } from "./ExtraArgsField";
+import { FieldRow } from "./FieldRow";
 import { ValueOrigin } from "./ValueOrigin";
 
 interface Props {
@@ -19,18 +20,19 @@ interface Props {
 
 export function MlxOptionsFields({ options, onChange, onValidity, disabled, defaults, marks, tone, preset, sourcePending, presetSelected }: Props) {
   return (
-    <div className="pt-3 border-t border-zinc-800/60 space-y-3">
+    <div className="space-y-1 border-t border-zinc-800/60 pt-2">
       <div className="text-[11px] uppercase tracking-wider text-zinc-500">MLX options · needs restart</div>
-      <div>
-        <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
+      <FieldRow label="Extra arguments"
+        help={<>
+          {QUOTING_HINT}{" "}
+          {defaults ? "Applied before each preset’s options. " : "Added after Settings; later options take precedence. "}
+          Use MLX options supported by your installed version. Context, GPU-layer and thread controls for llama.cpp do not apply to MLX.
+        </>}
+        meta={!defaults && <ValueOrigin field="extra_args" configured={options.extra_args != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />}>
         <ExtraArgsField value={options.extra_args} placeholder="e.g. --max-tokens 1024 --temp 0.7"
-          onChange={(extra_args) => onChange({ extra_args })} onValidity={onValidity} disabled={disabled} mark={marks?.extra_args} tone={tone} />
-        {!defaults && <ValueOrigin field="extra_args" configured={options.extra_args != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />}
-      </div>
-      <p className="text-[10px] text-zinc-500">
-        {defaults ? "Applied before each preset’s options. " : "Added after Settings; later options take precedence. "}
-        Use MLX options supported by your installed version. Context, GPU-layer and thread controls for llama.cpp do not apply to MLX.
-      </p>
+          onChange={(extra_args) => onChange({ extra_args })} onValidity={onValidity} disabled={disabled} mark={marks?.extra_args} tone={tone} hideHint
+            clampResplit={defaults} />
+      </FieldRow>
     </div>
   );
 }

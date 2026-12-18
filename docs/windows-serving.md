@@ -19,16 +19,16 @@ or legacy Linux installations. Doctor reads the actual executable's version and
 CUDA devices; a different build produces a warning.
 
 New Windows settings use a 16,384-token context and let a capable engine fit GPU
-layers. The 16,384 value is an Ion default: a launch policy extension built for surface
+layers. The 16,384 value is an ion default: a launch policy extension built for surface
 version 3 or later may choose another context for one launch while Settings still holds it
-(see [Ion defaults](settings-and-paths.md#ion-defaults)). Without advertised `--fit` support, unset GPU layers fall back to 999.
+(see [ion defaults](settings-and-paths.md#ion-defaults)). Without advertised `--fit` support, unset GPU layers fall back to 999.
 Existing settings and presets retain their selected values. Configurable paths
 and the Roaming bootstrap are preserved; see [settings and paths](settings-and-paths.md).
 
 ## Engine authentication
 
 Default Windows launches use the absolute path of
-`%LOCALAPPDATA%\com.ion-llm.app\engine.key`. Ion creates a cryptographically random
+`%LOCALAPPDATA%\com.ion-llm.app\engine.key`. ion creates a cryptographically random
 256-bit key with a protected current-user-only ACL before writing its contents.
 It validates an existing file and refuses malformed or insecure credentials
 without silently replacing them. The key is separate from the Hugging Face
@@ -37,7 +37,7 @@ download token and is never returned by an IPC command.
 Explicit key arguments remain an advanced override. Doctor warns about literal
 keys and custom key-file overrides it has not validated. Prefer a protected
 absolute key-file path; literal values are visible in process command lines.
-Ambiguous argument syntax keeps Ion's default authentication injection.
+Ambiguous argument syntax keeps ion's default authentication injection.
 
 Clients must supply the engine key as a bearer credential. `/health` is public.
 Across platforms, a 401 or 403 from `/v1/models` means the server is running with
@@ -50,23 +50,23 @@ that same socket; it cannot reconnect with the credential to a replacement
 listener. Public probes never carry the key.
 
 **Open chat** opens llama.cpp's browser interface. A browser origin with no saved
-engine API key shows an authentication prompt; click **Copy API key** on Home's
-running card and paste the key into that prompt.
+engine API key shows an authentication prompt; click **Copy API key** in Home's
+server panel and paste the key into that prompt.
 This is separate from the Hugging Face token. The upstream browser interface
-stores the submitted key in that browser origin's local storage. Ion does not
+stores the submitted key in that browser origin's local storage. ion does not
 place the key in a URL or automatically populate browser authentication.
 
 ## GPU and storage reporting
 
 Home shows no pre-load memory estimate of its own, so no estimate can
-contradict a launch check. Without a launch policy provider, the top card shows
+contradict a launch check. Without a launch policy provider, the server panel shows
 the model's own context length; with one, the context a launch would use comes
 from the check's launch record, and whether the model fits is the check's
 answer. The earlier context summary, with its warning that CPU offload is
 likely when model files are at least as large as the known discrete-GPU
 capacity, is no longer shown.
 
-Home's running card retains the current managed engine's reported GPU-layer count,
+Home's server panel retains, while ion's server runs, the current managed engine's reported GPU-layer count,
 last measured output-token rate and cancellation count separately from the
 500-line console. Prompt-processing speed is not generation speed. Clearing the
 console preserves those measurements; replacing/stopping the engine or reloading
@@ -82,7 +82,7 @@ not override a shorter timeout in an external client. Diagnose actual offload an
 latency before changing settings; additional waiting does not improve throughput.
 
 Windows uses a hidden, bounded `nvidia-smi` probe, caching results for 60 seconds
-and refreshing them for each Doctor run. Home's hardware line lists each CUDA
+and refreshing them for each Doctor run. The status bar's hardware line lists each CUDA
 GPU's free and total memory, separately from system RAM. Unknown capacity stays unknown. If the NVIDIA
 probe fails, a bounded CIM query supplies adapter names without treating its
 32-bit `AdapterRAM` property as usable VRAM.
@@ -119,7 +119,7 @@ The 8B and default-Qwen Stop measurements met the 60-second sampling requirement
 The weighted comparison exceeded that window by about one second and is not used
 for that timing requirement. WSL2 endpoint access remains pending the environment
 networking work. Launcher, release-console, installer and final cross-platform
-merge acceptance remain outstanding. Ion was left open with the server stopped;
+merge acceptance remain outstanding. ion was left open with the server stopped;
 Doctor then passed 10 checks with only the expected stopped-endpoint warning.
 
 The subsequent Core wrap-up passed 227 Windows tests and 209 Linux tests

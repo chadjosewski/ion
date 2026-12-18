@@ -1,4 +1,4 @@
-//! **Copy API key**: the core reads Ion's engine key and hands it only to
+//! **Copy API key**: the core reads ion's engine key and hands it only to
 //! this clipboard writer; the command returns a status, never key bytes.
 
 use tauri::{AppHandle, State};
@@ -15,7 +15,7 @@ pub async fn copy_engine_key(
     chat_key::copy_engine_key(state.inner().clone(), move |key| {
         app.clipboard().write_text(key).map_err(|_| {
             IonError::internal(
-                "Ion could not use the clipboard. Check clipboard access and try Copy API key again."
+                "ion could not use the clipboard. Check clipboard access and try Copy API key again."
                     .into(),
             )
         })

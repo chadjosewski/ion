@@ -71,8 +71,8 @@ export function estimateContext(model: LocalModel, hardware: HardwareInfo | null
 
 /** How the server context comes about. `chosen` is the value a launch policy extension's applied
  *  proposal gives the context, which a launch uses in place of a blank field's default;
- *  `ionDefault` says the Settings value still holds Ion's shipped default, and is set only
- *  when the page shows Ion-default marks. */
+ *  `ionDefault` says the Settings value still holds ion's shipped default, and is set only
+ *  when the page shows ion-default marks. */
 export function serverContext(config: ServerConfig, settings: Settings | null,
   platform: PlatformInfo | null, from: { chosen?: string | null; ionDefault?: boolean } = {}): string {
   if (!platform) return "Waiting for engine information";
@@ -85,7 +85,7 @@ export function serverContext(config: ServerConfig, settings: Settings | null,
   if (!settings) return "Waiting for Settings defaults";
   const context = config.ctx_size ?? settings.ctx_size;
   if (config.ctx_size == null && from.ionDefault && valid(context) && !(settings.extra_args?.trim() || config.extra_args?.trim())) {
-    return `${context.toLocaleString()} tokens requested (Ion default)`;
+    return `${context.toLocaleString()} tokens requested (ion default)`;
   }
   if (config.extra_args?.trim() || settings.extra_args?.trim()) {
     const configured = valid(context) ? `${context.toLocaleString()} tokens configured` : "Engine-selected";

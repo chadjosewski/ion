@@ -44,7 +44,7 @@ it.each(["missing sidecar", "failed check"] as const)("updates checked preset pr
     const [config, setConfig] = useState(initial);
     return <TopCardContainer
       card={{ kind: "config", rowId: "model:/model.gguf", config, label: "Selected", setupName: null }}
-      queue={queue} signIn={null} signInConfig={null} optionsOpen groups={[]}
+      queue={queue} signIn={null} signInConfig={null} tab="generation" groups={[]}
       onConfigChange={next => { setConfig(next); queue.setConfigs([{ id: "top", config: next }]); }}
       onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />;
   }
@@ -58,7 +58,8 @@ it.each(["missing sidecar", "failed check"] as const)("updates checked preset pr
   } });
   const origin = () => {
     const input = container.querySelector<HTMLInputElement>("#advanced-top_p")!;
-    const description = document.getElementById(input.getAttribute("aria-describedby")!)!;
+    // The help is the first description; the row's notes follow it.
+    const description = document.getElementById(input.getAttribute("aria-describedby")!.split(" ")[0])!;
     return [...description.parentElement!.querySelectorAll("p")]
       .find(node => node.textContent?.startsWith("Override source:"))?.textContent;
   };
@@ -71,8 +72,6 @@ it.each(["missing sidecar", "failed check"] as const)("updates checked preset pr
   };
   try {
     await act(async () => { root.render(<Harness />); queue.setConfigs([{ id: "top", config: initial }]); });
-    const advanced = [...container.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "Advanced")!;
-    await act(async () => { advanced.open = true; advanced.dispatchEvent(new Event("toggle")); });
     expect(pending).toHaveLength(1);
     await act(async () => { pending[0].finish(checked(["advanced/top_p"])); });
     expect(origin()).toBe("Override source: preset “Personal”");

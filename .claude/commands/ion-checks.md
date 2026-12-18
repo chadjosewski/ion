@@ -1,9 +1,9 @@
 ---
-description: Verify an Ion desktop change before calling it done, committing or closing a milestone
+description: Verify an ion desktop change before calling it done, committing or closing a milestone
 argument-hint: "[full]"
 ---
 
-Run the Ion checks on the current branch and report the result as a table. Fix nothing unless I ask. These checks cover `desktop/` only, not the legacy shell TUIs.
+Run the ion checks on the current branch and report the result as a table. Fix nothing unless I ask. These checks cover `desktop/` only, not the legacy shell TUIs.
 
 Mode: `$ARGUMENTS` (empty means quick).
 

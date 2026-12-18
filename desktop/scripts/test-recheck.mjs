@@ -48,7 +48,7 @@ assert.deepEqual(calls.map((c) => c.command), ["launch_recheck", "get_launch_pol
 assert.ok(RECHECK_INTERVAL_MS >= 3000 && RECHECK_INTERVAL_MS <= 10000, "a bounded interval of a few seconds");
 assert.ok(HARDWARE_INTERVAL_MS >= RECHECK_INTERVAL_MS);
 
-{ // Free Ion: the first answer says there is nothing to poll, so it asks once and never again.
+{ // Free ion: the first answer says there is nothing to poll, so it asks once and never again.
   const timers = fakeTimers(); const keys = []; let asks = 0;
   const poller = createRecheckPoller(async () => { asks++; return { key: "", poll: false }; }, (k) => keys.push(k), 5000, timers);
   poller.start(); await settle();

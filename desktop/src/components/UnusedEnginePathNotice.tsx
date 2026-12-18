@@ -1,3 +1,5 @@
+import { FullText } from "./ui/FullText";
+
 /** The engine path settings.json holds where paths.json sets another, or none.
  *  paths.json stays authoritative: nothing changes until the user chooses
  *  Use this path, which saves the Paths form with it, or confirms
@@ -28,23 +30,26 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
     return (
       <>
         {note && <div className="text-[11px] text-cyan-300" role="status">{note}</div>}
-        {forgetError && <div className="text-[11px] text-rose-400" role="alert">{forgetError}</div>}
+        {forgetError && <div className="text-[11px] text-rose-400" role="alert"><FullText lines={2} text={forgetError} /></div>}
       </>
     );
   }
   return (
     <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2" role="status">
-      <div className="break-words">
-        The settings file holds the engine path <span className="mono break-all">{stored}</span>, which is not in use:
+      {/* Two paths of any length: held to two lines, the whole sentence on focus. */}
+      <FullText lines={2} className="wrap-anywhere"
+        text={`The settings file holds the engine path ${stored}, which is not in use: the paths file sets ${inEffect ?? "none, so ion detects the binary"}.`}>
+        The settings file holds the engine path <span className="mono">{stored}</span>, which is not in use:
         the paths file sets {inEffect
-          ? <span className="mono break-all">{inEffect}</span>
-          : "none, so Ion detects the binary"}.
-      </div>
+          ? <span className="mono">{inEffect}</span>
+          : "none, so ion detects the binary"}.
+      </FullText>
       {confirmingForget ? (
         <div className="mt-2 text-orange-300">
-          <div className="break-words">
-            Remove <span className="mono break-all">{stored}</span> from the settings file? The paths file and presets are not changed.
-          </div>
+          <FullText lines={2} className="wrap-anywhere"
+            text={`Remove ${stored} from the settings file? The paths file and presets are not changed.`}>
+            Remove <span className="mono">{stored}</span> from the settings file? The paths file and presets are not changed.
+          </FullText>
           <div className="flex items-center gap-3 mt-2">
             <button type="button" onClick={onConfirmForget} disabled={disabled}
               className="px-3 py-1.5 text-xs font-semibold text-zinc-950 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:bg-zinc-800 disabled:text-zinc-500">
@@ -69,7 +74,8 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
           <span className="text-zinc-500">Use this path saves the whole Paths form with this engine path.</span>
         </div>
       )}
-      {forgetError && <div className="mt-2 text-rose-400" role="alert">{forgetError}</div>}
+      {/* A message of any length: held to two lines, the whole message on focus. */}
+      {forgetError && <div className="mt-2 text-rose-400" role="alert"><FullText lines={2} text={forgetError} /></div>}
     </div>
   );
 }

@@ -36,12 +36,6 @@ async function renderFields(caps: AdvancedCapabilities, initial?: AdvancedOption
     </>;
   }
   await act(async () => root.render(<Form />));
-  expect(get).not.toHaveBeenCalled();
-  const details = container.querySelector("details")!;
-  await act(async () => {
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
-  });
   expect(get).toHaveBeenCalledTimes(1);
   return changed;
 }
@@ -116,7 +110,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(25);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(27);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -191,19 +185,56 @@ it("keeps unavailable penalty and cache controls disabled with their saved overr
 
 it("preserves exact stop strings while adding, removing and resetting overrides", async () => {
   const changed = await renderFields({ stop_strings: [], temperature: [] }, { temperature: 0.5, stop_strings: [" first "] });
-  const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(element => element.textContent === label)!;
+  const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Stop string shown"]')!;
+  expect([...picker().options].map(option => option.textContent)).toEqual(["String 1 of 1"]);
   await act(async () => button("Add stop string").click());
+  // Add shows the new string: one editor at a time, the picker names which.
+  expect(container.querySelectorAll("textarea")).toHaveLength(1);
+  expect([...picker().options].map(option => option.textContent)).toEqual(["String 1 of 2", "String 2 of 2"]);
   const second = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Stop string 2"]')!;
   await act(async () => {
     second.value = " line 1\nline 2 ";
     second.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" first ", " line 1\nline 2 "] });
-  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.click());
+  await act(async () => {
+    picker().value = "0";
+    picker().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Stop string 1"]')!.value).toBe(" first ");
+  await act(async () => button("Remove stop string 1").click());
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" line 1\nline 2 "] });
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Reset Stop strings override"]')!.click());
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5 });
+});
+
+it("keeps the stop strings' row the same for any number of strings", async () => {
+  const shape = () => {
+    const row = container.querySelector("#advanced-stop_strings")!.closest("[data-field-row]")!;
+    return [...row.querySelectorAll("textarea,select,button")].map(element => element.tagName);
+  };
+  await renderFields({ stop_strings: [] }, {});
+  const none = shape();
+  expect(container.querySelector<HTMLSelectElement>('select[aria-label="Stop string shown"]')!.disabled).toBe(true);
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.disabled).toBe(true);
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+  root = createRoot(container);
+  const many = Array.from({ length: 12 }, (_, index) => `stop ${index}\nsecond line`);
+  const changed = await renderFields({ stop_strings: [] }, { stop_strings: many });
+  expect(shape()).toEqual(none);
+  expect(container.querySelectorAll("textarea")).toHaveLength(1);
+  expect(container.querySelector("textarea")!.getAttribute("rows")).toBe("1");
+  expect(container.querySelector<HTMLSelectElement>('select[aria-label="Stop string shown"]')!.options).toHaveLength(12);
+  // Removing the last string leaves an empty list, as before.
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+  root = createRoot(container);
+  const last = await renderFields({ stop_strings: [] }, { stop_strings: ["only"] });
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.click());
+  expect(last).toHaveBeenLastCalledWith({ stop_strings: [] });
+  expect(changed).not.toHaveBeenCalled();
 });
 
 it("keeps unified cache inheritance distinct from explicit off and resets only that override", async () => {
@@ -249,9 +280,9 @@ it("offers only advertised split modes and preserves/reset their override", asyn
   await edit("split_mode", "tensor");
   expect(changed).toHaveBeenLastCalledWith({ split_mode: "tensor" });
   expect(select.value).toBe("tensor");
-  expect(select.parentElement!.textContent).toContain("machine dependent");
-  expect(select.parentElement!.textContent).toContain("Override source: this launch");
-  expect(select.parentElement!.textContent).toContain("does not establish that the model fits");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("machine dependent");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("Override source: this launch");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("does not establish that the model fits");
   expect(select.closest("fieldset")!.querySelector("legend")!.textContent).toContain("needs restart");
   await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Reset Split mode override"]')!.click(); });
   expect(changed).toHaveBeenLastCalledWith(null);
@@ -264,9 +295,9 @@ it("offers CPU MoE inheritance or enable only, and resets without emitting false
   expect([...select.options].map(option => option.value)).toEqual(["", "true"]);
   await edit("cpu_moe", "true");
   expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true });
-  expect(select.parentElement!.textContent).toContain("Override source: this launch");
-  expect(select.parentElement!.textContent).toContain("machine dependent");
-  expect(select.parentElement!.textContent).toContain("does not force GPU placement");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("Override source: this launch");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("machine dependent");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("does not force GPU placement");
   await edit("cpu_moe", "");
   expect(changed).toHaveBeenLastCalledWith(null);
   await edit("cpu_moe", "true");
@@ -283,7 +314,7 @@ it("keeps unsupported placement controls visible and preserves unavailable saved
   const cpu = container.querySelector<HTMLInputElement>("#advanced-cpu_moe")!;
   expect(cpu.disabled).toBe(true);
   expect(cpu.value).toBe("On");
-  expect(cpu.parentElement!.textContent).toContain("does not advertise support");
+  expect(cpu.closest("[data-field-row]")!.textContent).toContain("does not advertise support");
 });
 
 
@@ -294,10 +325,10 @@ it("keeps first-N CPU expert placement within 0..512 and distinguishes zero from
   await edit("n_cpu_moe", "0");
   expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true, n_cpu_moe: 0 });
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
-  expect(input.parentElement!.textContent).toContain("zero does not undo inherited CPU placement");
-  expect(input.parentElement!.textContent).toContain("N counts model layers, not MoE layers");
-  expect(input.parentElement!.textContent).toContain("Override source: this launch");
-  expect(input.parentElement!.textContent).toContain("machine dependent");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("zero does not undo inherited CPU placement");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("N counts model layers, not MoE layers");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("Override source: this launch");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("machine dependent");
   expect(input.closest("fieldset")!.querySelector("legend")!.textContent).toContain("needs restart");
   await edit("n_cpu_moe", "512");
   expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true, n_cpu_moe: 512 });
@@ -318,7 +349,7 @@ it("retains an unavailable saved first-N override with a build qualification exp
   const input = container.querySelector<HTMLInputElement>("#advanced-n_cpu_moe")!;
   expect(input.disabled).toBe(true);
   expect(input.value).toBe("0");
-  expect(input.parentElement!.textContent).toContain("support or build qualification has not been established");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("support or build qualification has not been established");
   expect(changed).not.toHaveBeenCalled();
 });
 

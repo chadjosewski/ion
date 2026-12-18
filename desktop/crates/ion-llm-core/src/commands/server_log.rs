@@ -1,4 +1,4 @@
-//! The server log Ion's backend keeps, so a window opened mid-run, or
+//! The server log ion's backend keeps, so a window opened mid-run, or
 //! reopened, shows recent lines, and the pop-out log window.
 
 use std::collections::VecDeque;
@@ -20,7 +20,7 @@ const MAIN_WINDOW: &str = "main";
 const LOG_WINDOW_SIZE: (f64, f64) = (900.0, 600.0);
 pub const LOG_WINDOW_MIN: (f64, f64) = (480.0, 320.0);
 
-/// The last `LOG_CAPACITY` log lines, engine output and Ion's own `[ion]`
+/// The last `LOG_CAPACITY` log lines, engine output and ion's own `[ion]`
 /// lines alike, oldest first.
 #[derive(Default)]
 pub struct LogBuffer {
@@ -73,13 +73,13 @@ impl LogBuffer {
     }
 }
 
-/// Records `e` in Ion's log buffer, then sends it, with its number, through `sink` as `server://log`.
+/// Records `e` in ion's log buffer, then sends it, with its number, through `sink` as `server://log`.
 pub(crate) fn push(log: &LogBuffer, sink: &dyn EventSink, e: LogEvent) {
     let e = log.push(e);
     sink.emit(IonEvent::ServerLog(e));
 }
 
-/// Ion's own lifecycle line for server `id`: `[ion] <message>` on stdout.
+/// ion's own lifecycle line for server `id`: `[ion] <message>` on stdout.
 pub(crate) fn ion_event(id: u64, message: &str) -> LogEvent {
     LogEvent {
         id: Some(id),
@@ -95,7 +95,7 @@ pub fn log_window_size(remembered: Option<(f64, f64)>) -> (f64, f64) {
     remembered.unwrap_or(LOG_WINDOW_SIZE)
 }
 
-/// The lines Ion's backend keeps, oldest first.
+/// The lines ion's backend keeps, oldest first.
 pub async fn server_log(state: AppState) -> IonResult<Vec<LogEvent>> {
     Ok(state.log.snapshot())
 }

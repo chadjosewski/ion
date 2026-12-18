@@ -12,7 +12,7 @@ targets = [
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# Ion's own crates are covered by LICENSE, not by these notices.
+# ion's own crates are covered by LICENSE, not by these notices.
 private = { ignore = true }
 
 # Every license id the shipped graph carries, so that each one gets a notice.

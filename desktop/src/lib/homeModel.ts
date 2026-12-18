@@ -12,6 +12,26 @@ import type {
 import { serverDisplay } from "../store/appStore";
 import { badgeLabel } from "./extensionControls";
 import { presetConfig } from "./launchPolicy";
+import { withPresetKey } from "./unsaved";
+
+/** The last part of a model path, on either separator. */
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
+/** The name `Set as auto-start default` gives the preset it makes from a model row: the model
+ *  file's name without `.gguf` (an MLX model is a folder, whose name keeps its dots). */
+export function autoStartName(modelPath: string): string {
+  return `${fileName(modelPath).replace(/\.gguf$/i, "")} · auto-start`;
+}
+
+/** The model's own auto-start preset: the first preset named `autoStartName(modelPath)` that loads
+ *  that model file. Set as auto-start default writes over it, and a model row whose own preset is
+ *  the default already offers no Set as auto-start default. */
+export function ownAutoStartPreset(presets: Preset[], modelPath: string): Preset | undefined {
+  const name = autoStartName(modelPath);
+  return presets.find((p) => p.name === name && p.model_path === modelPath);
+}
 
 /** One line of Home's model list: a model, or a saved setup listed under its model. */
 export interface HomeRow {
@@ -22,14 +42,19 @@ export interface HomeRow {
   preset: Preset | null;
   /** What a check or a Start of this row launches. */
   config: ServerConfig;
-  /** The setup is the sign-in default. */
+  /** The setup is the auto-start default. */
   isDefault: boolean;
 }
 
 /** What Home's top card shows: a running server, a configuration Start would launch, or nothing. */
 export type TopCard =
-  | { kind: "running"; owner: "managed" | "sign_in" | "autostart" | "external"; rowId: string | null }
-  | { kind: "config"; rowId: string; config: ServerConfig; label: "Last used" | "Sign-in default" | "Selected"; setupName: string | null }
+  | {
+      kind: "running"; owner: "managed" | "sign_in" | "autostart" | "external"; rowId: string | null;
+      /** The running row's configuration and preset name, which Home gives the card so its tabs
+       *  can edit them; `topCard` leaves them out. */
+      config?: ServerConfig; setupName?: string | null;
+    }
+  | { kind: "config"; rowId: string; config: ServerConfig; label: "Last used" | "Auto-start default" | "Selected"; setupName: string | null }
   | { kind: "empty" };
 
 /** Why a setup's model has no row of its own when no model file is there at all. */
@@ -95,10 +120,13 @@ function sameConfig(a: ServerConfig, b: ServerConfig): boolean {
   return sameValue(launchConfig(a.model_path, a.host, a.port, a), launchConfig(b.model_path, b.host, b.port, b));
 }
 
-/** The row Ion's own running server was started from: the setup last started when its row
- *  matches the running configuration, else the first row that does. */
+/** The row ion's own running server was started from: the setup its launch names, which a save
+ *  to that setup since does not change; else the setup last started when its row matches the
+ *  running configuration, else the first row that does. */
 function runningRow(rows: HomeRow[], store: PresetStore, config: ServerConfig | null): string | null {
   if (!config) return null;
+  const launched = config.preset_id ? `setup:${config.preset_id}` : null;
+  if (launched && rows.some((r) => r.id === launched)) return launched;
   const matching = rows.filter((r) => sameConfig(r.config, config));
   const lastSetup = store.last_used?.preset_id ? `setup:${store.last_used.preset_id}` : null;
   return (matching.find((r) => r.id === lastSetup) ?? matching[0])?.id ?? null;
@@ -120,14 +148,15 @@ function runningCard(rows: HomeRow[], store: PresetStore, server: ServerState, s
   return null;
 }
 
-function configCard(row: HomeRow, label: "Last used" | "Sign-in default" | "Selected", config = row.config): TopCard {
+function configCard(row: HomeRow, label: "Last used" | "Auto-start default" | "Selected", config = row.config): TopCard {
   return { kind: "config", rowId: row.id, config, label, setupName: row.preset?.name ?? null };
 }
 
 /** What the top card shows. A selected row comes first unless it is the running server's row
  *  (while a server runs it is the switch candidate), then a running server, then the last
- *  started configuration while its model is listed, the sign-in default, the first model. The
- *  fallbacks skip a model file that is missing or incomplete, which no Start can load. */
+ *  started configuration while its model is listed, the auto-start default, the first model. The
+ *  fallbacks skip a model file that is missing or incomplete, which no Start can load. `posix`:
+ *  the launch splits Extra arguments as a POSIX shell does (Linux, macOS), not as on Windows. */
 export function topCard(
   rows: HomeRow[],
   store: PresetStore,
@@ -136,6 +165,7 @@ export function topCard(
   selected: string | null,
   signIn: SignInServer | null = null,
   editingPreset = false,
+  posix = true,
 ): TopCard {
   const running = runningCard(rows, store, server, status, signIn);
   const chosen = selected === null ? undefined : rows.find((r) => r.id === selected);
@@ -148,22 +178,26 @@ export function topCard(
     const setup = last.preset_id ? rows.find((r) => r.id === `setup:${last.preset_id}`) : undefined;
     const c = last.config;
     const config = launchConfig(c.model_path, c.host, c.port, c);
-    if (setup?.preset) config.preset_id = setup.preset.id;
+    if (setup?.preset) {
+      config.preset_id = setup.preset.id;
+      // The record lost any key the preset's Extra arguments hold; the card has it back.
+      config.extra_args = withPresetKey(setup.preset.extra_args, config.extra_args, posix);
+    }
     return configCard(setup ?? lastModel, "Last used", config);
   }
   const defaultRow = store.default_id ? rows.find((r) => r.id === `setup:${store.default_id}` && !r.model.incomplete) : undefined;
-  if (defaultRow) return configCard(defaultRow, "Sign-in default");
+  if (defaultRow) return configCard(defaultRow, "Auto-start default");
   const first = rows.find((r) => r.kind === "model" && !r.model.incomplete);
   return first ? configCard(first, "Selected") : { kind: "empty" };
 }
 
-/** Whether Ion's own server slot holds a server. */
+/** Whether ion's own server slot holds a server. */
 export function slotHasServer(server: ServerState): boolean {
   return server.phase !== "stopped";
 }
 
-/** The server a Start on another configuration replaces: Ion's own slot server first, then the
- *  sign-in task's server Ion recognises; null when there is none Home can switch from. */
+/** The server a Start on another configuration replaces: ion's own slot server first, then the
+ *  sign-in task's server ion recognises; null when there is none Home can switch from. */
 export function switchTarget(server: ServerState, signIn: SignInServer | null): "managed" | "sign_in" | null {
   if (slotHasServer(server)) return "managed";
   return signIn ? "sign_in" : null;

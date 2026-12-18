@@ -1,6 +1,6 @@
 //! Resolved launches. An engine resolves a launch into its program, its
 //! arguments grouped by where each came from, and its environment;
-//! `assemble` turns that into the command Ion runs and the effective-launch
+//! `assemble` turns that into the command ion runs and the effective-launch
 //! record, which holds no secret value.
 
 use std::ffi::OsString;
@@ -16,7 +16,7 @@ use crate::launch_policy::{
 
 /// What a llama-server router sets for its children: the port's presence
 /// makes llama-server run as a router child, and the role picks the child's
-/// job (llama.cpp tools/server/server-common.h). Ion removes both.
+/// job (llama.cpp tools/server/server-common.h). ion removes both.
 pub(crate) const ROUTER_CHILD_VARS: [&str; 2] =
     ["LLAMA_SERVER_ROUTER_PORT", "LLAMA_SERVER_CHILD_ROLE"];
 
@@ -79,7 +79,7 @@ impl EnvChange {
 pub(crate) enum KeyPlan {
     /// The arguments carry their own key, or the engine takes none.
     None,
-    /// `--api-key-file` with Ion's engine key goes after every other argument.
+    /// `--api-key-file` with ion's engine key goes after every other argument.
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     // only llama-server takes it
     Inject(PathBuf),
@@ -97,7 +97,7 @@ pub(crate) struct Resolved {
     pub(crate) groups: Vec<ArgGroup>,
     /// Where the first Extra-arguments group is, or would be.
     pub(crate) extra_at: usize,
-    /// What Ion sets and removes in the engine's environment.
+    /// What ion sets and removes in the engine's environment.
     pub(crate) env: Vec<EnvChange>,
     /// The parent's variables the engine reads (`inherited_env`).
     pub(crate) inherited: Vec<(String, String)>,
@@ -107,7 +107,7 @@ pub(crate) struct Resolved {
     pub(crate) notes: Vec<String>,
     pub(crate) key: KeyPlan,
     pub(crate) hide_console: bool,
-    /// The program's option grammar, when Ion read its `--help` and found
+    /// The program's option grammar, when ion read its `--help` and found
     /// one (llama-server only).
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
     /// What `assemble_with` checks proposals against.
@@ -122,12 +122,12 @@ pub(crate) enum ProposalRule {
     /// The llama-server's option grammar, read from its `--help`.
     #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server's resolve uses it
     Grammar,
-    /// The MLX options Ion accepts (`mlx_options`).
+    /// The MLX options ion accepts (`mlx_options`).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX's resolve uses it
     Mlx,
 }
 
-/// A launch advisor's proposal as Ion applies it, with the extension that
+/// A launch advisor's proposal as ion applies it, with the extension that
 /// made it and the surface version that extension declared.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AppliedProposal {
@@ -142,7 +142,7 @@ pub(crate) struct AppliedProposal {
 /// its llama-server.
 pub(crate) const NO_OPTION_LIST: &str = "this llama-server's option list is unavailable";
 
-/// A proposal Ion cannot apply, and why.
+/// A proposal ion cannot apply, and why.
 #[derive(Debug)]
 pub(crate) struct ProposalError {
     pub(crate) extension_id: String,
@@ -159,7 +159,7 @@ pub(crate) struct PreparedLaunch {
     /// The program's option grammar from `Resolved`, for checking the
     /// command's arguments (`net::validate_prepared_command`).
     pub(crate) grammar: Option<Arc<OptionGrammar>>,
-    /// For each proposal `assemble_with` applied, in order, the Ion-default
+    /// For each proposal `assemble_with` applied, in order, the ion-default
     /// words it replaced, redacted as the record shows them; empty for a
     /// proposal that replaced nothing, and for `assemble`.
     pub(crate) replaced: Vec<Vec<String>>,
@@ -174,7 +174,7 @@ const OPTION_FIELDS: [(&str, &str); 3] = [
 ];
 
 /// The launch field (`ctx_size`, `n_gpu_layers` or `threads`) that `option`
-/// sets in `resolved`'s engine, under any of the option's names when Ion
+/// sets in `resolved`'s engine, under any of the option's names when ion
 /// read the engine's option grammar, else by its long name alone. MLX takes
 /// these fields from no option.
 pub(crate) fn option_field(resolved: &Resolved, option: &str) -> Option<&'static str> {
@@ -212,7 +212,7 @@ pub(crate) fn note_line(note: &str) -> String {
 
 /// The command `resolved` describes, and its record: each group's `shown`
 /// words (else its words) with secret values redacted, the engine key as an
-/// Ion group, the variables Ion sets or removes, then the inherited ones,
+/// ion group, the variables ion sets or removes, then the inherited ones,
 /// and the config.ini files.
 pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
     let mut command = tokio::process::Command::new(&resolved.program);
@@ -294,7 +294,7 @@ pub(crate) fn assemble(resolved: &Resolved) -> PreparedLaunch {
 /// `assemble` with each proposal inserted, in order, before the Extra
 /// arguments as its own `Extension` group, noted with its extension and
 /// reason; or why the first proposal that cannot be applied cannot. A
-/// proposal that replaces Ion defaults (`check_proposal`) removes their
+/// proposal that replaces ion defaults (`check_proposal`) removes their
 /// groups, and its note names the words it replaces.
 pub(crate) fn assemble_with(
     resolved: &Resolved,
@@ -316,7 +316,7 @@ pub(crate) fn assemble_with(
             let group = with.groups.remove(index);
             replaces.splice(0..0, group.words.iter().map(|word| redacted_word(word)));
             note.push_str(&format!(
-                " (replaces Ion default {})",
+                " (replaces ion default {})",
                 group.words.join(" ")
             ));
             if index < at {
@@ -348,7 +348,7 @@ pub(crate) fn assemble_with(
 
 /// Why `proposal` cannot join `resolved`'s arguments, checked in this order:
 /// the llama-server's option list is missing; the engine does not take the
-/// option; Ion manages it; the arguments already set it, under any of its
+/// option; ion manages it; the arguments already set it, under any of its
 /// names (MLX: the exact name or `name=`); llama-server would also read it
 /// from an inherited variable, whose value the command line would override:
 /// its own, or for a `LLAMA_ARG_<X>` variable also `LLAMA_ARG_NO_<X>`, which
@@ -357,7 +357,7 @@ pub(crate) fn assemble_with(
 ///
 /// An option the arguments already set is allowed only for an advisor that
 /// declares surface version 3 or later, and only when every group setting it
-/// is an Ion default that holds just that option and its values. Those
+/// is an ion default that holds just that option and its values. Those
 /// groups' indices are the `Ok` value, for `assemble_with` to replace; for
 /// any other proposal it is empty.
 fn check_proposal(
@@ -382,7 +382,7 @@ fn check_proposal(
                 .lookup(option)
                 .ok_or("not an option of this engine")?;
             if spec.names.iter().any(|name| ion_manages(name)) {
-                return Err("managed by Ion");
+                return Err("managed by ion");
             }
             // llama.cpp advertises its old and new load-mode controls on separate rows.
             if spec
@@ -417,7 +417,7 @@ fn check_proposal(
         }
         ProposalRule::Mlx => {
             if ion_manages(option) {
-                return Err("managed by Ion");
+                return Err("managed by ion");
             }
             let arity = mlx_options::arity(option).ok_or("not an option of this engine")?;
             let sets = |word: &str| {
@@ -438,7 +438,7 @@ fn check_proposal(
 
 /// `setting`, the groups that set the proposed option, when the proposal may
 /// replace them: none do, or the advisor declares a surface version that
-/// replaces Ion defaults and each is an Ion default holding only the option
+/// replaces ion defaults and each is an ion default holding only the option
 /// (`sets` its first word) and its `arity` values, or one `option=value`
 /// word. Otherwise the option is already set by this launch.
 fn replaceable(
@@ -473,7 +473,7 @@ fn replaceable(
 }
 
 /// The launch `view` describes, taken from its record, grammar and engine,
-/// for previewing proposals on a view Ion did not assemble itself: each
+/// for previewing proposals on a view ion did not assemble itself: each
 /// recorded argument group as a group (the engine key among them), with the
 /// Extra arguments found by their sources, and the recorded variables.
 pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Resolved {
@@ -494,7 +494,7 @@ pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Res
             Provenance::ExtraArgsSettings | Provenance::ExtraArgsLaunch
         )
     };
-    // Ion's engine key follows every other group, Extra arguments included.
+    // ion's engine key follows every other group, Extra arguments included.
     let key = |group: &ArgGroup| {
         group.provenance == Provenance::Ion && group.note.as_deref() == Some("engine key")
     };
@@ -552,7 +552,7 @@ pub(crate) fn resolved_from_view(view: &crate::launch_policy::LaunchView) -> Res
     }
 }
 
-/// Whether Ion sets `option` itself: the model, host and port
+/// Whether ion sets `option` itself: the model, host and port
 /// (`arguments::managed_flag`, which covers MLX's `--model`, `--host` and
 /// `--port`) and the engine key.
 fn ion_manages(option: &str) -> bool {
@@ -628,7 +628,7 @@ fn glued_secret<'a>(word: &'a str, known: &dyn Fn(&str) -> bool) -> Option<&'a s
 }
 
 /// Whether `word` names an option of `resolved`'s engine exactly: a key
-/// option, or an option in the binary's option grammar when Ion read one.
+/// option, or an option in the binary's option grammar when ion read one.
 fn known_option(resolved: &Resolved, word: &str) -> bool {
     key_option(word)
         || resolved
@@ -760,7 +760,7 @@ fn shown_value(name: &str, value: &str) -> String {
 /// The parent's variables `engine` reads, sorted by name: for llama.cpp
 /// `LLAMA_ARG_*`, `GGML_*`, `HF_*`, `LLAMA_API_KEY`, `CUDA_VISIBLE_DEVICES`
 /// `HIP_VISIBLE_DEVICES` and `MTMD_BACKEND_DEVICE`; for MLX `HF_*` and
-/// `MLX_*`. Never the router-child variables, which Ion removes. On Windows,
+/// `MLX_*`. Never the router-child variables, which ion removes. On Windows,
 /// names are matched and recorded in uppercase, so their spelling does not
 /// change the launch fingerprint or hide an existing value from a proposal.
 pub(crate) fn inherited_env(
@@ -837,7 +837,7 @@ pub(crate) fn llama_config_candidates(
     }
 }
 
-/// A server-log note for each router-child variable that is set; Ion
+/// A server-log note for each router-child variable that is set; ion
 /// removes them from every llama-server it starts.
 #[cfg_attr(target_os = "macos", allow(dead_code))] // only llama-server reads them
 pub(crate) fn router_child_notes(var: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
@@ -1212,10 +1212,10 @@ mod tests {
             record.log_lines(),
             [
                 "Launch: /opt/engine/llama-server (set in Settings)",
-                "Arguments from Ion: --model /m/x.gguf --host 127.0.0.1 --port 8080",
+                "Arguments from ion: --model /m/x.gguf --host 127.0.0.1 --port 8080",
                 "Arguments from Settings: --ctx-size 32768 --api-key",
                 r#"Arguments from Extra arguments: [redacted] --alias "two words" --chat-template "a\nb""#,
-                "Arguments from Ion: --api-key-file /data/engine.key (engine key)",
+                "Arguments from ion: --api-key-file /data/engine.key (engine key)",
                 "Environment: set AMD_VULKAN_ICD=RADV",
                 "Environment: removed LLAMA_SERVER_ROUTER_PORT",
                 "Environment: inherited HF_TOKEN=[redacted]",
@@ -1281,8 +1281,8 @@ mod tests {
             ("-c", vec!["4096"], "already set"),
             ("--ctx_size", vec!["4096"], "already set"),
             ("--alias", vec!["y"], "already set"),
-            ("--port", vec!["1"], "managed by Ion"),
-            ("--api-key-file", vec!["k"], "managed by Ion"),
+            ("--port", vec!["1"], "managed by ion"),
+            ("--api-key-file", vec!["k"], "managed by ion"),
             ("--not-an-option", vec![], "not an option"),
             ("--parallel", vec![], "wrong number of values"),
         ] {
@@ -1413,7 +1413,7 @@ mod tests {
             );
             assert!(
                 !words.iter().any(|w| w == "8192"),
-                "the Ion default is gone"
+                "the ion default is gone"
             );
             let sources: Vec<_> = launch.record.args.iter().map(|g| g.provenance).collect();
             assert_eq!(
@@ -1428,7 +1428,7 @@ mod tests {
             );
             assert_eq!(
                 launch.record.args[1].note.as_deref(),
-                Some("example.advisor: example (replaces Ion default --ctx-size 8192)")
+                Some("example.advisor: example (replaces ion default --ctx-size 8192)")
             );
             assert_eq!(
                 launch.record.args[2].note.as_deref(),
@@ -1478,7 +1478,7 @@ mod tests {
                 );
             }
         }
-        // An Ion default that another source also sets, or an inherited
+        // An ion default that another source also sets, or an inherited
         // variable would set, stays the user's value.
         let mut also_extra = context_from(Provenance::IonDefault);
         also_extra.groups[2]
@@ -1940,13 +1940,13 @@ mod tests {
                 < words.iter().position(|w| w == "--temp")
         );
         assert_eq!(launch.record.args[2].provenance, Provenance::Extension);
-        // MLX's option table leaves out the options Ion manages, so those
+        // MLX's option table leaves out the options ion manages, so those
         // are not options of this engine.
         for (option, values, why) in [
             ("--temp", vec!["0.5"], "already set by this launch"),
             ("--top-p", vec!["0.5"], "already set by this launch"),
-            ("--port", vec!["1"], "managed by Ion"),
-            ("--model", vec!["m"], "managed by Ion"),
+            ("--port", vec!["1"], "managed by ion"),
+            ("--model", vec!["m"], "managed by ion"),
             ("--not-an-option", vec![], "not an option of this engine"),
             ("--trust-remote-code", vec!["1"], "wrong number of values"),
             ("--max-tokens", vec![], "wrong number of values"),
@@ -1974,7 +1974,7 @@ mod tests {
         for option in ["--api-key", "--api_key", "--api-key-file"] {
             assert_eq!(
                 assemble_with(&r, &[p(option)]).unwrap_err().why,
-                "managed by Ion",
+                "managed by ion",
                 "{option}"
             );
         }

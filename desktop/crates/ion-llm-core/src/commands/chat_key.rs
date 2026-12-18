@@ -1,4 +1,4 @@
-//! **Copy API key** on Home's running card: the backend puts Ion's own engine
+//! **Copy API key** on Home's running card: the backend puts ion's own engine
 //! key on the system clipboard, for the chat page's key prompt. The key never
 //! crosses IPC: the webview gets only a status, and has no clipboard
 //! permission of its own.
@@ -12,12 +12,12 @@ use crate::{AppState, IonError, IonResult};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum CopyKeyStatus {
-    /// Ion's own engine key is on the clipboard.
+    /// ion's own engine key is on the clipboard.
     Copied,
-    /// The launch passes its own API key option, so Ion's key is not the
+    /// The launch passes its own API key option, so ion's key is not the
     /// one the engine checks; nothing was copied.
     OwnKey,
-    /// Ion has no engine key file yet; nothing was copied.
+    /// ion has no engine key file yet; nothing was copied.
     NoKey,
 }
 
@@ -53,8 +53,8 @@ fn passes_own_key(settings_extra: Option<&str>, launch: Option<&ServerConfig>) -
     }
 }
 
-/// The configuration of the server Home shows as running: Ion's own
-/// (`managed`), or else the preset Ion's sign-in task is bound to, which is
+/// The configuration of the server Home shows as running: ion's own
+/// (`managed`), or else the preset ion's sign-in task is bound to, which is
 /// the preset that task launches.
 #[cfg(any(windows, target_os = "linux"))]
 fn running_launch(
@@ -79,7 +79,7 @@ fn running_launch(
 type ReadKey = fn(&DataRoot) -> IonResult<Option<String>>;
 
 /// `(own_key, read)` for the running server: whether its launch passes its own
-/// key option, and how Ion's key file is read.
+/// key option, and how ion's key file is read.
 #[cfg(any(windows, target_os = "linux"))]
 fn key_source(root: &DataRoot, managed: Option<ServerConfig>) -> IonResult<(bool, ReadKey)> {
     let settings = crate::commands::settings::get_settings_sync(root)?;
@@ -97,8 +97,8 @@ fn key_source(_root: &DataRoot, _managed: Option<ServerConfig>) -> IonResult<(bo
     Ok((false, no_key))
 }
 
-/// Hands Ion's own engine key to `write` (the desktop's clipboard writer),
-/// unless the running launch passes its own key option or Ion has no key
+/// Hands ion's own engine key to `write` (the desktop's clipboard writer),
+/// unless the running launch passes its own key option or ion has no key
 /// file yet, and returns only what it did, never the key.
 pub async fn copy_engine_key(
     state: AppState,
@@ -176,12 +176,12 @@ mod tests {
             || Ok(Some("synthetic-key-0123".into())),
             false,
             |_| {
-                Err(IonError::internal("Ion could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
+                Err(IonError::internal("ion could not use the clipboard. Check clipboard access and try Copy API key again.".into()))
             },
         );
         assert_eq!(
             failed.unwrap_err().detail(),
-            "Ion could not use the clipboard. Check clipboard access and try Copy API key again."
+            "ion could not use the clipboard. Check clipboard access and try Copy API key again."
         );
     }
 

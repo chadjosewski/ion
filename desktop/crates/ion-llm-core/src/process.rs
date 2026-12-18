@@ -33,11 +33,11 @@ fn not_created(error: std::io::Error) -> std::io::Error {
 }
 
 const MLX_BOOTSTRAP: &str = include_str!("process/macos_parent_watch.py");
-/// The exact bootstrap Ion v0.1.0 ran (`runpy.run_module("mlx_lm.server")`).
+/// The exact bootstrap ion v0.1.0 ran (`runpy.run_module("mlx_lm.server")`).
 /// An engine it started, from an older launcher or app, can outlive an upgrade.
 pub(crate) const MLX_BOOTSTRAP_V0_1_0: &str = include_str!("process/macos_parent_watch_v0_1_0.py");
 
-/// Model deletion also protects MLX launched by Ion's same-process bootstrap.
+/// Model deletion also protects MLX launched by ion's same-process bootstrap.
 /// Match the real argument shape, never a substring in arbitrary Python code.
 pub(crate) fn is_mlx_bootstrap(cmd: &[String]) -> bool {
     let offset = usize::from(cmd.first().is_some_and(|arg| arg != "-u"));
@@ -237,7 +237,7 @@ pub(crate) mod windows {
     impl Job {
         fn new() -> io::Result<Self> {
             // An unnamed job with null security attributes has a non-inheritable
-            // handle. Ion owns the only handle; child processes never receive it.
+            // handle. ion owns the only handle; child processes never receive it.
             let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if handle.is_null() {
                 return Err(os_error("CreateJobObjectW"));
@@ -304,8 +304,8 @@ pub(crate) mod windows {
         Ok(slot.get_or_init(|| job))
     }
 
-    /// The OS closes the static job handle even when Ion is force-killed or
-    /// aborts without running Rust destructors. Never assign Ion itself.
+    /// The OS closes the static job handle even when ion is force-killed or
+    /// aborts without running Rust destructors. Never assign ion itself.
     pub(super) async fn spawn_engine(cmd: Command) -> io::Result<Child> {
         let mut failed = FAILED_ENGINE.lock().await;
         ensure_cleanup_finished(&mut failed)?;
@@ -799,10 +799,10 @@ pub(crate) mod windows {
     }
 }
 
-/// Linux: the server gets PR_SET_PDEATHSIG, so it also dies when Ion dies
+/// Linux: the server gets PR_SET_PDEATHSIG, so it also dies when ion dies
 /// without running its exit handler (crash, panic=abort, kill -9). prctl(2)
 /// sends that signal when the *thread* that forked the child exits, so every
-/// server is forked on one thread that lives as long as Ion, never on a tokio
+/// server is forked on one thread that lives as long as ion, never on a tokio
 /// worker or blocking-pool thread, which can exit while the server runs.
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_spawner {
@@ -864,7 +864,7 @@ pub(crate) mod linux_spawner {
                 if prctl(PR_SET_PDEATHSIG, 9 as c_ulong) != 0 {
                     return Err(io::Error::last_os_error());
                 }
-                // Ion died before prctl took effect: no signal will come.
+                // ion died before prctl took effect: no signal will come.
                 if getppid() != parent {
                     return Err(io::Error::from_raw_os_error(ESRCH));
                 }

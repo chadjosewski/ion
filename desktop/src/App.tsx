@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Sidebar } from "./components/Sidebar";
+import { IconRail } from "./components/IconRail";
+import { StatusBar } from "./components/StatusBar";
 import { Home } from "./pages/Home";
 import { Doctor } from "./pages/Doctor";
 import { Settings } from "./pages/Settings";
@@ -34,20 +35,20 @@ export default function App() {
     api.getPlatformInfo().then((info) => {
       if (!disposed) setPlatform(info);
     }).catch((e) => {
-      if (!disposed) setPlatformError(formatError(e, "Ion could not read the platform. Quit and reopen Ion to try again."));
+      if (!disposed) setPlatformError(formatError(e, "ion could not read the platform. Quit and reopen ion to try again."));
     });
     return () => { disposed = true; };
   }, [setPlatform, setPlatformError]);
 
-  // Poll the port every 3s: Ion's own server state comes from the lifecycle
-  // events, so this only spots a server Ion does not manage (and model ids).
+  // Poll the port every 3s: ion's own server state comes from the lifecycle
+  // events, so this only spots a server ion does not manage (and model ids).
   const pollHost = server.config?.host ?? config.host;
   const pollPort = server.config?.port ?? config.port;
   const phase = server.phase;
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
-    // A poll answered by Ion's own server must not read as an external one.
+    // A poll answered by ion's own server must not read as an external one.
     if (phase === "stopped") setServerStatus(null);
 
     const tick = async () => {
@@ -65,7 +66,7 @@ export default function App() {
       } catch (e) {
         if (current()) {
           setServerStatus(null);
-          setStatusError(formatError(e, "Ion will check again shortly."));
+          setStatusError(formatError(e, "ion will check again shortly."));
         }
       } finally {
         inFlight = false;
@@ -82,7 +83,7 @@ export default function App() {
 
   // Subscribe to server log/lifecycle events from the Rust side. Events from
   // a previous server are stale and ignored, so a late exit cannot mark the
-  // current server dead. Ion's lifecycle lines come from the backend's log.
+  // current server dead. ion's lifecycle lines come from the backend's log.
   useEffect(() => {
     let disposed = false;
     const unlisteners: Array<Promise<() => void>> = [];
@@ -119,7 +120,7 @@ export default function App() {
         return loadLogBacklog(api, append, Date.now, live);
       })
       .catch((e) => {
-        if (!disposed) setServerError(formatError(e, "Quit and reopen Ion to reconnect."));
+        if (!disposed) setServerError(formatError(e, "Quit and reopen ion to reconnect."));
       })
       .finally(() => live.release([]));
 
@@ -189,7 +190,7 @@ export default function App() {
     );
 
     Promise.all(unlisteners).catch((e) => {
-      if (!disposed) setDownloadError(formatError(e, "Quit and reopen Ion to reconnect."));
+      if (!disposed) setDownloadError(formatError(e, "Quit and reopen ion to reconnect."));
     });
 
     return () => {
@@ -211,38 +212,27 @@ export default function App() {
     );
   }
 
-  const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
-  // macOS uses an overlay title bar; other platforms keep native decorations.
-  const overlayTitleBar = platform?.os === "macos";
+  const errors = [
+    serverError && `Server updates may be incomplete. ${serverError}`,
+    statusError && `Server status unavailable. ${statusError}`,
+    downloadError && `Download updates may be incomplete. ${downloadError}`,
+  ].filter((line): line is string => !!line);
 
   return (
-    <div className="flex h-screen bg-zinc-900 text-zinc-100 overflow-hidden">
-      <Sidebar />
-      <main className="flex flex-1 min-w-0 flex-col">
-        {overlayTitleBar && (
-          <div data-tauri-drag-region style={dragStyle} className="h-9 w-full shrink-0" />
-        )}
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          {platformError && (
-            <div className="px-8 pt-6">
-              <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-                Ion could not detect the platform, so engine-specific labels and options are
-                hidden. Restart Ion to try again. ({platformError})
-              </div>
-            </div>
-          )}
-          {(serverError || statusError || downloadError) && (
-            <div className="px-8 pt-6 space-y-2 text-xs text-rose-400" role="status">
-              {serverError && <p>Server updates may be incomplete. {serverError}</p>}
-              {statusError && <p>Server status unavailable. {statusError}</p>}
-              {downloadError && <p>Download updates may be incomplete. {downloadError}</p>}
-            </div>
-          )}
-          {page === "home" && <Home />}
+    <div className="flex h-screen flex-col bg-zinc-900 text-zinc-100 overflow-hidden">
+      <StatusBar errors={errors} />
+      <div className="flex flex-1 min-h-0">
+        <IconRail />
+        <main className="flex flex-1 min-w-0 min-h-0">
+          {/* Home stays mounted, hidden, while another page shows: the server panel's edits, its
+              unsaved list and the download form survive the page change. */}
+          <div data-page="home" hidden={page !== "home"} className="flex min-h-0 min-w-0 flex-1">
+            <Home />
+          </div>
           {page === "doctor" && <Doctor />}
           {page === "settings" && <Settings />}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 # Llama Manager Development History
 
-Herd was renamed Ion on 2026-12-14 (before the first public release).
+Herd was renamed ion on 2026-12-14 (before the first public release).
 
 ## 2026-11-08: Mac desktop capstone handoff
 

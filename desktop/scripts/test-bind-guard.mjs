@@ -58,16 +58,15 @@ assert.equal(calls.at(-1).args.confirmed, false);
 await api.updatePreset("id", "fixture", config.model_path, config.host, config.port, {}, true);
 assert.equal(calls.at(-1).args.confirmed, true);
 
-const { NonLoopbackWarning, BindConfirmation } = await load("src/components/BindConfirmation.tsx");
+const { NonLoopbackWarning, BindActions, bindText } = await load("src/components/BindConfirmation.tsx");
 assert.equal(renderToStaticMarkup(createElement(NonLoopbackWarning, { host: "127.0.0.1" })), "");
 assert.match(renderToStaticMarkup(createElement(NonLoopbackWarning, { host: "0.0.0.0" })), /requires confirmation/);
 assert.match(renderToStaticMarkup(createElement(NonLoopbackWarning, { host: "0.0.0.0", isMlx: true })), /MLX can serve only/);
 for (const action of ["start", "save"]) {
-  const html = renderToStaticMarkup(createElement(BindConfirmation, {
-    host: "0.0.0.0", port: 18081, action, busy: false, onConfirm() {}, onCancel() {},
-  }));
-  assert.match(html, /0\.0\.0\.0:18081/);
-  assert.match(html, new RegExp(`Confirm ${action}`));
-  assert.match(html, /Cancel/);
+  // The confirmation is a notice of the server panel: its text, and its two buttons.
+  assert.match(bindText(action, "0.0.0.0", 18081), /0\.0\.0\.0:18081\. Other machines may reach this endpoint where the network permits it\. Requests require the engine API key\.$/);
+  const html = renderToStaticMarkup(createElement(BindActions, { action, busy: false, onConfirm() {}, onCancel() {} }));
+  assert.match(html, new RegExp(`^<button type="button"[^>]*>Confirm ${action}</button><button type="button"[^>]*>Cancel</button>$`));
+  assert.match(renderToStaticMarkup(createElement(BindActions, { action, busy: true, onConfirm() {}, onCancel() {} })), /^<button type="button" disabled=""[^>]*>Confirm [a-z]+<\/button><button type="button" disabled=""/);
 }
 console.log("Bind guard checks passed: strict loopback cases, additive IPC confirmation defaults, and warning/confirmation rendering.");

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { createRef, useEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
 import {
   api,
   events,
+  type AdvancedOptions,
   type ControlGroup,
   type CopyKeyStatus,
   type Decision,
@@ -10,35 +11,45 @@ import {
   type ServerConfig,
   type ServerPhase,
   type SignInServer,
+  type StopReason,
 } from "../../api/tauri";
-import { BindConfirmation, NonLoopbackWarning } from "../BindConfirmation";
-import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../DecisionPanel";
+import { BindActions, bindText, NonLoopbackWarning } from "../BindConfirmation";
+import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel, stopSource } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
-import { AdvancedOptionsFields } from "../AdvancedOptionsFields";
+import { GenerationFields, PlacementGroupFields, RuntimeFields, useAdvanced } from "../AdvancedOptionsFields";
 import { ValueOrigin } from "../ValueOrigin";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
-import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
+import { MlxAccessNotice, MlxChatButton, MlxChatConnection, MlxConnectionDetails } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
 import { OpenChatButton } from "../OpenChatButton";
 import { ServingDiagnostics } from "../ServingDiagnostics";
+import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
+import { FullText } from "../ui/FullText";
+import { Paged } from "../ui/Paged";
+import { Tabs } from "../ui/Tabs";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
-import { blankFieldsNote, proposalHints, proposalText } from "../../lib/fieldStates";
-import { switchTarget, type TopCard } from "../../lib/homeModel";
+import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
+import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
-import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, stableKey, unplacedFindings } from "../../lib/launchPolicy";
+import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
+import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
+import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, StartProgress, startStage } from "./StartProgress";
+
+// The model path helpers live with Home's model; their callers import them from here too.
+export { autoStartName, fileName };
 
 /** The server the top card shows as running, on the Running card or above a switch candidate. */
 export interface RunningServer {
@@ -50,19 +61,79 @@ export interface RunningServer {
   engine: "mlx" | "llamacpp";
   /** What the last Copy API key did. */
   keyStatus: CopyKeyStatus | null;
-  /** Ion's own server's phase; null for a server Ion's slot does not hold, which is running. */
+  /** ion's own server's phase; null for a server ion's slot does not hold, which is running. */
   phase: ServerPhase | null;
+}
+
+/** The server panel's tabs. */
+export type ServerTab = "basics" | "runtime" | "generation" | "placement" | "fit" | "live";
+
+const TAB_LABELS: Record<ServerTab, string> = {
+  live: "Live", basics: "Basics", runtime: "Runtime", generation: "Generation", placement: "Placement", fit: "Fit check",
+};
+
+/** The tabs of the server panel for `engine`: MLX has no device placement; Live comes first while
+ *  the panel shows the running server. */
+export function serverTabs(engine: "mlx" | "llamacpp", running: boolean): ServerTab[] {
+  const tabs: ServerTab[] = engine === "mlx"
+    ? ["basics", "runtime", "generation", "fit"]
+    : ["basics", "runtime", "generation", "placement", "fit"];
+  return running ? ["live", ...tabs] : tabs;
+}
+
+/** The tabs a card shows: a configuration's, with Live when it has live content. The running card
+ *  holds its row's configuration when Home gives it one; without, only Live (and no tabs at all
+ *  without live content). */
+export function panelTabs(card: TopCard, engine: "mlx" | "llamacpp", live: boolean): ServerTab[] {
+  if (card.kind === "config" || (card.kind === "running" && card.config)) return serverTabs(engine, live);
+  return ["live"];
+}
+
+/** `tab` when the card has it, else its first tab. */
+export function shownTab(tabs: ServerTab[], tab: ServerTab): ServerTab {
+  return tabs.includes(tab) ? tab : tabs[0];
 }
 
 export interface TopCardViewProps {
   card: TopCard;
+  /** What a save changes: a saved setup (preset) or a model. */
+  kind: "model" | "preset";
   view: RowView;
   decision: LaunchCheck | null;
   canStart: boolean;
   format: "GGUF" | "MLX";
   badge: string | null;
-  options: ReactNode;
-  optionsOpen: boolean;
+  /** The configuration's fields, one tab each. */
+  fields: Record<Exclude<ServerTab, "live" | "fit">, ReactNode>;
+  /** The container's part of Fit check, below the notices and the panels: one line with the
+   *  model's context and the note on override sources. */
+  fit?: ReactNode;
+  /** The Measure panel, while it is open: one of Fit check's panels, shown first. */
+  measure?: ReactNode;
+  /** The restart preview, when there is one: one of Fit check's panels. */
+  restart?: ReactNode;
+  /** Connect a chat client's click count (`chatClicked`), 0 before the running MLX server's first
+   *  click: from then, on a running card with tabs, its connection details are one of Fit check's
+   *  panels, after the decisions and the restart preview, and each click (`onChat`) shows them there. */
+  chatShown?: number;
+  /** The click count Fit check last showed, kept by the container: a card mounted anew shows its
+   *  first panel, not the details of a click it already showed. */
+  chatSeen?: { current: number };
+  onChat?(): void;
+  /** The launch policy extensions' controls, when any are declared: the last of Fit check's
+   *  panels, kept mounted while another shows. `controlsMarked`: a launch check finding is on one. */
+  controls?: ReactNode;
+  controlsMarked?: boolean;
+  /** The container's notices: errors, a bind confirmation, the start's steps, notes. The view adds
+   *  its own (stopping, the previous configuration, the stop, Tight, the admitted notes). */
+  notices?: Notice[];
+  /** Live content: start progress, serving diagnostics, request observations. A card has a Live
+   *  tab only when this is set. */
+  live?: ReactNode;
+  tab: ServerTab;
+  onTab(tab: ServerTab): void;
+  /** The ⋯ menu's items; no ⋯ without any. */
+  menu: MenuItem[];
   running: RunningServer | null;
   switchCheck: { headline: string } | null;
   stopping: string | null;
@@ -76,39 +147,60 @@ export interface TopCardViewProps {
   onRecheck(): void;
   onAction(action: DecisionAction): void;
   onStartPrevious(): void;
-  onSaveSetup(name: string): void;
+  /** Save to "name": writes the panel's configuration into the selected preset. */
+  onUpdate(): void;
+  /** Save as new… or Save as preset…: a new preset named `name`. */
+  onCreate(name: string): void;
   onCopyKey(): void;
+  /** Open chat could not open the page: the card shows `message` as its error notice. */
+  onChatError?(message: string): void;
   onClearSelection(): void;
   /** Opens the Measure panel (the container renders it below the check line). */
   onMeasure?(): void;
-  /** Whether Save setup and Save Preset may run (no invalid field, no refusal that blocks a save). */
+  /** Whether the save buttons may run (no invalid field, no refusal that blocks a save). */
   canSave?: boolean;
+  /** The labels of the fields the panel changes from what is saved (`unsavedChanges`). */
+  unsaved?: string[];
+  /** The tabs holding a field whose value is invalid; `controlsInvalid`: one of the launch policy
+   *  controls is. Each is marked, so a field on a tab or panel not shown can be found. */
+  invalidTabs?: ServerTab[];
+  controlsInvalid?: boolean;
   /** A start, stop or save is under way: Stop, actions and saves wait. */
   busy?: boolean;
   /** The framing of a refusal shown below the check line, as for a refused switch preview. */
   context?: string;
-  /** Shown inside the card below its check: progress, errors, confirmations, panels. */
-  children?: ReactNode;
+  /** Why a launch policy stopped the server. On a configuration card its panel is one of Fit
+   *  check's and the notice slot names it; a card without Fit check shows the panel itself. */
+  stopReason?: StopReason | null;
 }
 
 const KEY_TEXT: Record<CopyKeyStatus["status"], string> = {
   copied: "Key copied. Paste it into the chat page's key prompt.",
   own_key: "This launch passes its own API key option.",
-  no_key: "Ion has no engine key file yet.",
+  no_key: "ion has no engine key file yet.",
 };
 
 const OWNER_TEXT: Record<RunningServer["owner"], string> = {
-  managed: "Started by Ion",
-  sign_in: "Started by Ion's sign-in task",
-  autostart: "Started at sign-in by Ion's auto-start job",
-  external: "A server Ion does not manage. Ion cannot stop it: stop it where it was started, or choose another port.",
+  managed: "Started by ion",
+  sign_in: "Started by ion's sign-in task",
+  autostart: "Started at sign-in by ion's auto-start job",
+  external: "A server ion does not manage. ion cannot stop it: stop it where it was started, or choose another port.",
 };
 
 const STOP_BUTTON =
   "px-3 py-1.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
+/** Stop in the one-line Running strip above a configuration card's header. */
+const STRIP_STOP_BUTTON =
+  "px-3 py-0.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
 const SECONDARY_BUTTON =
   "px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
+/** A secondary button in the notice slot, one line high. */
+const COMPACT_BUTTON =
+  "px-3 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700 whitespace-nowrap";
+/** A delete's button in the notice slot: rose, as danger is. */
+const DELETE_BUTTON =
+  "px-3 text-xs bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-zinc-950 font-semibold rounded-lg whitespace-nowrap";
 
 /** A token count as the card shows it: 32,768. */
 function tokens(n: number): string {
@@ -119,11 +211,6 @@ function tokens(n: number): string {
 function clockTime(ts: number): string {
   const d = new Date(ts);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
-}
-
-/** The last part of a model path, on either separator. */
-export function fileName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
 
 /** The saved setup a row stands for, or null for a model row. */
@@ -194,6 +281,9 @@ export const PREVIOUS_CONTEXT = "Starting the previous configuration";
 /** The neutral heading above a Start's or a switch's refusal the card keeps until the user acts. */
 export const LAST_START_REFUSED = "The last start was refused";
 
+/** The card's own refusal in Fit check's picker, when it has no other framing. */
+const THIS_CONFIGURATION = "This configuration";
+
 /** The lines under an admitted answer's check line: each applied proposal, with its reason, and each
  *  finding no Options field shows. Only while the card shows that answer as Fits or Tight, and not
  *  the Tight text it already shows. */
@@ -212,9 +302,9 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     const checking = switchCheck !== null || view.kind === "checking";
     const message = checking ? (switchCheck?.headline ?? view.text) || "checking fit…" : `Couldn't check: ${view.text}`;
     return (
-      <span tabIndex={0} title={message} className="min-w-0 overflow-x-auto whitespace-nowrap text-orange-300">
+      <FullText text={message} className="text-orange-300">
         {checking && <span className="mr-1.5 inline-flex align-middle"><Spinner /></span>}{message}
-      </span>
+      </FullText>
     );
   }
   switch (view.kind) {
@@ -223,11 +313,13 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     case "tight":
       return <span className="text-cyan-300">{`◐ Tight${context}${suffix}`}</span>;
     case "doesnt_fit":
-      return <span className="text-rose-300">{refusalShown || !view.text ? "✕ Doesn't fit" : `✕ Doesn't fit: ${view.text}`}</span>;
+      // A cut-short text takes keyboard focus and shows whole there.
+      return refusalShown || !view.text ? <span className="min-w-0 truncate text-rose-300">✕ Doesn't fit</span>
+        : <FullText text={`✕ Doesn't fit: ${view.text}`} className="text-rose-300" />;
     case "not_measured":
       return <span className="text-zinc-300">○ Not measured yet</span>;
     case "setup":
-      return <span className="text-rose-300">{`Setup problem: ${view.text}`}</span>;
+      return <FullText text={`Setup problem: ${view.text}`} className="text-rose-300" />;
     case "no_info":
       return null;
   }
@@ -237,90 +329,472 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** Save setup (when the card holds a saved setup) and Save Preset, with its name field. */
-function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | null; canSave: boolean; onSaveSetup(name: string): void }) {
-  const [name, setName] = useState<string | null>(null);
-  if (name === null) {
+/** A secondary button in the header that holds a preset's name: cut short, whole on hover. In a
+ *  configuration card's header narrower than 40rem it narrows further, so the unsaved count keeps its room. */
+const NAMED_BUTTON = `${SECONDARY_BUTTON} max-w-[10rem] truncate @max-[40rem]/header:max-w-[5rem]`;
+
+/** The save buttons: on a preset, Save to "name" (that preset) and Save as new…; on a model, Save
+ *  as preset…. A new preset's name is asked for inline, on the same line. `compact`: one line high,
+ *  for the notice slot. `children`: buttons after the saves, which step aside while the name is
+ *  asked for (its own Cancel is then the only one). */
+function SaveActions({ kind, name, canSave, canUpdate = true, onUpdate, onCreate, compact = false, children }: {
+  kind: "model" | "preset"; name: string | null; canSave: boolean;
+  /** Save to "name" changes something: the panel has unsaved changes against the preset. */
+  canUpdate?: boolean;
+  onUpdate(): void; onCreate(name: string): void; compact?: boolean; children?: ReactNode;
+}): JSX.Element {
+  const [draft, setDraft] = useState<string | null>(null);
+  const button = compact ? COMPACT_BUTTON : SECONDARY_BUTTON;
+  if (draft === null) {
+    const label = name !== null ? `Save to "${name}"` : "";
     return (
-      <div className="flex flex-wrap gap-2">
-        {setupName !== null && (
-          <button type="button" onClick={() => onSaveSetup(setupName)} disabled={!canSave} className={SECONDARY_BUTTON}>
-            Save setup
-          </button>
+      <div className="flex shrink-0 items-center gap-2">
+        {kind === "preset" && name !== null && (
+          <button type="button" onClick={onUpdate} disabled={!canSave || !canUpdate} title={label} className={compact ? `${COMPACT_BUTTON} max-w-[10rem] truncate` : NAMED_BUTTON}>{label}</button>
         )}
-        <button type="button" onClick={() => setName("")} disabled={!canSave} className={SECONDARY_BUTTON}>
-          Save Preset
+        <button type="button" onClick={() => setDraft("")} disabled={!canSave} className={button}>
+          {kind === "preset" ? "Save as new…" : "Save as preset…"}
         </button>
+        {children}
       </div>
     );
   }
+  const create = () => {
+    if (!canSave || draft.trim() === "") return;
+    onCreate(draft.trim());
+    setDraft(null);
+  };
   return (
-    <div className="flex gap-2">
-      <input type="text" aria-label="Preset name" placeholder="Preset name" value={name} onChange={(e) => setName(e.target.value)} autoFocus
-        className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-3 py-1.5 text-xs" />
-      <button type="button" disabled={!canSave || name.trim() === ""}
-        onClick={() => { onSaveSetup(name.trim()); setName(null); }}
-        className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded">
+    <div className="flex shrink-0 items-center gap-2">
+      <input type="text" aria-label="Preset name" placeholder="Preset name" value={draft} autoFocus
+        onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") create(); else if (e.key === "Escape") setDraft(null); }}
+        className={`w-36 rounded border border-zinc-800 bg-zinc-900 px-3 text-xs ${compact ? "" : "py-1.5 @max-[40rem]/header:w-24"}`} />
+      <button type="button" disabled={!canSave || draft.trim() === ""} onClick={create}
+        className={`px-3 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${compact ? "" : "py-1.5"}`}>
         Save
       </button>
-      <button type="button" onClick={() => setName(null)} className={SECONDARY_BUTTON}>Cancel</button>
+      <button type="button" onClick={() => setDraft(null)} className={button}>Cancel</button>
     </div>
   );
 }
 
-/** The chat controls of a running server: Open chat and Copy API key on llama.cpp, the chat
- *  client connection on MLX. */
-function ChatControls({ running, onCopyKey, busy }: { running: RunningServer; onCopyKey(): void; busy: boolean }) {
-  if (running.engine === "mlx") return <MlxChatConnection />;
-  const copies = running.owner !== "external";
+/** The header's unsaved changes, on its one line: "2 unsaved" in orange, which never shrinks, then
+ *  the changed fields' names, which give way first and show whole on focus ("2 unsaved changes:
+ *  Context size, Temperature", also the count's title). Two items of the header's line, so the count
+ *  keeps its width however narrow the line is. */
+function UnsavedLine({ changes }: { changes: string[] }): JSX.Element | null {
+  if (changes.length === 0) return null;
+  const text = `${unsavedCount(changes.length)}: ${changes.join(", ")}`;
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-start gap-2">
-        <OpenChatButton endpoint={running.endpoint} engine={running.engine}
-          className="px-3 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
-        {copies && <button type="button" onClick={onCopyKey} disabled={busy} className={SECONDARY_BUTTON}>Copy API key</button>}
-      </div>
-      {copies && running.keyStatus && <p role="status" className="text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>}
+    <>
+      <span data-unsaved-count title={text} className="shrink-0 whitespace-nowrap text-[11px] text-orange-300">{`${changes.length} unsaved`}</span>
+      <span data-unsaved className="flex min-w-0 shrink-[60]"><FullText text={text} className="text-[11px] text-orange-300">{changes.join(", ")}</FullText></span>
+    </>
+  );
+}
+
+/** "1 unsaved change", "2 unsaved changes". */
+export function unsavedCount(n: number): string {
+  return `${n} unsaved change${n === 1 ? "" : "s"}`;
+}
+
+/** The header's chat buttons of a running llama.cpp server: Open chat, and Copy API key on a
+ *  server ion manages. MLX's chat client connection shows below the header instead. */
+function ChatButtons({ running, onCopyKey, onChatError, busy }: { running: RunningServer; onCopyKey(): void; onChatError?(message: string): void; busy: boolean }) {
+  if (running.engine === "mlx") return null;
+  return (
+    <>
+      <OpenChatButton endpoint={running.endpoint} engine={running.engine} onError={onChatError}
+        className="px-3 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
+      {running.owner !== "external" && <button type="button" onClick={onCopyKey} disabled={busy} className={SECONDARY_BUTTON}>Copy API key</button>}
+    </>
+  );
+}
+
+/** The panel's tabs: each tab's content mounts when it first opens and stays mounted, hidden,
+ *  after that, so a field's draft survives a tab change and its reads happen on first open. */
+function PanelTabs({ tabs, active, onTab, content, invalid = [] }: {
+  tabs: ServerTab[]; active: ServerTab; onTab(tab: ServerTab): void; content(tab: ServerTab): ReactNode;
+  /** Tabs holding a field whose value is invalid: marked. */
+  invalid?: ServerTab[];
+}) {
+  const opened = useRef(new Set<ServerTab>());
+  opened.current.add(active);
+  return (
+    <div className="min-h-0 flex-1 overflow-hidden">
+      <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id], mark: invalid.includes(id) ? INVALID_MARK : undefined }))} active={active} onChange={onTab}>
+        {tabs.filter((t) => opened.current.has(t)).map((t) => (
+          <div key={t} hidden={t !== active} data-tab={t} className="@container relative space-y-3 pt-2">{content(t)}</div>
+        ))}
+      </Tabs>
     </div>
   );
 }
 
-/** Home's top card, pure: the configuration Start will launch, or the running server. */
+/** One of the panel's notices: an error, a confirmation, a progress line, a note. The panel shows
+ *  one at a time on one line (the notice slot); Fit check lists them all. */
+export interface Notice {
+  id: string;
+  /** Its place in the slot's order (`NOTICE_RANK`): the least shows first. */
+  rank: number;
+  /** Its name in a picker. */
+  label: string;
+  /** Its whole text; on the slot's line it is cut short and shows whole on focus. */
+  text: string;
+  /** The text's colour class. */
+  tone: string;
+  role?: "alert" | "status";
+  /** Its own buttons, kept on the slot's line, and beside it in Fit check. */
+  actions?: ReactNode;
+  /** Its own one-line rendering in place of the text, such as the start's steps. */
+  line?: ReactNode;
+  /** Its own rendering in Fit check, in place of the line or the text. */
+  detail?: ReactNode;
+}
+
+/** The slot's order. A bind confirmation, the unsaved-changes prompt and a delete's confirmation
+ *  come first (the bind confirmation first, as a Save from the prompt waits on it): each is the
+ *  question a click just made waits on, and an error kept from before that click (a stop error, an
+ *  exit that could not be read) must not put their buttons behind the count. Then what failed, why
+ *  Start and the saves wait (an invalid value), a launch policy's stop, what is under way, the offer
+ *  of the previous configuration, the start's steps, and the notes. */
+export const NOTICE_RANK = {
+  bind: 0, unsaved: 0, delete: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, key: 8, stopped: 9, tight: 10, admitted: 11,
+} as const;
+
+/** What a tab or a picker option holding an invalid value says. */
+const INVALID_MARK = "invalid value";
+
+function byRank(notices: (Notice | null | false | undefined | "")[]): Notice[] {
+  return notices.filter((n): n is Notice => !!n).map((n, i) => ({ n, i })).sort((a, b) => a.n.rank - b.n.rank || a.i - b.i).map(({ n }) => n);
+}
+
+/** The notice whose buttons the slot holds while it shows `shown`: that notice's own, else the
+ *  first in order that has any, so the offer of the previous configuration stays beside the error
+ *  of the start that left it. */
+function actingNotice(notices: Notice[], shown: Notice | undefined): Notice | undefined {
+  return shown?.actions != null ? shown : notices.find((n) => n.actions != null);
+}
+
+/** The panel's one notice line, 20 px high whatever it holds: the first notice in order, its text
+ *  cut short (whole on focus), and the buttons of the first notice that has any, kept on the line.
+ *  On a configuration card the count of the others opens Fit check, which lists every notice; a
+ *  card without Fit check picks the notice shown here. */
+function NoticeSlot({ notices, hasFit, onOpen }: { notices: Notice[]; hasFit: boolean; onOpen?: () => void }): JSX.Element | null {
+  const [chosen, setChosen] = useState<string | null>(null);
+  if (notices.length === 0) return null;
+  const shown = (!hasFit && notices.find((n) => n.id === chosen)) || notices[0];
+  const more = notices.length - 1;
+  const acting = actingNotice(notices, shown);
+  return (
+    <div data-notice-slot className="flex h-5 min-w-0 shrink-0 items-center gap-3 overflow-hidden text-xs">
+      <div role={shown.role} data-notice={shown.id} className="flex min-w-0 items-center gap-3 empty:hidden">
+        {shown.line ?? (shown.text !== "" && <FullText text={shown.text} className={shown.tone} />)}
+      </div>
+      {acting && <div data-notice-actions={acting.id} className="flex shrink-0 items-center gap-2">{acting.actions}</div>}
+      {hasFit ? (
+        onOpen ? (
+          <button type="button" data-notice-more onClick={onOpen} aria-label={more > 0 ? `${more} more in Fit check` : "Open Fit check"}
+            className="shrink-0 whitespace-nowrap text-[11px] text-sky-400 underline underline-offset-2 hover:text-sky-300">
+            {more > 0 ? `${more} more` : "Fit check"}
+          </button>
+        ) : more > 0 && <span data-notice-more className="shrink-0 whitespace-nowrap text-[11px] text-zinc-500">{`${more} more below`}</span>
+      ) : more > 0 && (
+        <select aria-label="Notice shown" value={shown.id} onChange={(e) => setChosen(e.currentTarget.value)}
+          className="max-w-[45%] shrink-0 truncate rounded border border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-300">
+          {notices.map((n, i) => <option key={n.id} value={n.id}>{`Notice ${i + 1} of ${notices.length}: ${n.label}`}</option>)}
+        </select>
+      )}
+    </div>
+  );
+}
+
+/** Every notice in Fit check, one at a time: a picker names which of how many shows, and the one
+ *  shown has its text on up to four lines (whole on focus) and its buttons, unless the slot above
+ *  already holds them (`slotId`). A new first notice shows first. */
+function NoticeList({ notices, slotId }: { notices: Notice[]; slotId: string | null }): JSX.Element | null {
+  const listed = notices.filter((n) => n.text !== "" || n.line != null || n.detail != null || (n.actions != null && n.id !== slotId));
+  return (
+    <Paged key={listed[0]?.id} items={listed} noun="Notice" name={(n) => n.label}>
+      {([n]) => (
+        <div data-notice-detail={n.id} className="space-y-1 text-xs">
+          {n.detail ?? n.line ?? (n.text !== "" && <FullText lines={4} text={n.text} className={n.tone} />)}
+          {n.actions != null && n.id !== slotId && <div className="flex flex-wrap items-center gap-2">{n.actions}</div>}
+        </div>
+      )}
+    </Paged>
+  );
+}
+
+/** What Fit check's picker calls the launch policy extensions' controls. */
+export const CONTROLS_PANEL = CONTROLS_LABEL;
+
+/** One of Fit check's panels: `id` says which it is (two can share a `name`, the picker's words). */
+interface FitPanel { id: string; name: string; panel: ReactNode }
+
+/** The id Fit check's picker gives the launch policy controls. */
+const CONTROLS_ID = "controls";
+
+/** Fit check's panels, one at a time: the decisions, the Measure panel and the restart preview,
+ *  then the chat client connection, then the launch policy controls. A picker names which of how
+ *  many shows, so Fit check is as high for five panels as for one. The picker keeps its choice by
+ *  `id`, so a panel that leaves and comes back (a refusal while an edit is checked) is still the
+ *  one shown. A new first panel (an `id` not first before, a moment with no panel aside) is the one
+ *  shown, unless focus is in the controls: the control being edited stays. The controls stay
+ *  mounted, hidden, while another panel shows, so what was typed in them and their validity stay. */
+function FitPanels({ panels, controls, controlsMarked, controlsInvalid = false, reveal }: {
+  panels: FitPanel[]; controls?: ReactNode; controlsMarked: boolean; controlsInvalid?: boolean;
+  /** The panel `id` is shown whenever `count` changes, whichever the picker showed, and on mount
+   *  when `count` differs from `seen` (the count shown before, which this keeps up to date). */
+  reveal?: { id: string; count: number; seen?: { current: number } };
+}): JSX.Element | null {
+  // The chosen panel's id; null shows the first.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const controlsBox = useRef<HTMLDivElement>(null);
+  const [revealed, setRevealed] = useState(reveal?.seen?.current ?? 0);
+  if (reveal && reveal.count !== revealed) {
+    setRevealed(reveal.count);
+    if (panels.some((p) => p.id === reveal.id)) setChosen(reveal.id);
+  }
+  useEffect(() => {
+    if (reveal?.seen) reveal.seen.current = revealed;
+  });
+  // A new first panel is the one shown. Not by a key: that would mount the controls anew. A moment
+  // with no panel (an edit being checked) is no new first panel.
+  const first = panels[0]?.id;
+  const [shownFirst, setShownFirst] = useState(first);
+  if (first !== undefined && first !== shownFirst) {
+    setShownFirst(first);
+    const editing = typeof document !== "undefined" && controlsBox.current?.contains(document.activeElement) === true;
+    if (!editing) setChosen(null);
+  }
+  const ids = [...panels.map((p) => p.id), ...(controls != null ? [CONTROLS_ID] : [])];
+  const names = [...panels.map((p) => p.name), ...(controls != null ? [`${CONTROLS_PANEL}${controlsMarked ? " · marked" : ""}${controlsInvalid ? ` · ${INVALID_MARK}` : ""}`] : [])];
+  if (names.length === 0) return null;
+  // A chosen panel that has left for now shows the first, and shows again when it is back.
+  const at = Math.max(0, chosen === null ? 0 : ids.indexOf(chosen));
+  return (
+    <div data-fit-panels className="min-w-0 space-y-1">
+      {names.length > 1 && (
+        <select aria-label="Panel shown" value={at} onChange={(e) => setChosen(ids[Number(e.currentTarget.value)] ?? null)}
+          className="block max-w-full truncate rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-300">
+          {names.map((name, i) => <option key={i} value={i}>{`Panel ${i + 1} of ${names.length}: ${name}`}</option>)}
+        </select>
+      )}
+      {at < panels.length && panels[at].panel}
+      {controls != null && <div ref={controlsBox} data-fit-controls hidden={at !== panels.length}>{controls}</div>}
+    </div>
+  );
+}
+
 /** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
- *  why an installed auto-start still launches the previous default. */
+ *  why an installed auto-start still launches the previous default: on up to three lines, whole
+ *  on focus. This is how Fit check shows it; the notice slot holds both on its one line. */
 export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element {
   return (
-    <div role="status" className="space-y-1">
-      <p className="text-xs text-zinc-400">Auto-Start Default Saved</p>
-      {note && <p className="text-xs text-orange-400">{note}</p>}
+    <div className="min-w-0">
+      <p className="truncate text-xs text-zinc-400">{DEFAULT_SAVED}</p>
+      {note && <FullText lines={3} text={note} className="text-xs text-orange-400" />}
     </div>
   );
 }
 
+const DEFAULT_SAVED = "Auto-Start Default Saved";
+
+/** Connect a chat client's clicks after one more on the server `id`. The count goes on from the
+ *  previous server's, so a new server's first click is a count Fit check has not shown yet; only
+ *  the server `id` the clicks are for decides whether its details are in Fit check. */
+export function chatClicked(c: { id: number; clicks: number } | null, id: number): { id: number; clicks: number } {
+  return { id, clicks: (c?.clicks ?? 0) + 1 };
+}
+
+/** What Fit check's picker calls a running MLX server's chat client connection details, and their id. */
+const CHAT_PANEL = "Chat client connection";
+const CHAT_PANEL_ID = "running-chat-connection";
+
+/** The notice of a new auto-start default: on the slot's line the fixed text, then the orange note. */
+export function defaultSavedNotice(note: string | null): Notice {
+  return {
+    id: "default-saved", rank: NOTICE_RANK.defaultSaved, label: DEFAULT_SAVED, text: note ? `${DEFAULT_SAVED}. ${note}` : DEFAULT_SAVED, tone: "text-zinc-400", role: "status",
+    line: (
+      <>
+        <span className="shrink-0 whitespace-nowrap text-zinc-400">{DEFAULT_SAVED}</span>
+        {note && <FullText text={note} className="text-orange-400" />}
+      </>
+    ),
+    detail: <DefaultSavedNote note={note} />,
+  };
+}
+
+/** How long the second step's delete button stays disabled after it appears: a double-click or a
+ *  held key that answered Continue… lands on nothing that deletes. */
+export const CONFIRM_DELAY_MS = 600;
+
+/** The second step's delete button: visibly disabled for `CONFIRM_DELAY_MS` after it appears. As
+ *  it appears it moves focus to the step's Cancel (`cancel`) when focus was on the step's buttons or
+ *  was left on the page because Continue… went away: a keyboard user keeps their place, and a held
+ *  Enter only cancels. Focus anywhere else stays where it is. */
+function DelayedDeleteButton({ label, onClick, cancel }: { label: string; onClick(): void; cancel?: RefObject<HTMLButtonElement | null> }): JSX.Element {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setReady(true), CONFIRM_DELAY_MS);
+    return () => clearTimeout(id);
+  }, []);
+  useEffect(() => {
+    const target = cancel?.current;
+    const active = document.activeElement;
+    if (target && (active === null || active === document.body || target.parentElement?.contains(active))) target.focus();
+    // Only as the step appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <button type="button" onClick={onClick} disabled={!ready} aria-disabled={!ready || undefined} className={`${DELETE_BUTTON} disabled:cursor-not-allowed`}>
+      {label}
+    </button>
+  );
+}
+
+/** The confirmation of a delete the models pane asked for, on the notice slot's one line. A delete
+ *  that breaks nothing asks once: the question, Cancel and Delete. One that breaks what names the
+ *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
+ *  acknowledges); then what it breaks, with the delete button, whose label names the break, and
+ *  Cancel where Continue… was. That button is a new one, disabled for a moment as it appears, so one
+ *  gesture never answers both steps; focus that was on Continue… goes to Cancel. */
+export function deleteNotice(d: DeleteConfirmation): Notice {
+  const cancel = <button key="cancel" type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
+  if (d.step === "checking") {
+    return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Checking what uses ${d.name}…`, tone: "text-zinc-400", role: "status", actions: cancel };
+  }
+  if (d.step === "deleting") {
+    return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Deleting ${d.name}…`, tone: "text-zinc-400", role: "status" };
+  }
+  const question = d.kind === "preset" ? `Delete ${d.name}?`
+    : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name} (${d.size}) from ${d.folder}?`;
+  const { presets, other, serving = [] } = d.uses;
+  const breaks = presets.length + other.length;
+  const others = other.join("; ");
+  const othersText = others && `${others[0].toUpperCase()}${others.slice(1)}.`;
+  const named = (n: number) => `${n} ${n === 1 ? "preset" : "presets"}`;
+  const notice = (text: string, actions: ReactNode): Notice => ({
+    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text, actions,
+  });
+  // A server serving the model is a blocker, not a use to acknowledge: the delete waits for its stop.
+  if (serving.length > 0) {
+    return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: "text-orange-300",
+      text: `Stop the server before deleting ${d.name}: ${serving.join("; ")}.`, actions: cancel };
+  }
+  if (breaks === 0) {
+    return notice(question, <>{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
+  }
+  if (d.step === "armed") {
+    const uses = [
+      presets.length > 0 && `${presets.length} ${presets.length === 1 ? "preset uses" : "presets use"} it: ${presets.join(", ")}.`,
+      othersText,
+      `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
+    ].filter(Boolean).join(" ");
+    return notice(`${question} ${uses}`, <>{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
+  }
+  const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
+  const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
+  const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
+  const stay = createRef<HTMLButtonElement>();
+  return notice(`Delete ${what} anyway? ${broken}`, (
+    <>
+      <DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} />
+      <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+    </>
+  ));
+}
+
+/** Home's server panel, pure: the configuration Start will launch, or the running server, with
+ *  its fields, Fit check and Live content in tabs. */
 export function TopCardView(props: TopCardViewProps): JSX.Element {
-  const { card, view, decision, canStart, format, badge, options, optionsOpen, running, switchCheck, stopping, previous,
-    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, context, children } = props;
+  const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
+    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onMeasure,
+    canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
+    chatShown = 0, chatSeen, onChat } = props;
+  const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
+  const active = shownTab(tabs, tab);
+  const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
+  const ownNotices = byRank(props.notices ?? []);
 
   if (card.kind === "empty") {
     return (
       <section className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 text-xs text-zinc-400">
-        No model to start yet. Download one below, or check the models folder in{" "}
+        No model to start yet. Use + Download in Your models, or check the models folder in{" "}
         <button type="button" onClick={() => useAppStore.getState().setPage("settings")} className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Settings</button>.
-        {children}
+        {ownNotices.length > 0 && <div className="mt-2"><NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={false} /></div>}
+        {stopReason && <div className="mt-2"><StopReasonPanel reason={stopReason} /></div>}
       </section>
     );
   }
 
+  // The configuration the panel edits: the selected row's, or the running row's when Home gives it one.
+  const config = card.kind === "config" ? card.config : card.config ?? null;
+  const setupName = card.kind === "config" ? card.setupName : card.setupName ?? null;
+  const saveActions = config !== null && (
+    <SaveActions kind={kind} name={kind === "preset" ? setupName : null} canSave={canSave && !busy} canUpdate={unsaved.length > 0} onUpdate={onUpdate} onCreate={onCreate} />
+  );
+  // Fit check's content, set below for the card's kind.
+  let fitContent: ReactNode = null;
+  const hasFit = tabs.includes("fit");
+  const fieldContent = (t: ServerTab) => (t === "fit" ? fitContent : t === "live" ? live : fields[t]);
+  const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
+  // Fit check's panels, one at a time: the Measure panel just opened, then the card's own refusal,
+  // which carries the actions, then what earlier tries left, and the controls last. The running
+  // card shows its own stop reason, and keeps no Start's refusal or offer.
+  const panels: FitPanel[] = [];
+  if (measure != null) panels.push({ id: "measure", name: "Measure this model", panel: measure });
+  // Keyed on its context, so a refusal in a new context (a restart preview's) is a new first panel.
+  if (refusalShown && decision) panels.push({ id: `refusal:${context ?? ""}`, name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
+  if (card.kind === "config" && showsDecision(lastStartRefusal)) {
+    panels.push({
+      id: "last-start",
+      name: LAST_START_REFUSED,
+      panel: (
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
+          <DecisionPanel decision={lastStartRefusal!} onAction={refusalShown ? undefined : onAction} busy={busy} />
+        </div>
+      ),
+    });
+  }
+  if (card.kind === "config" && previous && showsDecision(previousDecision)) panels.push({ id: "previous", name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
+  if (hasFit && stopReason) panels.push({ id: "stop", name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
+  if (restart != null) panels.push({ id: "restart", name: RESTART_CONTEXT, panel: restart });
+
   if (card.kind === "running") {
     const owner = running?.owner ?? card.owner;
-    // Ion's own server is Running only once it is ready; while it loads or stops, the header says so
+    // ion's own server is Running only once it is ready; while it loads or stops, the header says so
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
+    const ready = running !== null && phase === "ready";
+    const keyText = ready && running.owner !== "external" && running.keyStatus ? KEY_TEXT[running.keyStatus.status] : null;
+    // MLX's chat client connection: with tabs, its details are one of Fit check's panels, after the
+    // decisions and the restart preview, which a click shows, so the one line above the tabs is its
+    // button; without tabs they open below the button.
+    const chat = ready && running.engine === "mlx";
+    const chatPanel = chat && hasFit && chatShown > 0;
+    if (chatPanel) panels.push({ id: "chat", name: CHAT_PANEL, panel: <MlxConnectionDetails id={CHAT_PANEL_ID} /> });
+    // Above full tabs every line is one notice line: the stop and the key's status join the notices,
+    // and the stop's whole panel is one of Fit check's.
+    const notices = hasFit ? byRank([
+      ...ownNotices,
+      stopReason && { id: "policy-stop", rank: NOTICE_RANK.policyStop, label: "Policy stop", text: `${stopSource(stopReason)}: ${stopReason.headline}`, tone: "text-orange-300" },
+      keyText && { id: "key", rank: NOTICE_RANK.key, label: "API key", text: keyText, tone: "text-zinc-400", role: "status" as const },
+    ]) : ownNotices;
+    fitContent = hasFit && (
+      <>
+        <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
+        <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} controlsInvalid={controlsInvalid}
+          reveal={chatPanel ? { id: "chat", count: chatShown, seen: chatSeen } : undefined} />
+        {fit}
+      </>
+    );
     return (
-      <section aria-label="Running server" className="rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-4 space-y-3">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
+      <section aria-label="Running server" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-3">
+        <div className="flex shrink-0 items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
             {phase === "starting" || phase === "stopping" ? (
               <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-orange-400 font-semibold">
                 <Spinner />{phase === "starting" ? "Starting" : "Stopping"}
@@ -330,76 +804,117 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
                 <span className="pulse-dot" />Running
               </div>
             )}
-            <div className="flex items-center gap-2 mt-0.5">
+            <div className="flex min-w-0 items-center gap-2 mt-0.5">
               <span className="text-sm font-semibold truncate">{running?.model ?? ""}</span>
-              <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+              <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+              <UnsavedLine changes={unsaved} />
             </div>
             {running && (
-              <div className="text-[11px] text-zinc-400 mt-0.5 mono">
-                {running.context !== null ? `${running.endpoint} · context ${tokens(running.context)}` : running.endpoint}
-              </div>
+              <FullText stop="cut" text={running.context !== null ? `${running.endpoint} · context ${tokens(running.context)}` : running.endpoint}
+                className="mt-0.5 text-[11px] text-zinc-400 mono" />
             )}
-            <div className="text-[11px] text-zinc-500 mt-0.5">{OWNER_TEXT[owner]}</div>
+            <FullText stop="cut" text={OWNER_TEXT[owner]} className="mt-0.5 text-[11px] text-zinc-500" />
           </div>
-          {owner !== "external" && (
-            <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
-          )}
+          {/* Beside the four lines on the left: the server's buttons, then the saves, on a second row in a
+              narrow panel; on a LAN address the chat address takes the place of Open chat, on three lines at most. */}
+          <div className="flex min-w-0 max-w-[70%] flex-wrap items-start justify-end gap-2">
+            {ready && <ChatButtons running={running} onCopyKey={onCopyKey} onChatError={onChatError} busy={busy} />}
+            {owner !== "external" && (
+              <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
+            )}
+            {saveActions}
+            {actionMenu}
+          </div>
         </div>
-        {running && phase === "ready" && <ChatControls running={running} onCopyKey={onCopyKey} busy={busy} />}
-        {children}
+        {keyText && !hasFit && <p role="status" className="shrink-0 text-[11px] text-zinc-400">{keyText}</p>}
+        {chat && (hasFit ? <MlxChatButton className="shrink-0 self-start" controls={CHAT_PANEL_ID} onClick={() => { onChat?.(); onTab("fit"); }} />
+          : <MlxChatConnection className="shrink-0" />)}
+        {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
+        {stopReason && !hasFit && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
+        {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />}
       </section>
     );
   }
 
   const ifSwitch = running?.owner === "managed" || running?.owner === "sign_in";
-  const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
-  const startLabel = stopping ? "Switching…" : switchCheck || view.kind === "checking" ? "Checking…" : "Start server";
+  const startLabel = stopping ? "Switching…" : switchCheck || view.kind === "checking" ? "Checking…" : ifSwitch ? "Switch to this" : "Start server";
   const startDisabled = !canStart || stopping !== null || switchCheck !== null || busy;
   const showsRecheck = switchCheck === null && (view.pending || (view.kind !== "checking" && view.kind !== "no_info"));
   const recheckLabel = view.pending ? "Checking again…" : view.kind === "cant_check" ? "Try again" : "Check again";
   const notes = admittedNotes(view, decision, switchCheck);
-  const optionsSummary = format === "MLX" ? "Options (extra arguments, host and port)" : "Options (context, GPU layers, threads, extra arguments, host and port)";
+  const name = kind === "preset" && card.setupName !== null ? card.setupName : fileName(card.config.model_path);
+  // The refusal panels sit in Fit check; on another tab the fit line carries the refusal's text.
+  const panelsShown = active === "fit" && (refusalShown || lastStartRefusal !== null);
+  const tightText = view.kind === "tight" && view.text && switchCheck === null ? view.text : null;
+  const previousTone = previousDecision === null ? "" : previousDecision.outcome === "refuse" && !previousDecision.transient ? "text-rose-300"
+    : previousDecision.outcome === "refuse" || previousDecision.outcome === "admit_watched" ? "text-orange-300" : "text-cyan-300";
+  // One notice shows above the tabs, on one line; Fit check lists them all, one at a time.
+  const notices = byRank([
+    ...ownNotices,
+    stopReason && { id: "policy-stop", rank: NOTICE_RANK.policyStop, label: "Policy stop", text: `${stopSource(stopReason)}: ${stopReason.headline}`, tone: "text-orange-300" },
+    stopping && { id: "stopping", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopping, tone: "text-orange-300", role: "status" as const },
+    previous && {
+      id: "previous", rank: NOTICE_RANK.previous, label: "Previous configuration", tone: previousTone,
+      text: previousDecision ? `${PREVIOUS_CONTEXT}: ${previousDecision.headline}` : "",
+      actions: <button type="button" onClick={onStartPrevious} disabled={busy} className={COMPACT_BUTTON}>Start the previous configuration</button>,
+    },
+    tightText && { id: "tight", rank: NOTICE_RANK.tight, label: "Tight", text: tightText, tone: "text-zinc-400" },
+    ...notes.map((text, i) => ({ id: `note-${i}`, rank: NOTICE_RANK.admitted, label: `Note ${i + 1}`, text, tone: "text-zinc-400" })),
+  ]);
+  fitContent = (
+    <>
+      <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
+      <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} controlsInvalid={controlsInvalid} />
+      {fit}
+    </>
+  );
 
   return (
-    <section aria-label="Top card" className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 space-y-3">
+    <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3">
       {running && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-2 text-xs">
-          <span className="text-cyan-300 min-w-0 truncate">{`Running: ${running.model} · ${running.endpoint}`}</span>
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={onClearSelection} className={LINK_BUTTON}>Back to the running server</button>
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-1 text-xs">
+          <span className="text-cyan-300 min-w-0 truncate" title={`Running: ${running.model} · ${running.endpoint}`}>{`Running: ${running.model} · ${running.endpoint}`}</span>
+          <div className="flex shrink-0 items-center gap-3">
+            <button type="button" onClick={onClearSelection} className={`${LINK_BUTTON} whitespace-nowrap`}>Back to the running server</button>
             {running.owner !== "external" && (
-              <button type="button" onClick={onStop} disabled={busy || stopping !== null} className={STOP_BUTTON}>Stop</button>
+              <button type="button" onClick={onStop} disabled={busy || stopping !== null} className={STRIP_STOP_BUTTON}>Stop</button>
             )}
           </div>
         </div>
       )}
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-zinc-500">{card.label}</div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-sm font-semibold truncate" title={card.config.model_path}>{fileName(card.config.model_path)}</span>
-            <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
+      {/* The header is the container its named save button and name field narrow in (`/header`). */}
+      <div className="@container/header flex shrink-0 items-center justify-between gap-3">
+        {/* When the row is narrow the unsaved fields' names give way first, then the crumb, badge and file
+            name, then the name, then the kind and format; the unsaved count, outside the boxes that cut
+            them, never does. */}
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            <span className="shrink-0 text-[10px] tracking-wider text-zinc-500">{kind === "preset" ? "PRESET" : "MODEL"}</span>
+            <span className="flex min-w-0 items-center gap-2 overflow-hidden">
+              <span className="min-w-0 shrink-[50] truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
+              {badge !== null && <span data-badge className="min-w-0 shrink-[50] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
+              <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
+              {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
+            </span>
+            <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
           </div>
-          {(card.setupName !== null || badge !== null) && (
-            <div className="text-xs text-zinc-300 mt-0.5">
-              {card.setupName}
-              {badge !== null && <span data-badge className="ml-2 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badge}</span>}
-            </div>
-          )}
+          <UnsavedLine changes={unsaved} />
         </div>
-        <div className="shrink-0">
+        <div className="flex shrink-0 items-center gap-2">
+          {saveActions}
           {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
-            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
+            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
               Measure this model
             </button>
           ) : (
             <button type="button" onClick={onStart} disabled={startDisabled}
-              className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
+              className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
           )}
+          {actionMenu}
         </div>
       </div>
-      <div className={`flex gap-x-3 gap-y-1 text-xs ${switchCheck || view.kind === "cant_check" || view.kind === "checking" ? "items-start" : "flex-wrap items-center"}`}>
-        <CheckState view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown || lastStartRefusal !== null} />
+      <div className="flex shrink-0 items-center gap-x-3 text-xs">
+        <CheckState view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={panelsShown} />
         {showsRecheck && (
           <button type="button" onClick={onRecheck} disabled={view.pending} className={`${LINK_BUTTON} shrink-0 whitespace-nowrap`}>{recheckLabel}</button>
         )}
@@ -408,32 +923,8 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
         )}
       </div>
-      {view.kind === "tight" && view.text && switchCheck === null && <p className="text-xs text-zinc-400">{view.text}</p>}
-      {notes.length > 0 && (
-        <ul data-admitted className="space-y-0.5 text-xs text-zinc-400">
-          {notes.map((text, i) => <li key={i}>{text}</li>)}
-        </ul>
-      )}
-      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
-      {lastStartRefusal && (
-        <div>
-          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
-          <DecisionPanel decision={lastStartRefusal} onAction={refusalShown ? undefined : onAction} busy={busy} />
-        </div>
-      )}
-      {stopping && <p role="status" className="text-xs text-orange-300">{stopping}</p>}
-      {previous && (
-        <div className="space-y-2">
-          {previousDecision && <DecisionPanel decision={previousDecision} context={PREVIOUS_CONTEXT} />}
-          <button type="button" onClick={onStartPrevious} disabled={busy} className={SECONDARY_BUTTON}>Start the previous configuration</button>
-        </div>
-      )}
-      {children}
-      <details open={optionsOpen} className="border-t border-zinc-800/60 pt-3">
-        <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-300">{optionsSummary}</summary>
-        <div className="pt-3">{options}</div>
-      </details>
-      <SaveSetup setupName={setupId(card.rowId) !== null ? card.setupName : null} canSave={canSave && !busy} onSaveSetup={onSaveSetup} />
+      {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit onOpen={active !== "fit" ? () => onTab("fit") : undefined} />}
+      <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />
     </section>
   );
 }
@@ -444,7 +935,13 @@ const VIEW_TICK_MS = 5000;
 
 const NO_VIEW: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 
-type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; name: string | null; revision: number };
+/** What a save writes: the selected preset, or `preset` when it names one (`update`), or a new
+ *  preset named `name`; `asDefault` then makes the preset written the auto-start default, `proceed`
+ *  then takes the click that waited on the unsaved changes on to its row. */
+type SaveTarget = { kind: "update"; preset?: { id: string; name: string }; asDefault?: boolean; proceed?: boolean }
+  | { kind: "create"; name: string; asDefault?: boolean; proceed?: boolean };
+
+type Confirmation = { action: "start" | "save" | "previous"; config: ServerConfig; save: SaveTarget | null; revision: number };
 
 async function clearLogBeforeLaunch(): Promise<void> {
   try {
@@ -456,8 +953,8 @@ async function clearLogBeforeLaunch(): Promise<void> {
 }
 
 /** The top card with its state: Start (a switch while a server Home
- *  can switch from runs), the bind confirmation, refusals, the restart preview, Save setup and
- *  Save Preset. The card's check is the queue's `"top"` entry. An Options edit is passed to
+ *  can switch from runs), the bind confirmation, refusals, the restart preview and the save
+ *  buttons. The card's check is the queue's `"top"` entry. An Options edit is passed to
  *  `onConfigChange` once no edit follows for `CHECK_DELAY_MS`; Home updates the queue's `"top"`
  *  entry there, before it renders the edited configuration back as `card.config`, and until it
  *  does the card shows Checking. `onSaved` means the preset store changed (a save, or a start
@@ -471,12 +968,36 @@ export function TopCardContainer(props: {
   onSaved(): void;
   onClearSelection(): void;
   onServersChanged(): void;
-  /** Opens Options, as a setup row's Edit does. */
-  optionsOpen?: boolean;
+  /** The open tab, which Home keeps per selection; without it, the card keeps its own. */
+  tab?: ServerTab;
+  onTab?(tab: ServerTab): void;
+  /** The header's ⋯ menu items; none hides the menu. */
+  menu?: MenuItem[];
   /** The launch-scope controls, when the caller has listed them already; else the card lists them. */
   groups?: ControlGroup[];
+  /** The configuration the card showed before the panel's edits, which the unsaved changes are
+   *  counted from; without it, the configuration the card came with. */
+  saved?: ServerConfig | null;
+  /** Told the labels of the unsaved changes on the row `rowId` whenever they change. */
+  onUnsaved?(rowId: string, changes: string[]): void;
+  /** Back to the running server, which Home asks about first when changes are unsaved; without it,
+   *  `onClearSelection`, which is also how a start clears the selection. */
+  onBack?(): void;
+  /** Save as new… or Save as preset… made the preset `id` from the panel's configuration: Home reads
+   *  the presets again and selects it. Without it, `onSaved`. */
+  onCreated?(id: string): void;
+  /** A click on another row waits on the unsaved changes: the panel asks to save them first
+   *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). */
+  leaving?: { onProceed(): void; onCancel(): void } | null;
+  /** The delete the models pane asks the panel to confirm, on the notice slot. */
+  deletion?: DeleteConfirmation | null;
+  /** Told whether a question of the card's own (the bind confirmation) waits on a click, whenever
+   *  that changes, and false once the card unmounts: Home shows the card over the download form then. */
+  onAsking?(asking: boolean): void;
+  /** Set as auto-start default from a row's menu: done once per `n`, if the panel shows `rowId`. */
+  setDefault?: { rowId: string; n: number } | null;
 }): JSX.Element {
-  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, optionsOpen = false, groups: givenGroups } = props;
+  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, menu = [], groups: givenGroups, onUnsaved, leaving = null } = props;
   const server = useAppStore((s) => s.server);
   const status = useAppStore((s) => s.serverStatus);
   const platform = useAppStore((s) => s.platform);
@@ -511,12 +1032,18 @@ export function TopCardContainer(props: {
   const groups = givenGroups ?? ownGroups;
 
   // An Options edit applies while the card shows the row it was made on, and the configuration it
-  // was made from or the one last passed to onConfigChange.
-  const cardConfig = card.kind === "config" ? card.config : null;
+  // was made from or the one last passed to onConfigChange. The running card edits its row's
+  // configuration when Home gives it one.
+  const cardConfig = card.kind === "config" ? card.config : card.kind === "running" ? card.config ?? null : null;
   const cardKey = cardConfig ? stableKey(cardConfig) : "";
-  const rowId = card.kind === "config" ? card.rowId : null;
+  const rowId = card.kind === "empty" || cardConfig === null ? null : card.rowId;
+  const setupName = card.kind === "config" ? card.setupName : card.kind === "running" ? card.setupName ?? null : null;
   const presetId = rowId === null ? null : setupId(rowId);
-  const canSetDefault = useAppStore((s) => presetId !== null && s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId));
+  // A preset becomes the default as it is; a model row's configuration is saved as a preset first,
+  // its own auto-start preset, so a model whose own preset is the default already offers it no more.
+  const modelPath = cardConfig?.model_path ?? null;
+  const canSetDefault = useAppStore((s) => presetId !== null ? s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId)
+    : rowId !== null && !(modelPath !== null && s.defaultPresetId !== null && ownAutoStartPreset(s.presets, modelPath)?.id === s.defaultPresetId));
   const [edit, setEdit] = useState<{ rowId: string; from: string; config: ServerConfig } | null>(null);
   const sent = useRef<string | null>(null);
   const editApplies = edit !== null && edit.rowId === rowId && (edit.from === cardKey || sent.current === cardKey);
@@ -553,18 +1080,35 @@ export function TopCardContainer(props: {
     }, CHECK_DELAY_MS);
   };
 
-  const [hasInvalid, reportValidity] = useInvalidFields();
+  /** Drops the panel's own draft, and an edit still waiting to reach Home, then goes on: the row it
+   *  goes to can be the running card of the same row, which would otherwise keep the draft. */
+  const discardDraft = (then: () => void) => {
+    if (editTimer.current !== null) clearTimeout(editTimer.current);
+    editTimer.current = null;
+    sent.current = null;
+    currentRef.current = cardConfig;
+    setEdit(null);
+    then();
+  };
+
+  const [hasInvalid, reportValidity, invalidNames] = useInvalidFields();
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const inFlight = useRef(false);
   const [switchCheck, setSwitchCheck] = useState<{ headline: string } | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
   const [request, setRequest] = useState<"checking" | "starting" | null>(null);
-  // Ion's own server a switch replaces, while the switch runs: its phase is not the start's.
+  // ion's own server a switch replaces, while the switch runs: its phase is not the start's.
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
+  // Connect a chat client's clicks for the server `id`: a new server's details are not in Fit check
+  // until its first click. `chatSeen`: the click count Fit check last showed, across the card's remounts.
+  const [chat, setChat] = useState<{ id: number; clicks: number } | null>(null);
+  const chatSeen = useRef(0);
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
+  // The note of a new default belongs to the row it was set on.
+  useEffect(() => { setDefaultNote(null); }, [rowId]);
   const [keyStatus, setKeyStatus] = useState<{ endpoint: string; status: CopyKeyStatus } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // A transient refusal of a Start (a switch that gave up included) or a save: shown until the
@@ -580,7 +1124,7 @@ export function TopCardContainer(props: {
   const setError = (text: string | null) => patchOutcome(text === null ? { error: null } : { error: text, rowId: cardRow });
 
   const revision = queue.revision();
-  const answer = card.kind === "config" ? queue.answer("top") : null;
+  const answer = cardConfig !== null ? queue.answer("top") : null;
   const pending = queue.pending("top");
   const now = Date.now();
   // A Start's or a save's refusal shows while the configuration, paths and Settings are those it
@@ -609,7 +1153,7 @@ export function TopCardContainer(props: {
     patchOutcome(NO_START_OUTCOME);
   }, [server.id, server.phase, patchOutcome]);
 
-  // The exit of the server Ion last stopped, or started, as the card shows it.
+  // The exit of the server ion last stopped, or started, as the card shows it.
   const stopRequested = useRef<number | null>(null);
   const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
   const [exitError, setExitError] = useState<string | null>(null);
@@ -635,7 +1179,7 @@ export function TopCardContainer(props: {
   const checkOpts = { checksLaunches, revision, now };
   const base = card.kind === "config" ? rowState(answer, { ...checkOpts, pending }) : NO_VIEW;
   const enabled = card.kind === "config" && startEnabled(answer, checkOpts);
-  // Only an answer enables Start, in free Ion too, where the top card is still checked: with none
+  // Only an answer enables Start, in free ion too, where the top card is still checked: with none
   // yet (as right after an edit reaches the queue) the card shows Checking.
   const unanswered = card.kind === "config" && answer === null;
   const gated = cardGate(base, enabled && !unanswered, editPending || unanswered);
@@ -644,7 +1188,7 @@ export function TopCardContainer(props: {
   // While a server Home can switch from runs, the card's check is a replacing one: a preview of
   // the switch, which marks no Options field as an error and blocks no save.
   const target = switchTarget(server, signIn);
-  const preview = card.kind === "config" && target !== null;
+  const preview = card.kind !== "empty" && target !== null;
   // While an edit waits for its check, the answer for the previous configuration shows nothing.
   const check = answer?.error === null && !editPending ? answer.check : null;
   // A Start's refusal shows under its own heading (`lastStartRefusal`), never as the card's check.
@@ -678,9 +1222,9 @@ export function TopCardContainer(props: {
       model = signInConfig ? fileName(signInConfig.model_path) : "";
       endpoint = signIn.endpoint;
     } else if (owner === "autostart") {
-      model = status?.autostart?.preset_name ?? status?.model_id ?? "Ion's auto-start preset";
+      model = status?.autostart?.preset_name ?? status?.model_id ?? "ion's auto-start preset";
     } else if (owner === "external") {
-      model = status?.model_id ?? "A server Ion does not manage";
+      model = status?.model_id ?? "A server ion does not manage";
     }
     const phase = owner === "managed" ? server.phase : null;
     return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null, phase };
@@ -697,6 +1241,27 @@ export function TopCardContainer(props: {
   };
 
   const startable = canStart && !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path;
+  const canSave = !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave;
+  const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
+
+  // What the panel's edits change from what the card showed, told to Home so a click elsewhere can ask first.
+  const saved = props.saved ?? cardConfig;
+  const unsaved = saved && current ? unsavedChanges(saved, current) : [];
+  const unsavedKey = JSON.stringify([rowId, unsaved]);
+  const onUnsavedRef = useRef(onUnsaved);
+  onUnsavedRef.current = onUnsaved;
+  useEffect(() => {
+    const [row, changes] = JSON.parse(unsavedKey) as [string | null, string[]];
+    if (row !== null) onUnsavedRef.current?.(row, changes);
+  }, [unsavedKey]);
+  // A question of the card's own waits on a click, told to Home so the download form never hides it.
+  const asking = currentConfirmation !== null;
+  const onAskingRef = useRef(props.onAsking);
+  onAskingRef.current = props.onAsking;
+  useEffect(() => { onAskingRef.current?.(asking); }, [asking]);
+  useEffect(() => () => onAskingRef.current?.(false), []);
+  // Where each invalid value sits, so the panel can say why Start and the saves wait.
+  const invalidPlaces = [...invalidNames].map((name) => fieldPlace(name, groups));
 
   const handleStart = async (confirmed = false) => {
     if (card.kind !== "config" || current === null) return;
@@ -755,7 +1320,7 @@ export function TopCardContainer(props: {
       const offered = (config: ServerConfig | null) => (config ? { config, presetId: previousId, decision: null } : null);
       switch (outcome.kind) {
         case "confirm":
-          setConfirmation({ action: "start", config: { ...config }, name: null, revision: st.pathsRevision });
+          setConfirmation({ action: "start", config: { ...config }, save: null, revision: st.pathsRevision });
           break;
         case "started":
           started = true;
@@ -777,10 +1342,10 @@ export function TopCardContainer(props: {
           break;
         }
         case "check_failed":
-          patchOutcome({ rowId: row, error: ["Ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
+          patchOutcome({ rowId: row, error: ["ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
           break;
         case "stop_failed":
-          patchOutcome({ rowId: row, error: `Ion could not stop the running server, so nothing was started: ${outcome.error}` });
+          patchOutcome({ rowId: row, error: `ion could not stop the running server, so nothing was started: ${outcome.error}` });
           break;
         case "start_failed":
           patchOutcome({ rowId: row, error: outcome.error, previous: offered(outcome.previous) });
@@ -822,7 +1387,7 @@ export function TopCardContainer(props: {
       if (confirmed || isLoopbackHost(prev.config.host)) await clearLogBeforeLaunch();
       const outcome = await startPreviousConfig(api, prev.config, confirmed, prev.presetId);
       if (outcome.kind === "confirm") {
-        setConfirmation({ action: "previous", config: { ...prev.config }, name: null, revision: st.pathsRevision });
+        setConfirmation({ action: "previous", config: { ...prev.config }, save: null, revision: st.pathsRevision });
       } else if (outcome.kind === "refused") {
         setConfirmation(null);
         patchOutcome({ previous: { ...prev, decision: outcome.decision } });
@@ -840,8 +1405,8 @@ export function TopCardContainer(props: {
     }
   };
 
-  // Stop ends the running server: the sign-in task's through Stop task, Ion's own through its
-  // Stop, the auto-start job through its service manager. A server Ion does not manage has none.
+  // Stop ends the running server: the sign-in task's through Stop task, ion's own through its
+  // Stop, the auto-start job through its service manager. A server ion does not manage has none.
   const handleStop = async () => {
     const st = useAppStore.getState();
     if (st.serverBusy || running === null) return;
@@ -864,7 +1429,7 @@ export function TopCardContainer(props: {
         clearServerStatus();
       }
     } catch (e) {
-      setError(errorText(e, "Ion could not stop the server."));
+      setError(errorText(e, "ion could not stop the server."));
     } finally {
       setStopNote(null);
       setServerBusy(false);
@@ -879,7 +1444,7 @@ export function TopCardContainer(props: {
     try {
       setKeyStatus({ endpoint, status: await api.copyEngineKey() });
     } catch (e) {
-      setError(errorText(e, "Ion could not copy the API key."));
+      setError(errorText(e, "ion could not copy the API key."));
     }
   };
 
@@ -910,37 +1475,40 @@ export function TopCardContainer(props: {
         patchOutcome({ refusal: null });
       }
     } catch (e) {
-      setError(errorText(e, "Ion could not apply this change."));
+      setError(errorText(e, "ion could not apply this change."));
     } finally {
       setServerBusy(false);
     }
   };
 
-  const handleSave = async (name: string, confirmed = false) => {
-    if (card.kind !== "config" || current === null) return;
+  /** Writes the panel's configuration as `target` says. True once it is saved (and, for a new
+   *  default, set); false when it waits on a bind confirmation, was refused or failed. */
+  const writePreset = async (target: SaveTarget, confirmed = false): Promise<boolean> => {
+    if (current === null || rowId === null) return false;
     const st = useAppStore.getState();
-    if (st.pathsBusy || savingRef.current) return;
-    if (confirmed && currentConfirmation?.action !== "save") return;
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError("A setup needs a name.");
-      return;
+    if (st.pathsBusy || savingRef.current) return false;
+    if (confirmed && currentConfirmation?.action !== "save") return false;
+    const name = target.kind === "update" ? target.preset?.name ?? setupName ?? "" : target.name.trim();
+    if (!name) {
+      setError("A preset needs a name.");
+      return false;
     }
+    const id = target.kind === "update" && target.preset ? target.preset.id : setupId(rowId);
+    if (target.kind === "update" && id === null) return false;
     const config = current;
     const key = decisionKey;
     const configKey = currentKey;
-    const id = setupId(card.rowId);
-    const update = id !== null && trimmed === card.setupName;
     savingRef.current = true;
     setSaving(true);
     patchOutcome({ refusal: null, error: null });
+    if (target.asDefault) setDefaultNote(null);
     try {
-      const outcome = update && id !== null
-        ? await api.updatePreset(id, trimmed, config.model_path, config.host, config.port, config, confirmed)
-        : await api.createPreset(trimmed, config.model_path, config.host, config.port, config, confirmed);
+      const outcome = target.kind === "update"
+        ? await api.updatePreset(id!, name, config.model_path, config.host, config.port, config, confirmed)
+        : await api.createPreset(name, config.model_path, config.host, config.port, config, confirmed);
       if (isBindConfirmation(outcome)) {
-        setConfirmation({ action: "save", config: { ...config }, name: trimmed, revision: st.pathsRevision });
-        return;
+        setConfirmation({ action: "save", config: { ...config }, save: target, revision: st.pathsRevision });
+        return false;
       }
       if (isRefused(outcome)) {
         const after = queue.answer("top")?.checkedAt ?? null;
@@ -951,22 +1519,50 @@ export function TopCardContainer(props: {
           patchOutcome({ rowId: cardRow, refusal: { key, decision: outcome.decision, after, at: Date.now(), fromStart: false } });
         }
         setConfirmation(null);
-        return;
+        return false;
       }
       setConfirmation(null);
-      onSaved();
+      if (target.asDefault) {
+        try {
+          const saved = await api.setDefaultPreset(target.kind === "create" ? outcome.id : id!);
+          setDefaultNote({ note: saved.note });
+        } catch (e) {
+          setError(`Could not set the auto-start default. ${errorText(e, "Try again.")}`);
+          onSaved();
+          return false;
+        }
+      }
+      // A new preset holds the panel's configuration: the panel moves to it, unless a click waits.
+      if (target.kind === "create" && !target.asDefault && !target.proceed && props.onCreated) props.onCreated(outcome.id);
+      else onSaved();
+      if (target.proceed) props.leaving?.onProceed();
+      return true;
     } catch (e) {
-      setError(errorText(e, "Ion could not save this setup."));
+      setError(errorText(e, "ion could not save this preset."));
+      return false;
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   };
+  /** Save to "name": always the selected preset. */
+  const handleUpdate = (proceed = false) => writePreset({ kind: "update", proceed });
+  /** Save as new… or Save as preset…: always a new preset. */
+  const handleCreate = (name: string, proceed = false) => writePreset({ kind: "create", name, proceed });
 
   const handleSetDefault = async () => {
     const st = useAppStore.getState();
-    if (presetId === null || st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current ||
-        st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
+    if (st.pathsBusy || st.pathsRevision !== pathsRevision || savingRef.current) return;
+    if (presetId === null) {
+      // A model row: its configuration becomes the default as the model's auto-start preset, written
+      // over when the model has one, else made.
+      if (current === null) return;
+      const own = ownAutoStartPreset(st.presets, current.model_path);
+      if (own && st.defaultPresetId === own.id) return;
+      await writePreset(own ? { kind: "update", preset: { id: own.id, name: own.name }, asDefault: true } : { kind: "create", name: autoStartName(current.model_path), asDefault: true });
+      return;
+    }
+    if (st.defaultPresetId === presetId || !st.presets.some((p) => p.id === presetId)) return;
     savingRef.current = true;
     setSaving(true);
     setError(null);
@@ -983,6 +1579,17 @@ export function TopCardContainer(props: {
     }
   };
 
+  // A row menu's Set as auto-start default runs the panel's own. Home selects the row in the same
+  // update that asks, so the first render with the request shows that row, or the request lapses.
+  // A panel mounted anew takes the request it finds as done.
+  const defaultsDone = useRef(props.setDefault?.n ?? 0);
+  useEffect(() => {
+    const request = props.setDefault;
+    if (!request || request.n === defaultsDone.current) return;
+    defaultsDone.current = request.n;
+    if (request.rowId === rowId) void handleSetDefault();
+  });
+
   const handleRecheck = () => queue.recheck("top");
 
   const isMlx = platform?.engine === "mlx";
@@ -991,10 +1598,41 @@ export function TopCardContainer(props: {
   const checkedPreset = check?.launch?.preset;
   const sourcePending = editPending || unanswered || hasInvalid || pending || answer?.revision !== revision;
   const presetSelected = current?.preset_id != null;
-  const options = current === null ? null : (
-    <div className="space-y-4">
+
+  // The open tab: Home's, else the card's own; one the card lacks shows its first tab.
+  const [ownTab, setOwnTab] = useState<ServerTab>(card.kind === "running" ? "live" : "basics");
+  const requestedTab = props.tab ?? ownTab;
+  const onTab = props.onTab ?? setOwnTab;
+  const requestsShown = owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready";
+  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
+  const progress = stage !== null && stage !== "ready" ? <StartProgress stage={stage} /> : null;
+  // Live: on the running card, its start progress, serving diagnostics and request values; on a
+  // configuration card, the running server's request values while ion's own server runs. None:
+  // no Live tab.
+  const diagnosticsShown = owner === "managed" && engine === "llamacpp";
+  const live = card.kind === "running" ? (progress !== null || diagnosticsShown || requestsShown ? (
+    <>
+      {progress}
+      {diagnosticsShown && <ServingDiagnostics />}
+      {requestsShown && <RequestObservations serverId={server.id} />}
+    </>
+  ) : null) : requestsShown ? <RequestObservations serverId={server.id} /> : null;
+  const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
+  // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
+  // panel; the engine's supported options are read once, when a tab that needs them first opens.
+  const panelKey = JSON.stringify([card.kind === "running" ? `running:${rowId ?? ""}` : rowId ?? card.kind, pathsRevision, engine]);
+  const [advancedFor, setAdvancedFor] = useState<string | null>(null);
+  if (current !== null && (tab === "runtime" || tab === "generation" || tab === "placement") && advancedFor !== panelKey) setAdvancedFor(panelKey);
+  const advancedProps = {
+    value: current?.advanced, onChange: (advanced: AdvancedOptions | null) => editConfig({ advanced }),
+    onValidity: reportValidity, disabled: locked, preset: checkedPreset, sourcePending, presetSelected,
+  };
+  const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
+
+  const basics = current === null ? null : (
+    <div className="space-y-3">
       {canSetDefault && (
-        <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving} className={SECONDARY_BUTTON}>
+        <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving || (presetId === null && !canSave)} className={SECONDARY_BUTTON}>
           Set as auto-start default
         </button>
       )}
@@ -1025,33 +1663,119 @@ export function TopCardContainer(props: {
           marks={marks} hints={hints} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       )}
       {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />}
-      {(isLlama || isMlx) && (
-        <AdvancedOptionsFields key={JSON.stringify([rowId, pathsRevision, engine])}
-          value={current.advanced} onChange={(advanced) => editConfig({ advanced })}
-          onValidity={reportValidity} disabled={locked} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
-      )}
-      <p className="text-[11px] text-zinc-500">Override sources describe the values in this form. Extra arguments can change the effective settings.</p>
-      <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
-        onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
     </div>
   );
+  const advancedShown = current !== null && (isLlama || isMlx);
+  const fields = {
+    basics,
+    runtime: advancedShown ? <RuntimeFields {...advancedProps} advanced={advanced} placement={false} /> : null,
+    generation: advancedShown ? <GenerationFields {...advancedProps} advanced={advanced} /> : null,
+    placement: advancedShown ? <PlacementGroupFields {...advancedProps} advanced={advanced} /> : null,
+  };
 
-  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
   const model = current ? models.find((m) => m.path === current.model_path) : undefined;
   const exitShown = exit !== null && exit.id === server.id && server.phase === "stopped" ? exit.view : null;
   const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
     .filter(Boolean).join(" ");
 
+  const exitText = exitShown?.kind === "failed" ? `The server stopped: ${exitShown.reason}. The server log below has its last lines.` : null;
+  // The panel shows one of these at a time, on one line; Fit check lists them all.
+  const notices: Notice[] = [];
+  if (currentConfirmation) {
+    const action = currentConfirmation.action === "save" ? "save" : "start";
+    notices.push({
+      id: "bind", rank: NOTICE_RANK.bind, label: "Network access", tone: "text-orange-200", role: "alert",
+      text: bindText(action, currentConfirmation.config.host, currentConfirmation.config.port),
+      actions: (
+        <BindActions action={action} busy={serverBusy || saving}
+          onConfirm={() => {
+            if (currentConfirmation.action === "start") void handleStart(true);
+            else if (currentConfirmation.action === "previous") void startPrevious(true);
+            else if (currentConfirmation.save) void writePreset(currentConfirmation.save, true);
+          }}
+          onCancel={() => setConfirmation(null)} />
+      ),
+    });
+  }
+  // After the bind confirmation, whose Confirm is what a Save just made waits on.
+  if (leaving && unsaved.length > 0 && current !== null) {
+    const name = kind === "preset" && setupName !== null ? setupName : fileName(current.model_path);
+    const discardAndCancel = (
+      <>
+        <button type="button" onClick={() => discardDraft(leaving.onProceed)} className={COMPACT_BUTTON}>Discard</button>
+        <button type="button" onClick={leaving.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+      </>
+    );
+    notices.push({
+      id: "unsaved", rank: NOTICE_RANK.unsaved, label: "Unsaved changes", tone: "text-orange-300", role: "alert",
+      text: `${unsavedCount(unsaved.length)} to ${name}`,
+      actions: kind === "preset" ? (
+        <>
+          <button type="button" onClick={() => void handleUpdate(true)} disabled={!canSave || saving || serverBusy} className={COMPACT_BUTTON}>Save</button>
+          {discardAndCancel}
+        </>
+      ) : (
+        <SaveActions compact kind="model" name={null} canSave={canSave && !saving && !serverBusy} onUpdate={() => {}} onCreate={(name) => void handleCreate(name, true)}>
+          {discardAndCancel}
+        </SaveActions>
+      ),
+    });
+  }
+  if (props.deletion) notices.push(deleteNotice(props.deletion));
+  if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
+  // A save a launch policy refused: its panel is in Fit check, which the notice line opens.
+  if (saveRefused) notices.push({ id: "save-refused", rank: NOTICE_RANK.error, label: "Not saved", text: refusal!.decision.headline ? `Not saved: ${refusal!.decision.headline}` : "Not saved: a launch policy refused it.", tone: "text-rose-400", role: "alert" });
+  if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
+  if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });
+  if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });
+  if (defaultNote) notices.push(defaultSavedNotice(defaultNote.note));
+  if (exitShown?.kind === "stopped") notices.push({ id: "stopped", rank: NOTICE_RANK.stopped, label: "Stopped", text: "Stopped.", tone: "text-zinc-400" });
+  if (invalidPlaces.length > 0) {
+    const waits = card.kind === "running" ? "Saving waits" : "Start and saving wait";
+    notices.push({
+      id: "invalid", rank: NOTICE_RANK.invalid, label: "Invalid value", tone: "text-rose-400",
+      text: `${waits} for ${invalidPlaces.length === 1 ? "a valid value" : "valid values"}: ${invalidPlaces.map((p) => `${p.label} (${TAB_LABELS[p.tab]})`).join(", ")}`,
+    });
+  }
+
+  const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff(server.launch, check.launch) !== null;
+  const modelContext = view.kind === "no_info" && card.kind === "config" && model?.context_length != null ? `Model context: ${tokens(model.context_length)} tokens` : null;
+  // Below Fit check's panels, on one line whatever it holds: the model's context, then the note, cut short.
+  const fit = current !== null && (
+    <div className="flex min-w-0 items-baseline gap-3">
+      {modelContext && <p className="shrink-0 whitespace-nowrap text-xs text-zinc-400">{modelContext}</p>}
+      <FullText text="Override sources describe the values in this form. Extra arguments can change the effective settings." className="text-[11px] text-zinc-500" />
+    </div>
+  );
+  const controls = current !== null && groups.length > 0 ? (
+    <ExtensionControlsView bounded groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
+      onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} invalid={invalidNames} />
+  ) : undefined;
+
   return (
     <TopCardView
+      key={panelKey}
       card={card}
+      kind={kind}
       view={view}
       decision={decision}
       canStart={startable}
       format={engine === "mlx" ? "MLX" : "GGUF"}
       badge={current ? badgeLabel(groups, current.extensions) : null}
-      options={options}
-      optionsOpen={optionsOpen}
+      fields={fields}
+      fit={fit}
+      measure={view.kind === "not_measured" && measureOpen ? <MeasurePanel text={view.text} /> : undefined}
+      restart={restartShown ? <RestartPreview check={check} running={server.launch} /> : undefined}
+      controls={controls}
+      controlsMarked={Object.keys(marks).some((field) => field.startsWith("extensions/"))}
+      controlsInvalid={invalidPlaces.some((p) => p.tab === "fit")}
+      invalidTabs={[...new Set(invalidPlaces.map((p) => p.tab))]}
+      unsaved={unsaved}
+      notices={notices}
+      live={live}
+      tab={tab}
+      onTab={onTab}
+      menu={menu}
       running={running}
       switchCheck={switchCheck}
       stopping={stopping}
@@ -1063,43 +1787,23 @@ export function TopCardContainer(props: {
       onRecheck={handleRecheck}
       onAction={(action) => void handleAction(action)}
       onStartPrevious={() => void startPrevious()}
-      onSaveSetup={(name) => void handleSave(name)}
+      onUpdate={() => void handleUpdate()}
+      onCreate={(name) => void handleCreate(name)}
       onCopyKey={() => void handleCopyKey()}
-      onClearSelection={onClearSelection}
-      onMeasure={() => setMeasureOpen((open) => !open)}
-      canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave}
+      onChatError={(message) => setError(message)}
+      onClearSelection={props.onBack ?? onClearSelection}
+      onMeasure={() => {
+        // The measure text sits in Fit check: Measure opens it there.
+        onTab("fit");
+        setMeasureOpen(true);
+      }}
+      chatShown={chat?.id === server.id ? chat.clicks : 0}
+      chatSeen={chatSeen}
+      onChat={() => setChat((c) => chatClicked(c, server.id))}
+      canSave={canSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
-    >
-      {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
-      {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}
-      {defaultNote && <DefaultSavedNote note={defaultNote.note} />}
-      {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
-      {exitShown?.kind === "failed" && (
-        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-          {`The server stopped: ${exitShown.reason}. The server log below has its last lines.`}
-        </div>
-      )}
-      {exitShown?.kind === "stopped" && <p className="text-xs text-zinc-400">Stopped.</p>}
-      {/* From the store, so a launch policy's stop stays shown after a reload or a page change. */}
-      {server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
-      {currentConfirmation && (
-        <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
-          action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}
-          onConfirm={() => {
-            if (currentConfirmation.action === "start") void handleStart(true);
-            else if (currentConfirmation.action === "previous") void startPrevious(true);
-            else void handleSave(currentConfirmation.name ?? "", true);
-          }}
-          onCancel={() => setConfirmation(null)} />
-      )}
-      {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
-      {view.kind === "no_info" && card.kind === "config" && model?.context_length != null && (
-        <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
-      )}
-      {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
-      {card.kind === "running" && owner === "managed" && <ServingDiagnostics />}
-      {owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready" && <RequestObservations serverId={server.id} />}
-    </TopCardView>
+      stopReason={server.phase === "stopped" ? server.stop_reason ?? null : null}
+    />
   );
 }

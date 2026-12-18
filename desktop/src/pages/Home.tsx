@@ -9,12 +9,14 @@ import {
   type ServerStatus,
   type SignInServer,
 } from "../api/tauri";
-import { HardwareLine } from "../components/HardwareLine";
 import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
+import { DownloadPanel } from "../components/DownloadPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
-import { ModelList } from "../components/home/ModelList";
-import { TopCardContainer } from "../components/home/TopCard";
+import { DELETE_UNDER_WAY, ModelList, type DeleteConfirmation } from "../components/home/ModelList";
+import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
+import { FullText } from "../components/ui/FullText";
+import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
 import { errorText } from "../lib/errorText";
 import { loadControls } from "../lib/extensionControls";
@@ -24,9 +26,19 @@ import { serverRevision } from "../lib/recheck";
 import { rowState, type CheckAnswer, type RowView } from "../lib/rowState";
 import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from "../store/appStore";
 
-/** How often Home asks whether the sign-in task's server is the one running, while Ion's own
+/** How often Home asks whether the sign-in task's server is the one running, while ion's own
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
+
+/** The least height of Home's top row (the server panel and the models), over the log: a budget,
+ *  not a measurement. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
+ *  4 (the divider) + 120 (the log), and must stay under 1000, the height the app is designed at, so
+ *  this may not pass 815. Every part of the server panel has a greatest height that fits in it at
+ *  the narrowest panel (560 px), with 16 px to spare for other platforms' fonts: one notice line
+ *  above the tabs, and in Fit check one notice and one panel at a time (a decision, or one row of
+ *  the launch policy controls), each with its texts held to a few lines and its lists paged. A new part of the panel must be bounded the same
+ *  way; the number is not raised to fit it. */
+export const TOP_ROW_MIN = 793;
 
 /** Where new launches listen until Settings has been read, or when it cannot be. */
 const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };
@@ -37,9 +49,56 @@ const EMPTY_STORE: PresetStore = { presets: [], default_id: null, last_used: nul
  *  policy provider checks launches, every row whose model file is there. A running card has no
  *  configuration to check; a row on a missing or incomplete file shows that file's reason instead. */
 export function queueEntries(card: TopCard, rows: HomeRow[], checksLaunches: boolean): { id: string; config: ServerConfig }[] {
-  const entries: { id: string; config: ServerConfig }[] = card.kind === "config" ? [{ id: "top", config: card.config }] : [];
+  const top = cardConfig(card);
+  const entries: { id: string; config: ServerConfig }[] = top ? [{ id: "top", config: top }] : [];
   if (checksLaunches) for (const row of rows) if (!row.model?.incomplete) entries.push({ id: row.id, config: row.config });
   return entries;
+}
+
+/** The configuration the top card edits: a selected row's, or the running row's once Home gave the
+ *  running card one (`withRunningConfig`). */
+function cardConfig(card: TopCard): ServerConfig | null {
+  return card.kind === "config" ? card.config : card.kind === "running" ? card.config ?? null : null;
+}
+
+/** What the panel's unsaved changes are counted from (`unsavedChanges`): the saved configuration of
+ *  the preset a card names, or for a model the configuration the card came with. */
+export function savedBaseline(card: TopCard, rows: HomeRow[]): ServerConfig | null {
+  const config = cardConfig(card);
+  if (config === null || card.kind === "empty" || card.rowId === null || !card.rowId.startsWith("setup:")) return config;
+  return rows.find((r) => r.id === card.rowId)?.config ?? config;
+}
+
+/** The row whose configuration the top card edits, or null when it edits none. */
+export function cardRow(card: TopCard): string | null {
+  return cardConfig(card) !== null && card.kind !== "empty" ? card.rowId : null;
+}
+
+/** The running card with its row's configuration and preset name, so its tabs can edit them; any
+ *  other card as it is. A running server Home matched to no row keeps Live only. */
+export function withRunningConfig(card: TopCard, rows: HomeRow[]): TopCard {
+  if (card.kind !== "running" || card.rowId === null) return card;
+  const row = rows.find((r) => r.id === card.rowId);
+  return row ? { ...card, config: row.config, setupName: row.preset?.name ?? null } : card;
+}
+
+/** Where a click takes the panel: a row, or back to the running server (`id` null). */
+export interface Leave { id: string | null }
+
+/** Whether a click to `to` waits on the panel's unsaved changes: they are on the row the panel
+ *  shows, and the click leaves that row. */
+export function leaveWaits(to: Leave, shownRow: string | null, unsaved: { rowId: string; changes: string[] } | null): boolean {
+  return shownRow !== null && to.id !== shownRow && unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
+}
+
+/** What the server panel holds: the selected row's content, or the download form + Download opened. */
+export type PanelMode = "row" | "download";
+
+/** What the server panel shows: the download form while it is open, unless the panel asks about
+ *  something (`asks`: a delete's confirmation, a click waiting on unsaved changes, a question of the
+ *  row's own such as the bind confirmation), which shows over it. */
+export function shownPanel(mode: PanelMode, asks: boolean): PanelMode {
+  return asks ? "row" : mode;
 }
 
 /** Whether Home's checks are previews of a switch: only while a server Home can switch from runs. */
@@ -47,7 +106,7 @@ export function previewing(server: ServerState, signIn: SignInServer | null): bo
   return switchTarget(server, signIn) !== null;
 }
 
-/** The sign-in task's server as Home keeps it: none while Ion's own slot holds a server, which is
+/** The sign-in task's server as Home keeps it: none while ion's own slot holds a server, which is
  *  the one a switch replaces. */
 export function signInShown(server: ServerState, answer: SignInServer | null): SignInServer | null {
   return slotHasServer(server) ? null : answer;
@@ -69,20 +128,20 @@ export function focusRechecks(
   return ids;
 }
 
-/** The trigger revision of Home's checks: the providers' recheck key, the hardware and Ion's own
+/** The trigger revision of Home's checks: the providers' recheck key, the hardware and ion's own
  *  server (`recheck`), a paths save, a Settings save, saved preset contents and the running server Home sees. */
 export function homeRevision(recheck: string, pathsRevision: number, settingsRevision: number, server: string, presets: PresetStore["presets"] = []): string {
   return stableKey([recheck, pathsRevision, settingsRevision, server, presets]);
 }
 
-/** The running server as Home sees it: Ion's own, the auto-start job's or another one on the
- *  polled port, and the sign-in task's server Ion recognises, with its creation time, so one that
+/** The running server as Home sees it: ion's own, the auto-start job's or another one on the
+ *  polled port, and the sign-in task's server ion recognises, with its creation time, so one that
  *  restarts on the same endpoint counts as a change. */
 export function serverKey(server: ServerState, status: ServerStatus | null, signIn: SignInServer | null): string {
   return JSON.stringify([serverDisplay(server, status), signIn ? [signIn.endpoint, signIn.since] : null]);
 }
 
-/** The selection once Ion's server state moves from `prev` to `next`: cleared when a new server
+/** The selection once ion's server state moves from `prev` to `next`: cleared when a new server
  *  is under way, so the card shows it running; kept otherwise. */
 export function selectionAfter(prev: ServerState, next: ServerState, selected: string | null): string | null {
   return next.id !== prev.id && next.phase !== "stopped" ? null : selected;
@@ -129,6 +188,7 @@ export function Home(): JSX.Element {
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const posix = useAppStore((s) => s.platform?.os) !== "windows";
   const setModels = useAppStore((s) => s.setModels);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
@@ -161,30 +221,35 @@ export function Home(): JSX.Element {
   const loadRequest = useRef(0);
 
   /** Reads the models and the preset store again. An answer for older paths, or overtaken by a
-   *  newer read, is dropped. */
-  const reload = useCallback(async () => {
+   *  newer read, is dropped. Resolves to the preset store read, once Home holds it. */
+  const reload = useCallback(async (): Promise<PresetStore | null> => {
     const st = useAppStore.getState();
-    if (st.pathsBusy) return;
+    if (st.pathsBusy) return null;
     const revision = st.pathsRevision;
     const request = ++loadRequest.current;
     const [all, presets] = await Promise.allSettled([api.listAllModels(), api.listPresets()]);
     const latest = useAppStore.getState();
-    if (request !== loadRequest.current || revision !== latest.pathsRevision || latest.pathsBusy) return;
+    if (request !== loadRequest.current || revision !== latest.pathsRevision || latest.pathsBusy) return null;
     const errors: string[] = [];
     if (all.status === "fulfilled") {
       // The store keeps loadable models only; incomplete ones are listed so they can be deleted.
       if (setModels(all.value.filter((m) => !m.incomplete), revision)) setIncomplete(all.value.filter((m) => m.incomplete));
     } else {
-      errors.push(`Ion could not list the models. ${errorText(all.reason, "Check the models folder in Settings.")}`);
+      errors.push(`ion could not list the models. ${errorText(all.reason, "Check the models folder in Settings.")}`);
     }
+    let read: PresetStore | null = null;
     if (presets.status === "fulfilled") {
       const next = { ...presets.value, last_used: presets.value.last_used ?? null };
-      if (setPresetStore(next.presets, next.default_id, revision)) setStore(next);
+      if (setPresetStore(next.presets, next.default_id, revision)) {
+        setStore(next);
+        read = next;
+      }
     } else {
-      errors.push(`Ion could not read the saved setups. ${errorText(presets.reason, "Check the presets file in Settings.")}`);
+      errors.push(`ion could not read the saved setups. ${errorText(presets.reason, "Check the presets file in Settings.")}`);
     }
     setLoadError(errors.length > 0 ? errors.join(" ") : null);
     setLoaded(true);
+    return read;
   }, [setModels, setPresetStore]);
 
   // A paths save empties what was read from the old locations; Home reads them again once the
@@ -198,9 +263,24 @@ export function Home(): JSX.Element {
     return () => { loadRequest.current += 1; };
   }, [pathsRevision, pathsBusy, reload]);
 
-  // A finished, failed or cancelled download can leave a new or incomplete model.
+  // Home stays mounted while another page shows; Settings can change the presets, the paths or the
+  // auto-start task meanwhile, so Home reads its models, presets and the sign-in server again when it
+  // shows again. The selection and the panel's edits stay.
+  const page = useAppStore((s) => s.page);
+  const pageShown = useRef(page);
+  const readSignInRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
-    if (download?.status === "finished" || download?.status === "error" || download?.status === "cancelled") void reload();
+    if (page === "home" && pageShown.current !== "home") {
+      void reload();
+      void readSignInRef.current();
+    }
+    pageShown.current = page;
+  }, [page, reload]);
+
+  // A finished, failed or cancelled download can leave a new or incomplete model; a download that
+  // starts marks the incomplete model it writes, whose Delete then waits.
+  useEffect(() => {
+    if (download?.status === "downloading" || download?.status === "finished" || download?.status === "error" || download?.status === "cancelled") void reload();
   }, [download?.status, reload]);
 
   // Settings give the host and port a model row launches on.
@@ -227,7 +307,7 @@ export function Home(): JSX.Element {
       if (!current) return;
       const errors: string[] = [];
       if (catalog.status === "fulfilled") setCatalog(catalog.value);
-      else errors.push(`Ion could not load the model catalog. ${errorText(catalog.reason, "Try again later.")}`);
+      else errors.push(`ion could not load the model catalog. ${errorText(catalog.reason, "Try again later.")}`);
       if (authed.status === "fulfilled") setHfAuthed(authed.value);
       else errors.push(`Hugging Face token status could not be read. ${errorText(authed.reason, "Check the token in Settings.")}`);
       setCatalogError(errors.length > 0 ? errors.join(" ") : null);
@@ -243,8 +323,8 @@ export function Home(): JSX.Element {
     return () => { current = false; };
   }, []);
 
-  // The sign-in task's server Ion recognises: read when Home opens, every SIGN_IN_POLL_MS while
-  // Ion's own slot is empty, after a server starts or stops, and when the top card asks. The next
+  // The sign-in task's server ion recognises: read when Home opens, every SIGN_IN_POLL_MS while
+  // ion's own slot is empty, after a server starts or stops, and when the top card asks. The next
   // poll waits for the previous answer, so a slow scheduler never stacks reads; an answer
   // overtaken by a newer read is dropped.
   const [signIn, setSignIn] = useState<SignInServer | null>(null);
@@ -261,6 +341,7 @@ export function Home(): JSX.Element {
     if (request !== signInRequest.current) return;
     setSignIn(signInShown(useAppStore.getState().server, answer));
   }, []);
+  readSignInRef.current = readSignIn;
   const slotBusy = slotHasServer(server);
   const ownServer = serverRevision(server);
   useEffect(() => {
@@ -288,8 +369,21 @@ export function Home(): JSX.Element {
   // refusal, the previous configuration offered back) selects that Start's row again.
   const [selected, setSelected] = useState<string | null>(() => restoredSelection(useAppStore.getState().startOutcome));
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
-  const [optionsFor, setOptionsFor] = useState<string | null>(null);
-  const [modelsCollapsed, setModelsCollapsed] = useState(false);
+  // The unsaved changes the top card reports for the row it shows, and a click waiting on them.
+  const [unsaved, setUnsaved] = useState<{ rowId: string; changes: string[] } | null>(null);
+  const unsavedRef = useRef(unsaved);
+  unsavedRef.current = unsaved;
+  const [pendingSelect, setPendingSelect] = useState<(Leave & { from: string }) | null>(null);
+  const pendingRef = useRef(pendingSelect);
+  pendingRef.current = pendingSelect;
+  // The delete the models pane asks the server panel to confirm, and a row menu's Set as auto-start
+  // default for the panel to run once it shows that row.
+  const [deletion, setDeletion] = useState<DeleteConfirmation | null>(null);
+  const [defaultRequest, setDefaultRequest] = useState<{ rowId: string; n: number } | null>(null);
+  // What the server panel holds: the download form once + Download opens it, until its Close or a row is chosen.
+  const [chosenPanel, setPanelMode] = useState<PanelMode>("row");
+  // The row's content asks a question of its own (the bind confirmation): it shows over the form.
+  const [cardAsks, setCardAsks] = useState(false);
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -300,11 +394,10 @@ export function Home(): JSX.Element {
     const prev = previousServer.current;
     previousServer.current = server;
     if (server.id !== prev.id && server.phase !== "stopped") setUserOpen(null);
+    // The panel's edits stay: a start launched what the panel showed, and the running card of the
+    // same row keeps them listed until they are saved or discarded. Edits for another row never show.
     const next = selectionAfter(prev, server, selectedRef.current);
-    if (next !== selectedRef.current) {
-      setSelected(next);
-      setEdited(null);
-    }
+    if (next !== selectedRef.current) setSelected(next);
   }, [server]);
   const selectionPaths = useRef(pathsRevision);
   useEffect(() => {
@@ -312,12 +405,17 @@ export function Home(): JSX.Element {
     selectionPaths.current = pathsRevision;
     setSelected(null);
     setEdited(null);
-    setOptionsFor(null);
   }, [pathsRevision]);
 
   const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
-  const shown = topCard(rows, store, server, status, selected, signIn, selected !== null && optionsFor === selected);
-  const card: TopCard = shown.kind === "config" && edited?.rowId === shown.rowId ? { ...shown, config: edited.config } : shown;
+  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn, false, posix), rows);
+  const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
+    ? { ...shown, config: edited.config } : shown;
+  const shownRow = cardRow(card);
+  // What the unsaved changes are counted from: on a card that names a preset, that preset's saved
+  // configuration, so Save to "name" writes exactly what the list names (a Last used card's launch
+  // that differs from its preset is listed too); on a model's card, what the card arrived with.
+  const savedConfig = savedBaseline(shown, rows);
   const target = switchTarget(server, signIn);
   const signInPreset = signIn ? store.presets.find((p) => p.id === signIn.preset_id) : undefined;
   const signInConfig = signInPreset ? presetConfig(signInPreset) : null;
@@ -325,6 +423,12 @@ export function Home(): JSX.Element {
   // running card would show.
   const running = card.kind === "running" ? card : topCard(rows, store, server, status, null, signIn);
   const runningRowId = running.kind === "running" ? running.rowId : null;
+
+  // The server panel's open tab, kept per card: a new card (another row, or the card turning into
+  // the running server) opens on Basics, or on Live for the running server.
+  const panel = card.kind === "running" ? `running:${card.rowId ?? ""}` : card.kind === "config" ? `config:${card.rowId}` : "empty";
+  const [panelTab, setPanelTab] = useState<{ panel: string; tab: ServerTab } | null>(null);
+  const tab: ServerTab = panelTab?.panel === panel ? panelTab.tab : card.kind === "running" ? "live" : "basics";
 
   // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
   // server Home can switch from runs. The revision goes first, so the first checks use it.
@@ -381,29 +485,80 @@ export function Home(): JSX.Element {
 
   const onConfigChange = (config: ServerConfig) => {
     const current = cardRef.current;
-    if (current.kind !== "config" || queue === null) return;
+    if ((current.kind !== "config" && current.kind !== "running") || cardConfig(current) === null || current.rowId === null || queue === null) return;
     queue.setConfigs(queueEntries({ ...current, config }, rowsRef.current, checksLaunches));
     setEdited({ rowId: current.rowId, config });
   };
-  const onSelect = (id: string) => {
+  const selectRow = (id: string) => {
     selectRowOutcome(id);
-    setModelsCollapsed(true);
-    if (cardRef.current.kind !== "config" || cardRef.current.rowId !== id) {
-      setEdited(null);
-      setOptionsFor(null);
-    }
+    if (cardRow(cardRef.current) !== id) setEdited(null);
     setSelected(id);
   };
-  const onClearSelection = () => {
+  const clearSelection = () => {
     selectRowOutcome("running");
     setSelected(null);
     setEdited(null);
-    setOptionsFor(null);
   };
-  const onEdit = (id: string) => {
-    onSelect(id);
-    setOptionsFor(id);
+  /** After a start the card shows the server running: the selection clears, and the panel's edits,
+   *  which the start launched, stay listed against the running row's preset. */
+  const afterStart = () => {
+    selectRowOutcome("running");
+    setSelected(null);
   };
+  const go = (to: Leave) => {
+    setPendingSelect(null);
+    if (to.id === null) clearSelection();
+    else selectRow(to.id);
+  };
+  // A click that would drop unsaved changes waits for the panel's Save, Discard or Cancel; nothing
+  // changes before that, not even what the last Start left.
+  const leave = (to: Leave) => {
+    setPanelMode("row");
+    const from = cardRow(cardRef.current);
+    if (leaveWaits(to, from, unsavedRef.current)) setPendingSelect({ ...to, from: from! });
+    else go(to);
+  };
+  const onSelect = (id: string) => leave({ id });
+  const onClearSelection = () => leave({ id: null });
+  // Set as auto-start default from a row's menu selects the row, then the panel sets it; a selection
+  // that waits on unsaved changes asks about them first, and sets nothing.
+  const onSetDefault = (id: string) => {
+    const to = { id };
+    const waits = leaveWaits(to, cardRow(cardRef.current), unsavedRef.current);
+    leave(to);
+    if (!waits) setDefaultRequest((r) => ({ rowId: id, n: (r?.n ?? 0) + 1 }));
+  };
+  // A preset just made from the panel's configuration is selected once Home holds it, on the tab
+  // the panel showed: the edits now live there, so nothing is left unsaved. A row chosen meanwhile stays.
+  const onCreated = (id: string) => {
+    const shownTab = tab;
+    const from = cardRow(cardRef.current);
+    void reload().then((read) => {
+      if (!read?.presets.some((p) => p.id === id) || cardRow(cardRef.current) !== from) return;
+      go({ id: `setup:${id}` });
+      setPanelTab({ panel: `config:setup:${id}`, tab: shownTab });
+    });
+  };
+
+  // A waiting click shows only while the row it waits on is shown and still has unsaved changes.
+  const unsavedShown = unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
+  const pendingShown = pendingSelect !== null && pendingSelect.from === shownRow && unsavedShown;
+  useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
+  const panelAsks = deletion !== null || pendingShown || cardAsks;
+  const panelMode = shownPanel(chosenPanel, panelAsks);
+  const downloadPreparing = download?.status === "downloading" && download.stage === "preparing";
+  // + Download toggles the form. While the panel asks something (a delete, a click waiting on
+  // unsaved changes, the bind confirmation) it is disabled and says why: the question is answered
+  // first, and no form opens later on its own.
+  const toggleDownload = () => {
+    if (panelAsks) return;
+    setPanelMode(panelMode === "download" ? "row" : "download");
+  };
+  // Why it waits: a delete under way asks nothing, so it says to wait; a question shown with it
+  // (bind, unsaved) still says to answer.
+  const downloadWait = !panelAsks ? null
+    : deletion?.step === "deleting" && !pendingShown && !cardAsks ? DELETE_UNDER_WAY
+    : "Answer the question in the server panel first.";
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
@@ -411,51 +566,86 @@ export function Home(): JSX.Element {
   const shownError = [loadError, defaultsError, catalogError].filter(Boolean).join(" ");
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 px-8 py-6">
-      <HardwareLine />
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-3 px-4 py-3">
+      {/* Two lines at most, whole on focus: the server panel under it keeps its least height. */}
       {shownError && (
-        <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>
+        <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
+          <FullText lines={2} text={shownError} />
+        </div>
       )}
-      {queue === null || !loaded || defaults === null ? (
-        <p className="shrink-0 text-xs text-zinc-500">Loading…</p>
-      ) : (
-        <>
-          <div className={modelsCollapsed && !logOpen ? "min-h-0 overflow-y-auto" : "shrink-0 max-h-[60%] overflow-y-auto"}>
-            <TopCardContainer
-              card={card}
-              queue={queue}
-              groups={groups}
-              signIn={signIn}
-              signInConfig={signInConfig}
-              onConfigChange={onConfigChange}
-              onSaved={() => void reload()}
-              onClearSelection={onClearSelection}
-              onServersChanged={() => void readSignIn()}
-              optionsOpen={card.kind === "config" && optionsFor === card.rowId}
-            />
-          </div>
-          <div className={modelsCollapsed ? "shrink-0" : "min-h-0 flex-1 overflow-y-auto"}>
-            <ModelList
-              collapsed={modelsCollapsed}
-              onToggle={() => setModelsCollapsed((value) => !value)}
-              rows={rows}
-              queue={queue}
-              checksLaunches={checksLaunches}
-              selected={card.kind === "config" ? card.rowId : null}
-              badges={setupBadges(rows, groups)}
-              topView={topView}
-              runningRowId={runningRowId}
-              switching={target !== null}
-              incomplete={incomplete}
-              totalBytes={totalBytes}
-              onSelect={onSelect}
-              onEdit={onEdit}
-              onChanged={() => void reload()}
-            />
-          </div>
-        </>
-      )}
-      <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+      <div className="min-h-0 flex-1">
+        <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={TOP_ROW_MIN} minB={32} collapsedB={!logOpen}>
+          {queue === null || !loaded || defaults === null ? (
+            <p className="text-xs text-zinc-500">Loading…</p>
+          ) : (
+            <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
+              <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
+                {/* The form stays mounted, hidden, while the panel asks something over it: its typed
+                    repo, quant filter and whole-repo confirmation keep. Close or a row chosen ends it,
+                    once the download it started is past preparing: the size check may still ask for
+                    the whole repo's confirmation, which shows the form again. */}
+                {(chosenPanel === "download" || downloadPreparing) && (
+                  <div hidden={panelMode !== "download"} className="h-full min-h-0">
+                    <DownloadPanel onClose={() => setPanelMode("row")} onAsk={() => setPanelMode("download")} />
+                  </div>
+                )}
+                {/* The row's content stays mounted under the form: its drafts and a Start under way keep. */}
+                <div hidden={panelMode === "download"} className="h-full min-h-0">
+                  <TopCardContainer
+                    card={card}
+                    queue={queue}
+                    groups={groups}
+                    signIn={signIn}
+                    signInConfig={signInConfig}
+                    onConfigChange={onConfigChange}
+                    onSaved={() => void reload()}
+                    onCreated={onCreated}
+                    onClearSelection={afterStart}
+                    onBack={onClearSelection}
+                    saved={savedConfig}
+                    onUnsaved={(rowId, changes) => setUnsaved({ rowId, changes })}
+                    leaving={pendingShown ? {
+                      onProceed: () => { const to = pendingRef.current; if (to) go(to); },
+                      onCancel: () => setPendingSelect(null),
+                    } : null}
+                    onServersChanged={() => void readSignIn()}
+                    deletion={deletion}
+                    onAsking={setCardAsks}
+                    setDefault={defaultRequest}
+                    tab={tab}
+                    onTab={(next) => setPanelTab({ panel, tab: next })}
+                    menu={[]}
+                  />
+                </div>
+              </div>
+              <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
+                <ModelList
+                  rows={rows}
+                  queue={queue}
+                  checksLaunches={checksLaunches}
+                  selected={card.kind === "config" ? card.rowId : null}
+                  unsaved={shownRow !== null && shownRow.startsWith("setup:") && unsavedShown ? shownRow : null}
+                  badges={setupBadges(rows, groups)}
+                  topView={topView}
+                  runningRowId={runningRowId}
+                  switching={target !== null}
+                  incomplete={incomplete}
+                  totalBytes={totalBytes}
+                  shownRow={shownRow}
+                  onSelect={onSelect}
+                  onSetDefault={onSetDefault}
+                  onDeletion={setDeletion}
+                  onChanged={() => void reload()}
+                  onDownload={toggleDownload}
+                  downloadOpen={panelMode === "download"}
+                  downloadWait={downloadWait}
+                />
+              </div>
+            </Splitter>
+          )}
+          <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
+        </Splitter>
+      </div>
     </div>
   );
 }

@@ -12,7 +12,6 @@ import { useAppStore } from "./store/appStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
-vi.mock("./components/Sidebar", () => ({ Sidebar: () => null }));
 vi.mock("./pages/Home", () => ({ Home: () => null }));
 vi.mock("./pages/Doctor", () => ({ Doctor: () => null }));
 vi.mock("./pages/Settings", () => ({ Settings: () => null }));
@@ -221,7 +220,7 @@ it("clears an old extra-arguments verdict while checking new input and reports t
   await render("--alias '");
   expect(container.textContent).toContain("contain an unclosed quote");
   expect(onValidity).toHaveBeenLastCalledWith("extra_args", false);
-  await render("--alias Ion");
+  await render("--alias ion");
   expect(container.textContent).not.toContain("contain an unclosed quote");
   expect(container.textContent).toContain("Argument checker is unavailable.");
   expect(container.querySelector("input")?.getAttribute("aria-invalid")).toBe("false");

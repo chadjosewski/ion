@@ -322,7 +322,7 @@ fn load_store_recovering_at(
 fn encode_store_at(path: &Path, store: &PresetStore) -> IonResult<Vec<u8>> {
     serde_json::to_vec_pretty(store).map_err(|e| {
         IonError::internal(format!(
-            "Cannot encode presets for {}: {e}. Restart Ion and try again.",
+            "Cannot encode presets for {}: {e}. Restart ion and try again.",
             path.display()
         ))
     })
@@ -341,7 +341,7 @@ fn with_preset_storage<T>(
     let mut recovered = false;
     let result = {
         let _storage = crate::paths::storage_mutex().lock().map_err(|_| {
-            IonError::internal("Preset storage is unavailable. Restart Ion and try again.".into())
+            IonError::internal("Preset storage is unavailable. Restart ion and try again.".into())
         })?;
         let _presets =
             crate::paths::store_lock::lock_store(root, crate::paths::store_lock::Store::Presets)?;
@@ -552,7 +552,7 @@ pub async fn list_presets(state: crate::state::AppState) -> IonResult<PresetStor
         .await
         .map_err(|e| {
             IonError::internal(format!(
-                "Preset read stopped: {e}. Restart Ion and try again."
+                "Preset read stopped: {e}. Restart ion and try again."
             ))
         })?
 }
@@ -620,7 +620,7 @@ pub async fn create_preset(
     .await
     .map_err(|e| {
         IonError::internal(format!(
-            "Preset creation stopped: {e}. Restart Ion and check your presets before retrying."
+            "Preset creation stopped: {e}. Restart ion and check your presets before retrying."
         ))
     })?
 }
@@ -671,7 +671,7 @@ pub async fn update_preset(
     .await
     .map_err(|e| {
         IonError::internal(format!(
-            "Preset update stopped: {e}. Restart Ion and check your presets before retrying."
+            "Preset update stopped: {e}. Restart ion and check your presets before retrying."
         ))
     })?
 }
@@ -682,7 +682,7 @@ pub async fn delete_preset(state: crate::state::AppState, id: String) -> IonResu
         .await
         .map_err(|e| {
             IonError::internal(format!(
-                "Preset deletion stopped: {e}. Restart Ion and check your presets before retrying."
+                "Preset deletion stopped: {e}. Restart ion and check your presets before retrying."
             ))
         })?
 }
@@ -754,7 +754,7 @@ fn rebind_gate(bound: IonResult<Option<String>>, new_id: &str) -> RebindGate {
         Err(e) => RebindGate::Skip(default_saved_note(
             true,
             Err(format!(
-                "Ion could not check the installed auto-start: {}",
+                "ion could not check the installed auto-start: {}",
                 e.detail()
             )),
         )),
@@ -781,7 +781,7 @@ pub async fn set_default_preset(
         })
     })
     .await
-    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Ion and check your default preset before retrying.")))??;
+    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart ion and check your default preset before retrying.")))??;
     // A cleared default never re-binds.
     let Some(preset) = preset else {
         return Ok(default_saved_note(false, Ok(())));

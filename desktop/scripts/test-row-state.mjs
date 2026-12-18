@@ -49,10 +49,10 @@ assert.equal(rowState(ans({ ...base, findings: [f("example_limit")] }), o).kind,
 assert.equal(rowState(ans({ ...base, outcome: "refuse", headline: "h", findings: [f("unmeasured")] }), o).kind, "not_measured");
 assert.deepEqual(rowState(ans({ ...base, outcome: "refuse", headline: "h", findings: [f(null, "needs 6.0 GB more")] }), o).text, "needs 6.0 GB more");
 // core categories: setup refusals and check errors are a setup problem
-const port = { ...base, outcome: "refuse", headline: "Something else already uses this port, so Ion cannot start a server on it.", findings: [f("setup", "127.0.0.1:8080 is already in use", "port")] };
+const port = { ...base, outcome: "refuse", headline: "Something else already uses this port, so ion cannot start a server on it.", findings: [f("setup", "127.0.0.1:8080 is already in use", "port")] };
 assert.equal(rowState(ans({ ...base, outcome: "refuse", headline: "h", findings: [f("provider_failure")] }), o).kind, "cant_check");
 assert.deepEqual(kindText(rowState(ans(port), o)), ["setup", "127.0.0.1:8080 is already in use"]);
-assert.equal(rowState(ans(null, { error: "Ion could not finish checking the engine, the key and the address in time." }), o).kind, "setup");
+assert.equal(rowState(ans(null, { error: "ion could not finish checking the engine, the key and the address in time." }), o).kind, "setup");
 // transient: checking, then can't check after 30 s
 const tr = ans({ ...base, outcome: "refuse", transient: true, headline: "still checking" }, { transientSince: 0 });
 assert.equal(rowState(tr, { ...o, now: TRANSIENT_GIVE_UP_MS - 1 }).kind, "checking");
@@ -62,7 +62,7 @@ assert.equal(TRANSIENT_GIVE_UP_MS, 30000, "the 30 s the constraints fix");
 const files = ans({ ...base, outcome: "refuse", transient: true, headline: "Checking the model file: 7.4 of 18.6 GB", findings: [f("checking_files", "t", "model_path")] });
 assert.deepEqual(kindText(rowState(files, { ...o, now: 10 * TRANSIENT_GIVE_UP_MS })), ["checking", "Checking the model file: 7.4 of 18.6 GB"]);
 assert.equal(startEnabled(files, o), false);
-// free Ion: no fit information, but a setup refusal or another refusal shows and disables Start
+// free ion: no fit information, but a setup refusal or another refusal shows and disables Start
 assert.equal(rowState(null, free).kind, "no_info");
 assert.equal(startEnabled(null, free), true);
 assert.equal(rowState(ans(base), free).kind, "no_info");
@@ -70,7 +70,7 @@ assert.deepEqual(kindText(rowState(ans(port), free)), ["setup", "127.0.0.1:8080 
 assert.equal(startEnabled(ans(port), free), false);
 assert.equal(rowState(ans(null, { error: "e" }), free).kind, "setup");
 assert.equal(rowState(ans({ ...base, outcome: "refuse", headline: "Refused by machine policy." }), free).kind, "doesnt_fit");
-assert.equal(rowState(ans({ ...base, outcome: "refuse", transient: true, headline: "h" }), free).kind, "no_info", "free Ion shows no transient refusal");
+assert.equal(rowState(ans({ ...base, outcome: "refuse", transient: true, headline: "h" }), free).kind, "no_info", "free ion shows no transient refusal");
 // kept answer never enables Start
 const kept = ans(base, { revision: "r0" });
 assert.equal(rowState(kept, o).rechecking, true);

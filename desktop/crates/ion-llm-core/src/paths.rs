@@ -84,7 +84,7 @@ fn configured_at(dir: &Path) -> IonResult<Option<PathSettings>> {
         Err(e) => return Err(IonError::io(&bootstrap, e)),
         Ok(meta) if !meta.file_type().is_file() => {
             return Err(IonError::internal(format!(
-                "{} must be a regular file. Close Ion and restore paths.json from a backup.",
+                "{} must be a regular file. Close ion and restore paths.json from a backup.",
                 bootstrap.display()
             )));
         }
@@ -96,7 +96,7 @@ fn configured_at(dir: &Path) -> IonResult<Option<PathSettings>> {
     let bytes = read_store(&bootstrap).map_err(|e| IonError::io(&bootstrap, e))?;
     let invalid_bootstrap = |error: &dyn std::fmt::Display| {
         IonError::internal(format!(
-            "Cannot load {}: {error} Close Ion and correct the file or restore it from a backup.",
+            "Cannot load {}: {error} Close ion and correct the file or restore it from a backup.",
             bootstrap.display()
         ))
     };
@@ -271,7 +271,7 @@ where
             }
             serde_json::to_vec_pretty(&T::default()).map_err(|e| {
                 IonError::internal(format!(
-                    "Cannot encode default {label} for {}: {e}. Restart Ion and try again.",
+                    "Cannot encode default {label} for {}: {e}. Restart ion and try again.",
                     path.display()
                 ))
             })?
@@ -333,12 +333,12 @@ fn prepare(dir: &Path, paths: PathSettings) -> IonResult<Prepared> {
     let (old_settings, old_presets) = current_files(dir, previous.as_ref());
     for source in [&old_settings, &old_presets] {
         if same_location(source, &bootstrap)? {
-            return Err(IonError::internal("A current settings or presets file aliases paths.json. Close Ion and restore valid, distinct paths in paths.json.".into()));
+            return Err(IonError::internal("A current settings or presets file aliases paths.json. Close ion and restore valid, distinct paths in paths.json.".into()));
         }
     }
     if same_location(&old_settings, &old_presets)? {
         return Err(IonError::internal(
-            "Current settings and presets must be distinct files. Close Ion and restore valid, distinct paths in paths.json.".into(),
+            "Current settings and presets must be distinct files. Close ion and restore valid, distinct paths in paths.json.".into(),
         ));
     }
     let settings = PathBuf::from(&paths.settings_path);
@@ -350,7 +350,7 @@ fn prepare(dir: &Path, paths: PathSettings) -> IonResult<Prepared> {
             .is_some_and(|s| s.starts_with(TEMP_PREFIX))
         {
             return Err(IonError::validation(
-                "The settings or presets destination uses Ion's reserved temporary filename prefix. Choose a different filename.".into(),
+                "The settings or presets destination uses ion's reserved temporary filename prefix. Choose a different filename.".into(),
             ));
         }
         // Metadata never opens the path, so a special file cannot block here.
@@ -495,7 +495,7 @@ impl OwnedCopy {
             || file_identity(&file).map_err(|e| IonError::io(&self.path, e))? != self.identity
         {
             return Err(IonError::conflict(format!(
-                "Ion preserved a replaced file during rollback: {}. Review that file before retrying.",
+                "ion preserved a replaced file during rollback: {}. Review that file before retrying.",
                 self.path.display()
             )));
         }
@@ -504,7 +504,7 @@ impl OwnedCopy {
             .map_err(|e| IonError::io(&self.path, e))?;
         if bytes != self.bytes {
             return Err(IonError::conflict(format!(
-                "Ion preserved a changed file during rollback: {}. Review that file before retrying.",
+                "ion preserved a changed file during rollback: {}. Review that file before retrying.",
                 self.path.display()
             )));
         }
@@ -528,7 +528,7 @@ fn save_paths_at(
     let bootstrap = dir.join(BOOTSTRAP);
     let bootstrap_bytes = serde_json::to_vec_pretty(&prepared.paths).map_err(|e| {
         IonError::internal(format!(
-            "Cannot encode path settings for {}: {e}. Restart Ion and try again.",
+            "Cannot encode path settings for {}: {e}. Restart ion and try again.",
             bootstrap.display()
         ))
     })?;
@@ -588,7 +588,7 @@ fn save_paths_at(
 
 /// The opened handle is not a regular file. Callers match its InvalidData kind.
 fn not_regular() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Ion requires a regular file")
+    io::Error::new(io::ErrorKind::InvalidData, "ion requires a regular file")
 }
 
 /// Open for reading, following links to regular files. A Unix FIFO or device
@@ -876,7 +876,7 @@ mod tests {
         let copy = OwnedCopy {
             path: temporary.clone(),
             identity: file_identity(&File::open(&temporary).unwrap()).unwrap(),
-            bytes: b"Ion's bytes".to_vec(),
+            bytes: b"ion's bytes".to_vec(),
         };
         let publish_error = IonError::io(
             &destination,

@@ -1,7 +1,7 @@
 [package]
 name = "ion-llm-core"
 version.workspace = true
-description = "Ion's shared core, used by the desktop app and ion-llm-daemon"
+description = "ion's shared core, used by the desktop app and ion-llm-daemon"
 authors = ["Chad Josewski"]
 edition = "2021"
 rust-version = "1.89"

@@ -31,7 +31,7 @@ async function load(entry) {
   return module.exports;
 }
 
-const { homeRows, topCard, slotHasServer, switchTarget, setupBadges } = await load("src/lib/homeModel.ts");
+const { homeRows, topCard, slotHasServer, switchTarget, setupBadges, ownAutoStartPreset } = await load("src/lib/homeModel.ts");
 const gb = 1024 ** 3;
 const model = (name, extra = {}) => ({ name, path: `/m/${name}`, size_bytes: 5 * gb, context_length: null, incomplete: null, ...extra });
 const preset = (id, name, model_path, extra = {}) => ({ id, name, model_path, host: "127.0.0.1", port: 8080, created_at: 1, extensions: {}, ...extra });
@@ -50,7 +50,7 @@ assert.equal(rows[3].config.ctx_size, null);
 // running server owns the top card
 assert.deepEqual(topCard(rows, store, { ...stopped, id: 3, phase: "ready", config: rows[3].config }, null, null), { kind: "running", owner: "managed", rowId: "model:/m/b.gguf" });
 const ready = { ...stopped, id: 3, phase: "ready", config: rows[3].config };
-assert.equal(topCard(rows, store, ready, null, "setup:p2").kind, "config", "a selection while Ion's own server runs is a switch candidate");
+assert.equal(topCard(rows, store, ready, null, "setup:p2").kind, "config", "a selection while ion's own server runs is a switch candidate");
 assert.deepEqual([topCard(rows, store, ready, null, "setup:p2").rowId, topCard(rows, store, ready, null, "setup:p2").label], ["setup:p2", "Selected"]);
 assert.equal(topCard(rows, store, ready, null, "model:/m/b.gguf").kind, "running", "selecting the running row shows the running card");
 const jobStatus = { running: true, endpoint: "127.0.0.1:8080", model_id: null, autostart: { label: "sign-in", preset_name: null } };
@@ -63,13 +63,13 @@ assert.deepEqual(topCard(rows, store, stopped, null, null, signIn), { kind: "run
 assert.equal(topCard(rows, store, stopped, null, "model:/m/b.gguf", signIn).kind, "config");
 assert.equal(topCard(rows, store, stopped, null, "setup:p1", signIn).kind, "running", "selecting the sign-in server's row shows the running card");
 assert.equal(topCard(rows, store, stopped, null, "setup:p1", signIn, true).kind, "config", "Edit opens Options on the running preset");
-assert.equal(topCard(rows, store, ready, null, null, signIn).owner, "managed", "after a switch Ion's own server owns the card");
+assert.equal(topCard(rows, store, ready, null, null, signIn).owner, "managed", "after a switch ion's own server owns the card");
 // only a switch target makes rows previews
 assert.equal(slotHasServer(stopped), false, "the sign-in task's server is not in the slot");
 assert.equal(slotHasServer({ ...stopped, phase: "starting" }), true);
 assert.equal(switchTarget(stopped, null), null, "an external server or an auto-start job Home cannot switch from");
 assert.equal(switchTarget(stopped, signIn), "sign_in");
-assert.equal(switchTarget({ ...stopped, phase: "starting" }, signIn), "managed", "Ion's own slot server comes first");
+assert.equal(switchTarget({ ...stopped, phase: "starting" }, signIn), "managed", "ion's own slot server comes first");
 // last used, then selection
 assert.equal(topCard(rows, store, stopped, null, null).rowId, "model:/m/b.gguf");
 assert.equal(topCard(rows, store, stopped, null, "setup:p2").rowId, "setup:p2", "selection wins over last used");
@@ -77,7 +77,7 @@ assert.equal(topCard(rows, store, stopped, null, "setup:p2").rowId, "setup:p2", 
 assert.equal(topCard(rows, { ...store, last_used: { ...store.last_used, preset_id: "deleted" } }, stopped, null, null).setupName, null);
 // missing last-used model falls back
 const lost = { ...store, last_used: { ...store.last_used, config: { ...store.last_used.config, model_path: "/m/gone.gguf" } } };
-assert.deepEqual([topCard(rows, lost, stopped, null, null).rowId, topCard(rows, lost, stopped, null, null).label], ["setup:p1", "Sign-in default"]);
+assert.deepEqual([topCard(rows, lost, stopped, null, null).rowId, topCard(rows, lost, stopped, null, null).label], ["setup:p1", "Auto-start default"]);
 assert.deepEqual([topCard(rows, { ...lost, default_id: null }, stopped, null, null).rowId, topCard(rows, { ...lost, default_id: null }, stopped, null, null).label], ["model:/m/a.gguf", "Selected"]);
 assert.deepEqual(topCard([], { presets: [], default_id: null }, stopped, null, null), { kind: "empty" });
 // setup rows carry their badge
@@ -88,7 +88,7 @@ const badgeRows = [
   { id: "setup:p2", kind: "setup", config: { extensions: {} } },
 ];
 assert.deepEqual(setupBadges(badgeRows, groups), { "setup:p1": "Bold", "setup:p2": "Plain" });
-assert.deepEqual(setupBadges(badgeRows, []), {}, "free Ion: no badge");
+assert.deepEqual(setupBadges(badgeRows, []), {}, "free ion: no badge");
 
 // a started setup is the running row, not its model row with the same options
 const started = { ...store, last_used: { config: rows[1].config, preset_id: "p1", per_model: { "/m/a.gguf": {} } } };
@@ -109,7 +109,7 @@ assert.equal(topCard(extRows, store, { ...ready, config: { ...fromRust, extensio
 const lastSetup = topCard(rows, { ...store, last_used: { ...store.last_used, config: { ...rows[1].config, ctx_size: 4096 }, preset_id: "p1" } }, stopped, null, null);
 assert.deepEqual([lastSetup.rowId, lastSetup.label, lastSetup.setupName, lastSetup.config.ctx_size], ["setup:p1", "Last used", "Alpha", 4096]);
 // a last-used model that is only a missing file's setup row falls back too
-assert.equal(topCard(rows, { ...store, last_used: { ...store.last_used, config: rows[5].config } }, stopped, null, null).label, "Sign-in default");
+assert.equal(topCard(rows, { ...store, last_used: { ...store.last_used, config: rows[5].config } }, stopped, null, null).label, "Auto-start default");
 // an unrecognised selection is ignored
 assert.equal(topCard(rows, store, stopped, null, "setup:deleted").label, "Last used");
 // a setup on a model that is still incomplete stays listed, with that model's own reason
@@ -119,8 +119,17 @@ assert.equal(partial[2].model.incomplete, "missing shard 2 of 3");
 assert.equal(rows[4].model.incomplete, "model file not found");
 assert.equal(rows[4].model.name, "/m/x.gguf");
 // the fallbacks never land on a model file that is missing or incomplete
-assert.equal(topCard(rows, { ...lost, default_id: "p3" }, stopped, null, null).rowId, "model:/m/a.gguf", "a sign-in default on a missing file is skipped");
+assert.equal(topCard(rows, { ...lost, default_id: "p3" }, stopped, null, null).rowId, "model:/m/a.gguf", "an auto-start default on a missing file is skipped");
 assert.equal(topCard(partial, { presets: [preset("p4", "Half", "/m/c.gguf")], default_id: "p4" }, stopped, null, null).rowId, "model:/m/a.gguf");
 const onlyMissing = homeRows([], { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, defaults);
 assert.deepEqual(topCard(onlyMissing, { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, stopped, null, null), { kind: "empty" });
+// A model's own auto-start preset: the first preset with its auto-start name on that model file,
+// as Set as auto-start default writes over (TopCard) and the row menu reads (ModelList).
+{
+  const own = (id, name, path) => ({ id, name, model_path: path, host: "127.0.0.1", port: 8080, created_at: 1 });
+  const presets = [own("x", "a · auto-start", "/m/other/a.gguf"), own("p1", "Long context", "/m/a.gguf"), own("p2", "a · auto-start", "/m/a.gguf"), own("p3", "a · auto-start", "/m/a.gguf")];
+  assert.equal(ownAutoStartPreset(presets, "/m/a.gguf")?.id, "p2", "the first with its name and file");
+  assert.equal(ownAutoStartPreset(presets, "/m/b.gguf"), undefined);
+  assert.equal(ownAutoStartPreset([own("m", "Qwen3-MLX · auto-start", "/m/Qwen3-MLX")], "/m/Qwen3-MLX")?.id, "m");
+}
 console.log("home model: ok");

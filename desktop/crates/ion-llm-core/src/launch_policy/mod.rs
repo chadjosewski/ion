@@ -31,29 +31,30 @@ pub use slots::{
 };
 pub use stop_record::PolicyStop;
 
-/// The newest launch policy surface version this Ion supports. Version 3
-/// records a Settings value that still holds Ion's shipped default as
+/// The newest launch policy surface version this ion supports. Version 3
+/// records a Settings value that still holds ion's shipped default as
 /// [`Provenance::IonDefault`] and lets a launch advisor replace it.
 /// Providers that declare an earlier version keep the earlier surface: they
 /// see such a value as Settings, and an advisor's proposal for any option
 /// the launch already sets is refused.
 ///
-/// Version 4 marks the rename of Herd to Ion and adds no rule: a provider
+/// Version 4 marks the rename of Herd to ion and adds no rule: a provider
 /// that declares 4 gets version 3's rules. The rename changed, at every
 /// version, the crate (`ion_llm_core`, and `ion_llm_lib` for the desktop
 /// root), [`Provenance::Ion`] and [`Provenance::IonDefault`] (serialized
-/// `ion` and `ion_default`, labelled "Ion" and "Ion default"), the reserved
-/// extension id `ion`, the `source` of Ion's own stops, the
+/// `ion` and `ion_default`, labelled "ion" and "ion default"), the reserved
+/// extension id `ion`, the `source` of ion's own stops, the
 /// `required-extensions.json` folders (`/etc/ion-llm` on Linux, `Ion` under
-/// Application Support on macOS and under Program Files on Windows), the
+/// Application Support on macOS, and under Program Files on Windows, since
+/// written `ion`, the same folder on NTFS), the
 /// `com.ion-llm.app` data folders and the `[ion]` log prefix.
 pub const SURFACE_VERSION: u32 = 4;
 
-/// The first surface version whose providers see Ion defaults, and whose
+/// The first surface version whose providers see ion defaults, and whose
 /// advisors may replace them.
 pub(crate) const REPLACES_ION_DEFAULTS: u32 = 3;
 
-/// How long Ion waits for a provider's answer.
+/// How long ion waits for a provider's answer.
 pub(crate) const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
@@ -170,7 +171,7 @@ mod tests {
                 .problems
                 .len(),
             1,
-            "ion names Ion's own stops"
+            "ion names ion's own stops"
         );
         assert!(Extensions::none().is_empty() && !Extensions::none().wants_grammar());
         // Advisors built for any supported surface still register, each keeping the version it declared.

@@ -1,6 +1,7 @@
 import type { JSX } from "react";
 import type { PolicyStopStatus } from "../api/tauri";
 import { ionErrorDetail } from "../lib/errorText";
+import { FullText } from "./ui/FullText";
 
 const RECORD_SENTENCE = "the policy stop record cannot be read";
 
@@ -33,11 +34,8 @@ export function PolicyStopNotice(props: {
       <div className="font-semibold">
         {stop && applicability === "matches" ? "Auto-start stopped by policy" : "Recorded auto-start policy stop"}
       </div>
-      <div>
-        {stop
-          ? `${stop.reason.headline} (stopped ${stop.stopped_at})`
-          : unreadableBody(error ?? "")}
-      </div>
+      {/* The provider's headline, or the read error, held to two lines: the whole text on focus. */}
+      <FullText lines={2} text={stop ? `${stop.reason.headline} (stopped ${stop.stopped_at})` : unreadableBody(error ?? "")} />
       {stop && (
         <div>
           {refreshing
@@ -46,10 +44,14 @@ export function PolicyStopNotice(props: {
               ? "This stop applies to the current auto-start configuration. It blocks that launch until you acknowledge the stop or change its configuration."
               : applicability === "differs"
                 ? "This stop does not apply to the current auto-start configuration. The record is retained and will apply again if the stopped configuration returns."
-                : "Ion could not determine whether this stop applies to the current auto-start configuration. Check the auto-start preset and engine paths, then refresh. The record is retained."}
+                : "ion could not determine whether this stop applies to the current auto-start configuration. Check the auto-start preset and engine paths, then refresh. The record is retained."}
         </div>
       )}
-      {acknowledgeError && <div role="alert" className="mt-1 text-rose-400">Could not acknowledge the stop: {acknowledgeError}</div>}
+      {acknowledgeError && (
+        <div role="alert" className="mt-1 text-rose-400">
+          <FullText lines={2} text={`Could not acknowledge the stop: ${acknowledgeError}`} />
+        </div>
+      )}
       <button
         type="button"
         onClick={onAcknowledge}

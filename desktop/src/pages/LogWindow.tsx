@@ -104,7 +104,7 @@ export function LogWindow() {
     };
   }, [appendLog, clearLogs, applyServerState, applyServerExit, setServerConfig]);
 
-  // The sign-in task's server logs to its own file, as on Home: it is shown while Ion recognises
+  // The sign-in task's server logs to its own file, as on Home: it is shown while ion recognises
   // that server, or while the port poll reports the auto-start job's server.
   const [signIn, setSignIn] = useState<SignInServer | null>(null);
   const [status, setStatus] = useState<ServerStatus | null>(null);
@@ -117,7 +117,9 @@ export function LogWindow() {
   return (
     <div className="flex h-screen flex-col bg-zinc-900 p-3 text-zinc-100">
       {logError && <p className="mb-2 text-xs text-rose-400" role="status">Server log updates may be incomplete. {logError}</p>}
-      <LogPanel collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} autostart={autostart} />
+      <div className={collapsed ? "shrink-0" : "min-h-0 flex-1"}>
+        <LogPanel collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} autostart={autostart} />
+      </div>
     </div>
   );
 }

@@ -52,7 +52,7 @@ pub(crate) trait InferenceEngine {
     /// Recommended models offered in the download panel.
     fn catalog() -> Vec<CatalogEntry>;
 
-    /// How Ion decides the model is loaded and serving.
+    /// How ion decides the model is loaded and serving.
     fn readiness() -> Readiness;
 }
 

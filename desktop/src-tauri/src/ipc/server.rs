@@ -1,4 +1,4 @@
-//! Server lifecycle commands, and the server stop on Ion's exit.
+//! Server lifecycle commands, and the server stop on ion's exit.
 
 use tauri::{AppHandle, Manager, State};
 use tracing::Level;
@@ -85,7 +85,7 @@ pub async fn stop_sign_in_server(state: State<'_, AppState>) -> IonResult<()> {
     server::stop_sign_in_server(state.inner().clone()).await
 }
 
-/// Stop the managed server while Ion exits (RunEvent::Exit). tao ends the
+/// Stop the managed server while ion exits (RunEvent::Exit). tao ends the
 /// process with exit(), so the child's kill_on_drop would never run and the
 /// server would keep the port and the model's memory.
 pub async fn stop_on_exit(app: &AppHandle) {

@@ -224,7 +224,7 @@ These manual and script-focused checks apply to the legacy shell TUIs.
 
 Traveller AI was an earlier sibling client with its own Tauri wrapper. Herd
 desktop no longer launches it, checks for it in Doctor, or requires it.
-Home's running card instead offers **Open chat** for llama-server's
+Home's server panel instead offers **Open chat** for llama-server's
 built-in browser client. MLX and other clients connect through the
 OpenAI-compatible API. Legacy shell Traveller launch entries remain historical
 and were not imported as part of the desktop feature transfer.

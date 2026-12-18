@@ -63,3 +63,46 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: #52525b;
 }
+
+/* FieldRow (src/components/FieldRow.tsx): one line per field. The control and the notes share the
+   space after the label; a message after the control (an error, a check's mark, a hint) is cut
+   short like them. */
+[data-field-control] > :first-child {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+[data-field-control] > input,
+[data-field-control] > select {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+[data-field-control] > :not(:first-child):not([data-field-block]) {
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+[data-field-control] > :not(:first-child):empty {
+  display: none;
+}
+/* A multi-line warning after the control takes a line of its own. */
+[data-field-control] > [data-field-block] {
+  flex-basis: 100%;
+}
+/* Only an error or a warning (data-field-alert) takes the notes' place; a neutral message, such as a
+   launch check's note, shares the line with them, so the override source stays shown. */
+[data-field-row]:has(> [data-field-control] > [data-field-alert]:not([data-field-block]):not(:empty)) > [data-field-meta] {
+  display: none;
+}
+[data-field-meta] > * {
+  display: inline;
+  margin: 0;
+}
+[data-field-meta] > * + *::before {
+  content: "·";
+  margin: 0 0.375rem;
+  color: #52525b;
+}

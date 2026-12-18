@@ -1,4 +1,4 @@
-//! `ion-llm-daemon`, Ion's headless server.
+//! `ion-llm-daemon`, ion's headless server.
 //!
 //! This build is a shell. It reports its version and refuses every other
 //! invocation, `serve` included, with exit status 2 (SDD-03 FR-3): it has no
