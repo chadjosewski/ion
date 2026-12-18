@@ -366,8 +366,9 @@ export function Home(): JSX.Element {
   const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
     ? { ...shown, config: edited.config } : shown;
   const shownRow = cardRow(card);
-  // What the shown row has saved: the unsaved changes are counted from it.
-  const savedConfig = rows.find((r) => r.id === shownRow)?.config ?? null;
+  // What the card arrived with, before the panel's edits: the unsaved changes are counted from it,
+  // so a Last used card's launch that differs from its row counts as no change.
+  const savedConfig = cardConfig(shown);
   const target = switchTarget(server, signIn);
   const signInPreset = signIn ? store.presets.find((p) => p.id === signIn.preset_id) : undefined;
   const signInConfig = signInPreset ? presetConfig(signInPreset) : null;

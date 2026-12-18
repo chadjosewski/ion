@@ -100,10 +100,13 @@ function sameConfig(a: ServerConfig, b: ServerConfig): boolean {
   return sameValue(launchConfig(a.model_path, a.host, a.port, a), launchConfig(b.model_path, b.host, b.port, b));
 }
 
-/** The row Ion's own running server was started from: the setup last started when its row
- *  matches the running configuration, else the first row that does. */
+/** The row Ion's own running server was started from: the setup its launch names, which a save
+ *  to that setup since does not change; else the setup last started when its row matches the
+ *  running configuration, else the first row that does. */
 function runningRow(rows: HomeRow[], store: PresetStore, config: ServerConfig | null): string | null {
   if (!config) return null;
+  const launched = config.preset_id ? `setup:${config.preset_id}` : null;
+  if (launched && rows.some((r) => r.id === launched)) return launched;
   const matching = rows.filter((r) => sameConfig(r.config, config));
   const lastSetup = store.last_used?.preset_id ? `setup:${store.last_used.preset_id}` : null;
   return (matching.find((r) => r.id === lastSetup) ?? matching[0])?.id ?? null;

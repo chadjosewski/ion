@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, events, type LocalModel, type ServerConfig } from "./api/tauri";
+import { api, events, type LocalModel, type Preset, type ServerConfig } from "./api/tauri";
 import { unsavedChanges } from "./lib/unsaved";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
@@ -189,5 +189,48 @@ it("drops the edit on Discard when the click goes back to the running server on 
   await click(button("Discard"));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
   expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+  expect(container.querySelector("[data-unsaved]")).toBeNull();
+});
+
+it("counts no change on a Last used card whose launch differs from its saved preset", async () => {
+  // Started at 32768, then saved to 4096: the card shows the launch, which the user did not edit.
+  const launched = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
+  vi.spyOn(api, "listPresets").mockResolvedValue({
+    presets: [{ ...preset, ctx_size: 4096 }], default_id: null, last_used: { config: launched, preset_id: "p1", per_model: {} },
+  });
+  const update = vi.spyOn(api, "updatePreset");
+  await act(async () => { root.render(<Home />); });
+  expect(container.querySelector<HTMLInputElement>("#ctx_size")!.value).toBe("32768");
+  expect(container.querySelector("[data-unsaved]")).toBeNull();
+  await click(rowButton("b.gguf"));
+  expect(prompt()).toBeNull();
+  expect(selectedRow()).toBe("b.gguf");
+  expect(update).not.toHaveBeenCalled();
+});
+
+it("keeps the running card on its preset after Save to it changes the preset", async () => {
+  const running = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
+  // The model row would match the launch too: its last-used options are the launch's.
+  const lastUsed = { config: running, preset_id: "p1", per_model: { "/m/a.gguf": { ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null } } };
+  let saved: Preset = { ...preset };
+  vi.spyOn(api, "listPresets").mockImplementation(async () => ({ presets: [saved], default_id: null, last_used: lastUsed }));
+  const update = vi.spyOn(api, "updatePreset").mockImplementation(async (id, name, _m, _h, _p, options) => {
+    saved = { ...preset, id, name, ctx_size: options?.ctx_size ?? null };
+    return saved;
+  });
+  useAppStore.setState({ server: { id: 1, phase: "ready", config: running, pid: 1, stop_error: null } });
+  await act(async () => { root.render(<Home />); });
+  const runningRow = () => container.querySelector('[data-row-id="setup:p1"]')?.textContent ?? "";
+  expect(runningRow()).toContain("Running");
+  await click([...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.replace(/!$/, "") === "Basics")!);
+  await type("ctx_size", "4096");
+  await click([...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === 'Save to "coding-32k"')!);
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
+  expect(runningRow()).toContain("Running");
+  expect(container.querySelector('[data-row-id="model:/m/a.gguf"]')?.textContent ?? "").not.toContain("Running");
+  // The panel still saves to the preset.
+  expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === 'Save to "coding-32k"')).toBe(true);
   expect(container.querySelector("[data-unsaved]")).toBeNull();
 });

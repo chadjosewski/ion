@@ -821,8 +821,8 @@ export function TopCardContainer(props: {
   menu?: MenuItem[];
   /** The launch-scope controls, when the caller has listed them already; else the card lists them. */
   groups?: ControlGroup[];
-  /** What the card's row has saved, which the unsaved changes are counted from; without it, the
-   *  configuration the card came with. */
+  /** The configuration the card showed before the panel's edits, which the unsaved changes are
+   *  counted from; without it, the configuration the card came with. */
   saved?: ServerConfig | null;
   /** Told the labels of the unsaved changes on the row `rowId` whenever they change. */
   onUnsaved?(rowId: string, changes: string[]): void;
@@ -1073,7 +1073,7 @@ export function TopCardContainer(props: {
   const canSave = !hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave;
   const kind = rowId !== null && setupId(rowId) !== null ? "preset" : "model";
 
-  // What the panel changes from what its row has saved, told to Home so a click elsewhere can ask first.
+  // What the panel's edits change from what the card showed, told to Home so a click elsewhere can ask first.
   const saved = props.saved ?? cardConfig;
   const unsaved = saved && current ? unsavedChanges(saved, current) : [];
   const unsavedKey = JSON.stringify([rowId, unsaved]);
