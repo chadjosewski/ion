@@ -4,17 +4,17 @@ Herd was renamed ion on 2026-12-14 (before the first public release).
 
 ## 2026-11-08: Mac desktop capstone handoff
 
-The [Mac capstone handoff](mac-capstone-handoff.md) documents the November 7–8
+A Mac capstone handoff, since removed from the repository, documented the November 7–8
 Herd desktop work: native drag regions, persistent download feedback, MLX
 connection guidance and confirmed chat-client model identity, plus model-context
-metadata and advisory memory-fit estimates. It includes a source manifest and
+metadata and advisory memory-fit estimates. It included a source manifest and
 maintainer verification instructions. These are changes to `desktop/`, not the
 legacy `mac/` shell interface.
 
 The November 8 frontend build, five regression scripts and 187 Rust tests passed.
 The earlier installed-app observations remain separately attributed to November 7;
 native validation of the newer context display and broader platform acceptance
-remain pending. The handoff identifies the evidence boundaries for capstone use.
+remain pending.
 
 ## 2026-04-08: Initial Build Session
 
@@ -100,7 +100,7 @@ The `call common.bat :label` pattern that the original Windows scripts were buil
 - llama.cpp cloned at C:\llama.cpp
 
 ### Traveller AI app
-- Located at d:\_Repos\Traveller_AI
+- Kept in its own Traveller_AI repository
 - React/TypeScript/Vite app on localhost:5173
 - Connects to llama-server at localhost:8080 via OpenAI-compatible /v1/chat/completions
 - Dual backend: Claude API (cloud) or Local Server (offline)
@@ -148,7 +148,7 @@ JSON persistence), `settings` (settings CRUD + LaunchAgent + clear commands).
 `download://finished` (+ `download://started`, `download://error`).
 
 **Traveller AI desktop wrap** — Phase 1+2 applied to the existing Traveller_AI React app
-at `~/Documents/_Repos/Traveller_AI/`:
+in its own repository:
 
 - New `src-tauri/` alongside the existing `src/` (no move of existing code)
 - Bundle id `com.traveller-ai.app`, product name "Traveller AI"

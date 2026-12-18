@@ -24,10 +24,6 @@ broader native-platform qualification remain separate from Windows Core acceptan
 
 Usability improvements and outstanding native validation are tracked in [UI/UX follow-ups](docs/ui-ux-follow-ups.md).
 
-The [Mac capstone handoff](docs/mac-capstone-handoff.md) records the November 7–8
-desktop additions, source manifest, verification evidence and remaining acceptance
-work for the AI Accelerator project.
-
 The [Windows/Linux build checkpoint](docs/platform-parity.md#windowslinux-build-checkpoint--november-8-2026)
 tracks the same shared increment on CUDA and Vulkan targets, with native-runtime
 qualification kept explicit.
@@ -83,7 +79,7 @@ desktop/          ion — the Tauri 2 desktop app (primary interface)
 mac/              Legacy zsh TUI for Apple Silicon (reference and fallback)
 Linux-AMD/        Legacy bash TUI for Fedora / AMD Vulkan
 Windows-Nvidia/   Legacy batch TUI for Windows / NVIDIA CUDA
-docs/             Development history and handoff notes
+docs/             Development history and design records
 patches/          Optional upstream engine patches; see their qualification notes
 CLAUDE.md         Working notes for agentic development on this repo
 ```
