@@ -86,6 +86,9 @@ pub async fn delete_preset(state: State<'_, AppState>, id: String) -> IonResult<
 }
 
 #[tauri::command]
-pub async fn set_default_preset(state: State<'_, AppState>, id: Option<String>) -> IonResult<()> {
+pub async fn set_default_preset(
+    state: State<'_, AppState>,
+    id: Option<String>,
+) -> IonResult<presets::DefaultPresetSaved> {
     presets::set_default_preset(state.inner().clone(), id).await
 }

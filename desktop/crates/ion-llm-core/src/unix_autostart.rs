@@ -29,6 +29,52 @@ impl Platform {
     }
 }
 
+/// Manager commands that register the service. Registering never starts it:
+/// the service starts at the next sign-in (macOS loads the plist then).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn registration_commands(platform: Platform) -> Vec<Vec<&'static str>> {
+    match platform {
+        Platform::Linux => vec![vec!["daemon-reload"], vec!["enable", platform.label()]],
+        Platform::Macos => Vec::new(),
+    }
+}
+
+/// What a re-bind does with the native job before it replaces the pair.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+enum RebindStep {
+    /// The server runs: nothing is changed under it.
+    Refuse,
+    /// launchd keeps the arguments it loaded, so a loaded job whose launcher
+    /// has exited is unloaded first (this starts nothing; the new plist
+    /// loads at the next sign-in).
+    UnloadThenReplace,
+    Replace,
+}
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn rebind_step(platform: Platform, exists: bool, running: bool) -> RebindStep {
+    match (platform, exists, running) {
+        (_, _, true) => RebindStep::Refuse,
+        (Platform::Macos, true, false) => RebindStep::UnloadThenReplace,
+        _ => RebindStep::Replace,
+    }
+}
+
+/// The `last exit code` that `launchctl print` reports for the job; None
+/// when it never exited, or the text has no single numeric answer.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn launchd_last_exit(details: &str) -> Option<i64> {
+    let mut codes = details
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("last exit code = "));
+    let code = codes.next()?;
+    if codes.next().is_some() {
+        return None;
+    }
+    code.trim().parse().ok()
+}
+
 fn xml(value: &str) -> IonResult<String> {
     if value.chars().any(char::is_control) {
         return Err(IonError::validation(
@@ -44,21 +90,36 @@ fn xml(value: &str) -> IonResult<String> {
         .replace('\'', "&apos;"))
 }
 
-/// Exact previous definitions remain owned: Linux before policy exit handling,
-/// and macOS before application-class scheduling. Other changes still fail closed.
-fn previous_definition(
+/// True when the unit text asks systemd to restart the service itself. Ion's
+/// launcher owns restarts now; only v0.1.0-era units carry this.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn native_restart_in_unit(definition: &str) -> bool {
+    definition.contains("Restart=on-failure")
+}
+
+/// Exact previous definitions remain owned: the v0.1.0 Linux unit (native
+/// restarts), Linux before policy exit handling, and macOS before
+/// application-class scheduling. Other changes still fail closed.
+fn previous_definitions(
     platform: Platform,
     executable: &str,
     preset: &str,
-) -> IonResult<Option<String>> {
+) -> IonResult<Vec<String>> {
+    let current = definition(platform, executable, preset)?;
     Ok(match platform {
         Platform::Linux => {
-            Some(definition(platform, executable, preset)?.replace("2 4 5 6 7\n", "2 4 5\n"))
+            let v010 = current.replace(
+                "KillMode=control-group",
+                "Restart=on-failure\nRestartSec=60\nRestartPreventExitStatus=2 4 5 6 7\n\
+                 KillMode=control-group",
+            );
+            let older = v010.replace("2 4 5 6 7\n", "2 4 5\n");
+            vec![v010, older]
         }
-        Platform::Macos => Some(definition(platform, executable, preset)?.replace(
+        Platform::Macos => vec![current.replace(
             "<key>ProcessType</key><string>Interactive</string>",
             "<key>ProcessType</key><string>Background</string>",
-        )),
+        )],
     })
 }
 
@@ -78,7 +139,6 @@ fn definition(platform: Platform, executable: &str, preset: &str) -> IonResult<S
                  StartLimitIntervalSec=3600\nStartLimitBurst=4\n\n\
                  [Service]\nType=simple\n\
                  ExecStart={executable} --serve-preset {preset}\n\
-                 Restart=on-failure\nRestartSec=60\nRestartPreventExitStatus=2 4 5 6 7\n\
                  KillMode=control-group\nTimeoutStopSec=5\nSendSIGKILL=yes\n\
                  UMask=0077\n\n[Install]\nWantedBy=default.target\n"
             ))
@@ -126,8 +186,8 @@ impl Binding {
             || self.preset_name.len() > 4096
             || self.preset_name.chars().any(char::is_control)
             || (self.definition != definition(platform, &self.executable, &self.preset_id)?
-                && previous_definition(platform, &self.executable, &self.preset_id)?.as_deref()
-                    != Some(self.definition.as_str()))
+                && !previous_definitions(platform, &self.executable, &self.preset_id)?
+                    .contains(&self.definition))
         {
             return Err(IonError::conflict(
                 "The saved service binding is invalid or belongs to another user. Inspect the binding before changing the service.".into(),
@@ -207,9 +267,9 @@ fn vendor_drop_ins_only(value: &str) -> bool {
 mod runtime {
     use super::*;
     use crate::commands::presets;
-    use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::commands::settings::{AutostartInstall, AutostartStatus, INSTALLED_NOTE};
     use crate::paths::DataRoot;
-    use crate::state::{AppState, ServerPhase};
+    use crate::state::AppState;
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -325,6 +385,11 @@ mod runtime {
 
     pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
+    }
+    /// Whether the stored binding's unit still carries a native restart.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn native_restarts(root: &DataRoot) -> bool {
+        matches!(read_binding(root), Ok(Some(binding)) if super::native_restart_in_unit(&binding.definition))
     }
     pub(crate) fn legacy_text() -> Option<String> {
         let bytes = read_file(&service_path().ok()?).ok()??;
@@ -539,6 +604,13 @@ mod runtime {
             unit: native.and_then(|native| native.unit.clone()),
             conflict: native.and_then(|native| native.conflict.clone()),
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
+            recovery: false,
+            // macOS: the loaded job's last launcher exit, while it is not
+            // running. Linux reports a failed run through the unit state.
+            failed_exit_code: native
+                .filter(|native| platform() == Platform::Macos && native.exists && !native.running)
+                .and_then(|native| launchd_last_exit(&native.details))
+                .and_then(crate::launcher::failed_exit_code),
         })
     }
 
@@ -685,6 +757,96 @@ mod runtime {
         Ok(())
     }
 
+    /// Writes `bytes` to `path` only when it is missing: a file still in
+    /// place was not removed, and is never replaced.
+    fn put_back(path: &Path, bytes: &[u8]) -> IonResult<()> {
+        match read_file(path)? {
+            None => write_new(path, bytes),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Replaces the owned definition and binding: each old file is removed
+    /// only while it still holds the old bytes, then the new pair is
+    /// published. On a failure the old pair is put back.
+    fn replace_service_pair(
+        service: &Path,
+        (old_definition, definition): (&[u8], &[u8]),
+        binding: &Path,
+        (old_bytes, bytes): (&[u8], &[u8]),
+    ) -> IonResult<()> {
+        remove_matching(service, old_definition)?;
+        let replaced = remove_matching(binding, old_bytes).and_then(|_| {
+            publish_service_pair(
+                service,
+                definition,
+                || Ok(binding.to_path_buf()),
+                bytes,
+                remove_matching,
+            )
+        });
+        let Err(error) = replaced else {
+            return Ok(());
+        };
+        if let Err(rollback) =
+            put_back(service, old_definition).and_then(|_| put_back(binding, old_bytes))
+        {
+            return Err(IonError::internal(format!(
+                "Could not replace the service definition {} and binding {}: {error} Could not put the previous pair back: {rollback} Inspect both files before retrying.",
+                service.display(), binding.display()
+            )));
+        }
+        Err(error)
+    }
+
+    /// Rewrites the owned definition and binding with today's definition for
+    /// `preset`, keeping the bound executable; Linux then registers the unit
+    /// again. Never starts it, and is refused while it runs. False, with
+    /// nothing changed, when auto-start is not installed.
+    pub(crate) async fn rebind(state: &AppState, preset: &presets::Preset) -> IonResult<bool> {
+        let _mutation = MUTATION.lock().await;
+        let root = &state.data_root;
+        let (before, native) = snapshot(root).await?;
+        // Not installed: a re-bind never installs auto-start.
+        let Some(before) = before else {
+            return Ok(false);
+        };
+        match rebind_step(platform(), native.exists, native.running) {
+            RebindStep::Refuse => {
+                return Err(IonError::conflict(
+                    "The auto-start server is running. Choose Stop service in Settings first."
+                        .into(),
+                ))
+            }
+            // Boots the idle job out and verifies it is gone.
+            RebindStep::UnloadThenReplace => stop_locked(root).await?,
+            RebindStep::Replace => {}
+        }
+        let binding = Binding {
+            definition: definition(platform(), &before.executable, &preset.id)?,
+            preset_id: preset.id.clone(),
+            preset_name: preset.name.clone(),
+            installed_at: chrono::Utc::now().to_rfc3339(),
+            ..before.clone()
+        };
+        binding.validate(platform(), uid())?;
+        let (old_bytes, bytes) = (binding_bytes(&before)?, binding_bytes(&binding)?);
+        let root = root.clone();
+        blocking(move || {
+            replace_service_pair(
+                &service_path()?,
+                (before.definition.as_bytes(), binding.definition.as_bytes()),
+                &binding_path(&root)?,
+                (&old_bytes, &bytes),
+            )
+        })
+        .await?;
+        for command in registration_commands(platform()) {
+            manager_ok(&command).await?;
+        }
+        Ok(true)
+    }
+
     async fn save_new(root: &DataRoot, binding: Binding) -> IonResult<Binding> {
         let root = root.clone();
         blocking(move || {
@@ -821,7 +983,7 @@ mod runtime {
         let root = &state.data_root;
         let (before, native) = snapshot(root).await?;
         if let Some(binding) = before.as_ref() {
-            return Ok(AutostartInstall::Installed { autostart: make_status(Some(binding), Some(&native))?, note: Some("Already installed. Remove this owned service before changing its bound preset or executable, then install again.".into()) });
+            return Ok(AutostartInstall::Installed { autostart: make_status(Some(binding), Some(&native))?, note: Some("Already installed. To serve the current default preset, choose Re-bind to default; to change the executable, Remove it and install again.".into()) });
         }
         if let Some(conflict) = native.conflict.clone().filter(|_| !confirm_conflict) {
             return Ok(AutostartInstall::ConfirmConflict {
@@ -829,8 +991,6 @@ mod runtime {
                 conflict,
             });
         }
-        let occupied = state.server.lock().await.snapshot().phase != ServerPhase::Stopped
-            || crate::commands::server::port_in_use(&preset.host, preset.port).await;
         let executable = std::env::current_exe()
             .map_err(|error| IonError::io(Path::new("Ion executable"), error))?;
         let executable = executable
@@ -857,37 +1017,20 @@ mod runtime {
         };
         binding.validate(platform(), uid())?;
         let binding = save_new(root, binding).await?;
-        #[cfg(target_os = "linux")]
         let registered = async {
-            manager_ok(&["daemon-reload"]).await?;
-            manager_ok(&["enable", platform().label()]).await
+            for command in registration_commands(platform()) {
+                manager_ok(&command).await?;
+            }
+            Ok::<(), IonError>(())
         }
         .await;
-        #[cfg(target_os = "macos")]
-        let registered = Ok::<(), IonError>(()); // The owned plist is loaded at next login.
         if let Err(error) = registered {
             if remove_locked(root).await.is_err() {
                 return Err(IonError::internal("Auto-start registration and rollback could not be verified. Inspect the retained definition and binding before retrying.".into()));
             }
             return Err(error);
         }
-        let mut note = if occupied {
-            "Installed without starting now because the preset endpoint is occupied. It starts at your next sign-in.".to_owned()
-        } else {
-            #[cfg(target_os = "linux")]
-            let started = manager_ok(&["start", "--no-block", platform().label()]).await;
-            #[cfg(target_os = "macos")]
-            let started = manager_ok(&[
-                "bootstrap",
-                &format!("gui/{}", uid()),
-                &service_path()?.to_string_lossy(),
-            ])
-            .await;
-            match started {
-                Ok(()) => "Installed and start requested. The launcher waits up to 300 seconds for its model and engine; inspect logs/autostart.log if serving does not become ready.".to_owned(),
-                Err(error) => format!("Installed, but the immediate start request failed: {error}. The service definition and binding remain saved for next sign-in."),
-            }
-        };
+        let mut note = INSTALLED_NOTE.to_owned();
         let autostart = match status(root).await {
             Ok(status) => status,
             Err(_) => {
@@ -935,6 +1078,55 @@ mod runtime {
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart-unix.json"]
             );
+            // An existing install keeps a never-set recovery choice: nothing is written.
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(crate::commands::settings::record_new_install_recovery(
+                    &state,
+                ))
+                .unwrap();
+            assert_eq!(
+                crate::paths::root_tests::files(dir.path()),
+                ["local/autostart-unix.json"]
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn native_restarts_reads_the_saved_binding_definition() {
+            let (_dir, root) = crate::paths::root_tests::temp_root("root-unix-restarts");
+            let state = AppState::with_data_root(crate::Extensions::none(), root);
+            let root = &state.data_root;
+            assert!(!native_restarts(root));
+            let executable = "/opt/Ion/ion-llm".to_owned();
+            let path = binding_path(root).unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let current = definition(platform(), &executable, "preset-1").unwrap();
+            let v010 = previous_definitions(platform(), &executable, "preset-1")
+                .unwrap()
+                .into_iter()
+                .find(|d| native_restart_in_unit(d))
+                .expect("v0.1.0 unit accepted");
+            for (definition, expected) in [(current, false), (v010, true)] {
+                let binding = Binding {
+                    version: 1,
+                    platform: platform(),
+                    uid: uid(),
+                    definition,
+                    executable: executable.clone(),
+                    preset_id: "preset-1".into(),
+                    preset_name: "Fixture".into(),
+                    installed_at: "2026-01-01T00:00:00Z".into(),
+                };
+                let _ = fs::remove_file(&path);
+                fs::write(&path, binding_bytes(&binding).unwrap()).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(native_restarts(root), expected);
+                assert_eq!(
+                    crate::commands::settings::autostart_native_restarts(root),
+                    expected
+                );
+            }
         }
 
         #[test]
@@ -1010,6 +1202,60 @@ mod runtime {
         }
 
         #[test]
+        fn rebind_replaces_the_owned_pair() {
+            let dir = TempDir::new("unix-service-rebind");
+            let (service, binding) = (dir.path().join("service"), dir.path().join("binding"));
+            write_new(&service, b"old definition").unwrap();
+            write_new(&binding, b"old binding").unwrap();
+            replace_service_pair(
+                &service,
+                (b"old definition", b"new definition"),
+                &binding,
+                (b"old binding", b"new binding"),
+            )
+            .unwrap();
+            assert_eq!(read_file(&service).unwrap().unwrap(), b"new definition");
+            assert_eq!(read_file(&binding).unwrap().unwrap(), b"new binding");
+            assert_eq!(fs::metadata(&binding).unwrap().mode() & 0o777, 0o600);
+        }
+
+        #[test]
+        fn a_failed_rebind_puts_the_old_pair_back() {
+            let dir = TempDir::new("unix-service-rebind-error");
+            let (service, binding) = (dir.path().join("service"), dir.path().join("binding"));
+            // The binding changed since it was read: nothing new is published.
+            write_new(&service, b"old definition").unwrap();
+            write_new(&binding, b"edited binding").unwrap();
+            let error = replace_service_pair(
+                &service,
+                (b"old definition", b"new definition"),
+                &binding,
+                (b"old binding", b"new binding"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(&error).unwrap()["error"]["code"],
+                "conflict"
+            );
+            assert_eq!(fs::read(&service).unwrap(), b"old definition");
+            assert_eq!(fs::read(&binding).unwrap(), b"edited binding");
+            // A changed definition is refused before anything is removed.
+            let error = replace_service_pair(
+                &service,
+                (b"other definition", b"new definition"),
+                &binding,
+                (b"edited binding", b"new binding"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(&error).unwrap()["error"]["code"],
+                "conflict"
+            );
+            assert_eq!(fs::read(&service).unwrap(), b"old definition");
+            assert_eq!(fs::read(&binding).unwrap(), b"edited binding");
+        }
+
+        #[test]
         fn service_publication_is_complete_and_never_replaces_existing_content() {
             let dir = TempDir::new("unix-service-publication");
             let path = dir.path().join("service");
@@ -1038,14 +1284,77 @@ mod runtime {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) use runtime::serving;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use runtime::{bound_preset_id, install, legacy_text, status, stop, uninstall};
+pub(crate) use runtime::{bound_preset_id, install, legacy_text, rebind, status, stop, uninstall};
+#[cfg(target_os = "linux")]
+pub(crate) use runtime::{native_restarts, serving};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebind_unloads_an_idle_launch_agent_first() {
+        // launchd keeps the arguments it loaded: a job loaded at sign-in
+        // whose launcher has exited must be unloaded before its plist changes,
+        // or the job and its binding disagree until the next sign-in.
+        assert_eq!(
+            rebind_step(Platform::Macos, true, false),
+            RebindStep::UnloadThenReplace
+        );
+        assert_eq!(
+            rebind_step(Platform::Macos, false, false),
+            RebindStep::Replace
+        );
+        // systemd reads the new unit at daemon-reload.
+        assert_eq!(
+            rebind_step(Platform::Linux, true, false),
+            RebindStep::Replace
+        );
+        assert_eq!(
+            rebind_step(Platform::Linux, false, false),
+            RebindStep::Replace
+        );
+        // A running server is never changed under it.
+        for platform in [Platform::Linux, Platform::Macos] {
+            for exists in [false, true] {
+                assert_eq!(rebind_step(platform, exists, true), RebindStep::Refuse);
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_exit_code_comes_from_launchd_print() {
+        let print = "gui/501/com.ion-llm.app = {\n\tactive count = 0\n\tpath = /Users/a/Library/LaunchAgents/com.ion-llm.app.plist\n\tstate = not running\n\truns = 1\n\tlast exit code = 6\n}\n";
+        assert_eq!(launchd_last_exit(print), Some(6));
+        assert_eq!(launchd_last_exit("\tlast exit code = 0\n"), Some(0));
+        assert_eq!(
+            launchd_last_exit("\tlast exit code = (never exited)\n"),
+            None
+        );
+        assert_eq!(launchd_last_exit("\tstate = running\n\tpid = 42\n"), None);
+        // Two answers are no answer.
+        assert_eq!(
+            launchd_last_exit("\tlast exit code = 1\n\tlast exit code = 2\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn registering_never_starts_the_server() {
+        for platform in [Platform::Linux, Platform::Macos] {
+            let commands = registration_commands(platform);
+            assert!(commands
+                .iter()
+                .flatten()
+                .all(|word| !matches!(*word, "start" | "restart" | "bootstrap" | "kickstart")));
+        }
+        assert_eq!(registration_commands(Platform::Linux)[1][0], "enable");
+        assert_eq!(
+            registration_commands(Platform::Linux)[1][1],
+            "ion-llm.service"
+        );
+    }
 
     #[test]
     fn native_error_service_definition_validates_user_input() {
@@ -1095,20 +1404,45 @@ mod tests {
         }
     }
     #[test]
-    fn the_unit_never_restarts_refusals_or_policy_stops_and_older_units_stay_owned() {
-        assert!(definition(Platform::Linux, "/opt/Ion/ion-llm", "preset-1")
-            .unwrap()
-            .contains("RestartPreventExitStatus=2 4 5 6 7\n"));
-        let mut saved = binding(Platform::Linux);
-        saved.definition = previous_definition(Platform::Linux, "/opt/Ion/ion-llm", "preset-1")
-            .unwrap()
-            .unwrap();
-        assert!(
-            saved
-                .definition
-                .contains("RestartPreventExitStatus=2 4 5\n")
-                && saved.validate(Platform::Linux, 501).is_ok()
+    fn the_unit_leaves_restarts_to_the_launcher_and_v010_units_stay_owned() {
+        let unit = definition(Platform::Linux, "/usr/bin/ion-llm", "p1").unwrap();
+        assert!(!unit.contains("Restart="));
+        assert!(!native_restart_in_unit(&unit));
+        let previous = previous_definitions(Platform::Linux, "/usr/bin/ion-llm", "p1").unwrap();
+        let v010 = previous
+            .iter()
+            .find(|d| d.contains("RestartPreventExitStatus=2 4 5 6 7\n"))
+            .expect("v0.1.0 unit accepted");
+        assert!(native_restart_in_unit(v010));
+        assert!(previous
+            .iter()
+            .any(|d| d.contains("RestartPreventExitStatus=2 4 5\n")));
+        // The v0.1.0 text, frozen independently of the derivation.
+        assert_eq!(
+            v010,
+            concat!(
+                "# Generated by Ion; configuration is read at each start.\n",
+                "[Unit]\nDescription=Ion preset launcher\n",
+                "StartLimitIntervalSec=3600\nStartLimitBurst=4\n\n",
+                "[Service]\nType=simple\n",
+                "ExecStart=/usr/bin/ion-llm --serve-preset \"p1\"\n",
+                "Restart=on-failure\nRestartSec=60\nRestartPreventExitStatus=2 4 5 6 7\n",
+                "KillMode=control-group\nTimeoutStopSec=5\nSendSIGKILL=yes\n",
+                "UMask=0077\n\n[Install]\nWantedBy=default.target\n",
+            )
         );
+    }
+    #[test]
+    fn older_and_v010_units_validate_but_edits_do_not() {
+        let mut saved = binding(Platform::Linux);
+        for definition in
+            previous_definitions(Platform::Linux, "/opt/Ion/ion-llm", "preset-1").unwrap()
+        {
+            saved.definition = definition.clone();
+            assert!(saved.validate(Platform::Linux, 501).is_ok());
+            saved.definition = definition.replace("RestartSec=60", "RestartSec=1");
+            assert!(saved.validate(Platform::Linux, 501).is_err());
+        }
         saved.definition = saved.definition.replace("2 4 5\n", "2 4\n");
         assert!(saved.validate(Platform::Linux, 501).is_err());
     }
@@ -1132,10 +1466,8 @@ mod tests {
             "</dict></plist>\n",
         );
         assert_eq!(
-            previous_definition(Platform::Macos, &current.executable, &current.preset_id)
-                .unwrap()
-                .as_deref(),
-            Some(previous)
+            previous_definitions(Platform::Macos, &current.executable, &current.preset_id).unwrap(),
+            vec![previous.to_string()]
         );
         for definition in [current.definition.as_str(), previous] {
             let mut saved = current.clone();

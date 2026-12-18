@@ -59,6 +59,7 @@ pub(crate) fn valid_preset_id(id: &str) -> bool {
 fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
     fs::create_dir_all(directory)?;
     let path = directory.join("autostart.log");
+    let previous = directory.join("autostart.1.log");
     match fs::symlink_metadata(&path) {
         Ok(meta) if !meta.file_type().is_file() => {
             return Err(io::Error::new(
@@ -67,7 +68,6 @@ fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
             ));
         }
         Ok(meta) if meta.len() > limit => {
-            let previous = directory.join("autostart.1.log");
             match fs::symlink_metadata(&previous) {
                 Ok(meta) if !meta.file_type().is_file() => {
                     return Err(io::Error::new(
@@ -79,13 +79,30 @@ fn open_log(directory: &Path, limit: u64) -> io::Result<File> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            fs::rename(&path, previous)?;
+            fs::rename(&path, &previous)?;
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    OpenOptions::new().create(true).append(true).open(path)
+    // A previous log that an earlier version left readable, or that rotation
+    // just moved, becomes owner-only too.
+    #[cfg(unix)]
+    logging::tighten_log(&previous);
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    // The log is owner-only; an existing one is tightened when it is opened.
+    #[cfg(unix)]
+    let _ = file.set_permissions(owner_only());
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn owner_only() -> fs::Permissions {
+    std::os::unix::fs::PermissionsExt::from_mode(0o600)
 }
 
 /// Any engine exit other than success is reported as 1; the codes 2 to 7
@@ -201,8 +218,58 @@ async fn cancellable<T>(stop: &mut Stop, work: impl std::future::Future<Output =
     }
 }
 
+/// Serves one launcher run may start when recovery is on.
+pub(crate) const RECOVERY_SERVES: u8 = 4;
+/// Pause between a failed serve and the next one.
+pub(crate) const RECOVERY_DELAY_SECS: u64 = 60;
+/// A serve that ran this long was healthy: the serve count starts over.
+pub(crate) const RECOVERY_RESET_SECS: u64 = 600;
+
+/// Recovery is on unless the user turned it off, and always while the
+/// scheduler's own restart is still installed (a v0.1.0 task or unit).
+pub(crate) fn recovery_enabled(setting: Option<bool>, native_restarts: bool) -> bool {
+    native_restarts || setting.unwrap_or(true)
+}
+
+/// One serve while the scheduler restarts for us, so the two never stack.
+pub(crate) fn recovery_limit(setting: Option<bool>, native_restarts: bool) -> u8 {
+    if !native_restarts && recovery_enabled(setting, false) {
+        RECOVERY_SERVES
+    } else {
+        1
+    }
+}
+
+pub(crate) fn next_completed(completed: u8, ran_for: std::time::Duration) -> u8 {
+    if ran_for >= std::time::Duration::from_secs(RECOVERY_RESET_SECS) {
+        1
+    } else {
+        completed.saturating_add(1)
+    }
+}
+
+/// Codes the launcher never serves again after: a normal stop, a missing
+/// preset or invalid arguments, a refused binding, unconfirmed engine
+/// cleanup, a refusal before start and a stop by policy.
+fn never_retried(code: i32) -> bool {
+    matches!(code, 0 | 2 | 4 | 5 | 6 | 7)
+}
+
 fn retry_allowed(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
-    !stopped && completed < limit && !matches!(code, 0 | 2 | 4 | 5 | 6 | 7)
+    !stopped && completed < limit && !never_retried(code)
+}
+
+/// Recovery was on and its last allowed serve failed with a code it would
+/// otherwise retry: the server stays stopped.
+fn gave_up(completed: u8, limit: u8, code: i32, stopped: bool) -> bool {
+    limit > 1 && !stopped && completed >= limit && !never_retried(code)
+}
+
+/// The launcher's last run failed: one of its own codes 1 to 7 (SDD-01
+/// FR-16). Anything else, such as 0, Task Scheduler's running, never-run and
+/// terminated values or another program's status, is no launcher failure.
+pub(crate) fn failed_exit_code(code: i64) -> Option<i32> {
+    (1..=7).contains(&code).then_some(code as i32)
 }
 
 /// Admits the launch, checking a transient refusal again every `interval`
@@ -285,18 +352,33 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
     #[cfg(not(unix))]
     let _keep_stop_channel = stop_tx;
 
-    // Windows Task Scheduler and systemd own their bounded retry policy.
-    // launchd has no retry-count setting: one invocation gets four attempts,
-    // and the plist deliberately has no KeepAlive respawn rule.
-    let limit = if cfg!(target_os = "macos") { 4 } else { 1 };
+    // The launcher recovers a crashed serve itself (the task, unit and plist
+    // carry no restart rule), unless the user turned recovery off or a
+    // v0.1.0 task or unit still restarts it natively. An unreadable settings
+    // file means one serve.
+    let limit = match crate::commands::settings::get_settings_sync(root) {
+        Ok(settings) => recovery_limit(
+            settings.autostart_recovery,
+            crate::commands::settings::autostart_native_restarts(root),
+        ),
+        Err(_) => 1,
+    };
     let mut completed = 0;
     let code = loop {
         if *stop.borrow() {
             break 0;
         }
+        let started = std::time::Instant::now();
         let code = serve(root, id.clone(), log, &mut stop, ext).await;
-        completed += 1;
-        if !retry_allowed(completed, limit, code, *stop.borrow()) {
+        completed = next_completed(completed, started.elapsed());
+        let stopped = *stop.borrow();
+        if !retry_allowed(completed, limit, code, stopped) {
+            if gave_up(completed, limit, code, stopped) {
+                launcher_event(
+                    Level::WARN,
+                    "Recovery stopped: the server failed after its last allowed restart and stays stopped.",
+                );
+            }
             break code;
         }
         launcher_event(
@@ -305,7 +387,7 @@ async fn run_launcher(root: &DataRoot, id: String, log: &File, ext: &Extensions)
         );
         if cancellable(
             &mut stop,
-            tokio::time::sleep(std::time::Duration::from_secs(60)),
+            tokio::time::sleep(std::time::Duration::from_secs(RECOVERY_DELAY_SECS)),
         )
         .await
         .is_none()
@@ -941,6 +1023,47 @@ mod tests {
         assert_eq!(fs::read(&log).unwrap(), b"new\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn autostart_logs_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = TempDir::new("launcher-log-modes");
+        let log = dir.path().join("autostart.log");
+        // A new log is created owner-only.
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&log), 0o600);
+        // An existing readable log is tightened when it is opened.
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&log), 0o600);
+        // A readable log over the limit is rotated owner-only.
+        fs::write(&log, b"12345").unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log(dir.path(), 4).unwrap());
+        assert_eq!(
+            fs::read(dir.path().join("autostart.1.log")).unwrap(),
+            b"12345"
+        );
+        assert_eq!(mode(&dir.path().join("autostart.1.log")), 0o600);
+        assert_eq!(mode(&log), 0o600);
+        // An existing readable previous log, from an older version, is tightened
+        // without a rotation.
+        let previous = dir.path().join("autostart.1.log");
+        fs::set_permissions(&previous, fs::Permissions::from_mode(0o644)).unwrap();
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&previous), 0o600);
+        // A link in its place is not followed.
+        let other = TempDir::new("launcher-log-modes-link");
+        let target = other.path().join("elsewhere.log");
+        fs::write(&target, b"other").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_file(&previous).unwrap();
+        std::os::unix::fs::symlink(&target, &previous).unwrap();
+        drop(open_log(dir.path(), LOG_LIMIT).unwrap());
+        assert_eq!(mode(&target), 0o644);
+    }
+
     #[test]
     fn rotation_refuses_directory_targets_and_exit_mapping_is_exact() {
         let dir = TempDir::new("launcher-invalid-log");
@@ -955,14 +1078,93 @@ mod tests {
     #[test]
     fn retries_are_bounded_and_never_repeat_success_invalid_binding_or_stop() {
         for code in [1, 3, 9, -1] {
-            assert!(retry_allowed(1, 4, code, false));
-            assert!(retry_allowed(3, 4, code, false));
-            assert!(!retry_allowed(4, 4, code, false));
-            assert!(!retry_allowed(1, 4, code, true));
+            assert!(retry_allowed(1, RECOVERY_SERVES, code, false));
+            assert!(retry_allowed(3, RECOVERY_SERVES, code, false));
+            assert!(!retry_allowed(
+                RECOVERY_SERVES,
+                RECOVERY_SERVES,
+                code,
+                false
+            ));
+            assert!(!retry_allowed(1, RECOVERY_SERVES, code, true));
             assert!(!retry_allowed(1, 1, code, false));
         }
         for code in [0, 2, 4, 5] {
-            assert!(!retry_allowed(1, 4, code, false));
+            assert!(!retry_allowed(1, RECOVERY_SERVES, code, false));
+        }
+    }
+
+    #[test]
+    fn recovery_limit_follows_the_setting_and_never_stacks_on_a_native_restart() {
+        assert_eq!(recovery_limit(Some(false), false), 1);
+        assert_eq!(recovery_limit(Some(true), false), RECOVERY_SERVES);
+        assert_eq!(recovery_limit(None, false), RECOVERY_SERVES); // v0.1.0 macOS keeps its 4 serves
+        assert_eq!(recovery_limit(None, true), 1); // v0.1.0 Windows/Linux: scheduler restarts
+        assert_eq!(recovery_limit(Some(true), true), 1);
+        assert!(
+            recovery_enabled(None, true)
+                && recovery_enabled(None, false)
+                && !recovery_enabled(Some(false), false)
+        );
+    }
+
+    #[test]
+    fn next_completed_resets_only_after_a_long_healthy_run() {
+        use std::time::Duration;
+        assert_eq!(next_completed(1, Duration::from_secs(5)), 2);
+        assert_eq!(next_completed(3, Duration::from_secs(599)), 4);
+        assert_eq!(next_completed(3, Duration::from_secs(600)), 1);
+    }
+
+    #[test]
+    fn recovery_never_repeats_refusals_or_policy_stops() {
+        for code in [0, 2, 4, 5, 6, 7] {
+            assert!(
+                !retry_allowed(1, RECOVERY_SERVES, code, false),
+                "code {code}"
+            );
+        }
+        assert!(retry_allowed(1, RECOVERY_SERVES, 1, false));
+        assert!(retry_allowed(3, RECOVERY_SERVES, 3, false));
+        assert!(!retry_allowed(RECOVERY_SERVES, RECOVERY_SERVES, 1, false));
+    }
+
+    #[test]
+    fn recovery_gives_up_only_when_the_last_allowed_serve_fails() {
+        // The last allowed serve failed with a code recovery would retry.
+        assert!(gave_up(RECOVERY_SERVES, RECOVERY_SERVES, 1, false));
+        assert!(gave_up(RECOVERY_SERVES, RECOVERY_SERVES, 3, false));
+        // Recovery off (one serve) never "gives up": it never tried.
+        assert!(!gave_up(1, 1, 1, false));
+        // Serves left, a stop, or a code that is never retried.
+        assert!(!gave_up(2, RECOVERY_SERVES, 1, false));
+        assert!(!gave_up(RECOVERY_SERVES, RECOVERY_SERVES, 1, true));
+        for code in [0, 2, 4, 5, 6, 7] {
+            assert!(
+                !gave_up(RECOVERY_SERVES, RECOVERY_SERVES, code, false),
+                "code {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_launchers_own_failure_codes_count_as_a_failed_run() {
+        for code in 1..=7 {
+            assert_eq!(failed_exit_code(code), Some(code as i32));
+        }
+        // A normal stop; Task Scheduler's running (0x41301), never-run
+        // (0x41303) and terminated (0x41306) values; an HRESULT; a crash.
+        for code in [
+            0,
+            0x41301,
+            0x41303,
+            0x41306,
+            -2147160572,
+            0xC0000005_u32 as i32 as i64,
+            8,
+            255,
+        ] {
+            assert_eq!(failed_exit_code(code), None, "code {code}");
         }
     }
 

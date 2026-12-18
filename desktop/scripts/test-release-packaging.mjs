@@ -46,12 +46,20 @@ assert.deepEqual(linux.bundle.targets, ["deb", "rpm"]);
 // ion-llm, so the package is not "ion" (Ubuntu 22.04 has an unrelated ion),
 // and the desktop template keeps the menu entry's name "Ion".
 assert.equal(linux.productName, "ion-llm");
+// Both packages install the AppStream metainfo, so software centres list Ion.
+const metainfoPath = "/usr/share/metainfo/io.github.cjosewski.ion-llm.metainfo.xml";
 for (const pkg of ["deb", "rpm"]) {
   assert.equal(linux.bundle.linux[pkg].desktopTemplate, "linux/ion-llm.desktop");
+  assert.deepEqual(linux.bundle.linux[pkg].files, { [metainfoPath]: "linux/io.github.cjosewski.ion-llm.metainfo.xml" });
 }
 const desktopEntry = read(desktop, "src-tauri", "linux", "ion-llm.desktop");
 assert.match(desktopEntry, /^Name=Ion$/m);
 assert.match(desktopEntry, /^Exec=\{\{exec\}\}$/m);
+const metainfo = read(desktop, "src-tauri", "linux", "io.github.cjosewski.ion-llm.metainfo.xml");
+assert.match(metainfo, /<component type="desktop-application">/);
+assert.match(metainfo, new RegExp(`<id>${json("tauri.conf.json").identifier.replaceAll(".", "\\.")}</id>`));
+assert.match(metainfo, /<launchable type="desktop-id">ion-llm\.desktop<\/launchable>/);
+assert.match(metainfo, new RegExp(`<summary>${json("tauri.conf.json").bundle.shortDescription}</summary>`));
 
 // The hooks and task.rs agree on the task name, the saved files and folder,
 // and the escaping of the executable path in the saved definition.

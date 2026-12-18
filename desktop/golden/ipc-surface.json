@@ -252,7 +252,7 @@
       "args": [
         "id"
       ],
-      "returns": "IonResult<()>"
+      "returns": "IonResult<DefaultPresetSaved>"
     },
     {
       "name": "get_settings",
@@ -379,6 +379,14 @@
         "confirm_conflict"
       ],
       "returns": "IonResult<AutostartInstall>"
+    },
+    {
+      "name": "set_autostart_recovery",
+      "async": true,
+      "args": [
+        "enabled"
+      ],
+      "returns": "IonResult<AutostartStatus>"
     },
     {
       "name": "uninstall_autostart",

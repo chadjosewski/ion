@@ -5,10 +5,16 @@
     "targets": ["deb", "rpm"],
     "linux": {
       "deb": {
-        "desktopTemplate": "linux/ion-llm.desktop"
+        "desktopTemplate": "linux/ion-llm.desktop",
+        "files": {
+          "/usr/share/metainfo/io.github.cjosewski.ion-llm.metainfo.xml": "linux/io.github.cjosewski.ion-llm.metainfo.xml"
+        }
       },
       "rpm": {
-        "desktopTemplate": "linux/ion-llm.desktop"
+        "desktopTemplate": "linux/ion-llm.desktop",
+        "files": {
+          "/usr/share/metainfo/io.github.cjosewski.ion-llm.metainfo.xml": "linux/io.github.cjosewski.ion-llm.metainfo.xml"
+        }
       }
     }
   }

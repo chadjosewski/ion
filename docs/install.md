@@ -116,7 +116,8 @@ copies the same key into the gateway.
 
 **Settings → Auto-start on login → Install** registers the task
 `Ion Server (<your user name>)`, which serves your sign-in default setup
-without opening a window. See [Windows autostart and installation](windows-autostart.md).
+without opening a window. Install registers the task only; the server first
+starts at your next sign-in. See [Windows autostart and installation](windows-autostart.md).
 
 ### Upgrade
 
@@ -163,8 +164,8 @@ tool uses them. If `settings.json` or `presets.json` were moved in
 
 ## macOS
 
-Ion for macOS serves MLX models with `mlx_lm.server` on Apple Silicon. Intel
-Macs are not supported.
+Ion for macOS serves MLX models with mlx-lm's server, which it starts as
+`python -m mlx_lm server`, on Apple Silicon. Intel Macs are not supported.
 
 ### Install
 
@@ -202,6 +203,9 @@ MLX runs from a Python virtual environment that you create once.
    (0.32.5 at the time of writing), and with it every chat request fails with
    "There is no Stream(gpu, 0) in current thread" and never answers.
 
+   Ion needs `mlx-lm` 0.22.4 or later, the first release with the
+   `python -m mlx_lm server` command it uses.
+
 3. Ion uses `~/.ion-llm/mlx-venv` while **Settings → Paths → Python venv
    folder** is empty, so leave it empty. If you created the environment
    elsewhere, enter its absolute path there (the field does not expand `~`)
@@ -235,9 +239,17 @@ on Home. Set one up before installing:
    default**.
 3. In **Settings → Auto-start on login**, choose **Install**.
 
-Install starts the server at once, unless the preset's address and port are
-already in use, and again at every sign-in. To serve a different preset,
-make it the sign-in default, then choose **Remove** and **Install** again.
+Install registers the service only. The server first starts at your next
+sign-in, and again at every sign-in after that. Choosing a different sign-in
+default re-binds an installed service to it; if the service is running, the
+default is saved and auto-start keeps launching the previous default. Settings
+then warns that the service is bound to another preset: choose **Stop
+service**, then **Re-bind to default** in that warning.
+
+**Restart the server after a crash** is off for a new install. When on, the
+launcher restarts a crashed server at most 3 times, 60 seconds apart, and
+counts again from zero after 10 minutes of running. It never restarts after a
+stop, a refusal or a policy stop.
 
 ### Uninstall
 
@@ -348,9 +360,17 @@ on Home. Set one up before installing:
    default**.
 3. In **Settings → Auto-start on login**, choose **Install**.
 
-Install starts the server at once, unless the preset's address and port are
-already in use, and again at every sign-in. To serve a different preset,
-make it the sign-in default, then choose **Remove** and **Install** again.
+Install registers the service only. The server first starts at your next
+sign-in, and again at every sign-in after that. Choosing a different sign-in
+default re-binds an installed service to it; if the service is running, the
+default is saved and auto-start keeps launching the previous default. Settings
+then warns that the service is bound to another preset: choose **Stop
+service**, then **Re-bind to default** in that warning.
+
+**Restart the server after a crash** is off for a new install. When on, the
+launcher restarts a crashed server at most 3 times, 60 seconds apart, and
+counts again from zero after 10 minutes of running. It never restarts after a
+stop, a refusal or a policy stop.
 
 ### Uninstall
 

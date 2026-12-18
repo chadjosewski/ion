@@ -98,6 +98,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::settings::clear_all_presets,
             ipc::settings::get_autostart_status,
             ipc::settings::install_autostart,
+            ipc::settings::set_autostart_recovery,
             ipc::settings::uninstall_autostart,
             ipc::settings::stop_autostart_server,
             ipc::settings::read_autostart_log,

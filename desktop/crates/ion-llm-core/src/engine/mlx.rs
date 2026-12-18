@@ -140,7 +140,7 @@ pub(super) fn advanced_catalog(python: &Path) -> IonResult<super::advanced::Cata
         }
     }
     let mut cmd = Command::new(python);
-    cmd.args(["-I", "-m", "mlx_lm.server", "--help"]);
+    cmd.args(["-I", "-m", "mlx_lm", "server", "--help"]);
     let output = crate::commands::system::run_with_timeout(&mut cmd, Duration::from_secs(10))
         .map_err(|error| {
             use std::io::ErrorKind;

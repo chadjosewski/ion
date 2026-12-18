@@ -39,6 +39,36 @@ assert.equal(useAppStore.getState().page, "home");
 const { Sidebar } = await load("src/components/Sidebar.tsx");
 const side = renderToStaticMarkup(createElement(Sidebar));
 assert.deepEqual([...side.matchAll(/>(Home|Doctor|Settings|Dashboard|Models|Server|Presets)</g)].map((m) => m[1]), ["Home", "Doctor", "Settings"]);
+// The sidebar shows the phase Home's card shows: stopped only when no server is starting, running or stopping.
+// The sidebar and the store it reads come from one bundle.
+assert.match(side, /Server stopped[\s\S]*Not listening/);
+const sideBundle = await build({
+  absWorkingDir: root, bundle: true, write: false, platform: "node", format: "cjs", external: ["react", "react-dom", "react/jsx-runtime"],
+  stdin: { contents: 'export { Sidebar } from "./src/components/Sidebar.tsx"; export { useAppStore } from "./src/store/appStore.ts";', resolveDir: root, loader: "ts" },
+  plugins: [{ name: "stub-tauri-ipc", setup(builder) {
+    builder.onResolve({ filter: /^@tauri-apps\// }, ({ path }) => ({ path, namespace: "fixture" }));
+    builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const invoke = async () => null; export const listen = async () => () => {};" }));
+  } }],
+});
+const sideModule = { exports: {} };
+vm.runInThisContext(`(function (module, exports, require) {${sideBundle.outputFiles[0].text}\n})`, { filename: "sidebar-entry.ts" })(sideModule, sideModule.exports, require);
+const sideStore = sideModule.exports.useAppStore;
+// A static render reads the initial state, so a patch goes there too.
+const setSide = (patch) => { sideStore.setState(patch); Object.assign(sideStore.getInitialState(), patch); };
+const sidebar = () => renderToStaticMarkup(createElement(sideModule.exports.Sidebar));
+const sideServer = { id: 3, config: { model_path: "/m/a.gguf", host: "::1", port: 8099 }, pid: 42, stop_error: null };
+setSide({ server: { ...sideServer, phase: "starting" }, serverStatus: { running: false, endpoint: "127.0.0.1:8080" } });
+const starting = sidebar();
+assert.match(starting, /bg-orange-400[\s\S]*text-orange-400[^>]*>Server starting<[\s\S]*\[::1\]:8099/);
+assert.doesNotMatch(starting, /Server stopped|Not listening/);
+setSide({ server: { ...sideServer, phase: "stopping" }, serverStatus: { running: true, endpoint: "[::1]:8099" } });
+assert.match(sidebar(), />Server stopping</);
+setSide({ server: { ...sideServer, phase: "ready" }, serverStatus: { running: true, endpoint: "127.0.0.1:8080" } });
+assert.match(sidebar(), /text-cyan-400[^>]*>Server running<[\s\S]*\[::1\]:8099/, "Ion's ready server names its own endpoint, not a stale poll's");
+setSide({ server: { id: 3, phase: "stopped", config: sideServer.config, pid: null, stop_error: null }, serverStatus: { running: true, endpoint: "127.0.0.1:8080", autostart: null } });
+assert.match(sidebar(), /Server running<[\s\S]*127\.0\.0\.1:8080/, "another server shows the polled endpoint");
+setSide({ server: { id: 3, phase: "stopped", config: null, pid: null, stop_error: null }, serverStatus: null });
+assert.match(sidebar(), /Server stopped/);
 const { queueEntries, homeRevision, serverKey, selectionAfter, previewing, signInShown, focusRechecks } = await load("src/pages/Home.tsx");
 const cfg = (model) => ({ model_path: model, host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} });
 const rows = [{ id: "model:/m/a.gguf", kind: "model", config: cfg("/m/a.gguf") }, { id: "setup:p1", kind: "setup", config: cfg("/m/a.gguf") }];

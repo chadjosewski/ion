@@ -630,15 +630,103 @@ impl Sinks {
     }
 }
 
-fn open_daily_appender(dir: &Path, _: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
-    RollingFileAppender::builder()
+fn open_daily_appender(dir: &Path, day: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
+    // The appender creates files with the default mode and has no option for
+    // one, so Ion creates the day's file owner-only before the appender opens
+    // it. Ion first prunes to the slots the appender would leave (oldest
+    // dates first, as for a panic record), and the appender then allows one
+    // more file, so it prunes nothing and retention is unchanged. Its own
+    // midnight rollover still creates the next file with the default mode;
+    // Ion reopens on the UTC day change it observes, which tightens that file
+    // before Ion's next write, so only a write racing midnight lands there.
+    #[cfg(unix)]
+    let created = create_private_daily(dir, &daily_path(dir, day));
+    #[cfg(not(unix))]
+    let created = {
+        let _ = day;
+        false
+    };
+    let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("ion-llm")
         .filename_suffix("jsonl")
-        .max_log_files(MAX_LOG_FILES)
+        .max_log_files(MAX_LOG_FILES + usize::from(created))
         .build(dir)
-        .map(|appender| Box::new(appender) as Box<dyn Write + Send>)
-        .map_err(|_| io::Error::other("Cannot open the Ion log file"))
+        .map_err(|_| io::Error::other("Cannot open the Ion log file"))?;
+    // Also tightens the day's file if Ion could not create it first (a
+    // missing folder the appender created) and earlier days' logs that an
+    // older Ion left readable.
+    #[cfg(unix)]
+    tighten_daily_logs(dir);
+    Ok(Box::new(appender))
+}
+
+/// Reserve a retention slot and create the day's log owner-only, without
+/// following a link. True only when this call created it; an existing file is
+/// tightened instead, and a failure leaves the file to the appender.
+#[cfg(unix)]
+fn create_private_daily(dir: &Path, path: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => {
+            tighten_log(path);
+            return false;
+        }
+    }
+    if reserve_panic_slot(dir, path, path, |old| fs::remove_file(old)).is_err() {
+        return false;
+    }
+    let mut options = fs::OpenOptions::new();
+    options
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    match options.open(path) {
+        Ok(_) => true,
+        Err(error) => {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                tighten_log(path);
+            }
+            false
+        }
+    }
+}
+
+/// Make one of Ion's regular log files owner-only, through a handle that
+/// never follows a link. Best effort: logging never fails over a mode.
+#[cfg(unix)]
+pub(crate) fn tighten_log(path: &Path) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    if let Ok(file) = file {
+        if file
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o077 != 0)
+        {
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+/// Tighten every regular `ion-llm.YYYY-MM-DD.jsonl` file in the log folder.
+#[cfg(unix)]
+fn tighten_daily_logs(dir: &Path) {
+    const MAX_DIRECTORY_ENTRIES: usize = 1024;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.take(MAX_DIRECTORY_ENTRIES).flatten() {
+        if entry.file_name().to_str().is_some_and(daily_name)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            tighten_log(&entry.path());
+        }
+    }
 }
 
 struct SinkWriter(Arc<Mutex<Sinks>>);
@@ -901,6 +989,8 @@ fn open_panic_target(path: &Path, create: bool) -> io::Result<fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        // Ion's logs are owner-only, as its settings and presets.
+        options.mode(0o600);
     }
     #[cfg(windows)]
     {

@@ -373,6 +373,8 @@ export function Settings() {
   const [pendingInstall, setPendingInstall] = useState(false);
   // When the unit did not start right away, and when it will.
   const [installNote, setInstallNote] = useState<string | null>(null);
+  // Why the last Re-bind to default left auto-start on the previous default.
+  const [rebindNote, setRebindNote] = useState<string | null>(null);
 
   const handleInstallAgent = async () => {
     if (agentOperation.current || useAppStore.getState().pathsBusy || !presetsLoaded || !defaultPreset) return;
@@ -441,10 +443,48 @@ export function Settings() {
     setBusy(true);
     setError(null);
     setInstallNote(null);
+    setRebindNote(null);
     setPendingInstall(false);
     try {
       const status = await api.uninstallAutostart();
       setAgent(status);
+    } catch (e) {
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+    } finally {
+      agentOperation.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleRecoveryChange = async (enabled: boolean) => {
+    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
+    agentOperation.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      setAgent(await api.setAutostartRecovery(enabled));
+    } catch (e) {
+      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+    } finally {
+      agentOperation.current = false;
+      setBusy(false);
+    }
+  };
+
+  // Re-binds the installed auto-start to the saved default: set_default_preset with the default
+  // it already has changes no preset and re-binds when the bound preset differs.
+  const handleRebind = async () => {
+    const st = useAppStore.getState();
+    if (agentOperation.current || st.pathsBusy || !st.defaultPresetId) return;
+    agentOperation.current = true;
+    setBusy(true);
+    setError(null);
+    setInstallNote(null);
+    setRebindNote(null);
+    try {
+      const saved = await api.setDefaultPreset(st.defaultPresetId);
+      setRebindNote(saved.note);
+      setAgent(await api.getAutostartStatus());
     } catch (e) {
       setError(formatError(e, "Ion could not complete this Settings action. Try again."));
     } finally {
@@ -742,11 +782,7 @@ export function Settings() {
                       <UnitBadge unit={agent.unit} />
                     )}
                     {agent.installed && (agent.kind === "scheduledtask" || agent.kind === "launchagent") && (
-                      <span className={`ml-2 text-[10px] uppercase tracking-wider rounded px-1.5 py-0.5 border ${
-                        agent.task_running ? "text-cyan-400 bg-cyan-500/10 border-cyan-500/30" : "text-zinc-400 bg-zinc-800 border-zinc-700"
-                      }`}>
-                        {agent.task_running == null ? "status unknown" : agent.task_running ? "running" : "not running"}
-                      </span>
+                      <TaskBadge agent={agent} />
                     )}
                   </div>
                   <div className="text-[11px] text-zinc-500 mt-0.5">
@@ -783,6 +819,14 @@ export function Settings() {
                   </button>
                 )}
               </div>
+              {agent.installed && (
+                <label className="flex items-center gap-2 text-xs text-zinc-300 mb-3">
+                  <input type="checkbox" checked={agent.recovery} disabled={busy || pathsBusy}
+                    onChange={(e) => void handleRecoveryChange(e.currentTarget.checked)}
+                    className="accent-sky-500" />
+                  Restart the server after a crash
+                </label>
+              )}
               {agent.kind !== "unsupported" && (
                 <div className="space-y-2 mb-3">
                   <p className="text-[11px] text-zinc-500">
@@ -813,6 +857,12 @@ export function Settings() {
                     : `The unit's last start ended (${agent.unit.result}) before llama-server ran, so systemd starts it again in a moment.`}{" "}
                   Each start waits up to {waitTime(agent)}, and systemd tries a few starts before
                   it gives up. See <span className="mono">journalctl --user -u {agent.label}</span>.
+                </div>
+              )}
+              {lastRunFailed(agent) && (
+                <div className="text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2">
+                  The last auto-start run failed (exit code {agent.failed_exit_code}) and the server stays
+                  stopped until your next sign-in. Ion's log records why.
                 </div>
               )}
               {failure && (
@@ -861,7 +911,17 @@ export function Settings() {
               {presetsLoaded && agent.installed && defaultPreset && agent.bound_preset_name !== defaultPreset.name && (
                 <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-2">
                   Auto-start is bound to "{agent.bound_preset_name}" but the default preset
-                  is now "{defaultPreset.name}". Remove and re-install to refresh.
+                  is now "{defaultPreset.name}". If the auto-start server is running, stop it first,
+                  then choose Re-bind to default.
+                  <button type="button" onClick={() => void handleRebind()} disabled={busy || pathsBusy}
+                    className="ml-2 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
+                    Re-bind to default
+                  </button>
+                </div>
+              )}
+              {rebindNote && (
+                <div role="status" className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-2">
+                  {rebindNote}
                 </div>
               )}
               <div className="mt-3 text-[10px] text-zinc-600 mono">
@@ -1087,6 +1147,28 @@ const BADGE_TONES = {
   rose: "text-rose-400 bg-rose-500/10 border-rose-500/30",
   zinc: "text-zinc-400 bg-zinc-800 border-zinc-700",
 };
+
+/** The scheduled task's or LaunchAgent's last run failed and it is not running now. */
+function lastRunFailed(agent: AutostartStatus): boolean {
+  return agent.installed && agent.task_running === false && agent.failed_exit_code != null;
+}
+
+/** The scheduled task's or LaunchAgent's state: running, failed (its last run), or not running. */
+function TaskBadge({ agent }: { agent: AutostartStatus }) {
+  const [label, tone]: [string, keyof typeof BADGE_TONES] =
+    agent.task_running == null
+      ? ["status unknown", "zinc"]
+      : agent.task_running
+      ? ["running", "cyan"]
+      : lastRunFailed(agent)
+      ? [`failed (exit ${agent.failed_exit_code})`, "rose"]
+      : ["not running", "zinc"];
+  return (
+    <span className={`ml-2 text-[10px] uppercase tracking-wider rounded px-1.5 py-0.5 border ${BADGE_TONES[tone]}`}>
+      {label}
+    </span>
+  );
+}
 
 /** The systemd unit's real state, from systemctl --user show. */
 function UnitBadge({ unit }: { unit: UnitState | null }) {

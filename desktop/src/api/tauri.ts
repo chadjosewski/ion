@@ -497,6 +497,8 @@ export interface Settings {
   /** Add flash attention, mmap off and --log-prefix in the forms the llama-server binary's
    *  --help lists; off adds none of them; --help still runs when Ion needs the option list. */
   recommended_flags: boolean;
+  /** Whether the auto-start launcher restarts a crashed server; null or absent counts as on. */
+  autostart_recovery?: boolean | null;
   extensions?: ExtensionValues;
 }
 
@@ -590,6 +592,11 @@ export interface AutostartStatus {
   conflict: string | null;
   /** systemd: how long each start waits for llama-server and the model to appear, in seconds. */
   file_wait_secs: number | null;
+  /** The launcher restarts a crashed server; false when not installed. */
+  recovery: boolean;
+  /** Scheduled task and LaunchAgent: the launcher's exit code (1 to 7) when it is not running
+   *  and its last run failed, e.g. after recovery used up its restarts. systemd uses `unit`. */
+  failed_exit_code: number | null;
 }
 
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */
@@ -724,7 +731,8 @@ export const api = {
 
   deletePreset: (id: string) => invoke<void>("delete_preset", { id }),
 
-  setDefaultPreset: (id: string | null) => invoke<void>("set_default_preset", { id }),
+  setDefaultPreset: (id: string | null) =>
+    invoke<{ rebound: boolean; note: string | null }>("set_default_preset", { id }),
 
   getSettings: () => invoke<Settings>("get_settings"),
   /** A Save drops the Ion-default record of each field whose value it changes; `dropMarkers`
@@ -755,6 +763,8 @@ export const api = {
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
   installAutostart: (confirmConflict = false) =>
     invoke<AutostartInstall>("install_autostart", { confirmConflict }),
+  /** Saves whether the launcher restarts a crashed server; returns the refreshed status. */
+  setAutostartRecovery: (enabled: boolean) => invoke<AutostartStatus>("set_autostart_recovery", { enabled }),
   uninstallAutostart: () => invoke<AutostartStatus>("uninstall_autostart"),
   /** Stops the auto-start job's server; it starts again at the next login. */
   stopAutostartServer: () => invoke<void>("stop_autostart_server"),

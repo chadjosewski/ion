@@ -804,6 +804,8 @@ fn is_server_process(name: &str, cmd: &[String]) -> bool {
         name.to_ascii_lowercase().as_str(),
         "llama-server" | "llama-server.exe" | "mlx_lm.server"
     ) || cmd.iter().any(|word| word == "mlx_lm.server")
+        // mlx-lm 0.22.4 and later: `python -m mlx_lm server`.
+        || cmd.windows(3).any(|w| w[0] == "-m" && w[1] == "mlx_lm" && w[2] == "server")
         || crate::process::is_mlx_bootstrap(cmd)
 }
 
@@ -819,10 +821,11 @@ fn model_arg(cmd: &[String]) -> Option<&str> {
             return Some(value);
         }
     }
-    // Python's `-m mlx_lm.server` names a module, not a model. Prefer the
-    // explicit long option above, then accept llama.cpp's short option.
+    // Python's `-m mlx_lm.server` and `-m mlx_lm server` name a module, not a
+    // model. Prefer the explicit long option above, then accept llama.cpp's
+    // short option.
     cmd.windows(2)
-        .find(|pair| pair[0] == "-m" && pair[1] != "mlx_lm.server")
+        .find(|pair| pair[0] == "-m" && pair[1] != "mlx_lm.server" && pair[1] != "mlx_lm")
         .map(|pair| pair[1].as_str())
 }
 
@@ -3356,6 +3359,15 @@ mod tests {
             Some("/m/dir")
         );
         assert_eq!(model_arg(&words("python -m mlx_lm.server")), None);
+        assert_eq!(
+            model_arg(&words("python -m mlx_lm server --model /m/dir")),
+            Some("/m/dir")
+        );
+        assert_eq!(
+            model_arg(&words("python -m mlx_lm server --model=/m/dir")),
+            Some("/m/dir")
+        );
+        assert_eq!(model_arg(&words("python -m mlx_lm server")), None);
         assert_eq!(model_arg(&words("llama-server --port 8080")), None);
         assert_eq!(model_arg(&words("llama-server --model")), None);
     }
@@ -3449,6 +3461,21 @@ mod tests {
             "python",
             &["-m".into(), "mlx_lm.server".into()]
         ));
+        assert!(is_server_process(
+            "python3.12",
+            &[
+                "/venv/bin/python".into(),
+                "-m".into(),
+                "mlx_lm".into(),
+                "server".into(),
+                "--model".into(),
+                path.clone(),
+            ]
+        ));
+        assert!(!is_server_process(
+            "python",
+            &["-m".into(), "mlx_lm".into(), "generate".into()]
+        ));
         assert!(!is_server_process(
             "trainer",
             &["--model".into(), path.clone()]
@@ -3469,6 +3496,10 @@ mod tests {
         assert!(refuse_serving_model(&path, &ion, &external).is_err());
         bootstrap[3] = "print('mlx_lm.server')".into();
         assert!(!is_server_process("python", &bootstrap));
+        // An engine the v0.1.0 bootstrap started still blocks deleting its model.
+        bootstrap[3] = crate::process::MLX_BOOTSTRAP_V0_1_0.into();
+        assert!(is_server_process("python", &bootstrap));
+        assert_eq!(model_arg(&bootstrap), Some(path.as_str()));
     }
 
     #[tokio::test]

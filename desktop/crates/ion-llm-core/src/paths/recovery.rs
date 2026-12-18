@@ -224,8 +224,8 @@ fn replacement_options(source: &Permissions, archived: &Permissions) -> OpenOpti
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let mut options = OpenOptions::new();
-        // Apply the access-bit ceiling at creation, before any bytes are written.
-        options.mode(source.mode() & archived.mode() & 0o666);
+        // Apply the owner-only ceiling at creation, before any bytes are written.
+        options.mode(source.mode() & archived.mode() & 0o600);
         options
     }
     #[cfg(not(unix))]

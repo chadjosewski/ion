@@ -189,8 +189,15 @@ publication remains the owner's step.
 
 Choose and save a default preset before installing auto-start in Settings. Each
 service binds the installed Ion executable and that preset's ID. Editing the
-bound preset takes effect on its next start. To bind a different preset or move
-the executable, remove the owned service and install it again. Linux AppImage
+bound preset takes effect on its next start. Choosing a new sign-in default
+re-binds an installed service; if the re-bind cannot happen, for example
+because the service is running, the default is saved and auto-start keeps
+launching the previous default; stop the service, then choose **Re-bind to
+default** in Settings' warning. On macOS a re-bind first unloads a LaunchAgent
+that is loaded but no longer running, because launchd keeps the arguments it
+loaded; the new plist loads at the next sign-in (implemented, not yet run on
+macOS). To move the executable, remove the owned
+service and install it again. Linux AppImage
 temporary mounts are not persistent executable locations.
 
 Linux uses the current user's `ion-llm.service`; macOS uses
@@ -231,21 +238,32 @@ ended, and the original configuration and log were restored.
 
 Stop service retains its login registration. Remove stops the owned service,
 verifies that it stopped, and removes only its matching definition and binding.
-If the selected endpoint is already occupied during installation, immediate
-startup is skipped and the saved registration waits for the next login.
+Install registers the service without starting the server; it first starts at
+the next login.
 Service-running status is separate from model/API readiness.
 
 The launcher waits up to 300 seconds for its configured model and engine, and
 writes the engine's output to `logs/autostart.log` beneath the platform's local
 `com.ion-llm.app` data directory. Its own messages go to Ion's JSON log, in
 `~/Library/Logs/com.ion-llm.app` on macOS and `$XDG_STATE_HOME/com.ion-llm.app/logs`
-(or `~/.local/state/com.ion-llm.app/logs`) on Linux. macOS permits four total attempts, 60 seconds apart, with launchd
-KeepAlive disabled. Stop, invalid configuration, refused binding, uncertain
-engine cleanup, a refusal before start (exit 6) and a stop by policy (exit 7)
-prevent retries; any other engine exit is reported as exit 1 and retried within
-the bounded policy. A Linux unit installed before this change keeps its older
-restart rule until it is removed and installed again. Linux uses systemd's
-bounded restart policy; Windows keeps its Task Scheduler policy.
+(or `~/.local/state/com.ion-llm.app/logs`) on Linux. On every platform the launcher, not the scheduler or service manager, restarts
+a crashed server: launchd KeepAlive is disabled, and the systemd unit and
+Windows task XML do not restart. It does so only while **Restart the server
+after a crash** is on (`autostart_recovery`; off for a new install), at most 3
+restarts 60 seconds apart, and the count resets after 600 seconds of running.
+Stop, invalid configuration, refused binding, uncertain engine cleanup, a
+refusal before start (exit 6) and a stop by policy (exit 7) prevent restarts;
+any other engine exit is reported as exit 1 and restarted within the bounded
+policy. A Windows task or Linux unit installed by v0.1.0 keeps its scheduler
+restart rule and is shown with recovery on; the launcher then serves once and
+leaves restarts to the scheduler. On Windows, whether Task Scheduler honours
+that rule after a non-zero exit is unverified. Changing the setting rewrites
+the definition and is refused while the service is running, so stop it first.
+When recovery has used up its restarts the launcher logs that it stopped; the
+Windows and macOS badge then reads **failed (exit N)**, from Task Scheduler's
+last run result or launchd's last exit code, and Linux shows the unit as
+failed. The Windows and macOS badges are implemented but unverified until
+native acceptance.
 
 Linux llama.cpp receives a generated owner-only engine key unless an explicit
 user authentication option is present. Existing invalid or unsafe key files are

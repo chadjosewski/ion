@@ -1765,28 +1765,19 @@ fn bind_only(addr: SocketAddr) -> io::Result<()> {
 }
 
 fn port_in_use_message(host: &str, port: u16) -> String {
-    let (owners, how) = if cfg!(target_os = "linux") {
-        (
-            "Ion's auto-start unit (ion-llm.service), the Linux-AMD TUI service \
-             (llama-server.service) or another app",
-            " (for the units: systemctl --user stop ion-llm.service llama-server.service)",
-        )
+    // The holder is unknown, so name Ion's own auto-start only as one possibility.
+    let own = if cfg!(target_os = "linux") {
+        " If it is Ion's own auto-start unit (ion-llm.service), stop it in Settings. \
+         For the Linux-AMD TUI service, run: systemctl --user stop llama-server.service"
     } else if cfg!(target_os = "macos") {
-        (
-            "Ion's auto-start LaunchAgent (com.ion-llm.app), a server started from the mac \
-             TUI or another app",
-            "",
-        )
+        " If it is Ion's own auto-start LaunchAgent (com.ion-llm.app), stop it in Settings."
     } else if cfg!(windows) {
-        (
-            "Ion's Task Scheduler auto-start task or another app",
-            " (for Ion autostart, use Settings to stop or remove the task)",
-        )
+        " If it is Ion's own auto-start task, stop it in Settings."
     } else {
-        ("another app", "")
+        ""
     };
     format!(
-        "{} is already in use, probably by {owners}. Stop it{how} or choose another port.",
+        "{} is already in use by another program. Stop that program or choose another port.{own}",
         host_port(host, port)
     )
 }
@@ -3021,9 +3012,18 @@ mod tests {
     }
 
     #[test]
-    fn port_message_names_the_address_and_likely_owners() {
+    fn port_message_names_the_address_without_guessing_the_holder() {
         let msg = port_in_use_message("::1", 8080);
-        assert!(msg.starts_with("[::1]:8080 is already in use"), "{msg}");
+        assert!(
+            msg.starts_with(
+                "[::1]:8080 is already in use by another program. Stop that program or choose another port."
+            ),
+            "{msg}"
+        );
+        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
+            assert!(msg.contains("If it is Ion's own auto-start"), "{msg}");
+            assert!(msg.contains("stop it in Settings."), "{msg}");
+        }
         if cfg!(target_os = "linux") {
             assert!(msg.contains("ion-llm.service"), "{msg}");
             assert!(msg.contains("llama-server.service"), "{msg}");

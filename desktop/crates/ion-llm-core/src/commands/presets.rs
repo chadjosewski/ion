@@ -702,24 +702,118 @@ fn delete_preset_at(
     })
 }
 
+/// What saving a default did to the installed auto-start.
+#[derive(Debug, Serialize)]
+pub struct DefaultPresetSaved {
+    /// Auto-start now launches the new default.
+    pub rebound: bool,
+    /// Why an installed auto-start still launches the previous default.
+    pub note: Option<String>,
+}
+
+/// `installed` is true when auto-start is installed for a different preset, so a
+/// re-bind was tried. `rebind` is its outcome.
+pub(crate) fn default_saved_note(
+    installed: bool,
+    rebind: Result<(), String>,
+) -> DefaultPresetSaved {
+    match (installed, rebind) {
+        (false, _) => DefaultPresetSaved { rebound: false, note: None },
+        (true, Ok(())) => DefaultPresetSaved { rebound: true, note: None },
+        (true, Err(reason)) => DefaultPresetSaved {
+            rebound: false,
+            note: Some(format!(
+                "Auto-start still launches the previous default. {reason} When that is fixed, choose Re-bind to default in Settings → Auto-start on login."
+            )),
+        },
+    }
+}
+
+/// The note for a re-bind that was tried: `Ok(false)` means no auto-start
+/// job is registered (a binding file can outlive it), so there is no
+/// previous default to report.
+pub(crate) fn rebind_outcome_note(outcome: Result<bool, String>) -> DefaultPresetSaved {
+    match outcome {
+        Ok(rebound) => default_saved_note(rebound, Ok(())),
+        Err(reason) => default_saved_note(true, Err(reason)),
+    }
+}
+
+enum RebindGate {
+    Skip(DefaultPresetSaved),
+    Rebind,
+}
+
+/// Only an installed auto-start bound to another preset needs a re-bind. A
+/// lookup that fails is reported, because auto-start may still launch the old one.
+fn rebind_gate(bound: IonResult<Option<String>>, new_id: &str) -> RebindGate {
+    match bound {
+        Ok(None) => RebindGate::Skip(default_saved_note(false, Ok(()))),
+        Ok(Some(b)) if b == new_id => RebindGate::Skip(default_saved_note(false, Ok(()))),
+        Ok(Some(_)) => RebindGate::Rebind,
+        Err(e) => RebindGate::Skip(default_saved_note(
+            true,
+            Err(format!(
+                "Ion could not check the installed auto-start: {}",
+                e.detail()
+            )),
+        )),
+    }
+}
+
 pub async fn set_default_preset(
     state: crate::state::AppState,
     id: Option<String>,
-) -> IonResult<()> {
+) -> IonResult<DefaultPresetSaved> {
     let root = state.data_root.clone();
-    tokio::task::spawn_blocking(move || {
+    let preset = tokio::task::spawn_blocking(move || {
         mutate_store(&root, || store_location(&root), |store| {
             if let Some(ref target_id) = id {
                 if !store.presets.iter().any(|p| &p.id == target_id) {
                     return Err(preset_not_found(target_id));
                 }
             }
+            let preset = id
+                .as_ref()
+                .and_then(|target| store.presets.iter().find(|p| &p.id == target).cloned());
             store.default_id = id;
-            Ok(())
+            Ok(preset)
         })
     })
     .await
-    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Ion and check your default preset before retrying.")))?
+    .map_err(|e| IonError::internal(format!("Default preset update stopped: {e}. Restart Ion and check your default preset before retrying.")))??;
+    // A cleared default never re-binds.
+    let Some(preset) = preset else {
+        return Ok(default_saved_note(false, Ok(())));
+    };
+    let root = state.data_root.clone();
+    let bound = tokio::task::spawn_blocking(move || {
+        crate::commands::settings::autostart_bound_preset_id(&root)
+    })
+    .await
+    .map_err(|e| IonError::internal(format!("Auto-start lookup stopped: {e}.")))?;
+    match rebind_gate(bound, &preset.id) {
+        RebindGate::Skip(saved) => return Ok(saved),
+        RebindGate::Rebind => {}
+    }
+    let check_root = state.data_root.clone();
+    let check_preset = preset.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        crate::net::validate_preset_for_autostart(
+            &check_root,
+            &check_preset,
+            &check_preset.server_config(),
+        )
+    })
+    .await
+    .map_err(|e| IonError::internal(format!("Auto-start check stopped: {e}.")))?;
+    let outcome = match checked {
+        Ok(()) => crate::commands::settings::rebind_autostart_impl(&state, &preset)
+            .await
+            .map_err(|e| e.detail()),
+        Err(e) => Err(e.detail()),
+    };
+    Ok(rebind_outcome_note(outcome))
 }
 
 fn preset_not_found(id: &str) -> IonError {
@@ -739,6 +833,55 @@ mod tests {
             "host":host, "port":8080, "created_at":0
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn default_saved_note_explains_a_rebind_that_waits() {
+        let none = default_saved_note(false, Ok(()));
+        assert!(!none.rebound && none.note.is_none());
+        let done = default_saved_note(true, Ok(()));
+        assert!(done.rebound && done.note.is_none());
+        let waits = default_saved_note(true, Err("The auto-start task is running.".into()));
+        assert!(!waits.rebound);
+        let note = waits.note.unwrap();
+        assert!(note.contains("The auto-start task is running."));
+        // The retry is a control that exists: Settings' re-bind action, not
+        // choosing the already-saved default again.
+        assert!(
+            note.contains("Re-bind to default") && note.contains("Settings"),
+            "{note}"
+        );
+        assert!(!note.contains("choose the default again") && !note.contains("applies after"));
+    }
+
+    #[test]
+    fn a_binding_without_an_installed_job_is_no_previous_default() {
+        let quiet = rebind_outcome_note(Ok(false));
+        assert!(!quiet.rebound && quiet.note.is_none());
+        let done = rebind_outcome_note(Ok(true));
+        assert!(done.rebound && done.note.is_none());
+        let waits = rebind_outcome_note(Err("busy".into()));
+        assert!(!waits.rebound && waits.note.unwrap().contains("busy"));
+    }
+
+    #[test]
+    fn rebind_gate_reports_a_failed_lookup_and_skips_the_quiet_cases() {
+        let skip = |g: RebindGate| match g {
+            RebindGate::Skip(s) => s,
+            RebindGate::Rebind => panic!("expected skip"),
+        };
+        assert!(skip(rebind_gate(Ok(None), "a")).note.is_none());
+        assert!(skip(rebind_gate(Ok(Some("a".into())), "a")).note.is_none());
+        assert!(matches!(
+            rebind_gate(Ok(Some("b".into())), "a"),
+            RebindGate::Rebind
+        ));
+        let failed = skip(rebind_gate(
+            Err(IonError::internal("unreadable binding".into())),
+            "a",
+        ));
+        assert!(!failed.rebound);
+        assert!(failed.note.unwrap().contains("unreadable binding"));
     }
 
     #[test]
@@ -1697,7 +1840,7 @@ mod tests {
             Some("fixture")
         );
 
-        // An ordinary write keeps another restricted mode.
+        // An ordinary write tightens a group-readable store to owner-only.
         let dir = TempDir::new("presets-mode-write");
         let path = dir.path().join("presets.json");
         fs::write(&path, br#"{"presets":[],"default_id":null}"#).unwrap();
@@ -1711,7 +1854,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(mode(&path), 0o640, "last-used record");
+        assert_eq!(mode(&path), 0o600, "last-used record");
         assert!(load_store_at(&path, false).unwrap().last_used.is_some());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 

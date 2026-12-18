@@ -1616,3 +1616,88 @@ fn startup_child() {
     println!("log guard closed");
     std::process::exit(code);
 }
+
+#[cfg(unix)]
+#[test]
+fn log_files_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let today = Utc::now().date_naive();
+    // The daily file the appender creates is owner-only.
+    let created = TempDir::new("log-mode-created");
+    drop(open_daily_appender(created.path(), today).unwrap());
+    assert_eq!(mode(&daily_path(created.path(), today)), 0o600);
+    // An existing readable daily file is tightened when Ion opens it.
+    let existing = TempDir::new("log-mode-existing");
+    let path = daily_path(existing.path(), today);
+    fs::write(&path, b"").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    drop(open_daily_appender(existing.path(), today).unwrap());
+    assert_eq!(mode(&path), 0o600);
+    // A file a panic record creates is owner-only too.
+    let panic = TempDir::new("log-mode-panic");
+    let path = daily_path(panic.path(), today);
+    drop(open_panic_target(&path, true).unwrap());
+    assert_eq!(mode(&path), 0o600);
+    // Ion creates the day's file owner-only itself, before the appender opens it.
+    let early = TempDir::new("log-mode-early");
+    let path = daily_path(early.path(), today);
+    assert!(create_private_daily(early.path(), &path));
+    assert_eq!(mode(&path), 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        !create_private_daily(early.path(), &path),
+        "an existing file is not recreated"
+    );
+    assert_eq!(mode(&path), 0o600, "but it is tightened");
+    // Earlier days' logs an older Ion left readable are tightened when the logs
+    // open; other files and links are left alone.
+    let older = TempDir::new("log-mode-older");
+    let earlier: Vec<_> = (1..=3)
+        .map(|days| daily_path(older.path(), today - chrono::Days::new(days)))
+        .collect();
+    let outside = TempDir::new("log-mode-outside");
+    let target = outside.path().join("target.jsonl");
+    for path in earlier
+        .iter()
+        .chain([&older.path().join("notes.jsonl"), &target])
+    {
+        fs::write(path, b"old").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let link = daily_path(older.path(), today - chrono::Days::new(4));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    drop(open_daily_appender(older.path(), today).unwrap());
+    for path in &earlier {
+        assert_eq!(mode(path), 0o600, "{}", path.display());
+    }
+    assert_eq!(mode(&older.path().join("notes.jsonl")), 0o644);
+    assert_eq!(mode(&target), 0o644, "a link is not followed");
+}
+
+#[test]
+fn opening_the_daily_log_keeps_the_appenders_retention() {
+    // The appender keeps MAX_LOG_FILES files when it creates the day's file;
+    // Ion creating that file first must not keep one fewer.
+    // The appender reads its own clock: an attempt that crosses UTC midnight
+    // may open the next day's file, so it is repeated.
+    for _ in 0..3 {
+        let dir = TempDir::new("log-retention");
+        let today = Utc::now().date_naive();
+        for days in (1..=20).rev() {
+            fs::write(
+                daily_path(dir.path(), today - chrono::Days::new(days)),
+                b"old",
+            )
+            .unwrap();
+        }
+        drop(open_daily_appender(dir.path(), today).unwrap());
+        if Utc::now().date_naive() != today {
+            continue;
+        }
+        assert_eq!(daily_files(dir.path()).len(), MAX_LOG_FILES);
+        assert!(daily_path(dir.path(), today).is_file());
+        return;
+    }
+    panic!("the UTC day changed during every attempt");
+}

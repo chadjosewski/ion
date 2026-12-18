@@ -31,6 +31,11 @@ pub struct Settings {
     /// it accepts. Off adds none of them; --help still runs when Ion needs the
     /// binary's option list, as for a server bound beyond loopback. Ignored by MLX.
     pub recommended_flags: bool,
+    /// Whether the auto-start launcher restarts a crashed server. None means
+    /// never set (a v0.1.0 install, or a machine without auto-start) and
+    /// counts as on. Written only by the auto-start commands; a Save keeps
+    /// the stored value.
+    pub autostart_recovery: Option<bool>,
     /// Launch policy extension values, keyed by extension id.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::launch_policy::ExtensionValues,
@@ -52,6 +57,7 @@ impl Default for Settings {
             threads: None,
             extra_args: None,
             recommended_flags: true,
+            autostart_recovery: None,
             extensions: Default::default(),
             held_defaults: Default::default(),
         }
@@ -447,7 +453,19 @@ pub struct AutostartStatus {
     /// systemd: how long each start of the unit waits for llama-server and
     /// the model to appear, in seconds.
     pub file_wait_secs: Option<u64>,
+    /// The launcher restarts a crashed server (`launcher::recovery_enabled`);
+    /// false when not installed. Filled in by the auto-start commands.
+    pub recovery: bool,
+    /// Scheduled task and LaunchAgent: the launcher's exit code when it is
+    /// not running and its last run failed (`launcher::failed_exit_code`),
+    /// for example after recovery used up its restarts. None when it runs,
+    /// never ran, stopped normally or the scheduler could not say. systemd
+    /// reports a failed run through `unit`.
+    pub failed_exit_code: Option<i32>,
 }
+
+/// Note shown after auto-start registers. Installing never starts a server.
+pub(crate) const INSTALLED_NOTE: &str = "Installed. It starts at your next sign-in.";
 
 /// What `install_autostart` did.
 #[derive(Debug, Serialize)]
@@ -902,6 +920,33 @@ fn rewrite_markers(
     })
 }
 
+/// Sets `autostart_recovery` to what `decide` returns for the stored value and
+/// leaves every other entry as it is; None from `decide` writes nothing. The
+/// auto-start commands are its only writers: a Save keeps the stored value.
+fn update_autostart_recovery(
+    root: &DataRoot,
+    decide: impl FnOnce(Option<bool>) -> Option<Option<bool>>,
+) -> IonResult<()> {
+    with_settings_storage(root, |diagnostics| {
+        let (path, configured) = settings_location(root)?;
+        if configured.is_none() {
+            let dir = root.config_dir()?;
+            fs::create_dir_all(&dir).map_err(|e| IonError::io(&dir, e))?;
+        }
+        let text = read_settings_text_recovering(diagnostics, &path, configured.is_some())?;
+        let previous = Previous::read(text.as_deref())?;
+        let Some(value) = decide(previous.typed.autostart_recovery) else {
+            return Ok(());
+        };
+        let marks = previous.marks();
+        let notice = previous.notice(&marks);
+        let record = previous.record(&marks)?;
+        let mut document = previous.document;
+        document.set("autostart_recovery", &serde_json::json!(value))?;
+        paths::atomic_write_store(&path, &with_markers(document, record, notice)?)
+    })
+}
+
 fn merge_settings(document: &mut RawDocument, settings: &Settings) -> IonResult<()> {
     let mut updates = match serde_json::to_value(settings).map_err(settings_serialization_error)? {
         serde_json::Value::Object(updates) => updates,
@@ -910,6 +955,9 @@ fn merge_settings(document: &mut RawDocument, settings: &Settings) -> IonResult<
     // Save paths owns the engine path. Keep the stored entry even when
     // paths.json overrides it.
     updates.remove("llama_server_path");
+    // The auto-start commands own the recovery choice; a Save sends the value
+    // the page loaded, which may be stale.
+    updates.remove("autostart_recovery");
     if let Some(serde_json::Value::Object(sent)) = updates.remove("extensions") {
         let mut extensions = document.nested_object("extensions").unwrap_or_default();
         for (id, value) in sent {
@@ -1026,6 +1074,83 @@ mod data_root_tests {
         drop(held);
         writer.join().unwrap().unwrap();
         assert_eq!(super::get_settings_sync(&root).unwrap().default_port, 8124);
+    }
+}
+
+#[cfg(test)]
+mod autostart_recovery_tests {
+    use crate::commands::models::test_dirs::TempDir;
+    use crate::paths::root_tests::temp_root;
+    use crate::AppState;
+
+    fn test_state() -> (TempDir, AppState) {
+        let (dir, root) = temp_root("autostart-recovery");
+        (
+            dir,
+            AppState::with_data_root(crate::Extensions::none(), root),
+        )
+    }
+
+    async fn save_recovery(state: &AppState, value: Option<bool>) {
+        let root = state.data_root.clone();
+        super::blocking(move || super::update_autostart_recovery(&root, |_| Some(value)))
+            .await
+            .unwrap();
+    }
+
+    async fn recovery(state: &AppState) -> Option<bool> {
+        super::get_settings(state.clone())
+            .await
+            .unwrap()
+            .autostart_recovery
+    }
+
+    #[tokio::test]
+    async fn first_install_records_recovery_off() {
+        let (_dir, state) = test_state();
+        super::record_new_install_recovery(&state).await.unwrap();
+        assert_eq!(recovery(&state).await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn an_existing_choice_is_kept_on_install() {
+        let (_dir, state) = test_state();
+        save_recovery(&state, Some(true)).await;
+        super::record_new_install_recovery(&state).await.unwrap();
+        assert_eq!(recovery(&state).await, Some(true));
+    }
+
+    /// The Settings page sends the whole Settings it loaded; the toggle owns
+    /// the recovery choice, so a Save with a stale value keeps the stored one.
+    #[tokio::test]
+    async fn a_settings_save_keeps_the_recovery_choice() {
+        let (_dir, state) = test_state();
+        save_recovery(&state, Some(false)).await;
+        let stale = super::Settings {
+            default_port: 8125,
+            autostart_recovery: None,
+            ..super::Settings::default()
+        };
+        let saved = super::update_settings(stale, None, state.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            (saved.default_port, saved.autostart_recovery),
+            (8125, Some(false))
+        );
+        assert_eq!(recovery(&state).await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn status_recovery_is_off_until_installed_and_follows_the_setting() {
+        let (_dir, state) = test_state();
+        let root = &state.data_root;
+        assert!(!super::recovery_for(root, false));
+        assert!(super::recovery_for(root, true), "never set counts as on");
+        save_recovery(&state, Some(false)).await;
+        assert!(!super::recovery_for(root, true));
+        save_recovery(&state, Some(true)).await;
+        assert!(super::recovery_for(root, true));
     }
 }
 
@@ -1420,12 +1545,104 @@ pub async fn get_autostart_status(state: AppState) -> IonResult<AutostartStatus>
         if state.server.lock().await.snapshot().phase != crate::state::ServerPhase::Stopped {
             status.loaded = false;
         }
-        Ok(status)
+        Ok(with_recovery(&state.data_root, status).await)
     }
     #[cfg(not(windows))]
     {
-        autostart_status(&state.data_root).await
+        Ok(with_recovery(&state.data_root, autostart_status(&state.data_root).await?).await)
     }
+}
+
+/// The launcher's recovery answer for an installed job, as
+/// `launcher::recovery_enabled` gives it; false when not installed. An
+/// unreadable settings file means one serve, as it does for the launcher.
+fn recovery_for(root: &DataRoot, installed: bool) -> bool {
+    if !installed {
+        return false;
+    }
+    let native = autostart_native_restarts(root);
+    get_settings_sync(root).map_or(native, |settings| {
+        crate::launcher::recovery_enabled(settings.autostart_recovery, native)
+    })
+}
+
+/// `status` with `recovery` filled in.
+async fn with_recovery(root: &DataRoot, mut status: AutostartStatus) -> AutostartStatus {
+    let root = root.clone();
+    let installed = status.installed;
+    status.recovery = blocking(move || Ok(recovery_for(&root, installed)))
+        .await
+        .unwrap_or(false);
+    status
+}
+
+/// `outcome` with `recovery` filled in on the status it carries.
+async fn install_with_recovery(root: &DataRoot, outcome: AutostartInstall) -> AutostartInstall {
+    match outcome {
+        AutostartInstall::Installed { autostart, note } => AutostartInstall::Installed {
+            autostart: with_recovery(root, autostart).await,
+            note,
+        },
+        AutostartInstall::ConfirmConflict {
+            autostart,
+            conflict,
+        } => AutostartInstall::ConfirmConflict {
+            autostart: with_recovery(root, autostart).await,
+            conflict,
+        },
+        AutostartInstall::Refused {
+            autostart: Some(autostart),
+            status_error,
+            decision,
+        } => AutostartInstall::Refused {
+            autostart: Some(with_recovery(root, autostart).await),
+            status_error,
+            decision,
+        },
+        refused @ AutostartInstall::Refused {
+            autostart: None, ..
+        } => refused,
+    }
+}
+
+/// A first install records recovery off. A choice already made, and an
+/// existing install that never had one (v0.1.0), are left as they are.
+pub(crate) async fn record_new_install_recovery(state: &AppState) -> IonResult<()> {
+    let root = state.data_root.clone();
+    blocking(move || {
+        if autostart_bound_preset_id(&root)?.is_some() {
+            return Ok(());
+        }
+        update_autostart_recovery(&root, |stored| stored.is_none().then_some(Some(false)))
+    })
+    .await
+}
+
+/// Saves the recovery choice. A v0.1.0 task or unit, which still restarts
+/// the launcher natively, is first rewritten for its bound preset without
+/// that restart, and the choice is not saved if that fails. Newer installs
+/// read the choice at each launch, so they are not rewritten.
+pub async fn set_autostart_recovery(state: AppState, enabled: bool) -> IonResult<AutostartStatus> {
+    let root = state.data_root.clone();
+    let native = blocking(move || Ok(autostart_native_restarts(&root))).await?;
+    if native && autostart_status(&state.data_root).await?.installed {
+        let root = state.data_root.clone();
+        let preset = blocking(move || {
+            let missing = || IonError::not_found("The preset auto-start is bound to is missing. Remove auto-start and install it again for an existing preset.".into());
+            let id = autostart_bound_preset_id(&root)?.ok_or_else(missing)?;
+            presets::list_presets_readonly(&root)?
+                .presets
+                .into_iter()
+                .find(|preset| preset.id == id)
+                .ok_or_else(missing)
+        })
+        .await?;
+        // False only when no job is registered; nothing to rewrite then.
+        rebind_autostart_impl(&state, &preset).await?;
+    }
+    let root = state.data_root.clone();
+    blocking(move || update_autostart_recovery(&root, |_| Some(Some(enabled)))).await?;
+    get_autostart_status(state).await
 }
 
 pub async fn install_autostart(
@@ -1451,16 +1668,17 @@ pub async fn install_autostart(
     if let Some(decision) =
         blocking(move || crate::commands::server::save_gate(&handle, &ext, &root, &config)).await?
     {
-        return Ok(refused_install(
-            decision,
-            autostart_status(&state.data_root).await,
-        ));
+        let refused = refused_install(decision, autostart_status(&state.data_root).await);
+        return Ok(install_with_recovery(&state.data_root, refused).await);
     }
-    install_autostart_impl(&state, confirm_conflict).await
+    record_new_install_recovery(&state).await?;
+    let outcome = install_autostart_impl(&state, confirm_conflict).await?;
+    Ok(install_with_recovery(&state.data_root, outcome).await)
 }
 
 pub async fn uninstall_autostart(state: AppState) -> IonResult<AutostartStatus> {
-    uninstall_autostart_impl(&state.data_root).await
+    let status = uninstall_autostart_impl(&state.data_root).await?;
+    Ok(with_recovery(&state.data_root, status).await)
 }
 
 /// Stop the auto-start job's server. It stays installed, so it starts again
@@ -1560,8 +1778,34 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn rebind_autostart_impl(
+    state: &AppState,
+    preset: &presets::Preset,
+) -> IonResult<bool> {
+    crate::unix_autostart::rebind(state, preset).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn stop_autostart_impl(root: &DataRoot) -> IonResult<()> {
     crate::unix_autostart::stop(root).await
+}
+
+/// True when the installed task or unit still asks the scheduler to restart
+/// the launcher (v0.1.0). Read-only; any read problem counts as false.
+pub(crate) fn autostart_native_restarts(root: &DataRoot) -> bool {
+    #[cfg(windows)]
+    {
+        crate::task::windows::native_restarts(root)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::unix_autostart::native_restarts(root)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = root;
+        false
+    }
 }
 
 /// Read-only advisory reference lookup; no service-manager calls or side effects.
@@ -1918,6 +2162,14 @@ async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus>
 }
 
 #[cfg(windows)]
+pub(crate) async fn rebind_autostart_impl(
+    state: &AppState,
+    preset: &presets::Preset,
+) -> IonResult<bool> {
+    crate::task::windows::rebind(state, preset).await
+}
+
+#[cfg(windows)]
 pub(crate) async fn stop_autostart_impl(root: &DataRoot) -> IonResult<()> {
     crate::task::windows::stop(root).await
 }
@@ -1936,6 +2188,8 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         unit: None,
         conflict: None,
         file_wait_secs: None,
+        recovery: false,
+        failed_exit_code: None,
     })
 }
 
@@ -1952,6 +2206,16 @@ async fn install_autostart_impl(
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
     autostart_status(root).await
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+pub(crate) async fn rebind_autostart_impl(
+    _state: &AppState,
+    _preset: &presets::Preset,
+) -> IonResult<bool> {
+    Err(IonError::validation(
+        "Auto-start is not supported on this platform. Start the server from Home.".into(),
+    ))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -2099,6 +2363,8 @@ mod tests {
             unit: None,
             conflict: None,
             file_wait_secs: None,
+            recovery: false,
+            failed_exit_code: None,
         };
         let v = serde_json::to_value(super::refused_install(
             crate::launch_policy::Decision::refuse("No."),
@@ -3201,9 +3467,10 @@ mod tests {
             .unwrap()
             .pop()
             .unwrap();
+        // The archive keeps the original's mode; the published store is owner-only.
         assert_eq!(
             (mode(&path), mode(&archive)),
-            (0o640, 0o640),
+            (0o600, 0o640),
             "marker write after recovery"
         );
         assert_eq!(std::fs::read(&archive).unwrap(), corrupt);
@@ -3214,7 +3481,7 @@ mod tests {
         std::fs::write(dir.file(), r#"{"default_port":8123}"#).unwrap();
         set(&dir.file(), 0o750);
         assert!(super::record_ion_defaults_at(&dir.file()).unwrap());
-        assert_eq!(mode(&dir.file()), 0o640, "one-time record");
+        assert_eq!(mode(&dir.file()), 0o600, "one-time record");
 
         // Forget keeps a private file private.
         let dir = Dir::new();

@@ -142,6 +142,10 @@ class Case:
             package = self.task_home / "py/mlx_lm"
             package.mkdir(parents=True)
             (package / "__init__.py").write_text("")
+            # Ion runs `python -m mlx_lm server`, as mlx-lm's own __main__ dispatches it.
+            (package / "__main__.py").write_text(
+                "import importlib, sys\n"
+                "importlib.import_module('mlx_lm.' + sys.argv.pop(1))\n")
             (package / "server.py").write_text(
                 "import os, sys, time\n"
                 "if '--help' in sys.argv: print('--model MODEL --host HOST --port PORT'); sys.exit(0)\n"
@@ -485,8 +489,11 @@ try:
                         require(not case.pidfile.exists(), f"a refused proposal over {source} started an engine")
                         require(case.logged("Launch refused.", stage="admission", transient=False),
                                 f"refusal event missing for {source}")
-    if not MAC:  # macOS intentionally retries engine failure at 60-second intervals.
+    if not MAC:  # Not yet checked on macOS with recovery off.
         with Case("debug") as case:
+            # One serve's exit mapping, not the retry loop: an unset choice means recovery on,
+            # which would retry 60 s later, so this case turns recovery off.
+            case.update(settings={"autostart_recovery": False})
             case.env["ION_FAKE_ENGINE_EXIT"] = "23"
             require(case.run("none") == 1, "engine exit 23 was not remapped to exit 1")
             require(case.logged("Engine exited.", exit_code=23), "raw numeric engine exit 23 missing")

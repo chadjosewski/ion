@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.cjosewski.ion-llm</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Ion</name>
+  <summary>Manage local LLM inference servers</summary>
+  <description>
+    <p>
+      Ion downloads models, starts and stops a local llama.cpp or MLX inference
+      server, checks the hardware and keeps saved setups.
+    </p>
+    <p>
+      The engine serves its own OpenAI-compatible API. Ion does not proxy or
+      authenticate requests.
+    </p>
+  </description>
+  <launchable type="desktop-id">ion-llm.desktop</launchable>
+  <url type="homepage">https://github.com/chadjosewski/ion</url>
+  <developer id="io.github.cjosewski">
+    <name>Chad Josewski</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-13"/>
+  </releases>
+</component>

@@ -1,0 +1,111 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api, type AutostartStatus, type EnvironmentInfo } from "../api/tauri";
+import { useAppStore } from "../store/appStore";
+import { Settings } from "./Settings";
+
+// Unrelated IPC reads stay pending while the Settings view renders.
+vi.mock("@tauri-apps/api/core", () => ({ invoke: () => new Promise(() => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+
+const paths = {
+  models_dir: "/fixture/models",
+  venv_path: null,
+  llama_server_path: null,
+  presets_path: "/fixture/presets.json",
+  settings_path: "/fixture/settings.json",
+};
+const environment: EnvironmentInfo = { ...paths, app_version: "0.1.0", log_dir: "/fixture/logs", file_log: true };
+const task: AutostartStatus = {
+  kind: "scheduledtask",
+  installed: true,
+  path: "Ion Server (fixture)",
+  label: "Ion Server (fixture)",
+  loaded: false,
+  task_running: false,
+  bound_preset_name: "New",
+  unit: null,
+  conflict: null,
+  file_wait_secs: 300,
+  recovery: true,
+  failed_exit_code: null,
+};
+const presets = {
+  presets: [
+    { id: "old", name: "Old" },
+    { id: "new", name: "New" },
+  ],
+  default_id: "new",
+} as unknown as Awaited<ReturnType<typeof api.listPresets>>;
+const initialStore = useAppStore.getState();
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement("div");
+  root = createRoot(container);
+  vi.spyOn(api, "getEnvironmentInfo").mockResolvedValue(environment);
+  vi.spyOn(api, "getPaths").mockResolvedValue(paths);
+  vi.spyOn(api, "listPresets").mockResolvedValue(presets);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  useAppStore.setState(initialStore);
+  vi.restoreAllMocks();
+});
+
+const badge = () =>
+  Array.from(container.querySelectorAll("span")).find((span) => span.className.includes("uppercase"))?.textContent;
+
+it("shows a scheduled task whose last run failed as failed, not as not running", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, failed_exit_code: 1 });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(badge()).toBe("failed (exit 1)");
+  expect(container.textContent).toContain("The last auto-start run failed (exit code 1)");
+});
+
+it("keeps not running for a task that stopped normally or never ran", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(task);
+  await act(async () => { root.render(<Settings />); });
+
+  expect(badge()).toBe("not running");
+  expect(container.textContent).not.toContain("failed");
+});
+
+it("shows running over an earlier failure", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, kind: "launchagent", task_running: true, failed_exit_code: 1 });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(badge()).toBe("running");
+});
+
+it("re-binds an installed auto-start to the saved default from the mismatch warning", async () => {
+  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old" });
+  const rebind = vi.spyOn(api, "setDefaultPreset").mockResolvedValue({
+    rebound: false,
+    note: "Auto-start still launches the previous default. Choose Stop task in Settings first.",
+  });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).toContain('Auto-start is bound to "Old" but the default preset is now "New"');
+  expect(container.textContent).not.toContain("Remove and re-install");
+  const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Re-bind to default");
+  expect(button).toBeDefined();
+  await act(async () => { button!.click(); });
+
+  expect(rebind).toHaveBeenCalledWith("new");
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("Choose Stop task in Settings first.");
+});
+
+it("offers no re-bind while the bound preset is the default", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(task);
+  await act(async () => { root.render(<Settings />); });
+
+  expect(Array.from(container.querySelectorAll("button")).some((b) => b.textContent === "Re-bind to default")).toBe(false);
+});
