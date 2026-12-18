@@ -68,7 +68,7 @@ Every GitHub Action is pinned to a full commit SHA. Dependencies are locked
 `SHA256SUMS.txt`, and `THIRD-PARTY-NOTICES.md` lists the third-party
 components and their licenses.
 
-## Not protected in v0.1.0
+## Not protected in v0.2.0
 
 - **The engine port against other local processes** on MLX machines
   (macOS), which have no key. Any program running on the machine can send
