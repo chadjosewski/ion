@@ -276,6 +276,11 @@ const deleteModelItem = (extra) => rowMenuItems(rows[0], v("fits"), menuCtx(extr
 assert.equal(deleteModelItem({ running: true }).disabledReason, "This model is running.");
 assert.equal(deleteModelItem({ downloading: true }).disabledReason, "A download is writing this model.");
 assert.equal(deleteModelItem({}).disabledReason, undefined);
+// The backend refuses every model delete while a download runs: the items say so instead of asking.
+const downloadWait = "Wait for the download under way to finish, or cancel it.";
+assert.equal(deleteModelItem({ downloadActive: true }).disabledReason, downloadWait);
+assert.equal(rowMenuItems(rows[1], v("fits"), menuCtx({ downloadActive: true })).find((i) => i.label === "Delete preset").disabledReason, undefined, "a preset delete does not wait");
+assert.equal(partialMenuItems(model("h.gguf"), () => {}, null, true)[0].disabledReason, downloadWait);
 assert.equal(deleteModelItem({}).danger, true, "deleting is the menu's danger item");
 // While the models folder changes, or another delete is checked or under way, a Delete would do
 // nothing: every delete item says why it waits. A model's own reason comes first.
@@ -324,9 +329,10 @@ assert.deepEqual(partialMenuItems({ ...model("h.gguf"), incomplete: "missing sha
   [["Delete partial download", undefined, true]]);
 assert.equal(partialMenuItems({ ...model("h.gguf"), downloading: true }, () => {})[0].disabledReason, "A download is writing this model.");
 // What uses a model, as model_usage words it: the presets by name, then the rest.
-assert.deepEqual(modelUses(['preset "coding-32k" loads it', 'preset "chat-8k" (the default) loads it', "auto-start loads it at login", "ion's server is running it"]),
-  { presets: ["coding-32k", "chat-8k (the default)"], other: ["auto-start loads it at login", "ion's server is running it"] });
-assert.deepEqual(modelUses([]), { presets: [], other: [] });
+// A server serving it is a blocker: the backend refuses that delete, so it is no use to acknowledge.
+assert.deepEqual(modelUses(['preset "coding-32k" loads it', 'preset "chat-8k" (the default) loads it', "auto-start loads it at login", "ion's server is running it", "llama-server (pid 4120) is serving it"]),
+  { presets: ["coding-32k", "chat-8k (the default)"], serving: ["ion's server is running it", "llama-server (pid 4120) is serving it"], other: ["auto-start loads it at login"] });
+assert.deepEqual(modelUses([]), { presets: [], serving: [], other: [] });
 
 // The menus run their actions; a right-click opens the row's menu at the pointer.
 for (const label of ["Rename", "Delete preset", "Set as auto-start default"]) choose(rowTree(record, "setup:p1"), label);

@@ -3416,6 +3416,40 @@ mod tests {
     }
 
     #[test]
+    fn serving_uses_keep_the_words_home_reads_as_blockers() {
+        // Home's model list (ModelList.tsx `SERVING_USE`) reads these words to show a delete as
+        // blocked, Cancel only, rather than a use to acknowledge: keep them as they are.
+        let root = TempDir::new("serving-words");
+        let path = root.path().join("a.gguf").to_string_lossy().into_owned();
+        let ion = ServerState {
+            id: 1,
+            phase: ServerPhase::Ready,
+            config: Some(
+                serde_json::from_value(serde_json::json!({
+                    "model_path": path, "host": "127.0.0.1", "port": 8080
+                }))
+                .unwrap(),
+            ),
+            pid: Some(1234),
+            stop_error: None,
+            launch: None,
+            stop_reason: None,
+        };
+        let external = [ModelProcess {
+            name: "llama-server.exe".into(),
+            pid: 4120,
+            model: path.clone(),
+        }];
+        assert_eq!(
+            serving_model_uses(Path::new(&path), &ion, &external),
+            [
+                "ion's server is running it",
+                "llama-server.exe (pid 4120) is serving it"
+            ]
+        );
+    }
+
+    #[test]
     fn serving_models_are_refused_in_every_managed_phase_and_for_external_servers() {
         let root = TempDir::new("serving-model");
         let one = root.path().join("M-00001-of-00002.gguf");

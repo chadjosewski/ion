@@ -55,25 +55,35 @@ export function deleteWaitReason(pathsBusy: boolean, state: DeleteState): string
   return state.checking !== null || state.deleting !== null ? DELETE_UNDER_WAY : null;
 }
 
+/** Why no model can be deleted while a download runs: the backend refuses every model delete then. */
+export const DOWNLOAD_UNDER_WAY = "Wait for the download under way to finish, or cancel it.";
+
 /** What uses a model, from `model_usage`'s answers: the presets that load it, by name (the default
- *  one marked), and the rest (a server serving it, the auto-start file) as the backend words them. */
+ *  one marked), a server serving it, and the rest (the auto-start file), as the backend words them.
+ *  A server serving it is a blocker, not a use to acknowledge: the backend refuses that delete. */
 export interface ModelUses {
   presets: string[];
+  serving?: string[];
   other: string[];
 }
 
 /** How `model_usage` names a preset that loads the model. */
 const PRESET_USE = /^preset "(.*)"( \(the default\))? loads it$/;
+/** How `model_usage` names a server serving the model (models.rs `serving_model_uses`, whose words a
+ *  Rust test pins). */
+const SERVING_USE = /^ion's server is running it$|^.+ \(pid \d+\) is serving it$/;
 
 export function modelUses(uses: string[]): ModelUses {
   const presets: string[] = [];
+  const serving: string[] = [];
   const other: string[] = [];
   for (const use of uses) {
     const preset = PRESET_USE.exec(use);
     if (preset) presets.push(`${preset[1]}${preset[2] ?? ""}`);
+    else if (SERVING_USE.test(use)) serving.push(use);
     else other.push(use);
   }
-  return { presets, other };
+  return { presets, serving, other };
 }
 
 /** A delete the server panel confirms on its notice line: what it deletes, where it stands, and
@@ -131,6 +141,8 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
   deleteWait?: string | null;
   /** A model row whose own auto-start preset (`autoStartName`) is already the default. */
   autoStartDefault?: boolean;
+  /** A download runs: no model can be deleted until it ends. */
+  downloadActive?: boolean;
   onDelete(): void;
   onRename(): void;
   onSetDefault(): void;
@@ -152,7 +164,8 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
       ...again,
     ];
   }
-  const deleteBlocked = ctx.running ? "This model is running." : ctx.downloading ? "A download is writing this model." : ctx.missing ?? wait;
+  const deleteBlocked = ctx.running ? "This model is running." : ctx.downloading ? "A download is writing this model."
+    : ctx.downloadActive ? DOWNLOAD_UNDER_WAY : ctx.missing ?? wait;
   return [
     { id: "delete", label: "Delete model…", danger: true, disabledReason: deleteBlocked, onSelect: ctx.onDelete },
     { id: "folder", label: "Show in folder", onSelect: ctx.onShowInFolder },
@@ -161,11 +174,12 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
   ];
 }
 
-/** The ⋯ menu of an incomplete download; `deleteWait` is why no Delete can start now. */
-export function partialMenuItems(model: LocalModel, onDelete: () => void, deleteWait: string | null = null): MenuItem[] {
+/** The ⋯ menu of an incomplete download; `deleteWait` is why no Delete can start now, and
+ *  `downloadActive` that a download runs, which no model delete waits out. */
+export function partialMenuItems(model: LocalModel, onDelete: () => void, deleteWait: string | null = null, downloadActive = false): MenuItem[] {
   return [{
     id: "delete", label: "Delete partial download", danger: true, onSelect: onDelete,
-    disabledReason: model.downloading ? "A download is writing this model." : deleteWait ?? undefined,
+    disabledReason: model.downloading ? "A download is writing this model." : downloadActive ? DOWNLOAD_UNDER_WAY : deleteWait ?? undefined,
   }];
 }
 
@@ -219,6 +233,8 @@ export interface ModelListViewProps {
   unsaved?: string | null;
   /** Why no Delete can start now (`deleteWaitReason`): every delete item is disabled with it. */
   deleteWait?: string | null;
+  /** A download runs: every model's Delete waits for it, which the backend would refuse. */
+  downloadActive?: boolean;
   /** Delete from a row's menu (its id) or an incomplete download's (`model:<path>`): the server
    *  panel confirms it. */
   onDelete?(id: string): void;
@@ -378,7 +394,7 @@ function RowMenu({ items, label, shown, open, onClose }: {
 export function ModelListView(props: ModelListViewProps): JSX.Element {
   const { rows, views, selected, runningRowId, switching, badges, setupBanner: banner, incomplete, totalBytes,
     onSelect, onMeasure, onRecheck, onRecheckSetup, measuring = null,
-    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null, deleteWait = null,
+    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null, deleteWait = null, downloadActive = false,
     onDelete = () => {}, onRename = () => {}, onSetDefault = () => {}, onShowInFolder = () => {}, menuAt = null, onMenu = () => {},
     renaming = null, onRenamed = () => {}, onRenameConfirmed = () => {} } = props;
   /** A right-click on the row `id` opens its menu where it was clicked. */
@@ -428,7 +444,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
           const own = row.kind === "model" ? ownAutoStartPreset(presets, row.model.path) : undefined;
           const autoStartDefault = own !== undefined && rows.some((r) => r.kind === "setup" && r.isDefault && r.preset?.id === own.id);
           const items = rowMenuItems(row, view, {
-            running: running || row.model.path === runningPath, downloading: row.model.downloading === true, retryTitle, missing, deleteWait, autoStartDefault,
+            running: running || row.model.path === runningPath, downloading: row.model.downloading === true, retryTitle, missing, deleteWait, autoStartDefault, downloadActive,
             onDelete: () => onDelete(row.id), onRename: () => onRename(row.id), onSetDefault: () => onSetDefault(row.id),
             onRecheck: () => onRecheck(row.id), onShowInFolder: () => onShowInFolder(row.model.path),
           });
@@ -495,7 +511,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               <FullText className="flex-1 text-[11px] text-orange-400/80" text={m.downloading
                 ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
                 : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`} />
-              <RowMenu items={partialMenuItems(m, () => onDelete(key), deleteWait)} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
+              <RowMenu items={partialMenuItems(m, () => onDelete(key), deleteWait, downloadActive)} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
             </div>
           );
         })}
@@ -553,6 +569,7 @@ export function ModelList(props: {
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const downloadWait = props.downloadWait ?? null;
+  const downloadActive = useAppStore((s) => s.download?.status === "downloading");
 
   // The queue's answers, read again on each of its changes and every few seconds.
   const [, setTick] = useState(0);
@@ -764,6 +781,7 @@ export function ModelList(props: {
           selected={selected}
           unsaved={props.unsaved ?? null}
           deleteWait={deleteWaitReason(pathsBusy, confirming)}
+          downloadActive={downloadActive}
           runningRowId={runningRowId}
           switching={switching}
           badges={badges}

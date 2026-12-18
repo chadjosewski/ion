@@ -670,7 +670,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   }
   const question = d.kind === "preset" ? `Delete ${d.name}?`
     : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name} (${d.size}) from ${d.folder}?`;
-  const { presets, other } = d.uses;
+  const { presets, other, serving = [] } = d.uses;
   const breaks = presets.length + other.length;
   const others = other.join("; ");
   const othersText = others && `${others[0].toUpperCase()}${others.slice(1)}.`;
@@ -678,6 +678,11 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const notice = (text: string, actions: ReactNode): Notice => ({
     id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text, actions,
   });
+  // A server serving the model is a blocker, not a use to acknowledge: the delete waits for its stop.
+  if (serving.length > 0) {
+    return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: "text-orange-300",
+      text: `Stop the server before deleting ${d.name}: ${serving.join("; ")}.`, actions: cancel };
+  }
   if (breaks === 0) {
     return notice(question, <>{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
   }

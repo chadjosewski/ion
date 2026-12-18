@@ -276,9 +276,10 @@ export function Home(): JSX.Element {
     pageShown.current = page;
   }, [page, reload]);
 
-  // A finished, failed or cancelled download can leave a new or incomplete model.
+  // A finished, failed or cancelled download can leave a new or incomplete model; a download that
+  // starts marks the incomplete model it writes, whose Delete then waits.
   useEffect(() => {
-    if (download?.status === "finished" || download?.status === "error" || download?.status === "cancelled") void reload();
+    if (download?.status === "downloading" || download?.status === "finished" || download?.status === "error" || download?.status === "cancelled") void reload();
   }, [download?.status, reload]);
 
   // Settings give the host and port a model row launches on.

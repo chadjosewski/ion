@@ -693,6 +693,13 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] }, step: "acknowledged" })), /Delete a\.gguf anyway\? Auto-start loads it at login\.[\s\S]*>Delete anyway</);
   assert.match(slot(deletion({ kind: "preset", key: "setup:p1", name: "coding-32k", size: null, folder: null })), /Delete coding-32k\?[\s\S]*>Delete</);
   assert.match(slot(deletion({ kind: "partial", key: "model:/m/h.gguf", name: "h.gguf" })), /Delete the partial download h\.gguf \(4\.9 GB\) from \/m\?/);
+  // A server serving the model blocks the delete: Cancel only, nothing to acknowledge.
+  for (const step of ["armed", "acknowledged"]) {
+    const serving = slot(deletion({ uses: { presets: ["coding-32k"], serving: ["ion's server is running it"], other: [] }, step }));
+    assert.match(serving, /Stop the server before deleting a\.gguf: ion(?:'|&#x27;)s server is running it\./);
+    assert.match(serving, />Cancel<\/button>/);
+    assert.doesNotMatch(serving, /Continue…|Delete anyway|Delete model and break|>Delete<\/button>/);
+  }
   assert.match(slot(deletion({ step: "checking" })), /Checking what uses a\.gguf…/);
   assert.match(slot(deletion({ step: "deleting" })), /Deleting a\.gguf…/);
   // It waits on a click, as the bind confirmation does: first in the slot's order.
