@@ -1091,6 +1091,7 @@ mod runtime {
             );
         }
 
+        #[cfg(target_os = "linux")]
         #[test]
         fn native_restarts_reads_the_saved_binding_definition() {
             let (_dir, root) = crate::paths::root_tests::temp_root("root-unix-restarts");
