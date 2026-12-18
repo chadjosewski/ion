@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 
 export interface MenuItem {
@@ -25,7 +25,7 @@ export function menuPlace(anchor: { x: number; y: number; alignRight: boolean },
 }
 
 /** A held Enter or Space repeats its keydown, and each would click the focused button again. */
-function ignoreRepeat(e: KeyboardEvent): boolean {
+function ignoreRepeat(e: ReactKeyboardEvent): boolean {
   if (e.repeat && (e.key === "Enter" || e.key === " ")) {
     e.preventDefault();
     return true;
@@ -69,7 +69,7 @@ export function ActionMenu({ items, label, open = null, onClose }: {
     opened.current = shown;
   });
 
-  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+  const onMenuKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const all = [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
     const at = all.indexOf(document.activeElement as HTMLElement);
     const go = (i: number) => {
