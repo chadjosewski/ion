@@ -30,10 +30,10 @@ export const SIGN_IN_POLL_MS = 3000;
 
 /** The least height of Home's top row (the server panel and the models), over the log. It holds
  *  the tallest server panel tab with its chrome, so no position of the log divider clips a tab:
- *  measured, that is Runtime at the narrowest panel (560 px, one column of fields) on llama.cpp
- *  with a launch policy's stop line above the tabs, 691 px. The window's minimum height follows
- *  from it. */
-export const TOP_ROW_MIN = 692;
+ *  measured, that is Runtime at the narrowest panel (560 px, one column of fields) on llama.cpp,
+ *  with the Running strip of another server and a launch policy's stop line above the tabs,
+ *  731 px. The window's minimum height follows from it. */
+export const TOP_ROW_MIN = 732;
 
 /** Where new launches listen until Settings has been read, or when it cannot be. */
 const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };

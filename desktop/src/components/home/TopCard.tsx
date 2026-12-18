@@ -154,6 +154,9 @@ const OWNER_TEXT: Record<RunningServer["owner"], string> = {
 
 const STOP_BUTTON =
   "px-3 py-1.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
+/** Stop in the one-line Running strip above a configuration card's header. */
+const STRIP_STOP_BUTTON =
+  "px-3 py-0.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
 const SECONDARY_BUTTON =
   "px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
@@ -463,12 +466,12 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   return (
     <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3">
       {running && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-2 text-xs">
-          <span className="text-cyan-300 min-w-0 truncate">{`Running: ${running.model} · ${running.endpoint}`}</span>
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={onClearSelection} className={LINK_BUTTON}>Back to the running server</button>
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-1 text-xs">
+          <span className="text-cyan-300 min-w-0 truncate" title={`Running: ${running.model} · ${running.endpoint}`}>{`Running: ${running.model} · ${running.endpoint}`}</span>
+          <div className="flex shrink-0 items-center gap-3">
+            <button type="button" onClick={onClearSelection} className={`${LINK_BUTTON} whitespace-nowrap`}>Back to the running server</button>
             {running.owner !== "external" && (
-              <button type="button" onClick={onStop} disabled={busy || stopping !== null} className={STOP_BUTTON}>Stop</button>
+              <button type="button" onClick={onStop} disabled={busy || stopping !== null} className={STRIP_STOP_BUTTON}>Stop</button>
             )}
           </div>
         </div>
@@ -476,10 +479,11 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
       <div className="flex shrink-0 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           <span className="shrink-0 text-[10px] tracking-wider text-zinc-500">{kind === "preset" ? "PRESET" : "MODEL"}</span>
-          <span className="min-w-0 shrink truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
-          {badge !== null && <span data-badge className="min-w-0 truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
-          <span className="min-w-0 text-sm font-semibold truncate" title={card.config.model_path}>{name}</span>
-          {kind === "preset" && <span className="min-w-0 truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
+          {/* When the row is narrow the crumb, badge and file name give way before the name. */}
+          <span className="min-w-0 shrink-[50] truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
+          {badge !== null && <span data-badge className="min-w-0 shrink-[50] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
+          <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
+          {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
           <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
