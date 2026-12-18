@@ -86,7 +86,8 @@ export function leaveWaits(to: Leave, shownRow: string | null, unsaved: { rowId:
 export type PanelMode = "row" | "download";
 
 /** What the server panel shows: the download form while it is open, unless the panel asks about
- *  something (`asks`: a delete's confirmation, a click waiting on unsaved changes), which shows over it. */
+ *  something (`asks`: a delete's confirmation, a click waiting on unsaved changes, a question of the
+ *  row's own such as the bind confirmation), which shows over it. */
 export function shownPanel(mode: PanelMode, asks: boolean): PanelMode {
   return asks ? "row" : mode;
 }
@@ -355,6 +356,8 @@ export function Home(): JSX.Element {
   const [defaultRequest, setDefaultRequest] = useState<{ rowId: string; n: number } | null>(null);
   // What the server panel holds: the download form once + Download opens it, until its Close or a row is chosen.
   const [chosenPanel, setPanelMode] = useState<PanelMode>("row");
+  // The row's content asks a question of its own (the bind confirmation): it shows over the form.
+  const [cardAsks, setCardAsks] = useState(false);
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -509,11 +512,16 @@ export function Home(): JSX.Element {
   const unsavedShown = unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
   const pendingShown = pendingSelect !== null && pendingSelect.from === shownRow && unsavedShown;
   useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
-  const panelMode = shownPanel(chosenPanel, deletion !== null || pendingShown);
-  // + Download answers what the panel asks first: a delete waiting on its click (or on its usage
-  // check) is cancelled, and a click waiting on unsaved changes is dropped, so the form shows at once.
-  // A delete already under way finishes first.
-  const openDownload = () => {
+  const panelMode = shownPanel(chosenPanel, deletion !== null || pendingShown || cardAsks);
+  // + Download toggles the form. Opening it answers what the models pane asked first: a delete
+  // waiting on its click (or on its usage check) is cancelled, and a click waiting on unsaved changes
+  // is dropped, so the form shows at once. A delete already under way finishes first, and a question
+  // of the row's own (the bind confirmation) stays shown until it is answered.
+  const toggleDownload = () => {
+    if (panelMode === "download") {
+      setPanelMode("row");
+      return;
+    }
     if (deletion !== null && deletion.step !== "deleting") deletion.onCancel();
     setPendingSelect(null);
     setPanelMode("download");
@@ -536,7 +544,13 @@ export function Home(): JSX.Element {
           ) : (
             <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
               <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
-                {panelMode === "download" && <DownloadPanel onClose={() => setPanelMode("row")} />}
+                {/* The form stays mounted, hidden, while the panel asks something over it: its typed
+                    repo, quant filter and whole-repo confirmation keep. Close or a row chosen ends it. */}
+                {chosenPanel === "download" && (
+                  <div hidden={panelMode !== "download"} className="h-full min-h-0">
+                    <DownloadPanel onClose={() => setPanelMode("row")} />
+                  </div>
+                )}
                 {/* The row's content stays mounted under the form: its drafts and a Start under way keep. */}
                 <div hidden={panelMode === "download"} className="h-full min-h-0">
                   <TopCardContainer
@@ -558,6 +572,7 @@ export function Home(): JSX.Element {
                     } : null}
                     onServersChanged={() => void readSignIn()}
                     deletion={deletion}
+                    onAsking={setCardAsks}
                     setDefault={defaultRequest}
                     tab={tab}
                     onTab={(next) => setPanelTab({ panel, tab: next })}
@@ -583,7 +598,7 @@ export function Home(): JSX.Element {
                   onSetDefault={onSetDefault}
                   onDeletion={setDeletion}
                   onChanged={() => void reload()}
-                  onDownload={openDownload}
+                  onDownload={toggleDownload}
                   downloadOpen={panelMode === "download"}
                 />
               </div>

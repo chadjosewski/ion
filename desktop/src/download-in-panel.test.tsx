@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, events, type LocalModel, type PresetStore } from "./api/tauri";
+import { api, events, type LocalModel, type Preset, type PresetStore } from "./api/tauri";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
 
@@ -22,12 +22,13 @@ const models: LocalModel[] = [
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 const previous = useAppStore.getState();
+let store: PresetStore;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const store: PresetStore = { presets: [], default_id: null, last_used: null };
+  store = { presets: [], default_id: null, last_used: null };
   vi.spyOn(api, "listAllModels").mockResolvedValue(models);
-  vi.spyOn(api, "listPresets").mockResolvedValue(store);
+  vi.spyOn(api, "listPresets").mockImplementation(async () => store);
   vi.spyOn(api, "getSettings").mockImplementation(async () => ({ default_host: "127.0.0.1", default_port: 8080 }) as Awaited<ReturnType<typeof api.getSettings>>);
   vi.spyOn(api, "listModelCatalog").mockResolvedValue([]);
   vi.spyOn(api, "checkHfAuth").mockResolvedValue(true);
@@ -56,6 +57,8 @@ const flush = async () => { await act(async () => { await new Promise((resolve) 
 const click = async (element: HTMLElement) => { await act(async () => { element.click(); }); await flush(); };
 const button = (text: string, scope: ParentNode = container) => [...scope.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === text);
 const form = () => container.querySelector<HTMLElement>('section[aria-label="Download a new model"]');
+/** The form shows: it stays mounted, hidden, while the panel asks something over it. */
+const formShown = () => form() !== null && form()!.closest("[hidden]") === null;
 /** The row's content (the configuration card), and whether it shows: it stays mounted under the form. */
 const card = () => container.querySelector<HTMLElement>('section[aria-label="Top card"]');
 const cardShown = () => card() !== null && card()!.closest("[hidden]") === null;
@@ -66,8 +69,19 @@ async function render() {
 }
 async function openDownload() {
   await click(button("+ Download", models_())!);
-  expect(form()).not.toBeNull();
+  expect(formShown()).toBe(true);
 }
+async function type(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function menu(target: HTMLElement, label: string) {
+  await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
+  await click([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === label)!);
+}
+const slotButton = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("[data-notice-actions] button")].find((b) => b.textContent === label);
 
 it("opens the download form in the server panel, over the row's content, until Close", async () => {
   await render();
@@ -92,18 +106,80 @@ it("shows a row chosen in the list in place of the form", async () => {
   expect(cardShown()).toBe(true);
 });
 
-it("shows a partial download's delete confirmation over the form, and the form again once it is cancelled", async () => {
+it("shows a partial download's delete confirmation over the form, and the same form again once it is cancelled", async () => {
+  vi.spyOn(api, "downloadModel").mockResolvedValue({ status: "confirm_all", total_files: 214, total_bytes: 9 * GIB });
   await render();
   await openDownload();
-  const partial = container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!;
-  await act(async () => { partial.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
-  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === "Delete partial download")!;
-  await click(item);
-  expect(form()).toBeNull();
+  // A typed repo, a cleared quant filter and the whole-repo confirmation its Start asked for.
+  const [repo, quant] = [...form()!.querySelectorAll<HTMLInputElement>("input[type=text]")];
+  await type(repo, "owner/big-repo");
+  await type(quant, "");
+  await click(button("Start download", form()!)!);
+  expect(form()!.querySelector("[data-whole-repo]")?.textContent).toMatch(/every file in owner\/big-repo, 214 files/);
+  await menu(container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!, "Delete partial download");
+  expect(formShown()).toBe(false);
   const notice = container.querySelector<HTMLElement>('[data-notice="delete"]');
   expect(notice?.textContent).toMatch(/^Delete the partial download c\.gguf/);
-  await click(button("Cancel", container.querySelector("[data-notice-actions]")!)!);
-  expect(form()).not.toBeNull();
+  await click(slotButton("Cancel")!);
+  expect(formShown()).toBe(true);
+  const [repoAfter, quantAfter] = [...form()!.querySelectorAll<HTMLInputElement>("input[type=text]")];
+  expect([repoAfter.value, quantAfter.value]).toEqual(["owner/big-repo", ""]);
+  expect(form()!.querySelector("[data-whole-repo]")).not.toBeNull();
+  expect(button("Confirm: download all 9.0 GB", form()!) ?? button("Confirm: download all 9 GB", form()!)).toBeDefined();
+});
+
+it("closes the form on a second + Download, as its Close does", async () => {
+  await render();
+  await openDownload();
+  const plus = button("+ Download", models_())!;
+  expect(plus.getAttribute("aria-pressed")).toBe("true");
+  await click(plus);
+  expect(form()).toBeNull();
+  expect(plus.getAttribute("aria-pressed")).toBe("false");
+  await click(plus);
+  expect(formShown()).toBe(true);
+});
+
+/** A model row whose own auto-start preset needs the non-loopback bind confirmed: Set as auto-start
+ *  default from its menu asks the server panel's question once `answer` resolves. */
+function bindOnSave() {
+  const own: Preset = { id: "p5", name: "a · auto-start", model_path: "/m/a.gguf", host: "0.0.0.0", port: 8080, created_at: 1 };
+  store = { presets: [own], default_id: null, last_used: null };
+  let answer: (value: { status: "confirm_nonloopback" }) => void = () => {};
+  vi.spyOn(api, "updatePreset").mockImplementation(() => new Promise((resolve) => { answer = resolve as typeof answer; }));
+  return { answer: () => answer({ status: "confirm_nonloopback" }) };
+}
+const bind = () => container.querySelector<HTMLElement>('[data-notice="bind"]');
+const bindShown = () => bind() !== null && bind()!.closest("[hidden]") === null;
+
+it("shows a bind confirmation that arrives while the form is open, and the same form once it is answered", async () => {
+  const save = bindOnSave();
+  await render();
+  await menu(container.querySelector<HTMLElement>('[data-row-id="model:/m/a.gguf"]')!, "Set as auto-start default");
+  await openDownload();
+  await type(form()!.querySelector<HTMLInputElement>("input[type=text]")!, "owner/kept");
+  await act(async () => { save.answer(); });
+  await flush();
+  expect(bindShown()).toBe(true);
+  expect(formShown()).toBe(false);
+  await click(slotButton("Cancel")!);
+  expect(bind()).toBeNull();
+  expect(formShown()).toBe(true);
+  expect(form()!.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("owner/kept");
+});
+
+it("keeps a waiting bind confirmation shown over the form + Download opens", async () => {
+  const save = bindOnSave();
+  await render();
+  await menu(container.querySelector<HTMLElement>('[data-row-id="model:/m/a.gguf"]')!, "Set as auto-start default");
+  await act(async () => { save.answer(); });
+  await flush();
+  expect(bindShown()).toBe(true);
+  await click(button("+ Download", models_())!);
+  expect(bindShown()).toBe(true);
+  expect(formShown()).toBe(false);
+  await click(slotButton("Cancel")!);
+  expect(formShown()).toBe(true);
 });
 
 it("opens the form at once while the panel asks about a delete, dropping that delete", async () => {
@@ -113,7 +189,7 @@ it("opens the form at once while the panel asks about a delete, dropping that de
   await click([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === "Delete model…")!);
   expect(container.querySelector('[data-notice="delete"]')).not.toBeNull();
   await click(button("+ Download", models_())!);
-  expect(form()).not.toBeNull();
+  expect(formShown()).toBe(true);
   await click(button("Close", form()!)!);
   expect(container.querySelector('[data-notice="delete"]')).toBeNull();
   expect(api.deleteModel).not.toHaveBeenCalled();

@@ -935,6 +935,9 @@ export function TopCardContainer(props: {
   leaving?: { onProceed(): void; onCancel(): void } | null;
   /** The delete the models pane asks the panel to confirm, on the notice slot. */
   deletion?: DeleteConfirmation | null;
+  /** Told whether a question of the card's own (the bind confirmation) waits on a click, whenever
+   *  that changes, and false once the card unmounts: Home shows the card over the download form then. */
+  onAsking?(asking: boolean): void;
   /** Set as auto-start default from a row's menu: done once per `n`, if the panel shows `rowId`. */
   setDefault?: { rowId: string; n: number } | null;
 }): JSX.Element {
@@ -1192,6 +1195,12 @@ export function TopCardContainer(props: {
     const [row, changes] = JSON.parse(unsavedKey) as [string | null, string[]];
     if (row !== null) onUnsavedRef.current?.(row, changes);
   }, [unsavedKey]);
+  // A question of the card's own waits on a click, told to Home so the download form never hides it.
+  const asking = currentConfirmation !== null;
+  const onAskingRef = useRef(props.onAsking);
+  onAskingRef.current = props.onAsking;
+  useEffect(() => { onAskingRef.current?.(asking); }, [asking]);
+  useEffect(() => () => onAskingRef.current?.(false), []);
   // Where each invalid value sits, so the panel can say why Start and the saves wait.
   const invalidPlaces = [...invalidNames].map((name) => fieldPlace(name, groups));
 
