@@ -33,8 +33,8 @@ export const SIGN_IN_POLL_MS = 3000;
  *  4 (the divider) + 120 (the log), and must stay under 1000, the height the app is designed at, so
  *  this may not pass 815. Every part of the server panel has a greatest height that fits in it at
  *  the narrowest panel (560 px), with 16 px to spare for other platforms' fonts: one notice line
- *  above the tabs, and in Fit check one notice and one decision panel at a time, each with its
- *  texts held to a few lines and its lists paged. A new part of the panel must be bounded the same
+ *  above the tabs, and in Fit check one notice and one panel at a time (a decision, or one row of
+ *  the launch policy controls), each with its texts held to a few lines and its lists paged. A new part of the panel must be bounded the same
  *  way; the number is not raised to fit it. */
 export const TOP_ROW_MIN = 793;
 

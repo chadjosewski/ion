@@ -99,13 +99,17 @@ export interface TopCardViewProps {
   badge: string | null;
   /** The configuration's fields, one tab each. */
   fields: Record<Exclude<ServerTab, "live" | "fit">, ReactNode>;
-  /** The container's part of Fit check, below the notices and the decisions: the model's context,
-   *  launch policy controls. */
+  /** The container's part of Fit check, below the notices and the panels: one line with the
+   *  model's context and the note on override sources. */
   fit?: ReactNode;
   /** The Measure panel, while it is open: one of Fit check's panels, shown first. */
   measure?: ReactNode;
   /** The restart preview, when there is one: one of Fit check's panels. */
   restart?: ReactNode;
+  /** The launch policy extensions' controls, when any are declared: the last of Fit check's
+   *  panels, kept mounted while another shows. `controlsMarked`: a launch check finding is on one. */
+  controls?: ReactNode;
+  controlsMarked?: boolean;
   /** The container's notices: errors, a bind confirmation, the start's steps, notes. The view adds
    *  its own (stopping, the previous configuration, the stop, Tight, the admitted notes). */
   notices?: Notice[];
@@ -450,6 +454,39 @@ function NoticeList({ notices, slotId }: { notices: Notice[]; slotId: string | n
   );
 }
 
+/** What Fit check's picker calls the launch policy extensions' controls. */
+export const CONTROLS_PANEL = "Launch policy controls";
+
+/** Fit check's panels, one at a time: the decisions, the Measure panel and the restart preview,
+ *  then the launch policy controls. A picker names which of how many shows, so Fit check is as high
+ *  for five panels as for one. A new first panel is the one shown. The controls stay mounted,
+ *  hidden, while another panel shows, so what was typed in them and their validity stay. */
+function FitPanels({ panels, controls, controlsMarked }: { panels: { name: string; panel: ReactNode }[]; controls?: ReactNode; controlsMarked: boolean }): JSX.Element | null {
+  const [chosen, setChosen] = useState(0);
+  // A new first panel is the one shown. Not by a key: that would mount the controls anew.
+  const first = panels[0]?.name;
+  const [shownFirst, setShownFirst] = useState(first);
+  if (first !== shownFirst) {
+    setShownFirst(first);
+    setChosen(0);
+  }
+  const names = [...panels.map((p) => p.name), ...(controls != null ? [`${CONTROLS_PANEL}${controlsMarked ? " · marked" : ""}`] : [])];
+  if (names.length === 0) return null;
+  const at = Math.min(chosen, names.length - 1);
+  return (
+    <div data-fit-panels className="min-w-0 space-y-1">
+      {names.length > 1 && (
+        <select aria-label="Panel shown" value={at} onChange={(e) => setChosen(Number(e.currentTarget.value))}
+          className="block max-w-full truncate rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-300">
+          {names.map((name, i) => <option key={i} value={i}>{`Panel ${i + 1} of ${names.length}: ${name}`}</option>)}
+        </select>
+      )}
+      {at < panels.length && panels[at].panel}
+      {controls != null && <div data-fit-controls hidden={at !== panels.length}>{controls}</div>}
+    </div>
+  );
+}
+
 /** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
  *  why an installed auto-start still launches the previous default: on up to three lines, whole
  *  on focus. This is how Fit check shows it; the notice slot holds both on its one line. */
@@ -483,7 +520,7 @@ export function defaultSavedNotice(note: string | null): Notice {
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, context, stopReason = null, measure, restart } = props;
+    canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -575,12 +612,13 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     tightText && { id: "tight", rank: NOTICE_RANK.tight, label: "Tight", text: tightText, tone: "text-zinc-400" },
     ...notes.map((text, i) => ({ id: `note-${i}`, rank: NOTICE_RANK.admitted, label: `Note ${i + 1}`, text, tone: "text-zinc-400" })),
   ]);
-  // Fit check's panels, one at a time: what the user asked for last comes first, and a new first
-  // panel (the Measure panel just opened, a start just refused) is the one shown.
-  const decisions: { name: string; panel: ReactNode }[] = [];
-  if (measure != null) decisions.push({ name: "Measure this model", panel: measure });
+  // Fit check's panels, one at a time: the Measure panel just opened, then the card's own refusal,
+  // which carries the actions, then what earlier tries left, and the controls last.
+  const panels: { name: string; panel: ReactNode }[] = [];
+  if (measure != null) panels.push({ name: "Measure this model", panel: measure });
+  if (refusalShown && decision) panels.push({ name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
   if (showsDecision(lastStartRefusal)) {
-    decisions.push({
+    panels.push({
       name: LAST_START_REFUSED,
       panel: (
         <div>
@@ -590,14 +628,13 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
       ),
     });
   }
-  if (refusalShown && decision) decisions.push({ name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
-  if (previous && showsDecision(previousDecision)) decisions.push({ name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
-  if (stopReason) decisions.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
-  if (restart != null) decisions.push({ name: RESTART_CONTEXT, panel: restart });
+  if (previous && showsDecision(previousDecision)) panels.push({ name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
+  if (stopReason) panels.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
+  if (restart != null) panels.push({ name: RESTART_CONTEXT, panel: restart });
   const fitContent = (
     <>
       <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
-      <Paged key={decisions[0]?.name} items={decisions} noun="Decision" name={(d) => d.name}>{([d]) => d.panel}</Paged>
+      <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} />
       {fit}
     </>
   );
@@ -1319,17 +1356,17 @@ export function TopCardContainer(props: {
 
   const restartShown = card.kind === "config" && target === "managed" && check !== null && restartDiff(server.launch, check.launch) !== null;
   const modelContext = view.kind === "no_info" && card.kind === "config" && model?.context_length != null ? `Model context: ${tokens(model.context_length)} tokens` : null;
+  // Below Fit check's panels, on one line whatever it holds: the model's context, then the note, cut short.
   const fit = current !== null && (
-    <>
-      <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
-        onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
-      {/* One line, whatever it holds: the model's context, then the note, cut short. */}
-      <div className="flex min-w-0 items-baseline gap-3">
-        {modelContext && <p className="shrink-0 whitespace-nowrap text-xs text-zinc-400">{modelContext}</p>}
-        <FullText text="Override sources describe the values in this form. Extra arguments can change the effective settings." className="text-[11px] text-zinc-500" />
-      </div>
-    </>
+    <div className="flex min-w-0 items-baseline gap-3">
+      {modelContext && <p className="shrink-0 whitespace-nowrap text-xs text-zinc-400">{modelContext}</p>}
+      <FullText text="Override sources describe the values in this form. Extra arguments can change the effective settings." className="text-[11px] text-zinc-500" />
+    </div>
   );
+  const controls = current !== null && groups.length > 0 ? (
+    <ExtensionControlsView bounded groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
+      onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
+  ) : undefined;
 
   return (
     <TopCardView
@@ -1345,6 +1382,8 @@ export function TopCardContainer(props: {
       fit={fit}
       measure={view.kind === "not_measured" && measureOpen ? <MeasurePanel text={view.text} /> : undefined}
       restart={restartShown ? <RestartPreview check={check} running={server.launch} /> : undefined}
+      controls={controls}
+      controlsMarked={Object.keys(marks).some((field) => field.startsWith("extensions/"))}
       notices={notices}
       live={live}
       tab={tab}

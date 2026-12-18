@@ -282,10 +282,10 @@ const keptHtml = html({ lastStartRefusal: refusal, tab: "fit" });
 assert.match(keptHtml, new RegExp(`<div class="[^"]*text-zinc-400[^"]*">${LAST_START_REFUSED}</div>[\\s\\S]*Needs more memory\\.`));
 assert.match(keptHtml, /<button[^>]*>Use 8,192 tokens and recheck<\/button>/);
 { const both = html({ view: view("doesnt_fit"), decision: refusal, canStart: false, lastStartRefusal: refusal, tab: "fit" });
-  // Fit check shows one decision at a time; a picker names which of how many
-  assert.match(both, /<select aria-label="Decision shown"[^>]*><option value="0" selected="">Decision 1 of 2: The last start was refused<\/option><option value="1">Decision 2 of 2: This configuration<\/option><\/select>/);
+  // Fit check shows one panel at a time; a picker names which of how many
+  assert.match(both, /<select aria-label="Panel shown"[^>]*><option value="0" selected="">Panel 1 of 2: This configuration<\/option><option value="1">Panel 2 of 2: The last start was refused<\/option><\/select>/);
   assert.equal(both.match(/data-decision-panel/g).length, 1, "one panel at a time");
-  assert.doesNotMatch(both, />Use 8,192 tokens and recheck</, "the kept refusal leaves the actions to the card's own refusal"); }
+  assert.equal(both.match(/>Use 8,192 tokens and recheck</g).length, 1, "the card's own refusal shows first, with the actions"); }
 assert.doesNotMatch(html({ tab: "fit" }), new RegExp(LAST_START_REFUSED));
 assert.match(html({ view: view("doesnt_fit", { text: "Needs more memory." }), canStart: false, lastStartRefusal: refusal, tab: "fit" }), /✕ Doesn(?:'|&#x27;)t fit</, "the check line does not repeat the panel's text");
 // "Chosen automatically": under an admitted answer's check line, each applied proposal with its reason and each finding

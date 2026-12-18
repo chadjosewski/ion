@@ -6,9 +6,10 @@
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Decision, DecisionAction, StopReason } from "../src/api/tauri";
+import type { ControlGroup, Decision, DecisionAction, ExtensionValues, StopReason } from "../src/api/tauri";
 import { DecisionPanel, RestartPreview, StopReasonPanel } from "../src/components/DecisionPanel";
-import { defaultSavedNotice, NOTICE_RANK, TopCardView, type Notice } from "../src/components/home/TopCard";
+import { ExtensionControlsView } from "../src/components/ExtensionControls";
+import { CONTROLS_PANEL, defaultSavedNotice, NOTICE_RANK, TopCardView, type Notice } from "../src/components/home/TopCard";
 import { FullText } from "../src/components/ui/FullText";
 import type { RowView } from "../src/lib/rowState";
 
@@ -149,7 +150,7 @@ it("lists every notice in Fit check, one at a time, with its whole text and its 
   expect(all("button").filter((b) => b.textContent === "Confirm start")).toHaveLength(1);
 });
 
-it("shows one decision panel at a time in Fit check, with a picker naming each", async () => {
+it("shows one panel at a time in Fit check, with a picker naming each", async () => {
   const onAction = vi.fn();
   const use: DecisionAction = { label: "Use 8,192 tokens", patch: [] };
   await render(<TopCardView {...props({
@@ -158,20 +159,20 @@ it("shows one decision panel at a time in Fit check, with a picker naming each",
     lastStartRefusal: refusal({ headline: "Kept refusal." }), previous: cfg, previousDecision: refusal({ headline: "Previous refused." }), stopReason: stop,
     restart: <div data-decision-panel>RESTART PREVIEW</div>, measure: <div data-decision-panel>MEASURE</div>,
   })} />);
-  const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Decision shown"]')!;
+  const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Panel shown"]')!;
   expect(options(picker())).toEqual([
-    "Decision 1 of 6: Measure this model", "Decision 2 of 6: The last start was refused", "Decision 3 of 6: This configuration",
-    "Decision 4 of 6: Starting the previous configuration", "Decision 5 of 6: Stopped by a launch policy extension", "Decision 6 of 6: If you restart the server now",
+    "Panel 1 of 6: Measure this model", "Panel 2 of 6: This configuration", "Panel 3 of 6: The last start was refused",
+    "Panel 4 of 6: Starting the previous configuration", "Panel 5 of 6: Stopped by a launch policy extension", "Panel 6 of 6: If you restart the server now",
   ]);
-  const expected = ["MEASURE", "Kept refusal.", "Card refused.", "Previous refused.", "Example stop.", "RESTART PREVIEW"];
+  const expected = ["MEASURE", "Card refused.", "Kept refusal.", "Previous refused.", "Example stop.", "RESTART PREVIEW"];
   for (const [i, text] of expected.entries()) {
     await pick(picker(), i);
     const panels = all("[data-decision-panel]");
     expect(panels).toHaveLength(1);
     expect(panels[0].textContent).toContain(text);
   }
-  // the card's own refusal carries the actions
-  await pick(picker(), 2);
+  // the card's own refusal carries the actions; without Measure it is the panel shown first
+  await pick(picker(), 1);
   await act(async () => { all<HTMLButtonElement>("[data-decision-panel] button").find((b) => b.textContent === use.label)!.click(); });
   expect(onAction).toHaveBeenCalledWith(use);
   // a new first panel is the one shown, whatever was picked: Measure just opened
@@ -182,8 +183,62 @@ it("shows one decision panel at a time in Fit check, with a picker naming each",
   expect(all("[data-decision-panel]").map((p) => p.textContent)).toEqual(["MEASURE"]);
   // one decision: no picker
   await render(<TopCardView key="one" {...props({ tab: "fit", stopReason: stop })} />);
-  expect(container.querySelector('select[aria-label="Decision shown"]')).toBeNull();
+  expect(container.querySelector('select[aria-label="Panel shown"]')).toBeNull();
   expect(all("[data-decision-panel]")).toHaveLength(1);
+});
+
+it("shows the launch policy controls as the last panel, one row at a time, and keeps what was typed in a hidden row", async () => {
+  const control = (i: number) => ({ key: `c${i}`, label: `Control ${i}`, help: `Help ${i}.`, kind: { type: "integer" as const, min: 0, max: 100 }, default: null, restart: "needs_restart" as const, provenance: null });
+  const groups: ControlGroup[] = [
+    { extension_id: "example.policy", problem: "A problem with this extension.", controls: [1, 2, 3, 4, 5, 6, 7].map(control) },
+    { extension_id: "other.policy", problem: null, controls: [8].map(control) },
+  ];
+  const validity = vi.fn();
+  let values: ExtensionValues = {};
+  const view = (extra: Partial<ViewProps> = {}) => (
+    <TopCardView {...props({ tab: "fit", ...extra, controls: (
+      <ExtensionControlsView bounded groups={groups} values={values} onChange={(next) => { values = next; }} onValidity={validity}
+        marks={{ "extensions/example.policy/c5": "Too high for this launch." }} />
+    ), controlsMarked: true })} />
+  );
+  await render(view());
+  // no decision: the controls are the panel, with no panel picker
+  expect(container.querySelector('select[aria-label="Panel shown"]')).toBeNull();
+  const rows = () => container.querySelector<HTMLSelectElement>('select[aria-label="Controls shown"]')!;
+  expect(options(rows())).toEqual(["Controls 1–3 of 7: example.policy", "Controls 4–6 of 7: example.policy · marked", "Control 7 of 7: example.policy", "Control 1 of 1: other.policy"]);
+  const shown = () => all<HTMLInputElement>("[data-control-rows] input").filter((i) => !i.closest("[hidden]")).map((i) => i.id);
+  expect(shown()).toEqual(["ext-example.policy-c1", "ext-example.policy-c2", "ext-example.policy-c3"]);
+  expect(all("[data-control-rows] input")).toHaveLength(8);
+  // each text of a row is held: the label and the finding to one line, the problem and the help to two
+  const cell = container.querySelector("#ext-example\\.policy-c1")!.parentElement!;
+  expect(cell.querySelector("label")!.className).toContain("truncate");
+  expect(cell.querySelector<HTMLElement>("[id$='-help'] [data-full-text]")!.className).toContain("line-clamp-2");
+  expect(container.querySelector<HTMLElement>('[role="alert"] [data-full-text]')!.className).toContain("line-clamp-2");
+
+  // an invalid draft in a row stays, and keeps counting as invalid, while another row shows
+  const first = container.querySelector<HTMLInputElement>("#ext-example\\.policy-c1")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(first, "999");
+    first.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(validity).toHaveBeenLastCalledWith("ext:example.policy/c1", false);
+  await pick(rows(), 1);
+  expect(shown()).toEqual(["ext-example.policy-c4", "ext-example.policy-c5", "ext-example.policy-c6"]);
+  expect(container.querySelector("#ext-example\\.policy-c5-message")!.textContent).toBe("Too high for this launch.");
+  expect(container.querySelector<HTMLInputElement>("#ext-example\\.policy-c1")!.value).toBe("999");
+  expect(validity).not.toHaveBeenCalledWith("ext:example.policy/c1", true);
+
+  // with a decision: it shows first, the controls are the last panel, named and marked in the picker, and stay mounted
+  await render(view({ stopReason: stop }));
+  const panel = () => container.querySelector<HTMLSelectElement>('select[aria-label="Panel shown"]')!;
+  expect(options(panel())).toEqual(["Panel 1 of 2: Stopped by a launch policy extension", `Panel 2 of 2: ${CONTROLS_PANEL} · marked`]);
+  expect(all("[data-decision-panel]")).toHaveLength(1);
+  expect(container.querySelector("[data-fit-controls]")!.hasAttribute("hidden")).toBe(true);
+  expect(container.querySelector<HTMLInputElement>("#ext-example\\.policy-c1")!.value).toBe("999");
+  await pick(panel(), 1);
+  expect(all("[data-decision-panel]")).toHaveLength(0);
+  expect(container.querySelector("[data-fit-controls]")!.hasAttribute("hidden")).toBe(false);
+  expect(validity).not.toHaveBeenCalledWith("ext:example.policy/c1", true);
 });
 
 it("a card without Fit check picks the notice in the slot itself, and shows the stop's panel", async () => {

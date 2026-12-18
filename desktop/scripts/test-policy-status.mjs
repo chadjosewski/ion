@@ -127,7 +127,6 @@ for (const other of [{ kind: "running", owner: "external", rowId: null }, { kind
     onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
   assert.match(otherHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./, other.kind);
 }
-assert.match(read("../src/components/home/TopCard.tsx"), /stopReason=\{server\.phase === "stopped" \? server\.stop_reason \?\? null : null\}/);
 
 
 // Refresh the refusal tail even if the service remains in the same failing
