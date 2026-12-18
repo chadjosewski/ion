@@ -1,9 +1,9 @@
 import type { JSX } from "react";
 import { FullText } from "../ui/FullText";
 
-/** Fixed public text: Ion promises a fit only for what a launch policy provider has measured. */
+/** Fixed public text: ion promises a fit only for what a launch policy provider has measured. */
 export const MEASURE_TEXT =
-  "Ion can only promise a fit for models your launch policy provider has measured. This model hasn't been measured yet.";
+  "ion can only promise a fit for models your launch policy provider has measured. This model hasn't been measured yet.";
 
 /** What **Measure this model** opens until the in-app measuring run exists: the fixed text, then
  *  the provider's `unmeasured` finding text (`text`), which may say how measuring is done, on up to

@@ -61,7 +61,7 @@ export interface RunningServer {
   engine: "mlx" | "llamacpp";
   /** What the last Copy API key did. */
   keyStatus: CopyKeyStatus | null;
-  /** Ion's own server's phase; null for a server Ion's slot does not hold, which is running. */
+  /** ion's own server's phase; null for a server ion's slot does not hold, which is running. */
   phase: ServerPhase | null;
 }
 
@@ -177,14 +177,14 @@ export interface TopCardViewProps {
 const KEY_TEXT: Record<CopyKeyStatus["status"], string> = {
   copied: "Key copied. Paste it into the chat page's key prompt.",
   own_key: "This launch passes its own API key option.",
-  no_key: "Ion has no engine key file yet.",
+  no_key: "ion has no engine key file yet.",
 };
 
 const OWNER_TEXT: Record<RunningServer["owner"], string> = {
-  managed: "Started by Ion",
-  sign_in: "Started by Ion's sign-in task",
-  autostart: "Started at sign-in by Ion's auto-start job",
-  external: "A server Ion does not manage. Ion cannot stop it: stop it where it was started, or choose another port.",
+  managed: "Started by ion",
+  sign_in: "Started by ion's sign-in task",
+  autostart: "Started at sign-in by ion's auto-start job",
+  external: "A server ion does not manage. ion cannot stop it: stop it where it was started, or choose another port.",
 };
 
 const STOP_BUTTON =
@@ -396,7 +396,7 @@ export function unsavedCount(n: number): string {
 }
 
 /** The header's chat buttons of a running llama.cpp server: Open chat, and Copy API key on a
- *  server Ion manages. MLX's chat client connection shows below the header instead. */
+ *  server ion manages. MLX's chat client connection shows below the header instead. */
 function ChatButtons({ running, onCopyKey, onChatError, busy }: { running: RunningServer; onCopyKey(): void; onChatError?(message: string): void; busy: boolean }) {
   if (running.engine === "mlx") return null;
   return (
@@ -746,7 +746,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
 
   if (card.kind === "running") {
     const owner = running?.owner ?? card.owner;
-    // Ion's own server is Running only once it is ready; while it loads or stops, the header says so
+    // ion's own server is Running only once it is ready; while it loads or stops, the header says so
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
@@ -1076,7 +1076,7 @@ export function TopCardContainer(props: {
   const [switchCheck, setSwitchCheck] = useState<{ headline: string } | null>(null);
   const [stopping, setStopping] = useState<string | null>(null);
   const [request, setRequest] = useState<"checking" | "starting" | null>(null);
-  // Ion's own server a switch replaces, while the switch runs: its phase is not the start's.
+  // ion's own server a switch replaces, while the switch runs: its phase is not the start's.
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   // Connect a chat client's clicks for the server `id`: a new server's details are not in Fit check
@@ -1131,7 +1131,7 @@ export function TopCardContainer(props: {
     patchOutcome(NO_START_OUTCOME);
   }, [server.id, server.phase, patchOutcome]);
 
-  // The exit of the server Ion last stopped, or started, as the card shows it.
+  // The exit of the server ion last stopped, or started, as the card shows it.
   const stopRequested = useRef<number | null>(null);
   const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
   const [exitError, setExitError] = useState<string | null>(null);
@@ -1157,7 +1157,7 @@ export function TopCardContainer(props: {
   const checkOpts = { checksLaunches, revision, now };
   const base = card.kind === "config" ? rowState(answer, { ...checkOpts, pending }) : NO_VIEW;
   const enabled = card.kind === "config" && startEnabled(answer, checkOpts);
-  // Only an answer enables Start, in free Ion too, where the top card is still checked: with none
+  // Only an answer enables Start, in free ion too, where the top card is still checked: with none
   // yet (as right after an edit reaches the queue) the card shows Checking.
   const unanswered = card.kind === "config" && answer === null;
   const gated = cardGate(base, enabled && !unanswered, editPending || unanswered);
@@ -1200,9 +1200,9 @@ export function TopCardContainer(props: {
       model = signInConfig ? fileName(signInConfig.model_path) : "";
       endpoint = signIn.endpoint;
     } else if (owner === "autostart") {
-      model = status?.autostart?.preset_name ?? status?.model_id ?? "Ion's auto-start preset";
+      model = status?.autostart?.preset_name ?? status?.model_id ?? "ion's auto-start preset";
     } else if (owner === "external") {
-      model = status?.model_id ?? "A server Ion does not manage";
+      model = status?.model_id ?? "A server ion does not manage";
     }
     const phase = owner === "managed" ? server.phase : null;
     return { owner, model, endpoint, context, engine, keyStatus: keyStatus?.endpoint === endpoint ? keyStatus.status : null, phase };
@@ -1320,10 +1320,10 @@ export function TopCardContainer(props: {
           break;
         }
         case "check_failed":
-          patchOutcome({ rowId: row, error: ["Ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
+          patchOutcome({ rowId: row, error: ["ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
           break;
         case "stop_failed":
-          patchOutcome({ rowId: row, error: `Ion could not stop the running server, so nothing was started: ${outcome.error}` });
+          patchOutcome({ rowId: row, error: `ion could not stop the running server, so nothing was started: ${outcome.error}` });
           break;
         case "start_failed":
           patchOutcome({ rowId: row, error: outcome.error, previous: offered(outcome.previous) });
@@ -1383,8 +1383,8 @@ export function TopCardContainer(props: {
     }
   };
 
-  // Stop ends the running server: the sign-in task's through Stop task, Ion's own through its
-  // Stop, the auto-start job through its service manager. A server Ion does not manage has none.
+  // Stop ends the running server: the sign-in task's through Stop task, ion's own through its
+  // Stop, the auto-start job through its service manager. A server ion does not manage has none.
   const handleStop = async () => {
     const st = useAppStore.getState();
     if (st.serverBusy || running === null) return;
@@ -1407,7 +1407,7 @@ export function TopCardContainer(props: {
         clearServerStatus();
       }
     } catch (e) {
-      setError(errorText(e, "Ion could not stop the server."));
+      setError(errorText(e, "ion could not stop the server."));
     } finally {
       setStopNote(null);
       setServerBusy(false);
@@ -1422,7 +1422,7 @@ export function TopCardContainer(props: {
     try {
       setKeyStatus({ endpoint, status: await api.copyEngineKey() });
     } catch (e) {
-      setError(errorText(e, "Ion could not copy the API key."));
+      setError(errorText(e, "ion could not copy the API key."));
     }
   };
 
@@ -1453,7 +1453,7 @@ export function TopCardContainer(props: {
         patchOutcome({ refusal: null });
       }
     } catch (e) {
-      setError(errorText(e, "Ion could not apply this change."));
+      setError(errorText(e, "ion could not apply this change."));
     } finally {
       setServerBusy(false);
     }
@@ -1516,7 +1516,7 @@ export function TopCardContainer(props: {
       if (target.proceed) props.leaving?.onProceed();
       return true;
     } catch (e) {
-      setError(errorText(e, "Ion could not save this preset."));
+      setError(errorText(e, "ion could not save this preset."));
       return false;
     } finally {
       savingRef.current = false;
@@ -1584,7 +1584,7 @@ export function TopCardContainer(props: {
   const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
   const progress = stage !== null && stage !== "ready" ? <StartProgress stage={stage} /> : null;
   // Live: on the running card, its start progress, serving diagnostics and request values; on a
-  // configuration card, the running server's request values while Ion's own server runs. None:
+  // configuration card, the running server's request values while ion's own server runs. None:
   // no Live tab.
   const diagnosticsShown = owner === "managed" && engine === "llamacpp";
   const live = card.kind === "running" ? (progress !== null || diagnosticsShown || requestsShown ? (

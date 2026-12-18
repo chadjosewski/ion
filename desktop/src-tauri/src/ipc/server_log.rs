@@ -46,7 +46,7 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> IonR
         LOG_WINDOW,
         WebviewUrl::App("index.html?view=log".into()),
     )
-    .title("Ion — Server log")
+    .title("ion — Server log")
     .inner_size(width, height)
     .min_inner_size(LOG_WINDOW_MIN.0, LOG_WINDOW_MIN.1)
     .decorations(true)
@@ -58,7 +58,7 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> IonR
         Err(e) => {
             let Some(window) = app.get_webview_window(LOG_WINDOW) else {
                 return Err(crate::IonError::internal(format!(
-                    "Cannot open the server log window: {e}. Restart Ion and try again."
+                    "Cannot open the server log window: {e}. Restart ion and try again."
                 )));
             };
             let _ = window.unminimize();

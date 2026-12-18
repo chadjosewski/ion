@@ -27,7 +27,7 @@ use crate::{IonError, IonResult};
 
 pub struct LlamaCpp;
 
-/// The environment of every llama-server Ion runs, the `--help` probe and
+/// The environment of every llama-server ion runs, the `--help` probe and
 /// Doctor's `--version` included: RADV, which is specific to the Linux-AMD
 /// backend, never the Windows CUDA engine; and neither router-child
 /// variable: the port variable makes llama-server a router child, and the
@@ -72,7 +72,7 @@ const LLAMA_MANAGER_BUILDS: [&str; 2] = ["Linux-AMD/build/bin", "Linux-AMD/llama
 pub enum ServerSource {
     /// The path set in Settings.
     Settings,
-    /// A versioned Windows installation under Ion's local engines folder.
+    /// A versioned Windows installation under ion's local engines folder.
     #[cfg(windows)]
     Engines { build: u32 },
     /// A legacy build tree: Linux-AMD/build/bin or the older
@@ -90,7 +90,7 @@ impl ServerSource {
         match self {
             ServerSource::Settings => "set in Settings",
             #[cfg(windows)]
-            ServerSource::Engines { .. } => "Ion engines folder",
+            ServerSource::Engines { .. } => "ion engines folder",
             ServerSource::LlamaManager => "legacy build tree",
             ServerSource::Path => "found on PATH",
             ServerSource::HomeBuild => "~/llama.cpp build",
@@ -121,7 +121,7 @@ impl fmt::Display for ServerBinary {
 
 /// Resolve the llama-server binary, in this order:
 /// 1. the Settings path, which must be an executable file (an error if not);
-/// 2. On Windows, Ion's local engines folder, pinned build first, otherwise
+/// 2. On Windows, ion's local engines folder, pinned build first, otherwise
 ///    the highest numbered build. Other platforms search the legacy build
 ///    trees, Linux-AMD/build/bin then the older Linux-AMD/llama.cpp/build/bin,
 ///    in the folders above the executable and the working directory;
@@ -227,7 +227,7 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
     #[cfg(windows)]
     {
         let local = search.local_data.as_ref().ok_or_else(|| {
-            IonError::upstream("Cannot locate LocalAppData for Ion's engine search. Set an explicit engine path in Settings.".into(), false)
+            IonError::upstream("Cannot locate LocalAppData for ion's engine search. Set an explicit engine path in Settings.".into(), false)
         })?;
         if let Some((path, build)) =
             installed_windows_engine(local, &mut skipped, &mut inspection_error)
@@ -454,7 +454,7 @@ fn find_on_path(path_var: &OsStr) -> Option<PathBuf> {
 // Launch arguments
 // ========================================================================
 
-/// Flags Ion sets itself from the server config.
+/// Flags ion sets itself from the server config.
 pub(crate) use super::arguments::{extra_args_words, parse_extra_args, resplit};
 #[cfg(test)]
 use super::arguments::{split_posix, split_windows};
@@ -579,7 +579,7 @@ pub(crate) fn plain_launch_groups(config: &ServerConfig, settings: &Settings) ->
 }
 
 /// Arguments after the program, grouped by source. llama.cpp lets a later
-/// flag override an earlier one, so they go from general to specific: Ion's
+/// flag override an earlier one, so they go from general to specific: ion's
 /// own (model, host, port), then context, GPU layers and threads (each from
 /// this launch, else from Settings), the flags the Recommended flags toggle
 /// adds (`added`: --log-prefix, then the recommended ones), then the Extra
@@ -678,8 +678,8 @@ fn launch_groups_for(
 }
 
 /// The value this launch sets, else the default Settings supply, with where
-/// it came from: a Settings value that still holds Ion's shipped default
-/// (`held`) is an Ion default. Only the provenance differs; the words are
+/// it came from: a Settings value that still holds ion's shipped default
+/// (`held`) is an ion default. Only the provenance differs; the words are
 /// the same.
 fn sourced<T: ToString>(
     launch: Option<T>,
@@ -707,7 +707,7 @@ fn launch_notes(binary: &ServerBinary) -> Vec<String> {
     }
     if !binary.skipped.is_empty() {
         notes.push(
-            "warning: Ion passed over the llama-server builds noted above; to use one \
+            "warning: ion passed over the llama-server builds noted above; to use one \
              anyway, set its path in Settings."
                 .into(),
         );
@@ -798,7 +798,7 @@ fn describe_missing(missing: &[u32], total: u32) -> String {
 /// How long `llama-server --help` may take; it loads the GPU backends first.
 const HELP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The flags Ion reads from a llama-server's `--help`.
+/// The flags ion reads from a llama-server's `--help`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct HelpFlags {
     /// The recommended flags, in the form this build accepts them.
@@ -812,7 +812,7 @@ struct HelpFlags {
     fit: bool,
 }
 
-/// What a llama-server's `--help` gives Ion: the flags the Recommended
+/// What a llama-server's `--help` gives ion: the flags the Recommended
 /// flags toggle adds and the binary's option grammar.
 #[derive(Clone, Default)]
 struct Probe {
@@ -854,7 +854,7 @@ impl Probe {
 /// when the Recommended flags toggle is on, the server listens beyond
 /// loopback (its key check needs the binary's option list) or the caller
 /// wants the grammar; otherwise nothing runs and the launch gets neither.
-/// The flags are kept only with the toggle on: off, Ion adds none of them,
+/// The flags are kept only with the toggle on: off, ion adds none of them,
 /// --log-prefix included.
 pub(super) fn advanced_catalog(bin: &Path) -> IonResult<super::advanced::Catalog> {
     let probe = probed(bin);
@@ -883,7 +883,7 @@ static FLAG_CACHE: OnceLock<Mutex<FlagCache>> = OnceLock::new();
 
 /// How long a failed, timed-out or unreadable `--help` stays cached. After
 /// it, the next launch reads `--help` again, so one slow probe does not last
-/// until Ion restarts.
+/// until ion restarts.
 const FAILED_PROBE_LIFETIME: Duration = Duration::from_secs(30);
 
 /// Whether a cached probe may still be used at `now`: one that read its
@@ -895,7 +895,7 @@ fn probe_fresh(failed_at: Option<Instant>, now: Instant) -> bool {
 
 /// What `bin`'s `--help` offers, read once per binary and again only when
 /// its mtime or size changes. A failed or unreadable probe has no grammar,
-/// so the key check keeps Ion's built-in option table; it is kept for 30
+/// so the key check keeps ion's built-in option table; it is kept for 30
 /// seconds (`probe_fresh`), then `--help` runs again.
 fn probed(bin: &Path) -> Probe {
     let meta = fs::metadata(bin).ok();
@@ -1073,7 +1073,7 @@ fn help_options(help: &str) -> Vec<(Vec<&str>, Option<&str>)> {
         .collect()
 }
 
-/// The flags Ion adds, in the form this llama-server's `--help` shows it
+/// The flags ion adds, in the form this llama-server's `--help` shows it
 /// accepts. Recommended: mmap off as `--load-mode none` (b10105 and later)
 /// or else `--no-mmap` (removed upstream on 2026-09-09, 14a9d09f75), and
 /// flash attention as `--flash-attn on` or the bare `--flash-attn` of older
@@ -1192,7 +1192,7 @@ impl InferenceEngine for LlamaCpp {
                 )
             })
             .unwrap_or(groups.len());
-        // Ion's engine key goes last unless the arguments carry their own,
+        // ion's engine key goes last unless the arguments carry their own,
         // read with the binary's option grammar when there is one. Only a
         // start creates a missing key.
         #[cfg(any(windows, target_os = "linux"))]
@@ -1749,7 +1749,7 @@ mod tests {
         // --no-mmproj is not --no-mmap.
         let without_load_mode = MASTER_HELP.replace("--load-mode", "--lazy-thing");
         assert_eq!(recommended(&without_load_mode), ["--flash-attn", "on"]);
-        // A flash-attention value Ion does not know: pass nothing rather than guess.
+        // A flash-attention value ion does not know: pass nothing rather than guess.
         let odd = "-fa,   --flash-attn MODE                set Flash Attention mode\n";
         assert!(recommended(odd).is_empty());
     }

@@ -55,7 +55,7 @@ fn last_error(operation: &str) -> IonError {
 
 fn untrusted() -> IonError {
     IonError::conflict(
-        "Another process owns or controls the Ion launcher stop event. Close the conflicting process or sign out and back in, then retry.".into(),
+        "Another process owns or controls the ion launcher stop event. Close the conflicting process or sign out and back in, then retry.".into(),
     )
 }
 
@@ -163,7 +163,7 @@ impl StopEvent {
             })
             .map_err(|error| {
                 IonError::internal(format!(
-                    "Cannot start the launcher stop watch thread: {error}. Reopen Ion and retry."
+                    "Cannot start the launcher stop watch thread: {error}. Reopen ion and retry."
                 ))
             })?;
         Ok(StopWatch {

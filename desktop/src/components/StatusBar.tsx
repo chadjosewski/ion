@@ -18,7 +18,7 @@ export function statusSummary(
     const model = server.config ? fileName(server.config.model_path) : "";
     if (server.phase === "stopping") return { tone: "busy", text: "Stopping…" };
     if (server.phase === "starting") return { tone: "busy", text: `Starting · ${model}` };
-    // Ion's own server names its configured endpoint; the status poll can still hold an older one.
+    // ion's own server names its configured endpoint; the status poll can still hold an older one.
     const endpoint = server.config ? formatEndpoint(server.config.host, server.config.port) : status?.endpoint ?? "";
     const context = launchContext(server.launch);
     return { tone: "running", text: `Running · ${model} · ${endpoint}${context !== null ? ` · ctx ${context}` : ""}` };
@@ -77,7 +77,7 @@ export function StatusBar({ errors = [] }: StatusBarProps): JSX.Element {
         <div className="space-y-1 border-t border-zinc-800/50 px-4 py-1.5 text-xs text-rose-400" role="status">
           {platformError && (
             <p>
-              Ion could not detect the platform, so engine-specific labels and options are hidden. Restart Ion to try
+              ion could not detect the platform, so engine-specific labels and options are hidden. Restart ion to try
               again. ({platformError})
             </p>
           )}

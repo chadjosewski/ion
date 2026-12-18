@@ -80,7 +80,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                     off (<span className="mono">--load-mode none</span>, or{" "}
                     <span className="mono">--no-mmap</span> on older builds) and the log prefix
                     (<span className="mono">--log-prefix</span>), each in the form this
-                    llama-server's <span className="mono">--help</span> lists. Off, Ion adds
+                    llama-server's <span className="mono">--help</span> lists. Off, ion adds
                     none of them; it still reads <span className="mono">--help</span> when it
                     needs this llama-server's option list, for example to check a server that
                     listens beyond this computer. Extra arguments come after them and win.

@@ -123,14 +123,14 @@ export function MlxConnectionPanel({ id, className = "", connection, modelId, mo
       {target && <CopyableValue key={`url-${target.baseUrl}`} label="API base URL" value={target.baseUrl} />}
       {phase === "ready" && target && (modelId
         ? <div className="space-y-1"><CopyableValue key={`model-${modelId}`} label="Model ID" value={modelId} />
-            <p className="text-[11px] text-zinc-400">This selects the model Ion used to start this server.</p></div>
+            <p className="text-[11px] text-zinc-400">This selects the model ion used to start this server.</p></div>
         : <p role="status" className="text-xs text-zinc-400">{modelMessage}</p>)}
       {phase === "ready" && target && <button type="button" onClick={onRefresh}
         className="text-xs text-sky-300 hover:text-sky-200">Refresh connection details</button>}
       <p className="text-[11px] leading-relaxed text-zinc-400">
         MLX has no built-in browser chat page. Use a chat client installed on this Mac.{" "}
         {external ? "External servers may require their own API key."
-          : <>Ion’s MLX server requires no API key; if your client requires a value, use a placeholder such as <span className="mono">local</span>.</>}
+          : <>ion’s MLX server requires no API key; if your client requires a value, use a placeholder such as <span className="mono">local</span>.</>}
       </p>
       <MlxAccessNotice />
     </section>

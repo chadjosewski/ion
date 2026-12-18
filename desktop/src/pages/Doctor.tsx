@@ -162,8 +162,8 @@ export function SystemSection(props: { hardware: HardwareInfo | null; engine?: "
 }
 
 const SUMMARY_STYLE: Record<CheckStatus, { bg: string; text: string; title: string }> = {
-  pass: { bg: "bg-cyan-900/10 border-cyan-800/40", text: "text-cyan-300", title: "Ion is healthy" },
-  warn: { bg: "bg-orange-500/5 border-orange-500/30", text: "text-orange-300", title: "Minor issues — Ion will still work" },
+  pass: { bg: "bg-cyan-900/10 border-cyan-800/40", text: "text-cyan-300", title: "ion is healthy" },
+  warn: { bg: "bg-orange-500/5 border-orange-500/30", text: "text-orange-300", title: "Minor issues — ion will still work" },
   fail: { bg: "bg-rose-500/5 border-rose-500/30", text: "text-rose-300", title: "Attention required" },
 };
 
@@ -183,7 +183,7 @@ export function Doctor() {
         setHardware(info);
         setHardwareError(null);
       })
-      .catch((e) => setHardwareError(formatError(e, "Ion could not read this computer's hardware.")));
+      .catch((e) => setHardwareError(formatError(e, "ion could not read this computer's hardware.")));
   };
 
   const runChecks = async () => {
@@ -194,7 +194,7 @@ export function Doctor() {
       setReport(r);
       setLastRunAt(new Date());
     } catch (e) {
-      setError(formatError(e, "Ion could not run Doctor. Try again."));
+      setError(formatError(e, "ion could not run Doctor. Try again."));
     } finally {
       setLoading(false);
     }
@@ -219,7 +219,7 @@ export function Doctor() {
       <div className="mb-4 shrink-0">
         <h1 className="text-2xl font-semibold tracking-tight">Doctor</h1>
         <p className="text-xs text-zinc-500 mt-1">
-          System health checks for Ion's 5 journey checkpoints
+          System health checks for ion's 5 journey checkpoints
         </p>
       </div>
 

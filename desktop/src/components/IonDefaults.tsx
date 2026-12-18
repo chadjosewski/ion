@@ -67,19 +67,19 @@ export async function keepIonDefault(field: string, setDefaults: SetDefaults): P
   setDefaults(await api.keepSettingValue(field));
 }
 
-/** Use Ion default: Settings takes the shipped value again, which the form then shows. */
+/** Use ion default: Settings takes the shipped value again, which the form then shows. */
 export async function restoreIonDefault(field: string, shipped: number, setDefaults: SetDefaults,
   onValue: (value: number) => void): Promise<void> {
   setDefaults(await api.restoreIonDefault(field));
   onValue(shipped);
 }
 
-/** Dismiss: Ion records that the notice was shown. */
+/** Dismiss: ion records that the notice was shown. */
 export async function dismissDefaultsNotice(setDefaults: SetDefaults): Promise<void> {
   setDefaults(await api.dismissDefaultsNotice());
 }
 
-const NOTICE_BODY = `Settings values that still hold the value Ion ships are marked ${ION_DEFAULT_LABEL}. A launch \
+const NOTICE_BODY = `Settings values that still hold the value ion ships are marked ${ION_DEFAULT_LABEL}. A launch \
 policy extension may choose another value for them at launch; nothing stored changes. Choose \
 Keep on a field in Settings to make its value yours.`;
 
@@ -94,7 +94,7 @@ export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
           the title's line, so the notice is as high with an error as without. */}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
-          <div className="shrink-0 font-semibold">Ion now marks its own defaults</div>
+          <div className="shrink-0 font-semibold">ion now marks its own defaults</div>
           {error && <FullText lines={1} className="text-rose-400" text={error} />}
         </div>
         <div className="mt-1">
@@ -109,7 +109,7 @@ export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
   );
 }
 
-/** The one-time notice that Ion recorded which launch defaults still hold its shipped values.
+/** The one-time notice that ion recorded which launch defaults still hold its shipped values.
  *  Shown only when a registered advisor may replace them; Dismiss records that it was shown. */
 export function IonDefaultsNotice() {
   const features = useLaunchPolicyFeatures();
@@ -125,7 +125,7 @@ export function IonDefaultsNotice() {
       await dismissDefaultsNotice(setDefaults);
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Ion could not update defaults. Try again."));
+      setError(formatError(e, "ion could not update defaults. Try again."));
     } finally {
       setBusy(false);
     }
@@ -133,7 +133,7 @@ export function IonDefaultsNotice() {
   return <IonDefaultsNoticeView busy={busy} error={error} onDismiss={dismiss} />;
 }
 
-/** A field's Ion-default mark with Keep, or Use Ion default, confirmed inline since it
+/** A field's ion-default mark with Keep, or Use ion default, confirmed inline since it
  *  replaces the value. */
 export function IonDefaultControlView({ state, confirming, busy, error, disabled, onKeep, onAsk, onConfirm, onCancel }: {
   state: IonDefaultState;
@@ -184,9 +184,9 @@ export function IonDefaultControlView({ state, confirming, busy, error, disabled
   );
 }
 
-/** A Settings launch default's Ion-default mark, with Keep (one click: the value does not
- *  change) or Use Ion default (confirmed inline, since it replaces the value). Shown only when
- *  a registered advisor may replace Ion defaults. `onValue` receives a restored value. */
+/** A Settings launch default's ion-default mark, with Keep (one click: the value does not
+ *  change) or Use ion default (confirmed inline, since it replaces the value). Shown only when
+ *  a registered advisor may replace ion defaults. `onValue` receives a restored value. */
 export function IonDefaultControl({ field, value, disabled, onValue }: {
   field: string;
   value: number | null;
@@ -211,7 +211,7 @@ export function IonDefaultControl({ field, value, disabled, onValue }: {
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Ion could not update defaults. Try again."));
+      setError(formatError(e, "ion could not update defaults. Try again."));
     } finally {
       useAppStore.getState().setIonDefaultBusy(false);
       setBusy(false);

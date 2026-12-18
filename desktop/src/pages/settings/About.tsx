@@ -1,11 +1,11 @@
 import type { JSX } from "react";
 import { SectionCard } from "./SectionCard";
 
-/** Ion's version and what it is built with. */
+/** ion's version and what it is built with. */
 export function About({ version, engine }: { version: string | undefined; engine: "mlx" | "llamacpp" | undefined }): JSX.Element {
   return (
     <SectionCard title="About">
-      <div className="text-sm mb-1">Ion {version ?? ""}</div>
+      <div className="text-sm mb-1">ion {version ?? ""}</div>
       <div className="text-[11px] text-zinc-500">
         Built with Tauri 2 · Rust · React 19{engine && ` · ${engine === "llamacpp" ? "llama.cpp" : "MLX"}`}
       </div>

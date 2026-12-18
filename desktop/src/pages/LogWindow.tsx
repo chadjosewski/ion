@@ -104,7 +104,7 @@ export function LogWindow() {
     };
   }, [appendLog, clearLogs, applyServerState, applyServerExit, setServerConfig]);
 
-  // The sign-in task's server logs to its own file, as on Home: it is shown while Ion recognises
+  // The sign-in task's server logs to its own file, as on Home: it is shown while ion recognises
   // that server, or while the port poll reports the auto-start job's server.
   const [signIn, setSignIn] = useState<SignInServer | null>(null);
   const [status, setStatus] = useState<ServerStatus | null>(null);

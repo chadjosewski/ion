@@ -9,10 +9,10 @@ import type {
 
 /** Where a value came from, as the Rust side words it (Provenance::label). */
 export const PROVENANCE_LABEL: Record<Provenance, string> = {
-  ion: "Ion",
+  ion: "ion",
   launch: "this launch",
   settings: "Settings",
-  ion_default: "Ion default",
+  ion_default: "ion default",
   recommended: "Recommended flags",
   extension: "launch policy extension",
   extra_args_settings: "Extra arguments in Settings",
@@ -23,7 +23,7 @@ export const PROVENANCE_LABEL: Record<Provenance, string> = {
 };
 
 const LAUNCH_FIELDS = ["model_path", "host", "port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
-/** The launch fields an action may set, as Ion's decision validation allows them; Settings has no port. */
+/** The launch fields an action may set, as ion's decision validation allows them; Settings has no port. */
 const PATCH_FIELDS = ["port", "ctx_size", "n_gpu_layers", "threads", "extra_args"];
 const EXTENSION_PREFIX = "extensions/";
 const SETTINGS_PREFIX = "settings/";

@@ -114,9 +114,9 @@ const saveHandler = section("const writePreset", "const handleSetDefault");
   assert.deepEqual(updates, [["p1", "coding-32k"]]);
   assert.deepEqual(order, ["reload", "proceed"]);
 }
-// While Ion's own server runs, the switch candidate's check is shown beside the running launch.
+// While ion's own server runs, the switch candidate's check is shown beside the running launch.
 assert.match(card, /const restartShown = cardConfig !== null && target === "managed" && check !== null && restartDiff\(server\.launch, check\.launch\) !== null;/,
-  "the restart preview is built only for a card that edits a configuration (a selected row, or the running row) while Ion's own server runs (how Fit check shows it is checked as rendered in tests/panel-bounds.test.tsx)");
+  "the restart preview is built only for a card that edits a configuration (a selected row, or the running row) while ion's own server runs (how Fit check shows it is checked as rendered in tests/panel-bounds.test.tsx)");
 // While a server Home can switch from runs, the top card's check is a replacing check: a preview
 // of a switch. It marks no Options field as an error and blocks no save, because a save's own check
 // counts no server as replaced; its findings still show, in the neutral tone. A Start's or a save's
@@ -128,7 +128,7 @@ assert.deepEqual(optionsGate(null, switchRefusal, false), { tone: "error", block
 assert.deepEqual(optionsGate(refusal("Start"), switchRefusal, true), { tone: "error", blocksSave: false }, "a Start's own refusal outranks the preview");
 assert.deepEqual(optionsGate(null, { ...switchRefusal, transient: true }, false), { tone: "note", blocksSave: true });
 assert.deepEqual(optionsGate(null, null, false), { tone: "note", blocksSave: false });
-// The top card's own selection, executed: Ion's own server or the recognised sign-in server is
+// The top card's own selection, executed: ion's own server or the recognised sign-in server is
 // a switch target; any other running server, or none, is not, so its refusal marks and blocks.
 const gateSection = section("const target = switchTarget", "const currentConfirmation");
 for (const [owner, startDecision, expected] of [
@@ -167,7 +167,7 @@ for (const mode of ["success", "failure", "newer-edit"]) {
       async getSettings() { return { ctx_size: 8192 }; },
       async updateSettings(value, dropMarkers) {
         assert.equal(value.ctx_size, 4096);
-        assert.deepEqual(dropMarkers, ["ctx_size"], "an action's Settings patch drops its fields' Ion-default record");
+        assert.deepEqual(dropMarkers, ["ctx_size"], "an action's Settings patch drops its fields' ion-default record");
         order.push("settings");
         if (mode === "failure") throw new Error("write failed");
         if (mode === "newer-edit") currentRef.current = { ...pinned, port: 9000 };

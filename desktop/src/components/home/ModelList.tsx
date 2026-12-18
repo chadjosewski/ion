@@ -187,7 +187,7 @@ export interface Renaming {
 
 /** The setup problem the list shows once above its rows. With a provider: the text shared by
  *  every setup problem among the rows and the top card, null when they differ or there is none.
- *  In free Ion, where rows run no checks: the top card's. */
+ *  In free ion, where rows run no checks: the top card's. */
 export function setupBanner(views: RowView[], top: RowView | null, checksLaunches: boolean): string | null {
   if (!checksLaunches) return top?.kind === "setup" && top.text ? top.text : null;
   const setups = [...views, ...(top ? [top] : [])].filter((view) => view.kind === "setup");
@@ -599,7 +599,7 @@ export function ModelList(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirming, shownRow]);
 
-  // Free Ion runs no row checks: rows show size only.
+  // Free ion runs no row checks: rows show size only.
   const revision = queue.revision();
   const now = Date.now();
   const views: Record<string, RowView> = {};

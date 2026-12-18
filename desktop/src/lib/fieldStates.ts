@@ -3,15 +3,15 @@ import { PROVENANCE_LABEL } from "./launchPolicy";
 
 /** How a launch field's value came about, as the desktop words it. A user value keeps its
  *  provenance label (PROVENANCE_LABEL); these are the other states. */
-export const ION_DEFAULT_LABEL = "Ion default";
+export const ION_DEFAULT_LABEL = "ion default";
 export const CHOSEN_LABEL = "Chosen by a launch policy extension";
 export const ENGINE_SELECTED = "Engine-selected at startup";
 
-/** The longest reason a proposal may give, as Ion checks it. */
+/** The longest reason a proposal may give, as ion checks it. */
 const MAX_REASON = 300;
 
 /** `reason` as one line of at most 300 characters: line breaks and other control characters
- *  become spaces. Ion already refuses longer or multi-line reasons; this keeps the page safe
+ *  become spaces. ion already refuses longer or multi-line reasons; this keeps the page safe
  *  against an older or foreign answer. */
 export function reasonLine(reason: string): string {
   const hidden = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
@@ -36,25 +36,25 @@ export function proposalHints(applied: AppliedProposal[] | undefined): Record<st
   return hints;
 }
 
-/** Ion-default marks, Keep and the notice appear only when a registered advisor may replace
- *  Ion defaults. Without one, Ion keeps its record silently: launches are unchanged. */
+/** ion-default marks, Keep and the notice appear only when a registered advisor may replace
+ *  ion defaults. Without one, ion keeps its record silently: launches are unchanged. */
 export function showsIonDefaults(features: LaunchPolicyFeatures | null | undefined): boolean {
   return features?.replaces_ion_defaults === true;
 }
 
-/** Whether to show the one-time notice that Ion recorded its defaults. */
+/** Whether to show the one-time notice that ion recorded its defaults. */
 export function showsDefaultsNotice(defaults: IonDefaults | null | undefined,
   features: LaunchPolicyFeatures | null | undefined): boolean {
   return showsIonDefaults(features) && defaults?.notice === true;
 }
 
 export type IonDefaultState =
-  /** The field holds Ion's shipped value: Keep makes it the user's. */
+  /** The field holds ion's shipped value: Keep makes it the user's. */
   | { kind: "ion_default"; value: number }
-  /** The field holds the user's value: Use Ion default restores the shipped one. */
+  /** The field holds the user's value: Use ion default restores the shipped one. */
   | { kind: "user"; shipped: number };
 
-/** A Settings launch default's Ion-default state, for its value as the form shows it; null
+/** A Settings launch default's ion-default state, for its value as the form shows it; null
  *  when nothing is shown: no advisor may replace defaults, or the field has none here. */
 export function ionDefaultState(field: string, value: number | null | undefined,
   defaults: IonDefaults | null | undefined,
@@ -70,14 +70,14 @@ export function ionDefaultState(field: string, value: number | null | undefined,
 /** The note under a launch form's blank fields. */
 export function blankFieldsNote(base: string, features: LaunchPolicyFeatures | null | undefined): string {
   return showsIonDefaults(features)
-    ? `${base} A launch policy extension may choose a value in place of an Ion default.`
+    ? `${base} A launch policy extension may choose a value in place of an ion default.`
     : base;
 }
 
 /** What a restart would change: the argument groups whose words differ between the running
  *  launch and the one a check with the running server replaced would start, each shown as
  *  "<source>: <words>". Groups are compared by their words alone, since the engine sees only
- *  those: the same words from another source (a kept Ion default now from Settings) are the
+ *  those: the same words from another source (a kept ion default now from Settings) are the
  *  same launch. Null when either record is unknown. */
 export function restartDiff(running: LaunchRecord | null | undefined, preview: LaunchRecord | null | undefined):
   { same: boolean; added: string[]; removed: string[] } | null {

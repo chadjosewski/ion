@@ -16,7 +16,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::process::Child;
 
-/// Identity read from the owned engine child while Ion retains it.
+/// Identity read from the owned engine child while ion retains it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EngineProcess {
@@ -52,7 +52,7 @@ impl EngineProcess {
     }
 }
 
-/// What Ion could establish when it stopped owning the operation.
+/// What ion could establish when it stopped owning the operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LaunchEnd {
@@ -75,9 +75,9 @@ pub trait LaunchLifecycle: Provider {
 }
 
 /// State for one launch. Calls for the same guard occur in order. If attach
-/// runs past its deadline, Ion stops the engine and delivers the terminal
+/// runs past its deadline, ion stops the engine and delivers the terminal
 /// outcome when the outstanding callback returns. Finalization must be brief.
-/// Callbacks run on extension threads. Ion bounds its waits and leaves the
+/// Callbacks run on extension threads. ion bounds its waits and leaves the
 /// provider busy while a timed-out callback or finalizer is outstanding.
 /// If the host process is terminated, callbacks may never finish. Durable
 /// external state must have its own recovery path.
@@ -96,7 +96,7 @@ pub trait PreparedStart: Send + Sync + 'static {
     fn ready(&self, _process: EngineProcess, _deadline: Instant) -> bool {
         true
     }
-    /// Called after every participant has prepared, before Ion attempts to
+    /// Called after every participant has prepared, before ion attempts to
     /// create the process. A refusal ends this attempt before spawn.
     fn before_spawn(&self, _deadline: Instant) -> Result<(), Decision> {
         Ok(())
@@ -273,7 +273,7 @@ impl Guards {
                         terminal.store(true, Ordering::Release);
                         let _ = sent.send(());
                     })
-                    .map_err(|_| Decision::refuse("Ion could not prepare a launch extension."))?;
+                    .map_err(|_| Decision::refuse("ion could not prepare a launch extension."))?;
                 let inner = p.prepare(&view, deadline.into_std())?;
                 let guard = Guard {
                     #[cfg(windows)]
@@ -458,7 +458,7 @@ pub(crate) async fn start(ext: &Extensions, admitted: Admitted) -> Result<Engine
 }
 
 /// Receive the child even if Stop arrives during native containment. Once
-/// Ion owns it, cancellation can interrupt an attachment and safely reap it.
+/// ion owns it, cancellation can interrupt an attachment and safely reap it.
 pub(crate) async fn spawn_prepared(
     mut admitted: Admitted,
     mut stop: Option<&mut tokio::sync::watch::Receiver<bool>>,

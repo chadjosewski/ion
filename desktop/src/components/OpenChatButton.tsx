@@ -24,7 +24,7 @@ export function opensInIon(url: string): boolean {
   return host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
-/** The chat URL when the endpoint has one Ion will not open, else null. */
+/** The chat URL when the endpoint has one ion will not open, else null. */
 function remoteChatUrl(endpoint: string): string | null {
   try {
     const url = chatUrl(endpoint);
@@ -52,8 +52,8 @@ export function OpenChatButton({ endpoint, className, engine: given, onError }: 
   if (remote) {
     // At most three lines beside the running server's buttons; whole on focus.
     return (
-      <FullText lines={3} text={`Ion opens the chat page only on a loopback address. Open ${remote} in your browser.`} className="max-w-sm text-xs text-zinc-400">
-        Ion opens the chat page only on a loopback address. Open <span className="font-mono text-zinc-200 select-text">{remote}</span> in your browser.
+      <FullText lines={3} text={`ion opens the chat page only on a loopback address. Open ${remote} in your browser.`} className="max-w-sm text-xs text-zinc-400">
+        ion opens the chat page only on a loopback address. Open <span className="font-mono text-zinc-200 select-text">{remote}</span> in your browser.
       </FullText>
     );
   }

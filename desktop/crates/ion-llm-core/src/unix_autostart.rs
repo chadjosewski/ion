@@ -1,4 +1,4 @@
-//! Native per-user services launch Ion by preset ID. Engine configuration is
+//! Native per-user services launch ion by preset ID. Engine configuration is
 //! resolved by the common launcher at every start, never embedded in a service.
 use serde::{Deserialize, Serialize};
 
@@ -90,7 +90,7 @@ fn xml(value: &str) -> IonResult<String> {
         .replace('\'', "&apos;"))
 }
 
-/// True when the unit text asks systemd to restart the service itself. Ion's
+/// True when the unit text asks systemd to restart the service itself. ion's
 /// launcher owns restarts now; only v0.1.0-era units carry this.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn native_restart_in_unit(definition: &str) -> bool {
@@ -126,7 +126,7 @@ fn previous_definitions(
 fn definition(platform: Platform, executable: &str, preset: &str) -> IonResult<String> {
     if !executable.starts_with('/') || !crate::launcher::valid_preset_id(preset) {
         return Err(IonError::validation(
-            "Auto-start requires an absolute Ion executable path and a valid preset ID. Check the Ion installation and default preset, then retry.".into(),
+            "Auto-start requires an absolute ion executable path and a valid preset ID. Check the ion installation and default preset, then retry.".into(),
         ));
     }
     match platform {
@@ -245,7 +245,7 @@ fn launchd_matches(text: &str, service_path: &str, binding: &Binding) -> bool {
 /// package applies to every user service and which stays listed even when
 /// masked. The user cannot write here, so these cannot change what the owned
 /// unit runs. A drop-in anywhere else (~/.config, /run/user, a transient
-/// one) is a change Ion did not make.
+/// one) is a change ion did not make.
 const VENDOR_DROP_IN_DIRS: [&str; 3] = [
     "/etc/systemd/user/",
     "/usr/local/lib/systemd/user/",
@@ -283,7 +283,7 @@ mod runtime {
     static STAGING_ID: AtomicU64 = AtomicU64::new(1);
     const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
     const MAX_CONFIG: u64 = 1024 * 1024;
-    const LEGACY: &str = "an existing service has no matching Ion ownership record or was changed externally. Preserve it, inspect it with the native service manager, and remove the old service explicitly before installing this version";
+    const LEGACY: &str = "an existing service has no matching ion ownership record or was changed externally. Preserve it, inspect it with the native service manager, and remove the old service explicitly before installing this version";
 
     fn platform() -> Platform {
         if cfg!(target_os = "linux") {
@@ -301,7 +301,7 @@ mod runtime {
     }
     /// The OS service definition, outside the data root: read-only lookups
     /// reachable from status, serving and model_usage; writes only on install
-    /// and uninstall; not Ion's folders. T3.6 never calls them, and the
+    /// and uninstall; not ion's folders. T3.6 never calls them, and the
     /// harness redirects HOME/XDG_CONFIG_HOME.
     fn service_path() -> IonResult<PathBuf> {
         #[cfg(target_os = "linux")]
@@ -379,7 +379,7 @@ mod runtime {
     fn binding_bytes(binding: &Binding) -> IonResult<Vec<u8>> {
         serde_json::to_vec_pretty(binding)
             .map_err(|error| IonError::internal(format!(
-                "Cannot serialize the service binding for autostart-unix.json: {error}. Reopen Ion and retry."
+                "Cannot serialize the service binding for autostart-unix.json: {error}. Reopen ion and retry."
             )))
     }
 
@@ -412,7 +412,7 @@ mod runtime {
     ) -> IonResult<T> {
         tokio::task::spawn_blocking(work).await.map_err(|_| {
             IonError::internal(
-                "The service file operation stopped unexpectedly. Reopen Ion and retry.".into(),
+                "The service file operation stopped unexpectedly. Reopen ion and retry.".into(),
             )
         })?
     }
@@ -749,7 +749,7 @@ mod runtime {
         if let Err(error) = write_new(&binding, bytes) {
             if let Err(rollback) = remove_service(service, definition) {
                 return Err(IonError::internal(format!(
-                    "Could not publish the service binding {}: {error} Could not roll back the service definition {}: {rollback} Before retrying installation, remove the file only if you can verify it still matches Ion's original service definition. Leave the file in place if it changed or you cannot verify it.",
+                    "Could not publish the service binding {}: {error} Could not roll back the service definition {}: {rollback} Before retrying installation, remove the file only if you can verify it still matches ion's original service definition. Leave the file in place if it changed or you cannot verify it.",
                     binding.display(), service.display()
                 )));
             }
@@ -993,18 +993,18 @@ mod runtime {
             });
         }
         let executable = std::env::current_exe()
-            .map_err(|error| IonError::io(Path::new("Ion executable"), error))?;
+            .map_err(|error| IonError::io(Path::new("ion executable"), error))?;
         let executable = executable
             .to_str()
             .ok_or_else(|| IonError::validation(format!(
-                "Ion's executable path {} is not valid UTF-8. Move Ion to a path with a valid UTF-8 name and retry.", executable.display()
+                "ion's executable path {} is not valid UTF-8. Move ion to a path with a valid UTF-8 name and retry.", executable.display()
             )))?
             .to_owned();
         if !Path::new(&executable).is_absolute()
             || !Path::new(&executable).is_file()
             || executable.contains("/.mount_")
         {
-            return Err(IonError::validation("Install Ion at a persistent native path before enabling auto-start. Auto-start cannot use a temporary AppImage mount.".into()));
+            return Err(IonError::validation("Install ion at a persistent native path before enabling auto-start. Auto-start cannot use a temporary AppImage mount.".into()));
         }
         let binding = Binding {
             version: 1,
@@ -1056,7 +1056,7 @@ mod runtime {
             let (dir, root) = crate::paths::root_tests::temp_root("root-unix-binding");
             let state = AppState::with_data_root(crate::Extensions::none(), root);
             assert_eq!(bound_preset_id(&state.data_root).unwrap(), None);
-            let executable = "/opt/Ion/ion-llm".to_owned();
+            let executable = "/opt/ion/ion-llm".to_owned();
             let binding = Binding {
                 version: 1,
                 platform: platform(),
@@ -1094,7 +1094,7 @@ mod runtime {
 
         #[test]
         fn the_status_carries_the_bound_preset_id_beside_its_name() {
-            let executable = "/opt/Ion/ion-llm".to_owned();
+            let executable = "/opt/ion/ion-llm".to_owned();
             let binding = Binding {
                 version: 1,
                 platform: platform(),
@@ -1119,7 +1119,7 @@ mod runtime {
             let state = AppState::with_data_root(crate::Extensions::none(), root);
             let root = &state.data_root;
             assert!(!native_restarts(root));
-            let executable = "/opt/Ion/ion-llm".to_owned();
+            let executable = "/opt/ion/ion-llm".to_owned();
             let path = binding_path(root).unwrap();
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let current = definition(platform(), &executable, "preset-1").unwrap();
@@ -1194,7 +1194,7 @@ mod runtime {
                 "already exists",
                 "fixture.service",
                 "binding.json",
-                "remove the file only if you can verify it still matches Ion's original service definition",
+                "remove the file only if you can verify it still matches ion's original service definition",
                 "Leave the file in place if it changed or you cannot verify it",
             ] {
                 assert!(message.contains(text), "{message}");
@@ -1385,7 +1385,7 @@ mod tests {
     }
 
     fn binding(platform: Platform) -> Binding {
-        let executable = "/opt/Ion/ion-llm".to_owned();
+        let executable = "/opt/ion/ion-llm".to_owned();
         let preset_id = "preset-1".to_owned();
         Binding {
             version: 1,
@@ -1400,19 +1400,19 @@ mod tests {
     }
     #[test]
     fn native_definitions_launch_only_ion_and_preset_id() {
-        let linux = definition(Platform::Linux, "/opt/Ion/ion-llm", "a$b%p").unwrap();
-        assert!(linux.contains("ExecStart=/opt/Ion/ion-llm --serve-preset \"a$$b%%p\""));
+        let linux = definition(Platform::Linux, "/opt/ion/ion-llm", "a$b%p").unwrap();
+        assert!(linux.contains("ExecStart=/opt/ion/ion-llm --serve-preset \"a$$b%%p\""));
         assert!(linux.contains("KillMode=control-group"));
         assert!(linux.contains("TimeoutStopSec=5"));
         assert!(!linux.contains("ExecStartPre="));
         assert!(!linux.contains("--model"));
         let mac = definition(
             Platform::Macos,
-            "/Applications/Ion & Tools.app/Contents/MacOS/ion-llm",
+            "/Applications/ion & Tools.app/Contents/MacOS/ion-llm",
             "x<&\"'",
         )
         .unwrap();
-        assert!(mac.contains("Ion &amp; Tools.app"));
+        assert!(mac.contains("ion &amp; Tools.app"));
         assert!(mac.contains("x&lt;&amp;&quot;&apos;"));
         assert!(mac.contains("<key>AbandonProcessGroup</key><false/>"));
         assert!(mac.contains("<key>KeepAlive</key><false/>"));
@@ -1457,7 +1457,7 @@ mod tests {
     fn older_and_v010_units_validate_but_edits_do_not() {
         let mut saved = binding(Platform::Linux);
         for definition in
-            previous_definitions(Platform::Linux, "/opt/Ion/ion-llm", "preset-1").unwrap()
+            previous_definitions(Platform::Linux, "/opt/ion/ion-llm", "preset-1").unwrap()
         {
             saved.definition = definition.clone();
             assert!(saved.validate(Platform::Linux, 501).is_ok());
@@ -1476,7 +1476,7 @@ mod tests {
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
             "<plist version=\"1.0\"><dict>\n",
             "<key>Label</key><string>com.ion-llm.app</string>\n",
-            "<key>ProgramArguments</key><array><string>/opt/Ion/ion-llm</string>",
+            "<key>ProgramArguments</key><array><string>/opt/ion/ion-llm</string>",
             "<string>--serve-preset</string><string>preset-1</string></array>\n",
             "<key>RunAtLoad</key><true/>\n",
             "<key>KeepAlive</key><false/>\n",
@@ -1497,7 +1497,7 @@ mod tests {
             assert!(saved.validate(Platform::Macos, 502).is_err());
             assert!(saved.validate(Platform::Linux, 501).is_err());
             for (original, replacement) in [
-                ("/opt/Ion/ion-llm", "/opt/Other/ion-llm"),
+                ("/opt/ion/ion-llm", "/opt/Other/ion-llm"),
                 ("preset-1", "preset-2"),
                 (
                     "<key>KeepAlive</key><false/>",
@@ -1559,7 +1559,7 @@ mod tests {
     #[test]
     fn launchd_ownership_requires_exact_program_path_and_argument_block() {
         let saved = binding(Platform::Macos);
-        let text = "gui/501/com.ion-llm.app = {\npath = /Users/test/Library/LaunchAgents/com.ion-llm.app.plist\nprogram = /opt/Ion/ion-llm\narguments = {\n/opt/Ion/ion-llm\n--serve-preset\npreset-1\n}\nstate = running\npid = 123\n}\n";
+        let text = "gui/501/com.ion-llm.app = {\npath = /Users/test/Library/LaunchAgents/com.ion-llm.app.plist\nprogram = /opt/ion/ion-llm\narguments = {\n/opt/ion/ion-llm\n--serve-preset\npreset-1\n}\nstate = running\npid = 123\n}\n";
         let path = "/Users/test/Library/LaunchAgents/com.ion-llm.app.plist";
         assert!(launchd_matches(text, path, &saved));
         assert!(!launchd_matches(
@@ -1568,7 +1568,7 @@ mod tests {
             &saved
         ));
         assert!(!launchd_matches(
-            &text.replace("program = /opt/Ion/ion-llm", "program = /bin/other"),
+            &text.replace("program = /opt/ion/ion-llm", "program = /bin/other"),
             path,
             &saved
         ));
@@ -1578,7 +1578,7 @@ mod tests {
             &saved
         ));
         assert!(!launchd_matches(
-            &format!("{text}program = /opt/Ion/ion-llm\n"),
+            &format!("{text}program = /opt/ion/ion-llm\n"),
             path,
             &saved
         ));

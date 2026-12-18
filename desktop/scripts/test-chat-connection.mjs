@@ -40,7 +40,7 @@ assert.equal(mlxConnectionState(stopped, null).target, null);
 assert.match(mlxConnectionState(stopped, null).message, /Choose a model on Home and start the server\./);
 assert.match(mlxConnectionState({ ...ready, config: null }, response).message, /Check the host and port in Home(?:'|’)s Options\./);
 for (const file of ["../src/lib/chatConnection.ts", "../src/components/MlxChatConnection.tsx"]) {
-  assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /Server page|Models page|Presets page|Dashboard/, `${file} names only pages Ion has`);
+  assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /Server page|Models page|Presets page|Dashboard/, `${file} names only pages ion has`);
 }
 assert.match(readFileSync(new URL("../src/components/MlxChatConnection.tsx", import.meta.url), "utf8"), /Check the running server on Home, then refresh these details\./);
 assert.equal(mlxConnectionState({ ...stopped, config }, { ...response, running: false }).target, null, "old config and failed poll are not an active connection");
@@ -71,7 +71,7 @@ assert.match(readyHtml, /Model ID/);
 assert.match(readyHtml, /value="http:\/\/127\.0\.0\.1:8080\/v1"/);
 assert.match(readyHtml, /readOnly=""/);
 assert.match(readyHtml, /aria-label="Copy Model ID"/);
-assert.match(readyHtml, /model Ion used to start this server/);
+assert.match(readyHtml, /model ion used to start this server/);
 assert.match(readyHtml, /placeholder such as/);
 for (const phase of ["starting", "stopping"]) {
   const html = render(mlxConnectionState({ ...ready, phase }, response), "stale-model");

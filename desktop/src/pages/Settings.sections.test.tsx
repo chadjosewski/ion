@@ -138,7 +138,7 @@ it("holds a long extra-arguments problem and a resplit to their lines in Server 
   expect(block).not.toBeNull();
   const warning = block.querySelector<HTMLElement>("[data-full-text]")!;
   expect(warning.title).toBe("Start reads this saved value differently now. It passes: [--alias] [a b] "
-    + "Split at whitespace alone, as Ion used to, they were: [--alias] ['a] [b] Edit them if the old words are what you meant.");
+    + "Split at whitespace alone, as ion used to, they were: [--alias] ['a] [b] Edit them if the old words are what you meant.");
 });
 
 it("holds an MLX saved value's resplit warning to its lines in Server defaults", async () => {

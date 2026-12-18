@@ -136,7 +136,7 @@ pub async fn get_policy_stop(state: AppState) -> IonResult<Option<PolicyStopStat
             read_at(&path).map_err(|_| IonError::internal(format!("Cannot read the policy stop record at {}. Inspect the file before acknowledging the stop in Settings.", path.display())))
         }))
         .await.map_err(|_| IonError::internal("Reading the policy stop record timed out. Check the data folder and refresh Settings.".into()))?
-        .map_err(|_| IonError::internal("Reading the policy stop record stopped. Refresh Settings or restart Ion.".into()))??;
+        .map_err(|_| IonError::internal("Reading the policy stop record stopped. Refresh Settings or restart ion.".into()))??;
     let Some(stop) = stop else { return Ok(None) };
     let want_grammar = state.extensions.wants_grammar();
     let deadline = Instant::now() + super::server::PREPARE_TIMEOUT;
@@ -367,7 +367,7 @@ pub(crate) async fn invoke_ext(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LaunchPolicyFeatures {
     /// A registered advisor declares a surface version whose proposals may
-    /// replace Ion defaults: the desktop then marks them, offers Keep and
+    /// replace ion defaults: the desktop then marks them, offers Keep and
     /// shows the one-time notice.
     pub replaces_ion_defaults: bool,
     /// A registered provider checks launches, or one failed registration so
@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn the_autostart_fingerprint_counts_an_ion_default_as_settings() {
         // The stop was recorded for a Settings context; the same value later
-        // read as an Ion default is the same launch.
+        // read as an ion default is the same launch.
         let stop = stopped_launch();
         let none = ExtensionValues::new();
         let mut resolved = crate::engine::launch::test_resolved();

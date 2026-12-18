@@ -42,7 +42,7 @@ const MODEL_LIST_LIMIT: usize = 64 * 1024;
 /// How long to wait after SIGTERM (and again after a force-kill) for the child to exit.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 
-/// Upper bound for the stop while Ion exits: both grace periods plus slack.
+/// Upper bound for the stop while ion exits: both grace periods plus slack.
 pub const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
 
 /// Large models can take many minutes to load from disk.
@@ -61,7 +61,7 @@ const COMPLETION_BACKOFF: [Duration; 3] = [
 /// (slow name lookups, unroutable addresses).
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const BIND_GUARD_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bounds resolving a launch, and Ion's key check of the final command.
+/// Bounds resolving a launch, and ion's key check of the final command.
 // Allow the 15-second help probe to finish and report its own outcome,
 // with bounded headroom for path resolution and command preparation.
 pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -122,7 +122,7 @@ pub struct LogEvent {
     pub id: Option<u64>,
     pub stream: String, // "stdout" | "stderr"
     pub message: String,
-    /// The line's place in Ion's log, from 1: the log buffer numbers each line as it records it,
+    /// The line's place in ion's log, from 1: the log buffer numbers each line as it records it,
     /// so windows order and deduplicate lines by it. A clear does not reuse numbers. 0 until recorded.
     pub seq: u64,
     /// The server the line belongs to: the id its start took before the
@@ -149,18 +149,18 @@ pub struct ServerStatus {
     pub running: bool,
     pub endpoint: String,
     pub model_id: Option<String>,
-    /// Ion's auto-start job, when it is the server answering.
+    /// ion's auto-start job, when it is the server answering.
     pub autostart: Option<AutostartServer>,
 }
 
 /// HTTP probe — returns whether the endpoint responds to /v1/models.
-/// Works regardless of whether Ion manages the process.
+/// Works regardless of whether ion manages the process.
 pub async fn check_server_status(
     state: AppState,
     host: String,
     port: u16,
 ) -> IonResult<ServerStatus> {
-    // Ion's own server is not the auto-start job: skip the lookup.
+    // ion's own server is not the auto-start job: skip the lookup.
     let managed = state.server.lock().await.snapshot();
     probe_server(
         &state.data_root,
@@ -172,7 +172,7 @@ pub async fn check_server_status(
     .await
 }
 
-/// A local credential belongs only to the endpoint Ion is managing. Merely
+/// A local credential belongs only to the endpoint ion is managing. Merely
 /// asking whether another endpoint is running must not disclose that key.
 pub(crate) fn managed_probe_matches(managed: &ServerState, host: &str, port: u16) -> bool {
     matches!(managed.phase, ServerPhase::Starting | ServerPhase::Ready)
@@ -183,7 +183,7 @@ pub(crate) fn managed_probe_matches(managed: &ServerState, host: &str, port: u16
 }
 
 /// The probe behind `check_server_status`. `find_autostart` looks up whether
-/// Ion's auto-start job is the server answering.
+/// ion's auto-start job is the server answering.
 pub(crate) async fn probe_server(
     root: &DataRoot,
     host: String,
@@ -335,11 +335,11 @@ async fn probe_server_public_with_model(
     }
     let client = builder.build().map_err(|e| {
         IonError::internal(format!(
-            "Cannot prepare the server status probe: {e}. Restart Ion and try again."
+            "Cannot prepare the server status probe: {e}. Restart ion and try again."
         ))
     })?;
 
-    // Ion's auto-start engine always requires the key, so an unauthenticated
+    // ion's auto-start engine always requires the key, so an unauthenticated
     // model list only adds an "Invalid API Key" warning to its log at every
     // poll. Its public /health answers first; once socket ownership proves the
     // job, the model list is not requested.
@@ -473,7 +473,7 @@ fn mlx_model_id_from_bytes(
     Ok(matches.then(|| configured.to_string()))
 }
 
-/// Lifecycle of the server Ion manages. The UI calls this on mount to
+/// Lifecycle of the server ion manages. The UI calls this on mount to
 /// resync, then follows the `server://*` events.
 pub async fn get_server_state(state: AppState) -> IonResult<ServerState> {
     Ok(state.server.lock().await.snapshot())
@@ -501,7 +501,7 @@ pub async fn start_server(
     }))
     .await
     .map_err(|_| IonError::upstream("Bind admission timed out while checking configuration or credentials. Check their paths and try again.".into(), true))?
-    .map_err(|e| IonError::internal(format!("Bind admission stopped: {e}. Restart Ion and try again.")))??;
+    .map_err(|e| IonError::internal(format!("Bind admission stopped: {e}. Restart ion and try again.")))??;
     if decision == crate::net::GuardDecision::ConfirmNonloopback {
         return Ok(StartStatus::ConfirmNonloopback);
     }
@@ -537,7 +537,7 @@ pub async fn start_server(
     .map_err(|_| IonError::upstream(PREPARE_TIMED_OUT.into(), true))?
     .map_err(|e| {
         IonError::internal(format!(
-            "Engine preparation stopped: {e}. Restart Ion and try again."
+            "Engine preparation stopped: {e}. Restart ion and try again."
         ))
     })?;
     let resolved = Arc::new(resolved?);
@@ -634,10 +634,10 @@ pub async fn start_server(
 
     // Capture streams for background readers.
     let stdout = child.stdout.take().ok_or_else(|| {
-        IonError::internal("Cannot capture engine output. Restart Ion and try again.".into())
+        IonError::internal("Cannot capture engine output. Restart ion and try again.".into())
     })?;
     let stderr = child.stderr.take().ok_or_else(|| {
-        IonError::internal("Cannot capture engine error output. Restart Ion and try again.".into())
+        IonError::internal("Cannot capture engine error output. Restart ion and try again.".into())
     })?;
     slot.record_start(id);
     let pid = child.id();
@@ -752,7 +752,7 @@ async fn last_used_failure(
     ))
 }
 
-/// Stops server `id` for the first stop its watches ask for, or that Ion
+/// Stops server `id` for the first stop its watches ask for, or that ion
 /// makes because one of them failed. Waiting holds no lock.
 fn spawn_watch_stop(sink: Arc<dyn EventSink>, state: AppState, id: u64, mut watches: WatchSet) {
     tokio::spawn(async move {
@@ -770,7 +770,7 @@ fn spawn_watch_stop(sink: Arc<dyn EventSink>, state: AppState, id: u64, mut watc
 }
 
 /// What starting `config` would decide, without starting anything: the same
-/// checks a start runs except Ion's key check, with no token built, no slot
+/// checks a start runs except ion's key check, with no token built, no slot
 /// lock taken and no port probed. This computer's launch policy applies with
 /// providers or without, but not to a save: its refusals never block saving,
 /// and only a `blocks_save` refusal may stop one. With no advisors and no
@@ -788,7 +788,7 @@ pub(crate) async fn check_config(
 }
 
 /// `check_config`, also returning what the desktop shows beside the
-/// decision: the proposals Ion applied and the launch record the
+/// decision: the proposals ion applied and the launch record the
 /// admission providers decided on, when the check got that far.
 fn requires_placement_resolution(config: &ServerConfig, purpose: Purpose) -> bool {
     purpose != Purpose::Save
@@ -851,7 +851,7 @@ pub(crate) async fn check_config_detailed(
     .map_err(|_| IonError::upstream(PREPARE_TIMED_OUT.into(), true))?
     .map_err(|e| {
         IonError::internal(format!(
-            "Engine preparation stopped: {e}. Restart Ion and try again."
+            "Engine preparation stopped: {e}. Restart ion and try again."
         ))
     })?;
     let request = Request {
@@ -902,12 +902,12 @@ pub(crate) fn save_gate(
 }
 
 /// A launch check as the desktop shows it: the decision, flattened so that
-/// a client reading only the decision keeps working, then what Ion applied.
+/// a client reading only the decision keeps working, then what ion applied.
 #[derive(Debug, Serialize)]
 pub struct LaunchCheck {
     #[serde(flatten)]
     pub decision: Decision,
-    /// The advisors' proposals Ion applied, in launch order; Ion fills
+    /// The advisors' proposals ion applied, in launch order; ion fills
     /// this list, not a provider.
     pub(crate) applied: Vec<pipeline::ShownProposal>,
     /// The launch the admission providers decided on, secrets redacted;
@@ -926,8 +926,8 @@ impl From<pipeline::Checked> for LaunchCheck {
     }
 }
 
-/// The server a switch replaces: Ion's own slot server first, then the
-/// sign-in task's engine Ion recognises.
+/// The server a switch replaces: ion's own slot server first, then the
+/// sign-in task's engine ion recognises.
 pub(crate) fn replacement(
     own: Option<ReplacedServer>,
     signed_in: Option<&sign_in::SignInEngine>,
@@ -935,12 +935,12 @@ pub(crate) fn replacement(
     own.or_else(|| signed_in.map(sign_in::SignInEngine::replaced))
 }
 
-/// `check_launch` on `slot`'s server: Ion's setup checks first, whose
+/// `check_launch` on `slot`'s server: ion's setup checks first, whose
 /// refusal ends the check before any provider is asked. With
 /// `replacing_current` set, the running server counts as the one the launch
-/// replaces, which is what a restart would decide: Ion's own server, or,
-/// with an empty slot, the sign-in task's server when Ion recognises it,
-/// whose address the setup checks then skip. A sign-in server Ion cannot
+/// replaces, which is what a restart would decide: ion's own server, or,
+/// with an empty slot, the sign-in task's server when ion recognises it,
+/// whose address the setup checks then skip. A sign-in server ion cannot
 /// read is no switch target. It only reads; nothing starts or stops.
 pub(crate) async fn check_launch_in(
     ext: &crate::launch_policy::Extensions,
@@ -1007,8 +1007,8 @@ pub struct SignInServer {
     pub since: String,
 }
 
-/// The sign-in task's server Ion recognises, or null: always null while
-/// Ion's own server is in its slot, and on Linux and macOS.
+/// The sign-in task's server ion recognises, or null: always null while
+/// ion's own server is in its slot, and on Linux and macOS.
 pub async fn sign_in_server(state: AppState) -> IonResult<Option<SignInServer>> {
     sign_in_server_in(&state.server, &state.sign_in).await
 }
@@ -1033,7 +1033,7 @@ pub(crate) async fn sign_in_server_in(
 
 /// Stops the sign-in task's server: ends the task by the existing Stop task
 /// path, then waits up to 10 s for its engine to exit and its port to be
-/// free. Refused while Ion's own server is in its slot.
+/// free. Refused while ion's own server is in its slot.
 pub async fn stop_sign_in_server(state: AppState) -> IonResult<()> {
     stop_sign_in_server_in(&state.server, &state.sign_in, |sign_in| {
         sign_in::stop(&state.data_root, sign_in)
@@ -1055,7 +1055,7 @@ where
 {
     if slot.lock().await.current.is_some() {
         return Err(IonError::conflict(
-            "Ion's own server is running. Stop it with Stop instead.".into(),
+            "ion's own server is running. Stop it with Stop instead.".into(),
         ));
     }
     stop(sign_in).await
@@ -1193,7 +1193,7 @@ pub(crate) async fn launch_recheck_by(
 
 /// Whether the desktop should check an unchanged launch again: ask this
 /// while a launch form is open, every few seconds while `poll` is true and
-/// once more when the Ion window regains focus, and check again when `key`
+/// once more when the ion window regains focus, and check again when `key`
 /// changes. Changes nothing; a slow provider answer never makes that
 /// provider busy for launches.
 pub async fn launch_recheck(state: AppState) -> IonResult<LaunchRecheck> {
@@ -1271,7 +1271,7 @@ async fn stop_with(sink: &dyn EventSink, state: &AppState, request: StopRequest)
 
     let message = format!(
         "the server process{} did not exit within {} s of being force-killed. It may be \
-         stuck in the GPU driver; Ion keeps it marked as stopping and will not start \
+         stuck in the GPU driver; ion keeps it marked as stopping and will not start \
          another server until it exits.",
         ticket
             .pid
@@ -1295,7 +1295,7 @@ async fn stop_with(sink: &dyn EventSink, state: &AppState, request: StopRequest)
     Err(IonError::conflict(message))
 }
 
-/// Sends `server://stopping` with the slot's state, then Ion's log line: the
+/// Sends `server://stopping` with the slot's state, then ion's log line: the
 /// stop's error once it has given up, else "stopping server".
 fn emit_stopping(sink: &dyn EventSink, log: &LogBuffer, slot: &ServerSlot) {
     let state = slot.snapshot();
@@ -1367,7 +1367,7 @@ fn spawn_exit_watcher(
 
 /// Records how a server ended, then runs `announce`, which ends its watches
 /// and releases `stop_with`. The records must come first: on quit,
-/// `stop_on_exit` returns once `exited` flips and Ion then drops its log
+/// `stop_on_exit` returns once `exited` flips and ion then drops its log
 /// guard, which discards any record written after that.
 fn record_server_exit(
     id: u64,
@@ -1400,12 +1400,12 @@ fn record_server_exit(
     announce();
 }
 
-/// Ion's log lines for an exit: how it ended, then who stopped it when a stop reason is recorded.
+/// ion's log lines for an exit: how it ended, then who stopped it when a stop reason is recorded.
 fn exit_lines(exit: &ExitEvent) -> Vec<String> {
     let mut lines = vec![format!("server process {}", exit.message)];
     if let Some(reason) = &exit.stop_reason {
         lines.push(if reason.source.as_deref() == Some("ion") {
-            format!("stopped by Ion: {}", reason.headline)
+            format!("stopped by ion: {}", reason.headline)
         } else {
             format!("stopped by a launch policy extension: {}", reason.headline)
         });
@@ -1451,7 +1451,7 @@ fn readiness_failure_event(end: &ReadyEnd, id: u64, slot: &ServerSlot) -> Option
     }
     let message = match end {
         ReadyEnd::GaveUp => "Readiness checks gave up before the server became ready. Check the server log and Doctor for engine or model errors, then stop and start the server to retry.",
-        ReadyEnd::ClientUnavailable => "Readiness checks could not initialize the HTTP client. Stop the server, restart Ion and try again; if this repeats, check Doctor and the server log.",
+        ReadyEnd::ClientUnavailable => "Readiness checks could not initialize the HTTP client. Stop the server, restart ion and try again; if this repeats, check Doctor and the server log.",
         _ => return None,
     };
     Some(server_log::ion_event(id, message))
@@ -1570,7 +1570,7 @@ where
 
 /// Readiness probe: wait until the engine is ready, the server is no longer
 /// starting (stopping or gone), or we give up. An engine whose `/health`
-/// answers 503 is stopped with an Ion reason.
+/// answers 503 is stopped with an ion reason.
 fn spawn_readiness_probe(sink: Arc<dyn EventSink>, state: AppState, id: u64, config: ServerConfig) {
     tokio::spawn(async move {
         let slot = state.server.clone();
@@ -1728,7 +1728,7 @@ pub(crate) enum BindProbe {
 /// is `Free`, otherwise the last error counts. A lookup error, or a lookup
 /// with no address, is `NotHere`; a lookup timeout is `Unknown`.
 /// The socket is bound but never listens: a listening socket on a LAN address
-/// can make the macOS firewall ask whether Ion may accept connections.
+/// can make the macOS firewall ask whether ion may accept connections.
 pub(crate) async fn bind_probe(host: &str, port: u16) -> BindProbe {
     let lookup = tokio::net::lookup_host((bare_host(host), port));
     let addrs = match tokio::time::timeout(PORT_PROBE_TIMEOUT, lookup).await {
@@ -1765,14 +1765,14 @@ fn bind_only(addr: SocketAddr) -> io::Result<()> {
 }
 
 fn port_in_use_message(host: &str, port: u16) -> String {
-    // The holder is unknown, so name Ion's own auto-start only as one possibility.
+    // The holder is unknown, so name ion's own auto-start only as one possibility.
     let own = if cfg!(target_os = "linux") {
-        " If it is Ion's own auto-start unit (ion-llm.service), stop it in Settings. \
+        " If it is ion's own auto-start unit (ion-llm.service), stop it in Settings. \
          For the Linux-AMD TUI service, run: systemctl --user stop llama-server.service"
     } else if cfg!(target_os = "macos") {
-        " If it is Ion's own auto-start LaunchAgent (com.ion-llm.app), stop it in Settings."
+        " If it is ion's own auto-start LaunchAgent (com.ion-llm.app), stop it in Settings."
     } else if cfg!(windows) {
-        " If it is Ion's own auto-start task, stop it in Settings."
+        " If it is ion's own auto-start task, stop it in Settings."
     } else {
         ""
     };
@@ -1925,7 +1925,7 @@ fn engine_start_error(program: &std::path::Path, error: std::io::Error) -> IonEr
             program.display()
         ), true),
         _ => IonError::internal(format!(
-            "Could not supervise the engine at {}: {error}. Follow any cleanup guidance above, then restart Ion and check the engine in Doctor.",
+            "Could not supervise the engine at {}: {error}. Follow any cleanup guidance above, then restart ion and check the engine in Doctor.",
             program.display()
         )),
     }
@@ -2370,7 +2370,7 @@ mod tests {
         let event = readiness_failure_event(&end, 7, &slot).expect("client failure must be logged");
         assert_eq!(event.id, Some(7));
         assert!(event.message.starts_with("[ion] ") && event.message.contains("HTTP client"));
-        assert!(event.message.contains("restart Ion"));
+        assert!(event.message.contains("restart ion"));
         assert!(!event.message.contains("gave up"));
     }
 
@@ -2961,7 +2961,7 @@ mod tests {
             exit_lines(&exit(Some(ion))),
             [
                 "server process exited with code 0",
-                "stopped by Ion: The engine cannot serve."
+                "stopped by ion: The engine cannot serve."
             ]
         );
         let provider = StopReason {
@@ -3021,7 +3021,7 @@ mod tests {
             "{msg}"
         );
         if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
-            assert!(msg.contains("If it is Ion's own auto-start"), "{msg}");
+            assert!(msg.contains("If it is ion's own auto-start"), "{msg}");
             assert!(msg.contains("stop it in Settings."), "{msg}");
         }
         if cfg!(target_os = "linux") {
@@ -3178,7 +3178,7 @@ mod tests {
         let config = slot.lock().await.current.as_ref().unwrap().config.clone();
         let ext = crate::launch_policy::Extensions::none().without_machine_policy();
         for replacing in [true, false] {
-            // Ion's own server holds 8080, so the port is not probed.
+            // ion's own server holds 8080, so the port is not probed.
             let check = check_launch_in(
                 &ext,
                 &root,
@@ -3190,7 +3190,7 @@ mod tests {
             )
             .await
             .unwrap();
-            // With no provider nothing is resolved: free Ion shows nothing new.
+            // With no provider nothing is resolved: free ion shows nothing new.
             assert_eq!(
                 serde_json::to_value(&check).unwrap(),
                 serde_json::json!({"outcome": "admit", "transient": false, "blocks_save": false, "headline": "", "findings": [], "actions": [], "working": [], "applied": []})
@@ -3544,7 +3544,7 @@ mod tests {
         sign_in::SignIn::known(None)
     }
 
-    // Free Ion admits once the setup checks pass and resolves no engine, so these
+    // Free ion admits once the setup checks pass and resolves no engine, so these
     // checks read no Settings and need no engine program on the test machine.
     #[tokio::test]
     async fn a_replacing_check_with_an_empty_slot_skips_only_the_sign_in_engines_address() {
@@ -3603,7 +3603,7 @@ mod tests {
         assert_eq!(
             setup_limit(&unknown),
             Some(limit),
-            "a holder Ion does not recognise stays a setup problem"
+            "a holder ion does not recognise stays a setup problem"
         );
         let unreadable = check_launch_in(
             &ext,
@@ -3619,7 +3619,7 @@ mod tests {
         assert_eq!(
             setup_limit(&unreadable),
             Some(limit),
-            "a sign-in server Ion cannot read is no switch target"
+            "a sign-in server ion cannot read is no switch target"
         );
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let elsewhere = check_launch_in(
@@ -3638,7 +3638,7 @@ mod tests {
             Some(limit),
             "another program's port still is"
         );
-        // Ion's own server is on 8080: a switch stops that server, not the sign-in engine.
+        // ion's own server is on 8080: a switch stops that server, not the sign-in engine.
         let (own, _kill, _exited) = running_slot();
         let beside_own = check_launch_in(
             &ext,
@@ -3654,7 +3654,7 @@ mod tests {
         assert_eq!(
             setup_limit(&beside_own),
             Some(limit),
-            "with Ion's own server in its slot, the sign-in engine's port stays a setup problem"
+            "with ion's own server in its slot, the sign-in engine's port stays a setup problem"
         );
         // 127.0.0.2 is a loopback address on Windows and Linux; macOS has only 127.0.0.1 unless configured.
         #[cfg(not(target_os = "macos"))]
@@ -3706,14 +3706,14 @@ mod tests {
         assert_eq!(
             sign_in_server_in(&own, &signed_in(8080)).await.unwrap(),
             None,
-            "always null while Ion's own server is in its slot"
+            "always null while ion's own server is in its slot"
         );
         let refused = stop_sign_in_server_in(&own, &signed_in(8080), no_stop)
             .await
             .unwrap_err();
         assert_eq!(
             refused.detail(),
-            "Ion's own server is running. Stop it with Stop instead."
+            "ion's own server is running. Stop it with Stop instead."
         );
         let stopped = std::cell::Cell::new(false);
         stop_sign_in_server_in(&empty, &signed_in(8080), |_| {
@@ -3760,7 +3760,7 @@ mod tests {
         assert_eq!(
             ids(replacement(own, Some(&engine))),
             Some((7, Some(4242), None)),
-            "Ion's own slot server is the one a switch replaces"
+            "ion's own slot server is the one a switch replaces"
         );
     }
 
@@ -3790,7 +3790,7 @@ mod tests {
         );
         assert!(
             !read.load(std::sync::atomic::Ordering::SeqCst),
-            "free Ion reads no engine revision"
+            "free ion reads no engine revision"
         );
         let ext = none.with_admission(Arc::new(RecheckPolicy));
         let at = |engine: &'static str| {
@@ -3902,7 +3902,7 @@ mod tests {
     }
 
     /// Why servers are forked on one long-lived thread: the death signal
-    /// fires as soon as the forking thread exits, while Ion is still alive.
+    /// fires as soon as the forking thread exits, while ion is still alive.
     #[cfg(target_os = "linux")]
     #[test]
     fn death_signal_fires_when_the_forking_thread_exits() {

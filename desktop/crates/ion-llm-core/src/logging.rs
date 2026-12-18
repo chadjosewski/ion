@@ -86,10 +86,10 @@ fn with_sinks<T>(
     action: impl FnOnce(&mut Sinks) -> io::Result<T>,
 ) -> io::Result<T> {
     let _held = ThreadGuard::enter(&SINK_HELD)
-        .ok_or_else(|| io::Error::other("Ion log sink already held"))?;
+        .ok_or_else(|| io::Error::other("ion log sink already held"))?;
     let mut sinks = sinks
         .lock()
-        .map_err(|_| io::Error::other("Ion log sink unavailable"))?;
+        .map_err(|_| io::Error::other("ion log sink unavailable"))?;
     action(&mut sinks)
 }
 
@@ -104,10 +104,10 @@ static STATE: OnceLock<LogState> = OnceLock::new();
 pub(crate) fn init(opts: LogOptions) -> IonResult<LogGuard> {
     let _init = INIT
         .lock()
-        .map_err(|_| IonError::internal("Could not initialize Ion logging.".into()))?;
+        .map_err(|_| IonError::internal("Could not initialize ion logging.".into()))?;
     if STATE.get().is_some() {
         return Err(IonError::conflict(
-            "Ion logging is already initialized.".into(),
+            "ion logging is already initialized.".into(),
         ));
     }
 
@@ -124,7 +124,7 @@ pub(crate) fn init(opts: LogOptions) -> IonResult<LogGuard> {
         *sinks = Sinks::new(&opts.dir, stdout);
         Ok(())
     })
-    .map_err(|_| IonError::internal("Could not initialize Ion logging.".into()))?;
+    .map_err(|_| IonError::internal("Could not initialize ion logging.".into()))?;
     let _ = STATE.set(LogState {
         dir: opts.dir,
         sinks: sinks.clone(),
@@ -239,7 +239,7 @@ enum Fields {
     Refusal {
         stage: RefusalStage,
         /// Whether the decision names one launch policy extension as its
-        /// source: it came from that extension, or Ion made it about that
+        /// source: it came from that extension, or ion made it about that
         /// extension's answer. Never which one. Registration and
         /// machine-policy refusals name none.
         extension: bool,
@@ -366,7 +366,7 @@ pub(crate) fn launch_arguments(
     });
 }
 
-/// The Ion check that refused a launch.
+/// The ion check that refused a launch.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RefusalStage {
@@ -376,9 +376,9 @@ pub(crate) enum RefusalStage {
     MachinePolicy,
     /// The policy-stop record latches this launch.
     PolicyStop,
-    /// Admission refused the launch, including proposals Ion cannot apply.
+    /// Admission refused the launch, including proposals ion cannot apply.
     Admission,
-    /// The final command failed Ion's key check.
+    /// The final command failed ion's key check.
     KeyCheck,
     /// A lifecycle provider refused while the engine was prepared or
     /// started.
@@ -632,13 +632,13 @@ impl Sinks {
 
 fn open_daily_appender(dir: &Path, day: NaiveDate) -> io::Result<Box<dyn Write + Send>> {
     // The appender creates files with the default mode and has no option for
-    // one, so Ion creates the day's file owner-only before the appender opens
-    // it. Ion first prunes to the slots the appender would leave (oldest
+    // one, so ion creates the day's file owner-only before the appender opens
+    // it. ion first prunes to the slots the appender would leave (oldest
     // dates first, as for a panic record), and the appender then allows one
     // more file, so it prunes nothing and retention is unchanged. Its own
     // midnight rollover still creates the next file with the default mode;
-    // Ion reopens on the UTC day change it observes, which tightens that file
-    // before Ion's next write, so only a write racing midnight lands there.
+    // ion reopens on the UTC day change it observes, which tightens that file
+    // before ion's next write, so only a write racing midnight lands there.
     #[cfg(unix)]
     let created = create_private_daily(dir, &daily_path(dir, day));
     #[cfg(not(unix))]
@@ -652,10 +652,10 @@ fn open_daily_appender(dir: &Path, day: NaiveDate) -> io::Result<Box<dyn Write +
         .filename_suffix("jsonl")
         .max_log_files(MAX_LOG_FILES + usize::from(created))
         .build(dir)
-        .map_err(|_| io::Error::other("Cannot open the Ion log file"))?;
-    // Also tightens the day's file if Ion could not create it first (a
+        .map_err(|_| io::Error::other("Cannot open the ion log file"))?;
+    // Also tightens the day's file if ion could not create it first (a
     // missing folder the appender created) and earlier days' logs that an
-    // older Ion left readable.
+    // older ion left readable.
     #[cfg(unix)]
     tighten_daily_logs(dir);
     Ok(Box::new(appender))
@@ -694,7 +694,7 @@ fn create_private_daily(dir: &Path, path: &Path) -> bool {
     }
 }
 
-/// Make one of Ion's regular log files owner-only, through a handle that
+/// Make one of ion's regular log files owner-only, through a handle that
 /// never follows a link. Best effort: logging never fails over a mode.
 #[cfg(unix)]
 pub(crate) fn tighten_log(path: &Path) {
@@ -784,7 +784,7 @@ struct PanicRecord(Record);
 
 impl PanicRecord {
     fn general(location: Option<(&str, u32, u32)>) -> Self {
-        Self::new("Ion panicked.", panic_location(location), None)
+        Self::new("ion panicked.", panic_location(location), None)
     }
 
     fn new(
@@ -880,7 +880,7 @@ fn append_panic_with<F: PanicFile>(
     let mut line = record
         .0
         .json(now)
-        .map_err(|_| io::Error::other("Cannot serialize Ion panic record"))?;
+        .map_err(|_| io::Error::other("Cannot serialize ion panic record"))?;
     line.push('\n');
     let line = line.as_bytes();
     with_sinks(&state.sinks, |sinks| {
@@ -958,7 +958,7 @@ fn reserve_panic_slot(
     for (index, entry) in fs::read_dir(dir)?.enumerate() {
         if index == MAX_DIRECTORY_ENTRIES {
             return Err(io::Error::other(
-                "Too many entries in the Ion log directory",
+                "Too many entries in the ion log directory",
             ));
         }
         let entry = entry?;
@@ -989,7 +989,7 @@ fn open_panic_target(path: &Path, create: bool) -> io::Result<fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        // Ion's logs are owner-only, as its settings and presets.
+        // ion's logs are owner-only, as its settings and presets.
         options.mode(0o600);
     }
     #[cfg(windows)]
@@ -1001,7 +1001,7 @@ fn open_panic_target(path: &Path, create: bool) -> io::Result<fs::File> {
     let file = options.open(path)?;
     if !regular_panic_file(&file.metadata()?) {
         return Err(io::Error::other(
-            "Ion panic log target is not a regular file",
+            "ion panic log target is not a regular file",
         ));
     }
     Ok(file)

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import * as errors from "../src/lib/errorText";
 
-const fallback = "Ion could not complete this action. Try again.";
+const fallback = "ion could not complete this action. Try again.";
 const envelope = {
   error: { code: "conflict", message: "Choose another port, then try again.", retryable: true },
 };

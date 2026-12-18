@@ -49,7 +49,7 @@ static ACCESS: Mutex<()> = Mutex::new(());
 fn windows_error(operation: &str, code: u32) -> IonError {
     // Never include file content, SID, token, or arguments in an error.
     IonError::internal(format!(
-        "{operation} failed (Windows error {code}). Check Windows permissions and reopen Ion."
+        "{operation} failed (Windows error {code}). Check Windows permissions and reopen ion."
     ))
 }
 
@@ -76,7 +76,7 @@ fn unusable_key(reason: &str) -> IonError {
 
 fn access_lock() -> IonResult<std::sync::MutexGuard<'static, ()>> {
     ACCESS.lock().map_err(|_| {
-        IonError::internal("The credential lock is unavailable. Reopen Ion and retry.".into())
+        IonError::internal("The credential lock is unavailable. Reopen ion and retry.".into())
     })
 }
 
@@ -120,12 +120,12 @@ impl CurrentUser {
         };
         if sized != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
             return Err(IonError::internal(
-                "Cannot determine the current-user token size. Reopen Ion in a valid Windows session.".into(),
+                "Cannot determine the current-user token size. Reopen ion in a valid Windows session.".into(),
             ));
         }
         if bytes < size_of::<TOKEN_USER>() as u32 || bytes > 64 * 1024 {
             return Err(IonError::internal(
-                "Windows returned an unexpected current-user token size. Reopen Ion and retry."
+                "Windows returned an unexpected current-user token size. Reopen ion and retry."
                     .into(),
             ));
         }
@@ -144,7 +144,7 @@ impl CurrentUser {
         }
         let sid = unsafe { (*(storage.as_ptr().cast::<TOKEN_USER>())).User.Sid };
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
-            return Err(IonError::internal("Windows returned an invalid current-user SID. Reopen Ion in a valid Windows session.".into()));
+            return Err(IonError::internal("Windows returned an invalid current-user SID. Reopen ion in a valid Windows session.".into()));
         }
         Ok(Self {
             _storage: storage,
@@ -164,13 +164,13 @@ impl CurrentUser {
         }
         if length == 256 {
             return Err(IonError::internal(
-                "Windows returned an unexpected current-user SID length. Reopen Ion and retry."
+                "Windows returned an unexpected current-user SID length. Reopen ion and retry."
                     .into(),
             ));
         }
         String::from_utf16(unsafe { std::slice::from_raw_parts(raw, length) }).map_err(|_| {
             IonError::internal(
-                "Windows returned an invalid current-user SID encoding. Reopen Ion and retry."
+                "Windows returned an invalid current-user SID encoding. Reopen ion and retry."
                     .into(),
             )
         })
@@ -530,7 +530,7 @@ fn random_key() -> IonResult<Secret<64>> {
     };
     if status < 0 {
         return Err(IonError::internal(
-            "The Windows cryptographic random generator failed to create a value for engine.key. Reopen Ion and retry.".into(),
+            "The Windows cryptographic random generator failed to create a value for engine.key. Reopen ion and retry.".into(),
         ));
     }
     let mut encoded = Secret([0u8; 64]);

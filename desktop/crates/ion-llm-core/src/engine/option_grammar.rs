@@ -1,6 +1,6 @@
 //! A llama-server's option grammar, read from its `--help`: every option's
 //! names, negated forms included, how many values follow it and the
-//! environment variable llama.cpp also reads it from. Ion checks launch
+//! environment variable llama.cpp also reads it from. ion checks launch
 //! arguments against it, e.g. for the engine key of a server that listens
 //! beyond loopback.
 

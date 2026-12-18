@@ -129,7 +129,7 @@ fn inputs(
         ));
     }
     model.ok_or_else(|| {
-        invalid("requires an explicit GGUF model. Select a local GGUF model in Ion.")
+        invalid("requires an explicit GGUF model. Select a local GGUF model in ion.")
     })
 }
 
@@ -199,7 +199,7 @@ pub(crate) async fn validate(
         true,
     ))?
     .map_err(|_| IonError::internal(
-        "N CPU MoE model metadata check stopped. Retry the launch or restart Ion.".into(),
+        "N CPU MoE model metadata check stopped. Retry the launch or restart ion.".into(),
     ))??;
     if layers > 512 {
         return Err(invalid("requires a model with at most 512 layers. Select a compatible GGUF or leave N CPU MoE unset."));

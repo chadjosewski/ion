@@ -40,7 +40,7 @@ export function mlxConnectionState(server: ServerState, status: ServerStatus | n
         : phase === "stopping"
           ? "The server is stopping. Start it again before connecting a client."
           : external
-            ? "A server outside Ion is responding. Confirm its connection and authentication settings with the app that started it."
+            ? "A server outside ion is responding. Confirm its connection and authentication settings with the app that started it."
             : "Choose an OpenAI-compatible provider in your chat client and use these connection details.";
   return { phase, target, message, unavailable, external };
 }

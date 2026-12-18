@@ -1,4 +1,4 @@
-// The Ion-default IPC wrappers send the commands and arguments the Rust side takes.
+// The ion-default IPC wrappers send the commands and arguments the Rust side takes.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -43,4 +43,4 @@ assert.deepEqual(calls, [
   { command: "use_ion_default", args: { field: "ctx_size" } },
   { command: "dismiss_defaults_notice", args: undefined },
 ]);
-console.log("Ion default checks passed");
+console.log("ion default checks passed");

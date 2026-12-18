@@ -24,7 +24,7 @@ function useExtraArgsCheck(text: string) {
         if (current) setResult({ text, check });
       })
       .catch((e) => {
-        if (current) setResult({ text, error: formatError(e, "Ion checks these arguments at Start.") });
+        if (current) setResult({ text, error: formatError(e, "ion checks these arguments at Start.") });
       });
     return () => {
       current = false;
@@ -57,7 +57,7 @@ interface Props {
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
  *  asks the backend what it would refuse (an unclosed quote, JSON outside
- *  single quotes, a flag Ion sets) and says why under it. A saved value is
+ *  single quotes, a flag ion sets) and says why under it. A saved value is
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
@@ -107,11 +107,11 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
   );
 }
 
-/** Both splits of a value Start reads otherwise than Ion used to. `clamp`: the whole warning held to
+/** Both splits of a value Start reads otherwise than ion used to. `clamp`: the whole warning held to
  *  one line, the chips inline, its whole text (each word bracketed) on focus. */
 function ResplitWarning({ subject, resplit, clamp }: { subject: string; resplit: Resplit; clamp: boolean }) {
   const lead = `Start reads ${subject} differently now. It passes:`;
-  const middle = "Split at whitespace alone, as Ion used to, they were:";
+  const middle = "Split at whitespace alone, as ion used to, they were:";
   const close = "Edit them if the old words are what you meant.";
   const box = "text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5";
   if (clamp) {

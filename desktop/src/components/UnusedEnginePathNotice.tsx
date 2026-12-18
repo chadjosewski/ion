@@ -38,11 +38,11 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
     <div className="text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2" role="status">
       {/* Two paths of any length: held to two lines, the whole sentence on focus. */}
       <FullText lines={2} className="wrap-anywhere"
-        text={`The settings file holds the engine path ${stored}, which is not in use: the paths file sets ${inEffect ?? "none, so Ion detects the binary"}.`}>
+        text={`The settings file holds the engine path ${stored}, which is not in use: the paths file sets ${inEffect ?? "none, so ion detects the binary"}.`}>
         The settings file holds the engine path <span className="mono">{stored}</span>, which is not in use:
         the paths file sets {inEffect
           ? <span className="mono">{inEffect}</span>
-          : "none, so Ion detects the binary"}.
+          : "none, so ion detects the binary"}.
       </FullText>
       {confirmingForget ? (
         <div className="mt-2 text-orange-300">

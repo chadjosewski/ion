@@ -2,7 +2,7 @@
 members = ["src-tauri", "crates/ion-llm-core", "crates/ion-llm-daemon"]
 resolver = "2"
 
-# Ion's one version (SDD-02 FR-16). Every package takes it with
+# ion's one version (SDD-02 FR-16). Every package takes it with
 # `version.workspace = true`; tauri.conf.json has no version, so the bundles
 # read the ion-llm package's; desktop/package.json must match it, which
 # scripts/check-versions.mjs checks in CI and against the release tag.

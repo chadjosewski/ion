@@ -118,7 +118,7 @@ assert.match(read("../src/components/ExtensionControls.tsx"), /function NumberCo
 const flavor = (extra = {}) => ({ key: "flavor", label: "Flavor", help: "", kind: { type: "choice", options: [{ value: "plain", label: "Plain" }, { value: "bold", label: "Bold" }] }, default: null, restart: "needs_restart", provenance: null, ...extra });
 const badgeGroups = (extra) => [{ extension_id: "example.policy", problem: null, controls: [flavor(extra)] }];
 const bold = { "example.policy": { flavor: "bold" } };
-assert.equal(badgeLabel([], bold), null, "free Ion shows no badge");
+assert.equal(badgeLabel([], bold), null, "free ion shows no badge");
 assert.equal(badgeLabel(badgeGroups({}), bold), null, "a choice without the flag is no badge");
 assert.equal(badgeLabel(badgeGroups({ badge: true }), bold), "Bold");
 assert.equal(badgeLabel(badgeGroups({ badge: true, default: "plain" }), {}), "Plain", "unset shows the default's label");

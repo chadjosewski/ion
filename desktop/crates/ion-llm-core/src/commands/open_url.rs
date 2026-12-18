@@ -1,4 +1,4 @@
-//! The one way Ion opens a page outside its window (SDD-02 FR-6, FR-33):
+//! The one way ion opens a page outside its window (SDD-02 FR-6, FR-33):
 //! the system browser, for `https://huggingface.co/` pages and `http://`
 //! addresses on this computer. Every other URL is refused before anything
 //! runs, and no shell interprets the URL. Show in folder opens the folder
@@ -15,7 +15,7 @@ use reqwest::Url;
 use crate::state::AppState;
 use crate::{IonError, IonResult};
 
-/// `raw` as the URL Ion opens, or a validation error. The parsed URL's own
+/// `raw` as the URL ion opens, or a validation error. The parsed URL's own
 /// serialization is what gets opened, so the checked form is the launched
 /// form: https with the host exactly `huggingface.co` on its default port,
 /// or http to `127.0.0.0/8`, `[::1]` or `localhost` on any port. Neither may
@@ -23,7 +23,7 @@ use crate::{IonError, IonResult};
 pub fn allowed_external_url(raw: &str) -> IonResult<Url> {
     let refused = || {
         IonError::validation(
-            "Ion opens only https://huggingface.co/ pages and http:// addresses on this \
+            "ion opens only https://huggingface.co/ pages and http:// addresses on this \
              computer (127.0.0.1, [::1] or localhost). Open other addresses in your browser \
              yourself."
                 .into(),
@@ -64,7 +64,7 @@ pub async fn open_external_url(url: String) -> IonResult<()> {
 
 fn open_failed(url: &str, why: impl std::fmt::Display) -> IonError {
     IonError::dependency(format!(
-        "Ion could not open {url} in the default browser ({why}). Check that a default \
+        "ion could not open {url} in the default browser ({why}). Check that a default \
          browser is set, or open the address in your browser yourself."
     ))
 }
@@ -78,7 +78,7 @@ fn open_failed(url: &str, why: impl std::fmt::Display) -> IonError {
 pub(crate) fn model_folder(models_dir: &Path, path: &Path) -> IonResult<PathBuf> {
     let refused = || {
         IonError::validation(format!(
-            "Ion shows only folders inside the models folder, and {} is not in it. Choose a \
+            "ion shows only folders inside the models folder, and {} is not in it. Choose a \
              model from the model list.",
             path.display()
         ))
@@ -121,7 +121,7 @@ pub async fn open_model_folder(state: AppState, path: String) -> IonResult<()> {
         let folder = shell_path(model_folder(&models, Path::new(&path))?);
         os::open(folder.as_os_str()).map_err(|why| {
             IonError::dependency(format!(
-                "Ion could not open the folder {} ({why}). Open it in your file manager yourself.",
+                "ion could not open the folder {} ({why}). Open it in your file manager yourself.",
                 folder.display()
             ))
         })

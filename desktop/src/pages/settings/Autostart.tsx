@@ -49,7 +49,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
   const help = agent && agent.kind !== "unsupported" && (
     <>
       {agent.kind === "scheduledtask" ? "Task Scheduler" : agent.kind === "systemd" ? "systemd" : "launchd"} runs
-      the saved preset without an Ion window. Service state does not establish model readiness.
+      the saved preset without an ion window. Service state does not establish model readiness.
       Remove stops the owned service and disables future sign-in starts.
     </>
   );
@@ -156,7 +156,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
           )}
           {agent.conflict && (
             <div className={`${ORANGE_NOTE} mb-2`}>
-              <FullText lines={2} text={`${agent.conflict}${!agent.installed && pendingInstall ? " Click Confirm install to install Ion's unit anyway." : ""}`} />
+              <FullText lines={2} text={`${agent.conflict}${!agent.installed && pendingInstall ? " Click Confirm install to install ion's unit anyway." : ""}`} />
             </div>
           )}
           <PolicyStopNotice
@@ -244,12 +244,12 @@ function failedRunNote(code: number): string {
     return `A launch policy stopped the last auto-start run (exit code ${code}). Auto-start refuses that launch, at sign-in too, until you acknowledge the stop or change the preset; Fit check on Home shows what the policy allows.`;
   }
   if (code === EXIT_REFUSED) {
-    return `A launch policy refused the last auto-start run before it started (exit code ${code}). Sign-in launches are refused the same way while the policy refuses this preset or a policy stop stands; Fit check on Home shows what the policy allows, and Ion's log records why.`;
+    return `A launch policy refused the last auto-start run before it started (exit code ${code}). Sign-in launches are refused the same way while the policy refuses this preset or a policy stop stands; Fit check on Home shows what the policy allows, and ion's log records why.`;
   }
-  return `The last auto-start run failed (exit code ${code}) and the server stays stopped until your next sign-in. Ion's log records why.`;
+  return `The last auto-start run failed (exit code ${code}) and the server stays stopped until your next sign-in. ion's log records why.`;
 }
 
-/** Why Ion's unit waits, and for how long; `marked` sets the journalctl command in mono. */
+/** Why ion's unit waits, and for how long; `marked` sets the journalctl command in mono. */
 function waitNote(agent: AutostartStatus, unit: UnitState, marked: true): JSX.Element;
 function waitNote(agent: AutostartStatus, unit: UnitState, marked?: false): string;
 function waitNote(agent: AutostartStatus, unit: UnitState, marked = false): string | JSX.Element {
@@ -264,13 +264,13 @@ function waitNote(agent: AutostartStatus, unit: UnitState, marked = false): stri
   return <>{why} {wait} See <span className="mono">{command}</span>.</>;
 }
 
-/** Ion's unit waits for llama-server and the model: in ExecStartPre, or for its next start
+/** ion's unit waits for llama-server and the model: in ExecStartPre, or for its next start
  *  after one that ended before llama-server ran, e.g. one that gave up on them. */
 function waitsForFiles(unit: UnitState): boolean {
   return unit.sub_state === "start-pre" || (unit.sub_state === "auto-restart" && !unit.main_started);
 }
 
-/** Ion's unit failed before llama-server ran: its last start gave up waiting for llama-server
+/** ion's unit failed before llama-server ran: its last start gave up waiting for llama-server
  *  and the model. */
 function gaveUpOnFiles(unit: UnitState): boolean {
   return unit.active_state === "failed" && startGaveUp(unit);

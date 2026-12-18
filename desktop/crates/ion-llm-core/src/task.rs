@@ -96,7 +96,7 @@ pub(crate) fn xml(executable: &str, preset_id: &str, sid: &str) -> IonResult<Str
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Ion per-user model server</Description></RegistrationInfo>
+  <RegistrationInfo><Description>ion per-user model server</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -195,7 +195,7 @@ pub(crate) enum BindingChange {
 
 /// The rule `install_binding` applies before it writes. Install creates a
 /// missing task; a re-bind (`must_exist`) never does, because a binding file
-/// can outlive its task. An unowned task, and Ion's own while it is queued
+/// can outlive its task. An unowned task, and ion's own while it is queued
 /// (2) or running (4), are never changed.
 pub(crate) fn binding_change(
     exists: bool,
@@ -211,7 +211,7 @@ pub(crate) fn binding_change(
         });
     }
     if !owned {
-        return Err(IonError::conflict("Windows auto-start: a task with Ion's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
+        return Err(IonError::conflict("Windows auto-start: a task with ion's name exists without a matching ownership record; inspect it in Task Scheduler first.".into()));
     }
     if matches!(state, 2 | 4) {
         return Err(IonError::conflict("Windows auto-start: the auto-start server is running. Choose Stop task in Settings first.".into()));
@@ -289,7 +289,7 @@ pub(crate) mod windows {
     }
 
     fn run_timed(tool: &str, args: &[&str], timeout: Duration) -> IonResult<Output> {
-        let executable = crate::process::system32(tool).map_err(|_| IonError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart Ion.".into()))?;
+        let executable = crate::process::system32(tool).map_err(|_| IonError::dependency("Cannot resolve Windows System32 tools. Check the Windows installation and restart ion.".into()))?;
         let mut command = Command::new(&executable);
         command.args(args);
         crate::commands::system::run_with_timeout(&mut command, timeout)
@@ -461,7 +461,7 @@ $state=[int]$task.State; $enginePids=$null;
         Ok(read_binding(root)?.map(|binding| (binding.preset_id, binding.exe_path)))
     }
 
-    /// The process of the one running instance of Ion's own task: the
+    /// The process of the one running instance of ion's own task: the
     /// task's launcher, not its engine. `Ok(None)` when the task is not
     /// running, is not the one its binding records, or has no instance or
     /// more than one; an error when its instances could not be read.
@@ -542,7 +542,7 @@ $state=[int]$task.State; $enginePids=$null;
                 .as_ref()
                 .is_some_and(|binding| owned(&info, binding, &identity))
         {
-            return Err(IonError::conflict("Windows auto-start: the registered task does not match its Ion binding; inspect it in Task Scheduler before changing it.".into()));
+            return Err(IonError::conflict("Windows auto-start: the registered task does not match its ion binding; inspect it in Task Scheduler before changing it.".into()));
         }
         Ok(make_status(name, &info, binding))
     }
@@ -574,7 +574,7 @@ $state=[int]$task.State; $enginePids=$null;
         let store = presets::list_presets_readonly(root)?;
         let id = store.default_id.ok_or_else(|| {
             IonError::validation(
-                "Windows auto-start: choose a default preset in Ion before enabling auto-start."
+                "Windows auto-start: choose a default preset in ion before enabling auto-start."
                     .into(),
             )
         })?;
@@ -582,7 +582,7 @@ $state=[int]$task.State; $enginePids=$null;
             .presets
             .into_iter()
             .find(|preset| preset.id == id)
-            .ok_or_else(|| IonError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in Ion.".into()))
+            .ok_or_else(|| IonError::not_found("Windows auto-start: default preset was not found. Choose an existing preset in ion.".into()))
     }
 
     /// Writes the task and its binding for `preset`. With `must_exist`, a
@@ -601,7 +601,7 @@ $state=[int]$task.State; $enginePids=$null;
         {
             return Ok(None);
         }
-        let executable = std::env::current_exe().map_err(|e| IonError::internal(format!("Cannot resolve the running Ion executable: {e}. Reopen the installed app and try again.")))?;
+        let executable = std::env::current_exe().map_err(|e| IonError::internal(format!("Cannot resolve the running ion executable: {e}. Reopen the installed app and try again.")))?;
         if !executable.is_absolute() || !executable.is_file() {
             return Err(internal_problem(
                 "current executable is not an absolute file",
@@ -668,7 +668,7 @@ $state=[int]$task.State; $enginePids=$null;
             };
             let _ = fs::remove_file(&staging);
             if rollback.is_err() || restore_xml.is_err() {
-                return Err(internal_problem("binding write and task rollback failed; inspect the named Ion task before retrying"));
+                return Err(internal_problem("binding write and task rollback failed; inspect the named ion task before retrying"));
             }
             return Err(error);
         }
@@ -780,7 +780,7 @@ $state=[int]$task.State; $enginePids=$null;
             .as_ref()
             .is_some_and(|binding| owned(&info, binding, &identity))
         {
-            return Err(IonError::conflict("Windows auto-start: refusing to end a task without a matching Ion ownership record. Check Task Scheduler and try again.".into()));
+            return Err(IonError::conflict("Windows auto-start: refusing to end a task without a matching ion ownership record. Check Task Scheduler and try again.".into()));
         }
         end_and_wait(
             &name,
@@ -806,7 +806,7 @@ $state=[int]$task.State; $enginePids=$null;
                     .as_ref()
                     .is_some_and(|binding| owned(&info, binding, &identity))
                 {
-                    return Err(IonError::conflict("Windows auto-start: refusing to remove a task without a matching Ion ownership record. Check Task Scheduler and try again.".into()));
+                    return Err(IonError::conflict("Windows auto-start: refusing to remove a task without a matching ion ownership record. Check Task Scheduler and try again.".into()));
                 }
                 if matches!(info.state, 2 | 4) {
                     end_and_wait(
@@ -846,10 +846,10 @@ $state=[int]$task.State; $enginePids=$null;
             let local = state.data_root.local_data_dir().unwrap();
             fs::create_dir_all(&local).unwrap();
             let binding = Binding {
-                task_name: "Ion fixture".into(),
+                task_name: "ion fixture".into(),
                 preset_id: "preset-1".into(),
                 preset_name: "Fixture".into(),
-                exe_path: r"C:\Ion\ion-llm.exe".into(),
+                exe_path: r"C:\ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             fs::write(
@@ -863,7 +863,7 @@ $state=[int]$task.State; $enginePids=$null;
             );
             assert_eq!(
                 bound_launcher(&state.data_root).unwrap(),
-                Some(("preset-1".into(), r"C:\Ion\ion-llm.exe".into()))
+                Some(("preset-1".into(), r"C:\ion\ion-llm.exe".into()))
             );
             assert_eq!(
                 crate::paths::root_tests::files(dir.path()),
@@ -888,7 +888,7 @@ $state=[int]$task.State; $enginePids=$null;
                 task_name: task_name.into(),
                 preset_id: "preset-1".into(),
                 preset_name: "Fixture".into(),
-                exe_path: r"C:\Ion\ion-llm.exe".into(),
+                exe_path: r"C:\ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let info = TaskInfo {
@@ -922,7 +922,7 @@ $state=[int]$task.State; $enginePids=$null;
             fs::write(&path, super::super::utf16_file(v010)).unwrap();
             assert!(native_restarts(root));
             assert!(crate::commands::settings::autostart_native_restarts(root));
-            let current = super::super::xml(r"C:\Ion\ion-llm.exe", "p1", "S-1-5-21-1").unwrap();
+            let current = super::super::xml(r"C:\ion\ion-llm.exe", "p1", "S-1-5-21-1").unwrap();
             fs::write(&path, super::super::utf16_file(&current)).unwrap();
             assert!(!native_restarts(root));
             fs::write(&path, v010.as_bytes()).unwrap();
@@ -944,7 +944,7 @@ $current=[Security.Principal.WindowsIdentity]::GetCurrent();
 $account=$current.User.Translate([Security.Principal.NTAccount]).Value;
 $other='S-1-5-18'; if ($current.User.Value -eq $other) {{ $other='S-1-5-19' }}
 $otherAccount=[Security.Principal.SecurityIdentifier]::new($other).Translate([Security.Principal.NTAccount]).Value;
-$unknownRejected=$false; try {{ $null=Resolve-IonPrincipalSid ('Ion-NoSuchPrincipal-' + [Guid]::NewGuid().ToString('N')) }} catch {{ $unknownRejected=$true }}
+$unknownRejected=$false; try {{ $null=Resolve-IonPrincipalSid ('ion-NoSuchPrincipal-' + [Guid]::NewGuid().ToString('N')) }} catch {{ $unknownRejected=$true }}
 $emptyRejected=$false; try {{ $null=Resolve-IonPrincipalSid '' }} catch {{ $emptyRejected=$true }}
 $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} catch {{ $badSidRejected=$true }}
 @{{current_sid=$current.User.Value;account_sid=(Resolve-IonPrincipalSid $account);bare_sid=(Resolve-IonPrincipalSid ($account.Split('\')[-1]));sid=(Resolve-IonPrincipalSid $current.User.Value);other_sid=(Resolve-IonPrincipalSid $otherAccount);unknown_rejected=$unknownRejected;empty_rejected=$emptyRejected;bad_sid_rejected=$badSidRejected}}|ConvertTo-Json -Compress
@@ -979,7 +979,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
                 preset_name: "Test".into(),
-                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
+                exe_path: r"C:\Apps\ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let mut info = TaskInfo {
@@ -1039,7 +1039,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
                 preset_name: "Test".into(),
-                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
+                exe_path: r"C:\Apps\ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let mut info = TaskInfo {
@@ -1074,7 +1074,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name: task_name(&identity.username).unwrap(),
                 preset_id: "p1".into(),
                 preset_name: "Test".into(),
-                exe_path: r"C:\Apps\Ion\ion-llm.exe".into(),
+                exe_path: r"C:\Apps\ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
             let running = |engine_pids: Option<Vec<u32>>| TaskInfo {
@@ -1129,7 +1129,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             assert_eq!(
                 task_engine(&changed, Some(&binding), &identity).ok(),
                 Some(None),
-                "a task whose action Ion did not register"
+                "a task whose action ion did not register"
             );
             assert_eq!(
                 task_engine(&running(Some(vec![30])), None, &identity).ok(),
@@ -1292,7 +1292,7 @@ mod tests {
     #[test]
     fn task_xml_has_all_logon_lifetime_settings_and_no_model_arguments() {
         let text = xml(
-            r"C:\Program Files\Ion & Tools\ion-llm.exe",
+            r"C:\Program Files\ion & Tools\ion-llm.exe",
             "p1",
             "S-1-5-21-1-2-3-1001",
         )
@@ -1308,7 +1308,7 @@ mod tests {
         ] {
             assert!(text.contains(item), "{item}");
         }
-        assert!(text.contains("Ion &amp; Tools"));
+        assert!(text.contains("ion &amp; Tools"));
         assert!(text.contains("--serve-preset &quot;p1&quot;"));
         assert!(!text.contains("--model"));
         assert!(!text.contains("--api-key"));
@@ -1326,7 +1326,7 @@ mod tests {
     }
     #[test]
     fn task_xml_leaves_restarts_to_the_launcher() {
-        let xml = xml("C:\\Ion\\ion-llm.exe", "preset-1", "S-1-5-21-1").unwrap();
+        let xml = xml("C:\\ion\\ion-llm.exe", "preset-1", "S-1-5-21-1").unwrap();
         assert!(!xml.contains("RestartOnFailure"));
         assert!(xml.contains("<LogonTrigger>") && xml.contains("IgnoreNew"));
         assert!(!native_restart_in_xml(&xml));

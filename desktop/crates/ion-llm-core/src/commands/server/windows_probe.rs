@@ -59,7 +59,7 @@ fn identity(slot: &ServerSlot, host: &str, port: u16) -> Option<Identity> {
     })
 }
 
-/// An open handle to one process: while Ion holds it, that process's id is
+/// An open handle to one process: while ion holds it, that process's id is
 /// not given to another process.
 pub(super) struct ProcessPin(OwnedHandle);
 

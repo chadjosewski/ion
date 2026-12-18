@@ -31,7 +31,7 @@ const stopped = { id: 3, phase: "stopped", config: null, pid: null, stop_error: 
 
 assert.deepEqual(statusSummary(stopped, null, false), { tone: "stopped", text: "Server stopped · not listening" });
 assert.deepEqual(statusSummary(server("starting"), { running: false, endpoint: "127.0.0.1:8080" }, false), { tone: "busy", text: "Starting · a.gguf" });
-// Ion's own ready server names its configured endpoint, not a stale poll's, and its context.
+// ion's own ready server names its configured endpoint, not a stale poll's, and its context.
 assert.deepEqual(statusSummary(server("ready"), { running: true, endpoint: "127.0.0.1:8080", model_id: "other", autostart: null }, false),
   { tone: "running", text: "Running · a.gguf · [::1]:8099 · ctx 8192" });
 assert.deepEqual(statusSummary(server("stopping"), { running: true, endpoint: "[::1]:8099" }, false), { tone: "busy", text: "Stopping…" });

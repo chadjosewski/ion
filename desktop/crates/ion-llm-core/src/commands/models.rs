@@ -166,7 +166,7 @@ const METADATA_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// llama.cpp numbers split shards with five digits.
 const MAX_SHARDS: u32 = 99_999;
 
-/// How many folder levels inside an Ion download folder a delete looks at
+/// How many folder levels inside an ion download folder a delete looks at
 /// before it keeps that folder.
 const CLEANUP_DEPTH: u32 = 4;
 
@@ -177,7 +177,7 @@ const DISK_HEADROOM: u64 = 1_000_000_000;
 /// check is skipped then.
 const DISK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The manifest in a folder Ion's llama.cpp downloads write into (see
+/// The manifest in a folder ion's llama.cpp downloads write into (see
 /// `Manifest`), and the temporary file it is saved through.
 const MANIFEST: &str = ".ion-llm-download.json";
 const MANIFEST_TMP: &str = ".ion-llm-download.json.tmp";
@@ -262,10 +262,10 @@ impl<'a> DownloadActivity<'a> {
     ) -> IonResult<Self> {
         let _storage = crate::paths::storage_mutex()
             .lock()
-            .map_err(|_| IonError::internal("path storage lock is poisoned; restart Ion".into()))?;
+            .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
         let mut active = registry
             .lock()
-            .map_err(|_| IonError::internal("download state is unavailable; restart Ion".into()))?;
+            .map_err(|_| IonError::internal("download state is unavailable; restart ion".into()))?;
         if active.is_some() {
             return Err(IonError::conflict(
                 "A model download is already active. Cancel it or wait for it to finish.".into(),
@@ -347,7 +347,7 @@ pub(crate) fn models_dir(root: &DataRoot) -> IonResult<PathBuf> {
             .map(|home| home.join("models"))
             .ok_or_else(|| {
                 IonError::internal(
-                    "Ion cannot find your home directory. Choose a models folder in Settings."
+                    "ion cannot find your home directory. Choose a models folder in Settings."
                         .into(),
                 )
             })
@@ -432,7 +432,7 @@ pub(crate) fn validate_repo_id(repo_id: &str) -> IonResult<()> {
     }
 }
 
-/// True for a folder name Ion's downloads create: `owner__name`.
+/// True for a folder name ion's downloads create: `owner__name`.
 fn is_ion_repo_dir(name: &str) -> bool {
     name.split_once("__")
         .is_some_and(|(owner, repo)| validate_repo_id(&format!("{owner}/{repo}")).is_ok())
@@ -512,9 +512,9 @@ fn is_small_metadata(path: &str, size: u64) -> bool {
     !is_weight(path) && size <= METADATA_MAX_BYTES
 }
 
-/// What an Ion folder downloaded before manifests may hold besides weights
+/// What an ion folder downloaded before manifests may hold besides weights
 /// and still be tidied: the metadata files Hugging Face model repos keep at
-/// their top level and Ion's downloads fetched with the weights, by exact
+/// their top level and ion's downloads fetched with the weights, by exact
 /// repo path. Never a prefix or a pattern, so README-notes.txt, LICENSE.mine
 /// or an imatrix file keeps the folder.
 const PRE_MANIFEST_METADATA: [&str; 6] = [
@@ -617,7 +617,7 @@ pub async fn list_models(state: AppState) -> IonResult<Vec<ModelEntry>> {
         .await
         .map_err(|_| {
             IonError::internal(
-                "The model scan stopped. Restart Ion and refresh the model list.".into(),
+                "The model scan stopped. Restart ion and refresh the model list.".into(),
             )
         })?
 }
@@ -663,7 +663,7 @@ pub async fn delete_model(state: AppState, path: String) -> IonResult<()> {
 fn delete_model_sync(root: &DataRoot, path: &str, ion: &ServerState) -> IonResult<()> {
     let _storage = crate::paths::storage_mutex()
         .lock()
-        .map_err(|_| IonError::internal("path storage lock is poisoned; restart Ion".into()))?;
+        .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
     if any_download_active() {
         return Err(IonError::conflict(
             "Wait for the active download to finish or cancel before deleting a model.".into(),
@@ -675,7 +675,7 @@ fn delete_model_sync(root: &DataRoot, path: &str, ion: &ServerState) -> IonResul
     delete_listed_model(&dir, path, &listed)
 }
 
-/// What uses the model at `path` now, for the delete confirm to name: Ion's
+/// What uses the model at `path` now, for the delete confirm to name: ion's
 /// server, any other server process started with it, presets, and the
 /// auto-start file. Empty when nothing does.
 pub async fn model_usage(state: AppState, path: String) -> IonResult<Vec<String>> {
@@ -684,7 +684,7 @@ pub async fn model_usage(state: AppState, path: String) -> IonResult<Vec<String>
     tokio::task::spawn_blocking(move || model_usage_sync(&root, &path, &ion))
         .await
         .map_err(|_| {
-            IonError::internal("The model usage check stopped. Restart Ion and try again.".into())
+            IonError::internal("The model usage check stopped. Restart ion and try again.".into())
         })?
 }
 
@@ -743,7 +743,7 @@ fn serving_model_uses(target: &Path, ion: &ServerState, processes: &[ModelProces
             .as_ref()
             .is_some_and(|c| same_model(Path::new(&c.model_path), target))
     {
-        uses.push("Ion's server is running it".to_string());
+        uses.push("ion's server is running it".to_string());
     }
 
     for process in processes {
@@ -849,8 +849,8 @@ fn same_model(a: &Path, b: &Path) -> bool {
 /// Delete `path`, which must be exactly one of the `listed` models found under
 /// `models_dir`. A model directory (MLX) is removed whole. A GGUF loses only
 /// its own file, or every shard of its split set, with their partial
-/// downloads; the Ion download folder it sat in goes too once nothing but
-/// metadata Ion fetched is left there. A model a download is writing to is
+/// downloads; the ion download folder it sat in goes too once nothing but
+/// metadata ion fetched is left there. A model a download is writing to is
 /// refused.
 pub(crate) fn delete_listed_model(
     models_dir: &Path,
@@ -1057,7 +1057,7 @@ fn remove_all_or_nothing(
     Ok(())
 }
 
-/// What tidying an Ion download folder may remove besides its manifest.
+/// What tidying an ion download folder may remove besides its manifest.
 #[derive(Debug)]
 enum Leftovers {
     /// The files its manifest lists, by exact repo path, weights and their
@@ -1108,9 +1108,9 @@ fn repo_path(repo_dir: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// After a GGUF delete, tidy the Ion download folder (`owner__name` directly
+/// After a GGUF delete, tidy the ion download folder (`owner__name` directly
 /// under the models dir) the model sat in. When nothing is left there but
-/// files Ion fetched with the weights (`Leftovers`) and its manifest, remove
+/// files ion fetched with the weights (`Leftovers`) and its manifest, remove
 /// those files and the then-empty folders one by one, never recursively; the
 /// manifest goes last. Anything else (a weight, another file, a symlink, an
 /// entry that cannot be read, a file being downloaded) keeps the folder; then
@@ -1219,7 +1219,7 @@ pub fn list_model_catalog() -> Vec<CatalogEntry> {
 pub async fn check_hf_auth() -> IonResult<bool> {
     tokio::task::spawn_blocking(|| crate::hf_auth::status().map(|status| status.configured))
         .await
-        .map_err(|_| IonError::internal("The Hugging Face credential check stopped. Restart Ion and check the token in Settings.".into()))?
+        .map_err(|_| IonError::internal("The Hugging Face credential check stopped. Restart ion and check the token in Settings.".into()))?
 }
 
 // ========================================================================
@@ -1243,7 +1243,7 @@ pub async fn download_model(
     .await
     .map_err(|_| {
         IonError::internal(
-            "The download could not start. Restart Ion and retry the download.".into(),
+            "The download could not start. Restart ion and retry the download.".into(),
         )
     })??;
     let quant = quant
@@ -1456,7 +1456,7 @@ async fn do_download(
         .await
         .map_err(|_| {
             IonError::internal(
-                "The models folder check stopped. Restart Ion and check the folder in Settings."
+                "The models folder check stopped. Restart ion and check the folder in Settings."
                     .into(),
             )
         })??;
@@ -1468,7 +1468,7 @@ async fn do_download(
 
     let token = tokio::task::spawn_blocking(crate::hf_auth::resolve_token)
         .await
-        .map_err(|_| IonError::internal("The Hugging Face credential read stopped. Restart Ion and check the token in Settings.".into()))??;
+        .map_err(|_| IonError::internal("The Hugging Face credential read stopped. Restart ion and check the token in Settings.".into()))??;
     let token = token.as_deref();
 
     // Build reqwest client with a long timeout for the API calls.
@@ -1477,7 +1477,7 @@ async fn do_download(
         .build()
         .map_err(|_| {
             IonError::internal(
-                "Could not initialize the Hugging Face client. Restart Ion and retry the download."
+                "Could not initialize the Hugging Face client. Restart ion and retry the download."
                     .into(),
             )
         })?;
@@ -1516,7 +1516,7 @@ async fn do_download(
     }
     let mut files = Vec::with_capacity(selected.len());
     for entry in selected {
-        // Ion's own file names in the folder; no model repo has them.
+        // ion's own file names in the folder; no model repo has them.
         if checked && (entry.path == MANIFEST || entry.path == MANIFEST_TMP) {
             continue;
         }
@@ -1577,7 +1577,7 @@ async fn do_download(
     // (individual files can be tens of GB).
     let stream_client = reqwest::Client::builder().build().map_err(|_| {
         IonError::internal(
-            "Could not initialize the Hugging Face download client. Restart Ion and retry.".into(),
+            "Could not initialize the Hugging Face download client. Restart ion and retry.".into(),
         )
     })?;
 
@@ -1845,7 +1845,7 @@ impl CheckedDownload<'_> {
         if step == FileStep::Done {
             progress.overall_done += size;
             progress.emit(file.repo_path, index, size, size);
-            // An older partial download Ion left beside it is of no use.
+            // An older partial download ion left beside it is of no use.
             if self
                 .manifest
                 .files
@@ -2008,7 +2008,7 @@ async fn whole_file(
     Err(hf_refusal(client, url, resp, token, repo_path).await)
 }
 
-/// MLX: fetch one file straight to its final name, as Ion always has. A file
+/// MLX: fetch one file straight to its final name, as ion always has. A file
 /// whose size already matches the repo tree is skipped.
 // The download loop's state, passed as is; a struct would only rename it.
 #[allow(clippy::too_many_arguments)]
@@ -2180,7 +2180,7 @@ async fn hf_whoami_refuses(client: &reqwest::Client, url: &str, token: &str) -> 
         .is_ok_and(|resp| resp.status() == reqwest::StatusCode::UNAUTHORIZED)
 }
 
-/// The `X-Error-Code` values Ion maps, if `headers` carry one.
+/// The `X-Error-Code` values ion maps, if `headers` carry one.
 fn known_hf_code(headers: &reqwest::header::HeaderMap) -> Option<&str> {
     match headers
         .get("x-error-code")
@@ -2298,7 +2298,7 @@ async fn checked_disk_space(
         })?
         .map_err(|_| {
             IonError::internal(format!(
-                "The disk-space check for {} stopped. Restart Ion and retry the download.",
+                "The disk-space check for {} stopped. Restart ion and retry the download.",
                 dir.display()
             ))
         })?
@@ -3136,7 +3136,7 @@ mod tests {
         let unknown_code_401 =
             "X-Error-Code: HEADER_SECRET_FIXTURE\r\nX-Error-Message: Invalid username or password.\r\n";
         // How `/api/whoami-v2` answers: a status, "close" (no answer) or
-        // "hang" (never answers); and whether Ion should have asked it.
+        // "hang" (never answers); and whether ion should have asked it.
         let cases = [
             ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, None, "401 Unauthorized", false, "dependency.missing", false, "sign in"),
             ("401 Unauthorized", 401, Some("GatedRepo"), invalid_credentials, Some("hf_SavedFixture"), "401 Unauthorized", false, "dependency.missing", false, "request access"),
@@ -4112,7 +4112,7 @@ mod tests {
             Leftovers::Listed(listing(&["README.md", "Q4_K_M/params", "x.gguf.part"]));
         assert_eq!(collect(&with_weight), None);
         fs::remove_file(repo.join("x.gguf.part")).unwrap();
-        // Ion's own manifest files never keep the folder, and are left out.
+        // ion's own manifest files never keep the folder, and are left out.
         write_file(&repo.join(MANIFEST), 2);
         write_file(&repo.join(MANIFEST_TMP), 2);
         assert_eq!(collect(&listed), Some((2, quant_dir.clone())));
@@ -4171,7 +4171,7 @@ mod tests {
             }
             write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
             write_file(&repo.join("Qwen3-30B-A3B-Q8_0.gguf"), 8);
-            // An imatrix file is no metadata name Ion knows: it keeps the folder.
+            // An imatrix file is no metadata name ion knows: it keeps the folder.
             write_file(&repo.join("Qwen3-30B-A3B.imatrix"), 10);
             delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
             delete(&models, &repo.join("Qwen3-30B-A3B-Q8_0.gguf")).unwrap();
@@ -4344,7 +4344,7 @@ mod tests {
             assert!(!repo.join("M-00001-of-00002.gguf.ion-llm-delete").exists());
         }
 
-        /// The verifier's case: an Ion folder from before manifests, with the
+        /// The verifier's case: an ion folder from before manifests, with the
         /// user's own files in it.
         #[test]
         fn an_ion_folder_with_the_users_files_keeps_them_all() {

@@ -289,7 +289,7 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
       })}
       {title === "Runtime" && (
         <FieldRow label="Draft model" htmlFor="advanced-draft-model" descriptionId="advanced-draft-model-help"
-          help="Ion cannot yet verify that the target and draft models are compatible and have enough memory to run together.">
+          help="ion cannot yet verify that the target and draft models are compatible and have enough memory to run together.">
           <input id="advanced-draft-model" value="Unavailable" disabled readOnly aria-describedby="advanced-draft-model-help"
             className={`${CONTROL} opacity-50`} />
         </FieldRow>

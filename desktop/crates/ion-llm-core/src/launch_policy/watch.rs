@@ -1,5 +1,5 @@
 //! Runtime watches: each registered watch runs on its own thread for one
-//! server, from its spawn until it ends, and may ask Ion to stop it.
+//! server, from its spawn until it ends, and may ask ion to stop it.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
@@ -13,9 +13,9 @@ use super::{Decision, EndSignal, Extensions, LaunchView, StopReason, WatchContex
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopKind {
     /// The watch asked for it with `WatchEnd::Stop`; a reason that fails
-    /// validation is Ion's `stop_unreadable`.
+    /// validation is ion's `stop_unreadable`.
     Requested,
-    /// Ion's own stop, `watch_stopped`: the watch ended before its server,
+    /// ion's own stop, `watch_stopped`: the watch ended before its server,
     /// panicked or could not start.
     WatchFailed,
 }
@@ -83,7 +83,7 @@ impl WatchSet {
         self.next_watch_stop().await.map(|stop| stop.reason)
     }
 
-    /// The first stop a watch asks for, or that Ion makes because a watch
+    /// The first stop a watch asks for, or that ion makes because a watch
     /// failed; None once every watch has ended with the server. Cancel-safe,
     /// so it may be a `select!` branch: dropping it loses no stop.
     #[cfg(test)]
@@ -106,7 +106,7 @@ impl WatchSet {
     }
 
     /// Drain already queued warnings and return the first stop a watch
-    /// requested. Ion's own stops do not supersede a known engine exit.
+    /// requested. ion's own stops do not supersede a known engine exit.
     pub(crate) fn try_requested_stop(&mut self, mut log: impl FnMut(String)) -> Option<StopReason> {
         // Only the events queued when the engine exited can win that race.
         for _ in 0..self.events.len() {
@@ -308,13 +308,13 @@ mod tests {
         assert_eq!(
             first_stop(claimed).await.source.as_deref(),
             Some("example.watch"),
-            "a watch cannot speak for Ion"
+            "a watch cannot speak for ion"
         );
         let unreadable = first_stop(StopReason::new("")).await;
         assert_eq!(
             (unreadable.headline.as_str(), unreadable.source.as_deref()),
             (
-                "A launch policy extension stopped this server with a reason Ion cannot read.",
+                "A launch policy extension stopped this server with a reason ion cannot read.",
                 Some("example.watch")
             )
         );
@@ -322,11 +322,11 @@ mod tests {
         assert_eq!(
             (failed.headline.as_str(), failed.source.as_deref()),
             (
-                "A launch policy extension stopped watching this server, so Ion stopped it.",
+                "A launch policy extension stopped watching this server, so ion stopped it.",
                 Some("example.watch")
             )
         );
-        // Ion replaces whatever source the watch gave before it checks the reason.
+        // ion replaces whatever source the watch gave before it checks the reason.
         let long = first_stop(StopReason {
             source: Some("x".repeat(300)),
             ..StopReason::new("Example stop.")
@@ -429,7 +429,7 @@ mod tests {
         };
         for end in [
             None,
-            stop(StopKind::WatchFailed, "Ion's stop."),
+            stop(StopKind::WatchFailed, "ion's stop."),
             stop(StopKind::Requested, "Example stop."),
         ] {
             tx.send(WatchEvent::End(end)).unwrap();
@@ -438,11 +438,11 @@ mod tests {
             watches.try_requested_stop(|_| {}).map(|r| r.headline),
             Some("Example stop.".to_string())
         );
-        tx.send(WatchEvent::End(stop(StopKind::WatchFailed, "Ion's stop.")))
+        tx.send(WatchEvent::End(stop(StopKind::WatchFailed, "ion's stop.")))
             .unwrap();
         assert!(
             watches.try_requested_stop(|_| {}).is_none(),
-            "Ion's own stop is not a requested one"
+            "ion's own stop is not a requested one"
         );
     }
 }

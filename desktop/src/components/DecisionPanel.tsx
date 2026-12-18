@@ -103,7 +103,7 @@ export function DecisionPanel(props: {
           )}
         </Paged>
       )}
-      {/* Every refusal: one that is not transient may be fixed outside Ion, such as this computer's launch policy file. */}
+      {/* Every refusal: one that is not transient may be fixed outside ion, such as this computer's launch policy file. */}
       {refusal && onRecheck && (
         <div className="mt-2">
           <button type="button" className={PANEL_BUTTON} disabled={busy} onClick={onRecheck}>
@@ -115,10 +115,10 @@ export function DecisionPanel(props: {
   );
 }
 
-/** The framing of everything a check shows while Ion runs a server: it is about a restart. */
+/** The framing of everything a check shows while ion runs a server: it is about a restart. */
 export const RESTART_CONTEXT = "If you restart the server now";
 
-/** While Ion runs a server: what a restart would start, beside what runs now. Shown only
+/** While ion runs a server: what a restart would start, beside what runs now. Shown only
  *  when a launch policy provider checked the launch; the running server is not touched. */
 export function RestartPreview(props: { check: LaunchCheck | null; running: LaunchRecord | null | undefined }): JSX.Element | null {
   const { check, running } = props;
@@ -165,7 +165,7 @@ export function StopReasonPanel(props: { reason: StopReason }): JSX.Element {
   );
 }
 
-/** Who stopped the server: Ion's own launch policy, or an extension's. */
+/** Who stopped the server: ion's own launch policy, or an extension's. */
 export function stopSource(reason: StopReason): string {
-  return reason.source === "ion" ? "Stopped by Ion" : "Stopped by a launch policy extension";
+  return reason.source === "ion" ? "Stopped by ion" : "Stopped by a launch policy extension";
 }

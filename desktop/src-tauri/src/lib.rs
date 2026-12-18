@@ -22,11 +22,11 @@ pub use ion_llm_core::{IonError, IonResult};
 
 /// The main window's label: the window tauri.conf.json declares.
 const MAIN_WINDOW: &str = "main";
-/// The size Ion is designed at, in logical pixels: tauri.conf.json's default window size.
+/// The size ion is designed at, in logical pixels: tauri.conf.json's default window size.
 const DESIGN_SIZE: (f64, f64) = (1840.0, 1000.0);
 
 /// Whether a monitor work area (width, height in logical pixels) is too small for the design size in
-/// either dimension, so Ion opens maximized there instead of at its default size.
+/// either dimension, so ion opens maximized there instead of at its default size.
 fn should_maximize(work_area_logical: (f64, f64)) -> bool {
     work_area_logical.0 < DESIGN_SIZE.0 || work_area_logical.1 < DESIGN_SIZE.1
 }
@@ -49,19 +49,19 @@ fn maximize_on_small_screen<R: tauri::Runtime>(app: &tauri::App<R>) {
         logging::event(
             tracing::Level::WARN,
             logging::Component::App,
-            "Ion could not maximize its window on a screen smaller than its design size.",
+            "ion could not maximize its window on a screen smaller than its design size.",
             None,
         );
     }
 }
 
-/// Runs Ion without launch policy providers.
+/// Runs ion without launch policy providers.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     run_with(Extensions::none())
 }
 
-/// Runs Ion with the launch policy providers in `extensions`: the
+/// Runs ion with the launch policy providers in `extensions`: the
 /// composition root's entry point.
 pub fn run_with(extensions: Extensions) {
     let mut guard = match ion_llm_core::launcher::startup(
@@ -74,7 +74,7 @@ pub fn run_with(extensions: Extensions) {
     logging::event(
         tracing::Level::INFO,
         logging::Component::App,
-        "Ion started.",
+        "ion started.",
         None,
     );
     tauri::Builder::default()
@@ -147,15 +147,15 @@ pub fn run_with(extensions: Extensions) {
             ipc::policy::list_controls,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Ion")
+        .expect("error while building ion")
         .run(move |app, event| {
-            // The managed server must not outlive Ion.
+            // The managed server must not outlive ion.
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(ipc::server::stop_on_exit(app));
                 logging::event(
                     tracing::Level::INFO,
                     logging::Component::App,
-                    "Ion shut down.",
+                    "ion shut down.",
                     None,
                 );
                 drop(guard.take());

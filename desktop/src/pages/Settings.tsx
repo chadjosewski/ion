@@ -120,7 +120,7 @@ export function Settings() {
       if (valid() && setPresetStore(store.presets, store.default_id, pathsRevision)) {
         setPresetsLoaded(true);
       }
-    }).catch((e) => { if (valid()) setPresetError(formatError(e, "Ion could not read presets. Try again.")); });
+    }).catch((e) => { if (valid()) setPresetError(formatError(e, "ion could not read presets. Try again.")); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, presetReload, setPresetStore]);
 
@@ -128,7 +128,7 @@ export function Settings() {
     let current = true;
     api.getHfAuthStatus().then((status) => {
       if (current) { setHfStatus(status); setHfAuthed(status.configured); }
-    }).catch((e) => { if (current) setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again.")); });
+    }).catch((e) => { if (current) setAuthError(formatError(e, "ion could not complete the Hugging Face token action. Try again.")); });
     return () => { current = false; };
   }, [setHfAuthed]);
 
@@ -138,7 +138,7 @@ export function Settings() {
     const revision = useAppStore.getState().pathsRevision;
     const valid = () => current && revision === useAppStore.getState().pathsRevision;
     api.getSettings().then((s) => { if (valid()) setSettings((draft) => draft ?? s); })
-      .catch((e) => { if (valid()) setError(formatError(e, "Ion could not complete this Settings action. Try again.")); });
+      .catch((e) => { if (valid()) setError(formatError(e, "ion could not complete this Settings action. Try again.")); });
     api.getEnvironmentInfo().then((environment) => {
       if (valid()) {
         setEnv(environment);
@@ -148,15 +148,15 @@ export function Settings() {
       .catch((e) => {
         if (valid()) {
           setLoggingStatus((previous) => previous ?? null);
-          setPathError(formatError(e, "Ion could not complete the path action. Try again."));
+          setPathError(formatError(e, "ion could not complete the path action. Try again."));
           setRefreshFailed(true);
         }
       });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
-      .catch((e) => { if (current) setError(formatError(e, "Ion could not complete this Settings action. Try again.")); });
+      .catch((e) => { if (current) setError(formatError(e, "ion could not complete this Settings action. Try again.")); });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
-    }).catch((e) => { if (valid()) { setPathError(formatError(e, "Ion could not complete the path action. Try again.")); setRefreshFailed(true); } });
+    }).catch((e) => { if (valid()) { setPathError(formatError(e, "ion could not complete the path action. Try again.")); setRefreshFailed(true); } });
     // This optional recovery read can only offer Forget for a verified stored path.
     // Settings and Doctor report the primary path and engine diagnostics independently.
     // A fresh answer also closes a Forget confirmation and its refusal, so the
@@ -178,7 +178,7 @@ export function Settings() {
     api.getPolicyStop().then((stop) => {
       if (current) { setPolicyStop(stop); setPolicyStopError(null); }
     }).catch((e) => {
-      if (current) { setPolicyStop(null); setPolicyStopError(formatError(e, "Ion could not read the last stop. Try again.")); }
+      if (current) { setPolicyStop(null); setPolicyStopError(formatError(e, "ion could not read the last stop. Try again.")); }
     }).finally(() => { if (current) setPolicyStopRefreshing(false); });
     return () => { current = false; };
   }, [pathsBusy, pathsRevision, settingsRevision, presets, agent, acknowledging, policyStopReload]);
@@ -202,7 +202,7 @@ export function Settings() {
       useAppStore.getState().bumpSettingsRevision();
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
       setSavingDefaults(false);
     }
@@ -297,7 +297,7 @@ export function Settings() {
       await refreshPathData(revision, selectedModel);
       return true;
     } catch (e) {
-      setPathError(formatError(e, "Ion could not complete the path action. Try again."));
+      setPathError(formatError(e, "ion could not complete the path action. Try again."));
       setConfirmPaths(null);
       return false;
     } finally {
@@ -370,7 +370,7 @@ export function Settings() {
         setSavedPaths(loaded);
       }
       await refreshPathData(store.pathsRevision, store.serverConfig.model_path, pathsCommitted);
-    } catch (e) { setPathError(formatError(e, "Ion could not complete the path action. Try again.")); }
+    } catch (e) { setPathError(formatError(e, "ion could not complete the path action. Try again.")); }
     finally { pathOperation.current = false; store.setPathsBusy(false); }
   };
 
@@ -407,7 +407,7 @@ export function Settings() {
         setInstallNote(outcome.status_error);
       }
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -423,7 +423,7 @@ export function Settings() {
       setPolicyStop(null);
       setPolicyStopError(null);
     } catch (e) {
-      setAcknowledgeError(formatError(e, "Ion could not acknowledge the last stop. Try again."));
+      setAcknowledgeError(formatError(e, "ion could not acknowledge the last stop. Try again."));
     } finally {
       setAcknowledging(false);
     }
@@ -454,7 +454,7 @@ export function Settings() {
       const status = await api.uninstallAutostart();
       setAgent(status);
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -469,7 +469,7 @@ export function Settings() {
     try {
       setAgent(await api.setAutostartRecovery(enabled));
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -491,7 +491,7 @@ export function Settings() {
       setRebindNote(saved.note);
       setAgent(await api.getAutostartStatus());
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -512,7 +512,7 @@ export function Settings() {
       }
       setAgent(await api.getAutostartStatus());
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
       agentOperation.current = false;
       setBusy(false);
@@ -533,7 +533,7 @@ export function Settings() {
       setPendingClearToken(false);
       setAuthNote("Token saved.");
     } catch (e) {
-      setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again."));
+      setAuthError(formatError(e, "ion could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -555,7 +555,7 @@ export function Settings() {
         ? "Saved token cleared. The environment token is still active."
         : "Saved token cleared.");
     } catch (e) {
-      setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again."));
+      setAuthError(formatError(e, "ion could not complete the Hugging Face token action. Try again."));
     } finally {
       authOperation.current = false;
       setAuthBusy(false);
@@ -571,7 +571,7 @@ export function Settings() {
       setHfStatus(status);
       setHfAuthed(status.configured);
       setAuthError(null);
-    } catch (e) { setAuthError(formatError(e, "Ion could not complete the Hugging Face token action. Try again.")); }
+    } catch (e) { setAuthError(formatError(e, "ion could not complete the Hugging Face token action. Try again.")); }
     finally { authOperation.current = false; setAuthBusy(false); }
   };
 
@@ -584,7 +584,7 @@ export function Settings() {
       setPresetStore(store.presets, store.default_id, revision);
       setError(null);
     } catch (e) {
-      setError(formatError(e, "Ion could not complete this Settings action. Try again."));
+      setError(formatError(e, "ion could not complete this Settings action. Try again."));
     }
   };
 

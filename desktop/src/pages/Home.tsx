@@ -25,7 +25,7 @@ import { serverRevision } from "../lib/recheck";
 import { rowState, type CheckAnswer, type RowView } from "../lib/rowState";
 import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from "../store/appStore";
 
-/** How often Home asks whether the sign-in task's server is the one running, while Ion's own
+/** How often Home asks whether the sign-in task's server is the one running, while ion's own
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
 
@@ -97,7 +97,7 @@ export function previewing(server: ServerState, signIn: SignInServer | null): bo
   return switchTarget(server, signIn) !== null;
 }
 
-/** The sign-in task's server as Home keeps it: none while Ion's own slot holds a server, which is
+/** The sign-in task's server as Home keeps it: none while ion's own slot holds a server, which is
  *  the one a switch replaces. */
 export function signInShown(server: ServerState, answer: SignInServer | null): SignInServer | null {
   return slotHasServer(server) ? null : answer;
@@ -119,20 +119,20 @@ export function focusRechecks(
   return ids;
 }
 
-/** The trigger revision of Home's checks: the providers' recheck key, the hardware and Ion's own
+/** The trigger revision of Home's checks: the providers' recheck key, the hardware and ion's own
  *  server (`recheck`), a paths save, a Settings save, saved preset contents and the running server Home sees. */
 export function homeRevision(recheck: string, pathsRevision: number, settingsRevision: number, server: string, presets: PresetStore["presets"] = []): string {
   return stableKey([recheck, pathsRevision, settingsRevision, server, presets]);
 }
 
-/** The running server as Home sees it: Ion's own, the auto-start job's or another one on the
- *  polled port, and the sign-in task's server Ion recognises, with its creation time, so one that
+/** The running server as Home sees it: ion's own, the auto-start job's or another one on the
+ *  polled port, and the sign-in task's server ion recognises, with its creation time, so one that
  *  restarts on the same endpoint counts as a change. */
 export function serverKey(server: ServerState, status: ServerStatus | null, signIn: SignInServer | null): string {
   return JSON.stringify([serverDisplay(server, status), signIn ? [signIn.endpoint, signIn.since] : null]);
 }
 
-/** The selection once Ion's server state moves from `prev` to `next`: cleared when a new server
+/** The selection once ion's server state moves from `prev` to `next`: cleared when a new server
  *  is under way, so the card shows it running; kept otherwise. */
 export function selectionAfter(prev: ServerState, next: ServerState, selected: string | null): string | null {
   return next.id !== prev.id && next.phase !== "stopped" ? null : selected;
@@ -225,7 +225,7 @@ export function Home(): JSX.Element {
       // The store keeps loadable models only; incomplete ones are listed so they can be deleted.
       if (setModels(all.value.filter((m) => !m.incomplete), revision)) setIncomplete(all.value.filter((m) => m.incomplete));
     } else {
-      errors.push(`Ion could not list the models. ${errorText(all.reason, "Check the models folder in Settings.")}`);
+      errors.push(`ion could not list the models. ${errorText(all.reason, "Check the models folder in Settings.")}`);
     }
     let read: PresetStore | null = null;
     if (presets.status === "fulfilled") {
@@ -235,7 +235,7 @@ export function Home(): JSX.Element {
         read = next;
       }
     } else {
-      errors.push(`Ion could not read the saved setups. ${errorText(presets.reason, "Check the presets file in Settings.")}`);
+      errors.push(`ion could not read the saved setups. ${errorText(presets.reason, "Check the presets file in Settings.")}`);
     }
     setLoadError(errors.length > 0 ? errors.join(" ") : null);
     setLoaded(true);
@@ -282,7 +282,7 @@ export function Home(): JSX.Element {
       if (!current) return;
       const errors: string[] = [];
       if (catalog.status === "fulfilled") setCatalog(catalog.value);
-      else errors.push(`Ion could not load the model catalog. ${errorText(catalog.reason, "Try again later.")}`);
+      else errors.push(`ion could not load the model catalog. ${errorText(catalog.reason, "Try again later.")}`);
       if (authed.status === "fulfilled") setHfAuthed(authed.value);
       else errors.push(`Hugging Face token status could not be read. ${errorText(authed.reason, "Check the token in Settings.")}`);
       setCatalogError(errors.length > 0 ? errors.join(" ") : null);
@@ -298,8 +298,8 @@ export function Home(): JSX.Element {
     return () => { current = false; };
   }, []);
 
-  // The sign-in task's server Ion recognises: read when Home opens, every SIGN_IN_POLL_MS while
-  // Ion's own slot is empty, after a server starts or stops, and when the top card asks. The next
+  // The sign-in task's server ion recognises: read when Home opens, every SIGN_IN_POLL_MS while
+  // ion's own slot is empty, after a server starts or stops, and when the top card asks. The next
   // poll waits for the previous answer, so a slow scheduler never stacks reads; an answer
   // overtaken by a newer read is dropped.
   const [signIn, setSignIn] = useState<SignInServer | null>(null);

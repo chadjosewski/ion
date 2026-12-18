@@ -163,7 +163,7 @@ mod tests {
                 true,
             ),
             (
-                IonError::internal("Restart Ion, then retry.".into()),
+                IonError::internal("Restart ion, then retry.".into()),
                 "internal",
                 false,
             ),

@@ -15,7 +15,7 @@ pub(crate) fn parse_extra_args(value: &str, source: &str) -> IonResult<Vec<Strin
 /// quotes; JSON outside single quotes, whose double quotes the split would
 /// remove (bare `{"a":1}` worked before quotes were honoured), named without
 /// its text, which may hold a key, a URL's user information or a character
-/// a message cannot show; and the flags Ion manages, also as `--flag=value`.
+/// a message cannot show; and the flags ion manages, also as `--flag=value`.
 pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
     let words = split_words(value).ok_or_else(|| {
         if cfg!(unix) {
@@ -34,14 +34,14 @@ pub(crate) fn extra_args_words(value: &str) -> Result<Vec<String>, String> {
     }
     if let Some(flag) = words.iter().find_map(|w| managed_flag(w)) {
         return Err(format!(
-            "set {flag}, which Ion manages. Choose the model, host and port in the server \
+            "set {flag}, which ion manages. Choose the model, host and port in the server \
              config instead."
         ));
     }
     Ok(words)
 }
 
-/// When `value` splits into other words than at whitespace alone, as Ion
+/// When `value` splits into other words than at whitespace alone, as ion
 /// split extra arguments before quotes counted: the words Start passes now,
 /// then the old ones. A value saved back then may mean something else now.
 #[cfg_attr(target_os = "macos", allow(dead_code))] // MLX arguments are never resplit.

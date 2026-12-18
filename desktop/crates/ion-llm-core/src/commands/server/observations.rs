@@ -39,7 +39,7 @@ fn exact_integer(value: &serde_json::Number) -> bool {
 fn unavailable(server_id: u64) -> RequestObservations {
     RequestObservations::Unavailable {
         server_id,
-        reason: "Request values are unavailable for this server. It must be a running Ion-managed llama.cpp server with the slots endpoint enabled and accessible using Ion's engine key.",
+        reason: "Request values are unavailable for this server. It must be a running ion-managed llama.cpp server with the slots endpoint enabled and accessible using ion's engine key.",
     }
 }
 

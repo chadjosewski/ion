@@ -1,8 +1,8 @@
-# cargo-deny policy for the Ion workspace (SDD-02 FR-3, C-4).
+# cargo-deny policy for the ion workspace (SDD-02 FR-3, C-4).
 # Run from desktop/: cargo deny --locked check
 
 [graph]
-# The three shipped triples. Without this filter, crates for targets Ion
+# The three shipped triples. Without this filter, crates for targets ion
 # never builds (Android's dom_query, the WASI path to foldhash) enter every check.
 targets = [
     "x86_64-pc-windows-msvc",
@@ -11,7 +11,7 @@ targets = [
 ]
 
 [advisories]
-# Unmaintained and unsound advisories fail only for Ion's own direct
+# Unmaintained and unsound advisories fail only for ion's own direct
 # dependencies; vulnerabilities fail for every crate in the graph.
 unmaintained = "workspace"
 unsound = "workspace"
@@ -65,7 +65,7 @@ crate = "target-lexicon"
 allow = ["Apache-2.0 WITH LLVM-exception"]
 
 [licenses.private]
-# Ion's own crates are all rights reserved (LICENSE) and not published.
+# ion's own crates are all rights reserved (LICENSE) and not published.
 ignore = true
 
 [bans]

@@ -541,7 +541,7 @@ fn formatter_does_not_reuse_the_inflight_record_during_nested_emission() {
     assert!(entries[1].get("server_id").is_none());
 }
 
-/// Ion's dated files in date order.
+/// ion's dated files in date order.
 fn daily_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = fs::read_dir(dir)
         .unwrap()
@@ -898,7 +898,7 @@ fn panic_opens_new_day_before_writing_flushing_and_syncing() {
     assert_eq!(daily_files(temp.path()).len(), 14);
     let first_lines = records(&fs::read_to_string(&dest).unwrap());
     assert_eq!(first_lines.len(), 1);
-    assert_eq!(first_lines[0]["message"], "Ion panicked.");
+    assert_eq!(first_lines[0]["message"], "ion panicked.");
     assert_eq!(first_lines[0]["ts"], panic_time.to_rfc3339());
     assert_eq!(
         state.sinks.lock().unwrap().file.as_ref().unwrap().opened_on,
@@ -959,7 +959,7 @@ fn panic_attempts_flush_and_sync_after_a_target_error_and_preserves_stdout() {
         assert_eq!(
             entries,
             [json!({
-                "ts": now.to_rfc3339(), "level": "ERROR", "component": "system", "message": "Ion panicked.",
+                "ts": now.to_rfc3339(), "level": "ERROR", "component": "system", "message": "ion panicked.",
                 "fields": {"panic_message": "[redacted]", "location": "[unknown]"},
             })]
         );
@@ -1148,7 +1148,7 @@ fn panic_is_durable_before_explicit_abort() {
     assert_eq!(
         entry,
         &json!({
-            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "Ion panicked.",
+            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "ion panicked.",
             "fields": {"panic_message": "[redacted]", "location": entry["fields"]["location"]},
         })
     );
@@ -1270,7 +1270,7 @@ fn panic_child() {
                 .iter()
                 .map(|entry| entry["message"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["Prior ordinary line.", "Ion panicked."]
+            ["Prior ordinary line.", "ion panicked."]
         );
         return;
     }
@@ -1327,7 +1327,7 @@ fn panic_child() {
     drop(guard);
     let lines = records(&daily_text(&dir));
     let expected = if mode == "panic-flush" {
-        vec!["Complete ordinary line.", "Ion panicked."]
+        vec!["Complete ordinary line.", "ion panicked."]
     } else {
         vec!["Complete ordinary line."]
     };
@@ -1389,7 +1389,7 @@ fn panic_reopen_failure_with_broken_stderr_keeps_unwinding_and_logs_to_stdout() 
     assert_eq!(
         entry,
         &json!({
-            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "Ion panicked.",
+            "ts": entry["ts"], "level": "ERROR", "component": "system", "message": "ion panicked.",
             "fields": {"panic_message": "[redacted]", "location": entry["fields"]["location"]},
         })
     );
@@ -1519,7 +1519,7 @@ fn same_day_panic_fixture(dir: &Path) {
             .collect::<Vec<_>>(),
         [
             "Ordinary line before panic.",
-            "Ion panicked.",
+            "ion panicked.",
             "Ordinary line after panic.",
         ]
     );
@@ -1627,7 +1627,7 @@ fn log_files_are_owner_only() {
     let created = TempDir::new("log-mode-created");
     drop(open_daily_appender(created.path(), today).unwrap());
     assert_eq!(mode(&daily_path(created.path(), today)), 0o600);
-    // An existing readable daily file is tightened when Ion opens it.
+    // An existing readable daily file is tightened when ion opens it.
     let existing = TempDir::new("log-mode-existing");
     let path = daily_path(existing.path(), today);
     fs::write(&path, b"").unwrap();
@@ -1639,7 +1639,7 @@ fn log_files_are_owner_only() {
     let path = daily_path(panic.path(), today);
     drop(open_panic_target(&path, true).unwrap());
     assert_eq!(mode(&path), 0o600);
-    // Ion creates the day's file owner-only itself, before the appender opens it.
+    // ion creates the day's file owner-only itself, before the appender opens it.
     let early = TempDir::new("log-mode-early");
     let path = daily_path(early.path(), today);
     assert!(create_private_daily(early.path(), &path));
@@ -1650,7 +1650,7 @@ fn log_files_are_owner_only() {
         "an existing file is not recreated"
     );
     assert_eq!(mode(&path), 0o600, "but it is tightened");
-    // Earlier days' logs an older Ion left readable are tightened when the logs
+    // Earlier days' logs an older ion left readable are tightened when the logs
     // open; other files and links are left alone.
     let older = TempDir::new("log-mode-older");
     let earlier: Vec<_> = (1..=3)
@@ -1678,7 +1678,7 @@ fn log_files_are_owner_only() {
 #[test]
 fn opening_the_daily_log_keeps_the_appenders_retention() {
     // The appender keeps MAX_LOG_FILES files when it creates the day's file;
-    // Ion creating that file first must not keep one fewer.
+    // ion creating that file first must not keep one fewer.
     // The appender reads its own clock: an attempt that crosses UTC midnight
     // may open the next day's file, so it is repeated.
     for _ in 0..3 {

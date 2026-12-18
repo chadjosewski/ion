@@ -50,7 +50,7 @@ assert.equal(rows[3].config.ctx_size, null);
 // running server owns the top card
 assert.deepEqual(topCard(rows, store, { ...stopped, id: 3, phase: "ready", config: rows[3].config }, null, null), { kind: "running", owner: "managed", rowId: "model:/m/b.gguf" });
 const ready = { ...stopped, id: 3, phase: "ready", config: rows[3].config };
-assert.equal(topCard(rows, store, ready, null, "setup:p2").kind, "config", "a selection while Ion's own server runs is a switch candidate");
+assert.equal(topCard(rows, store, ready, null, "setup:p2").kind, "config", "a selection while ion's own server runs is a switch candidate");
 assert.deepEqual([topCard(rows, store, ready, null, "setup:p2").rowId, topCard(rows, store, ready, null, "setup:p2").label], ["setup:p2", "Selected"]);
 assert.equal(topCard(rows, store, ready, null, "model:/m/b.gguf").kind, "running", "selecting the running row shows the running card");
 const jobStatus = { running: true, endpoint: "127.0.0.1:8080", model_id: null, autostart: { label: "sign-in", preset_name: null } };
@@ -63,13 +63,13 @@ assert.deepEqual(topCard(rows, store, stopped, null, null, signIn), { kind: "run
 assert.equal(topCard(rows, store, stopped, null, "model:/m/b.gguf", signIn).kind, "config");
 assert.equal(topCard(rows, store, stopped, null, "setup:p1", signIn).kind, "running", "selecting the sign-in server's row shows the running card");
 assert.equal(topCard(rows, store, stopped, null, "setup:p1", signIn, true).kind, "config", "Edit opens Options on the running preset");
-assert.equal(topCard(rows, store, ready, null, null, signIn).owner, "managed", "after a switch Ion's own server owns the card");
+assert.equal(topCard(rows, store, ready, null, null, signIn).owner, "managed", "after a switch ion's own server owns the card");
 // only a switch target makes rows previews
 assert.equal(slotHasServer(stopped), false, "the sign-in task's server is not in the slot");
 assert.equal(slotHasServer({ ...stopped, phase: "starting" }), true);
 assert.equal(switchTarget(stopped, null), null, "an external server or an auto-start job Home cannot switch from");
 assert.equal(switchTarget(stopped, signIn), "sign_in");
-assert.equal(switchTarget({ ...stopped, phase: "starting" }, signIn), "managed", "Ion's own slot server comes first");
+assert.equal(switchTarget({ ...stopped, phase: "starting" }, signIn), "managed", "ion's own slot server comes first");
 // last used, then selection
 assert.equal(topCard(rows, store, stopped, null, null).rowId, "model:/m/b.gguf");
 assert.equal(topCard(rows, store, stopped, null, "setup:p2").rowId, "setup:p2", "selection wins over last used");
@@ -88,7 +88,7 @@ const badgeRows = [
   { id: "setup:p2", kind: "setup", config: { extensions: {} } },
 ];
 assert.deepEqual(setupBadges(badgeRows, groups), { "setup:p1": "Bold", "setup:p2": "Plain" });
-assert.deepEqual(setupBadges(badgeRows, []), {}, "free Ion: no badge");
+assert.deepEqual(setupBadges(badgeRows, []), {}, "free ion: no badge");
 
 // a started setup is the running row, not its model row with the same options
 const started = { ...store, last_used: { config: rows[1].config, preset_id: "p1", per_model: { "/m/a.gguf": {} } } };
