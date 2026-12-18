@@ -159,11 +159,23 @@ it("reuses a model's auto-start preset: Set as auto-start default updates it and
   const saved = container.querySelector('[data-notice="default-saved"]')!;
   expect(saved.textContent).toContain("Auto-Start Default Saved");
   expect(saved.textContent).toContain("Bind the sign-in task again in Settings.");
-  // A second click writes the same preset again; still no new one.
-  await click(buttonNamed("Set as auto-start default"));
+  // The model's own auto-start preset is the default now: the row offers it no more, so a second
+  // click cannot write the model row's options over a default tuned by hand.
+  expect(buttonNamed("Set as auto-start default")).toBeUndefined();
   expect(create).not.toHaveBeenCalled();
-  expect(update).toHaveBeenCalledTimes(2);
-  expect(setDefault.mock.calls).toEqual([["p5"], ["p5"]]);
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it("offers no Set as auto-start default on a model whose own auto-start preset is the default", async () => {
+  store = { presets: [{ ...autoStart, ctx_size: 32768 }], default_id: "p5", last_used: null };
+  const update = mockUpdate();
+  await act(async () => { root.render(<Home />); });
+  await click(rowButton("model:/m/a.gguf"));
+  expect(buttonNamed("Set as auto-start default")).toBeUndefined();
+  // Another model still offers it.
+  await click(rowButton("model:/m/b.gguf"));
+  expect(buttonNamed("Set as auto-start default")).toBeDefined();
+  expect(update).not.toHaveBeenCalled();
 });
 
 it("makes the auto-start preset when the model has none, even when another model's preset has the name", async () => {

@@ -1034,8 +1034,11 @@ export function TopCardContainer(props: {
   const rowId = card.kind === "empty" || cardConfig === null ? null : card.rowId;
   const setupName = card.kind === "config" ? card.setupName : card.kind === "running" ? card.setupName ?? null : null;
   const presetId = rowId === null ? null : setupId(rowId);
-  // A preset becomes the default as it is; a model row's configuration is saved as a preset first.
-  const canSetDefault = useAppStore((s) => presetId !== null ? s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId) : rowId !== null);
+  // A preset becomes the default as it is; a model row's configuration is saved as a preset first,
+  // its own auto-start preset, so a model whose own preset is the default already offers it no more.
+  const modelPath = cardConfig?.model_path ?? null;
+  const canSetDefault = useAppStore((s) => presetId !== null ? s.defaultPresetId !== presetId && s.presets.some((p) => p.id === presetId)
+    : rowId !== null && !(modelPath !== null && s.defaultPresetId !== null && ownAutoStartPreset(s.presets, modelPath)?.id === s.defaultPresetId));
   const [edit, setEdit] = useState<{ rowId: string; from: string; config: ServerConfig } | null>(null);
   const sent = useRef<string | null>(null);
   const editApplies = edit !== null && edit.rowId === rowId && (edit.from === cardKey || sent.current === cardKey);
@@ -1550,6 +1553,7 @@ export function TopCardContainer(props: {
       // over when the model has one, else made.
       if (current === null) return;
       const own = ownAutoStartPreset(st.presets, current.model_path);
+      if (own && st.defaultPresetId === own.id) return;
       await writePreset(own ? { kind: "update", preset: { id: own.id, name: own.name }, asDefault: true } : { kind: "create", name: autoStartName(current.model_path), asDefault: true });
       return;
     }
