@@ -185,19 +185,56 @@ it("keeps unavailable penalty and cache controls disabled with their saved overr
 
 it("preserves exact stop strings while adding, removing and resetting overrides", async () => {
   const changed = await renderFields({ stop_strings: [], temperature: [] }, { temperature: 0.5, stop_strings: [" first "] });
-  const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
-    .find(element => element.textContent === label)!;
+  const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Stop string shown"]')!;
+  expect([...picker().options].map(option => option.textContent)).toEqual(["String 1 of 1"]);
   await act(async () => button("Add stop string").click());
+  // Add shows the new string: one editor at a time, the picker names which.
+  expect(container.querySelectorAll("textarea")).toHaveLength(1);
+  expect([...picker().options].map(option => option.textContent)).toEqual(["String 1 of 2", "String 2 of 2"]);
   const second = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Stop string 2"]')!;
   await act(async () => {
     second.value = " line 1\nline 2 ";
     second.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" first ", " line 1\nline 2 "] });
-  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.click());
+  await act(async () => {
+    picker().value = "0";
+    picker().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Stop string 1"]')!.value).toBe(" first ");
+  await act(async () => button("Remove stop string 1").click());
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5, stop_strings: [" line 1\nline 2 "] });
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Reset Stop strings override"]')!.click());
   expect(changed).toHaveBeenLastCalledWith({ temperature: 0.5 });
+});
+
+it("keeps the stop strings' row the same for any number of strings", async () => {
+  const shape = () => {
+    const row = container.querySelector("#advanced-stop_strings")!.closest("[data-field-row]")!;
+    return [...row.querySelectorAll("textarea,select,button")].map(element => element.tagName);
+  };
+  await renderFields({ stop_strings: [] }, {});
+  const none = shape();
+  expect(container.querySelector<HTMLSelectElement>('select[aria-label="Stop string shown"]')!.disabled).toBe(true);
+  expect(container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.disabled).toBe(true);
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+  root = createRoot(container);
+  const many = Array.from({ length: 12 }, (_, index) => `stop ${index}\nsecond line`);
+  const changed = await renderFields({ stop_strings: [] }, { stop_strings: many });
+  expect(shape()).toEqual(none);
+  expect(container.querySelectorAll("textarea")).toHaveLength(1);
+  expect(container.querySelector("textarea")!.getAttribute("rows")).toBe("1");
+  expect(container.querySelector<HTMLSelectElement>('select[aria-label="Stop string shown"]')!.options).toHaveLength(12);
+  // Removing the last string leaves an empty list, as before.
+  await act(async () => root.unmount());
+  vi.restoreAllMocks();
+  root = createRoot(container);
+  const last = await renderFields({ stop_strings: [] }, { stop_strings: ["only"] });
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Remove stop string 1"]')!.click());
+  expect(last).toHaveBeenLastCalledWith({ stop_strings: [] });
+  expect(changed).not.toHaveBeenCalled();
 });
 
 it("keeps unified cache inheritance distinct from explicit off and resets only that override", async () => {

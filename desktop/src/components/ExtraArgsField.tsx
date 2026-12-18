@@ -85,12 +85,12 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
         }`}
       />
       {(problem || !hideHint) && (
-        <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
+        <div data-field-alert={problem ? true : undefined} className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
           {problem ? `These arguments ${problem}` : QUOTING_HINT}
         </div>
       )}
-      {validationError && <div className="mt-1 text-[10px] text-orange-400" role="status">Argument validation unavailable. {validationError}</div>}
-      {!problem && mark && <div className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{mark}</div>}
+      {validationError && <div data-field-alert className="mt-1 text-[10px] text-orange-400" role="status">Argument validation unavailable. {validationError}</div>}
+      {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{mark}</div>}
       {!problem && text === saved && check?.resplit && (
         <ResplitWarning subject="this saved value" resplit={check.resplit} />
       )}

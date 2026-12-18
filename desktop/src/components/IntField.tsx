@@ -122,7 +122,7 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
         }`}
       />
       {message !== null && (
-        <div id={messageId} className={`text-[10px] mt-1 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
+        <div id={messageId} data-field-alert={invalid || undefined} className={`text-[10px] mt-1 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
           {message}
         </div>
       )}

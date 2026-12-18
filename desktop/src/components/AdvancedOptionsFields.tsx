@@ -185,6 +185,36 @@ function extraHelp(key: Key): string | null {
   }
 }
 
+/** Stop strings, one at a time: a picker names which string of how many the editor shows, so the
+ *  row is as high for no string as for twenty. A string keeps its spaces and line breaks. */
+function StopStrings({ id, label, describedBy, value, disabled, onChange }: {
+  id: string; label: string; describedBy: string; value: string[]; disabled?: boolean; onChange(next: string[]): void;
+}): JSX.Element {
+  const [chosen, setChosen] = useState(0);
+  const at = Math.min(chosen, Math.max(value.length - 1, 0));
+  const shown = value.length > 0;
+  return (
+    <div id={id} role="group" aria-label={label} aria-describedby={describedBy} className="flex min-w-0 items-center gap-2">
+      <select aria-label="Stop string shown" value={shown ? at : ""} disabled={disabled || !shown}
+        onChange={event => setChosen(Number(event.currentTarget.value))}
+        className="min-w-0 shrink rounded-lg border border-zinc-800 bg-zinc-900 px-1 py-1 text-[11px] text-zinc-300 disabled:opacity-50">
+        {shown ? value.map((_, index) => <option key={index} value={index}>{`String ${index + 1} of ${value.length}`}</option>)
+          : <option value="">No strings</option>}
+      </select>
+      <textarea aria-label={shown ? `Stop string ${at + 1}` : "Stop string"} rows={1} value={shown ? value[at] : ""}
+        placeholder={shown ? undefined : "None"} disabled={disabled || !shown}
+        onInput={event => onChange(value.map((stop, index) => index === at ? event.currentTarget.value : stop))}
+        className="min-w-[3rem] flex-1 resize-none rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs leading-4 disabled:opacity-50" />
+      <button type="button" disabled={disabled} aria-label="Add stop string" title="Add stop string"
+        onClick={() => { onChange([...value, ""]); setChosen(value.length); }}
+        className="shrink-0 text-[11px] text-zinc-400 underline disabled:opacity-50">Add</button>
+      <button type="button" disabled={disabled || !shown} aria-label={`Remove stop string ${at + 1}`} title={`Remove stop string ${at + 1}`}
+        onClick={() => { onChange(value.filter((_, index) => index !== at)); setChosen(Math.max(at - 1, 0)); }}
+        className="shrink-0 text-[11px] text-zinc-400 underline disabled:opacity-50">Remove</button>
+    </div>
+  );
+}
+
 function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; advanced: Advanced; props: Props }): JSX.Element {
   const { value, onValidity, disabled, preset, sourcePending, presetSelected } = props;
   const { capabilities, details, resetCounts, change, reset } = advanced;
@@ -211,21 +241,8 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
           <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : Array.isArray(current) ? current.join(", ") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
             className={`${CONTROL} opacity-50`} />
         ) : key === "stop_strings" ? (
-          <div id={id} role="group" aria-label={label} aria-describedby={descriptionId}>
-            {(value?.stop_strings ?? []).map((stop, index, stops) => (
-              <div key={index} className="mb-2 flex items-start gap-2">
-                <textarea aria-label={`Stop string ${index + 1}`} value={stop} disabled={disabled}
-                  onInput={event => change(key, stops.map((value, at) => at === index ? event.currentTarget.value : value))}
-                  className={CONTROL} />
-                <button type="button" disabled={disabled} aria-label={`Remove stop string ${index + 1}`}
-                  onClick={() => change(key, stops.filter((_, at) => at !== index))}
-                  className="text-xs text-zinc-400 underline">Remove</button>
-              </div>
-            ))}
-            <button type="button" disabled={disabled}
-              onClick={() => change(key, [...(value?.stop_strings ?? []), ""])}
-              className="text-xs text-zinc-400 underline">Add stop string</button>
-          </div>
+          <StopStrings key={resetCounts[key] ?? 0} id={id} label={label} describedBy={descriptionId} value={value?.stop_strings ?? []}
+            disabled={disabled} onChange={next => change(key, next)} />
         ) : key === "cpu_moe" ? (
           <select id={id} aria-describedby={descriptionId} value={current == null ? "" : String(current)} disabled={disabled}
             onChange={event => change(key, event.currentTarget.value === "true" ? true : null)}
@@ -259,6 +276,7 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
         );
         return (
           <FieldRow key={key} label={label} htmlFor={id} help={tip} descriptionId={known && !supported ? undefined : descriptionId}
+            wide={key === "stop_strings" && supported}
             meta={known && <>
               {!supported && <span id={descriptionId}>{helpText}</span>}
               {machineDependent.has(key) && <span>machine dependent</span>}

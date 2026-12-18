@@ -61,7 +61,8 @@ it("Splitter keyboard arrows move the divider by 16 px and persist", async () =>
   expect(localStorage.getItem("ion.layout.v1.k")).toBe("416");
 });
 
-it("Splitter keeps both minimums beside the divider", async () => {
+// Each case mounts a fresh Splitter (beforeEach), so a size comes from its own defaultSize and minimums.
+it("Splitter keeps pane B's minimum beside the divider", async () => {
   const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000, height: 1000 } as DOMRect);
   try {
     await act(async () => root.render(
@@ -69,15 +70,37 @@ it("Splitter keeps both minimums beside the divider", async () => {
         {[<div key="a">A</div>, <div key="b">B</div>]}
       </Splitter>));
     const [a] = Array.from(container.querySelector('[role="separator"]')!.parentElement!.children) as HTMLElement[];
-    // 1000 less the 4 px divider leaves 996: pane B keeps its 300, so pane A gets 696, not 700.
+    // 1000 less the 4 px divider leaves 996: pane B keeps its 300, so pane A gets 696, not 900.
     expect(a.style.flex).toBe("0 0 696px");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+it("Splitter sized by pane B keeps pane A's minimum beside the divider", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000, height: 1000 } as DOMRect);
+  try {
     await act(async () => root.render(
-      <Splitter id="c" direction="column" fixed="b" defaultSize={260} minA={692} minB={32}>
+      <Splitter id="c" direction="column" fixed="b" defaultSize={400} minA={692} minB={32}>
         {[<div key="a">A</div>, <div key="b">B</div>]}
       </Splitter>));
     const [, , b] = Array.from(container.querySelector('[role="separator"]')!.parentElement!.children) as HTMLElement[];
-    // Pane A keeps its 692 beside the divider: pane B gets 1000 - 4 - 692.
+    // Pane A keeps its 692 beside the divider: pane B gets 1000 - 4 - 692 = 304, not its 400.
     expect(b.style.flex).toBe("0 0 304px");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+it("Splitter sized by pane B keeps its default size when both minimums allow it", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000, height: 1000 } as DOMRect);
+  try {
+    await act(async () => root.render(
+      <Splitter id="d" direction="column" fixed="b" defaultSize={260} minA={692} minB={32}>
+        {[<div key="a">A</div>, <div key="b">B</div>]}
+      </Splitter>));
+    const [, , b] = Array.from(container.querySelector('[role="separator"]')!.parentElement!.children) as HTMLElement[];
+    expect(b.style.flex).toBe("0 0 260px");
   } finally {
     rect.mockRestore();
   }

@@ -302,14 +302,33 @@ assert.deepEqual(admittedNotes(view("cant_check"), admitted, null), []);
 assert.deepEqual(admittedNotes(view("fits"), admitted, { headline: "Still checking." }), [], "none during a switch's own check");
 assert.deepEqual(admittedNotes(view("fits"), null, null), []);
 assert.deepEqual(admittedNotes(view("fits"), { ...base, outcome: "admit_watched", applied: [proposal] }, null), [chosenLine]);
+// Above the tabs the notes are one line that opens Fit check; Fit check lists them whole.
 const admittedHtml = html({ decision: admitted });
-assert.match(admittedHtml, /✓ Fits · context 32,768<\/span>[\s\S]*<ul data-admitted="true" class="[^"]*text-zinc-400[^"]*"><li>Chosen by a launch policy extension: 8192 — fits the example budget<\/li><li>Example note with no field\.<\/li><\/ul>/);
+assert.match(admittedHtml, /✓ Fits · context 32,768<\/span>[\s\S]*<div data-panel-line="admitted"[^>]*><button type="button" title="Chosen by a launch policy extension: 8192 — fits the example budget · Example note with no field\." class="[^"]*text-zinc-400[^"]*"><span class="min-w-0 truncate">Chosen by a launch policy extension: 8192 — fits the example budget · Example note with no field\.<\/span><span[^>]*>Fit check<\/span><\/button><\/div>/);
+assert.doesNotMatch(admittedHtml, /<div data-admitted/, "the whole list is in Fit check");
 assert.doesNotMatch(admittedHtml, /rose-/, "never error styling");
 assert.doesNotMatch(admittedHtml, /Example field mark/);
-assert.doesNotMatch(html({ decision: admitted, view: view("checking"), canStart: false }), /data-admitted/);
+const admittedFit = html({ decision: admitted, tab: "fit" });
+// one note at a time, with a picker naming which of how many
+assert.match(admittedFit, /<div data-admitted="true" class="[^"]*text-zinc-400[^"]*"><select aria-label="Note shown"[^>]*><option value="0" selected="">Note 1 of 2<\/option><option value="1">Note 2 of 2<\/option><\/select><p tabindex="0" title="Chosen by a launch policy extension: 8192 — fits the example budget" class="line-clamp-4[^"]*">Chosen by a launch policy extension: 8192 — fits the example budget<\/p><\/div>/);
+assert.doesNotMatch(admittedFit, /data-panel-line="admitted"/, "on Fit check the line gives way to the list");
+assert.doesNotMatch(html({ decision: admitted, view: view("checking"), canStart: false }), /data-admitted|data-panel-line="admitted"/);
+// the Tight text: one line above the tabs, whole in Fit check
+{ const tight = html({ view: view("tight", { text: "Example tight text." }), decision: admitted });
+  assert.match(tight, /<div data-panel-line="tight"[^>]*><button type="button" title="Example tight text\."[^>]*><span class="min-w-0 truncate">Example tight text\.<\/span>/);
+  const tightFit = html({ view: view("tight", { text: "Example tight text." }), decision: admitted, tab: "fit" });
+  assert.doesNotMatch(tightFit, /data-panel-line="tight"/);
+  assert.match(tightFit, /data-tab="fit"[^>]*><p tabindex="0" title="Example tight text\." class="line-clamp-4 text-xs text-zinc-400">Example tight text\.<\/p>/); }
+// every line above the tabs is one line: cut short, never wrapped
+assert.match(read("../src/components/home/TopCard.tsx"), /function PanelLine[\s\S]*?className="flex min-w-0 shrink-0 items-center gap-3 text-xs"[\s\S]*?<span className="min-w-0 truncate">\{text\}<\/span>/);
+assert.match(read("../src/components/home/TopCard.tsx"), /<div data-panel-lines className="flex min-w-0 shrink-0 flex-col gap-0.5 empty:hidden">/);
 // the last try to start the previous configuration shows beside the offer, framed as such; a transient one is no error
 const previousRefused = html({ previous: cfg, previousDecision: refusal });
-assert.match(previousRefused, new RegExp(`${PREVIOUS_CONTEXT}[\\s\\S]*Needs more memory\\.[\\s\\S]*Start the previous configuration`));
+assert.match(previousRefused, new RegExp(`<div data-panel-line="previous"[^>]*><button type="button" title="${PREVIOUS_CONTEXT}: Needs more memory\\."[^>]*text-rose-300[^>]*>[\\s\\S]*?Fit check</span></button><div[^>]*><button type="button"[^>]*>Start the previous configuration</button></div></div>`),
+  "one line: the decision's headline, which opens Fit check, and the offer");
+const previousFit = html({ previous: cfg, previousDecision: refusal, tab: "fit" });
+assert.match(previousFit, new RegExp(`data-tab="fit"[\\s\\S]*${PREVIOUS_CONTEXT}[\\s\\S]*Needs more memory\\.`), "Fit check shows the whole decision");
+assert.match(previousFit, /<div data-panel-line="previous"[^>]*><div[^>]*><button type="button"[^>]*>Start the previous configuration<\/button>/, "the offer stays on every tab");
 const previousTransient = html({ previous: cfg, previousDecision: later });
 assert.match(previousTransient, /Still checking\./);
 assert.doesNotMatch(previousTransient, /rose-|Couldn(?:'|&#x27;)t check/, "never drawn as an error, nor as the card's own check");
@@ -480,6 +499,11 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const reopened = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"))));
   assert.match(reopened, /Start the previous configuration/);
   assert.match(reopened, /127\.0\.0\.1:8080 is already in use\./);
+  assert.match(reopened, /<div role="alert" data-panel-line="error"[^>]*><button type="button" title="127\.0\.0\.1:8080 is already in use\."[^>]*text-rose-400[^>]*><span class="min-w-0 truncate">/,
+    "the error is one line above the tabs, which opens Fit check");
+  const reopenedFit = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"), { tab: "fit" })));
+  assert.doesNotMatch(reopenedFit, /data-panel-line="error"/, "on Fit check the line gives way to the whole error");
+  assert.match(reopenedFit, /data-tab="fit"[\s\S]*<p role="alert" tabindex="0" title="127\.0\.0\.1:8080 is already in use\." class="line-clamp-4[^"]*rose-400[^"]*">127\.0\.0\.1:8080 is already in use\.<\/p>/);
   const otherRow = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"), { card: { ...card, rowId: "model:/m/a.gguf", setupName: null } })));
   assert.doesNotMatch(otherRow, /already in use/, "an error stays with the row it was made on");
   assert.match(otherRow, /Start the previous configuration/);

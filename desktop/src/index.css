@@ -65,8 +65,8 @@ body,
 }
 
 /* FieldRow (src/components/FieldRow.tsx): one line per field. The control and the notes share the
-   space after the label; a message after the control (an error, a check's mark, a hint) replaces
-   the notes, cut short like them. */
+   space after the label; a message after the control (an error, a check's mark, a hint) is cut
+   short like them. */
 [data-field-control] > :first-child {
   flex: 1 1 0%;
   min-width: 0;
@@ -92,7 +92,9 @@ body,
 [data-field-control] > [data-field-block] {
   flex-basis: 100%;
 }
-[data-field-row]:has(> [data-field-control] > :not(:first-child):not([data-field-block]):not(:empty)) > [data-field-meta] {
+/* Only an error or a warning (data-field-alert) takes the notes' place; a neutral message, such as a
+   launch check's note, shares the line with them, so the override source stays shown. */
+[data-field-row]:has(> [data-field-control] > [data-field-alert]:not([data-field-block]):not(:empty)) > [data-field-meta] {
   display: none;
 }
 [data-field-meta] > * {

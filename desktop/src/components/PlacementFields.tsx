@@ -50,7 +50,7 @@ function TensorWeights({ value, onChange, onValidity, disabled }: {
         const result = weights(next);
         if (!result.error) onChange(result.value);
       }} />
-    <p id="advanced-tensor_split-error" className="text-xs text-rose-400">{parsed.error}</p>
+    <p id="advanced-tensor_split-error" data-field-alert className="text-xs text-rose-400">{parsed.error}</p>
   </>;
 }
 

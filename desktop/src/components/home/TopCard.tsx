@@ -13,7 +13,7 @@ import {
   type SignInServer,
   type StopReason,
 } from "../../api/tauri";
-import { BindConfirmation, NonLoopbackWarning } from "../BindConfirmation";
+import { BindConfirmation, bindText, NonLoopbackWarning } from "../BindConfirmation";
 import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
@@ -160,6 +160,9 @@ const STRIP_STOP_BUTTON =
 const SECONDARY_BUTTON =
   "px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
+/** A secondary button on one of the one-line rows above the tabs. */
+const COMPACT_BUTTON =
+  "px-3 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700 whitespace-nowrap";
 
 /** A token count as the card shows it: 32,768. */
 function tokens(n: number): string {
@@ -274,11 +277,13 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     case "tight":
       return <span className="text-cyan-300">{`◐ Tight${context}${suffix}`}</span>;
     case "doesnt_fit":
-      return <span title={refusalShown || !view.text ? undefined : view.text} className="min-w-0 truncate text-rose-300">{refusalShown || !view.text ? "✕ Doesn't fit" : `✕ Doesn't fit: ${view.text}`}</span>;
+      // A cut-short text takes keyboard focus, so it can be read whole.
+      return refusalShown || !view.text ? <span className="min-w-0 truncate text-rose-300">✕ Doesn't fit</span>
+        : <span tabIndex={0} title={view.text} className="min-w-0 truncate text-rose-300">{`✕ Doesn't fit: ${view.text}`}</span>;
     case "not_measured":
       return <span className="text-zinc-300">○ Not measured yet</span>;
     case "setup":
-      return <span title={view.text} className="min-w-0 truncate text-rose-300">{`Setup problem: ${view.text}`}</span>;
+      return <span tabIndex={0} title={view.text} className="min-w-0 truncate text-rose-300">{`Setup problem: ${view.text}`}</span>;
     case "no_info":
       return null;
   }
@@ -361,13 +366,57 @@ function StopNotice({ reason, onOpen }: { reason: StopReason; onOpen(): void }) 
   );
 }
 
+/** One line above the tabs, whatever its text: the text is cut short with the whole as its
+ *  tooltip. With `onOpen` the line is a link to Fit check, which shows the whole text; without,
+ *  the text takes keyboard focus, so it can be read whole. `actions` stay on the line. */
+function PanelLine({ line, text, tone, onOpen, actions, role }: {
+  line: string; text: string; tone: string; onOpen?: () => void; actions?: ReactNode; role?: "alert" | "status";
+}): JSX.Element {
+  return (
+    <div role={role} data-panel-line={line} className="flex min-w-0 shrink-0 items-center gap-3 text-xs">
+      {onOpen ? (
+        <button type="button" onClick={onOpen} title={text} className={`flex min-w-0 items-center gap-2 text-left ${tone}`}>
+          <span className="min-w-0 truncate">{text}</span>
+          <span className="shrink-0 text-[11px] underline underline-offset-2">Fit check</span>
+        </button>
+      ) : text !== "" && <span tabIndex={0} title={text} className={`min-w-0 truncate ${tone}`}>{text}</span>}
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+/** A whole text in Fit check, up to four lines; past that it is cut short, with the whole text as
+ *  its tooltip, and it takes keyboard focus, so it can be read whole. */
+function DetailText({ className, children, role }: { className: string; children: string; role?: "alert" }): JSX.Element {
+  return <p role={role} tabIndex={0} title={children} className={`line-clamp-4 text-xs ${className}`}>{children}</p>;
+}
+
+/** The admitted answer's notes in Fit check, one at a time: a picker names which note of how many
+ *  shows, so Fit check is as high for one note as for twenty. */
+function AdmittedNotes({ notes }: { notes: string[] }): JSX.Element {
+  const [chosen, setChosen] = useState(0);
+  const at = Math.min(chosen, notes.length - 1);
+  return (
+    <div data-admitted className="space-y-1 text-xs text-zinc-400">
+      {notes.length > 1 && (
+        <select aria-label="Note shown" value={at} onChange={(e) => setChosen(Number(e.currentTarget.value))}
+          className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-300">
+          {notes.map((_, i) => <option key={i} value={i}>{`Note ${i + 1} of ${notes.length}`}</option>)}
+        </select>
+      )}
+      <DetailText className="text-zinc-400">{notes[at]}</DetailText>
+    </div>
+  );
+}
+
 /** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
- *  why an installed auto-start still launches the previous default. */
+ *  why an installed auto-start still launches the previous default. Each is one line, cut short
+ *  with its whole text as the tooltip; the note takes keyboard focus. */
 export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element {
   return (
-    <div role="status" className="space-y-1">
-      <p className="text-xs text-zinc-400">Auto-Start Default Saved</p>
-      {note && <p className="text-xs text-orange-400">{note}</p>}
+    <div role="status" className="min-w-0 shrink-0">
+      <p className="truncate text-xs text-zinc-400">Auto-Start Default Saved</p>
+      {note && <p tabIndex={0} title={note} className="truncate text-xs text-orange-400">{note}</p>}
     </div>
   );
 }
@@ -434,7 +483,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <p role="status" className="shrink-0 text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>
         )}
         {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
-        {children && <div className="shrink-0 space-y-2 empty:hidden">{children}</div>}
+        {children && <div className="flex min-w-0 shrink-0 flex-col gap-1 empty:hidden">{children}</div>}
         {live != null && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />}
       </section>
     );
@@ -450,8 +499,17 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   const name = kind === "preset" && card.setupName !== null ? card.setupName : fileName(card.config.model_path);
   // The refusal panels sit in Fit check; on another tab the fit line carries the refusal's text.
   const panelsShown = active === "fit" && (refusalShown || lastStartRefusal !== null);
+  // Above the tabs every line is one line high. What a line cuts short shows whole in Fit check,
+  // which the line opens; on Fit check itself those lines give way to the whole text.
+  const toFit = active !== "fit" ? () => onTab("fit") : undefined;
+  const tightText = view.kind === "tight" && view.text && switchCheck === null ? view.text : null;
+  const previousTone = previousDecision === null ? "" : previousDecision.outcome === "refuse" && !previousDecision.transient ? "text-rose-300"
+    : previousDecision.outcome === "refuse" || previousDecision.outcome === "admit_watched" ? "text-orange-300" : "text-cyan-300";
   const fitContent = (
     <>
+      {tightText && <DetailText className="text-zinc-400">{tightText}</DetailText>}
+      {notes.length > 0 && <AdmittedNotes notes={notes} />}
+      {previous && previousDecision && <DecisionPanel decision={previousDecision} context={PREVIOUS_CONTEXT} />}
       {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
       {lastStartRefusal && (
         <div>
@@ -509,21 +567,18 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
         )}
       </div>
-      {view.kind === "tight" && view.text && switchCheck === null && <p className="shrink-0 text-xs text-zinc-400">{view.text}</p>}
-      {notes.length > 0 && (
-        <ul data-admitted className="shrink-0 space-y-0.5 text-xs text-zinc-400">
-          {notes.map((text, i) => <li key={i}>{text}</li>)}
-        </ul>
-      )}
-      {stopping && <p role="status" className="shrink-0 text-xs text-orange-300">{stopping}</p>}
-      {previous && (
-        <div className="shrink-0 space-y-2">
-          {previousDecision && <DecisionPanel decision={previousDecision} context={PREVIOUS_CONTEXT} />}
-          <button type="button" onClick={onStartPrevious} disabled={busy} className={SECONDARY_BUTTON}>Start the previous configuration</button>
-        </div>
-      )}
-      {children && <div className="shrink-0 space-y-2 empty:hidden">{children}</div>}
-      {stopReason && active !== "fit" && <StopNotice reason={stopReason} onOpen={() => onTab("fit")} />}
+      <div data-panel-lines className="flex min-w-0 shrink-0 flex-col gap-0.5 empty:hidden">
+        {tightText && toFit && <PanelLine line="tight" tone="text-zinc-400" text={tightText} onOpen={toFit} />}
+        {notes.length > 0 && toFit && <PanelLine line="admitted" tone="text-zinc-400" text={notes.join(" · ")} onOpen={toFit} />}
+        {stopping && <PanelLine line="stopping" role="status" tone="text-orange-300" text={stopping} />}
+        {previous && (
+          <PanelLine line="previous" tone={previousTone} text={previousDecision && toFit ? `${PREVIOUS_CONTEXT}: ${previousDecision.headline}` : ""}
+            onOpen={previousDecision ? toFit : undefined}
+            actions={<button type="button" onClick={onStartPrevious} disabled={busy} className={COMPACT_BUTTON}>Start the previous configuration</button>} />
+        )}
+        {children}
+        {stopReason && toFit && <StopNotice reason={stopReason} onOpen={toFit} />}
+      </div>
       <PanelTabs tabs={tabs} active={active} onTab={onTab}
         content={(t) => (t === "fit" ? fitContent : t === "live" ? live : fields[t])} />
     </section>
@@ -1169,8 +1224,18 @@ export function TopCardContainer(props: {
   // From the store, so a launch policy's stop stays shown after a reload or a page change. In Fit
   // check on a configuration card; above the tabs on a card that has none.
   const stopReason = server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />;
+  // On a configuration card the lines above the tabs open Fit check, which shows their whole text;
+  // the running card has no Fit check, so there a line's text takes keyboard focus instead.
+  const toFit = card.kind === "config" && tab !== "fit" ? () => onTab("fit") : undefined;
+  const linesShown = card.kind !== "config" || tab !== "fit";
+  const exitText = exitShown?.kind === "failed" ? `The server stopped: ${exitShown.reason}. The server log below has its last lines.` : null;
   const fit = (
     <>
+      {shownError && <DetailText role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-400">{shownError}</DetailText>}
+      {exitText && <DetailText role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-400">{exitText}</DetailText>}
+      {currentConfirmation && (
+        <DetailText className="text-orange-200">{bindText(currentConfirmation.action === "save" ? "save" : "start", currentConfirmation.config.host, currentConfirmation.config.port)}</DetailText>
+      )}
       {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
       {view.kind === "no_info" && card.kind === "config" && model?.context_length != null && (
         <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
@@ -1228,18 +1293,14 @@ export function TopCardContainer(props: {
       stopReason={server.phase === "stopped" ? server.stop_reason ?? null : null}
     >
       {card.kind !== "running" && progress}
-      {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}
+      {stopNote && <PanelLine line="stop-note" role="status" tone="text-orange-300" text={stopNote} />}
       {defaultNote && <DefaultSavedNote note={defaultNote.note} />}
-      {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
-      {exitShown?.kind === "failed" && (
-        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-          {`The server stopped: ${exitShown.reason}. The server log below has its last lines.`}
-        </div>
-      )}
-      {exitShown?.kind === "stopped" && <p className="text-xs text-zinc-400">Stopped.</p>}
+      {shownError && linesShown && <PanelLine line="error" role="alert" tone="text-rose-400" text={shownError} onOpen={toFit} />}
+      {exitText && linesShown && <PanelLine line="exit" role="alert" tone="text-rose-400" text={exitText} onOpen={toFit} />}
+      {exitShown?.kind === "stopped" && <p className="shrink-0 truncate text-xs text-zinc-400">Stopped.</p>}
       {card.kind !== "config" && stopReason}
       {currentConfirmation && (
-        <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
+        <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port} onDetails={toFit}
           action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}
           onConfirm={() => {
             if (currentConfirmation.action === "start") void handleStart(true);

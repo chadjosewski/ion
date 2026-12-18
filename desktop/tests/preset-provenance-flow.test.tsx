@@ -58,7 +58,8 @@ it.each(["missing sidecar", "failed check"] as const)("updates checked preset pr
   } });
   const origin = () => {
     const input = container.querySelector<HTMLInputElement>("#advanced-top_p")!;
-    const description = document.getElementById(input.getAttribute("aria-describedby")!)!;
+    // The help is the first description; the row's notes follow it.
+    const description = document.getElementById(input.getAttribute("aria-describedby")!.split(" ")[0])!;
     return [...description.parentElement!.querySelectorAll("p")]
       .find(node => node.textContent?.startsWith("Override source:"))?.textContent;
   };
