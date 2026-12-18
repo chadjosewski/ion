@@ -42,13 +42,18 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
   }, [row]);
 
   // Before the first measurement the total is unknown (0), so nothing is clamped yet. The panes
-  // share what the divider leaves, so both minimums hold beside it.
+  // share what the divider leaves, so both minimums hold beside it. When the space cannot hold
+  // both, a fixed pane B keeps its minimum (never less than nothing) and pane A takes the rest.
+  const space = total - (collapsedB ? COLLAPSED_DIVIDER_PX : DIVIDER_PX);
   const fit = useCallback((value: number) => {
     if (total <= 0) return value;
-    const space = total - (collapsedB ? COLLAPSED_DIVIDER_PX : DIVIDER_PX);
-    return bFixed ? space - clampSplit(space - value, space, minA, minB) : clampSplit(value, space, minA, minB);
-  }, [total, minA, minB, bFixed, collapsedB]);
+    if (!bFixed) return clampSplit(value, space, minA, minB);
+    if (space < minA + minB) return Math.max(0, Math.min(minB, space));
+    return space - clampSplit(space - value, space, minA, minB);
+  }, [total, space, minA, minB, bFixed]);
   const shown = fit(size);
+  // The divider's value is the fixed pane's size, so its bounds are that pane's.
+  const [valueMin, valueMax] = bFixed ? [minB, Math.max(minB, space - minA)] : [minA, Math.max(minA, space - minB)];
 
   const commit = (value: number) => {
     const next = fit(value);
@@ -93,7 +98,7 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
       <div className="min-h-0 min-w-0" style={paneA}>{children[0]}</div>
       <div role="separator" tabIndex={collapsedB ? -1 : 0}
         aria-orientation={row ? "vertical" : "horizontal"}
-        aria-valuenow={Math.round(shown)} aria-valuemin={minA}
+        aria-valuenow={Math.round(shown)} aria-valuemin={valueMin} aria-valuemax={total > 0 ? Math.round(valueMax) : undefined}
         aria-label="Resize panes"
         onPointerDown={onPointerDown} onKeyDown={onKeyDown}
         onDoubleClick={() => { if (!collapsedB) commit(defaultSize); }}

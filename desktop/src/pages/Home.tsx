@@ -15,6 +15,7 @@ import { DownloadPanel } from "../components/DownloadPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
 import { DELETE_UNDER_WAY, ModelList, type DeleteConfirmation } from "../components/home/ModelList";
 import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
+import { FullText } from "../components/ui/FullText";
 import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
 import { errorText } from "../lib/errorText";
@@ -534,8 +535,11 @@ export function Home(): JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-3 px-4 py-3">
+      {/* Two lines at most, whole on focus: the server panel under it keeps its least height. */}
       {shownError && (
-        <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>
+        <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
+          <FullText lines={2} text={shownError} />
+        </div>
       )}
       <div className="min-h-0 flex-1">
         <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={TOP_ROW_MIN} minB={32} collapsedB={!logOpen}>

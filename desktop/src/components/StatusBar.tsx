@@ -3,6 +3,7 @@ import type { ServerState, ServerStatus } from "../api/tauri";
 import { launchContext } from "../lib/rowState";
 import { formatEndpoint, useAppStore } from "../store/appStore";
 import { HardwareLine } from "./HardwareLine";
+import { FullText } from "./ui/FullText";
 import { fileName } from "./home/TopCard";
 
 export type StatusTone = "stopped" | "busy" | "running" | "external";
@@ -75,13 +76,11 @@ export function StatusBar({ errors = [] }: StatusBarProps): JSX.Element {
       </div>
       {(platformError || errors.length > 0) && (
         <div className="space-y-1 border-t border-zinc-800/50 px-4 py-1.5 text-xs text-rose-400" role="status">
+          {/* One line each, whole on focus: the strip's height is bounded, as the panel under it counts on. */}
           {platformError && (
-            <p>
-              ion could not detect the platform, so engine-specific labels and options are hidden. Restart ion to try
-              again. ({platformError})
-            </p>
+            <FullText text={`ion could not detect the platform, so engine-specific labels and options are hidden. Restart ion to try again. (${platformError})`} />
           )}
-          {errors.map((line) => <p key={line}>{line}</p>)}
+          {errors.map((line) => <FullText key={line} text={line} />)}
         </div>
       )}
     </header>
