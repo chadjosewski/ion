@@ -28,17 +28,15 @@ import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from 
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
 
-/** The least height of Home's top row (the server panel and the models), over the log. It holds
- *  the tallest server panel tab with its chrome, so no position of the log divider clips a tab.
- *  Measured at the narrowest panel (560 px, one column of fields) with every line above the tabs
- *  present at once (the Running strip of another server, Tight text, admitted notes, stopping,
- *  the previous configuration, start progress, the default-saved note, an error, the exit, the
- *  bind confirmation and the stop line, each one line high), the worst need is 933 px: Fit check on
- *  llama.cpp with its detail texts at their four-line limit; Runtime needs 897 px. Sixteen pixels
- *  over the measurement allow for other platforms' font metrics (Windows Edge was measured). With
- *  the 37 px status bar, Home's padding, the divider and a 120 px log, the window's minimum height
- *  is 1134. */
-export const TOP_ROW_MIN = 949;
+/** The least height of Home's top row (the server panel and the models), over the log: a budget,
+ *  not a measurement. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
+ *  4 (the divider) + 120 (the log), and must stay under 1000, the height the app is designed at, so
+ *  this may not pass 815. Every part of the server panel has a greatest height that fits in it at
+ *  the narrowest panel (560 px), with 16 px to spare for other platforms' fonts: one notice line
+ *  above the tabs, and in Fit check one notice and one decision panel at a time, each with its
+ *  texts held to a few lines and its lists paged. A new part of the panel must be bounded the same
+ *  way; the number is not raised to fit it. */
+export const TOP_ROW_MIN = 793;
 
 /** Where new launches listen until Settings has been read, or when it cannot be. */
 const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };

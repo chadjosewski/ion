@@ -114,20 +114,20 @@ const card = { kind: "config", rowId: "model:/m/a.gguf", config, label: "Last us
 const queue = { subscribe: () => () => {}, revision: () => "", pending: () => false, hold() {}, idle: async () => {}, recheck() {}, answer: () => null };
 const cardHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card, queue, signIn: null, signInConfig: null, tab: "fit",
   onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
-assert.match(cardHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./);
-assert.doesNotMatch(cardHtml, /data-stop-notice/, "in Fit check the panel itself shows the stop");
-// On another tab of a configuration card one line above the tabs names the stop and opens Fit check.
+// In Fit check the stop's panel shows; above the tabs, on every tab, the notice slot names it.
+assert.match(cardHtml, /data-notice="policy-stop"[\s\S]*role="tablist"[\s\S]*<div data-decision-panel="true"[^>]*role="status"><div class="font-semibold">Stopped by a launch policy extension<\/div><span[^>]*>Example stop\./);
 const basicsHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card, queue, signIn: null, signInConfig: null, tab: "basics",
   onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
-assert.match(basicsHtml, /<button[^>]*data-stop-notice[^>]*title="Stopped by a launch policy extension: Example stop\."[^>]*>[\s\S]*?Stopped by a launch policy extension: Example stop\.[\s\S]*?role="tablist"/,
-  "a config card on Basics with a stop reason shows the stop notice above the tabs");
+assert.match(basicsHtml, /<div data-notice-slot="true"[^>]*><div data-notice="policy-stop"[^>]*><span[^>]*>Stopped by a launch policy extension: Example stop\.<\/span><\/div><button type="button" data-notice-more="true" aria-label="Open Fit check"[^>]*>Fit check<\/button><\/div>[\s\S]*?role="tablist"/,
+  "a config card on Basics with a stop reason names the stop in the notice slot, which opens Fit check");
+assert.doesNotMatch(basicsHtml, /data-decision-panel/, "the panel itself is in Fit check");
 // A card with no Fit check (another server running, or no model) still shows it.
 for (const other of [{ kind: "running", owner: "external", rowId: null }, { kind: "empty" }]) {
   const otherHtml = renderToStaticMarkup(createElement(topCard.TopCardContainer, { card: other, queue, signIn: null, signInConfig: null,
     onConfigChange() {}, onSaved() {}, onClearSelection() {}, onServersChanged() {} }));
   assert.match(otherHtml, /Stopped by a launch policy extension[\s\S]*Example stop\./, other.kind);
 }
-assert.match(read("../src/components/home/TopCard.tsx"), /server\.phase === "stopped" && server\.stop_reason && <StopReasonPanel reason=\{server\.stop_reason\} \/>/);
+assert.match(read("../src/components/home/TopCard.tsx"), /stopReason=\{server\.phase === "stopped" \? server\.stop_reason \?\? null : null\}/);
 
 
 // Refresh the refusal tail even if the service remains in the same failing

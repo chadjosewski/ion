@@ -130,7 +130,7 @@ assert.match(renderToStaticMarkup(createElement(RestartPreview, { check: { ...ad
 const { DecisionPanel, RESTART_CONTEXT } = await load("src/components/DecisionPanel.tsx");
 const refused = { ...admit, outcome: "refuse", headline: "Example refusal." };
 assert.match(renderToStaticMarkup(createElement(DecisionPanel, { decision: refused, context: RESTART_CONTEXT })),
-  /If you restart the server now<\/div><div class="font-semibold">Example refusal\./);
+  /If you restart the server now<\/div><span[^>]*font-semibold[^>]*>Example refusal\./);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refused })), /restart/);
 const { LlamaOptionsFields } = await load("src/components/LlamaOptionsFields.tsx");
 const fieldsHtml = (options) => renderToStaticMarkup(createElement(LlamaOptionsFields, { options, onChange() {}, onValidity() {}, note: "Note.", hints: proposalHints([chosen]) }));

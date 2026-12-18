@@ -2,49 +2,74 @@ import type { JSX } from "react";
 import type { Decision, DecisionAction, DecisionFinding, LaunchCheck, LaunchRecord, StopReason, WorkingTable } from "../api/tauri";
 import { proposalText, restartDiff } from "../lib/fieldStates";
 import { PROVENANCE_LABEL, showsDecision } from "../lib/launchPolicy";
+import { FullText } from "./ui/FullText";
+import { Paged } from "./ui/Paged";
 
-const BASE = "text-xs rounded-lg p-3 mb-4";
+const BASE = "text-xs rounded-lg p-3";
 const ROSE = "bg-rose-500/10 border border-rose-500/30 text-rose-300";
 const ORANGE = "bg-orange-500/10 border border-orange-500/30 text-orange-300";
 const CYAN = "bg-cyan-500/10 border border-cyan-500/30 text-cyan-300";
+const PANEL_BUTTON = "max-w-full truncate px-3 py-1 text-xs rounded-lg border border-current disabled:opacity-50";
 
+/** How many findings, table rows and actions a panel shows at a time. A launch policy decides how
+ *  many there are, so past these a picker pages them: a panel has a greatest height. */
+const FINDINGS_SHOWN = 2;
+const TABLE_ROWS_SHOWN = 4;
+const ACTIONS_SHOWN = 2;
+
+function findingText(f: DecisionFinding): string {
+  return `${f.field}${f.value !== null ? ` ${f.value}` : ""}${f.provenance !== null ? ` (${PROVENANCE_LABEL[f.provenance]})` : ""}: ${f.text}`;
+}
+
+/** Two findings at a time, each on up to two lines with its whole text on focus. */
 function Findings({ findings }: { findings: DecisionFinding[] }): JSX.Element | null {
-  if (findings.length === 0) return null;
   return (
-    <ul className="mt-2 space-y-1">
-      {findings.map((f, i) => (
-        <li key={i}>
-          <span className="mono">{f.field}</span>
-          {f.value !== null && ` ${f.value}`}
-          {f.provenance !== null && ` (${PROVENANCE_LABEL[f.provenance]})`}
-          {`: ${f.text}`}
-        </li>
-      ))}
-    </ul>
+    <Paged items={findings} size={FINDINGS_SHOWN} noun="Finding" className="mt-2">
+      {(page) => (
+        <ul className="space-y-1">
+          {page.map((f, i) => (
+            <li key={i}>
+              <FullText lines={2} text={findingText(f)}>
+                <span className="mono">{f.field}</span>
+                {f.value !== null && ` ${f.value}`}
+                {f.provenance !== null && ` (${PROVENANCE_LABEL[f.provenance]})`}
+                {`: ${f.text}`}
+              </FullText>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Paged>
   );
 }
 
+/** One table at a time, four rows at a time; each cell is one line with its whole text on focus. */
 function Tables({ tables }: { tables: WorkingTable[] }): JSX.Element | null {
-  if (tables.length === 0) return null;
+  const parts = tables.flatMap((t) => {
+    const count = Math.max(1, Math.ceil(t.rows.length / TABLE_ROWS_SHOWN));
+    return Array.from({ length: count }, (_, i) => ({ title: t.title, rows: t.rows.slice(i * TABLE_ROWS_SHOWN, (i + 1) * TABLE_ROWS_SHOWN), part: i + 1, count }));
+  });
   return (
-    <>
-      {tables.map((t, i) => (
-        <table key={i} className="mt-2 w-full text-left">
-          <caption className="text-left font-semibold">{t.title}</caption>
+    <Paged items={parts} noun="Table" name={(t) => (t.count > 1 ? `${t.title} (${t.part} of ${t.count})` : t.title)} className="mt-2">
+      {([t]) => (
+        <table className="w-full table-fixed text-left">
+          <caption className="text-left font-semibold"><FullText stop="cut" text={t.title} /></caption>
           <tbody>
             {t.rows.map((r, j) => (
               <tr key={j}>
-                <th scope="row" className="font-normal pr-3">{r.label}</th>
-                <td className="mono">{r.value}</td>
+                <th scope="row" className="w-1/2 pr-3 font-normal"><FullText stop="cut" text={r.label} /></th>
+                <td className="mono"><FullText stop="cut" text={r.value} /></td>
               </tr>
             ))}
           </tbody>
         </table>
-      ))}
-    </>
+      )}
+    </Paged>
   );
 }
 
+/** A decision in a box with a greatest height: its headline and each finding on up to two lines,
+ *  its findings, table rows and actions paged. A text cut short shows whole on focus. */
 export function DecisionPanel(props: {
   decision: Decision;
   onAction?: (a: DecisionAction) => void;
@@ -59,24 +84,28 @@ export function DecisionPanel(props: {
   const alert = refusal && !decision.transient;
   const tone = alert ? ROSE : refusal || decision.outcome === "admit_watched" ? ORANGE : CYAN;
   return (
-    <div className={`${BASE} ${tone}`} role={alert ? "alert" : "status"}>
-      {context && <div className="text-[10px] uppercase tracking-wider opacity-80 mb-1">{context}</div>}
-      <div className="font-semibold">{decision.headline}</div>
+    <div data-decision-panel className={`${BASE} ${tone}`} role={alert ? "alert" : "status"}>
+      {context && <div className="truncate text-[10px] uppercase tracking-wider opacity-80 mb-1" title={context}>{context}</div>}
+      <FullText lines={2} className="font-semibold" text={decision.headline} />
       <Findings findings={decision.findings} />
       <Tables tables={decision.working} />
-      {onAction && decision.actions.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {decision.actions.map((a, i) => (
-            <button key={i} type="button" className="px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50" disabled={busy} onClick={() => onAction(a)}>
-              {a.label}
-            </button>
-          ))}
-        </div>
+      {onAction && (
+        <Paged items={decision.actions} size={ACTIONS_SHOWN} noun="Action" className="mt-2">
+          {(page) => (
+            <div className="flex flex-wrap gap-2">
+              {page.map((a, i) => (
+                <button key={i} type="button" title={a.label} className={PANEL_BUTTON} disabled={busy} onClick={() => onAction(a)}>
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </Paged>
       )}
       {/* Every refusal: one that is not transient may be fixed outside Ion, such as this computer's launch policy file. */}
       {refusal && onRecheck && (
         <div className="mt-2">
-          <button type="button" className="px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50" disabled={busy} onClick={onRecheck}>
+          <button type="button" className={PANEL_BUTTON} disabled={busy} onClick={onRecheck}>
             Check again
           </button>
         </div>
@@ -95,37 +124,47 @@ export function RestartPreview(props: { check: LaunchCheck | null; running: Laun
   const diff = restartDiff(running, check?.launch);
   if (!check || !diff) return null;
   const chosen = (check.applied ?? []).map(proposalText);
+  const lines = [...diff.removed.map((line) => ({ text: `− ${line}`, tone: "text-zinc-400" })), ...diff.added.map((line) => ({ text: `+ ${line}`, tone: "" }))];
   return (
-    <div className={`${BASE} ${CYAN}`} role="status">
+    <div data-decision-panel className={`${BASE} ${CYAN}`} role="status">
       <div className="font-semibold">{RESTART_CONTEXT}</div>
       {diff.same ? (
         <div className="mt-1">A restart would start the same launch as the running server.</div>
       ) : (
-        <ul className="mt-1 space-y-0.5 mono">
-          {diff.removed.map((line, i) => <li key={`r${i}`} className="text-zinc-400">− {line}</li>)}
-          {diff.added.map((line, i) => <li key={`a${i}`}>+ {line}</li>)}
-        </ul>
+        <Paged items={lines} size={4} noun="Line" className="mt-1">
+          {(page) => (
+            <ul className="space-y-0.5 mono">
+              {page.map((line, i) => <li key={i} className={line.tone}><FullText stop="cut" text={line.text} /></li>)}
+            </ul>
+          )}
+        </Paged>
       )}
-      {chosen.length > 0 && (
-        <ul className="mt-2 space-y-0.5">
-          {chosen.map((text, i) => <li key={i}>{text}</li>)}
-        </ul>
-      )}
-      <div className="mt-1 text-[10px] text-zinc-400">The running server keeps its settings until it is restarted.</div>
+      <Paged items={chosen} size={2} noun="Chosen value" className="mt-2">
+        {(page) => (
+          <ul className="space-y-0.5">
+            {page.map((text, i) => <li key={i}><FullText stop="cut" text={text} /></li>)}
+          </ul>
+        )}
+      </Paged>
+      <div className="mt-1 truncate text-[10px] text-zinc-400">The running server keeps its settings until it is restarted.</div>
     </div>
   );
 }
 
+/** Why a launch policy stopped the server, in a box with a greatest height, as DecisionPanel. */
 export function StopReasonPanel(props: { reason: StopReason }): JSX.Element {
   const { reason } = props;
   return (
-    <div className={`${BASE} ${ORANGE}`} role="status">
-      <div className="font-semibold">
-        {reason.source === "ion" ? "Stopped by Ion" : "Stopped by a launch policy extension"}
-      </div>
-      <div>{reason.headline}</div>
+    <div data-decision-panel className={`${BASE} ${ORANGE}`} role="status">
+      <div className="font-semibold">{stopSource(reason)}</div>
+      <FullText lines={2} text={reason.headline} />
       <Findings findings={reason.findings} />
       <Tables tables={reason.working} />
     </div>
   );
+}
+
+/** Who stopped the server: Ion's own launch policy, or an extension's. */
+export function stopSource(reason: StopReason): string {
+  return reason.source === "ion" ? "Stopped by Ion" : "Stopped by a launch policy extension";
 }

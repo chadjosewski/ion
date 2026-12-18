@@ -58,20 +58,15 @@ assert.equal(calls.at(-1).args.confirmed, false);
 await api.updatePreset("id", "fixture", config.model_path, config.host, config.port, {}, true);
 assert.equal(calls.at(-1).args.confirmed, true);
 
-const { NonLoopbackWarning, BindConfirmation } = await load("src/components/BindConfirmation.tsx");
+const { NonLoopbackWarning, BindActions, bindText } = await load("src/components/BindConfirmation.tsx");
 assert.equal(renderToStaticMarkup(createElement(NonLoopbackWarning, { host: "127.0.0.1" })), "");
 assert.match(renderToStaticMarkup(createElement(NonLoopbackWarning, { host: "0.0.0.0" })), /requires confirmation/);
 assert.match(renderToStaticMarkup(createElement(NonLoopbackWarning, { host: "0.0.0.0", isMlx: true })), /MLX can serve only/);
 for (const action of ["start", "save"]) {
-  const html = renderToStaticMarkup(createElement(BindConfirmation, {
-    host: "0.0.0.0", port: 18081, action, busy: false, onConfirm() {}, onCancel() {},
-  }));
-  assert.match(html, /0\.0\.0\.0:18081/);
-  assert.match(html, new RegExp(`Confirm ${action}`));
-  assert.match(html, /Cancel/);
-  // one line: the whole text is the tooltip and takes keyboard focus; the buttons stay on the line
-  assert.match(html, /^<div role="alert" class="flex min-w-0 shrink-0 items-center[^"]*"><span tabindex="0" title="[^"]*0\.0\.0\.0:18081\. Other machines may reach this endpoint where the network permits it\. Requests require the engine API key\." class="min-w-0 flex-1 truncate">/);
+  // The confirmation is a notice of the server panel: its text, and its two buttons.
+  assert.match(bindText(action, "0.0.0.0", 18081), /0\.0\.0\.0:18081\. Other machines may reach this endpoint where the network permits it\. Requests require the engine API key\.$/);
+  const html = renderToStaticMarkup(createElement(BindActions, { action, busy: false, onConfirm() {}, onCancel() {} }));
+  assert.match(html, new RegExp(`^<button type="button"[^>]*>Confirm ${action}</button><button type="button"[^>]*>Cancel</button>$`));
+  assert.match(renderToStaticMarkup(createElement(BindActions, { action, busy: true, onConfirm() {}, onCancel() {} })), /^<button type="button" disabled=""[^>]*>Confirm [a-z]+<\/button><button type="button" disabled=""/);
 }
-assert.match(renderToStaticMarkup(createElement(BindConfirmation, { host: "0.0.0.0", port: 1, action: "start", busy: false, onConfirm() {}, onCancel() {}, onDetails() {} })),
-  /<button type="button" title="Allow network access to the model\?[^"]*"[^>]*><span class="min-w-0 truncate">[^<]*<\/span><span[^>]*>Fit check<\/span><\/button>/);
 console.log("Bind guard checks passed: strict loopback cases, additive IPC confirmation defaults, and warning/confirmation rendering.");

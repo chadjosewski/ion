@@ -97,7 +97,8 @@ const saveHandler = section("const handleSave", "const handleRecheck");
   assert.equal(savingRef.current, false);
 }
 // While Ion's own server runs, the switch candidate's check is shown beside the running launch.
-assert.match(card, /card\.kind === "config" && target === "managed" && <RestartPreview check=\{check\} running=\{server\.launch\} \/>/);
+assert.match(card, /const restartShown = card\.kind === "config" && target === "managed" && check !== null && restartDiff\(server\.launch, check\.launch\) !== null;/);
+assert.match(card, /restart=\{restartShown \? <RestartPreview check=\{check\} running=\{server\.launch\} \/> : undefined\}/);
 // While a server Home can switch from runs, the top card's check is a replacing check: a preview
 // of a switch. It marks no Options field as an error and blocks no save, because a save's own check
 // counts no server as replaced; its findings still show, in the neutral tone. A Start's or a save's

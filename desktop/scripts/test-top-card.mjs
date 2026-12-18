@@ -281,7 +281,11 @@ const { LAST_START_REFUSED, admittedNotes } = await load("src/components/home/To
 const keptHtml = html({ lastStartRefusal: refusal, tab: "fit" });
 assert.match(keptHtml, new RegExp(`<div class="[^"]*text-zinc-400[^"]*">${LAST_START_REFUSED}</div>[\\s\\S]*Needs more memory\\.`));
 assert.match(keptHtml, /<button[^>]*>Use 8,192 tokens and recheck<\/button>/);
-assert.equal(html({ view: view("doesnt_fit"), decision: refusal, canStart: false, lastStartRefusal: refusal, tab: "fit" }).match(/Use 8,192 tokens and recheck/g).length, 1, "one set of actions");
+{ const both = html({ view: view("doesnt_fit"), decision: refusal, canStart: false, lastStartRefusal: refusal, tab: "fit" });
+  // Fit check shows one decision at a time; a picker names which of how many
+  assert.match(both, /<select aria-label="Decision shown"[^>]*><option value="0" selected="">Decision 1 of 2: The last start was refused<\/option><option value="1">Decision 2 of 2: This configuration<\/option><\/select>/);
+  assert.equal(both.match(/data-decision-panel/g).length, 1, "one panel at a time");
+  assert.doesNotMatch(both, />Use 8,192 tokens and recheck</, "the kept refusal leaves the actions to the card's own refusal"); }
 assert.doesNotMatch(html({ tab: "fit" }), new RegExp(LAST_START_REFUSED));
 assert.match(html({ view: view("doesnt_fit", { text: "Needs more memory." }), canStart: false, lastStartRefusal: refusal, tab: "fit" }), /✕ Doesn(?:'|&#x27;)t fit</, "the check line does not repeat the panel's text");
 // "Chosen automatically": under an admitted answer's check line, each applied proposal with its reason and each finding
@@ -304,31 +308,37 @@ assert.deepEqual(admittedNotes(view("fits"), null, null), []);
 assert.deepEqual(admittedNotes(view("fits"), { ...base, outcome: "admit_watched", applied: [proposal] }, null), [chosenLine]);
 // Above the tabs the notes are one line that opens Fit check; Fit check lists them whole.
 const admittedHtml = html({ decision: admitted });
-assert.match(admittedHtml, /✓ Fits · context 32,768<\/span>[\s\S]*<div data-panel-line="admitted"[^>]*><button type="button" title="Chosen by a launch policy extension: 8192 — fits the example budget · Example note with no field\." class="[^"]*text-zinc-400[^"]*"><span class="min-w-0 truncate">Chosen by a launch policy extension: 8192 — fits the example budget · Example note with no field\.<\/span><span[^>]*>Fit check<\/span><\/button><\/div>/);
-assert.doesNotMatch(admittedHtml, /<div data-admitted/, "the whole list is in Fit check");
+assert.match(admittedHtml, /✓ Fits · context 32,768<\/span>[\s\S]*<div data-notice-slot="true"[^>]*><div data-notice="note-0"[^>]*><span[^>]*title="Chosen by a launch policy extension: 8192 — fits the example budget"[^>]*text-zinc-400[^>]*>Chosen by a launch policy extension: 8192 — fits the example budget<\/span><\/div><button type="button" data-notice-more="true" aria-label="1 more in Fit check"[^>]*>1 more<\/button><\/div>/);
+assert.doesNotMatch(admittedHtml, /data-notice-detail/, "the whole list is in Fit check");
 assert.doesNotMatch(admittedHtml, /rose-/, "never error styling");
 assert.doesNotMatch(admittedHtml, /Example field mark/);
 const admittedFit = html({ decision: admitted, tab: "fit" });
-// one note at a time, with a picker naming which of how many
-assert.match(admittedFit, /<div data-admitted="true" class="[^"]*text-zinc-400[^"]*"><select aria-label="Note shown"[^>]*><option value="0" selected="">Note 1 of 2<\/option><option value="1">Note 2 of 2<\/option><\/select><p tabindex="0" title="Chosen by a launch policy extension: 8192 — fits the example budget" class="line-clamp-4[^"]*">Chosen by a launch policy extension: 8192 — fits the example budget<\/p><\/div>/);
-assert.doesNotMatch(admittedFit, /data-panel-line="admitted"/, "on Fit check the line gives way to the list");
-assert.doesNotMatch(html({ decision: admitted, view: view("checking"), canStart: false }), /data-admitted|data-panel-line="admitted"/);
+// one notice at a time, with a picker naming which of how many; the slot above stays, and counts the others
+assert.match(admittedFit, /<div data-paged="Notice"[^>]*><select aria-label="Notice shown"[^>]*><option value="0" selected="">Notice 1 of 2: Note 1<\/option><option value="1">Notice 2 of 2: Note 2<\/option><\/select><div data-notice-detail="note-0"[^>]*><span[^>]*line-clamp-4[^>]*text-zinc-400[^>]*>Chosen by a launch policy extension: 8192 — fits the example budget<\/span><\/div><\/div>/);
+assert.match(admittedFit, /<div data-notice="note-0"[^>]*>[\s\S]*?<span data-notice-more="true"[^>]*>1 more below<\/span>[\s\S]*role="tablist"/, "on Fit check the count is no link");
+assert.doesNotMatch(html({ decision: admitted, view: view("checking"), canStart: false }), /data-notice/);
 // the Tight text: one line above the tabs, whole in Fit check
 { const tight = html({ view: view("tight", { text: "Example tight text." }), decision: admitted });
-  assert.match(tight, /<div data-panel-line="tight"[^>]*><button type="button" title="Example tight text\."[^>]*><span class="min-w-0 truncate">Example tight text\.<\/span>/);
+  assert.match(tight, /<div data-notice="tight"[^>]*><span[^>]*title="Example tight text\."[^>]*>Example tight text\.<\/span><\/div><button[^>]*>2 more<\/button>/, "Tight comes before the admitted notes");
   const tightFit = html({ view: view("tight", { text: "Example tight text." }), decision: admitted, tab: "fit" });
-  assert.doesNotMatch(tightFit, /data-panel-line="tight"/);
-  assert.match(tightFit, /data-tab="fit"[^>]*><p tabindex="0" title="Example tight text\." class="line-clamp-4 text-xs text-zinc-400">Example tight text\.<\/p>/); }
-// every line above the tabs is one line: cut short, never wrapped
-assert.match(read("../src/components/home/TopCard.tsx"), /function PanelLine[\s\S]*?className="flex min-w-0 shrink-0 items-center gap-3 text-xs"[\s\S]*?<span className="min-w-0 truncate">\{text\}<\/span>/);
-assert.match(read("../src/components/home/TopCard.tsx"), /<div data-panel-lines className="flex min-w-0 shrink-0 flex-col gap-0.5 empty:hidden">/);
+  assert.match(tightFit, /Notice 1 of 3: Tight<\/option>/);
+  assert.match(tightFit, /<div data-notice-detail="tight"[^>]*><span[^>]*line-clamp-4[^>]*text-zinc-400[^>]*>Example tight text\.<\/span>/); }
+// one notice slot above the tabs, whatever the notices: every other notice is behind its count
+{ const many = html({ view: view("tight", { text: "Example tight text." }), decision: admitted, stopping: "Stopping the running server…", previous: cfg, previousDecision: refusal,
+    stopReason: { headline: "Example stop.", findings: [], working: [], immediate: false },
+    notices: [{ id: "error", rank: 1, label: "Error", text: "Example error.", tone: "text-rose-400", role: "alert" }] });
+  assert.equal(many.match(/data-notice-slot/g).length, 1);
+  assert.equal(many.match(/data-notice="/g).length, 1);
+  assert.match(many, /<div role="alert" data-notice="error"[^>]*>[\s\S]*?<button[^>]*aria-label="6 more in Fit check"[^>]*>6 more<\/button>/, "the error comes first");
+  assert.equal(many.match(/Start the previous configuration/g).length, 1, "with the first notice's buttons, else the first buttons there are"); }
+
 // the last try to start the previous configuration shows beside the offer, framed as such; a transient one is no error
 const previousRefused = html({ previous: cfg, previousDecision: refusal });
-assert.match(previousRefused, new RegExp(`<div data-panel-line="previous"[^>]*><button type="button" title="${PREVIOUS_CONTEXT}: Needs more memory\\."[^>]*text-rose-300[^>]*>[\\s\\S]*?Fit check</span></button><div[^>]*><button type="button"[^>]*>Start the previous configuration</button></div></div>`),
-  "one line: the decision's headline, which opens Fit check, and the offer");
+assert.match(previousRefused, new RegExp(`<div data-notice="previous"[^>]*><span[^>]*title="${PREVIOUS_CONTEXT}: Needs more memory\\."[^>]*text-rose-300[^>]*>[^<]*</span></div><div data-notice-actions="previous"[^>]*><button type="button"[^>]*>Start the previous configuration</button></div><button[^>]*data-notice-more[^>]*>Fit check</button>`),
+  "one line: the decision's headline, the offer, and the link to Fit check");
 const previousFit = html({ previous: cfg, previousDecision: refusal, tab: "fit" });
 assert.match(previousFit, new RegExp(`data-tab="fit"[\\s\\S]*${PREVIOUS_CONTEXT}[\\s\\S]*Needs more memory\\.`), "Fit check shows the whole decision");
-assert.match(previousFit, /<div data-panel-line="previous"[^>]*><div[^>]*><button type="button"[^>]*>Start the previous configuration<\/button>/, "the offer stays on every tab");
+assert.match(previousFit, /<div data-notice="previous"[^>]*>[\s\S]*?Start the previous configuration<\/button>[\s\S]*role="tablist"/, "the offer stays on every tab");
 const previousTransient = html({ previous: cfg, previousDecision: later });
 assert.match(previousTransient, /Still checking\./);
 assert.doesNotMatch(previousTransient, /rose-|Couldn(?:'|&#x27;)t check/, "never drawn as an error, nor as the card's own check");
@@ -463,7 +473,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.doesNotMatch(refusedMarkup, /Fits/, "the kept admit no longer shows");
   assert.match(startButton(refusedMarkup), disabled);
   assert.match(refusedMarkup, new RegExp(`${LAST_START_REFUSED}[\\s\\S]*Needs more memory\\.`));
-  assert.equal(refusedMarkup.match(/Needs more memory\./g).length, 1, "shown once, not also as the card's check");
+  assert.equal(refusedMarkup.match(/>Needs more memory\.</g).length, 1, "shown once, not also as the card's check");
   const newer = { ...q, answer: (id) => (id === "top" ? { check: base, error: null, revision: "r1", transientSince: null, checkedAt: 9 } : null) };
   const newerMarkup = renderToStaticMarkup(createElement(Container, cardProps(newer, { tab: "fit" })));
   assert.doesNotMatch(newerMarkup, /✕ Doesn/, "the check line follows the newer answer (free Ion here: no fit line)");
@@ -499,11 +509,11 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const reopened = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"))));
   assert.match(reopened, /Start the previous configuration/);
   assert.match(reopened, /127\.0\.0\.1:8080 is already in use\./);
-  assert.match(reopened, /<div role="alert" data-panel-line="error"[^>]*><button type="button" title="127\.0\.0\.1:8080 is already in use\."[^>]*text-rose-400[^>]*><span class="min-w-0 truncate">/,
-    "the error is one line above the tabs, which opens Fit check");
+  assert.match(reopened, /<div role="alert" data-notice="error"[^>]*><span[^>]*title="127\.0\.0\.1:8080 is already in use\."[^>]*text-rose-400[^>]*>[^<]*<\/span><\/div><div data-notice-actions="previous"[^>]*><button type="button"[^>]*>Start the previous configuration<\/button><\/div><button[^>]*>1 more<\/button>/,
+    "the error is the notice above the tabs, with the offer's button beside it");
   const reopenedFit = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"), { tab: "fit" })));
-  assert.doesNotMatch(reopenedFit, /data-panel-line="error"/, "on Fit check the line gives way to the whole error");
-  assert.match(reopenedFit, /data-tab="fit"[\s\S]*<p role="alert" tabindex="0" title="127\.0\.0\.1:8080 is already in use\." class="line-clamp-4[^"]*rose-400[^"]*">127\.0\.0\.1:8080 is already in use\.<\/p>/);
+  assert.doesNotMatch(reopenedFit, /aria-label="Notice shown"/, "the offer has no text of its own, and its button is in the slot: Fit check lists the error alone");
+  assert.match(reopenedFit, /data-tab="fit"[\s\S]*<div data-notice-detail="error"[^>]*><span[^>]*line-clamp-4[^>]*rose-400[^>]*>127\.0\.0\.1:8080 is already in use\.<\/span>/);
   const otherRow = renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"), { card: { ...card, rowId: "model:/m/a.gguf", setupName: null } })));
   assert.doesNotMatch(otherRow, /already in use/, "an error stays with the row it was made on");
   assert.match(otherRow, /Start the previous configuration/);
@@ -538,7 +548,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.match(saved, />Auto-Start Default Saved</);
   assert.doesNotMatch(saved, /orange/);
   const waits = renderToStaticMarkup(createElement(DefaultSavedNote, { note: "Auto-start still launches the previous default." }));
-  assert.match(waits, /<p[^>]*>Auto-Start Default Saved<\/p><p[^>]*text-orange-400[^>]*>Auto-start still launches the previous default\.<\/p>/);
+  assert.match(waits, /<p[^>]*>Auto-Start Default Saved<\/p><span[^>]*line-clamp-3[^>]*text-orange-400[^>]*>Auto-start still launches the previous default\.<\/span>/);
   assert.match(cardSource, /setDefaultNote\(\{ note: saved\.note \}\)/); }
 resetStore();
 globalThis.fixtureInvoke = async () => null;

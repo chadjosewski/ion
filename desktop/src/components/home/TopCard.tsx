@@ -13,8 +13,8 @@ import {
   type SignInServer,
   type StopReason,
 } from "../../api/tauri";
-import { BindConfirmation, bindText, NonLoopbackWarning } from "../BindConfirmation";
-import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from "../DecisionPanel";
+import { BindActions, bindText, NonLoopbackWarning } from "../BindConfirmation";
+import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel, stopSource } from "../DecisionPanel";
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
@@ -26,16 +26,18 @@ import { MlxOptionsFields } from "../MlxOptionsFields";
 import { OpenChatButton } from "../OpenChatButton";
 import { ServingDiagnostics } from "../ServingDiagnostics";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
+import { FullText } from "../ui/FullText";
+import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
-import { blankFieldsNote, proposalHints, proposalText } from "../../lib/fieldStates";
+import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
 import { switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
-import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, stableKey, unplacedFindings } from "../../lib/launchPolicy";
+import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
@@ -97,9 +99,16 @@ export interface TopCardViewProps {
   badge: string | null;
   /** The configuration's fields, one tab each. */
   fields: Record<Exclude<ServerTab, "live" | "fit">, ReactNode>;
-  /** The container's part of Fit check, below the refusals: measure text, restart preview, stop
-   *  reason, launch policy controls. */
+  /** The container's part of Fit check, below the notices and the decisions: the model's context,
+   *  launch policy controls. */
   fit?: ReactNode;
+  /** The Measure panel, while it is open: one of Fit check's panels, shown first. */
+  measure?: ReactNode;
+  /** The restart preview, when there is one: one of Fit check's panels. */
+  restart?: ReactNode;
+  /** The container's notices: errors, a bind confirmation, the start's steps, notes. The view adds
+   *  its own (stopping, the previous configuration, the stop, Tight, the admitted notes). */
+  notices?: Notice[];
   /** Live content: start progress, serving diagnostics, request observations. A card has a Live
    *  tab only when this is set. */
   live?: ReactNode;
@@ -131,12 +140,9 @@ export interface TopCardViewProps {
   busy?: boolean;
   /** The framing of a refusal shown below the check line, as for a refused switch preview. */
   context?: string;
-  /** Why a launch policy stopped the server. Its panel sits in Fit check; on another tab of a
-   *  configuration card one line above the tabs names it and opens Fit check. */
+  /** Why a launch policy stopped the server. On a configuration card its panel is one of Fit
+   *  check's and the notice slot names it; a card without Fit check shows the panel itself. */
   stopReason?: StopReason | null;
-  /** Shown below the check line, above the tabs, whatever tab is open: errors, confirmations,
-   *  progress notes. */
-  children?: ReactNode;
 }
 
 const KEY_TEXT: Record<CopyKeyStatus["status"], string> = {
@@ -160,7 +166,7 @@ const STRIP_STOP_BUTTON =
 const SECONDARY_BUTTON =
   "px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
-/** A secondary button on one of the one-line rows above the tabs. */
+/** A secondary button in the notice slot, one line high. */
 const COMPACT_BUTTON =
   "px-3 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700 whitespace-nowrap";
 
@@ -248,6 +254,9 @@ export const PREVIOUS_CONTEXT = "Starting the previous configuration";
 /** The neutral heading above a Start's or a switch's refusal the card keeps until the user acts. */
 export const LAST_START_REFUSED = "The last start was refused";
 
+/** The card's own refusal in Fit check's picker, when it has no other framing. */
+const THIS_CONFIGURATION = "This configuration";
+
 /** The lines under an admitted answer's check line: each applied proposal, with its reason, and each
  *  finding no Options field shows. Only while the card shows that answer as Fits or Tight, and not
  *  the Tight text it already shows. */
@@ -266,9 +275,9 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     const checking = switchCheck !== null || view.kind === "checking";
     const message = checking ? (switchCheck?.headline ?? view.text) || "checking fit…" : `Couldn't check: ${view.text}`;
     return (
-      <span tabIndex={0} title={message} className="min-w-0 truncate text-orange-300">
+      <FullText text={message} className="text-orange-300">
         {checking && <span className="mr-1.5 inline-flex align-middle"><Spinner /></span>}{message}
-      </span>
+      </FullText>
     );
   }
   switch (view.kind) {
@@ -277,13 +286,13 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     case "tight":
       return <span className="text-cyan-300">{`◐ Tight${context}${suffix}`}</span>;
     case "doesnt_fit":
-      // A cut-short text takes keyboard focus, so it can be read whole.
+      // A cut-short text takes keyboard focus and shows whole there.
       return refusalShown || !view.text ? <span className="min-w-0 truncate text-rose-300">✕ Doesn't fit</span>
-        : <span tabIndex={0} title={view.text} className="min-w-0 truncate text-rose-300">{`✕ Doesn't fit: ${view.text}`}</span>;
+        : <FullText text={`✕ Doesn't fit: ${view.text}`} className="text-rose-300" />;
     case "not_measured":
       return <span className="text-zinc-300">○ Not measured yet</span>;
     case "setup":
-      return <span tabIndex={0} title={view.text} className="min-w-0 truncate text-rose-300">{`Setup problem: ${view.text}`}</span>;
+      return <FullText text={`Setup problem: ${view.text}`} className="text-rose-300" />;
     case "no_info":
       return null;
   }
@@ -353,72 +362,120 @@ function PanelTabs({ tabs, active, onTab, content }: { tabs: ServerTab[]; active
   );
 }
 
-/** One line naming a launch policy's stop, for a tab other than Fit check, where its panel is;
- *  the whole reason is its tooltip, and it opens Fit check. */
-function StopNotice({ reason, onOpen }: { reason: StopReason; onOpen(): void }) {
-  const text = `${reason.source === "ion" ? "Stopped by Ion" : "Stopped by a launch policy extension"}: ${reason.headline}`;
-  return (
-    <button type="button" data-stop-notice onClick={onOpen} title={text}
-      className="flex min-w-0 shrink-0 items-center gap-2 text-left text-xs text-orange-300 hover:text-orange-200">
-      <span className="min-w-0 truncate">{text}</span>
-      <span className="shrink-0 text-[11px] text-orange-400 underline underline-offset-2">Fit check</span>
-    </button>
-  );
+/** One of the panel's notices: an error, a confirmation, a progress line, a note. The panel shows
+ *  one at a time on one line (the notice slot); Fit check lists them all. */
+export interface Notice {
+  id: string;
+  /** Its place in the slot's order (`NOTICE_RANK`): the least shows first. */
+  rank: number;
+  /** Its name in a picker. */
+  label: string;
+  /** Its whole text; on the slot's line it is cut short and shows whole on focus. */
+  text: string;
+  /** The text's colour class. */
+  tone: string;
+  role?: "alert" | "status";
+  /** Its own buttons, kept on the slot's line, and beside it in Fit check. */
+  actions?: ReactNode;
+  /** Its own one-line rendering in place of the text, such as the start's steps. */
+  line?: ReactNode;
+  /** Its own rendering in Fit check, in place of the line or the text. */
+  detail?: ReactNode;
 }
 
-/** One line above the tabs, whatever its text: the text is cut short with the whole as its
- *  tooltip. With `onOpen` the line is a link to Fit check, which shows the whole text; without,
- *  the text takes keyboard focus, so it can be read whole. `actions` stay on the line. */
-function PanelLine({ line, text, tone, onOpen, actions, role }: {
-  line: string; text: string; tone: string; onOpen?: () => void; actions?: ReactNode; role?: "alert" | "status";
-}): JSX.Element {
-  return (
-    <div role={role} data-panel-line={line} className="flex min-w-0 shrink-0 items-center gap-3 text-xs">
-      {onOpen ? (
-        <button type="button" onClick={onOpen} title={text} className={`flex min-w-0 items-center gap-2 text-left ${tone}`}>
-          <span className="min-w-0 truncate">{text}</span>
-          <span className="shrink-0 text-[11px] underline underline-offset-2">Fit check</span>
-        </button>
-      ) : text !== "" && <span tabIndex={0} title={text} className={`min-w-0 truncate ${tone}`}>{text}</span>}
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-    </div>
-  );
+/** The slot's order. A bind confirmation comes first: it is the question the click just made waits
+ *  on, and an error kept from before that click (a stop error, an exit that could not be read) must
+ *  not put its Confirm and Cancel behind the count. Then what failed, a launch policy's stop, what is
+ *  under way, the offer of the previous configuration, the start's steps, and the notes. */
+export const NOTICE_RANK = { bind: 0, error: 1, exit: 2, policyStop: 3, stopping: 4, previous: 5, progress: 6, defaultSaved: 7, stopped: 8, tight: 9, admitted: 10 } as const;
+
+function byRank(notices: (Notice | null | false | undefined | "")[]): Notice[] {
+  return notices.filter((n): n is Notice => !!n).map((n, i) => ({ n, i })).sort((a, b) => a.n.rank - b.n.rank || a.i - b.i).map(({ n }) => n);
 }
 
-/** A whole text in Fit check, up to four lines; past that it is cut short, with the whole text as
- *  its tooltip, and it takes keyboard focus, so it can be read whole. */
-function DetailText({ className, children, role }: { className: string; children: string; role?: "alert" }): JSX.Element {
-  return <p role={role} tabIndex={0} title={children} className={`line-clamp-4 text-xs ${className}`}>{children}</p>;
+/** The notice whose buttons the slot holds while it shows `shown`: that notice's own, else the
+ *  first in order that has any, so the offer of the previous configuration stays beside the error
+ *  of the start that left it. */
+function actingNotice(notices: Notice[], shown: Notice | undefined): Notice | undefined {
+  return shown?.actions != null ? shown : notices.find((n) => n.actions != null);
 }
 
-/** The admitted answer's notes in Fit check, one at a time: a picker names which note of how many
- *  shows, so Fit check is as high for one note as for twenty. */
-function AdmittedNotes({ notes }: { notes: string[] }): JSX.Element {
-  const [chosen, setChosen] = useState(0);
-  const at = Math.min(chosen, notes.length - 1);
+/** The panel's one notice line, 20 px high whatever it holds: the first notice in order, its text
+ *  cut short (whole on focus), and the buttons of the first notice that has any, kept on the line.
+ *  On a configuration card the count of the others opens Fit check, which lists every notice; a
+ *  card without Fit check picks the notice shown here. */
+function NoticeSlot({ notices, hasFit, onOpen }: { notices: Notice[]; hasFit: boolean; onOpen?: () => void }): JSX.Element | null {
+  const [chosen, setChosen] = useState<string | null>(null);
+  if (notices.length === 0) return null;
+  const shown = (!hasFit && notices.find((n) => n.id === chosen)) || notices[0];
+  const more = notices.length - 1;
+  const acting = actingNotice(notices, shown);
   return (
-    <div data-admitted className="space-y-1 text-xs text-zinc-400">
-      {notes.length > 1 && (
-        <select aria-label="Note shown" value={at} onChange={(e) => setChosen(Number(e.currentTarget.value))}
-          className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-300">
-          {notes.map((_, i) => <option key={i} value={i}>{`Note ${i + 1} of ${notes.length}`}</option>)}
+    <div data-notice-slot className="flex h-5 min-w-0 shrink-0 items-center gap-3 overflow-hidden text-xs">
+      <div role={shown.role} data-notice={shown.id} className="flex min-w-0 items-center gap-3 empty:hidden">
+        {shown.line ?? (shown.text !== "" && <FullText text={shown.text} className={shown.tone} />)}
+      </div>
+      {acting && <div data-notice-actions={acting.id} className="flex shrink-0 items-center gap-2">{acting.actions}</div>}
+      {hasFit ? (
+        onOpen ? (
+          <button type="button" data-notice-more onClick={onOpen} aria-label={more > 0 ? `${more} more in Fit check` : "Open Fit check"}
+            className="shrink-0 whitespace-nowrap text-[11px] text-sky-400 underline underline-offset-2 hover:text-sky-300">
+            {more > 0 ? `${more} more` : "Fit check"}
+          </button>
+        ) : more > 0 && <span data-notice-more className="shrink-0 whitespace-nowrap text-[11px] text-zinc-500">{`${more} more below`}</span>
+      ) : more > 0 && (
+        <select aria-label="Notice shown" value={shown.id} onChange={(e) => setChosen(e.currentTarget.value)}
+          className="max-w-[45%] shrink-0 truncate rounded border border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-300">
+          {notices.map((n, i) => <option key={n.id} value={n.id}>{`Notice ${i + 1} of ${notices.length}: ${n.label}`}</option>)}
         </select>
       )}
-      <DetailText className="text-zinc-400">{notes[at]}</DetailText>
     </div>
+  );
+}
+
+/** Every notice in Fit check, one at a time: a picker names which of how many shows, and the one
+ *  shown has its text on up to four lines (whole on focus) and its buttons, unless the slot above
+ *  already holds them (`slotId`). A new first notice shows first. */
+function NoticeList({ notices, slotId }: { notices: Notice[]; slotId: string | null }): JSX.Element | null {
+  const listed = notices.filter((n) => n.text !== "" || n.line != null || n.detail != null || (n.actions != null && n.id !== slotId));
+  return (
+    <Paged key={listed[0]?.id} items={listed} noun="Notice" name={(n) => n.label}>
+      {([n]) => (
+        <div data-notice-detail={n.id} className="space-y-1 text-xs">
+          {n.detail ?? n.line ?? (n.text !== "" && <FullText lines={4} text={n.text} className={n.tone} />)}
+          {n.actions != null && n.id !== slotId && <div className="flex flex-wrap items-center gap-2">{n.actions}</div>}
+        </div>
+      )}
+    </Paged>
   );
 }
 
 /** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
- *  why an installed auto-start still launches the previous default. Each is one line, cut short
- *  with its whole text as the tooltip; the note takes keyboard focus. */
+ *  why an installed auto-start still launches the previous default: on up to three lines, whole
+ *  on focus. This is how Fit check shows it; the notice slot holds both on its one line. */
 export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element {
   return (
-    <div role="status" className="min-w-0 shrink-0">
-      <p className="truncate text-xs text-zinc-400">Auto-Start Default Saved</p>
-      {note && <p tabIndex={0} title={note} className="truncate text-xs text-orange-400">{note}</p>}
+    <div className="min-w-0">
+      <p className="truncate text-xs text-zinc-400">{DEFAULT_SAVED}</p>
+      {note && <FullText lines={3} text={note} className="text-xs text-orange-400" />}
     </div>
   );
+}
+
+const DEFAULT_SAVED = "Auto-Start Default Saved";
+
+/** The notice of a new auto-start default: on the slot's line the fixed text, then the orange note. */
+export function defaultSavedNotice(note: string | null): Notice {
+  return {
+    id: "default-saved", rank: NOTICE_RANK.defaultSaved, label: DEFAULT_SAVED, text: note ? `${DEFAULT_SAVED}. ${note}` : DEFAULT_SAVED, tone: "text-zinc-400", role: "status",
+    line: (
+      <>
+        <span className="shrink-0 whitespace-nowrap text-zinc-400">{DEFAULT_SAVED}</span>
+        {note && <FullText text={note} className="text-orange-400" />}
+      </>
+    ),
+    detail: <DefaultSavedNote note={note} />,
+  };
 }
 
 /** Home's server panel, pure: the configuration Start will launch, or the running server, with
@@ -426,17 +483,19 @@ export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, context, stopReason = null, children } = props;
+    canSave = true, busy = false, context, stopReason = null, measure, restart } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
+  const ownNotices = byRank(props.notices ?? []);
 
   if (card.kind === "empty") {
     return (
       <section className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 text-xs text-zinc-400">
         No model to start yet. Download one below, or check the models folder in{" "}
         <button type="button" onClick={() => useAppStore.getState().setPage("settings")} className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Settings</button>.
-        {children}
+        {ownNotices.length > 0 && <div className="mt-2"><NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={false} /></div>}
+        {stopReason && <div className="mt-2"><StopReasonPanel reason={stopReason} /></div>}
       </section>
     );
   }
@@ -483,7 +542,8 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <p role="status" className="shrink-0 text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>
         )}
         {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
-        {children && <div className="flex min-w-0 shrink-0 flex-col gap-1 empty:hidden">{children}</div>}
+        {ownNotices.length > 0 && <NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={false} />}
+        {stopReason && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
         {live != null && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />}
       </section>
     );
@@ -499,24 +559,45 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   const name = kind === "preset" && card.setupName !== null ? card.setupName : fileName(card.config.model_path);
   // The refusal panels sit in Fit check; on another tab the fit line carries the refusal's text.
   const panelsShown = active === "fit" && (refusalShown || lastStartRefusal !== null);
-  // Above the tabs every line is one line high. What a line cuts short shows whole in Fit check,
-  // which the line opens; on Fit check itself those lines give way to the whole text.
-  const toFit = active !== "fit" ? () => onTab("fit") : undefined;
   const tightText = view.kind === "tight" && view.text && switchCheck === null ? view.text : null;
   const previousTone = previousDecision === null ? "" : previousDecision.outcome === "refuse" && !previousDecision.transient ? "text-rose-300"
     : previousDecision.outcome === "refuse" || previousDecision.outcome === "admit_watched" ? "text-orange-300" : "text-cyan-300";
-  const fitContent = (
-    <>
-      {tightText && <DetailText className="text-zinc-400">{tightText}</DetailText>}
-      {notes.length > 0 && <AdmittedNotes notes={notes} />}
-      {previous && previousDecision && <DecisionPanel decision={previousDecision} context={PREVIOUS_CONTEXT} />}
-      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
-      {lastStartRefusal && (
+  // One notice shows above the tabs, on one line; Fit check lists them all, one at a time.
+  const notices = byRank([
+    ...ownNotices,
+    stopReason && { id: "policy-stop", rank: NOTICE_RANK.policyStop, label: "Policy stop", text: `${stopSource(stopReason)}: ${stopReason.headline}`, tone: "text-orange-300" },
+    stopping && { id: "stopping", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopping, tone: "text-orange-300", role: "status" as const },
+    previous && {
+      id: "previous", rank: NOTICE_RANK.previous, label: "Previous configuration", tone: previousTone,
+      text: previousDecision ? `${PREVIOUS_CONTEXT}: ${previousDecision.headline}` : "",
+      actions: <button type="button" onClick={onStartPrevious} disabled={busy} className={COMPACT_BUTTON}>Start the previous configuration</button>,
+    },
+    tightText && { id: "tight", rank: NOTICE_RANK.tight, label: "Tight", text: tightText, tone: "text-zinc-400" },
+    ...notes.map((text, i) => ({ id: `note-${i}`, rank: NOTICE_RANK.admitted, label: `Note ${i + 1}`, text, tone: "text-zinc-400" })),
+  ]);
+  // Fit check's panels, one at a time: what the user asked for last comes first, and a new first
+  // panel (the Measure panel just opened, a start just refused) is the one shown.
+  const decisions: { name: string; panel: ReactNode }[] = [];
+  if (measure != null) decisions.push({ name: "Measure this model", panel: measure });
+  if (showsDecision(lastStartRefusal)) {
+    decisions.push({
+      name: LAST_START_REFUSED,
+      panel: (
         <div>
           <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
-          <DecisionPanel decision={lastStartRefusal} onAction={refusalShown ? undefined : onAction} busy={busy} />
+          <DecisionPanel decision={lastStartRefusal!} onAction={refusalShown ? undefined : onAction} busy={busy} />
         </div>
-      )}
+      ),
+    });
+  }
+  if (refusalShown && decision) decisions.push({ name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
+  if (previous && showsDecision(previousDecision)) decisions.push({ name: PREVIOUS_CONTEXT, panel: <DecisionPanel decision={previousDecision!} context={PREVIOUS_CONTEXT} /> });
+  if (stopReason) decisions.push({ name: stopSource(stopReason), panel: <StopReasonPanel reason={stopReason} /> });
+  if (restart != null) decisions.push({ name: RESTART_CONTEXT, panel: restart });
+  const fitContent = (
+    <>
+      <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
+      <Paged key={decisions[0]?.name} items={decisions} noun="Decision" name={(d) => d.name}>{([d]) => d.panel}</Paged>
       {fit}
     </>
   );
@@ -567,18 +648,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
         )}
       </div>
-      <div data-panel-lines className="flex min-w-0 shrink-0 flex-col gap-0.5 empty:hidden">
-        {tightText && toFit && <PanelLine line="tight" tone="text-zinc-400" text={tightText} onOpen={toFit} />}
-        {notes.length > 0 && toFit && <PanelLine line="admitted" tone="text-zinc-400" text={notes.join(" · ")} onOpen={toFit} />}
-        {stopping && <PanelLine line="stopping" role="status" tone="text-orange-300" text={stopping} />}
-        {previous && (
-          <PanelLine line="previous" tone={previousTone} text={previousDecision && toFit ? `${PREVIOUS_CONTEXT}: ${previousDecision.headline}` : ""}
-            onOpen={previousDecision ? toFit : undefined}
-            actions={<button type="button" onClick={onStartPrevious} disabled={busy} className={COMPACT_BUTTON}>Start the previous configuration</button>} />
-        )}
-        {children}
-        {stopReason && toFit && <StopNotice reason={stopReason} onOpen={toFit} />}
-      </div>
+      {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit onOpen={active !== "fit" ? () => onTab("fit") : undefined} />}
       <PanelTabs tabs={tabs} active={active} onTab={onTab}
         content={(t) => (t === "fit" ? fitContent : t === "live" ? live : fields[t])} />
     </section>
@@ -1221,34 +1291,43 @@ export function TopCardContainer(props: {
   const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
     .filter(Boolean).join(" ");
 
-  // From the store, so a launch policy's stop stays shown after a reload or a page change. In Fit
-  // check on a configuration card; above the tabs on a card that has none.
-  const stopReason = server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />;
-  // On a configuration card the lines above the tabs open Fit check, which shows their whole text;
-  // the running card has no Fit check, so there a line's text takes keyboard focus instead.
-  const toFit = card.kind === "config" && tab !== "fit" ? () => onTab("fit") : undefined;
-  const linesShown = card.kind !== "config" || tab !== "fit";
   const exitText = exitShown?.kind === "failed" ? `The server stopped: ${exitShown.reason}. The server log below has its last lines.` : null;
-  const fit = (
+  // The panel shows one of these at a time, on one line; Fit check lists them all.
+  const notices: Notice[] = [];
+  if (currentConfirmation) {
+    const action = currentConfirmation.action === "save" ? "save" : "start";
+    notices.push({
+      id: "bind", rank: NOTICE_RANK.bind, label: "Network access", tone: "text-orange-200", role: "alert",
+      text: bindText(action, currentConfirmation.config.host, currentConfirmation.config.port),
+      actions: (
+        <BindActions action={action} busy={serverBusy || saving}
+          onConfirm={() => {
+            if (currentConfirmation.action === "start") void handleStart(true);
+            else if (currentConfirmation.action === "previous") void startPrevious(true);
+            else void handleSave(currentConfirmation.name ?? "", true);
+          }}
+          onCancel={() => setConfirmation(null)} />
+      ),
+    });
+  }
+  if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
+  if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
+  if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });
+  if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });
+  if (defaultNote) notices.push(defaultSavedNotice(defaultNote.note));
+  if (exitShown?.kind === "stopped") notices.push({ id: "stopped", rank: NOTICE_RANK.stopped, label: "Stopped", text: "Stopped.", tone: "text-zinc-400" });
+
+  const restartShown = card.kind === "config" && target === "managed" && check !== null && restartDiff(server.launch, check.launch) !== null;
+  const modelContext = view.kind === "no_info" && card.kind === "config" && model?.context_length != null ? `Model context: ${tokens(model.context_length)} tokens` : null;
+  const fit = current !== null && (
     <>
-      {shownError && <DetailText role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-400">{shownError}</DetailText>}
-      {exitText && <DetailText role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-400">{exitText}</DetailText>}
-      {currentConfirmation && (
-        <DetailText className="text-orange-200">{bindText(currentConfirmation.action === "save" ? "save" : "start", currentConfirmation.config.host, currentConfirmation.config.port)}</DetailText>
-      )}
-      {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
-      {view.kind === "no_info" && card.kind === "config" && model?.context_length != null && (
-        <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
-      )}
-      {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
-      {stopReason}
-      {current !== null && (
-        <>
-          <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
-            onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
-          <p className="text-[11px] text-zinc-500">Override sources describe the values in this form. Extra arguments can change the effective settings.</p>
-        </>
-      )}
+      <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
+        onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
+      {/* One line, whatever it holds: the model's context, then the note, cut short. */}
+      <div className="flex min-w-0 items-baseline gap-3">
+        {modelContext && <p className="shrink-0 whitespace-nowrap text-xs text-zinc-400">{modelContext}</p>}
+        <FullText text="Override sources describe the values in this form. Extra arguments can change the effective settings." className="text-[11px] text-zinc-500" />
+      </div>
     </>
   );
 
@@ -1264,6 +1343,9 @@ export function TopCardContainer(props: {
       badge={current ? badgeLabel(groups, current.extensions) : null}
       fields={fields}
       fit={fit}
+      measure={view.kind === "not_measured" && measureOpen ? <MeasurePanel text={view.text} /> : undefined}
+      restart={restartShown ? <RestartPreview check={check} running={server.launch} /> : undefined}
+      notices={notices}
       live={live}
       tab={tab}
       onTab={onTab}
@@ -1291,24 +1373,6 @@ export function TopCardContainer(props: {
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
       stopReason={server.phase === "stopped" ? server.stop_reason ?? null : null}
-    >
-      {card.kind !== "running" && progress}
-      {stopNote && <PanelLine line="stop-note" role="status" tone="text-orange-300" text={stopNote} />}
-      {defaultNote && <DefaultSavedNote note={defaultNote.note} />}
-      {shownError && linesShown && <PanelLine line="error" role="alert" tone="text-rose-400" text={shownError} onOpen={toFit} />}
-      {exitText && linesShown && <PanelLine line="exit" role="alert" tone="text-rose-400" text={exitText} onOpen={toFit} />}
-      {exitShown?.kind === "stopped" && <p className="shrink-0 truncate text-xs text-zinc-400">Stopped.</p>}
-      {card.kind !== "config" && stopReason}
-      {currentConfirmation && (
-        <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port} onDetails={toFit}
-          action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}
-          onConfirm={() => {
-            if (currentConfirmation.action === "start") void handleStart(true);
-            else if (currentConfirmation.action === "previous") void startPrevious(true);
-            else void handleSave(currentConfirmation.name ?? "", true);
-          }}
-          onCancel={() => setConfirmation(null)} />
-      )}
-    </TopCardView>
+    />
   );
 }

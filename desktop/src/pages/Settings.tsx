@@ -888,7 +888,7 @@ export function Settings() {
                 busy={acknowledging}
                 onAcknowledge={handleAcknowledgeStop}
               />
-              {installDecision && <DecisionPanel decision={installDecision} />}
+              {installDecision && <div className="mb-4"><DecisionPanel decision={installDecision} /></div>}
               {installNote && (
                 <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2">
                   {installNote}
