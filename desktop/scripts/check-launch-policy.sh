@@ -489,8 +489,11 @@ try:
                         require(not case.pidfile.exists(), f"a refused proposal over {source} started an engine")
                         require(case.logged("Launch refused.", stage="admission", transient=False),
                                 f"refusal event missing for {source}")
-    if not MAC:  # macOS intentionally retries engine failure at 60-second intervals.
+    if not MAC:  # Not yet checked on macOS with recovery off.
         with Case("debug") as case:
+            # One serve's exit mapping, not the retry loop: an unset choice means recovery on,
+            # which would retry 60 s later, so this case turns recovery off.
+            case.update(settings={"autostart_recovery": False})
             case.env["ION_FAKE_ENGINE_EXIT"] = "23"
             require(case.run("none") == 1, "engine exit 23 was not remapped to exit 1")
             require(case.logged("Engine exited.", exit_code=23), "raw numeric engine exit 23 missing")
