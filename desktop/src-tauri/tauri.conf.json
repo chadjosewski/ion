@@ -13,9 +13,9 @@
       {
         "title": "Ion",
         "width": 1280,
-        "height": 800,
-        "minWidth": 960,
-        "minHeight": 640,
+        "height": 920,
+        "minWidth": 1100,
+        "minHeight": 920,
         "resizable": true,
         "fullscreen": false,
         "titleBarStyle": "Overlay",

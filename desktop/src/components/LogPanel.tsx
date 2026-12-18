@@ -90,7 +90,7 @@ export function LogPanel(props: {
   const button = "text-[11px] text-zinc-400 hover:text-sky-400";
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-      <div className="flex items-center gap-3 border-b border-zinc-800 px-4 py-2">
+      <div className="flex h-[30px] shrink-0 items-center gap-3 border-b border-zinc-800 px-4">
         <button
           type="button"
           onClick={onToggle}
