@@ -12,6 +12,7 @@ import type {
 import { serverDisplay } from "../store/appStore";
 import { badgeLabel } from "./extensionControls";
 import { presetConfig } from "./launchPolicy";
+import { withPresetKey } from "./unsaved";
 
 /** The last part of a model path, on either separator. */
 export function fileName(path: string): string {
@@ -154,7 +155,8 @@ function configCard(row: HomeRow, label: "Last used" | "Auto-start default" | "S
 /** What the top card shows. A selected row comes first unless it is the running server's row
  *  (while a server runs it is the switch candidate), then a running server, then the last
  *  started configuration while its model is listed, the auto-start default, the first model. The
- *  fallbacks skip a model file that is missing or incomplete, which no Start can load. */
+ *  fallbacks skip a model file that is missing or incomplete, which no Start can load. `posix`:
+ *  the launch splits Extra arguments as a POSIX shell does (Linux, macOS), not as on Windows. */
 export function topCard(
   rows: HomeRow[],
   store: PresetStore,
@@ -163,6 +165,7 @@ export function topCard(
   selected: string | null,
   signIn: SignInServer | null = null,
   editingPreset = false,
+  posix = true,
 ): TopCard {
   const running = runningCard(rows, store, server, status, signIn);
   const chosen = selected === null ? undefined : rows.find((r) => r.id === selected);
@@ -175,7 +178,11 @@ export function topCard(
     const setup = last.preset_id ? rows.find((r) => r.id === `setup:${last.preset_id}`) : undefined;
     const c = last.config;
     const config = launchConfig(c.model_path, c.host, c.port, c);
-    if (setup?.preset) config.preset_id = setup.preset.id;
+    if (setup?.preset) {
+      config.preset_id = setup.preset.id;
+      // The record lost any key the preset's Extra arguments hold; the card has it back.
+      config.extra_args = withPresetKey(setup.preset.extra_args, config.extra_args, posix);
+    }
     return configCard(setup ?? lastModel, "Last used", config);
   }
   const defaultRow = store.default_id ? rows.find((r) => r.id === `setup:${store.default_id}` && !r.model.incomplete) : undefined;

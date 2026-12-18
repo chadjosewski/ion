@@ -188,6 +188,7 @@ export function Home(): JSX.Element {
   const pathsRevision = useAppStore((s) => s.pathsRevision);
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const settingsRevision = useAppStore((s) => s.settingsRevision);
+  const posix = useAppStore((s) => s.platform?.os) !== "windows";
   const setModels = useAppStore((s) => s.setModels);
   const setPresetStore = useAppStore((s) => s.setPresetStore);
   const setServerConfig = useAppStore((s) => s.setServerConfig);
@@ -407,7 +408,7 @@ export function Home(): JSX.Element {
   }, [pathsRevision]);
 
   const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
-  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn), rows);
+  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn, false, posix), rows);
   const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
     ? { ...shown, config: edited.config } : shown;
   const shownRow = cardRow(card);

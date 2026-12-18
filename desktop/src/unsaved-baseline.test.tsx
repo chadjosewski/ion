@@ -56,7 +56,9 @@ afterEach(async () => {
 /** `update_preset` as the backend answers it: the preset is written over. */
 function mockUpdate() {
   return vi.spyOn(api, "updatePreset").mockImplementation(async (id, name, model_path, host, port, options = {}) => {
-    const written: Preset = { id, name, model_path, host, port, created_at: 1, ctx_size: options.ctx_size ?? null, n_gpu_layers: options.n_gpu_layers ?? null };
+    const written: Preset = {
+      id, name, model_path, host, port, created_at: 1, ctx_size: options.ctx_size ?? null, n_gpu_layers: options.n_gpu_layers ?? null, extra_args: options.extra_args ?? null,
+    };
     store = { ...store, presets: store.presets.map((p) => (p.id === id ? written : p)) };
     return written;
   });
@@ -78,6 +80,14 @@ async function type(id: string, value: string) {
   await wait(450);
 }
 const rowButton = (id: string) => container.querySelector<HTMLButtonElement>(`[data-row-id="${id}"] button[aria-pressed]`)!;
+const extraArgs = () => container.querySelector<HTMLInputElement>('input[placeholder^="e.g. --alias"]')!;
+async function typeExtraArgs(value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(extraArgs(), value);
+    extraArgs().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await wait(450);
+}
 
 it("lists nothing on a Last used card whose launch is its preset, and Save to waits for a change", async () => {
   store = { ...store, last_used: { config: launch(), preset_id: "p1", per_model: {} } };
@@ -167,4 +177,57 @@ it("says on the panel's notice line that a save a launch policy refused was not 
   expect(unsavedCount()).toBe("1 unsaved");
   // The notice line opens Fit check, where the refusal's panel is.
   expect(container.querySelector("[data-notice-more]")).not.toBeNull();
+});
+
+// The last started configuration is recorded without the engine API key (`without_api_key` in
+// presets.rs), so a preset whose Extra arguments hold its own key comes back to the Last used card
+// without it. That removal is no change of the user's, and no save drops the preset's key for it.
+for (const [form, own] of [["--api-key <key>", "--api-key s3cret -fa on"], ["--api-key=<key>", "--api-key=s3cret -fa on"]] as const) {
+  it(`lists nothing on a Last used card whose launch only lost the preset's ${form}, and moves on without asking`, async () => {
+    store = { presets: [{ ...coding, extra_args: own }], default_id: null, last_used: { config: launch({ extra_args: "-fa on" }), preset_id: "p1", per_model: {} } };
+    await act(async () => root.render(<Home />));
+    await flush();
+    expect(unsavedCount()).toBeNull();
+    expect(buttonNamed('Save to "coding-32k"').disabled).toBe(true);
+    await click(rowButton("model:/m/b.gguf"));
+    expect(container.querySelector('[data-notice="unsaved"]')).toBeNull();
+  });
+
+  it(`keeps the preset's ${form} when Save to on a Last used card writes another field`, async () => {
+    store = { presets: [{ ...coding, extra_args: own }], default_id: null, last_used: { config: launch({ extra_args: "-fa on" }), preset_id: "p1", per_model: {} } };
+    const update = mockUpdate();
+    await act(async () => root.render(<Home />));
+    await flush();
+    await type("n_gpu_layers", "10");
+    expect(unsavedNames()).toBe("GPU layers");
+    await click(buttonNamed('Save to "coding-32k"'));
+    await flush();
+    expect(update.mock.calls.map((call) => [call[5]?.n_gpu_layers, call[5]?.extra_args])).toEqual([[10, own]]);
+    expect(unsavedCount()).toBeNull();
+  });
+}
+
+it("saves the user's own Extra arguments from a Last used card, without the key when they leave it out", async () => {
+  store = { presets: [{ ...coding, extra_args: "--api-key s3cret -fa on" }], default_id: null, last_used: { config: launch({ extra_args: "-fa on" }), preset_id: "p1", per_model: {} } };
+  const update = mockUpdate();
+  await act(async () => root.render(<Home />));
+  await flush();
+  await typeExtraArgs("-fa off");
+  expect(unsavedNames()).toBe("Extra arguments");
+  await click(buttonNamed('Save to "coding-32k"'));
+  await flush();
+  expect(update.mock.calls.map((call) => call[5]?.extra_args)).toEqual(["-fa off"]);
+  expect(unsavedCount()).toBeNull();
+});
+
+it("lists a Last used launch whose other Extra arguments differ from the preset, and Save to keeps the preset's key", async () => {
+  store = { presets: [{ ...coding, extra_args: "-fa on --api-key s3cret" }], default_id: null, last_used: { config: launch({ extra_args: "-fa off" }), preset_id: "p1", per_model: {} } };
+  const update = mockUpdate();
+  await act(async () => root.render(<Home />));
+  await flush();
+  expect(unsavedNames()).toBe("Extra arguments");
+  await click(buttonNamed('Save to "coding-32k"'));
+  await flush();
+  expect(update.mock.calls.map((call) => call[5]?.extra_args)).toEqual(["--api-key s3cret -fa off"]);
+  expect(unsavedCount()).toBeNull();
 });
