@@ -43,6 +43,7 @@ import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView }
 import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
+import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
 import { RequestObservations } from "./RequestObservations";
 import { exitView, StartProgress, startStage } from "./StartProgress";
@@ -194,6 +195,9 @@ const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50
 /** A secondary button in the notice slot, one line high. */
 const COMPACT_BUTTON =
   "px-3 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700 whitespace-nowrap";
+/** A delete's button in the notice slot: rose, as danger is. */
+const DELETE_BUTTON =
+  "px-3 text-xs bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-zinc-950 font-semibold rounded-lg whitespace-nowrap";
 
 /** A token count as the card shows it: 32,768. */
 function tokens(n: number): string {
@@ -447,14 +451,14 @@ export interface Notice {
   detail?: ReactNode;
 }
 
-/** The slot's order. A bind confirmation and the unsaved-changes prompt come first (the bind
- *  confirmation first, as a Save from the prompt waits on it): each is the question a click just
- *  made waits on, and an error kept from before that click (a stop error, an exit that could not be
- *  read) must not put their buttons behind the count. Then what failed, why
+/** The slot's order. A bind confirmation, the unsaved-changes prompt and a delete's confirmation
+ *  come first (the bind confirmation first, as a Save from the prompt waits on it): each is the
+ *  question a click just made waits on, and an error kept from before that click (a stop error, an
+ *  exit that could not be read) must not put their buttons behind the count. Then what failed, why
  *  Start and the saves wait (an invalid value), a launch policy's stop, what is under way, the offer
  *  of the previous configuration, the start's steps, and the notes. */
 export const NOTICE_RANK = {
-  bind: 0, unsaved: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, key: 8, stopped: 9, tight: 10, admitted: 11,
+  bind: 0, unsaved: 0, delete: 0, error: 1, exit: 2, invalid: 3, policyStop: 4, stopping: 5, previous: 6, progress: 7, defaultSaved: 8, key: 8, stopped: 9, tight: 10, admitted: 11,
 } as const;
 
 /** What a tab or a picker option holding an invalid value says. */
@@ -608,6 +612,41 @@ export function defaultSavedNotice(note: string | null): Notice {
       </>
     ),
     detail: <DefaultSavedNote note={note} />,
+  };
+}
+
+/** The confirmation of a delete the models pane asked for, on the notice slot's one line: the
+ *  question, what the delete breaks, Cancel and the delete button, whose label names the break.
+ *  With anything using a model, that button acknowledges the break, and a plain Delete then deletes. */
+export function deleteNotice(d: DeleteConfirmation): Notice {
+  const cancel = <button type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
+  if (d.step === "checking") {
+    return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Checking what uses ${d.name}…`, tone: "text-zinc-400", role: "status", actions: cancel };
+  }
+  if (d.step === "deleting") {
+    return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Deleting ${d.name}…`, tone: "text-zinc-400", role: "status" };
+  }
+  const question = d.kind === "preset" ? `Delete ${d.name}?`
+    : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name} (${d.size}) from ${d.folder}?`;
+  const { presets, other } = d.uses;
+  const breaks = presets.length + other.length;
+  const others = other.join("; ");
+  const uses = [
+    presets.length > 0 && `${presets.length} ${presets.length === 1 ? "preset uses" : "presets use"} it: ${presets.join(", ")}.`,
+    others && `${others[0].toUpperCase()}${others.slice(1)}.`,
+    breaks > 0 && `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
+  ].filter(Boolean).join(" ");
+  const label = breaks === 0 || d.step === "acknowledged" ? "Delete"
+    : presets.length > 0 ? `Delete model and break ${presets.length} ${presets.length === 1 ? "preset" : "presets"}` : "Delete anyway";
+  return {
+    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200",
+    text: uses ? `${question} ${uses}` : question,
+    actions: (
+      <>
+        {cancel}
+        <button type="button" onClick={d.onDelete} className={DELETE_BUTTON}>{label}</button>
+      </>
+    ),
   };
 }
 
@@ -899,6 +938,10 @@ export function TopCardContainer(props: {
   /** A click on another row waits on the unsaved changes: the panel asks to save them first
    *  (`onProceed` once saved), to discard them (`onProceed`) or to stay (`onCancel`). */
   leaving?: { onProceed(): void; onCancel(): void } | null;
+  /** The delete the models pane asks the panel to confirm, on the notice slot. */
+  deletion?: DeleteConfirmation | null;
+  /** Set as auto-start default from a row's menu: done once per `n`, if the panel shows `rowId`. */
+  setDefault?: { rowId: string; n: number } | null;
 }): JSX.Element {
   const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, menu = [], groups: givenGroups, onUnsaved, leaving = null } = props;
   const server = useAppStore((s) => s.server);
@@ -1473,6 +1516,16 @@ export function TopCardContainer(props: {
     }
   };
 
+  // A row menu's Set as auto-start default runs the panel's own. Home selects the row in the same
+  // update that asks, so the first render with the request shows that row, or the request lapses.
+  const defaultsDone = useRef(0);
+  useEffect(() => {
+    const request = props.setDefault;
+    if (!request || request.n === defaultsDone.current) return;
+    defaultsDone.current = request.n;
+    if (request.rowId === rowId) void handleSetDefault();
+  });
+
   const handleRecheck = () => queue.recheck("top");
 
   const isMlx = platform?.engine === "mlx";
@@ -1604,6 +1657,7 @@ export function TopCardContainer(props: {
       ),
     });
   }
+  if (props.deletion) notices.push(deleteNotice(props.deletion));
   if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
   if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
   if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });

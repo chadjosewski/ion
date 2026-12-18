@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
 import { api, type LocalModel } from "../../api/tauri";
+import { BindActions, bindText } from "../BindConfirmation";
 import { DownloadPanel, DownloadStatus } from "../DownloadPanel";
+import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
+import { FullText } from "../ui/FullText";
+import { isBindConfirmation } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { formatBytes } from "../../lib/format";
 import type { HomeRow } from "../../lib/homeModel";
+import { isRefused } from "../../lib/launchPolicy";
 import { rowState, type RowView } from "../../lib/rowState";
 import { useAppStore } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
@@ -35,6 +40,128 @@ export function deleteStep(state: DeleteState, key: string): "arm" | "check_usag
   return "delete";
 }
 
+/** What uses a model, from `model_usage`'s answers: the presets that load it, by name (the default
+ *  one marked), and the rest (a server serving it, the auto-start file) as the backend words them. */
+export interface ModelUses {
+  presets: string[];
+  other: string[];
+}
+
+/** How `model_usage` names a preset that loads the model. */
+const PRESET_USE = /^preset "(.*)"( \(the default\))? loads it$/;
+
+export function modelUses(uses: string[]): ModelUses {
+  const presets: string[] = [];
+  const other: string[] = [];
+  for (const use of uses) {
+    const preset = PRESET_USE.exec(use);
+    if (preset) presets.push(`${preset[1]}${preset[2] ?? ""}`);
+    else other.push(use);
+  }
+  return { presets, other };
+}
+
+/** A delete the server panel confirms on its notice line: what it deletes, where it stands, and
+ *  the buttons' actions. */
+export interface DeleteConfirmation {
+  key: string;
+  kind: "model" | "preset" | "partial";
+  name: string;
+  /** The file's size and the folder it is in; null for a preset. */
+  size: string | null;
+  folder: string | null;
+  uses: ModelUses;
+  /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
+  step: "checking" | "armed" | "acknowledged" | "deleting";
+  onDelete(): void;
+  onCancel(): void;
+}
+
+/** The size a row shows: 4.9 GB. */
+function gb(bytes: number): string {
+  return `${(bytes / GIB).toFixed(1)} GB`;
+}
+
+/** The folder `path` is in, as the path writes it. */
+function folderOf(path: string): string {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return at > 0 ? path.slice(0, at) : path.slice(0, at + 1) || path;
+}
+
+/** The delete `state` waits on, as the server panel names it; null when none waits. */
+function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onDelete" | "onCancel"> | null {
+  const key = state.deleting ?? state.checking ?? state.armed;
+  if (key === null) return null;
+  const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
+  const uses = modelUses(state.uses);
+  const row = rows.find((r) => r.id === key);
+  if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, step };
+  if (row) return { key, kind: "model", name: row.model.name, size: gb(row.model.size_bytes), folder: folderOf(row.model.path), uses, step };
+  const partial = incomplete.find((m) => `model:${m.path}` === key);
+  return partial ? { key, kind: "partial", name: partial.name, size: gb(partial.size_bytes), folder: folderOf(partial.path), uses, step } : null;
+}
+
+/** The items of a row's ⋯ menu, which a right-click on the row also opens. Check fit again is there
+ *  only when the row has a check result to repeat, disabled with `retryTitle` while it cannot run. */
+export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
+  running: boolean;
+  downloading: boolean;
+  retryTitle?: string;
+  /** Why the model file cannot be loaded (it is missing or incomplete): it is not deleted either. */
+  missing?: string | null;
+  onDelete(): void;
+  onRename(): void;
+  onSetDefault(): void;
+  onRecheck(): void;
+  onShowInFolder(): void;
+}): MenuItem[] {
+  const again: MenuItem[] = view.kind === "no_info" || view.kind === "checking" ? []
+    : [{ id: "recheck", label: "Check fit again", disabledReason: ctx.retryTitle, onSelect: ctx.onRecheck }];
+  const asDefault: MenuItem = {
+    id: "default", label: "Set as auto-start default", onSelect: ctx.onSetDefault,
+    disabledReason: row.kind === "setup" && row.isDefault ? "This preset is the auto-start default." : undefined,
+  };
+  if (row.kind === "setup") {
+    return [
+      { id: "rename", label: "Rename", onSelect: ctx.onRename },
+      { id: "delete", label: "Delete preset", danger: true, onSelect: ctx.onDelete },
+      asDefault,
+      ...again,
+    ];
+  }
+  const deleteBlocked = ctx.running ? "This model is running." : ctx.downloading ? "A download is writing this model." : ctx.missing ?? undefined;
+  return [
+    { id: "delete", label: "Delete model…", danger: true, disabledReason: deleteBlocked, onSelect: ctx.onDelete },
+    { id: "folder", label: "Show in folder", onSelect: ctx.onShowInFolder },
+    asDefault,
+    ...again,
+  ];
+}
+
+/** The ⋯ menu of an incomplete download. */
+export function partialMenuItems(model: LocalModel, onDelete: () => void): MenuItem[] {
+  return [{
+    id: "delete", label: "Delete partial download", danger: true, onSelect: onDelete,
+    disabledReason: model.downloading ? "A download is writing this model." : undefined,
+  }];
+}
+
+/** The row (its id, or `model:<path>` for an incomplete download) whose menu a right-click opened, and where. */
+export interface MenuAt {
+  id: string;
+  x: number;
+  y: number;
+}
+
+/** The preset row whose name is being edited: the name being written while `pending`, and the
+ *  network access it waits on (`confirm`) when its preset listens beyond this computer. */
+export interface Renaming {
+  id: string;
+  name: string;
+  confirm: { host: string; port: number } | null;
+  pending: boolean;
+}
+
 /** The setup problem the list shows once above its rows. With a provider: the text shared by
  *  every setup problem among the rows and the top card, null when they differ or there is none.
  *  In free Ion, where rows run no checks: the top card's. */
@@ -53,7 +180,6 @@ export interface ModelListViewProps {
   /** A switch target runs (`switchTarget(server, signIn) !== null`): fits and tight rows read
    *  "if you switch". */
   switching: boolean;
-  engine: "mlx" | "llamacpp";
   badges: Record<string, string>;
   setupBanner: string | null;
   incomplete: LocalModel[];
@@ -64,26 +190,31 @@ export interface ModelListViewProps {
   onRecheckSetup(): void;
   /** The row whose Measure panel is open. */
   measuring?: string | null;
-  confirming?: DeleteState;
-  /** A paths operation runs: deletes wait. */
-  pathsBusy?: boolean;
   /** A recheck the banner's Check again asked for is pending; by default, any setup row's. */
   bannerPending?: boolean;
   /** The preset row whose edits in the server panel are not saved: it gets a dot. */
   unsaved?: string | null;
-  onEdit?(id: string): void;
-  /** A Delete click on a setup row (its id) or a model (`model:<path>`). */
+  /** Delete from a row's menu (its id) or an incomplete download's (`model:<path>`): the server
+   *  panel confirms it. */
   onDelete?(id: string): void;
-  onCancelDelete?(): void;
+  onRename?(id: string): void;
+  onSetDefault?(id: string): void;
+  onShowInFolder?(path: string): void;
+  menuAt?: MenuAt | null;
+  onMenu?(at: MenuAt | null): void;
+  renaming?: Renaming | null;
+  /** The name typed for the row `id`, or null when the name field is left without one. */
+  onRenamed?(id: string, name: string | null): void;
+  /** The network access a rename waits on is confirmed, or declined. */
+  onRenameConfirmed?(confirmed: boolean): void;
 }
 
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
-const ACTION_BUTTON = "min-w-[4.75rem] rounded border px-2 py-1 text-xs font-semibold whitespace-nowrap disabled:opacity-50";
 const MENU_BUTTON = "px-2 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded border border-zinc-700";
-const TAG = "px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400";
-const CARD = "relative grid h-24 w-full shrink-0 box-border grid-cols-[minmax(0,1fr)_auto] gap-x-3 rounded-lg border px-3 py-2";
+const CHIP = "shrink-0 whitespace-nowrap px-1.5 rounded border text-[10px]";
+/** Every row and incomplete download is one line, of one height. */
+const ROW = "group flex h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded px-2 text-xs";
 const DIALOG = "m-auto w-96 max-w-[90vw] max-h-[80vh] overflow-auto rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-xs text-zinc-200 shadow-lg backdrop:bg-black/60";
-const SCROLL_LINE = "min-w-0 overflow-x-auto whitespace-nowrap";
 const NO_INFO: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
 const GIB = 1024 ** 3;
 
@@ -107,10 +238,10 @@ function act(fn: () => void) {
 }
 
 function Spinner() {
-  return <span aria-hidden className="w-2 h-2 rounded-full bg-orange-400 animate-pulse" />;
+  return <span aria-hidden className="w-2 h-2 shrink-0 rounded-full bg-orange-400 animate-pulse" />;
 }
 
-/** A row's check state, with its optional Measure action. */
+/** A row's check state on its one line, with its optional Measure action. */
 function RowStatus(props: {
   id: string;
   view: RowView;
@@ -120,9 +251,7 @@ function RowStatus(props: {
   onMeasure(id: string): void;
 }): JSX.Element | null {
   const { id, view, banner, running, ifSwitch, onMeasure } = props;
-  if (running) {
-    return <span className="flex items-center gap-1.5 text-cyan-300"><span className="pulse-dot" />Running</span>;
-  }
+  if (running) return <span className="text-cyan-300">● running</span>;
   const title = view.checkedAt !== null && view.kind !== "checking" ? `Checked ${clockTime(view.checkedAt)}` : undefined;
   const context = view.context !== null ? ` · context ${tokens(view.context)}` : "";
   const suffix = ifSwitch ? " if you switch" : "";
@@ -131,23 +260,22 @@ function RowStatus(props: {
   switch (view.kind) {
     case "checking":
       state = (
-        <span tabIndex={view.text ? 0 : undefined} title={view.text || undefined}
-          className={`${SCROLL_LINE} flex items-center gap-1.5 text-orange-300`}>
-          <Spinner />{view.text || "checking fit…"}
+        <span className="flex min-w-0 items-center gap-1.5 text-orange-300">
+          <Spinner />{view.text ? <FullText text={view.text} /> : "checking fit…"}
         </span>
       );
       break;
     case "fits":
-      state = <span title={title} className="text-cyan-300">{`✓ fits${context}${suffix}`}</span>;
+      state = <span title={title} className="truncate text-cyan-300">{`✓ fits${context}${suffix}`}</span>;
       break;
     case "tight":
-      state = <span title={title} className="text-cyan-300">{`◐ tight${context}${suffix}`}</span>;
+      state = <span title={title} className="truncate text-cyan-300">{`◐ tight${context}${suffix}`}</span>;
       break;
     case "doesnt_fit":
       state = view.text ? (
         <>
           <button type="button" title={title} aria-label="Doesn't fit: show reason" aria-haspopup="dialog" aria-controls={fitReasonId}
-            className="rounded border border-rose-400/40 px-2 text-rose-300 hover:bg-rose-400/10"
+            className="shrink-0 rounded border border-rose-400/40 px-2 text-rose-300 hover:bg-rose-400/10"
             onClick={(event) => {
               event.stopPropagation();
               const dialog = document.getElementById(fitReasonId);
@@ -159,32 +287,26 @@ function RowStatus(props: {
             <button type="button" className={MENU_BUTTON} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
           </dialog>
         </>
-      ) : <span title={title} className="text-rose-300">✕ doesn't fit</span>;
+      ) : <span title={title} className="truncate text-rose-300">✕ doesn't fit</span>;
       break;
     case "not_measured":
       state = (
         <>
-          <span title={title} className="text-zinc-300">○ not measured yet</span>
-          <button type="button" onClick={act(() => onMeasure(id))} className={LINK_BUTTON}>Measure</button>
+          <span title={title} className="truncate text-zinc-300">○ not measured yet</span>
+          <button type="button" onClick={act(() => onMeasure(id))} className={`${LINK_BUTTON} shrink-0`}>Measure</button>
         </>
       );
       break;
     case "cant_check": {
       const warning = `Couldn't check: ${view.text}`;
-      state = (
-        <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
-          className={`${SCROLL_LINE} text-orange-300`}>{warning}</span>
-      );
+      state = <FullText text={[warning, title].filter(Boolean).join("\n")} className="text-orange-300">{warning}</FullText>;
       break;
     }
     case "setup": {
       const warning = `Setup problem: ${view.text}`;
       state = banner !== null && view.text === banner
         ? <span title={title} className="text-zinc-500">—</span>
-        : (
-          <span tabIndex={0} title={[warning, title].filter(Boolean).join("\n")}
-            className={`${SCROLL_LINE} text-rose-300`}>{warning}</span>
-        );
+        : <FullText text={[warning, title].filter(Boolean).join("\n")} className="text-rose-300">{warning}</FullText>;
       break;
     }
     case "no_info":
@@ -193,64 +315,37 @@ function RowStatus(props: {
   return <>{state}</>;
 }
 
-/** Every card keeps the same action slots. Confirming a deletion opens separate controls. */
-function CardActions({ onEdit, onRetry, retryTitle, onDelete, onCancel, deleteKey, confirming, deleteLocked }: {
-  onEdit?: () => void;
-  onRetry(): void;
-  retryTitle?: string;
-  onDelete(): void;
-  onCancel(): void;
-  deleteKey: string;
-  confirming: DeleteState;
-  deleteLocked: boolean;
-}) {
-  const armed = confirming.armed === deleteKey;
-  const checking = confirming.checking === deleteKey;
-  const deleting = confirming.deleting === deleteKey;
-  const inUse = armed && confirming.uses.length > 0;
-
+/** A row's ⋯ menu: shown while the row is selected, hovered or focused, or its menu is open. A
+ *  click in it never selects the row. */
+function RowMenu({ items, label, shown, open, onClose }: {
+  items: MenuItem[];
+  label: string;
+  shown: boolean;
+  open: { x: number; y: number } | null;
+  onClose(): void;
+}): JSX.Element {
   return (
-    <div className="relative self-end">
-      <div role="group" aria-label="Card actions" className="grid auto-cols-fr grid-flow-col gap-2">
-        {onEdit && (
-          <button type="button" onClick={act(onEdit)}
-            className={`${ACTION_BUTTON} border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700`}>Edit</button>
-        )}
-        <button type="button" onClick={act(onRetry)} disabled={Boolean(retryTitle)} title={retryTitle}
-          className={`${ACTION_BUTTON} border-sky-500/40 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20`}>Check fit</button>
-        <button type="button" onClick={act(onDelete)} disabled={armed || deleteLocked || checking || deleting}
-          title={checking ? "Checking use..." : deleting ? "Deleting..." : undefined} aria-busy={checking || deleting}
-          className={`${ACTION_BUTTON} border-zinc-700 bg-zinc-800 text-rose-400 hover:bg-zinc-700`}>Delete</button>
-      </div>
-      {armed && (
-        <div role="group" aria-label="Confirm deletion" onClick={(event) => event.stopPropagation()}
-          className="absolute right-0 top-full z-20 mt-1 w-max max-w-64 space-y-1 rounded border border-zinc-700 bg-zinc-900 p-2 shadow-lg">
-          {inUse && (
-            <p role="alert" className="max-h-24 overflow-y-auto text-[11px] text-orange-400 wrap-anywhere">
-              In use: {confirming.uses.join("; ")}. Deleting breaks {confirming.uses.length === 1 ? "it" : "them"}.
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={act(onCancel)} className={MENU_BUTTON}>Cancel</button>
-            <button type="button" onClick={act(onDelete)} disabled={deleteLocked}
-              className={`${ACTION_BUTTON} border-rose-500 bg-rose-500 text-zinc-950 hover:bg-rose-400`}>
-              {inUse && !confirming.acknowledged ? "Delete anyway" : "Confirm delete"}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+    <span onClick={(event) => event.stopPropagation()}
+      className={`shrink-0 ${shown || open ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}>
+      <ActionMenu items={items} label={label} open={open} onClose={onClose} />
+    </span>
   );
 }
 
-/** Home's model list, pure: the setup banner, one row per model with its saved setups under it,
+/** Home's model list, pure: the setup banner, one line per model with its saved setups under it,
  *  the models still downloading or incomplete, and the models folder's total. */
 export function ModelListView(props: ModelListViewProps): JSX.Element {
-  const { rows, views, selected, runningRowId, switching, engine, badges, setupBanner: banner, incomplete, totalBytes,
-    onSelect, onMeasure, onRecheck, onRecheckSetup, measuring = null, confirming = NO_DELETE, pathsBusy = false,
-    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null, onEdit = () => {}, onDelete = () => {}, onCancelDelete = () => {} } = props;
-  const format = engine === "mlx" ? "MLX" : "GGUF";
-  const deleteLocked = (model: LocalModel) => model.downloading === true || pathsBusy || confirming.checking !== null;
+  const { rows, views, selected, runningRowId, switching, badges, setupBanner: banner, incomplete, totalBytes,
+    onSelect, onMeasure, onRecheck, onRecheckSetup, measuring = null,
+    bannerPending = rows.some((r) => views[r.id]?.kind === "setup" && views[r.id].pending), unsaved = null,
+    onDelete = () => {}, onRename = () => {}, onSetDefault = () => {}, onShowInFolder = () => {}, menuAt = null, onMenu = () => {},
+    renaming = null, onRenamed = () => {}, onRenameConfirmed = () => {} } = props;
+  /** A right-click on the row `id` opens its menu where it was clicked. */
+  const menuHere = (id: string) => (event: MouseEvent) => {
+    event.preventDefault();
+    onMenu({ id, x: event.clientX, y: event.clientY });
+  };
+  const openAt = (id: string) => (menuAt?.id === id ? { x: menuAt.x, y: menuAt.y } : null);
   return (
     <div className="space-y-2">
       {banner !== null && (
@@ -271,90 +366,92 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
         </div>
       )}
 
-      {rows.map((row) => {
-        const view = views[row.id] ?? NO_INFO;
-        const isSelected = selected === row.id;
-        const running = runningRowId === row.id;
-        // A setup on a missing or incomplete model file carries that file's reason too; neither is checked.
-        const missing = row.model.incomplete ? row.model.incomplete : null;
-        const name = row.kind === "setup" ? row.preset?.name ?? "" : row.model.name;
-        let retryTitle: string | undefined;
-        if (missing !== null) retryTitle = missing;
-        else if (running) retryTitle = "This model is running.";
-        else if (view.pending || view.kind === "checking" || view.rechecking) retryTitle = "A fit check is in progress.";
-        else if (view.kind === "no_info") retryTitle = "Fit checks are unavailable.";
-        return (
-          <div
-            key={row.id}
-            data-row-id={row.id}
-            onClick={() => onSelect(row.id)}
-            className={`${CARD} cursor-pointer ${
-              isSelected ? "border-sky-500/50 bg-sky-500/5" : "border-zinc-800 bg-zinc-800/40 hover:bg-zinc-800/70"
-            }`}
-          >
-            <div className="grid min-w-0 grid-rows-[1.25rem_1.25rem_minmax(0,1fr)] gap-y-0.5">
-              <button type="button" onClick={act(() => onSelect(row.id))} aria-pressed={isSelected} title={name}
-                className="max-w-full justify-self-start truncate text-left text-sm font-semibold hover:text-sky-300">
-                {row.kind === "setup" && <span aria-hidden className="mr-1 text-zinc-600">└</span>}
-                {name}
-                {unsaved === row.id && <span role="img" aria-label="Unsaved changes" title="Unsaved changes" className="ml-1.5 text-orange-400">●</span>}
-              </button>
-              <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto whitespace-nowrap">
-                {row.kind === "setup" && badges[row.id] !== undefined && (
-                  <span data-badge className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badges[row.id]}</span>
-                )}
-                {row.isDefault && (
-                  <span className="px-1.5 rounded border border-sky-500/30 bg-sky-500/10 text-[10px] text-sky-400">Sign-in default</span>
-                )}
-                <span className={TAG}>{format}</span>
-                {row.model.size_bytes > 0 && <span className="text-[11px] text-zinc-400 mono">{`${(row.model.size_bytes / GIB).toFixed(1)} GB`}</span>}
+      <div className="space-y-px">
+        {rows.map((row) => {
+          const view = views[row.id] ?? NO_INFO;
+          const isSelected = selected === row.id;
+          const running = runningRowId === row.id;
+          // A setup on a missing or incomplete model file carries that file's reason too; neither is checked.
+          const missing = row.model.incomplete ? row.model.incomplete : null;
+          const name = row.kind === "setup" ? row.preset?.name ?? "" : row.model.name;
+          let retryTitle: string | undefined;
+          if (missing !== null) retryTitle = missing;
+          else if (running) retryTitle = "This model is running.";
+          else if (view.pending || view.kind === "checking" || view.rechecking) retryTitle = "A fit check is in progress.";
+          else if (view.kind === "no_info") retryTitle = "Fit checks are unavailable.";
+          const items = rowMenuItems(row, view, {
+            running, downloading: row.model.downloading === true, retryTitle, missing,
+            onDelete: () => onDelete(row.id), onRename: () => onRename(row.id), onSetDefault: () => onSetDefault(row.id),
+            onRecheck: () => onRecheck(row.id), onShowInFolder: () => onShowInFolder(row.model.path),
+          });
+          const editing = renaming?.id === row.id ? renaming : null;
+          const rowClass = `${ROW} cursor-pointer ${isSelected ? "bg-sky-500/10" : "hover:bg-zinc-800/70"}`;
+          if (editing?.confirm) {
+            // A rename of a preset that listens beyond this computer waits on that network access.
+            return (
+              <div key={row.id} data-row-id={row.id} onClick={(event) => event.stopPropagation()} className={rowClass}>
+                <FullText text={bindText("save", editing.confirm.host, editing.confirm.port)} className="flex-1 text-orange-200" />
+                <BindActions action="save" busy={editing.pending} onConfirm={() => onRenameConfirmed(true)} onCancel={() => onRenameConfirmed(false)} />
               </div>
-              <div className="flex min-h-0 min-w-0 items-start gap-x-2 overflow-auto whitespace-nowrap text-xs">
+            );
+          }
+          return (
+            <div key={row.id} data-row-id={row.id} onClick={() => onSelect(row.id)} onContextMenu={menuHere(row.id)} className={rowClass}>
+              {editing ? (
+                <input type="text" aria-label={`New name for ${name}`} defaultValue={editing.name || name} autoFocus disabled={editing.pending}
+                  onClick={(event) => event.stopPropagation()}
+                  onBlur={() => onRenamed(row.id, null)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") onRenamed(row.id, event.currentTarget.value);
+                    else if (event.key === "Escape") onRenamed(row.id, null);
+                  }}
+                  className={`h-6 min-w-0 flex-1 rounded border border-sky-500/50 bg-zinc-900 px-1.5 text-xs text-zinc-100 disabled:opacity-50 ${row.kind === "setup" ? "ml-4" : ""}`} />
+              ) : (
+                <button type="button" onClick={act(() => onSelect(row.id))} aria-pressed={isSelected} title={name}
+                  className={`min-w-0 truncate text-left hover:text-sky-300 ${row.kind === "setup" ? "pl-4 text-zinc-200" : "font-semibold text-zinc-100"}`}>
+                  {name}
+                </button>
+              )}
+              {unsaved === row.id && <span role="img" aria-label="Unsaved changes" title="Unsaved changes" className="shrink-0 text-orange-400">●</span>}
+              {row.kind === "setup" && badges[row.id] !== undefined && (
+                <span data-badge title={badges[row.id]} className="min-w-0 max-w-[30%] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badges[row.id]}</span>
+              )}
+              {row.isDefault && <span className={`${CHIP} border-sky-500/30 bg-sky-500/10 text-sky-400`}>Auto-start default</span>}
+              {row.kind === "model" && row.model.size_bytes > 0 && <span className="shrink-0 whitespace-nowrap text-[11px] text-zinc-400 mono">{gb(row.model.size_bytes)}</span>}
+              <span className="ml-auto flex min-w-0 items-center gap-1.5 whitespace-nowrap">
                 {missing !== null
-                  ? <span tabIndex={0} title={missing} className={`${SCROLL_LINE} text-orange-400`}>{missing}</span>
+                  ? <FullText text={missing} className="text-orange-400" />
                   : <RowStatus id={row.id} view={view} banner={banner} running={running}
                       ifSwitch={switching && !running} onMeasure={onMeasure} />}
-              </div>
-            </div>
-            <div className="flex flex-col items-end justify-between">
-              <CardActions onEdit={row.kind === "setup" ? () => onEdit(row.id) : undefined}
-                onRetry={() => onRecheck(row.id)} retryTitle={retryTitle}
-                deleteKey={row.id} confirming={confirming} onDelete={() => onDelete(row.id)} onCancel={onCancelDelete}
-                deleteLocked={row.kind === "model" ? missing !== null || deleteLocked(row.model) : pathsBusy} />
+              </span>
               <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
+              <RowMenu items={items} label={`Actions for ${name}`} shown={isSelected} open={openAt(row.id)} onClose={() => onMenu(null)} />
+              {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
+                <dialog aria-label="Measure this model" className={DIALOG}
+                  ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
+                  onClick={(event) => event.stopPropagation()} onClose={() => onMeasure(row.id)}>
+                  <MeasurePanel text={view.text} />
+                  <button type="button" className={`${MENU_BUTTON} mt-3`} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
+                </dialog>
+              )}
             </div>
-            {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
-              <dialog aria-label="Measure this model" className={DIALOG}
-                ref={(dialog) => { if (dialog && !dialog.open) dialog.showModal(); }}
-                onClick={(event) => event.stopPropagation()} onClose={() => onMeasure(row.id)}>
-                <MeasurePanel text={view.text} />
-                <button type="button" className={`${MENU_BUTTON} mt-3`} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
-              </dialog>
-            )}
-          </div>
-        );
-      })}
+          );
+        })}
 
-      {incomplete.map((m) => (
-        <div key={m.path} data-incomplete={m.path} className={`${CARD} border-orange-500/20 bg-zinc-800/40`}>
-          <div className="min-h-0 min-w-0 flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <span title={m.name} className="text-sm font-semibold truncate">{m.name}</span>
-              <span className="px-1.5 rounded border border-orange-500/30 bg-orange-500/10 text-[10px] uppercase tracking-wider text-orange-400">Incomplete</span>
-            </div>
-            <div tabIndex={0} className={`${SCROLL_LINE} text-[11px] text-orange-400/80`}>
-              {m.downloading
+        {incomplete.map((m) => {
+          const key = `model:${m.path}`;
+          return (
+            <div key={m.path} data-incomplete={m.path} onContextMenu={menuHere(key)} className={ROW}>
+              <span title={m.name} className="min-w-0 truncate font-semibold text-zinc-200">{m.name}</span>
+              <span className={`${CHIP} border-orange-500/30 bg-orange-500/10 uppercase tracking-wider text-orange-400`}>Incomplete</span>
+              <FullText className="flex-1 text-[11px] text-orange-400/80" text={m.downloading
                 ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
-                : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`}
+                : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`} />
+              <RowMenu items={partialMenuItems(m, () => onDelete(key))} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
             </div>
-          </div>
-          <div className="self-start">
-            <CardActions onRetry={() => onRecheck(`model:${m.path}`)} retryTitle="The download must finish before a fit check."
-              deleteKey={`model:${m.path}`} confirming={confirming} onDelete={() => onDelete(`model:${m.path}`)}
-              onCancel={onCancelDelete} deleteLocked={deleteLocked(m)} />
-          </div>
-        </div>
-      ))}
+          );
+        })}
+      </div>
 
       <p className="text-[11px] text-zinc-500">
         {`${formatBytes(totalBytes)} total · in the configured models folder `}
@@ -371,11 +468,10 @@ const VIEW_TICK_MS = 5000;
 
 /** Home's model list with its state: the rows' views from the check queue, the setup banner from
  *  them and the top card's view, + Download with the download panel and its status, the row
- *  Measure panel, deletion with its confirmations, and preset actions. `onChanged` means
- *  models or presets changed (a delete, a default change): Home reloads them. */
+ *  Measure panel, the rows' menus, deletion with its confirmations (which the server panel shows),
+ *  rename and Show in folder. `onChanged` means models or presets changed (a delete, a rename):
+ *  Home reloads them. */
 export function ModelList(props: {
-  collapsed: boolean;
-  onToggle(): void;
   rows: HomeRow[];
   queue: CheckQueue;
   checksLaunches: boolean;
@@ -388,13 +484,16 @@ export function ModelList(props: {
   switching: boolean;
   incomplete: LocalModel[];
   totalBytes: number;
+  /** The row the server panel shows: a delete waiting on another row is cancelled. */
+  shownRow?: string | null;
   onSelect(id: string): void;
-  onEdit(id: string): void;
+  /** Set as auto-start default from a row's menu: Home selects the row and the panel sets it. */
+  onSetDefault?(id: string): void;
+  /** The delete the server panel confirms, whenever it changes; null once none waits. */
+  onDeletion?(deletion: DeleteConfirmation | null): void;
   onChanged(): void;
 }): JSX.Element {
-  const { rows, queue, checksLaunches, selected, badges, topView, runningRowId, switching, incomplete, totalBytes, onSelect, onEdit, onChanged } = props;
-  const toggleRef = useRef<HTMLButtonElement>(null);
-  const engine = useAppStore((s) => s.platform?.engine) === "mlx" ? "mlx" : "llamacpp";
+  const { rows, queue, checksLaunches, selected, badges, topView, runningRowId, switching, incomplete, totalBytes, shownRow, onSelect, onChanged } = props;
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
 
@@ -409,6 +508,13 @@ export function ModelList(props: {
   const [showDownload, setShowDownload] = useState(false);
   const [measuring, setMeasuring] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [menuAt, setMenuAt] = useState<MenuAt | null>(null);
+  const [renaming, setRenamingState] = useState<Renaming | null>(null);
+  const renamingRef = useRef(renaming);
+  const setRenaming = (next: Renaming | null) => {
+    renamingRef.current = next;
+    setRenamingState(next);
+  };
   const [confirming, setConfirmingState] = useState<DeleteState>(NO_DELETE);
   // Read by the handlers, so a second click before React renders sees the first one's state.
   const confirmingRef = useRef(confirming);
@@ -417,15 +523,27 @@ export function ModelList(props: {
     setConfirmingState(next);
   };
   const usageRequest = useRef(0);
-
-  useEffect(() => {
+  const cancelDelete = () => {
     usageRequest.current += 1;
     setConfirming(NO_DELETE);
+  };
+
+  useEffect(() => {
+    cancelDelete();
     return () => { usageRequest.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathsRevision, pathsBusy]);
 
-  // Free Ion runs no row checks: rows show size and format only.
+  // A delete waiting on a row the server panel no longer shows is dropped, as when a click on
+  // another row moved the panel, or a Delete's selection waits on the panel's unsaved changes.
+  useEffect(() => {
+    if (shownRow === undefined) return;
+    const key = confirming.armed ?? confirming.checking;
+    if (key !== null && key !== shownRow && rows.some((r) => r.id === key)) cancelDelete();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirming, shownRow]);
+
+  // Free Ion runs no row checks: rows show size only.
   const revision = queue.revision();
   const now = Date.now();
   const views: Record<string, RowView> = {};
@@ -498,22 +616,69 @@ export function ModelList(props: {
     }
   };
 
+  /** Delete from a row's menu: the row is selected first, as the server panel confirms it. */
+  const requestDelete = (key: string) => {
+    if (rows.some((r) => r.id === key)) onSelect(key);
+    void handleDelete(key);
+  };
+
+  // The server panel's buttons act on the delete this list holds now.
+  const actions = useRef({ remove: handleDelete, cancel: cancelDelete });
+  actions.current = { remove: handleDelete, cancel: cancelDelete };
+  const onDeletion = useRef(props.onDeletion);
+  onDeletion.current = props.onDeletion;
+  const deletion = deleteConfirmation(confirming, rows, incomplete);
+  const deletionKey = deletion ? JSON.stringify(deletion) : "";
+  useEffect(() => {
+    onDeletion.current?.(deletion && { ...deletion, onDelete: () => void actions.current.remove(deletion.key), onCancel: () => actions.current.cancel() });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deletionKey]);
+  useEffect(() => () => onDeletion.current?.(null), []);
+
+  /** Writes the preset of the row `id` under `name`: its saved configuration, not the panel's edits. */
+  const rename = async (id: string, name: string, confirmed: boolean) => {
+    const row = rows.find((r) => r.id === id);
+    const preset = row?.preset;
+    if (!row || !preset || !name || (name === preset.name && !confirmed)) {
+      setRenaming(null);
+      return;
+    }
+    setRenaming({ id, name, confirm: null, pending: true });
+    const config = row.config;
+    try {
+      const outcome = await api.updatePreset(preset.id, name, config.model_path, config.host, config.port, config, confirmed);
+      if (isBindConfirmation(outcome)) {
+        setRenaming({ id, name, confirm: { host: config.host, port: config.port }, pending: false });
+        return;
+      }
+      setRenaming(null);
+      if (isRefused(outcome)) setError(`Could not rename ${preset.name}: ${outcome.decision.headline}`);
+      else onChanged();
+    } catch (e) {
+      setRenaming(null);
+      setError(`Could not rename ${preset.name}. ${errorText(e, "Try again.")}`);
+    }
+  };
+
+  const showInFolder = async (path: string) => {
+    setError(null);
+    try {
+      await api.openModelFolder(path);
+    } catch (e) {
+      setError(`Could not open the folder. ${errorText(e, "Open it in your file manager yourself.")}`);
+    }
+  };
+
   return (
     <section aria-label="Your models">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold">
-          <button ref={toggleRef} type="button" aria-expanded={!props.collapsed} aria-controls="home-models-content"
-            onClick={props.onToggle} className="flex items-center gap-2 rounded py-1 hover:text-sky-300">
-            <span aria-hidden="true" className="text-zinc-500">{props.collapsed ? "▸" : "▾"}</span>
-            Your models
-          </button>
-        </h2>
-        <button type="button" hidden={props.collapsed} onClick={() => setShowDownload((open) => !open)} aria-expanded={showDownload}
+        <h2 className="text-sm font-semibold">Your models</h2>
+        <button type="button" onClick={() => setShowDownload((open) => !open)} aria-expanded={showDownload}
           className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg">
           + Download
         </button>
       </div>
-      <div id="home-models-content" hidden={props.collapsed} className="mt-3 space-y-3">
+      <div className="mt-3 space-y-3">
         {error && (
           <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{error}</div>
         )}
@@ -526,22 +691,40 @@ export function ModelList(props: {
           unsaved={props.unsaved ?? null}
           runningRowId={runningRowId}
           switching={switching}
-          engine={engine}
           badges={badges}
           setupBanner={banner}
           incomplete={incomplete}
           totalBytes={totalBytes}
-          onSelect={(id) => { onSelect(id); toggleRef.current?.focus({ preventScroll: true }); }}
+          onSelect={onSelect}
           onMeasure={(id) => setMeasuring((open) => (open === id ? null : id))}
           onRecheck={(id) => queue.recheck(id)}
           onRecheckSetup={recheckSetup}
           measuring={measuring}
-          confirming={confirming}
-          pathsBusy={pathsBusy}
           bannerPending={bannerPending}
-          onEdit={(id) => { onEdit(id); toggleRef.current?.focus({ preventScroll: true }); }}
-          onDelete={handleDelete}
-          onCancelDelete={() => setConfirming(NO_DELETE)}
+          onDelete={requestDelete}
+          onRename={(id) => {
+            setError(null);
+            setRenaming({ id, name: "", confirm: null, pending: false });
+          }}
+          onSetDefault={(id) => props.onSetDefault?.(id)}
+          onShowInFolder={(path) => void showInFolder(path)}
+          menuAt={menuAt}
+          onMenu={setMenuAt}
+          renaming={renaming}
+          onRenamed={(id, name) => {
+            // Only the name field's own Enter, Escape or blur: not one from a write under way, nor
+            // the field leaving as the network access question takes its place.
+            const current = renamingRef.current;
+            if (current?.id !== id || current.pending || current.confirm) return;
+            if (name === null) setRenaming(null);
+            else void rename(id, name.trim(), false);
+          }}
+          onRenameConfirmed={(confirmed) => {
+            const current = renamingRef.current;
+            if (!current?.confirm || current.pending) return;
+            if (confirmed) void rename(current.id, current.name, true);
+            else setRenaming(null);
+          }}
         />
       </div>
     </section>

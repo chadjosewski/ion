@@ -136,7 +136,7 @@ it("selects the new preset after Save as new… on the running card", async () =
   expect(container.querySelector('section[aria-label="Top card"]')).not.toBeNull();
   expect(selectedId()).toBe("setup:p11");
   expect(container.querySelector("[data-unsaved]")).toBeNull();
-  expect(container.querySelector('[data-row-id="setup:p1"]')?.textContent ?? "").toContain("Running");
+  expect(container.querySelector('[data-row-id="setup:p1"]')?.textContent ?? "").toContain("● running");
 });
 
 const autoStart: Preset = { id: "p5", name: "a · auto-start", model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 2048, created_at: 1 };

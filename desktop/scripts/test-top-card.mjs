@@ -630,15 +630,15 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const homeSource = read("../src/pages/Home.tsx");
   assert.match(homeSource, /const selectRow = \(id: string\) => \{\s*selectRowOutcome\(id\);/);
   assert.match(homeSource, /const clearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/);
-  // a click on another row, Back to the running server and Edit first wait on unsaved changes, before anything changes
-  assert.match(homeSource, /const onSelect = \(id: string\) => leave\(\{ id, edit: false \}\);\s*const onClearSelection = \(\) => leave\(\{ id: null, edit: false \}\);\s*const onEdit = \(id: string\) => leave\(\{ id, edit: true \}\);/);
+  // a click on another row and Back to the running server first wait on unsaved changes, before anything changes
+  assert.match(homeSource, /const onSelect = \(id: string\) => leave\(\{ id \}\);\s*const onClearSelection = \(\) => leave\(\{ id: null \}\);/);
   const { leaveWaits } = await load("src/pages/Home.tsx");
   const changed = { rowId: "setup:p1", changes: ["Context size"] };
-  assert.equal(leaveWaits({ id: "model:/m/b.gguf", edit: false }, "setup:p1", changed), true);
-  assert.equal(leaveWaits({ id: null, edit: false }, "setup:p1", changed), true, "Back to the running server drops the edits too");
-  assert.equal(leaveWaits({ id: "setup:p1", edit: true }, "setup:p1", changed), false, "the same row keeps them");
-  assert.equal(leaveWaits({ id: "model:/m/b.gguf", edit: false }, "setup:p1", { ...changed, changes: [] }), false);
-  assert.equal(leaveWaits({ id: "model:/m/b.gguf", edit: false }, "setup:p1", { ...changed, rowId: "setup:p2" }), false, "changes another row reported are not the shown row's");
+  assert.equal(leaveWaits({ id: "model:/m/b.gguf" }, "setup:p1", changed), true);
+  assert.equal(leaveWaits({ id: null }, "setup:p1", changed), true, "Back to the running server drops the edits too");
+  assert.equal(leaveWaits({ id: "setup:p1" }, "setup:p1", changed), false, "the same row keeps them");
+  assert.equal(leaveWaits({ id: "model:/m/b.gguf" }, "setup:p1", { ...changed, changes: [] }), false);
+  assert.equal(leaveWaits({ id: "model:/m/b.gguf" }, "setup:p1", { ...changed, rowId: "setup:p2" }), false, "changes another row reported are not the shown row's");
   // the running row's panel edits that row's configuration, which the queue checks as "top" (for the restart preview)
   const { withRunningConfig, queueEntries } = await load("src/pages/Home.tsx");
   const homeRows = [{ id: "setup:p1", kind: "setup", model: { name: "a.gguf", path: "/m/a.gguf", size_bytes: 1 }, preset: { id: "p1", name: "Long context" }, config: cfg, isDefault: false }];
@@ -646,9 +646,8 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.deepEqual(runningRow, { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" });
   assert.deepEqual(queueEntries(runningRow, homeRows, false), [{ id: "top", config: cfg }]);
   assert.deepEqual(withRunningConfig({ kind: "running", owner: "autostart", rowId: null }, homeRows), { kind: "running", owner: "autostart", rowId: null }, "no row, Live only");
-  // the server panel's tab is kept per card: a new card opens on Basics, the running server on Live; Edit opens Basics
+  // the server panel's tab is kept per card: a new card opens on Basics, the running server on Live
   assert.match(homeSource, /const tab: ServerTab = panelTab\?\.panel === panel \? panelTab\.tab : card\.kind === "running" \? "live" : "basics";/);
-  assert.match(homeSource, /const editRow = \(id: string\) => \{[^}]*setPanelTab\(\{ panel: `config:\$\{id\}`, tab: "basics" \}\);/);
   assert.match(homeSource, /<TopCardContainer[\s\S]*?tab=\{tab\}[\s\S]*?onTab=\{\(next\) => setPanelTab\(\{ panel, tab: next \}\)\}[\s\S]*?menu=\{\[\]\}/);
   // the offer a refused switch leaves names the Start's row, so selecting that row again keeps it
   const offerOnly = { ...noOutcome, rowId: "setup:p1", previous: { config: cfg, presetId: null, decision: null } };
@@ -663,6 +662,42 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const waits = renderToStaticMarkup(createElement(DefaultSavedNote, { note: "Auto-start still launches the previous default." }));
   assert.match(waits, /<p[^>]*>Auto-Start Default Saved<\/p><span[^>]*line-clamp-3[^>]*text-orange-400[^>]*>Auto-start still launches the previous default\.<\/span>/);
   assert.match(cardSource, /setDefaultNote\(\{ note: saved\.note \}\)/); }
+// A delete confirms in the server panel, inline, on the notice slot's one line: the question, then
+// what it breaks, and Cancel beside the delete button.
+{ const { deleteNotice, NOTICE_RANK } = await load("src/components/home/TopCard.tsx");
+  const asked = [];
+  const deletion = (extra = {}) => ({ key: "model:/m/a.gguf", kind: "model", name: "a.gguf", size: "4.9 GB", folder: "/m", uses: { presets: [], other: [] },
+    step: "armed", onDelete: () => asked.push("delete"), onCancel: () => asked.push("cancel"), ...extra });
+  const slot = (d) => renderToStaticMarkup(createElement(TopCardView, props({ notices: [deleteNotice(d)] }))).match(/<div data-notice-slot[\s\S]*?<\/div><\/div>/)?.[0] ?? "";
+  const plain = slot(deletion());
+  assert.match(plain, /Delete a\.gguf \(4\.9 GB\) from \/m\?/);
+  assert.match(plain, />Cancel<\/button>[\s\S]*>Delete<\/button>|>Delete<\/button>[\s\S]*>Cancel<\/button>/);
+  const breaking = slot(deletion({ uses: { presets: ["coding-32k", "chat-8k"], other: [] } }));
+  assert.match(breaking, /2 presets use it: coding-32k, chat-8k\. Deleting breaks them\./);
+  assert.match(breaking, />Delete model and break 2 presets</);
+  assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] } })), /1 preset uses it: coding-32k\. Deleting breaks it\.[\s\S]*>Delete model and break 1 preset</);
+  assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] }, step: "acknowledged" })), />Delete</, "the break is acknowledged: one more click deletes");
+  assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] } })), /Auto-start loads it at login\. Deleting breaks it\.[\s\S]*>Delete anyway</);
+  assert.match(slot(deletion({ kind: "preset", key: "setup:p1", name: "coding-32k", size: null, folder: null })), /Delete coding-32k\?[\s\S]*>Delete</);
+  assert.match(slot(deletion({ kind: "partial", key: "model:/m/h.gguf", name: "h.gguf" })), /Delete the partial download h\.gguf \(4\.9 GB\) from \/m\?/);
+  assert.match(slot(deletion({ step: "checking" })), /Checking what uses a\.gguf…/);
+  assert.match(slot(deletion({ step: "deleting" })), /Deleting a\.gguf…/);
+  // It waits on a click, as the bind confirmation does: first in the slot's order.
+  assert.equal(deleteNotice(deletion()).rank, NOTICE_RANK.bind);
+  assert.equal(deleteNotice(deletion()).role, "alert");
+  const notice = deleteNotice(deletion({ uses: { presets: ["coding-32k", "chat-8k"], other: [] } }));
+  const buttons = [];
+  const collect = (node) => {
+    if (Array.isArray(node)) return node.forEach(collect);
+    if (!node || typeof node !== "object") return;
+    if (node.type === "button") buttons.push(node);
+    collect(node.props?.children);
+  };
+  collect(notice.actions);
+  buttons.find((b) => b.props.children === "Delete model and break 2 presets").props.onClick();
+  buttons.find((b) => b.props.children === "Cancel").props.onClick();
+  assert.deepEqual(asked, ["delete", "cancel"]);
+  assert.doesNotMatch(cardSource, /overflow-(?:y-|x-)?(?:auto|scroll)/, "the panel never scrolls"); }
 resetStore();
 globalThis.fixtureInvoke = async () => null;
 console.log("top card: ok");

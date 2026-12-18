@@ -641,6 +641,10 @@ export const api = {
    *  and loopback http:// addresses, and refuses every other URL with a validation error. */
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
+  /** Opens the folder that holds the model at `path` in the file manager. The backend refuses a
+   *  path outside the configured models folder with a validation error. */
+  openModelFolder: (path: string) => invoke<void>("open_model_folder", { path }),
+
   getLaunchPolicyFeatures: () => invoke<LaunchPolicyFeatures>("get_launch_policy_features"),
 
   listControls: (scope: ControlScope) =>

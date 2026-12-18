@@ -177,23 +177,6 @@ it("saves a model's changes as a new preset from the prompt, one Cancel at a tim
   expect(selectedRow()).toBe("b.gguf");
 });
 
-it("drops the edit on Discard when the click goes back to the running server on the same preset", async () => {
-  vi.spyOn(api, "listPresets").mockResolvedValue({ presets: [preset], default_id: null, last_used: null });
-  const running = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
-  useAppStore.setState({ server: { id: 1, phase: "ready", config: running, pid: 1, stop_error: null } });
-  await act(async () => { root.render(<Home />); });
-  expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
-  const edit = [...container.querySelectorAll<HTMLButtonElement>('[data-row-id="setup:p1"] button')].find((b) => b.textContent === "Edit")!;
-  await click(edit);
-  await type("ctx_size", "4096");
-  await click([...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Back to the running server")!);
-  expect(prompt()).toContain("1 unsaved change to coding-32k");
-  await click(button("Discard"));
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 500)); });
-  expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
-  expect(container.querySelector("[data-unsaved]")).toBeNull();
-});
-
 it("counts no change on a Last used card whose launch differs from its saved preset", async () => {
   // Started at 32768, then saved to 4096: the card shows the launch, which the user did not edit.
   const launched = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
@@ -223,15 +206,15 @@ it("keeps the running card on its preset after Save to it changes the preset", a
   useAppStore.setState({ server: { id: 1, phase: "ready", config: running, pid: 1, stop_error: null } });
   await act(async () => { root.render(<Home />); });
   const runningRow = () => container.querySelector('[data-row-id="setup:p1"]')?.textContent ?? "";
-  expect(runningRow()).toContain("Running");
+  expect(runningRow()).toContain("● running");
   await click([...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.replace(/!$/, "") === "Basics")!);
   await type("ctx_size", "4096");
   await click([...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === 'Save to "coding-32k"')!);
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   expect(update).toHaveBeenCalledTimes(1);
   expect(container.querySelector('section[aria-label="Running server"]')).not.toBeNull();
-  expect(runningRow()).toContain("Running");
-  expect(container.querySelector('[data-row-id="model:/m/a.gguf"]')?.textContent ?? "").not.toContain("Running");
+  expect(runningRow()).toContain("● running");
+  expect(container.querySelector('[data-row-id="model:/m/a.gguf"]')?.textContent ?? "").not.toContain("● running");
   // The panel still saves to the preset.
   expect([...container.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === 'Save to "coding-32k"')).toBe(true);
   expect(container.querySelector("[data-unsaved]")).toBeNull();

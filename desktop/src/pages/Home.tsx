@@ -12,7 +12,7 @@ import {
 import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
-import { ModelList } from "../components/home/ModelList";
+import { ModelList, type DeleteConfirmation } from "../components/home/ModelList";
 import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
 import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
@@ -72,9 +72,8 @@ export function withRunningConfig(card: TopCard, rows: HomeRow[]): TopCard {
   return row ? { ...card, config: row.config, setupName: row.preset?.name ?? null } : card;
 }
 
-/** Where a click takes the panel: a row (with its Basics open, for Edit), or back to the running
- *  server (`id` null). */
-export interface Leave { id: string | null; edit: boolean }
+/** Where a click takes the panel: a row, or back to the running server (`id` null). */
+export interface Leave { id: string | null }
 
 /** Whether a click to `to` waits on the panel's unsaved changes: they are on the row the panel
  *  shows, and the click leaves that row. */
@@ -333,7 +332,6 @@ export function Home(): JSX.Element {
   // refusal, the previous configuration offered back) selects that Start's row again.
   const [selected, setSelected] = useState<string | null>(() => restoredSelection(useAppStore.getState().startOutcome));
   const [edited, setEdited] = useState<{ rowId: string; config: ServerConfig } | null>(null);
-  const [optionsFor, setOptionsFor] = useState<string | null>(null);
   // The unsaved changes the top card reports for the row it shows, and a click waiting on them.
   const [unsaved, setUnsaved] = useState<{ rowId: string; changes: string[] } | null>(null);
   const unsavedRef = useRef(unsaved);
@@ -341,6 +339,10 @@ export function Home(): JSX.Element {
   const [pendingSelect, setPendingSelect] = useState<(Leave & { from: string }) | null>(null);
   const pendingRef = useRef(pendingSelect);
   pendingRef.current = pendingSelect;
+  // The delete the models pane asks the server panel to confirm, and a row menu's Set as auto-start
+  // default for the panel to run once it shows that row.
+  const [deletion, setDeletion] = useState<DeleteConfirmation | null>(null);
+  const [defaultRequest, setDefaultRequest] = useState<{ rowId: string; n: number } | null>(null);
   // The log panel's own toggle, given back to the panel when a new server is under way, so the
   // panel opens by itself as a start begins.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -363,11 +365,10 @@ export function Home(): JSX.Element {
     selectionPaths.current = pathsRevision;
     setSelected(null);
     setEdited(null);
-    setOptionsFor(null);
   }, [pathsRevision]);
 
   const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
-  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn, selected !== null && optionsFor === selected), rows);
+  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn), rows);
   const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
     ? { ...shown, config: edited.config } : shown;
   const shownRow = cardRow(card);
@@ -449,27 +450,17 @@ export function Home(): JSX.Element {
   };
   const selectRow = (id: string) => {
     selectRowOutcome(id);
-    if (cardRow(cardRef.current) !== id) {
-      setEdited(null);
-      setOptionsFor(null);
-    }
+    if (cardRow(cardRef.current) !== id) setEdited(null);
     setSelected(id);
   };
   const clearSelection = () => {
     selectRowOutcome("running");
     setSelected(null);
     setEdited(null);
-    setOptionsFor(null);
-  };
-  const editRow = (id: string) => {
-    selectRow(id);
-    setOptionsFor(id);
-    setPanelTab({ panel: `config:${id}`, tab: "basics" });
   };
   const go = (to: Leave) => {
     setPendingSelect(null);
     if (to.id === null) clearSelection();
-    else if (to.edit) editRow(to.id);
     else selectRow(to.id);
   };
   // A click that would drop unsaved changes waits for the panel's Save, Discard or Cancel; nothing
@@ -479,9 +470,16 @@ export function Home(): JSX.Element {
     if (leaveWaits(to, from, unsavedRef.current)) setPendingSelect({ ...to, from: from! });
     else go(to);
   };
-  const onSelect = (id: string) => leave({ id, edit: false });
-  const onClearSelection = () => leave({ id: null, edit: false });
-  const onEdit = (id: string) => leave({ id, edit: true });
+  const onSelect = (id: string) => leave({ id });
+  const onClearSelection = () => leave({ id: null });
+  // Set as auto-start default from a row's menu selects the row, then the panel sets it; a selection
+  // that waits on unsaved changes asks about them first, and sets nothing.
+  const onSetDefault = (id: string) => {
+    const to = { id };
+    const waits = leaveWaits(to, cardRow(cardRef.current), unsavedRef.current);
+    leave(to);
+    if (!waits) setDefaultRequest((r) => ({ rowId: id, n: (r?.n ?? 0) + 1 }));
+  };
   // A preset just made from the panel's configuration is selected once Home holds it, on the tab
   // the panel showed: the edits now live there, so nothing is left unsaved. A row chosen meanwhile stays.
   const onCreated = (id: string) => {
@@ -489,7 +487,7 @@ export function Home(): JSX.Element {
     const from = cardRow(cardRef.current);
     void reload().then((read) => {
       if (!read?.presets.some((p) => p.id === id) || cardRow(cardRef.current) !== from) return;
-      go({ id: `setup:${id}`, edit: false });
+      go({ id: `setup:${id}` });
       setPanelTab({ panel: `config:setup:${id}`, tab: shownTab });
     });
   };
@@ -534,16 +532,15 @@ export function Home(): JSX.Element {
                     onCancel: () => setPendingSelect(null),
                   } : null}
                   onServersChanged={() => void readSignIn()}
+                  deletion={deletion}
+                  setDefault={defaultRequest}
                   tab={tab}
                   onTab={(next) => setPanelTab({ panel, tab: next })}
                   menu={[]}
                 />
               </div>
               <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
-                {/* The list's own header toggle goes in a later task; the models pane no longer collapses. */}
                 <ModelList
-                  collapsed={false}
-                  onToggle={() => {}}
                   rows={rows}
                   queue={queue}
                   checksLaunches={checksLaunches}
@@ -555,8 +552,10 @@ export function Home(): JSX.Element {
                   switching={target !== null}
                   incomplete={incomplete}
                   totalBytes={totalBytes}
+                  shownRow={shownRow}
                   onSelect={onSelect}
-                  onEdit={onEdit}
+                  onSetDefault={onSetDefault}
+                  onDeletion={setDeletion}
                   onChanged={() => void reload()}
                 />
               </div>

@@ -63,6 +63,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::server::stop_sign_in_server,
             ipc::chat_key::copy_engine_key,
             ipc::open_url::open_external_url,
+            ipc::open_url::open_model_folder,
             ipc::server_log::server_log,
             ipc::server_log::clear_server_log,
             ipc::server_log::open_log_window,

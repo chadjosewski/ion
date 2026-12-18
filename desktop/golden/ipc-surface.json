@@ -113,6 +113,14 @@
       "returns": "IonResult<()>"
     },
     {
+      "name": "open_model_folder",
+      "async": true,
+      "args": [
+        "path"
+      ],
+      "returns": "IonResult<()>"
+    },
+    {
       "name": "server_log",
       "async": true,
       "args": [],

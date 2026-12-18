@@ -1,10 +1,18 @@
 //! The one way Ion opens a page outside its window (SDD-02 FR-6, FR-33):
 //! the system browser, for `https://huggingface.co/` pages and `http://`
 //! addresses on this computer. Every other URL is refused before anything
-//! runs, and no shell interprets the URL.
+//! runs, and no shell interprets the URL. Show in folder opens the folder
+//! that holds a model, in the system file manager, through the same opener;
+//! only folders inside the models folder are opened.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use reqwest::Url;
 
+use crate::state::AppState;
 use crate::{IonError, IonResult};
 
 /// `raw` as the URL Ion opens, or a validation error. The parsed URL's own
@@ -43,13 +51,15 @@ pub fn allowed_external_url(raw: &str) -> IonResult<Url> {
 /// Opens `url` in the system browser once `allowed_external_url` accepts it.
 pub async fn open_external_url(url: String) -> IonResult<()> {
     let url = allowed_external_url(&url)?;
-    tokio::task::spawn_blocking(move || os::open(url.as_str()))
-        .await
-        .map_err(|e| {
-            IonError::internal(format!(
-                "Opening the page stopped: {e}. Open the address in your browser yourself."
-            ))
-        })?
+    tokio::task::spawn_blocking(move || {
+        os::open(OsStr::new(url.as_str())).map_err(|why| open_failed(url.as_str(), why))
+    })
+    .await
+    .map_err(|e| {
+        IonError::internal(format!(
+            "Opening the page stopped: {e}. Open the address in your browser yourself."
+        ))
+    })?
 }
 
 fn open_failed(url: &str, why: impl std::fmt::Display) -> IonError {
@@ -57,6 +67,86 @@ fn open_failed(url: &str, why: impl std::fmt::Display) -> IonError {
         "Ion could not open {url} in the default browser ({why}). Check that a default \
          browser is set, or open the address in your browser yourself."
     ))
+}
+
+/// The canonical folder that holds the model at `path`, once `path` lies
+/// strictly inside `models_dir`, every step below it a plain name. Folder
+/// symlinks on the way are followed, so a folder that links out of the models
+/// folder is refused; the model's own name is kept, so a model that is itself
+/// a link shows the folder holding the link. A top-level model shows the
+/// models folder itself.
+pub(crate) fn model_folder(models_dir: &Path, path: &Path) -> IonResult<PathBuf> {
+    let refused = || {
+        IonError::validation(format!(
+            "Ion shows only folders inside the models folder, and {} is not in it. Choose a \
+             model from the model list.",
+            path.display()
+        ))
+    };
+    let base = fs::canonicalize(models_dir).map_err(|e| IonError::io(models_dir, e))?;
+    let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
+        return Err(refused());
+    };
+    if parent.as_os_str().is_empty() {
+        return Err(refused());
+    }
+    let folder = fs::canonicalize(parent).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            IonError::not_found(format!(
+                "{} no longer exists. Refresh the model list and try again.",
+                parent.display()
+            ))
+        } else {
+            IonError::io(parent, e)
+        }
+    })?;
+    let inside = folder.join(name).strip_prefix(&base).is_ok_and(|rel| {
+        rel.components().next().is_some()
+            && rel.components().all(|c| matches!(c, Component::Normal(_)))
+    });
+    if inside {
+        Ok(folder)
+    } else {
+        Err(refused())
+    }
+}
+
+/// Opens the folder that holds the model at `path` in the system file
+/// manager, once `model_folder` accepts it against the configured models
+/// folder.
+pub async fn open_model_folder(state: AppState, path: String) -> IonResult<()> {
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || {
+        let models = crate::commands::models::models_dir(&root)?;
+        let folder = shell_path(model_folder(&models, Path::new(&path))?);
+        os::open(folder.as_os_str()).map_err(|why| {
+            IonError::dependency(format!(
+                "Ion could not open the folder {} ({why}). Open it in your file manager yourself.",
+                folder.display()
+            ))
+        })
+    })
+    .await
+    .map_err(|e| {
+        IonError::internal(format!(
+            "Opening the folder stopped: {e}. Open it in your file manager yourself."
+        ))
+    })?
+}
+
+/// `path` as the file manager takes it: on Windows, without the `\\?\`
+/// prefix a canonical path carries.
+fn shell_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str() {
+        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(local) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(local);
+        }
+    }
+    path
 }
 
 #[cfg(windows)]
@@ -71,17 +161,16 @@ mod os {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    use crate::IonResult;
-
-    fn wide(text: &str) -> Vec<u16> {
-        OsStr::new(text).encode_wide().chain(Some(0)).collect()
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain(Some(0)).collect()
     }
 
-    /// ShellExecuteW hands the URL to its registered protocol handler, the
-    /// default browser; COM is initialized first, as its documentation asks.
-    pub(super) fn open(url: &str) -> IonResult<()> {
-        let verb = wide("open");
-        let file = wide(url);
+    /// ShellExecuteW hands a URL to its registered protocol handler, the
+    /// default browser, and a folder to the file manager; COM is initialized
+    /// first, as its documentation asks. An error is why it failed.
+    pub(super) fn open(target: &OsStr) -> Result<(), String> {
+        let verb = wide(OsStr::new("open"));
+        let file = wide(target);
         // SAFETY: both strings are NUL-terminated and outlive the calls;
         // CoUninitialize balances only a successful CoInitializeEx.
         let code = unsafe {
@@ -106,47 +195,41 @@ mod os {
         if code > 32 {
             Ok(())
         } else {
-            Err(super::open_failed(
-                url,
-                format!("ShellExecute error {code}"),
-            ))
+            Err(format!("ShellExecute error {code}"))
         }
     }
 }
 
 #[cfg(unix)]
 mod os {
+    use std::ffi::OsStr;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-
-    use crate::IonResult;
 
     #[cfg(target_os = "macos")]
     const OPENER: &str = "/usr/bin/open";
     #[cfg(not(target_os = "macos"))]
     const OPENER: &str = "xdg-open";
 
-    /// Runs the desktop's opener with the URL as its one argument. A quick
-    /// failure is reported; an opener still running after a few seconds
-    /// (xdg-open can wait for the browser it started) is left to exit on
-    /// its own, reaped by a thread.
-    pub(super) fn open(url: &str) -> IonResult<()> {
+    /// Runs the desktop's opener with the URL or folder as its one argument.
+    /// A quick failure is reported, as why it failed; an opener still running
+    /// after a few seconds (xdg-open can wait for the browser it started) is
+    /// left to exit on its own, reaped by a thread.
+    pub(super) fn open(target: &OsStr) -> Result<(), String> {
         let mut child = Command::new(OPENER)
-            .arg(url)
+            .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| super::open_failed(url, format!("{OPENER}: {e}")))?;
+            .map_err(|e| format!("{OPENER}: {e}"))?;
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(3) {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(status)) => {
-                    return Err(super::open_failed(url, format!("{OPENER} {status}")))
-                }
+                Ok(Some(status)) => return Err(format!("{OPENER} {status}")),
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return Err(super::open_failed(url, format!("{OPENER}: {e}"))),
+                Err(e) => return Err(format!("{OPENER}: {e}")),
             }
         }
         std::thread::spawn(move || child.wait());
@@ -157,6 +240,88 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::models::test_dirs::{write_file, TempDir};
+
+    fn folder_code(models: &Path, path: &Path) -> serde_json::Value {
+        let err = model_folder(models, path).unwrap_err();
+        serde_json::to_value(&err).unwrap()["error"]["code"].clone()
+    }
+
+    #[test]
+    fn a_model_shows_the_canonical_folder_that_holds_it() {
+        let dir = TempDir::new("open-folder");
+        let models = dir.path().join("models");
+        write_file(&models.join("a.gguf"), 1);
+        write_file(&models.join("org__repo").join("b.gguf"), 1);
+        let base = fs::canonicalize(&models).unwrap();
+        assert_eq!(model_folder(&models, &models.join("a.gguf")).unwrap(), base);
+        assert_eq!(
+            model_folder(&models, &models.join("org__repo").join("b.gguf")).unwrap(),
+            base.join("org__repo")
+        );
+        // An MLX model is a folder: the folder that holds it shows.
+        fs::create_dir_all(models.join("mlx-model")).unwrap();
+        assert_eq!(
+            model_folder(&models, &models.join("mlx-model")).unwrap(),
+            base
+        );
+    }
+
+    #[test]
+    fn a_path_outside_the_models_folder_is_refused_as_a_validation_error() {
+        let dir = TempDir::new("open-folder-outside");
+        let models = dir.path().join("models");
+        write_file(&models.join("a.gguf"), 1);
+        fs::create_dir_all(models.join("org")).unwrap();
+        write_file(&dir.path().join("elsewhere").join("x.gguf"), 1);
+        for path in [
+            dir.path().join("elsewhere").join("x.gguf"),
+            models.join("..").join("elsewhere").join("x.gguf"),
+            models
+                .join("org")
+                .join("..")
+                .join("..")
+                .join("elsewhere")
+                .join("x.gguf"),
+            models.clone(),
+            models.join(".."),
+            PathBuf::new(),
+            PathBuf::from("a.gguf"),
+        ] {
+            assert_eq!(folder_code(&models, &path), "validation.failed", "{path:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_link_out_of_the_models_folder_is_refused() {
+        let dir = TempDir::new("open-folder-link");
+        let models = dir.path().join("models");
+        write_file(&models.join("a.gguf"), 1);
+        write_file(&dir.path().join("elsewhere").join("x.gguf"), 1);
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), models.join("link")).unwrap();
+        assert_eq!(
+            folder_code(&models, &models.join("link").join("x.gguf")),
+            "validation.failed"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_file_manager_gets_the_folder_without_the_verbatim_prefix() {
+        assert_eq!(
+            shell_path(PathBuf::from(r"\\?\D:\models")),
+            PathBuf::from(r"D:\models")
+        );
+        assert_eq!(
+            shell_path(PathBuf::from(r"\\?\UNC\server\share\models")),
+            PathBuf::from(r"\\server\share\models")
+        );
+        assert_eq!(
+            shell_path(PathBuf::from(r"D:\models")),
+            PathBuf::from(r"D:\models")
+        );
+    }
 
     fn code(raw: &str) -> serde_json::Value {
         let err = allowed_external_url(raw).unwrap_err();

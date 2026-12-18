@@ -79,7 +79,7 @@ assert.equal(useAppStore.getState().download, transferring);
 // Home's model list with its download form closed still shows the download's progress and Cancel download.
 const queue = { subscribe: () => () => {}, revision: () => "", pending: () => false, recheck() {}, answer: () => null };
 const page = renderToStaticMarkup(createElement(ModelList, { rows: [], queue, checksLaunches: false, selected: null, badges: {},
-  topView: null, runningRowId: null, switching: false, incomplete: [], totalBytes: 0, onSelect() {}, onEdit() {}, onChanged() {} }));
+  topView: null, runningRowId: null, switching: false, incomplete: [], totalBytes: 0, onSelect() {}, onChanged() {} }));
 assert.doesNotMatch(page, /Download a new model/, "the download form is closed");
 assert.match(page, />\+ Download</, "the list offers to open the form");
 assert.match(page, /Downloading model files…/);
