@@ -138,7 +138,8 @@ assert.doesNotMatch(homePanes, /overflow-(?:y-|x-)?(?:auto|scroll)/, "Home's pan
 // rail 48, Home's horizontal padding 32 and the divider.
 const topRowMin = Number(/export const TOP_ROW_MIN = (\d+);/.exec(homePanes)?.[1]);
 const mainWindow = JSON.parse(read("../src-tauri/tauri.conf.json")).app.windows[0];
-assert.ok(mainWindow.minHeight >= 37 + 24 + topRowMin + 4 + 120, `minHeight ${mainWindow.minHeight} holds the top row ${topRowMin} and a 120 px log`);
+assert.equal(mainWindow.minHeight, 37 + 24 + topRowMin + 4 + 120, `minHeight ${mainWindow.minHeight} is the top row ${topRowMin} over a 120 px log`);
+assert.equal(topRowMin, 949, "the measured worst need (933 px) and 16 px for other platforms' fonts");
 assert.ok(mainWindow.minWidth >= 48 + 32 + 560 + 4 + 300, `minWidth ${mainWindow.minWidth} holds the 560 px panel and the 300 px models pane`);
 assert.ok(mainWindow.width >= mainWindow.minWidth && mainWindow.height >= mainWindow.minHeight, "the default size is not below the minimum");
 console.log("home window floor: ok");
