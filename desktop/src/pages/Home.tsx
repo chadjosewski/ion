@@ -30,8 +30,8 @@ import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from 
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
 
-/** The least height of the server panel, over the log on Home's left side: a budget, not a
- *  measurement. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
+/** The most height the server panel may keep from the log under it on Home's left side: a budget,
+ *  not a measurement. The log can be dragged higher when the panel's content needs less. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
  *  4 (the divider) + 120 (the log), and must stay under 1000, the height the app is designed at, so
  *  this may not pass 815. Every part of the server panel has a greatest height that fits in it at
  *  the narrowest panel (560 px), with 16 px to spare for other platforms' fonts: one notice line
@@ -428,6 +428,7 @@ export function Home(): JSX.Element {
   // the running server) opens on Basics, or on Live for the running server.
   const panel = card.kind === "running" ? `running:${card.rowId ?? ""}` : card.kind === "config" ? `config:${card.rowId}` : "empty";
   const [panelTab, setPanelTab] = useState<{ panel: string; tab: ServerTab } | null>(null);
+  const [panelNeed, setPanelNeed] = useState<number | null>(null);
   const tab: ServerTab = panelTab?.panel === panel ? panelTab.tab : card.kind === "running" ? "live" : "basics";
 
   // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
@@ -561,6 +562,9 @@ export function Home(): JSX.Element {
     : "Answer the question in the server panel first.";
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
+  // The log may come up to the bottom of the server panel's content, and never asks for more than the
+  // window's minimum holds. What is not measured (the download form, a card without tabs) keeps it all.
+  const serverPanelMin = panelMode === "download" || panelNeed === null ? TOP_ROW_MIN : Math.min(panelNeed, TOP_ROW_MIN);
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
   const totalBytes = [...models, ...incomplete].reduce((sum, m) => sum + m.size_bytes, 0);
   const shownError = [loadError, defaultsError, catalogError].filter(Boolean).join(" ");
@@ -577,7 +581,7 @@ export function Home(): JSX.Element {
         {/* The server panel over the log on the left; Your models the full height on the right. The log
             stays mounted while the models and presets are read. */}
         <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
-          <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={TOP_ROW_MIN} minB={32} collapsedB={!logOpen}>
+          <Splitter id="home-log" direction="column" fixed="b" defaultSize={260} minA={serverPanelMin} minB={32} collapsedB={!logOpen}>
             {queue === null || !loaded || defaults === null ? (
               <p className="text-xs text-zinc-500">Loading…</p>
             ) : (
@@ -616,6 +620,7 @@ export function Home(): JSX.Element {
                     setDefault={defaultRequest}
                     tab={tab}
                     onTab={(next) => setPanelTab({ panel, tab: next })}
+                    onNeed={setPanelNeed}
                     menu={[]}
                   />
                 </div>

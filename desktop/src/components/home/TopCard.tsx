@@ -1,4 +1,4 @@
-import { createRef, useEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
+import { createRef, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
 import {
   api,
   events,
@@ -64,6 +64,10 @@ export interface RunningServer {
   /** ion's own server's phase; null for a server ion's slot does not hold, which is running. */
   phase: ServerPhase | null;
 }
+
+/** Told the height in px the panel needs to show the open tab, or Runtime when that is taller,
+ *  whole, whenever it changes; null once the panel has no tabs. */
+export type OnNeed = (height: number | null) => void;
 
 /** The server panel's tabs. */
 export type ServerTab = "basics" | "runtime" | "generation" | "placement" | "fit" | "live";
@@ -132,6 +136,7 @@ export interface TopCardViewProps {
   live?: ReactNode;
   tab: ServerTab;
   onTab(tab: ServerTab): void;
+  onNeed?: OnNeed;
   /** The ⋯ menu's items; no ⋯ without any. */
   menu: MenuItem[];
   running: RunningServer | null;
@@ -412,19 +417,45 @@ function ChatButtons({ running, onCopyKey, onChatError, busy }: { running: Runni
 }
 
 /** The panel's tabs: each tab's content mounts when it first opens and stays mounted, hidden,
- *  after that, so a field's draft survives a tab change and its reads happen on first open. */
-function PanelTabs({ tabs, active, onTab, content, invalid = [] }: {
+ *  after that, so a field's draft survives a tab change and its reads happen on first open.
+ *  Runtime, the tallest tab as a rule, is laid out from the start, unseen and out of reach: its
+ *  rows hold their place before the engine's options are read, so `onNeed` can count it. */
+function PanelTabs({ tabs, active, onTab, content, invalid = [], onNeed }: {
   tabs: ServerTab[]; active: ServerTab; onTab(tab: ServerTab): void; content(tab: ServerTab): ReactNode;
   /** Tabs holding a field whose value is invalid: marked. */
   invalid?: ServerTab[];
+  onNeed?: OnNeed;
 }) {
   const opened = useRef(new Set<ServerTab>());
   opened.current.add(active);
+  if (tabs.includes("runtime")) opened.current.add("runtime");
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const section = box.current?.closest("section");
+    const body = box.current?.querySelector('[role="tabpanel"]');
+    if (!onNeed || !section || !body) return;
+    const counted = [...new Set([active, "runtime"])].flatMap((t) => body.querySelector(`:scope > [data-tab="${t}"]`) ?? []);
+    const height = (el: Element) => el.getBoundingClientRect().height;
+    const measure = () => {
+      // Under the download form the panel has no height: what it last needed stands.
+      if (height(section) === 0) return;
+      // The tolerance keeps rounding noise at a fractional display scale from asking for 1 px more.
+      onNeed(Math.ceil(height(section) - height(body) + Math.max(...counted.map(height)) - 0.01));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    for (const el of [section, body, ...counted]) observer.observe(el);
+    return () => observer.disconnect();
+  }, [active, onNeed]);
+  // A layout effect, as the measuring is: when another row's panel takes over, its measure comes after this.
+  useLayoutEffect(() => () => onNeed?.(null), [onNeed]);
   return (
-    <div className="min-h-0 flex-1 overflow-hidden">
+    <div ref={box} className="relative min-h-0 flex-1 overflow-hidden">
       <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id], mark: invalid.includes(id) ? INVALID_MARK : undefined }))} active={active} onChange={onTab}>
         {tabs.filter((t) => opened.current.has(t)).map((t) => (
-          <div key={t} hidden={t !== active} data-tab={t} className="@container relative space-y-3 pt-2">{content(t)}</div>
+          <div key={t} hidden={t !== active && t !== "runtime"} inert={t !== active && t === "runtime"} data-tab={t}
+            className={`@container space-y-3 pt-2 ${t !== active && t === "runtime" ? "invisible absolute inset-x-0 top-0" : "relative"}`}>{content(t)}</div>
         ))}
       </Tabs>
     </div>
@@ -712,7 +743,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onMeasure,
     canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
-    chatShown = 0, chatSeen, onChat } = props;
+    chatShown = 0, chatSeen, onChat, onNeed } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -831,7 +862,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           : <MlxChatConnection className="shrink-0" />)}
         {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
         {stopReason && !hasFit && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
-        {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />}
+        {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} onNeed={onNeed} />}
       </section>
     );
   }
@@ -924,7 +955,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         )}
       </div>
       {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit onOpen={active !== "fit" ? () => onTab("fit") : undefined} />}
-      <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />
+      <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} onNeed={onNeed} />
     </section>
   );
 }
@@ -971,6 +1002,7 @@ export function TopCardContainer(props: {
   /** The open tab, which Home keeps per selection; without it, the card keeps its own. */
   tab?: ServerTab;
   onTab?(tab: ServerTab): void;
+  onNeed?: OnNeed;
   /** The header's ⋯ menu items; none hides the menu. */
   menu?: MenuItem[];
   /** The launch-scope controls, when the caller has listed them already; else the card lists them. */
@@ -1775,6 +1807,7 @@ export function TopCardContainer(props: {
       live={live}
       tab={tab}
       onTab={onTab}
+      onNeed={props.onNeed}
       menu={menu}
       running={running}
       switchCheck={switchCheck}

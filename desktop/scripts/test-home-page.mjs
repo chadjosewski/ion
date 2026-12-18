@@ -137,7 +137,7 @@ console.log("home page: ok");
 // Home lays out resizable panes: the server panel over the log on the left, Your models the full height on
 // the right; no collapsing models, no scrolling wrappers (src/home-panes.test.tsx renders them)
 const homePanes = read("../src/pages/Home.tsx");
-assert.match(homePanes, /<Splitter id="home-log" direction="column" fixed="b" defaultSize=\{260\} minA=\{TOP_ROW_MIN\} minB=\{32\} collapsedB=\{!logOpen\}>/);
+assert.match(homePanes, /<Splitter id="home-log" direction="column" fixed="b" defaultSize=\{260\} minA=\{serverPanelMin\} minB=\{32\} collapsedB=\{!logOpen\}>/);
 assert.match(homePanes, /<Splitter id="home-main" direction="row" defaultSize=\{1100\} minA=\{560\} minB=\{300\}>/);
 assert.doesNotMatch(homePanes, /modelsCollapsed/);
 assert.doesNotMatch(homePanes, /max-h-\[60%\]/);

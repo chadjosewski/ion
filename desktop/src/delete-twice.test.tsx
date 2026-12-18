@@ -104,7 +104,7 @@ it("deletes nothing on a double-click of Continue…", async () => {
 /** The elements Tab and Shift+Tab move between, in document order: focusable, enabled, shown. */
 function tabbable(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]")]
-    .filter((el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && el.closest("[hidden]") === null);
+    .filter((el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && el.closest("[hidden], [inert]") === null);
 }
 /** Where Shift+Tab from the focused element goes. */
 const before = () => { const order = tabbable(); return order[order.indexOf(document.activeElement as HTMLElement) - 1]; };

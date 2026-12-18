@@ -54,6 +54,13 @@ Preserve unrelated local changes.
   design height. `minWidth` holds the 48 px icon rail, Home's 32 px
   horizontal padding, the 560 px server panel, the 4 px divider and the
   300 px models pane. `scripts/test-home-page.mjs` checks these sums.
+- **The log comes up to the server panel's content.** The log can be dragged
+  up until the panel just holds its open tab, or Runtime when that is taller,
+  and gives way again when either needs more. `PanelTabs`
+  (`src/components/home/TopCard.tsx`) measures this, with Runtime laid out
+  unseen from the start, so opening Runtime moves the log by a few pixels at
+  most, unless Runtime has a notice to show. `TOP_ROW_MIN` caps it, and stands
+  in for it on the download form and on a card without tabs.
 - **No page scrolls.** Every page fits its window at the floor and at the
   design size. A scroll class (`overflow-auto`, `overflow-y-scroll` and the
   like) may appear only in the boxes whose content has no fixed size: the

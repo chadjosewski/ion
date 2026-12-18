@@ -132,8 +132,9 @@ function useShared(shared: AdvancedState | undefined, props: Props): AdvancedSta
   return shared ?? own;
 }
 
-/** What blocks the fields: options this engine cannot use, a failed read, or the read in flight. */
-function Status({ advanced, title, props }: { advanced: Advanced; title: string | null; props: Props }): JSX.Element {
+/** What blocks the fields: options this engine cannot use, a failed read, or the read in flight, which
+ *  takes no height of its own with `readingAside`: it stands at the right of the group's title. */
+function Status({ advanced, title, props, readingAside = false }: { advanced: Advanced; title: string | null; props: Props; readingAside?: boolean }): JSX.Element {
   const { value, onChange, onValidity, disabled } = props;
   const { capabilities, error, retry } = advanced;
   const unsupported = value && capabilities
@@ -160,7 +161,7 @@ function Status({ advanced, title, props }: { advanced: Advanced; title: string 
           <button type="button" className="underline" onClick={retry}>Retry</button>
         </div>
       ) : !capabilities && (
-        <p className="text-xs text-zinc-400" role="status">Reading supported options…</p>
+        <p className={`text-xs text-zinc-400 ${readingAside ? "absolute right-0 top-0" : ""}`} role="status">Reading supported options…</p>
       )}
     </>
   );
@@ -307,8 +308,8 @@ export function RuntimeFields({ advanced: shared, placement = true, ...props }: 
 
 function RuntimeBody({ advanced, props, status = true, placement = true }: { advanced: Advanced; props: Props; status?: boolean; placement?: boolean }): JSX.Element {
   return (
-    <div className="space-y-3">
-      {status && <Status advanced={advanced} title="Runtime" props={props} />}
+    <div className="relative space-y-3">
+      {status && <Status advanced={advanced} title="Runtime" props={props} readingAside />}
       <Group title="Runtime" advanced={advanced} props={props} />
       {placement && <Placement advanced={advanced} props={props} />}
     </div>

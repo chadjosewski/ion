@@ -169,6 +169,41 @@ it("Splitter sized by pane B stores B's size and the divider moves the other way
   expect(localStorage.getItem("ion.layout.v1.b")).toBe("260");
 });
 
+it("Splitter keeps the stored size when the divider is clicked while a larger minimum holds the pane down", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000, height: 1004 } as DOMRect);
+  try {
+    saveSplit("z", 400);
+    await act(async () => root.render(
+      <Splitter id="z" direction="column" fixed="b" defaultSize={260} minA={800} minB={32}>
+        {[<div key="a">A</div>, <div key="b">B</div>]}
+      </Splitter>));
+    const bar = container.querySelector('[role="separator"]')!;
+    expect(bar.getAttribute("aria-valuenow")).toBe("200");
+    await act(async () => {
+      bar.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientY: 800 }));
+      bar.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientY: 800 }));
+    });
+    expect(localStorage.getItem("ion.layout.v1.z")).toBe("400");
+    // Dragged away and back to where it was: the pane returns to its stored size once there is room.
+    await act(async () => {
+      bar.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientY: 800 }));
+      bar.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientY: 850 }));
+    });
+    expect(bar.getAttribute("aria-valuenow")).toBe("150");
+    await act(async () => { bar.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientY: 800 })); });
+    await act(async () => root.render(
+      <Splitter id="z" direction="column" fixed="b" defaultSize={260} minA={500} minB={32}>
+        {[<div key="a">A</div>, <div key="b">B</div>]}
+      </Splitter>));
+    expect(bar.getAttribute("aria-valuenow")).toBe("400");
+    // A reset stores the default itself, not what fits for now.
+    await act(async () => { bar.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect(localStorage.getItem("ion.layout.v1.z")).toBe("260");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
 it("Tabs switch with ArrowRight", async () => {
   const onChange = vi.fn();
   const tabs = [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }];
@@ -189,6 +224,20 @@ it("HelpTip shows on focus and hides on Escape", async () => {
   expect(container.textContent).toContain("Tokens kept in memory");
   await act(async () => { button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(container.textContent).not.toContain("Tokens kept in memory");
+});
+
+it("HelpTip moves up when the bottom of the tab panel around it would cut it off", async () => {
+  // The tab panel ends at 600, inside a section that ends at 620; the tip would reach 660.
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return (this.tagName === "SECTION" ? { top: 0, bottom: 620 } : this.getAttribute("role") === "tabpanel" ? { top: 0, bottom: 600 } : { top: 540, bottom: 660 }) as DOMRect;
+  });
+  try {
+    await act(async () => root.render(<section><div role="tabpanel"><HelpTip label="Context">Tokens kept in memory</HelpTip></div></section>));
+    await act(async () => { container.querySelector("button")!.focus(); });
+    expect(container.querySelector<HTMLElement>('[role="tooltip"]')!.style.marginTop).toBe("-64px");
+  } finally {
+    rect.mockRestore();
+  }
 });
 
 it("ActionMenu shows a disabled item's reason and does not run it", async () => {
