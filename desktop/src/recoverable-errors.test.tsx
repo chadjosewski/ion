@@ -12,7 +12,6 @@ import { useAppStore } from "./store/appStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
-vi.mock("./components/Sidebar", () => ({ Sidebar: () => null }));
 vi.mock("./pages/Home", () => ({ Home: () => null }));
 vi.mock("./pages/Doctor", () => ({ Doctor: () => null }));
 vi.mock("./pages/Settings", () => ({ Settings: () => null }));

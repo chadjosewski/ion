@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Sidebar } from "./components/Sidebar";
+import { IconRail } from "./components/IconRail";
+import { StatusBar } from "./components/StatusBar";
 import { Home } from "./pages/Home";
 import { Doctor } from "./pages/Doctor";
 import { Settings } from "./pages/Settings";
@@ -211,38 +212,23 @@ export default function App() {
     );
   }
 
-  const dragStyle = { WebkitAppRegion: "drag" } as React.CSSProperties;
-  // macOS uses an overlay title bar; other platforms keep native decorations.
-  const overlayTitleBar = platform?.os === "macos";
+  const errors = [
+    serverError && `Server updates may be incomplete. ${serverError}`,
+    statusError && `Server status unavailable. ${statusError}`,
+    downloadError && `Download updates may be incomplete. ${downloadError}`,
+  ].filter((line): line is string => !!line);
 
   return (
-    <div className="flex h-screen bg-zinc-900 text-zinc-100 overflow-hidden">
-      <Sidebar />
-      <main className="flex flex-1 min-w-0 flex-col">
-        {overlayTitleBar && (
-          <div data-tauri-drag-region style={dragStyle} className="h-9 w-full shrink-0" />
-        )}
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          {platformError && (
-            <div className="px-8 pt-6">
-              <div className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-                Ion could not detect the platform, so engine-specific labels and options are
-                hidden. Restart Ion to try again. ({platformError})
-              </div>
-            </div>
-          )}
-          {(serverError || statusError || downloadError) && (
-            <div className="px-8 pt-6 space-y-2 text-xs text-rose-400" role="status">
-              {serverError && <p>Server updates may be incomplete. {serverError}</p>}
-              {statusError && <p>Server status unavailable. {statusError}</p>}
-              {downloadError && <p>Download updates may be incomplete. {downloadError}</p>}
-            </div>
-          )}
+    <div className="flex h-screen flex-col bg-zinc-900 text-zinc-100 overflow-hidden">
+      <StatusBar errors={errors} />
+      <div className="flex flex-1 min-h-0">
+        <IconRail />
+        <main className="flex flex-1 min-w-0 min-h-0">
           {page === "home" && <Home />}
           {page === "doctor" && <Doctor />}
           {page === "settings" && <Settings />}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

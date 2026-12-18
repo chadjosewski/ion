@@ -1,0 +1,89 @@
+import type { JSX } from "react";
+import type { ServerState, ServerStatus } from "../api/tauri";
+import { launchContext } from "../lib/rowState";
+import { formatEndpoint, useAppStore } from "../store/appStore";
+import { HardwareLine } from "./HardwareLine";
+import { fileName } from "./home/TopCard";
+
+export type StatusTone = "stopped" | "busy" | "running" | "external";
+
+/** What the bar says about the server. It reads only the server state and the status poll, so it
+ *  names the running server whatever row Home has selected. */
+export function statusSummary(
+  server: ServerState,
+  status: ServerStatus | null,
+  autostart: boolean,
+): { tone: StatusTone; text: string } {
+  if (server.phase !== "stopped") {
+    const model = server.config ? fileName(server.config.model_path) : "";
+    if (server.phase === "stopping") return { tone: "busy", text: "Stopping…" };
+    if (server.phase === "starting") return { tone: "busy", text: `Starting · ${model}` };
+    // Ion's own server names its configured endpoint; the status poll can still hold an older one.
+    const endpoint = server.config ? formatEndpoint(server.config.host, server.config.port) : status?.endpoint ?? "";
+    const context = launchContext(server.launch);
+    return { tone: "running", text: `Running · ${model} · ${endpoint}${context !== null ? ` · ctx ${context}` : ""}` };
+  }
+  if (!status?.running) return { tone: "stopped", text: "Server stopped · not listening" };
+  if (autostart || status.autostart) {
+    const model = status.autostart?.preset_name ?? status.model_id ?? "auto-start preset";
+    return { tone: "running", text: `Auto-start server · ${model} · ${status.endpoint}` };
+  }
+  return { tone: "external", text: `External server · ${status.endpoint}` };
+}
+
+const DOT: Record<StatusTone, string> = {
+  stopped: "w-2.5 h-2.5 rounded-full bg-zinc-700",
+  busy: "w-2.5 h-2.5 rounded-full bg-orange-400 animate-pulse",
+  running: "pulse-dot",
+  external: "w-2.5 h-2.5 rounded-full bg-sky-400",
+};
+const TEXT: Record<StatusTone, string> = {
+  stopped: "text-zinc-500",
+  busy: "text-orange-400",
+  running: "text-cyan-400",
+  external: "text-sky-400",
+};
+
+interface StatusBarProps {
+  /** App-level failures to show beneath the bar. */
+  errors?: string[];
+}
+
+/** The top bar: the server's state on the left, the hardware line on the right, app errors beneath.
+ *  On macOS the bar is the overlay title bar's drag region. */
+export function StatusBar({ errors = [] }: StatusBarProps): JSX.Element {
+  const server = useAppStore((s) => s.server);
+  const status = useAppStore((s) => s.serverStatus);
+  const platform = useAppStore((s) => s.platform);
+  const platformError = useAppStore((s) => s.platformError);
+  const overlayTitleBar = platform?.os === "macos";
+  const summary = statusSummary(server, status, status?.autostart != null);
+  const dragStyle = overlayTitleBar ? ({ WebkitAppRegion: "drag" } as React.CSSProperties) : undefined;
+
+  return (
+    <header className="shrink-0 border-b border-zinc-800 bg-zinc-950">
+      <div
+        data-tauri-drag-region={overlayTitleBar ? true : undefined}
+        style={dragStyle}
+        className={`flex h-9 items-center justify-between gap-4 pr-4 ${overlayTitleBar ? "pl-20" : "pl-4"}`}
+      >
+        <div className="flex min-w-0 items-center gap-2" role="status">
+          <span className={DOT[summary.tone]} />
+          <span className={`truncate text-xs font-medium ${TEXT[summary.tone]}`}>{summary.text}</span>
+        </div>
+        <HardwareLine />
+      </div>
+      {(platformError || errors.length > 0) && (
+        <div className="space-y-1 border-t border-zinc-800/50 px-4 py-1.5 text-xs text-rose-400" role="status">
+          {platformError && (
+            <p>
+              Ion could not detect the platform, so engine-specific labels and options are hidden. Restart Ion to try
+              again. ({platformError})
+            </p>
+          )}
+          {errors.map((line) => <p key={line}>{line}</p>)}
+        </div>
+      )}
+    </header>
+  );
+}
