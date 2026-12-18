@@ -148,7 +148,8 @@ assert.doesNotMatch(html({ running: managed }), /Start server/);
   assert.doesNotMatch(closed, /aria-expanded="(?:true|false)"[^>]*>Connect a chat client/);
   assert.doesNotMatch(html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART" }), /Chat client connection/, "before a click: no panel");
   const opened = html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART", chatShown: 1 });
-  assert.match(opened, /<option value="0"[^>]*>Panel 1 of 2: Chat client connection<\/option>/, "the details are Fit check's first panel");
+  assert.match(opened, /<option value="0">Panel 1 of 2: If you restart the server now<\/option><option value="1" selected="">Panel 2 of 2: Chat client connection<\/option>/,
+    "the details follow the restart preview, and a click shows them");
   assert.match(read("../src/components/home/TopCard.tsx"), /hasFit \? <MlxChatButton[\s\S]*?: <MlxChatConnection className="shrink-0" \/>/, "the running card without tabs keeps the inline disclosure"); }
 const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
 assert.doesNotMatch(external, />Stop<|Copy API key/, "a server Ion does not manage has no Stop and no Copy");

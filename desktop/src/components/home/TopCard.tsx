@@ -109,9 +109,12 @@ export interface TopCardViewProps {
   /** The restart preview, when there is one: one of Fit check's panels. */
   restart?: ReactNode;
   /** How many times Connect a chat client was clicked for the running MLX server: from the first,
-   *  on a running card with tabs, its connection details are Fit check's first panel, and each click
-   *  (`onChat`) shows them there again. */
+   *  on a running card with tabs, its connection details are one of Fit check's panels, after the
+   *  decisions and the restart preview, and each click (`onChat`) shows them there. */
   chatShown?: number;
+  /** How many of those clicks Fit check has shown, kept by the container: a card mounted anew shows
+   *  its first panel, not the details of a click it already showed. */
+  chatSeen?: { current: number };
   onChat?(): void;
   /** The launch policy extensions' controls, when any are declared: the last of Fit check's
    *  panels, kept mounted while another shows. `controlsMarked`: a launch check finding is on one. */
@@ -522,21 +525,26 @@ function NoticeList({ notices, slotId }: { notices: Notice[]; slotId: string | n
 export const CONTROLS_PANEL = CONTROLS_LABEL;
 
 /** Fit check's panels, one at a time: the decisions, the Measure panel and the restart preview,
- *  then the launch policy controls. A picker names which of how many shows, so Fit check is as high
- *  for five panels as for one. A new first panel is the one shown. The controls stay mounted,
- *  hidden, while another panel shows, so what was typed in them and their validity stay. */
+ *  then the chat client connection, then the launch policy controls. A picker names which of how
+ *  many shows, so Fit check is as high for five panels as for one. A new first panel is the one
+ *  shown. The controls stay mounted, hidden, while another panel shows, so what was typed in them
+ *  and their validity stay. */
 function FitPanels({ panels, controls, controlsMarked, controlsInvalid = false, reveal }: {
   panels: { name: string; panel: ReactNode }[]; controls?: ReactNode; controlsMarked: boolean; controlsInvalid?: boolean;
-  /** The panel `name` is shown again whenever `count` changes, whichever the picker showed. */
-  reveal?: { name: string; count: number };
+  /** The panel `name` is shown whenever `count` changes, whichever the picker showed, and on mount
+   *  when `count` is past `seen` (the count shown before, which this keeps up to date). */
+  reveal?: { name: string; count: number; seen?: { current: number } };
 }): JSX.Element | null {
   const [chosen, setChosen] = useState(0);
-  const [revealed, setRevealed] = useState(reveal?.count ?? 0);
+  const [revealed, setRevealed] = useState(reveal?.seen?.current ?? 0);
   if (reveal && reveal.count !== revealed) {
     setRevealed(reveal.count);
     const at = panels.findIndex((p) => p.name === reveal.name);
     if (at >= 0) setChosen(at);
   }
+  useEffect(() => {
+    if (reveal?.seen) reveal.seen.current = revealed;
+  });
   // A new first panel is the one shown. Not by a key: that would mount the controls anew.
   const first = panels[0]?.name;
   const [shownFirst, setShownFirst] = useState(first);
@@ -599,7 +607,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onMeasure,
     canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
-    chatShown = 0, onChat } = props;
+    chatShown = 0, chatSeen, onChat } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -655,11 +663,12 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
     const keyText = ready && running.owner !== "external" && running.keyStatus ? KEY_TEXT[running.keyStatus.status] : null;
-    // MLX's chat client connection: with tabs, its details are Fit check's first panel, so the one
-    // line above the tabs is its button; without tabs they open below the button.
+    // MLX's chat client connection: with tabs, its details are one of Fit check's panels, after the
+    // decisions and the restart preview, which a click shows, so the one line above the tabs is its
+    // button; without tabs they open below the button.
     const chat = ready && running.engine === "mlx";
     const chatPanel = chat && hasFit && chatShown > 0;
-    if (chatPanel) panels.unshift({ name: CHAT_PANEL, panel: <MlxConnectionDetails id={CHAT_PANEL_ID} /> });
+    if (chatPanel) panels.push({ name: CHAT_PANEL, panel: <MlxConnectionDetails id={CHAT_PANEL_ID} /> });
     // Above full tabs every line is one notice line: the stop and the key's status join the notices,
     // and the stop's whole panel is one of Fit check's.
     const notices = hasFit ? byRank([
@@ -671,7 +680,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
       <>
         <NoticeList notices={notices} slotId={actingNotice(notices, notices[0])?.id ?? null} />
         <FitPanels panels={panels} controls={controls} controlsMarked={controlsMarked} controlsInvalid={controlsInvalid}
-          reveal={chatPanel ? { name: CHAT_PANEL, count: chatShown } : undefined} />
+          reveal={chatPanel ? { name: CHAT_PANEL, count: chatShown, seen: chatSeen } : undefined} />
         {fit}
       </>
     );
@@ -979,8 +988,9 @@ export function TopCardContainer(props: {
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
   // Connect a chat client's clicks for the server `id`: a new server's details are not in Fit check
-  // until its first click.
+  // until its first click. `chatSeen`: how many of them Fit check has shown, across the card's remounts.
   const [chat, setChat] = useState<{ id: number; clicks: number } | null>(null);
+  const chatSeen = useRef(0);
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
   // The note of a new default belongs to the row it was set on.
@@ -1654,7 +1664,11 @@ export function TopCardContainer(props: {
         setMeasureOpen(true);
       }}
       chatShown={chat?.id === server.id ? chat.clicks : 0}
-      onChat={() => setChat((c) => ({ id: server.id, clicks: (c?.id === server.id ? c.clicks : 0) + 1 }))}
+      chatSeen={chatSeen}
+      onChat={() => {
+        if (chat?.id !== server.id) chatSeen.current = 0;
+        setChat((c) => ({ id: server.id, clicks: (c?.id === server.id ? c.clicks : 0) + 1 }));
+      }}
       canSave={canSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}

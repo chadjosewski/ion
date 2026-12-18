@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-// A running MLX server's chat client connection on a running card with tabs: Fit check's first
-// panel, which each click on Connect a chat client shows again, whichever panel the picker showed.
-import { act, useState, type JSX } from "react";
+// A running MLX server's chat client connection on a running card with tabs: one of Fit check's
+// panels, after the decisions and the restart preview. Each click on Connect a chat client shows it,
+// whichever panel the picker showed; a refusal or a restart preview that comes later shows first.
+import { act, useRef, useState, type JSX } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type ServerConfig } from "./api/tauri";
+import { api, type LaunchCheck, type ServerConfig } from "./api/tauri";
 import { TopCardView, type RunningServer, type ServerTab, type TopCardViewProps } from "./components/home/TopCard";
 import { useAppStore } from "./store/appStore";
 
@@ -14,18 +15,31 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 const config: ServerConfig = { model_path: "/m/qwen-4bit", host: "127.0.0.1", port: 8080, extensions: {} };
 const running: RunningServer = { owner: "managed", model: "qwen-4bit", endpoint: "127.0.0.1:8080", context: null, engine: "mlx", keyStatus: null, phase: "ready" };
 const view = { kind: "fits" as const, text: "", context: null, rechecking: false, pending: false, checkedAt: null };
+const refusal: LaunchCheck = {
+  outcome: "refuse", transient: false, blocks_save: false, headline: "Needs more memory.", findings: [], working: [],
+  actions: [{ label: "Use 8,192 tokens and recheck", patch: [{ field: "ctx_size", value: 8192 }] }],
+};
 
-/** The running card as the container holds it: the open tab and the chat clicks are state. */
-function Card(): JSX.Element {
+/** What a test changes from outside: the card's decision, its restart preview, and a remount. */
+let outer: { decision(d: LaunchCheck | null): void; restart(on: boolean): void; remount(): void };
+
+/** The running card as the container holds it: the open tab, the chat clicks and how many of them
+ *  Fit check has shown are state that outlives the card's own remount. */
+function Card({ restart: initialRestart = true }: { restart?: boolean }): JSX.Element {
   const [tab, setTab] = useState<ServerTab>("basics");
   const [clicks, setClicks] = useState(0);
+  const seen = useRef(0);
+  const [decision, setDecision] = useState<LaunchCheck | null>(null);
+  const [restart, setRestart] = useState(initialRestart);
+  const [generation, setGeneration] = useState(0);
+  outer = { decision: setDecision, restart: setRestart, remount: () => { setGeneration((g) => g + 1); setTab("basics"); } };
   const props: TopCardViewProps = {
-    card: { kind: "running", owner: "managed", rowId: "setup:p1", config, setupName: "qwen" }, kind: "preset", view, decision: null, canStart: true,
-    format: "MLX", badge: null, fields: { basics: <div>BASICS</div>, runtime: null, generation: null, placement: null }, restart: <div>RESTART</div>,
-    tab, onTab: setTab, menu: [], running, switchCheck: null, stopping: null, previous: null, chatShown: clicks, onChat: () => setClicks((n) => n + 1),
+    card: { kind: "running", owner: "managed", rowId: "setup:p1", config, setupName: "qwen" }, kind: "preset", view, decision, canStart: true,
+    format: "MLX", badge: null, fields: { basics: <div>BASICS</div>, runtime: null, generation: null, placement: null }, restart: restart ? <div>RESTART</div> : undefined,
+    tab, onTab: setTab, menu: [], running, switchCheck: null, stopping: null, previous: null, chatShown: clicks, chatSeen: seen, onChat: () => setClicks((n) => n + 1),
     onStart() {}, onStop() {}, onRecheck() {}, onAction() {}, onStartPrevious() {}, onUpdate() {}, onCreate() {}, onCopyKey() {}, onClearSelection() {},
   };
-  return <TopCardView {...props} />;
+  return <TopCardView key={generation} {...props} />;
 }
 
 let container: HTMLDivElement;
@@ -55,28 +69,76 @@ afterEach(async () => {
 const click = async (element: Element) => { await act(async () => { (element as HTMLElement).click(); }); };
 const connect = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Connect a chat client")!;
 const picker = () => container.querySelector<HTMLSelectElement>('[data-tab="fit"] select[aria-label="Panel shown"]');
+const shown = () => picker()!.selectedOptions[0].textContent;
 const details = () => container.querySelector('[data-tab="fit"] section[aria-label="Chat client connection"]');
-
-it("shows the connection details in Fit check, and shows them again after the picker moved on", async () => {
-  await act(async () => { root.render(<Card />); });
-  expect(details()).toBeNull();
-  await click(connect());
-  // Fit check opens on the details, the first of its panels.
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Fit check");
-  expect(picker()!.value).toBe("0");
-  expect(details()).not.toBeNull();
-  // Another panel, then another tab: a click on the button shows the details again, not the other panel.
+const refusalPanel = () => container.querySelector('[data-tab="fit"] [data-decision-panel]');
+const fitOpen = () => container.querySelector('[role="tab"][aria-selected="true"]')?.textContent === "Fit check";
+const choose = async (value: string) => {
   await act(async () => {
     const select = picker()!;
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "1");
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, value);
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
+};
+const toTab = async (label: string) => click([...container.querySelectorAll('[role="tab"]')].find((t) => t.textContent === label)!);
+
+it("shows the connection details in Fit check on the first click, behind the restart preview, and again after the picker moved on", async () => {
+  await act(async () => { root.render(<Card />); });
   expect(details()).toBeNull();
-  await click([...container.querySelectorAll('[role="tab"]')].find((t) => t.textContent === "Basics")!);
+  // Fit check was never opened: the click opens it on the details, the restart preview staying first.
   await click(connect());
-  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Fit check");
-  expect(picker()!.value).toBe("0");
+  expect(fitOpen()).toBe(true);
+  expect([...picker()!.options].map((o) => o.textContent)).toEqual(["Panel 1 of 2: If you restart the server now", "Panel 2 of 2: Chat client connection"]);
+  expect(shown()).toBe("Panel 2 of 2: Chat client connection");
+  expect(details()).not.toBeNull();
+  // Another panel, then another tab: a click on the button shows the details again, not the other panel.
+  await choose("0");
+  expect(details()).toBeNull();
+  await toTab("Basics");
+  await click(connect());
+  expect(fitOpen()).toBe(true);
+  expect(shown()).toBe("Panel 2 of 2: Chat client connection");
   expect(details()).not.toBeNull();
   // The details sit in the tab, not above it: the only thing above the tabs is the button.
   expect(container.querySelector('section[aria-label="Running server"] > section[aria-label="Chat client connection"]')).toBeNull();
+});
+
+it("shows a refusal that comes after the details were opened first, with its actions, and keeps the details one pick away", async () => {
+  await act(async () => { root.render(<Card />); });
+  await click(connect());
+  expect(details()).not.toBeNull();
+  await act(async () => { outer.decision(refusal); });
+  expect(shown()).toBe("Panel 1 of 3: This configuration");
+  expect(refusalPanel()?.textContent).toContain("Needs more memory.");
+  expect(refusalPanel()?.textContent).toContain("Use 8,192 tokens and recheck");
+  expect(details()).toBeNull();
+  expect([...picker()!.options].map((o) => o.textContent)).toContain("Panel 3 of 3: Chat client connection");
+  // A click on the button still shows the details.
+  await click(connect());
+  expect(shown()).toBe("Panel 3 of 3: Chat client connection");
+  expect(details()).not.toBeNull();
+});
+
+it("shows a restart preview that comes after the details were opened first", async () => {
+  await act(async () => { root.render(<Card restart={false} />); });
+  await click(connect());
+  expect(details()).not.toBeNull();
+  await act(async () => { outer.restart(true); });
+  expect(shown()).toBe("Panel 1 of 2: If you restart the server now");
+  expect(container.querySelector('[data-tab="fit"]')!.textContent).toContain("RESTART");
+  expect(details()).toBeNull();
+});
+
+it("does not show the details again when the card mounts anew without a click", async () => {
+  await act(async () => { root.render(<Card />); });
+  await click(connect());
+  expect(details()).not.toBeNull();
+  // The card mounts anew (another row was shown, then the running server again) and Fit check opens:
+  // the restart preview shows first; the details are still one pick away.
+  await act(async () => { outer.remount(); });
+  await toTab("Fit check");
+  expect(shown()).toBe("Panel 1 of 2: If you restart the server now");
+  expect(details()).toBeNull();
+  await click(connect());
+  expect(shown()).toBe("Panel 2 of 2: Chat client connection");
 });
