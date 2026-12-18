@@ -611,13 +611,15 @@ export function Settings() {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col px-8 py-6">
-      <h1 className="text-2xl font-semibold tracking-tight mb-6 shrink-0">Settings</h1>
-
-      {error && (
-        <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3 mb-4 shrink-0">
-          <FullText lines={2} text={error} />
-        </div>
-      )}
+      {/* The error shows beside the title, so it takes no height from the section below. */}
+      <div className="mb-6 flex shrink-0 items-start gap-4">
+        <h1 className="text-2xl font-semibold tracking-tight shrink-0">Settings</h1>
+        {error && (
+          <div role="alert" className="min-w-0 flex-1 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg px-3 py-1.5">
+            <FullText lines={2} text={error} />
+          </div>
+        )}
+      </div>
 
       <div className="min-h-0 flex-1">
         <Tabs<SettingsSection> tabs={SECTIONS} active={section} onChange={setSection} orientation="vertical">

@@ -113,3 +113,30 @@ it("keeps help paragraphs behind help buttons", async () => {
   expect(container.querySelector("button[aria-label='Help: Auto-start on login']")).not.toBeNull();
   expect(container.querySelector("button[aria-label='Help: Hugging Face']")).not.toBeNull();
 });
+
+it("holds a long extra-arguments problem and a resplit to their lines in Server defaults, the whole text kept", async () => {
+  const problem = "have an unclosed quote after --chat-template-kwargs; close it. ".repeat(6).trim();
+  vi.spyOn(api, "getSettings").mockResolvedValue({
+    default_host: "127.0.0.1", default_port: 8080, llama_server_path: null,
+    ctx_size: null, n_gpu_layers: null, threads: null, extra_args: "--alias 'a b", recommended_flags: false,
+  });
+  const check = vi.spyOn(api, "checkExtraArgs").mockResolvedValue({ problem, resplit: null });
+  await act(async () => { root.render(<Settings />); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+
+  const defaults = container.querySelector<HTMLElement>('[data-settings-section="defaults"]')!;
+  const held = Array.from(defaults.querySelectorAll<HTMLElement>("[data-full-text]"));
+  expect(held.some((text) => text.title === `These arguments ${problem}`)).toBe(true);
+
+  // A saved value Start now splits otherwise: the warning, both splits in it, held to its lines.
+  check.mockResolvedValue({ problem: null, resplit: { now: ["--alias", "a b"], before: ["--alias", "'a", "b"] } });
+  await act(async () => { root.unmount(); });
+  root = createRoot(container);
+  await act(async () => { root.render(<Settings />); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+  const block = container.querySelector<HTMLElement>('[data-settings-section="defaults"] [data-field-block]')!;
+  expect(block).not.toBeNull();
+  const warning = block.querySelector<HTMLElement>("[data-full-text]")!;
+  expect(warning.title).toBe("Start reads this saved value differently now. It passes: [--alias] [a b] "
+    + "Split at whitespace alone, as Ion used to, they were: [--alias] ['a] [b] Edit them if the old words are what you meant.");
+});

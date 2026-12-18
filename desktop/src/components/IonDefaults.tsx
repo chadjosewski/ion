@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, type IonDefaults, type LaunchPolicyFeatures } from "../api/tauri";
 import { ION_DEFAULT_LABEL, ionDefaultState, showsDefaultsNotice, type IonDefaultState } from "../lib/fieldStates";
 import { useAppStore } from "../store/appStore";
+import { FullText } from "./ui/FullText";
 
 let featuresRequest: Promise<LaunchPolicyFeatures | null> | null = null;
 let featuresValue: LaunchPolicyFeatures | null | undefined;
@@ -78,22 +79,27 @@ export async function dismissDefaultsNotice(setDefaults: SetDefaults): Promise<v
   setDefaults(await api.dismissDefaultsNotice());
 }
 
+const NOTICE_BODY = `Settings values that still hold the value Ion ships are marked ${ION_DEFAULT_LABEL}. A launch \
+policy extension may choose another value for them at launch; nothing stored changes. Choose \
+Keep on a field in Settings to make its value yours.`;
+
 export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
   busy: boolean;
   error: string | null;
   onDismiss: () => void;
 }) {
   return (
-    <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4" role="status">
-      <div className="font-semibold">Ion now marks its own defaults</div>
-      <div className="mt-1">
-        Settings values that still hold the value Ion ships are marked {ION_DEFAULT_LABEL}. A launch
-        policy extension may choose another value for them at launch; nothing stored changes. Choose
-        Keep on a field in Settings to make its value yours.
+    <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4 flex items-start gap-3" role="status">
+      {/* Dismiss sits beside the text, and an error is held to two lines, so the notice stays short. */}
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold">Ion now marks its own defaults</div>
+        <div className="mt-1">
+          <FullText lines={2} text={NOTICE_BODY} />
+        </div>
+        {error && <div className="mt-1 text-rose-400"><FullText lines={2} text={error} /></div>}
       </div>
-      {error && <div className="mt-1 text-rose-400">{error}</div>}
       <button type="button" onClick={onDismiss} disabled={busy}
-        className="mt-2 px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50">
+        className="shrink-0 px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50">
         Dismiss
       </button>
     </div>
