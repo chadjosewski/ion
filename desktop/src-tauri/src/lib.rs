@@ -22,34 +22,57 @@ pub use ion_llm_core::{IonError, IonResult};
 
 /// The main window's label: the window tauri.conf.json declares.
 const MAIN_WINDOW: &str = "main";
-/// The size ion is designed at, in logical pixels: tauri.conf.json's default window size.
+/// The size ion is designed at, in logical pixels: tauri.conf.json's default window size (its
+/// inner size; scripts/test-home-page.mjs checks the two agree).
 const DESIGN_SIZE: (f64, f64) = (1840.0, 1000.0);
 
-/// Whether a monitor work area (width, height in logical pixels) is too small for the design size in
-/// either dimension, so ion opens maximized there instead of at its default size.
-fn should_maximize(work_area_logical: (f64, f64)) -> bool {
-    work_area_logical.0 < DESIGN_SIZE.0 || work_area_logical.1 < DESIGN_SIZE.1
+/// Whether a monitor work area (width, height in logical pixels) cannot hold the window at its
+/// design size in either dimension, so ion opens maximized there instead. `outer` is the whole
+/// window at that size, title bar and frame included, as Windows reports it; it is never taken as
+/// less than the design size.
+fn should_maximize(work_area_logical: (f64, f64), outer_logical: (f64, f64)) -> bool {
+    let needed = (
+        outer_logical.0.max(DESIGN_SIZE.0),
+        outer_logical.1.max(DESIGN_SIZE.1),
+    );
+    work_area_logical.0 < needed.0 || work_area_logical.1 < needed.1
 }
 
-/// Maximizes the main window on a monitor whose work area cannot hold the design size. Without a
-/// main window or a monitor reading the window keeps its default size.
-fn maximize_on_small_screen<R: tauri::Runtime>(app: &tauri::App<R>) {
+/// Shows the main window, which tauri.conf.json creates hidden and centred: maximized first on a
+/// monitor whose work area cannot hold the whole window at its design size, so it never opens
+/// past the screen's edge and never flashes at one size before the other. The window is shown
+/// whatever the monitor reading gives.
+fn show_main_window<R: tauri::Runtime>(app: &tauri::App<R>) {
     use tauri::Manager;
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return;
     };
-    let Ok(Some(monitor)) = window.current_monitor() else {
-        return;
+    let monitor = match window.current_monitor() {
+        Ok(Some(monitor)) => Some(monitor),
+        _ => window.primary_monitor().ok().flatten(),
     };
-    let area = monitor
-        .work_area()
-        .size
-        .to_logical::<f64>(monitor.scale_factor());
-    if should_maximize((area.width, area.height)) && window.maximize().is_err() {
+    if let Some(monitor) = monitor {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area().size.to_logical::<f64>(scale);
+        let outer = window
+            .outer_size()
+            .map(|size| size.to_logical::<f64>(scale))
+            .map(|size| (size.width, size.height))
+            .unwrap_or(DESIGN_SIZE);
+        if should_maximize((area.width, area.height), outer) && window.maximize().is_err() {
+            logging::event(
+                tracing::Level::WARN,
+                logging::Component::App,
+                "ion could not maximize its window on a screen smaller than its design size.",
+                None,
+            );
+        }
+    }
+    if window.show().is_err() {
         logging::event(
             tracing::Level::WARN,
             logging::Component::App,
-            "ion could not maximize its window on a screen smaller than its design size.",
+            "ion could not show its window.",
             None,
         );
     }
@@ -81,7 +104,7 @@ pub fn run_with(extensions: Extensions) {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(AppState::new(extensions))
         .setup(|app| {
-            maximize_on_small_screen(app);
+            show_main_window(app);
             Ok(())
         })
         .on_window_event(ipc::server_log::close_log_window_with_main)
@@ -167,20 +190,39 @@ pub fn run_with(extensions: Extensions) {
 mod tests {
     use super::should_maximize;
 
+    /// The whole window at the design size on Windows 11: 1000 px inside, a title bar of about
+    /// 31 px and 8 px resize borders on each side.
+    const WINDOWS_OUTER: (f64, f64) = (1856.0, 1039.0);
+
     #[test]
-    fn a_work_area_of_the_design_size_or_larger_keeps_the_window_size() {
-        assert!(!should_maximize((1840.0, 1000.0)));
-        assert!(!should_maximize((1920.0, 1040.0)));
-        assert!(!should_maximize((2560.0, 1400.0)));
+    fn a_work_area_that_holds_the_whole_window_keeps_the_window_size() {
+        assert!(!should_maximize((1840.0, 1000.0), (1840.0, 1000.0)));
+        assert!(!should_maximize((1920.0, 1040.0), (1840.0, 1000.0)));
+        assert!(!should_maximize((2560.0, 1400.0), WINDOWS_OUTER));
+        assert!(!should_maximize((1920.0, 1200.0), WINDOWS_OUTER));
     }
 
     #[test]
     fn a_work_area_short_in_either_dimension_maximizes() {
         // 1920x1080 at 125% scaling, less a 48 px taskbar.
-        assert!(should_maximize((1536.0, 825.6)));
+        assert!(should_maximize((1536.0, 825.6), WINDOWS_OUTER));
         // A 13-inch MacBook Air: 1470x956 less the menu bar.
-        assert!(should_maximize((1470.0, 919.0)));
-        assert!(should_maximize((1839.5, 1200.0)), "too narrow only");
-        assert!(should_maximize((2560.0, 999.0)), "too short only");
+        assert!(should_maximize((1470.0, 919.0), (1840.0, 1000.0)));
+        assert!(
+            should_maximize((1839.5, 1200.0), (1840.0, 1000.0)),
+            "too narrow only"
+        );
+        assert!(
+            should_maximize((2560.0, 999.0), (1840.0, 1000.0)),
+            "too short only"
+        );
+    }
+
+    #[test]
+    fn a_1080p_screen_at_100_percent_maximizes_once_the_title_bar_counts() {
+        // 1920x1080 less a 48 px taskbar holds 1000 px inside, but not the title bar and frame.
+        assert!(should_maximize((1920.0, 1032.0), WINDOWS_OUTER));
+        // A window reporting less than the design size is still measured at the design size.
+        assert!(should_maximize((1920.0, 999.0), (0.0, 0.0)));
     }
 }

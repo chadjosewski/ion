@@ -156,4 +156,11 @@ assert.ok(mainWindow.width >= mainWindow.minWidth && mainWindow.height >= mainWi
 assert.equal(mainWindow.width, 1840, "the window opens at the 1840 px design width");
 assert.equal(mainWindow.height, 1000, "the window opens at the 1000 px design height");
 assert.equal(mainWindow.minWidth, 1100, "the floor is 1100 px wide");
+// lib.rs decides whether to maximize from the same design size, then shows the window it created
+// hidden and centred, so it never opens past the screen's edge.
+const designSize = /const DESIGN_SIZE: \(f64, f64\) = \(([\d.]+), ([\d.]+)\);/.exec(read("../src-tauri/src/lib.rs"));
+assert.ok(designSize, "lib.rs declares DESIGN_SIZE");
+assert.deepEqual([Number(designSize[1]), Number(designSize[2])], [mainWindow.width, mainWindow.height], "lib.rs DESIGN_SIZE is tauri.conf.json's window size");
+assert.equal(mainWindow.center, true, "the window opens centred");
+assert.equal(mainWindow.visible, false, "the window is created hidden and shown once the maximize decision is made");
 console.log("home window floor: ok");
