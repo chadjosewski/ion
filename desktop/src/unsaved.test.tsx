@@ -177,8 +177,9 @@ it("saves a model's changes as a new preset from the prompt, one Cancel at a tim
   expect(selectedRow()).toBe("b.gguf");
 });
 
-it("counts no change on a Last used card whose launch differs from its saved preset", async () => {
-  // Started at 32768, then saved to 4096: the card shows the launch, which the user did not edit.
+it("lists what a Last used card's launch changes from its saved preset, and asks before leaving it", async () => {
+  // Started at 32768, then saved to 4096: the card shows the launch, which differs from the preset
+  // that Save to "coding-32k" writes, so the list names it.
   const launched = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
   vi.spyOn(api, "listPresets").mockResolvedValue({
     presets: [{ ...preset, ctx_size: 4096 }], default_id: null, last_used: { config: launched, preset_id: "p1", per_model: {} },
@@ -186,9 +187,10 @@ it("counts no change on a Last used card whose launch differs from its saved pre
   const update = vi.spyOn(api, "updatePreset");
   await act(async () => { root.render(<Home />); });
   expect(container.querySelector<HTMLInputElement>("#ctx_size")!.value).toBe("32768");
-  expect(container.querySelector("[data-unsaved]")).toBeNull();
+  expect(container.querySelector("[data-unsaved]")?.textContent).toBe("Context size");
   await click(rowButton("b.gguf"));
-  expect(prompt()).toBeNull();
+  expect(prompt()).toBe("1 unsaved change to coding-32k");
+  await click(button("Discard"));
   expect(selectedRow()).toBe("b.gguf");
   expect(update).not.toHaveBeenCalled();
 });

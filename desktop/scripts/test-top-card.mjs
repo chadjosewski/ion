@@ -117,7 +117,9 @@ assert.doesNotMatch(html({ running: managed }), /Start server/);
   const rows = renderToStaticMarkup(createElement(Controls, { bounded: true, groups: many, values: {}, onChange() {}, onValidity() {}, invalid: new Set(["ext:example.policy/d"]) }));
   assert.match(rows, /<option value="0" selected="">Controls 1–3 of 4: example\.policy<\/option><option value="1">Control 4 of 4: example\.policy · invalid value<\/option>/);
   // a long preset name is cut short on its button, and whole in its title
-  assert.match(html({ card: { ...card, setupName: "a very long preset name for coding" } }), /<button type="button" title="Save to &quot;a very long preset name for coding&quot;"[^>]*max-w-\[10rem\] truncate[^>]*>/); }
+  assert.match(html({ card: { ...card, setupName: "a very long preset name for coding" }, unsaved: ["Context size"] }), /<button type="button" title="Save to &quot;a very long preset name for coding&quot;"[^>]*max-w-\[10rem\] truncate[^>]*>/);
+  // Save to "name" waits for a change to save: with none it is disabled.
+  assert.match(html({ card: { ...card, setupName: "coding" } }), /<button type="button" disabled=""[^>]*title="Save to &quot;coding&quot;"/); }
 // the running row's tabs stay editable: its fields and Fit check beside Live, and its save buttons beside Open chat, Copy API key and Stop
 { const editable = html({ card: { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" }, running: managed, tab: "basics", live: "LIVE",
     unsaved: ["Context size"] });

@@ -128,7 +128,8 @@ assert.match(home, /useState<string \| null>\(\(\) => restoredSelection\(useAppS
 assert.match(home, /const autostart = serverDisplay\(server, status\) === "autostart" \|\| signIn !== null;/);
 assert.match(home, /for \(const id of ids\) queue\.recheck\(id\);/, "a setup problem is checked again when the window regains focus");
 const app = read("../src/App.tsx");
-assert.match(app, /page === "home" && <Home \/>/);
+// Home stays mounted, hidden while another page shows (src/home-kept.test.tsx renders it).
+assert.match(app, /<div data-page="home" hidden=\{page !== "home"\}[^>]*>\s*<Home \/>/);
 assert.doesNotMatch(app, /Dashboard|Models|Presets|<Server/);
 assert.doesNotMatch(app, /overflow-y-auto/, "no page scrolls");
 console.log("home page: ok");

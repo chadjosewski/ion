@@ -337,8 +337,11 @@ const NAMED_BUTTON = `${SECONDARY_BUTTON} max-w-[10rem] truncate @max-[40rem]/he
  *  as preset…. A new preset's name is asked for inline, on the same line. `compact`: one line high,
  *  for the notice slot. `children`: buttons after the saves, which step aside while the name is
  *  asked for (its own Cancel is then the only one). */
-function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false, children }: {
-  kind: "model" | "preset"; name: string | null; canSave: boolean; onUpdate(): void; onCreate(name: string): void; compact?: boolean; children?: ReactNode;
+function SaveActions({ kind, name, canSave, canUpdate = true, onUpdate, onCreate, compact = false, children }: {
+  kind: "model" | "preset"; name: string | null; canSave: boolean;
+  /** Save to "name" changes something: the panel has unsaved changes against the preset. */
+  canUpdate?: boolean;
+  onUpdate(): void; onCreate(name: string): void; compact?: boolean; children?: ReactNode;
 }): JSX.Element {
   const [draft, setDraft] = useState<string | null>(null);
   const button = compact ? COMPACT_BUTTON : SECONDARY_BUTTON;
@@ -347,7 +350,7 @@ function SaveActions({ kind, name, canSave, onUpdate, onCreate, compact = false,
     return (
       <div className="flex shrink-0 items-center gap-2">
         {kind === "preset" && name !== null && (
-          <button type="button" onClick={onUpdate} disabled={!canSave} title={label} className={compact ? `${COMPACT_BUTTON} max-w-[10rem] truncate` : NAMED_BUTTON}>{label}</button>
+          <button type="button" onClick={onUpdate} disabled={!canSave || !canUpdate} title={label} className={compact ? `${COMPACT_BUTTON} max-w-[10rem] truncate` : NAMED_BUTTON}>{label}</button>
         )}
         <button type="button" onClick={() => setDraft("")} disabled={!canSave} className={button}>
           {kind === "preset" ? "Save as new…" : "Save as preset…"}
@@ -715,7 +718,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   const config = card.kind === "config" ? card.config : card.config ?? null;
   const setupName = card.kind === "config" ? card.setupName : card.setupName ?? null;
   const saveActions = config !== null && (
-    <SaveActions kind={kind} name={kind === "preset" ? setupName : null} canSave={canSave && !busy} onUpdate={onUpdate} onCreate={onCreate} />
+    <SaveActions kind={kind} name={kind === "preset" ? setupName : null} canSave={canSave && !busy} canUpdate={unsaved.length > 0} onUpdate={onUpdate} onCreate={onCreate} />
   );
   // Fit check's content, set below for the card's kind.
   let fitContent: ReactNode = null;

@@ -224,7 +224,11 @@ export default function App() {
       <div className="flex flex-1 min-h-0">
         <IconRail />
         <main className="flex flex-1 min-w-0 min-h-0">
-          {page === "home" && <Home />}
+          {/* Home stays mounted, hidden, while another page shows: the server panel's edits, its
+              unsaved list and the download form survive the page change. */}
+          <div data-page="home" hidden={page !== "home"} className="flex min-h-0 min-w-0 flex-1">
+            <Home />
+          </div>
           {page === "doctor" && <Doctor />}
           {page === "settings" && <Settings />}
         </main>

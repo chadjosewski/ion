@@ -61,6 +61,14 @@ function cardConfig(card: TopCard): ServerConfig | null {
   return card.kind === "config" ? card.config : card.kind === "running" ? card.config ?? null : null;
 }
 
+/** What the panel's unsaved changes are counted from (`unsavedChanges`): the saved configuration of
+ *  the preset a card names, or for a model the configuration the card came with. */
+export function savedBaseline(card: TopCard, rows: HomeRow[]): ServerConfig | null {
+  const config = cardConfig(card);
+  if (config === null || card.kind === "empty" || card.rowId === null || !card.rowId.startsWith("setup:")) return config;
+  return rows.find((r) => r.id === card.rowId)?.config ?? config;
+}
+
 /** The row whose configuration the top card edits, or null when it edits none. */
 export function cardRow(card: TopCard): string | null {
   return cardConfig(card) !== null && card.kind !== "empty" ? card.rowId : null;
@@ -254,6 +262,20 @@ export function Home(): JSX.Element {
     return () => { loadRequest.current += 1; };
   }, [pathsRevision, pathsBusy, reload]);
 
+  // Home stays mounted while another page shows; Settings can change the presets, the paths or the
+  // auto-start task meanwhile, so Home reads its models, presets and the sign-in server again when it
+  // shows again. The selection and the panel's edits stay.
+  const page = useAppStore((s) => s.page);
+  const pageShown = useRef(page);
+  const readSignInRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    if (page === "home" && pageShown.current !== "home") {
+      void reload();
+      void readSignInRef.current();
+    }
+    pageShown.current = page;
+  }, [page, reload]);
+
   // A finished, failed or cancelled download can leave a new or incomplete model.
   useEffect(() => {
     if (download?.status === "finished" || download?.status === "error" || download?.status === "cancelled") void reload();
@@ -317,6 +339,7 @@ export function Home(): JSX.Element {
     if (request !== signInRequest.current) return;
     setSignIn(signInShown(useAppStore.getState().server, answer));
   }, []);
+  readSignInRef.current = readSignIn;
   const slotBusy = slotHasServer(server);
   const ownServer = serverRevision(server);
   useEffect(() => {
@@ -369,11 +392,10 @@ export function Home(): JSX.Element {
     const prev = previousServer.current;
     previousServer.current = server;
     if (server.id !== prev.id && server.phase !== "stopped") setUserOpen(null);
+    // The panel's edits stay: a start launched what the panel showed, and the running card of the
+    // same row keeps them listed until they are saved or discarded. Edits for another row never show.
     const next = selectionAfter(prev, server, selectedRef.current);
-    if (next !== selectedRef.current) {
-      setSelected(next);
-      setEdited(null);
-    }
+    if (next !== selectedRef.current) setSelected(next);
   }, [server]);
   const selectionPaths = useRef(pathsRevision);
   useEffect(() => {
@@ -388,9 +410,10 @@ export function Home(): JSX.Element {
   const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
     ? { ...shown, config: edited.config } : shown;
   const shownRow = cardRow(card);
-  // What the card arrived with, before the panel's edits: the unsaved changes are counted from it,
-  // so a Last used card's launch that differs from its row counts as no change.
-  const savedConfig = cardConfig(shown);
+  // What the unsaved changes are counted from: on a card that names a preset, that preset's saved
+  // configuration, so Save to "name" writes exactly what the list names (a Last used card's launch
+  // that differs from its preset is listed too); on a model's card, what the card arrived with.
+  const savedConfig = savedBaseline(shown, rows);
   const target = switchTarget(server, signIn);
   const signInPreset = signIn ? store.presets.find((p) => p.id === signIn.preset_id) : undefined;
   const signInConfig = signInPreset ? presetConfig(signInPreset) : null;
@@ -473,6 +496,12 @@ export function Home(): JSX.Element {
     selectRowOutcome("running");
     setSelected(null);
     setEdited(null);
+  };
+  /** After a start the card shows the server running: the selection clears, and the panel's edits,
+   *  which the start launched, stay listed against the running row's preset. */
+  const afterStart = () => {
+    selectRowOutcome("running");
+    setSelected(null);
   };
   const go = (to: Leave) => {
     setPendingSelect(null);
@@ -566,7 +595,7 @@ export function Home(): JSX.Element {
                     onConfigChange={onConfigChange}
                     onSaved={() => void reload()}
                     onCreated={onCreated}
-                    onClearSelection={clearSelection}
+                    onClearSelection={afterStart}
                     onBack={onClearSelection}
                     saved={savedConfig}
                     onUnsaved={(rowId, changes) => setUnsaved({ rowId, changes })}
