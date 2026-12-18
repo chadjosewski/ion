@@ -52,8 +52,6 @@ it("keeps Start disabled for invalid advanced drafts and stale check answers unt
   };
   try {
     await act(async () => { root.render(<Harness />); queue.setConfigs([{ id: "top", config: initial }]); });
-    const advanced = [...container.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "Advanced")!;
-    await act(async () => { advanced.open = true; advanced.dispatchEvent(new Event("toggle")); });
     expect(pending).toHaveLength(1);
     await edit("0.7");
     await edit("2");

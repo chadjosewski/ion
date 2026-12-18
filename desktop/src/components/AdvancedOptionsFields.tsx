@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type JSX, type ReactNode } from "react";
 import { api, type AdvancedCapabilities, type AdvancedOptions, type RecordedPreset } from "../api/tauri";
+import { FieldRow } from "./FieldRow";
 import { IntField, type IntBounds } from "./IntField";
 import { PlacementFields } from "./PlacementFields";
 import { ValueOrigin } from "./ValueOrigin";
@@ -68,16 +69,22 @@ interface Props {
   sourcePending?: boolean;
   presetSelected?: boolean;
 }
+export type AdvancedFieldsProps = Props;
 
-export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, preset, sourcePending, presetSelected }: Props) {
+type Details = Awaited<ReturnType<typeof api.getAdvancedDetails>>;
+
+const generationKeys = new Set<Key>(groups.find(group => group.title === "Generation")!.fields.map(field => field.key));
+/** Whether `key` belongs to the shown group; with no group, to either. */
+const inGroup = (title: string | null, key: Key) => title === null || generationKeys.has(key) === (title === "Generation");
+
+/** The engine's supported options and their metadata, read when the fields appear. */
+function useAdvanced({ value, onChange, onValidity }: Props) {
   const [resetCounts, setResetCounts] = useState<Partial<Record<Key, number>>>({});
-  const [requested, setRequested] = useState(false);
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
-  const [details, setDetails] = useState<Awaited<ReturnType<typeof api.getAdvancedDetails>>>({});
+  const [details, setDetails] = useState<Details>({});
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!requested) return;
     let active = true;
     setError(false);
     Promise.all([api.getAdvancedCapabilities(), api.getAdvancedDetails()]).then(([fields, metadata]) => {
@@ -89,7 +96,7 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
       if (active) setError(true);
     });
     return () => { active = false; };
-  }, [requested, attempt]);
+  }, [attempt]);
 
   function change(key: Key, next: string | number | boolean | string[] | number[] | null) {
     const fields = { ...value };
@@ -104,16 +111,21 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
     change(key, null);
   }
 
-  const unsupported = value && capabilities
-    ? (Object.keys(value) as Key[]).filter(key => !Object.hasOwn(capabilities, key))
-    : [];
+  return { capabilities, details, error, retry: () => setAttempt(n => n + 1), resetCounts, change, reset };
+}
+type Advanced = ReturnType<typeof useAdvanced>;
 
+/** What blocks the fields: options this engine cannot use, a failed read, or the read in flight. */
+function Status({ advanced, title, props }: { advanced: Advanced; title: string | null; props: Props }): JSX.Element {
+  const { value, onChange, onValidity, disabled } = props;
+  const { capabilities, error, retry } = advanced;
+  const unsupported = value && capabilities
+    ? (Object.keys(value) as Key[]).filter(key => !Object.hasOwn(capabilities, key) && inGroup(title, key))
+    : [];
   return (
-    <details className="border-t border-zinc-800 pt-3"
-      onToggle={(event) => { if (event.currentTarget.open) setRequested(true); }}>
-      <summary className="cursor-pointer text-xs text-zinc-300">Advanced</summary>
+    <>
       {unsupported.length > 0 && (
-        <div className="mt-3 text-xs text-orange-300">
+        <div className="text-xs text-orange-300">
           This setup contains options the current engine cannot use.{" "}
           <button type="button" disabled={disabled} className="underline" onClick={() => {
             const remaining = { ...value };
@@ -126,124 +138,172 @@ export function AdvancedOptionsFields({ value, onChange, onValidity, disabled, p
         </div>
       )}
       {error ? (
-        <div className="mt-3 text-xs text-zinc-400" role="status">
+        <div className="text-xs text-zinc-400" role="status">
           Could not read the engine’s supported options.{" "}
-          <button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>Retry</button>
+          <button type="button" className="underline" onClick={retry}>Retry</button>
         </div>
-      ) : !capabilities ? (
-        <p className="mt-3 text-xs text-zinc-400" role="status">Reading supported options…</p>
-      ) : (
-        <>
-        {groups.map(({ title, fields }) => {
-          return (
-            <fieldset key={title} className="mt-3" disabled={disabled}>
-              <legend className="mb-2 text-xs text-zinc-300">{title} · needs restart</legend>
-              {title === "Generation" && <p className="mb-2 text-[11px] text-zinc-400">Server defaults. Clients can supply their own values in each request.</p>}
-              <div className="grid grid-cols-2 gap-3">
-                {fields.map(({ key, label, bounds, help }) => {
-                  const id = `advanced-${key}`;
-                  const current = value?.[key];
-                  const supported = Object.hasOwn(capabilities, key);
-                  const descriptionId = `${id}-help`;
-                  return (
-                    <div key={key}>
-                      <label htmlFor={id} className="mb-1.5 block text-[11px] text-zinc-400">
-                        {label}{machineDependent.has(key) && <span className="text-zinc-500"> · machine dependent</span>}
-                      </label>
-                      {!supported ? (
-                        <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : Array.isArray(current) ? current.join(", ") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
-                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
-                      ) : key === "stop_strings" ? (
-                        <div id={id} role="group" aria-label={label} aria-describedby={descriptionId}>
-                          {(value?.stop_strings ?? []).map((stop, index, stops) => (
-                            <div key={index} className="mb-2 flex items-start gap-2">
-                              <textarea aria-label={`Stop string ${index + 1}`} value={stop} disabled={disabled}
-                                onInput={event => change(key, stops.map((value, at) => at === index ? event.currentTarget.value : value))}
-                                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs" />
-                              <button type="button" disabled={disabled} aria-label={`Remove stop string ${index + 1}`}
-                                onClick={() => change(key, stops.filter((_, at) => at !== index))}
-                                className="text-xs text-zinc-400 underline">Remove</button>
-                            </div>
-                          ))}
-                          <button type="button" disabled={disabled}
-                            onClick={() => change(key, [...(value?.stop_strings ?? []), ""])}
-                            className="text-xs text-zinc-400 underline">Add stop string</button>
-                        </div>
-                      ) : key === "cpu_moe" ? (
-                        <select id={id} aria-describedby={descriptionId} value={current == null ? "" : String(current)} disabled={disabled}
-                          onChange={event => change(key, event.currentTarget.value === "true" ? true : null)}
-                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
-                          <option value="">Inherit (no override)</option>
-                          <option value="true">Enable CPU MoE weights</option>
-                          {current === false && <option value="false" disabled>Off (unsupported)</option>}
-                        </select>
-                      ) : key === "kv_unified" ? (
-                        <select id={id} aria-describedby={descriptionId} value={current === undefined ? "" : String(current)} disabled={disabled}
-                          onChange={event => change(key, event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}
-                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
-                          <option value="">No preset override</option>
-                          <option value="true">On</option>
-                          <option value="false">Off</option>
-                        </select>
-                      ) : bounds ? (
-                        <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
-                          onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
-                          placeholder="No preset override" />
-                      ) : (
-                        <select id={id} aria-describedby={descriptionId} value={typeof current === "string" || typeof current === "number" ? current : ""} disabled={disabled}
-                          onChange={event => change(key, event.currentTarget.value || null)}
-                          className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs">
-                          <option value="">No preset override</option>
-                          {typeof current === "string" && current && !capabilities[key]?.includes(current) && (
-                            <option value={current} disabled>{current} (unavailable)</option>
-                          )}
-                          {capabilities[key]?.map(option => <option key={option} value={option}>{option}</option>)}
-                        </select>
-                      )}
-                      <p id={descriptionId} className="mt-1 text-[11px] text-zinc-400">
-                        {supported ? (details[key]?.description || help) : key === "n_cpu_moe" ? "Unavailable for this engine build; support or build qualification has not been established." : "The selected engine does not advertise support for this setting."}
-                      </p>
-                      {supported && key === "split_mode" && <p className="mt-1 text-[11px] text-zinc-400">
-                        Row and tensor modes depend on engine capabilities and measured resource coverage. Selecting a mode does not establish that the model fits.
-                      </p>}
-                      {supported && key === "n_cpu_moe" && <p className="mt-1 text-[11px] text-zinc-400">
-                        N counts model layers, not MoE layers. Blank inherits existing settings; zero does not undo inherited CPU placement. Check and Start verify positive N against the model’s layer count. This does not establish memory fit.
-                      </p>}
-                      {supported && key === "cpu_moe" && <p className="mt-1 text-[11px] text-zinc-400">
-                        Enable only. Reset inherits existing settings; it does not force GPU placement. CPU placement still needs sufficient memory.
-                      </p>}
-                      {supported && key === "kv_unified" && <p className="mt-1 text-[11px] text-zinc-400">
-                        Automatic slot selection can enable the unified cache even when Off is requested.
-                      </p>}
-                      {supported && <p className="mt-1 text-[11px] text-zinc-500">
-                        Engine default: {details[key]?.server_default ?? "unavailable"}
-                      </p>}
-                      <ValueOrigin field={`advanced/${key}`} configured={current != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />
-                      <button type="button" aria-label={`Reset ${label} override`} disabled={disabled}
-                        onClick={() => reset(key)} className="mt-1 text-[11px] text-zinc-400 underline">
-                        Reset override
-                      </button>
-                    </div>
-                  );
-                })}
-                {title === "Runtime" && (
-                  <div>
-                    <label htmlFor="advanced-draft-model" className="mb-1.5 block text-[11px] text-zinc-400">Draft model</label>
-                    <input id="advanced-draft-model" value="Unavailable" disabled readOnly aria-describedby="advanced-draft-model-help"
-                      className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs opacity-50" />
-                    <p id="advanced-draft-model-help" className="mt-1 text-[11px] text-zinc-400">
-                      Ion cannot yet verify that the target and draft models are compatible and have enough memory to run together.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </fieldset>
-          );
-        })}
-        <PlacementFields value={value} onChange={onChange} onValidity={onValidity} disabled={disabled}
-          capabilities={capabilities} details={details} preset={preset} sourcePending={sourcePending} presetSelected={presetSelected} />
-        </>
+      ) : !capabilities && (
+        <p className="text-xs text-zinc-400" role="status">Reading supported options…</p>
       )}
-    </details>
+    </>
+  );
+}
+
+const CONTROL = "w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs";
+
+/** Extra help for a field, after its description. */
+function extraHelp(key: Key): string | null {
+  switch (key) {
+    case "split_mode": return "Row and tensor modes depend on engine capabilities and measured resource coverage. Selecting a mode does not establish that the model fits.";
+    case "n_cpu_moe": return "N counts model layers, not MoE layers. Blank inherits existing settings; zero does not undo inherited CPU placement. Check and Start verify positive N against the model’s layer count. This does not establish memory fit.";
+    case "cpu_moe": return "Enable only. Reset inherits existing settings; it does not force GPU placement. CPU placement still needs sufficient memory.";
+    case "kv_unified": return "Automatic slot selection can enable the unified cache even when Off is requested.";
+    default: return null;
+  }
+}
+
+function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; advanced: Advanced; props: Props }): JSX.Element {
+  const { value, onValidity, disabled, preset, sourcePending, presetSelected } = props;
+  const { capabilities, details, resetCounts, change, reset } = advanced;
+  const fields = groups.find(group => group.title === title)!.fields;
+  return (
+    <fieldset className="space-y-2">
+      <legend className="mb-2 text-xs text-zinc-300">
+        {title} · needs restart
+        {title === "Generation" && <span className="ml-2 text-[11px] text-zinc-400">Server defaults; clients can supply their own in each request.</span>}
+      </legend>
+      {fields.map(({ key, label, bounds, help }) => {
+        const id = `advanced-${key}`;
+        const current = value?.[key];
+        // Until the engine answers, the rows show as disabled blanks so the layout holds still.
+        const known = capabilities !== null;
+        const supported = known && Object.hasOwn(capabilities, key);
+        const descriptionId = `${id}-help`;
+        const helpText: ReactNode = !known ? help
+          : supported ? (details[key]?.description || help)
+          : key === "n_cpu_moe" ? "Unavailable for this engine build; support or build qualification has not been established." : "The selected engine does not advertise support for this setting.";
+        const extra = supported ? extraHelp(key) : null;
+        const tip = extra ? <>{helpText}<br /><br />{extra}</> : helpText;
+        const control = !known || !supported ? (
+          <input id={id} value={typeof current === "boolean" ? (current ? "On" : "Off") : Array.isArray(current) ? current.join(", ") : current ?? ""} disabled readOnly aria-describedby={descriptionId}
+            className={`${CONTROL} opacity-50`} />
+        ) : key === "stop_strings" ? (
+          <div id={id} role="group" aria-label={label} aria-describedby={descriptionId}>
+            {(value?.stop_strings ?? []).map((stop, index, stops) => (
+              <div key={index} className="mb-2 flex items-start gap-2">
+                <textarea aria-label={`Stop string ${index + 1}`} value={stop} disabled={disabled}
+                  onInput={event => change(key, stops.map((value, at) => at === index ? event.currentTarget.value : value))}
+                  className={CONTROL} />
+                <button type="button" disabled={disabled} aria-label={`Remove stop string ${index + 1}`}
+                  onClick={() => change(key, stops.filter((_, at) => at !== index))}
+                  className="text-xs text-zinc-400 underline">Remove</button>
+              </div>
+            ))}
+            <button type="button" disabled={disabled}
+              onClick={() => change(key, [...(value?.stop_strings ?? []), ""])}
+              className="text-xs text-zinc-400 underline">Add stop string</button>
+          </div>
+        ) : key === "cpu_moe" ? (
+          <select id={id} aria-describedby={descriptionId} value={current == null ? "" : String(current)} disabled={disabled}
+            onChange={event => change(key, event.currentTarget.value === "true" ? true : null)}
+            className={CONTROL}>
+            <option value="">Inherit (no override)</option>
+            <option value="true">Enable CPU MoE weights</option>
+            {current === false && <option value="false" disabled>Off (unsupported)</option>}
+          </select>
+        ) : key === "kv_unified" ? (
+          <select id={id} aria-describedby={descriptionId} value={current === undefined ? "" : String(current)} disabled={disabled}
+            onChange={event => change(key, event.currentTarget.value === "" ? null : event.currentTarget.value === "true")}
+            className={CONTROL}>
+            <option value="">No preset override</option>
+            <option value="true">On</option>
+            <option value="false">Off</option>
+          </select>
+        ) : bounds ? (
+          <IntField key={resetCounts[key] ?? 0} id={id} name={id} describedBy={descriptionId} bounds={bounds} value={typeof current === "number" ? current : null}
+            onChange={next => change(key, next)} onValidity={onValidity} disabled={disabled}
+            placeholder="No preset override" />
+        ) : (
+          <select id={id} aria-describedby={descriptionId} value={typeof current === "string" || typeof current === "number" ? current : ""} disabled={disabled}
+            onChange={event => change(key, event.currentTarget.value || null)}
+            className={CONTROL}>
+            <option value="">No preset override</option>
+            {typeof current === "string" && current && !capabilities[key]?.includes(current) && (
+              <option value={current} disabled>{current} (unavailable)</option>
+            )}
+            {capabilities[key]?.map(option => <option key={option} value={option}>{option}</option>)}
+          </select>
+        );
+        return (
+          <FieldRow key={key} label={label} htmlFor={id} help={tip} descriptionId={known && !supported ? undefined : descriptionId}
+            meta={known && <>
+              {!supported && <span id={descriptionId}>{helpText}</span>}
+              {machineDependent.has(key) && <span>machine dependent</span>}
+              {supported && <span>Engine default: {details[key]?.server_default ?? "unavailable"}</span>}
+              <ValueOrigin field={`advanced/${key}`} configured={current != null} preset={preset} pending={sourcePending} presetSelected={presetSelected} />
+              <button type="button" aria-label={`Reset ${label} override`} disabled={disabled}
+                onClick={() => reset(key)} className="text-[11px] text-zinc-400 underline">
+                Reset override
+              </button>
+            </>}>
+            {control}
+          </FieldRow>
+        );
+      })}
+      {title === "Runtime" && (
+        <FieldRow label="Draft model" htmlFor="advanced-draft-model" descriptionId="advanced-draft-model-help"
+          help="Ion cannot yet verify that the target and draft models are compatible and have enough memory to run together.">
+          <input id="advanced-draft-model" value="Unavailable" disabled readOnly aria-describedby="advanced-draft-model-help"
+            className={`${CONTROL} opacity-50`} />
+        </FieldRow>
+      )}
+    </fieldset>
+  );
+}
+
+/** The Runtime group, with device placement. */
+export function RuntimeFields(props: AdvancedFieldsProps): JSX.Element {
+  const advanced = useAdvanced(props);
+  return <RuntimeBody advanced={advanced} props={props} />;
+}
+
+function RuntimeBody({ advanced, props, status = true }: { advanced: Advanced; props: Props; status?: boolean }): JSX.Element {
+  const { value, onChange, onValidity, disabled, preset, sourcePending, presetSelected } = props;
+  return (
+    <div className="space-y-3">
+      {status && <Status advanced={advanced} title="Runtime" props={props} />}
+      <Group title="Runtime" advanced={advanced} props={props} />
+      {advanced.capabilities && (
+        <PlacementFields value={value} onChange={onChange} onValidity={onValidity} disabled={disabled}
+          capabilities={advanced.capabilities} details={advanced.details} preset={preset} sourcePending={sourcePending} presetSelected={presetSelected} />
+      )}
+    </div>
+  );
+}
+
+/** The Generation group: server defaults for sampling and output. */
+export function GenerationFields(props: AdvancedFieldsProps): JSX.Element {
+  const advanced = useAdvanced(props);
+  return <GenerationBody advanced={advanced} props={props} />;
+}
+
+function GenerationBody({ advanced, props, status = true }: { advanced: Advanced; props: Props; status?: boolean }): JSX.Element {
+  return (
+    <div className="space-y-3">
+      {status && <Status advanced={advanced} title="Generation" props={props} />}
+      <Group title="Generation" advanced={advanced} props={props} />
+    </div>
+  );
+}
+
+/** Both groups together. */
+export function AdvancedOptionsFields(props: AdvancedFieldsProps): JSX.Element {
+  const advanced = useAdvanced(props);
+  return (
+    <div className="space-y-4 border-t border-zinc-800 pt-3">
+      <Status advanced={advanced} title={null} props={props} />
+      <RuntimeBody advanced={advanced} props={props} status={false} />
+      <GenerationBody advanced={advanced} props={props} status={false} />
+    </div>
   );
 }

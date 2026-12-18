@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type ExtraArgsCheck, type Resplit } from "../api/tauri";
 import { formatError } from "../lib/errorText";
 
-const QUOTING_HINT =
+export const QUOTING_HINT =
   "Split like a shell command line: quote a value with spaces, and put JSON in single quotes.";
 
 /** A placeholder that shows both kinds of quoting. */
@@ -44,6 +44,9 @@ interface Props {
   mark?: string | null;
   /** How `mark` is drawn: "error" (the default) in rose, "note" as neutral text (IntField). */
   tone?: "error" | "note";
+  /** Leave the quoting hint out because the caller shows it elsewhere, such as in a help tip.
+   *  A problem with the arguments still shows. */
+  hideHint?: boolean;
 }
 
 /** llama-server extra arguments. Start splits them shell-style, so the field
@@ -52,7 +55,7 @@ interface Props {
  *  checked as soon as it shows, so one that worked before quotes counted
  *  (bare JSON) is flagged before a launch fails, and one Start now splits
  *  into other words than at whitespace alone shows both splits. */
-export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error" }: Props) {
+export function ExtraArgsField({ value, onChange, onValidity, placeholder, disabled, mark, tone = "error", hideHint }: Props) {
   const text = value ?? "";
   // What the field opened with: the saved value, which may predate quotes counting.
   const [saved] = useState(text);
@@ -81,9 +84,11 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
           problem || markedError ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
-      <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
-        {problem ? `These arguments ${problem}` : QUOTING_HINT}
-      </div>
+      {(problem || !hideHint) && (
+        <div className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
+          {problem ? `These arguments ${problem}` : QUOTING_HINT}
+        </div>
+      )}
       {validationError && <div className="mt-1 text-[10px] text-orange-400" role="status">Argument validation unavailable. {validationError}</div>}
       {!problem && mark && <div className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{mark}</div>}
       {!problem && text === saved && check?.resplit && (

@@ -136,6 +136,24 @@ const { LlamaOptionsFields } = await load("src/components/LlamaOptionsFields.tsx
 const fieldsHtml = (options) => renderToStaticMarkup(createElement(LlamaOptionsFields, { options, onChange() {}, onValidity() {}, note: "Note.", hints: proposalHints([chosen]) }));
 assert.match(fieldsHtml({}), /Chosen by a launch policy extension: 4096 — fits the example budget/);
 assert.doesNotMatch(fieldsHtml({ ctx_size: 2048 }), /Chosen by/, "a field the user set shows no chosen value");
+// One row per field: the help sits behind a tip, not in a paragraph under the field.
+assert.match(fieldsHtml({}), /aria-label="Help: Context size"/);
+assert.match(fieldsHtml({}), /aria-label="Help: Extra arguments"/);
+assert.doesNotMatch(fieldsHtml({}), /depend on this machine/, "the field help shows only in its tip");
+assert.doesNotMatch(fieldsHtml({}), /Split like a shell command line/, "the quoting help shows only in its tip");
+const { RuntimeFields, GenerationFields, AdvancedOptionsFields } = await load("src/components/AdvancedOptionsFields.tsx");
+const advancedProps = { value: null, onChange() {}, onValidity() {} };
+const runtimeHtml = renderToStaticMarkup(createElement(RuntimeFields, advancedProps));
+const generationHtml = renderToStaticMarkup(createElement(GenerationFields, advancedProps));
+for (const html of [runtimeHtml, generationHtml, renderToStaticMarkup(createElement(AdvancedOptionsFields, advancedProps))]) {
+  assert.doesNotMatch(html, /<details/, "the groups are plain rows, not collapsible");
+}
+assert.match(runtimeHtml, /Batch size/);
+assert.match(runtimeHtml, /Load mode/);
+assert.match(runtimeHtml, /aria-label="Help: Batch size"/);
+assert.doesNotMatch(runtimeHtml, /Stop strings/);
+assert.match(generationHtml, /Stop strings/);
+assert.doesNotMatch(generationHtml, /Batch size/);
 
 // The Ion-default controls, with the providers' features and the shared Ion-default state
 // already known, as when a page opens after the app asked.

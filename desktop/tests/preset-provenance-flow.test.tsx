@@ -71,8 +71,6 @@ it.each(["missing sidecar", "failed check"] as const)("updates checked preset pr
   };
   try {
     await act(async () => { root.render(<Harness />); queue.setConfigs([{ id: "top", config: initial }]); });
-    const advanced = [...container.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "Advanced")!;
-    await act(async () => { advanced.open = true; advanced.dispatchEvent(new Event("toggle")); });
     expect(pending).toHaveLength(1);
     await act(async () => { pending[0].finish(checked(["advanced/top_p"])); });
     expect(origin()).toBe("Override source: preset “Personal”");

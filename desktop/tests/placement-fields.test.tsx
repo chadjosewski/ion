@@ -27,13 +27,7 @@ async function mount(initial?: AdvancedOptions, caps: AdvancedCapabilities = { d
       <button data-start disabled={invalid}>Start</button></>;
   }
   await act(async () => { root.render(<Harness />); });
-  await toggle("Advanced", true);
-  expect(get).not.toHaveBeenCalled();
   return get;
-}
-async function toggle(label: string, open: boolean) {
-  await act(async () => { const details = [...container.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent?.startsWith(label))!;
-    details.open = open; details.dispatchEvent(new Event("toggle")); });
 }
 async function click(label: string) {
   await act(async () => { [...container.querySelectorAll("button")].find(button => button.textContent === label)!.click(); });
@@ -44,9 +38,8 @@ async function edit(id: string, value: string) {
 }
 const blocked = () => container.querySelector<HTMLButtonElement>("[data-start]")!.disabled;
 
-it("discovers only on open/refresh and preserves explicit device order, CPU only and inheritance", async () => {
+it("discovers on appearing and on refresh, and preserves explicit device order, CPU only and inheritance", async () => {
   const get = await mount({ top_p: 0.8 });
-  await toggle("Device placement", true);
   expect(get).toHaveBeenCalledTimes(1);
   await edit("devices", "Vulkan0");
   await edit("devices", "CUDA3");
@@ -65,13 +58,13 @@ it("discovers only on open/refresh and preserves explicit device order, CPU only
   expect(changed).toHaveBeenLastCalledWith({ top_p: 0.8 });
   await click("Refresh engine devices");
   expect(get).toHaveBeenCalledTimes(2);
-  expect(container.textContent).toContain("operating-system GPU numbers are not interchangeable");
-  expect(container.textContent).toContain("does not establish memory fit");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Help: Device placement"]')!.focus());
+  expect(container.querySelector('[role="tooltip"]')!.textContent).toContain("operating-system GPU numbers are not interchangeable");
+  expect(container.querySelector('[role="tooltip"]')!.textContent).toContain("does not establish memory fit");
 });
 
 it("keeps missing saved devices through failed refresh and ignores a superseded inventory", async () => {
   const get = await mount({ devices: ["CUDA9"] });
-  await toggle("Device placement", true);
   expect(container.textContent).toContain("CUDA9 (unavailable in this inventory)");
   let finish!: (answer: EngineDevices) => void;
   get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -86,9 +79,8 @@ it("keeps missing saved devices through failed refresh and ignores a superseded 
   expect(changed).not.toHaveBeenCalled();
 });
 
-it("gates invalid tensor drafts, retains them when collapsed, and resets while preserving other overrides", async () => {
+it("gates invalid tensor drafts and resets while preserving other overrides", async () => {
   await mount({ devices: ["CUDA3", "Vulkan0"], main_gpu: -1 });
-  await toggle("Device placement", true);
   await edit("tensor_split", "0, 0");
   expect(changed).toHaveBeenLastCalledWith({ devices: ["CUDA3", "Vulkan0"], main_gpu: -1, tensor_split: [0, 0] });
   expect(blocked()).toBe(false);
@@ -98,9 +90,6 @@ it("gates invalid tensor drafts, retains them when collapsed, and resets while p
     expect(blocked(), text).toBe(true);
     expect(changed, text).not.toHaveBeenCalled();
   }
-  await toggle("Device placement", false);
-  expect(blocked()).toBe(true);
-  await toggle("Device placement", true);
   await click("Reset tensor split override");
   expect(blocked()).toBe(false);
   expect(changed).toHaveBeenLastCalledWith({ devices: ["CUDA3", "Vulkan0"], main_gpu: -1 });
@@ -111,7 +100,6 @@ it("gates invalid tensor drafts, retains them when collapsed, and resets while p
 
 it("preserves negative main-GPU sentinels and rejects non-i32 values", async () => {
   await mount({ devices: ["CUDA3"], main_gpu: -1 });
-  await toggle("Device placement", true);
   expect(container.querySelector<HTMLInputElement>("#advanced-main_gpu")!.value).toBe("-1");
   await edit("main_gpu", "-2147483648");
   expect(changed).toHaveBeenLastCalledWith({ devices: ["CUDA3"], main_gpu: -2147483648 });
@@ -124,7 +112,6 @@ it("preserves negative main-GPU sentinels and rejects non-i32 values", async () 
 
 it("retains unsupported saved placement values without starting discovery", async () => {
   const get = await mount({ devices: ["CUDA3"], tensor_split: [1], main_gpu: 0 }, {});
-  await toggle("Device placement", true);
   expect(get).not.toHaveBeenCalled();
   expect(container.textContent).toContain("Index 0: CUDA3");
   for (const id of ["devices", "tensor_split", "main_gpu"]) expect(container.querySelector<HTMLInputElement>(`#advanced-${id}`)!.disabled).toBe(true);

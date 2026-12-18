@@ -36,12 +36,6 @@ async function renderFields(caps: AdvancedCapabilities, initial?: AdvancedOption
     </>;
   }
   await act(async () => root.render(<Form />));
-  expect(get).not.toHaveBeenCalled();
-  const details = container.querySelector("details")!;
-  await act(async () => {
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
-  });
   expect(get).toHaveBeenCalledTimes(1);
   return changed;
 }
@@ -116,7 +110,7 @@ it("keeps an empty catalog visible with disabled controls and clears unsupported
   expect(container.textContent).toContain("Generation");
   expect(container.textContent).toContain("Runtime");
   expect(container.textContent).toContain("needs restart");
-  expect(container.querySelectorAll("input:disabled")).toHaveLength(25);
+  expect(container.querySelectorAll("input:disabled")).toHaveLength(27);
   expect(container.querySelector("#advanced-top_p-help")!.textContent).toContain("does not advertise support");
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Reset Top P override"]')!.click());
@@ -249,9 +243,9 @@ it("offers only advertised split modes and preserves/reset their override", asyn
   await edit("split_mode", "tensor");
   expect(changed).toHaveBeenLastCalledWith({ split_mode: "tensor" });
   expect(select.value).toBe("tensor");
-  expect(select.parentElement!.textContent).toContain("machine dependent");
-  expect(select.parentElement!.textContent).toContain("Override source: this launch");
-  expect(select.parentElement!.textContent).toContain("does not establish that the model fits");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("machine dependent");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("Override source: this launch");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("does not establish that the model fits");
   expect(select.closest("fieldset")!.querySelector("legend")!.textContent).toContain("needs restart");
   await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Reset Split mode override"]')!.click(); });
   expect(changed).toHaveBeenLastCalledWith(null);
@@ -264,9 +258,9 @@ it("offers CPU MoE inheritance or enable only, and resets without emitting false
   expect([...select.options].map(option => option.value)).toEqual(["", "true"]);
   await edit("cpu_moe", "true");
   expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true });
-  expect(select.parentElement!.textContent).toContain("Override source: this launch");
-  expect(select.parentElement!.textContent).toContain("machine dependent");
-  expect(select.parentElement!.textContent).toContain("does not force GPU placement");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("Override source: this launch");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("machine dependent");
+  expect(select.closest("[data-field-row]")!.textContent).toContain("does not force GPU placement");
   await edit("cpu_moe", "");
   expect(changed).toHaveBeenLastCalledWith(null);
   await edit("cpu_moe", "true");
@@ -283,7 +277,7 @@ it("keeps unsupported placement controls visible and preserves unavailable saved
   const cpu = container.querySelector<HTMLInputElement>("#advanced-cpu_moe")!;
   expect(cpu.disabled).toBe(true);
   expect(cpu.value).toBe("On");
-  expect(cpu.parentElement!.textContent).toContain("does not advertise support");
+  expect(cpu.closest("[data-field-row]")!.textContent).toContain("does not advertise support");
 });
 
 
@@ -294,10 +288,10 @@ it("keeps first-N CPU expert placement within 0..512 and distinguishes zero from
   await edit("n_cpu_moe", "0");
   expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true, n_cpu_moe: 0 });
   expect(container.querySelector<HTMLButtonElement>("[data-save]")!.disabled).toBe(false);
-  expect(input.parentElement!.textContent).toContain("zero does not undo inherited CPU placement");
-  expect(input.parentElement!.textContent).toContain("N counts model layers, not MoE layers");
-  expect(input.parentElement!.textContent).toContain("Override source: this launch");
-  expect(input.parentElement!.textContent).toContain("machine dependent");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("zero does not undo inherited CPU placement");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("N counts model layers, not MoE layers");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("Override source: this launch");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("machine dependent");
   expect(input.closest("fieldset")!.querySelector("legend")!.textContent).toContain("needs restart");
   await edit("n_cpu_moe", "512");
   expect(changed).toHaveBeenLastCalledWith({ cpu_moe: true, n_cpu_moe: 512 });
@@ -318,7 +312,7 @@ it("retains an unavailable saved first-N override with a build qualification exp
   const input = container.querySelector<HTMLInputElement>("#advanced-n_cpu_moe")!;
   expect(input.disabled).toBe(true);
   expect(input.value).toBe("0");
-  expect(input.parentElement!.textContent).toContain("support or build qualification has not been established");
+  expect(input.closest("[data-field-row]")!.textContent).toContain("support or build qualification has not been established");
   expect(changed).not.toHaveBeenCalled();
 });
 
