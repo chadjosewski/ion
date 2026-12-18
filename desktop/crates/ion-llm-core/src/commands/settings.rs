@@ -444,6 +444,9 @@ pub struct AutostartStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_running: Option<bool>,
     pub bound_preset_name: Option<String>,
+    /// The bound preset's id, from the same binding as its name. The name is
+    /// the one it had when bound; the id still matches after a rename.
+    pub bound_preset_id: Option<String>,
     /// systemd: the installed unit as `systemctl --user show` reports it; None
     /// when the user manager cannot be reached.
     pub unit: Option<unit::UnitState>,
@@ -2185,6 +2188,7 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         loaded: false,
         task_running: None,
         bound_preset_name: None,
+        bound_preset_id: None,
         unit: None,
         conflict: None,
         file_wait_secs: None,
@@ -2360,6 +2364,7 @@ mod tests {
             loaded: false,
             task_running: None,
             bound_preset_name: None,
+            bound_preset_id: None,
             unit: None,
             conflict: None,
             file_wait_secs: None,

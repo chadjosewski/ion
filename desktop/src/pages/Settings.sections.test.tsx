@@ -36,7 +36,7 @@ beforeEach(() => {
   });
   vi.spyOn(api, "getAutostartStatus").mockResolvedValue({
     kind: "scheduledtask", installed: false, path: "Ion Server (fixture)", label: "Ion Server (fixture)", loaded: false,
-    task_running: null, bound_preset_name: null, unit: null, conflict: null, file_wait_secs: 300, recovery: false, failed_exit_code: null,
+    task_running: null, bound_preset_name: null, bound_preset_id: null, unit: null, conflict: null, file_wait_secs: 300, recovery: false, failed_exit_code: null,
   });
 });
 

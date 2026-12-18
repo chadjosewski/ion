@@ -26,6 +26,7 @@ const task: AutostartStatus = {
   loaded: false,
   task_running: false,
   bound_preset_name: "New",
+  bound_preset_id: "new",
   unit: null,
   conflict: null,
   file_wait_secs: 300,
@@ -85,7 +86,7 @@ it("shows running over an earlier failure", async () => {
 });
 
 it("re-binds an installed auto-start to the saved default from the mismatch warning", async () => {
-  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old" });
+  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old", bound_preset_id: "old" });
   const rebind = vi.spyOn(api, "setDefaultPreset").mockResolvedValue({
     rebound: false,
     note: "Auto-start still launches the previous default. Choose Stop task in Settings first.",
@@ -103,6 +104,18 @@ it("re-binds an installed auto-start to the saved default from the mismatch warn
   expect(container.textContent).toContain("Choose Stop task in Settings first.");
 });
 
+it("says a run refused before start (exit 6) stays refused, without promising a serve", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, failed_exit_code: 6 });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(badge()).toBe("failed (exit 6)");
+  expect(container.textContent).toContain("A launch policy refused the last auto-start run before it started (exit code 6)");
+  expect(container.textContent).toContain("Fit check");
+  expect(container.textContent).not.toContain("until your next sign-in");
+  const note = Array.from(container.querySelectorAll("[data-full-text]")).find((el) => el.textContent?.includes("exit code 6"));
+  expect(note?.textContent).not.toMatch(/\b(?:starts|serves|next sign-in)\b/);
+});
+
 it("says a run a launch policy stopped (exit 7) stays refused, without promising the next sign-in serves", async () => {
   vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, failed_exit_code: 7 });
   await act(async () => { root.render(<Settings />); });
@@ -115,7 +128,7 @@ it("says a run a launch policy stopped (exit 7) stays refused, without promising
 
 for (const [button, call] of [["Stop task", "stopAutostartServer"], ["Refresh status", "getAutostartStatus"]] as const) {
   it(`clears the re-bind note on ${button}`, async () => {
-    vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old" });
+    vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old", bound_preset_id: "old" });
     vi.spyOn(api, "setDefaultPreset").mockResolvedValue({
       rebound: false,
       note: "Auto-start still launches the previous default. Choose Stop task in Settings first.",
@@ -140,4 +153,42 @@ it("offers no re-bind while the bound preset is the default", async () => {
   await act(async () => { root.render(<Settings />); });
 
   expect(Array.from(container.querySelectorAll("button")).some((b) => b.textContent === "Re-bind to default")).toBe(false);
+});
+
+const rebindOffered = () => Array.from(container.querySelectorAll("button")).some((b) => b.textContent === "Re-bind to default");
+const renamed = {
+  presets: [
+    { id: "old", name: "Old" },
+    { id: "new", name: "Renamed" },
+  ],
+  default_id: "new",
+} as unknown as Awaited<ReturnType<typeof api.listPresets>>;
+
+it("sees a renamed default as still bound: no mismatch and no re-bind while the ids match", async () => {
+  vi.mocked(api.listPresets).mockResolvedValue(renamed);
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "New", bound_preset_id: "new" });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).not.toContain("Auto-start is bound to");
+  expect(rebindOffered()).toBe(false);
+});
+
+it("offers a re-bind when the bound id is another preset's, even under the default's name", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "New", bound_preset_id: "old" });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).toContain('Auto-start is bound to another preset named "New", not the default.');
+  expect(rebindOffered()).toBe(true);
+});
+
+it("compares by name when the status carries no bound id (an older binding)", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, bound_preset_name: "Old", bound_preset_id: null });
+  await act(async () => { root.render(<Settings />); });
+  expect(rebindOffered()).toBe(true);
+
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  vi.mocked(api.getAutostartStatus).mockResolvedValue({ ...task, bound_preset_name: "New", bound_preset_id: null });
+  await act(async () => { root.render(<Settings />); });
+  expect(rebindOffered()).toBe(false);
 });

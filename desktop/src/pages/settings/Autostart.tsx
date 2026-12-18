@@ -5,6 +5,9 @@ import { PolicyStopNotice } from "../../components/PolicyStopNotice";
 import { FullText } from "../../components/ui/FullText";
 import { SectionCard } from "./SectionCard";
 
+/** The launcher's exit code for a launch refused before start (SDD-01 FR-16): by a launch policy, or
+ *  again at every launch while a policy stop stands. */
+const EXIT_REFUSED = 6;
 /** The launcher's exit code for a run a launch policy extension stopped (SDD-01 FR-16). */
 const EXIT_POLICY_STOP = 7;
 
@@ -183,9 +186,9 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
               login.
             </div>
           )}
-          {presetsLoaded && agent.installed && defaultPreset && agent.bound_preset_name !== defaultPreset.name && (
+          {presetsLoaded && agent.installed && defaultPreset && !boundToDefault(agent, defaultPreset) && (
             <div className={`${ORANGE_NOTE} mt-2 flex items-start gap-2`}>
-              <FullText lines={3} text={`Auto-start is bound to "${agent.bound_preset_name}" but the default preset is now "${defaultPreset.name}". If the auto-start server is running, stop it first, then choose Re-bind to default.`} />
+              <FullText lines={3} text={`${mismatch(agent, defaultPreset)} If the auto-start server is running, stop it first, then choose Re-bind to default.`} />
               <button type="button" onClick={onRebind} disabled={busy || pathsBusy}
                 className="shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
                 Re-bind to default
@@ -208,13 +211,30 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
   );
 }
 
-/** What a failed scheduled-task or LaunchAgent run means for the next sign-in. A run a launch policy
- *  stopped is no failure that a sign-in clears: the launcher refuses that launch until the stop is
- *  acknowledged or its configuration changes. */
+/** Whether auto-start serves the default preset. The binding keeps the preset's name from when it was
+ *  bound, so the ids are compared; a status without an id (an older binding) falls back to the name. */
+function boundToDefault(agent: AutostartStatus, preset: Preset): boolean {
+  return agent.bound_preset_id != null ? agent.bound_preset_id === preset.id : agent.bound_preset_name === preset.name;
+}
+
+/** Which preset auto-start is bound to, against the default; two presets can share a name. */
+function mismatch(agent: AutostartStatus, preset: Preset): string {
+  return agent.bound_preset_name === preset.name
+    ? `Auto-start is bound to another preset named "${preset.name}", not the default.`
+    : `Auto-start is bound to "${agent.bound_preset_name}" but the default preset is now "${preset.name}".`;
+}
+
+/** What a failed scheduled-task or LaunchAgent run means for the next sign-in. A launch a launch policy
+ *  refused or stopped is no failure that a sign-in clears: the launcher refuses it again until the policy
+ *  allows it, the stop is acknowledged or the configuration changes. */
 function failedRunNote(code: number): string {
-  return code === EXIT_POLICY_STOP
-    ? `A launch policy stopped the last auto-start run (exit code ${code}). Auto-start refuses that launch, at sign-in too, until you acknowledge the stop or change the preset; Fit check on Home shows what the policy allows.`
-    : `The last auto-start run failed (exit code ${code}) and the server stays stopped until your next sign-in. Ion's log records why.`;
+  if (code === EXIT_POLICY_STOP) {
+    return `A launch policy stopped the last auto-start run (exit code ${code}). Auto-start refuses that launch, at sign-in too, until you acknowledge the stop or change the preset; Fit check on Home shows what the policy allows.`;
+  }
+  if (code === EXIT_REFUSED) {
+    return `A launch policy refused the last auto-start run before it started (exit code ${code}). Sign-in launches are refused the same way while the policy refuses this preset or a policy stop stands; Fit check on Home shows what the policy allows, and Ion's log records why.`;
+  }
+  return `The last auto-start run failed (exit code ${code}) and the server stays stopped until your next sign-in. Ion's log records why.`;
 }
 
 /** Why Ion's unit waits, and for how long; `marked` sets the journalctl command in mono. */

@@ -544,7 +544,14 @@ $state=[int]$task.State; $enginePids=$null;
         {
             return Err(IonError::conflict("Windows auto-start: the registered task does not match its Ion binding; inspect it in Task Scheduler before changing it.".into()));
         }
-        Ok(AutostartStatus {
+        Ok(make_status(name, &info, binding))
+    }
+
+    /// The status of the task `name` (this user's), as `info` and the stored
+    /// binding describe it. A binding written for another task name binds nothing.
+    fn make_status(name: String, info: &TaskInfo, binding: Option<Binding>) -> AutostartStatus {
+        let binding = binding.filter(|binding| binding.task_name == name);
+        AutostartStatus {
             kind: "scheduledtask".into(),
             installed: info.exists,
             path: name.clone(),
@@ -553,17 +560,14 @@ $state=[int]$task.State; $enginePids=$null;
             // of an arbitrary HTTP listener. Keep endpoint attribution separate.
             loaded: false,
             task_running: Some(info.state == 4),
-            bound_preset_name: binding
-                .filter(|binding| {
-                    binding.task_name == task_name(&identity.username).unwrap_or_default()
-                })
-                .map(|b| b.preset_name),
+            bound_preset_id: binding.as_ref().map(|b| b.preset_id.clone()),
+            bound_preset_name: binding.map(|b| b.preset_name),
             unit: None,
             conflict: None,
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
             recovery: false,
-            failed_exit_code: failed_run(&info),
-        })
+            failed_exit_code: failed_run(info),
+        }
     }
 
     fn default_preset(root: &DataRoot) -> IonResult<Preset> {
@@ -686,6 +690,7 @@ $state=[int]$task.State; $enginePids=$null;
         .await
         .map_err(|_| internal_problem("bind check timed out; no task was changed"))??;
         let preset_name = preset.name.clone();
+        let preset_id = preset.id.clone();
         let root = state.data_root.clone();
         let name = blocking(move || {
             install_binding(&root, &preset, false)?
@@ -705,6 +710,7 @@ $state=[int]$task.State; $enginePids=$null;
                     loaded: false,
                     task_running: None,
                     bound_preset_name: Some(preset_name),
+                    bound_preset_id: Some(preset_id),
                     unit: None,
                     conflict: None,
                     file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
@@ -874,6 +880,33 @@ $state=[int]$task.State; $enginePids=$null;
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart.json"]
             );
+        }
+
+        #[test]
+        fn the_status_carries_the_bound_preset_id_beside_its_name() {
+            let binding = |task_name: &str| Binding {
+                task_name: task_name.into(),
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                exe_path: r"C:\Ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let info = TaskInfo {
+                exists: true,
+                ..TaskInfo::default()
+            };
+            let status = |binding: Option<Binding>| {
+                serde_json::to_value(make_status("Ion Server (fixture)".into(), &info, binding))
+                    .unwrap()
+            };
+            let bound = status(Some(binding("Ion Server (fixture)")));
+            assert_eq!(bound["bound_preset_id"], "preset-1");
+            assert_eq!(bound["bound_preset_name"], "Fixture");
+            // A binding written for another task binds neither.
+            let other = status(Some(binding("Ion Server (other)")));
+            assert!(other["bound_preset_id"].is_null() && other["bound_preset_name"].is_null());
+            let none = status(None);
+            assert!(none["bound_preset_id"].is_null() && none.get("bound_preset_id").is_some());
         }
 
         #[test]

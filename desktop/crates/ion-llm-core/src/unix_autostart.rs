@@ -601,6 +601,7 @@ mod runtime {
             loaded: false,
             task_running: native.map(|native| native.running),
             bound_preset_name: binding.map(|binding| binding.preset_name.clone()),
+            bound_preset_id: binding.map(|binding| binding.preset_id.clone()),
             unit: native.and_then(|native| native.unit.clone()),
             conflict: native.and_then(|native| native.conflict.clone()),
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
@@ -1089,6 +1090,26 @@ mod runtime {
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart-unix.json"]
             );
+        }
+
+        #[test]
+        fn the_status_carries_the_bound_preset_id_beside_its_name() {
+            let executable = "/opt/Ion/ion-llm".to_owned();
+            let binding = Binding {
+                version: 1,
+                platform: platform(),
+                uid: uid(),
+                definition: definition(platform(), &executable, "preset-1").unwrap(),
+                executable,
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let bound = serde_json::to_value(make_status(Some(&binding), None).unwrap()).unwrap();
+            assert_eq!(bound["bound_preset_id"], "preset-1");
+            assert_eq!(bound["bound_preset_name"], "Fixture");
+            let none = serde_json::to_value(make_status(None, None).unwrap()).unwrap();
+            assert!(none["bound_preset_id"].is_null() && none.get("bound_preset_id").is_some());
         }
 
         #[cfg(target_os = "linux")]

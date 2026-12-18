@@ -2320,6 +2320,7 @@ mod tests {
             loaded: unit.as_ref().is_some_and(|u| u.active_state == "active"),
             task_running: None,
             bound_preset_name: Some("Big".into()),
+            bound_preset_id: Some("big".into()),
             unit,
             conflict: conflict.map(String::from),
             file_wait_secs: Some(300),

@@ -585,7 +585,11 @@ export interface AutostartStatus {
   loaded: boolean;
   /** Native service manager reports running, including while waiting/loading; not endpoint readiness. */
   task_running?: boolean | null;
+  /** The bound preset's name when it was bound; a later rename does not change it. */
   bound_preset_name: string | null;
+  /** The bound preset's id, which still matches after a rename; null when nothing is bound or a
+   *  status from an older Ion carries none. */
+  bound_preset_id: string | null;
   /** systemd: the installed unit's state; null when systemctl --user cannot tell. */
   unit: UnitState | null;
   /** systemd: why the Linux-AMD TUI's llama-server.service conflicts (enabled or running). */
