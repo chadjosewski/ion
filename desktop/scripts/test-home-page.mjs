@@ -164,4 +164,9 @@ assert.ok(designSize, "lib.rs declares DESIGN_SIZE");
 assert.deepEqual([Number(designSize[1]), Number(designSize[2])], [mainWindow.width, mainWindow.height], "lib.rs DESIGN_SIZE is tauri.conf.json's window size");
 assert.equal(mainWindow.center, true, "the window opens centred");
 assert.equal(mainWindow.visible, false, "the window is created hidden and shown once the maximize decision is made");
+// A window created hidden that lib.rs cannot find by its label never shows: the label lib.rs looks
+// up is the config's (Tauri's default "main" when the config names none).
+const mainLabel = /const MAIN_WINDOW: &str = "([^"]+)";/.exec(read("../src-tauri/src/lib.rs"));
+assert.ok(mainLabel, "lib.rs names the window it shows");
+assert.equal(mainLabel[1], mainWindow.label ?? "main", "lib.rs shows the window tauri.conf.json creates hidden");
 console.log("home window floor: ok");
