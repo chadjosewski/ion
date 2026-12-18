@@ -158,5 +158,6 @@ assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /scrollIntoView
 const homeSource = read("../src/pages/Home.tsx");
 assert.match(homeSource, /chosenPanel === "download"[\s\S]{0,300}hidden=\{panelMode !== "download"\}[\s\S]{0,200}<DownloadPanel onClose=\{\(\) => setPanelMode\("row"\)\} \/>/, "Home renders the form in the server panel, kept mounted while hidden");
 assert.match(homeSource, /<ModelList[\s\S]*?onDownload=\{toggleDownload\}/, "+ Download toggles it there");
-assert.match(homeSource, /const toggleDownload = \(\) => \{[\s\S]*?setPanelMode\("download"\);/);
+assert.match(homeSource, /const toggleDownload = \(\) => \{\s*if \(panelAsks\) return;\s*setPanelMode\(panelMode === "download" \? "row" : "download"\);/,
+  "it opens or closes the form, and does nothing while the panel asks (src/download-in-panel.test.tsx renders that)");
 console.log("download status: ok");

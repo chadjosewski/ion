@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, events, type LocalModel, type Preset, type PresetStore } from "./api/tauri";
+import { CONFIRM_DELAY_MS } from "./components/home/TopCard";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
 
@@ -54,6 +55,8 @@ const click = async (element: HTMLElement) => { await act(async () => { element.
 const row = (id: string) => container.querySelector<HTMLElement>(`[data-row-id="${id}"]`)!;
 const selectedId = () => container.querySelector('button[aria-pressed="true"]')?.closest("[data-row-id]")?.getAttribute("data-row-id") ?? null;
 const notice = () => container.querySelector<HTMLElement>('[data-notice="delete"]');
+/** The second step's delete button takes clicks once it has been shown for a moment. */
+const ready = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, CONFIRM_DELAY_MS + 50)); }); };
 const slotButton = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("[data-notice-actions] button")].find((b) => b.textContent === label);
 async function rightClick(element: HTMLElement) {
   await act(async () => { element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
@@ -107,7 +110,8 @@ it("names the presets a model's deletion breaks, and deletes only on a second co
   expect(remove).not.toHaveBeenCalled();
   // Step 2: the button that deletes says what it breaks.
   expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 2 presets: coding-32k, chat-8k (the default).");
-  expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Cancel", "Delete model and break 2 presets"]);
+  expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Delete model and break 2 presets", "Cancel"]);
+  await ready();
   await click(slotButton("Delete model and break 2 presets")!);
   expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
 });
@@ -127,6 +131,7 @@ it("never lets the row menu's Delete skip a referenced model's second confirmati
   await choose("Delete model…");
   expect(remove).not.toHaveBeenCalled();
   expect(slotButton("Delete model and break 1 preset")).toBeDefined();
+  await ready();
   await click(slotButton("Delete model and break 1 preset")!);
   expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
 });
@@ -141,6 +146,7 @@ it("asks twice for a model only something other than a preset names", async () =
   await click(slotButton("Continue…")!);
   expect(remove).not.toHaveBeenCalled();
   expect(notice()?.textContent).toBe("Delete b.gguf anyway? The installed auto-start configuration loads it.");
+  await ready();
   await click(slotButton("Delete anyway")!);
   expect(remove.mock.calls).toEqual([["/m/b.gguf"]]);
 });

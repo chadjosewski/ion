@@ -168,31 +168,92 @@ it("shows a bind confirmation that arrives while the form is open, and the same 
   expect(form()!.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("owner/kept");
 });
 
-it("keeps a waiting bind confirmation shown over the form + Download opens", async () => {
+/** + Download, and whether it waits on the panel's question: disabled, with the reason as its
+ *  title and description. */
+const plus = () => button("+ Download", models_())!;
+const WAIT = "Answer the question in the server panel first.";
+function waits(): boolean {
+  const b = plus();
+  const described = b.getAttribute("aria-describedby");
+  const reason = described ? document.getElementById(described)?.textContent : null;
+  if (!b.disabled) return false;
+  expect(b.title).toBe(WAIT);
+  expect(reason).toBe(WAIT);
+  return true;
+}
+function ready(): boolean {
+  const b = plus();
+  return !b.disabled && b.title === "" && b.getAttribute("aria-describedby") === null;
+}
+
+it("disables + Download while a bind confirmation waits, and opens nothing once it is answered", async () => {
   const save = bindOnSave();
   await render();
+  expect(ready()).toBe(true);
   await menu(container.querySelector<HTMLElement>('[data-row-id="model:/m/a.gguf"]')!, "Set as auto-start default");
   await act(async () => { save.answer(); });
   await flush();
   expect(bindShown()).toBe(true);
-  await click(button("+ Download", models_())!);
+  expect(waits()).toBe(true);
+  await click(plus());
   expect(bindShown()).toBe(true);
-  expect(formShown()).toBe(false);
+  expect(form()).toBeNull();
   await click(slotButton("Cancel")!);
-  expect(formShown()).toBe(true);
+  expect(bind()).toBeNull();
+  // Nothing was remembered: the form does not open on its own once the question is answered.
+  expect(form()).toBeNull();
+  expect(cardShown()).toBe(true);
+  expect(ready()).toBe(true);
+  await openDownload();
 });
 
-it("opens the form at once while the panel asks about a delete, dropping that delete", async () => {
+it("disables + Download while the panel asks about a delete, which stays until it is answered", async () => {
   await render();
-  const target = container.querySelector<HTMLElement>('[data-row-id="model:/m/b.gguf"]')!;
-  await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
-  await click([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === "Delete model…")!);
+  await menu(container.querySelector<HTMLElement>('[data-row-id="model:/m/b.gguf"]')!, "Delete model…");
   expect(container.querySelector('[data-notice="delete"]')).not.toBeNull();
-  await click(button("+ Download", models_())!);
-  expect(formShown()).toBe(true);
-  await click(button("Close", form()!)!);
+  expect(waits()).toBe(true);
+  await click(plus());
+  expect(form()).toBeNull();
+  expect(container.querySelector('[data-notice="delete"]')).not.toBeNull();
+  await click(slotButton("Cancel")!);
   expect(container.querySelector('[data-notice="delete"]')).toBeNull();
+  expect(form()).toBeNull();
+  expect(ready()).toBe(true);
+  await openDownload();
   expect(api.deleteModel).not.toHaveBeenCalled();
+});
+
+it("disables + Download while a click waits on the panel's unsaved changes", async () => {
+  await render();
+  await click(container.querySelector<HTMLElement>('[data-row-id="model:/m/a.gguf"] button[aria-pressed]')!);
+  await type(container.querySelector<HTMLInputElement>("#ctx_size")!, "4096");
+  expect(ready()).toBe(true);
+  await click(container.querySelector<HTMLElement>('[data-row-id="model:/m/b.gguf"] button[aria-pressed]')!);
+  expect(container.querySelector('[data-notice="unsaved"]')).not.toBeNull();
+  expect(waits()).toBe(true);
+  await click(plus());
+  expect(form()).toBeNull();
+  expect(container.querySelector('[data-notice="unsaved"]')).not.toBeNull();
+  await click(slotButton("Discard")!);
+  expect(container.querySelector('[data-notice="unsaved"]')).toBeNull();
+  expect(form()).toBeNull();
+  expect(ready()).toBe(true);
+});
+
+it("disables + Download while a question shows over the open form, which returns once it is answered", async () => {
+  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  await render();
+  await openDownload();
+  await menu(container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!, "Delete partial download");
+  expect(formShown()).toBe(false);
+  expect(waits()).toBe(true);
+  expect(plus().getAttribute("aria-pressed")).toBe("false");
+  await click(plus());
+  expect(container.querySelector('[data-notice="delete"]')).not.toBeNull();
+  await click(slotButton("Cancel")!);
+  expect(formShown()).toBe(true);
+  expect(ready()).toBe(true);
+  expect(plus().getAttribute("aria-pressed")).toBe("true");
 });
 
 it("pins the download's status above the list body, outside it", async () => {

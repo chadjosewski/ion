@@ -512,19 +512,14 @@ export function Home(): JSX.Element {
   const unsavedShown = unsaved !== null && unsaved.rowId === shownRow && unsaved.changes.length > 0;
   const pendingShown = pendingSelect !== null && pendingSelect.from === shownRow && unsavedShown;
   useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
-  const panelMode = shownPanel(chosenPanel, deletion !== null || pendingShown || cardAsks);
-  // + Download toggles the form. Opening it answers what the models pane asked first: a delete
-  // waiting on its click (or on its usage check) is cancelled, and a click waiting on unsaved changes
-  // is dropped, so the form shows at once. A delete already under way finishes first, and a question
-  // of the row's own (the bind confirmation) stays shown until it is answered.
+  const panelAsks = deletion !== null || pendingShown || cardAsks;
+  const panelMode = shownPanel(chosenPanel, panelAsks);
+  // + Download toggles the form. While the panel asks something (a delete, a click waiting on
+  // unsaved changes, the bind confirmation) it is disabled and says why: the question is answered
+  // first, and no form opens later on its own.
   const toggleDownload = () => {
-    if (panelMode === "download") {
-      setPanelMode("row");
-      return;
-    }
-    if (deletion !== null && deletion.step !== "deleting") deletion.onCancel();
-    setPendingSelect(null);
-    setPanelMode("download");
+    if (panelAsks) return;
+    setPanelMode(panelMode === "download" ? "row" : "download");
   };
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
@@ -600,6 +595,7 @@ export function Home(): JSX.Element {
                   onChanged={() => void reload()}
                   onDownload={toggleDownload}
                   downloadOpen={panelMode === "download"}
+                  downloadWait={panelAsks ? "Answer the question in the server panel first." : null}
                 />
               </div>
             </Splitter>

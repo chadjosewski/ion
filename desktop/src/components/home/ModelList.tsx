@@ -85,7 +85,10 @@ export interface DeleteConfirmation {
   uses: ModelUses;
   /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
   step: "checking" | "armed" | "acknowledged" | "deleting";
-  onDelete(): void;
+  /** Continue…: acknowledges what the delete breaks, on a model something names; it never deletes. */
+  onAcknowledge(): void;
+  /** The delete button: deletes one that breaks nothing, or one whose breaks are acknowledged. */
+  onConfirmDelete(): void;
   onCancel(): void;
 }
 
@@ -101,7 +104,7 @@ function folderOf(path: string): string {
 }
 
 /** The delete `state` waits on, as the server panel names it; null when none waits. */
-function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onDelete" | "onCancel"> | null {
+function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
   const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
@@ -538,10 +541,13 @@ export function ModelList(props: {
   onDownload?(): void;
   /** The download form is open in the server panel. */
   downloadOpen?: boolean;
+  /** Why + Download waits (the server panel asks something first), or null when it can be used. */
+  downloadWait?: string | null;
 }): JSX.Element {
   const { rows, queue, checksLaunches, selected, badges, topView, runningRowId, switching, incomplete, totalBytes, shownRow, onSelect, onChanged } = props;
   const pathsBusy = useAppStore((s) => s.pathsBusy);
   const pathsRevision = useAppStore((s) => s.pathsRevision);
+  const downloadWait = props.downloadWait ?? null;
 
   // The queue's answers, read again on each of its changes and every few seconds.
   const [, setTick] = useState(0);
@@ -606,15 +612,14 @@ export function ModelList(props: {
     if (topView?.kind === "setup") queue.recheck("top");
   };
 
-  const handleDelete = async (key: string, from: "menu" | "panel" = "panel") => {
+  /** A row menu's Delete: it asks, and deletes on a repeat only what nothing names. */
+  const handleDelete = async (key: string) => {
     const store = useAppStore.getState();
     if (store.pathsBusy) return;
     const state = confirmingRef.current;
-    switch (deleteStep(state, key, from)) {
+    switch (deleteStep(state, key, "menu")) {
       case null:
-        return;
       case "acknowledge":
-        setConfirming({ ...state, acknowledged: true });
         return;
       case "arm":
         setError(null);
@@ -661,21 +666,37 @@ export function ModelList(props: {
     }
   };
 
+  /** The server panel's buttons, each doing only its own step on the delete waiting now: Continue…
+   *  acknowledges and never deletes; the delete button deletes only once nothing is left to
+   *  acknowledge. A click meant for the other button (a double-click, a held key) does nothing. */
+  const acknowledgeDelete = (key: string) => {
+    const state = confirmingRef.current;
+    if (!useAppStore.getState().pathsBusy && deleteStep(state, key) === "acknowledge") setConfirming({ ...state, acknowledged: true });
+  };
+  const confirmDelete = async (key: string) => {
+    if (!useAppStore.getState().pathsBusy && deleteStep(confirmingRef.current, key) === "delete") await performDelete(key);
+  };
+
   /** Delete from a row's menu: the row is selected first, as the server panel confirms it. */
   const requestDelete = (key: string) => {
     if (rows.some((r) => r.id === key)) onSelect(key);
-    void handleDelete(key, "menu");
+    void handleDelete(key);
   };
 
   // The server panel's buttons act on the delete this list holds now.
-  const actions = useRef({ remove: handleDelete, cancel: cancelDelete });
-  actions.current = { remove: handleDelete, cancel: cancelDelete };
+  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete });
+  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete };
   const onDeletion = useRef(props.onDeletion);
   onDeletion.current = props.onDeletion;
   const deletion = deleteConfirmation(confirming, rows, incomplete);
   const deletionKey = deletion ? JSON.stringify(deletion) : "";
   useEffect(() => {
-    onDeletion.current?.(deletion && { ...deletion, onDelete: () => void actions.current.remove(deletion.key), onCancel: () => actions.current.cancel() });
+    onDeletion.current?.(deletion && {
+      ...deletion,
+      onAcknowledge: () => actions.current.acknowledge(deletion.key),
+      onConfirmDelete: () => void actions.current.remove(deletion.key),
+      onCancel: () => actions.current.cancel(),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deletionKey]);
   useEffect(() => () => onDeletion.current?.(null), []);
@@ -719,9 +740,11 @@ export function ModelList(props: {
       <div className="flex shrink-0 items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">Your models</h2>
         <button type="button" onClick={() => props.onDownload?.()} aria-pressed={props.downloadOpen === true}
-          className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg">
+          disabled={downloadWait !== null} title={downloadWait ?? undefined} aria-describedby={downloadWait !== null ? "download-wait" : undefined}
+          className="px-3 py-1.5 text-xs bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-sky-500 text-zinc-950 font-semibold rounded-lg">
           + Download
         </button>
+        {downloadWait !== null && <span id="download-wait" className="sr-only">{downloadWait}</span>}
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         {error && (

@@ -667,7 +667,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
 { const { deleteNotice, NOTICE_RANK } = await load("src/components/home/TopCard.tsx");
   const asked = [];
   const deletion = (extra = {}) => ({ key: "model:/m/a.gguf", kind: "model", name: "a.gguf", size: "4.9 GB", folder: "/m", uses: { presets: [], other: [] },
-    step: "armed", onDelete: () => asked.push("delete"), onCancel: () => asked.push("cancel"), ...extra });
+    step: "armed", onAcknowledge: () => asked.push("acknowledge"), onConfirmDelete: () => asked.push("delete"), onCancel: () => asked.push("cancel"), ...extra });
   const slot = (d) => renderToStaticMarkup(createElement(TopCardView, props({ notices: [deleteNotice(d)] }))).match(/<div data-notice-slot[\s\S]*?<\/div><\/div>/)?.[0] ?? "";
   const plain = slot(deletion());
   assert.match(plain, /Delete a\.gguf \(4\.9 GB\) from \/m\?/);
@@ -679,11 +679,12 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.match(breaking, />Cancel<\/button>[\s\S]*>Continue…<\/button>/);
   assert.doesNotMatch(breaking, />Delete<\/button>|Delete model and break/, "step 1 deletes nothing");
   assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] } })), /1 preset uses it: coding-32k\. Deleting breaks it\.[\s\S]*>Continue…</);
-  // Step 2: the delete button names the break; one Cancel.
+  // Step 2: the delete button names the break, first on the line, where Continue… was not; one Cancel.
   const confirmed = slot(deletion({ uses: two, step: "acknowledged" }));
   assert.match(confirmed, /Delete a\.gguf anyway\? It breaks 2 presets: coding-32k, chat-8k\./);
   assert.match(confirmed, />Delete model and break 2 presets</);
   assert.doesNotMatch(confirmed, />Delete<\/button>|Continue…/);
+  assert.match(confirmed, />Delete model and break 2 presets<\/button>[\s\S]*>Cancel<\/button>/);
   assert.equal(confirmed.split(">Cancel</button>").length - 1, 1);
   assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] }, step: "acknowledged" })), />Delete model and break 1 preset</);
   assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] } })), /Auto-start loads it at login\. Deleting breaks it\.[\s\S]*>Continue…</);
@@ -700,11 +701,11 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const collect = (node) => {
     if (Array.isArray(node)) return node.forEach(collect);
     if (!node || typeof node !== "object") return;
-    if (node.type === "button") buttons.push(node);
+    if (node.type === "button" || typeof node.props?.label === "string") buttons.push(node);
     collect(node.props?.children);
   };
   collect(notice.actions);
-  buttons.find((b) => b.props.children === "Delete model and break 2 presets").props.onClick();
+  buttons.find((b) => (b.props.label ?? b.props.children) === "Delete model and break 2 presets").props.onClick();
   buttons.find((b) => b.props.children === "Cancel").props.onClick();
   assert.deepEqual(asked, ["delete", "cancel"]);
   assert.doesNotMatch(cardSource, /overflow-(?:y-|x-)?(?:auto|scroll)/, "the panel never scrolls"); }

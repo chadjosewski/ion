@@ -613,12 +613,32 @@ export function defaultSavedNotice(note: string | null): Notice {
   };
 }
 
+/** How long the second step's delete button stays disabled after it appears: a double-click or a
+ *  held key that answered Continue… lands on nothing that deletes. */
+export const CONFIRM_DELAY_MS = 600;
+
+/** The second step's delete button: visibly disabled for `CONFIRM_DELAY_MS` after it appears. */
+function DelayedDeleteButton({ label, onClick }: { label: string; onClick(): void }): JSX.Element {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setReady(true), CONFIRM_DELAY_MS);
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <button type="button" onClick={onClick} disabled={!ready} aria-disabled={!ready || undefined} className={`${DELETE_BUTTON} disabled:cursor-not-allowed`}>
+      {label}
+    </button>
+  );
+}
+
 /** The confirmation of a delete the models pane asked for, on the notice slot's one line. A delete
  *  that breaks nothing asks once: the question, Cancel and Delete. One that breaks what names the
- *  model asks twice: first the question and what uses it, with Cancel and Continue… (which deletes
- *  nothing); then what it breaks, with Cancel and the delete button, whose label names the break. */
+ *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
+ *  acknowledges); then what it breaks, with the delete button, whose label names the break, and
+ *  Cancel where Continue… was. That button is a new one, disabled for a moment as it appears, so one
+ *  gesture never answers both steps. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
-  const cancel = <button type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
+  const cancel = <button key="cancel" type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
     return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Checking what uses ${d.name}…`, tone: "text-zinc-400", role: "status", actions: cancel };
   }
@@ -632,23 +652,24 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const others = other.join("; ");
   const othersText = others && `${others[0].toUpperCase()}${others.slice(1)}.`;
   const named = (n: number) => `${n} ${n === 1 ? "preset" : "presets"}`;
-  const notice = (text: string, button: ReactNode): Notice => ({
-    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text,
-    actions: <>{cancel}{button}</>,
+  const notice = (text: string, actions: ReactNode): Notice => ({
+    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text, actions,
   });
-  if (breaks === 0) return notice(question, <button type="button" onClick={d.onDelete} className={DELETE_BUTTON}>Delete</button>);
+  if (breaks === 0) {
+    return notice(question, <>{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
+  }
   if (d.step === "armed") {
     const uses = [
       presets.length > 0 && `${presets.length} ${presets.length === 1 ? "preset uses" : "presets use"} it: ${presets.join(", ")}.`,
       othersText,
       `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
     ].filter(Boolean).join(" ");
-    return notice(`${question} ${uses}`, <button type="button" onClick={d.onDelete} className={COMPACT_BUTTON}>Continue…</button>);
+    return notice(`${question} ${uses}`, <>{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
   }
   const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
   const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
   const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
-  return notice(`Delete ${what} anyway? ${broken}`, <button type="button" onClick={d.onDelete} className={DELETE_BUTTON}>{label}</button>);
+  return notice(`Delete ${what} anyway? ${broken}`, <><DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} />{cancel}</>);
 }
 
 /** Home's server panel, pure: the configuration Start will launch, or the running server, with
