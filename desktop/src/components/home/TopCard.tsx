@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   api,
   events,
+  type AdvancedOptions,
   type ControlGroup,
   type CopyKeyStatus,
   type Decision,
@@ -16,13 +17,15 @@ import { DecisionPanel, RESTART_CONTEXT, RestartPreview, StopReasonPanel } from 
 import { ExtensionControlsView } from "../ExtensionControls";
 import { IonDefaultsNotice, useLaunchPolicyFeatures } from "../IonDefaults";
 import { IntField, PORT, useInvalidFields } from "../IntField";
-import { AdvancedOptionsFields } from "../AdvancedOptionsFields";
+import { GenerationFields, PlacementGroupFields, RuntimeFields, useAdvanced } from "../AdvancedOptionsFields";
 import { ValueOrigin } from "../ValueOrigin";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
 import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
 import { OpenChatButton } from "../OpenChatButton";
 import { ServingDiagnostics } from "../ServingDiagnostics";
+import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
+import { Tabs } from "../ui/Tabs";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
@@ -54,15 +57,55 @@ export interface RunningServer {
   phase: ServerPhase | null;
 }
 
+/** The server panel's tabs. */
+export type ServerTab = "basics" | "runtime" | "generation" | "placement" | "fit" | "live";
+
+const TAB_LABELS: Record<ServerTab, string> = {
+  live: "Live", basics: "Basics", runtime: "Runtime", generation: "Generation", placement: "Placement", fit: "Fit check",
+};
+
+/** The tabs of the server panel for `engine`: MLX has no device placement; Live comes first while
+ *  the panel shows the running server. */
+export function serverTabs(engine: "mlx" | "llamacpp", running: boolean): ServerTab[] {
+  const tabs: ServerTab[] = engine === "mlx"
+    ? ["basics", "runtime", "generation", "fit"]
+    : ["basics", "runtime", "generation", "placement", "fit"];
+  return running ? ["live", ...tabs] : tabs;
+}
+
+/** The tabs a card shows: a configuration's, with Live when it has live content; the running
+ *  card holds no configuration, so only Live. */
+export function panelTabs(card: TopCard, engine: "mlx" | "llamacpp", live: boolean): ServerTab[] {
+  if (card.kind !== "config") return ["live"];
+  return serverTabs(engine, live);
+}
+
+/** `tab` when the card has it, else its first tab. */
+export function shownTab(tabs: ServerTab[], tab: ServerTab): ServerTab {
+  return tabs.includes(tab) ? tab : tabs[0];
+}
+
 export interface TopCardViewProps {
   card: TopCard;
+  /** What a save changes: a saved setup (preset) or a model. */
+  kind: "model" | "preset";
   view: RowView;
   decision: LaunchCheck | null;
   canStart: boolean;
   format: "GGUF" | "MLX";
   badge: string | null;
-  options: ReactNode;
-  optionsOpen: boolean;
+  /** The configuration's fields, one tab each. */
+  fields: Record<Exclude<ServerTab, "live" | "fit">, ReactNode>;
+  /** The container's part of Fit check, below the refusals: measure text, restart preview, stop
+   *  reason, launch policy controls. */
+  fit?: ReactNode;
+  /** Live content: start progress, serving diagnostics, request observations. A configuration
+   *  card has a Live tab only when this is set. */
+  live?: ReactNode;
+  tab: ServerTab;
+  onTab(tab: ServerTab): void;
+  /** The ⋯ menu's items; no ⋯ without any. */
+  menu: MenuItem[];
   running: RunningServer | null;
   switchCheck: { headline: string } | null;
   stopping: string | null;
@@ -87,7 +130,8 @@ export interface TopCardViewProps {
   busy?: boolean;
   /** The framing of a refusal shown below the check line, as for a refused switch preview. */
   context?: string;
-  /** Shown inside the card below its check: progress, errors, confirmations, panels. */
+  /** Shown below the check line, above the tabs, whatever tab is open: errors, confirmations,
+   *  progress notes. */
   children?: ReactNode;
 }
 
@@ -212,7 +256,7 @@ function CheckState({ view, switchCheck, ifSwitch, refusalShown }: { view: RowVi
     const checking = switchCheck !== null || view.kind === "checking";
     const message = checking ? (switchCheck?.headline ?? view.text) || "checking fit…" : `Couldn't check: ${view.text}`;
     return (
-      <span tabIndex={0} title={message} className="min-w-0 overflow-x-auto whitespace-nowrap text-orange-300">
+      <span tabIndex={0} title={message} className="min-w-0 truncate text-orange-300">
         {checking && <span className="mr-1.5 inline-flex align-middle"><Spinner /></span>}{message}
       </span>
     );
@@ -268,24 +312,35 @@ function SaveSetup({ setupName, canSave, onSaveSetup }: { setupName: string | nu
   );
 }
 
-/** The chat controls of a running server: Open chat and Copy API key on llama.cpp, the chat
- *  client connection on MLX. */
-function ChatControls({ running, onCopyKey, busy }: { running: RunningServer; onCopyKey(): void; busy: boolean }) {
-  if (running.engine === "mlx") return <MlxChatConnection />;
-  const copies = running.owner !== "external";
+/** The header's chat buttons of a running llama.cpp server: Open chat, and Copy API key on a
+ *  server Ion manages. MLX's chat client connection shows below the header instead. */
+function ChatButtons({ running, onCopyKey, busy }: { running: RunningServer; onCopyKey(): void; busy: boolean }) {
+  if (running.engine === "mlx") return null;
   return (
-    <div className="space-y-1">
-      <div className="flex flex-wrap items-start gap-2">
-        <OpenChatButton endpoint={running.endpoint} engine={running.engine}
-          className="px-3 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
-        {copies && <button type="button" onClick={onCopyKey} disabled={busy} className={SECONDARY_BUTTON}>Copy API key</button>}
-      </div>
-      {copies && running.keyStatus && <p role="status" className="text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>}
+    <>
+      <OpenChatButton endpoint={running.endpoint} engine={running.engine}
+        className="px-3 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
+      {running.owner !== "external" && <button type="button" onClick={onCopyKey} disabled={busy} className={SECONDARY_BUTTON}>Copy API key</button>}
+    </>
+  );
+}
+
+/** The panel's tabs: each tab's content mounts when it first opens and stays mounted, hidden,
+ *  after that, so a field's draft survives a tab change and its reads happen on first open. */
+function PanelTabs({ tabs, active, onTab, content }: { tabs: ServerTab[]; active: ServerTab; onTab(tab: ServerTab): void; content(tab: ServerTab): ReactNode }) {
+  const opened = useRef(new Set<ServerTab>());
+  opened.current.add(active);
+  return (
+    <div className="min-h-0 flex-1 overflow-hidden">
+      <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id] }))} active={active} onChange={onTab}>
+        {tabs.filter((t) => opened.current.has(t)).map((t) => (
+          <div key={t} hidden={t !== active} data-tab={t} className="space-y-3 pt-3">{content(t)}</div>
+        ))}
+      </Tabs>
     </div>
   );
 }
 
-/** Home's top card, pure: the configuration Start will launch, or the running server. */
 /** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
  *  why an installed auto-start still launches the previous default. */
 export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element {
@@ -297,10 +352,15 @@ export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element
   );
 }
 
+/** Home's server panel, pure: the configuration Start will launch, or the running server, with
+ *  its fields, Fit check and Live content in tabs. */
 export function TopCardView(props: TopCardViewProps): JSX.Element {
-  const { card, view, decision, canStart, format, badge, options, optionsOpen, running, switchCheck, stopping, previous,
+  const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onSaveSetup, onCopyKey, onClearSelection, onMeasure,
     canSave = true, busy = false, context, children } = props;
+  const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
+  const active = shownTab(tabs, tab);
+  const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
 
   if (card.kind === "empty") {
     return (
@@ -317,9 +377,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     // Ion's own server is Running only once it is ready; while it loads or stops, the header says so
     // and Open chat waits.
     const phase = running?.phase ?? "ready";
+    const ready = running !== null && phase === "ready";
     return (
-      <section aria-label="Running server" className="rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-4 space-y-3">
-        <div className="flex items-start justify-between gap-4">
+      <section aria-label="Running server" className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-4">
+        <div className="flex shrink-0 items-start justify-between gap-4">
           <div className="min-w-0">
             {phase === "starting" || phase === "stopping" ? (
               <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-orange-400 font-semibold">
@@ -341,29 +402,51 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
             )}
             <div className="text-[11px] text-zinc-500 mt-0.5">{OWNER_TEXT[owner]}</div>
           </div>
-          {owner !== "external" && (
-            <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
-          )}
+          <div className="flex shrink-0 flex-wrap items-start justify-end gap-2">
+            {ready && <ChatButtons running={running} onCopyKey={onCopyKey} busy={busy} />}
+            {owner !== "external" && (
+              <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
+            )}
+            {actionMenu}
+          </div>
         </div>
-        {running && phase === "ready" && <ChatControls running={running} onCopyKey={onCopyKey} busy={busy} />}
-        {children}
+        {ready && running.owner !== "external" && running.keyStatus && (
+          <p role="status" className="shrink-0 text-[11px] text-zinc-400">{KEY_TEXT[running.keyStatus.status]}</p>
+        )}
+        {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
+        {children && <div className="shrink-0 space-y-3">{children}</div>}
+        <PanelTabs tabs={tabs} active={active} onTab={onTab} content={() => live} />
       </section>
     );
   }
 
   const ifSwitch = running?.owner === "managed" || running?.owner === "sign_in";
   const refusalShown = decision?.outcome === "refuse" && !decision.transient && view.kind !== "setup" && view.kind !== "not_measured";
-  const startLabel = stopping ? "Switching…" : switchCheck || view.kind === "checking" ? "Checking…" : "Start server";
+  const startLabel = stopping ? "Switching…" : switchCheck || view.kind === "checking" ? "Checking…" : ifSwitch ? "Switch to this" : "Start server";
   const startDisabled = !canStart || stopping !== null || switchCheck !== null || busy;
   const showsRecheck = switchCheck === null && (view.pending || (view.kind !== "checking" && view.kind !== "no_info"));
   const recheckLabel = view.pending ? "Checking again…" : view.kind === "cant_check" ? "Try again" : "Check again";
   const notes = admittedNotes(view, decision, switchCheck);
-  const optionsSummary = format === "MLX" ? "Options (extra arguments, host and port)" : "Options (context, GPU layers, threads, extra arguments, host and port)";
+  const name = kind === "preset" && card.setupName !== null ? card.setupName : fileName(card.config.model_path);
+  // The refusal panels sit in Fit check; on another tab the fit line carries the refusal's text.
+  const panelsShown = active === "fit" && (refusalShown || lastStartRefusal !== null);
+  const fitContent = (
+    <>
+      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
+      {lastStartRefusal && (
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
+          <DecisionPanel decision={lastStartRefusal} onAction={refusalShown ? undefined : onAction} busy={busy} />
+        </div>
+      )}
+      {fit}
+    </>
+  );
 
   return (
-    <section aria-label="Top card" className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 space-y-3">
+    <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-4">
       {running && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-2 text-xs">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-2 text-xs">
           <span className="text-cyan-300 min-w-0 truncate">{`Running: ${running.model} · ${running.endpoint}`}</span>
           <div className="flex items-center gap-3">
             <button type="button" onClick={onClearSelection} className={LINK_BUTTON}>Back to the running server</button>
@@ -373,33 +456,36 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           </div>
         </div>
       )}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex shrink-0 items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[10px] uppercase tracking-wider text-zinc-500">{card.label}</div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-sm font-semibold truncate" title={card.config.model_path}>{fileName(card.config.model_path)}</span>
+          <div className="flex items-center gap-2 text-[10px] tracking-wider text-zinc-500">
+            <span>{kind === "preset" ? "PRESET" : "MODEL"}</span>
+            <span className="rounded bg-zinc-800 px-1.5 text-zinc-400">{card.label}</span>
+            {badge !== null && <span data-badge className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badge}</span>}
+          </div>
+          <div className="flex min-w-0 items-center gap-2 mt-0.5">
+            <span className="text-sm font-semibold truncate" title={card.config.model_path}>{name}</span>
+            {kind === "preset" && <span className="min-w-0 truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
             <span className="px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
           </div>
-          {(card.setupName !== null || badge !== null) && (
-            <div className="text-xs text-zinc-300 mt-0.5">
-              {card.setupName}
-              {badge !== null && <span data-badge className="ml-2 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badge}</span>}
-            </div>
-          )}
         </div>
-        <div className="shrink-0">
-          {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
-            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
-              Measure this model
-            </button>
-          ) : (
-            <button type="button" onClick={onStart} disabled={startDisabled}
-              className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
-          )}
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
+              <button type="button" onClick={() => onMeasure?.()} className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
+                Measure this model
+              </button>
+            ) : (
+              <button type="button" onClick={onStart} disabled={startDisabled}
+                className="px-4 py-2 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
+            )}
+            {actionMenu}
+          </div>
+          <SaveSetup setupName={setupId(card.rowId) !== null ? card.setupName : null} canSave={canSave && !busy} onSaveSetup={onSaveSetup} />
         </div>
       </div>
-      <div className={`flex gap-x-3 gap-y-1 text-xs ${switchCheck || view.kind === "cant_check" || view.kind === "checking" ? "items-start" : "flex-wrap items-center"}`}>
-        <CheckState view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={refusalShown || lastStartRefusal !== null} />
+      <div className={`flex shrink-0 gap-x-3 gap-y-1 text-xs ${switchCheck || view.kind === "cant_check" || view.kind === "checking" ? "items-start" : "flex-wrap items-center"}`}>
+        <CheckState view={view} switchCheck={switchCheck} ifSwitch={ifSwitch} refusalShown={panelsShown} />
         {showsRecheck && (
           <button type="button" onClick={onRecheck} disabled={view.pending} className={`${LINK_BUTTON} shrink-0 whitespace-nowrap`}>{recheckLabel}</button>
         )}
@@ -408,32 +494,22 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500">{`Checked ${clockTime(view.checkedAt)}`}</span>
         )}
       </div>
-      {view.kind === "tight" && view.text && switchCheck === null && <p className="text-xs text-zinc-400">{view.text}</p>}
+      {view.kind === "tight" && view.text && switchCheck === null && <p className="shrink-0 text-xs text-zinc-400">{view.text}</p>}
       {notes.length > 0 && (
-        <ul data-admitted className="space-y-0.5 text-xs text-zinc-400">
+        <ul data-admitted className="shrink-0 space-y-0.5 text-xs text-zinc-400">
           {notes.map((text, i) => <li key={i}>{text}</li>)}
         </ul>
       )}
-      {refusalShown && decision && <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} />}
-      {lastStartRefusal && (
-        <div>
-          <div className="text-[10px] uppercase tracking-wider text-zinc-400 mb-1">{LAST_START_REFUSED}</div>
-          <DecisionPanel decision={lastStartRefusal} onAction={refusalShown ? undefined : onAction} busy={busy} />
-        </div>
-      )}
-      {stopping && <p role="status" className="text-xs text-orange-300">{stopping}</p>}
+      {stopping && <p role="status" className="shrink-0 text-xs text-orange-300">{stopping}</p>}
       {previous && (
-        <div className="space-y-2">
+        <div className="shrink-0 space-y-2">
           {previousDecision && <DecisionPanel decision={previousDecision} context={PREVIOUS_CONTEXT} />}
           <button type="button" onClick={onStartPrevious} disabled={busy} className={SECONDARY_BUTTON}>Start the previous configuration</button>
         </div>
       )}
-      {children}
-      <details open={optionsOpen} className="border-t border-zinc-800/60 pt-3">
-        <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-300">{optionsSummary}</summary>
-        <div className="pt-3">{options}</div>
-      </details>
-      <SaveSetup setupName={setupId(card.rowId) !== null ? card.setupName : null} canSave={canSave && !busy} onSaveSetup={onSaveSetup} />
+      {children && <div className="shrink-0 space-y-3">{children}</div>}
+      <PanelTabs tabs={tabs} active={active} onTab={onTab}
+        content={(t) => (t === "fit" ? fitContent : t === "live" ? live : fields[t])} />
     </section>
   );
 }
@@ -471,12 +547,15 @@ export function TopCardContainer(props: {
   onSaved(): void;
   onClearSelection(): void;
   onServersChanged(): void;
-  /** Opens Options, as a setup row's Edit does. */
-  optionsOpen?: boolean;
+  /** The open tab, which Home keeps per selection; without it, the card keeps its own. */
+  tab?: ServerTab;
+  onTab?(tab: ServerTab): void;
+  /** The header's ⋯ menu items; none hides the menu. */
+  menu?: MenuItem[];
   /** The launch-scope controls, when the caller has listed them already; else the card lists them. */
   groups?: ControlGroup[];
 }): JSX.Element {
-  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, optionsOpen = false, groups: givenGroups } = props;
+  const { card, queue, signIn, signInConfig, onConfigChange, onSaved, onClearSelection, onServersChanged, menu = [], groups: givenGroups } = props;
   const server = useAppStore((s) => s.server);
   const status = useAppStore((s) => s.serverStatus);
   const platform = useAppStore((s) => s.platform);
@@ -991,7 +1070,36 @@ export function TopCardContainer(props: {
   const checkedPreset = check?.launch?.preset;
   const sourcePending = editPending || unanswered || hasInvalid || pending || answer?.revision !== revision;
   const presetSelected = current?.preset_id != null;
-  const options = current === null ? null : (
+
+  // The open tab: Home's, else the card's own; one the card lacks shows its first tab.
+  const [ownTab, setOwnTab] = useState<ServerTab>(card.kind === "running" ? "live" : "basics");
+  const requestedTab = props.tab ?? ownTab;
+  const onTab = props.onTab ?? setOwnTab;
+  const requestsShown = owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready";
+  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
+  const progress = stage !== null && stage !== "ready" ? <StartProgress stage={stage} /> : null;
+  // Live: on the running card, its start progress, serving diagnostics and request values; on a
+  // configuration card, the running server's request values while Ion's own server runs.
+  const live = card.kind === "running" ? (
+    <>
+      {progress}
+      {owner === "managed" && <ServingDiagnostics />}
+      {requestsShown && <RequestObservations serverId={server.id} />}
+    </>
+  ) : requestsShown ? <RequestObservations serverId={server.id} /> : null;
+  const tab = shownTab(panelTabs(card, engine, live !== null), requestedTab);
+  // The fields' rows, the advanced groups and placement, reset per row, paths and engine as one
+  // panel; the engine's supported options are read once, when a tab that needs them first opens.
+  const panelKey = JSON.stringify([rowId ?? card.kind, pathsRevision, engine]);
+  const [advancedFor, setAdvancedFor] = useState<string | null>(null);
+  if (current !== null && (tab === "runtime" || tab === "generation" || tab === "placement") && advancedFor !== panelKey) setAdvancedFor(panelKey);
+  const advancedProps = {
+    value: current?.advanced, onChange: (advanced: AdvancedOptions | null) => editConfig({ advanced }),
+    onValidity: reportValidity, disabled: locked, preset: checkedPreset, sourcePending, presetSelected,
+  };
+  const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
+
+  const basics = current === null ? null : (
     <div className="space-y-4">
       {canSetDefault && (
         <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving} className={SECONDARY_BUTTON}>
@@ -1025,33 +1133,56 @@ export function TopCardContainer(props: {
           marks={marks} hints={hints} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
       )}
       {isMlx && <MlxOptionsFields options={current} onChange={editConfig} onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />}
-      {(isLlama || isMlx) && (
-        <AdvancedOptionsFields key={JSON.stringify([rowId, pathsRevision, engine])}
-          value={current.advanced} onChange={(advanced) => editConfig({ advanced })}
-          onValidity={reportValidity} disabled={locked} preset={checkedPreset} sourcePending={sourcePending} presetSelected={presetSelected} />
-      )}
-      <p className="text-[11px] text-zinc-500">Override sources describe the values in this form. Extra arguments can change the effective settings.</p>
-      <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
-        onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
     </div>
   );
+  const advancedShown = current !== null && (isLlama || isMlx);
+  const fields = {
+    basics,
+    runtime: advancedShown ? <RuntimeFields {...advancedProps} advanced={advanced} placement={false} /> : null,
+    generation: advancedShown ? <GenerationFields {...advancedProps} advanced={advanced} /> : null,
+    placement: advancedShown ? <PlacementGroupFields {...advancedProps} advanced={advanced} /> : null,
+  };
 
-  const stage = startStage(server.phase, request, replacedId.current !== null && replacedId.current === server.id);
   const model = current ? models.find((m) => m.path === current.model_path) : undefined;
   const exitShown = exit !== null && exit.id === server.id && server.phase === "stopped" ? exit.view : null;
   const shownError = [error ?? server.stop_error, exitError && `Server exit details unavailable. ${exitError}`]
     .filter(Boolean).join(" ");
 
+  const fit = (
+    <>
+      {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
+      {view.kind === "no_info" && card.kind === "config" && model?.context_length != null && (
+        <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
+      )}
+      {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
+      {/* From the store, so a launch policy's stop stays shown after a reload or a page change. */}
+      {server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
+      {current !== null && (
+        <>
+          <ExtensionControlsView groups={groups} values={current.extensions} onChange={(extensions) => editConfig({ extensions })}
+            onValidity={reportValidity} disabled={locked} marks={marks} tone={tone} />
+          <p className="text-[11px] text-zinc-500">Override sources describe the values in this form. Extra arguments can change the effective settings.</p>
+        </>
+      )}
+    </>
+  );
+
   return (
     <TopCardView
+      key={panelKey}
       card={card}
+      kind={rowId !== null && setupId(rowId) !== null ? "preset" : "model"}
       view={view}
       decision={decision}
       canStart={startable}
       format={engine === "mlx" ? "MLX" : "GGUF"}
       badge={current ? badgeLabel(groups, current.extensions) : null}
-      options={options}
-      optionsOpen={optionsOpen}
+      fields={fields}
+      fit={fit}
+      live={live}
+      tab={tab}
+      onTab={onTab}
+      menu={menu}
       running={running}
       switchCheck={switchCheck}
       stopping={stopping}
@@ -1066,12 +1197,16 @@ export function TopCardContainer(props: {
       onSaveSetup={(name) => void handleSave(name)}
       onCopyKey={() => void handleCopyKey()}
       onClearSelection={onClearSelection}
-      onMeasure={() => setMeasureOpen((open) => !open)}
+      onMeasure={() => {
+        // The measure text sits in Fit check: opening it shows that tab.
+        if (!measureOpen) onTab("fit");
+        setMeasureOpen((open) => !open);
+      }}
       canSave={!hasInvalid && !pathsBusy && currentConfirmation === null && !!current?.model_path && !gate.blocksSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
     >
-      {stage !== null && stage !== "ready" && <StartProgress stage={stage} />}
+      {card.kind !== "running" && progress}
       {stopNote && <p role="status" className="text-xs text-orange-300">{stopNote}</p>}
       {defaultNote && <DefaultSavedNote note={defaultNote.note} />}
       {shownError && <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">{shownError}</div>}
@@ -1081,8 +1216,6 @@ export function TopCardContainer(props: {
         </div>
       )}
       {exitShown?.kind === "stopped" && <p className="text-xs text-zinc-400">Stopped.</p>}
-      {/* From the store, so a launch policy's stop stays shown after a reload or a page change. */}
-      {server.phase === "stopped" && server.stop_reason && <StopReasonPanel reason={server.stop_reason} />}
       {currentConfirmation && (
         <BindConfirmation host={currentConfirmation.config.host} port={currentConfirmation.config.port}
           action={currentConfirmation.action === "save" ? "save" : "start"} busy={serverBusy || saving}
@@ -1093,13 +1226,6 @@ export function TopCardContainer(props: {
           }}
           onCancel={() => setConfirmation(null)} />
       )}
-      {view.kind === "not_measured" && measureOpen && <MeasurePanel text={view.text} />}
-      {view.kind === "no_info" && card.kind === "config" && model?.context_length != null && (
-        <p className="text-xs text-zinc-400">{`Model context: ${tokens(model.context_length)} tokens`}</p>
-      )}
-      {card.kind === "config" && target === "managed" && <RestartPreview check={check} running={server.launch} />}
-      {card.kind === "running" && owner === "managed" && <ServingDiagnostics />}
-      {owner === "managed" && server.launch?.engine === "llamacpp" && server.phase === "ready" && <RequestObservations serverId={server.id} />}
     </TopCardView>
   );
 }

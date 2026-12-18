@@ -61,10 +61,42 @@ const base = { outcome: "admit", transient: false, blocks_save: false, headline:
 const cfg = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null, extensions: {} };
 const card = { kind: "config", rowId: "setup:p1", config: cfg, label: "Last used", setupName: "Long context" };
 const view = (kind, extra = {}) => ({ kind, text: "", context: 32768, rechecking: false, pending: false, checkedAt: null, ...extra });
-const props = (extra = {}) => ({ card, view: view("fits"), decision: null, canStart: true, format: "GGUF", badge: null, options: createElement("div", null, "OPTIONS"), optionsOpen: false, running: null, switchCheck: null, stopping: null, previous: null,
+const fields = { basics: createElement("div", null, "BASICS"), runtime: createElement("div", null, "RUNTIME"), generation: createElement("div", null, "GENERATION"), placement: createElement("div", null, "PLACEMENT") };
+const props = (extra = {}) => ({ card, kind: "preset", view: view("fits"), decision: null, canStart: true, format: "GGUF", badge: null, fields, tab: "basics", onTab() {}, menu: [], running: null, switchCheck: null, stopping: null, previous: null,
   onStart() {}, onStop() {}, onRecheck() {}, onAction() {}, onStartPrevious() {}, onSaveSetup() {}, onCopyKey() {}, onClearSelection() {}, ...extra });
 const html = (extra) => renderToStaticMarkup(createElement(TopCardView, props(extra)));
-const startButton = (markup) => markup.match(/<button[^>]*>(?:Start server|Checking…|Switching…)<\/button>/)?.[0] ?? null;
+const startButton = (markup) => markup.match(/<button[^>]*>(?:Start server|Switch to this|Checking…|Switching…)<\/button>/)?.[0] ?? null;
+// The server panel: a kind label, the fit line, then tabs; Live only while the panel shows the running server.
+const { serverTabs } = await load("src/components/home/TopCard.tsx");
+assert.deepEqual(serverTabs("llamacpp", false), ["basics", "runtime", "generation", "placement", "fit"]);
+assert.deepEqual(serverTabs("llamacpp", true), ["live", "basics", "runtime", "generation", "placement", "fit"]);
+assert.deepEqual(serverTabs("mlx", false), ["basics", "runtime", "generation", "fit"]);
+assert.equal(serverTabs("mlx", true)[0], "live");
+assert.match(html(), /role="tablist"/);
+assert.match(html(), />Basics<[\s\S]*>Runtime<[\s\S]*>Generation<[\s\S]*>Placement<[\s\S]*>Fit check</);
+assert.doesNotMatch(html({ format: "MLX" }), />Placement</, "MLX has no placement tab");
+assert.match(html(), />PRESET</, "a setup row's panel says PRESET");
+const modelCard = { ...card, rowId: "model:/m/a.gguf", setupName: null };
+assert.match(html({ card: modelCard, kind: "model" }), />MODEL</, "a model row's panel says MODEL");
+assert.doesNotMatch(html({ card: modelCard, kind: "model" }), />PRESET</);
+assert.doesNotMatch(html(), /<details/, "no collapsible sections");
+assert.match(html(), /BASICS/);
+assert.doesNotMatch(html(), /RUNTIME|GENERATION|PLACEMENT/, "a tab's content mounts when it first opens");
+assert.match(html({ tab: "runtime" }), /RUNTIME/);
+assert.match(html({ tab: "placement", format: "MLX" }), /BASICS/, "a tab the engine lacks shows the first tab");
+assert.doesNotMatch(html(), /aria-haspopup="menu"/, "no ⋯ menu without items");
+assert.match(html({ menu: [{ id: "rename", label: "Rename", onSelect() {} }] }), /aria-haspopup="menu"/);
+// the header's actions: Open chat, Copy API key and Stop on the running server; Switch to this on another row while it runs
+const managed = { owner: "managed", model: "a.gguf", endpoint: "127.0.0.1:8080", context: 16384, engine: "llamacpp", keyStatus: null, phase: "ready" };
+const runningPanel = html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed, tab: "live" });
+assert.match(runningPanel, /Open chat[\s\S]*Copy API key[\s\S]*<button[^>]*>Stop<\/button>/);
+assert.match(runningPanel, />Live</);
+assert.match(html({ card: { kind: "running", owner: "managed", rowId: "setup:p1" }, running: managed, tab: "basics" }), /aria-selected="true"[^>]*>Live</, "the running card has no fields: Live shows");
+assert.match(html({ running: managed }), /<button[^>]*>Switch to this<\/button>/);
+assert.doesNotMatch(html({ running: managed }), /Start server/);
+const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
+assert.doesNotMatch(external, />Stop<|Copy API key/, "a server Ion does not manage has no Stop and no Copy");
+assert.doesNotMatch(read("../src/components/home/TopCard.tsx"), /overflow-(?:y-|x-)?(?:auto|scroll)/, "the server panel never scrolls");
 const disabled = / disabled=""/;
 assert.match(html(), /Fits · context 32,768/);
 assert.doesNotMatch(startButton(html()), disabled);
@@ -91,7 +123,8 @@ assert.match(html({ view: view("cant_check", { text: "Still checking." }), canSt
 assert.deepEqual([cardGate(view("fits"), true, true).view.kind, cardGate(view("fits"), true, true).canStart], ["checking", false]);
 assert.deepEqual(cardGate(view("fits"), true, false), { view: view("fits"), canStart: true });
 const refusal = { ...base, outcome: "refuse", headline: "Needs more memory.", actions: [{ label: "Use 8,192 tokens and recheck", patch: [{ field: "ctx_size", value: 8192 }] }] };
-assert.match(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), /<button[^>]*>Use 8,192 tokens and recheck<\/button>/, "a refusal's actions are buttons");
+assert.match(html({ view: view("doesnt_fit"), decision: refusal, canStart: false, tab: "fit" }), /<button[^>]*>Use 8,192 tokens and recheck<\/button>/, "a refusal's actions are buttons");
+assert.match(html({ view: view("doesnt_fit", { text: "Needs more memory." }), decision: refusal, canStart: false }), /✕ Doesn(?:'|&#x27;)t fit: Needs more memory\./, "off Fit check, the fit line carries the refusal's text");
 assert.match(html({ view: view("fits", { pending: true }) }), /Checking again…/);
 assert.match(html({ view: view("fits", { checkedAt: Date.UTC(2026, 10, 25, 12, 0, 5) }) }), /Checked \d\d:\d\d:\d\d/);
 assert.match(html({ badge: "Bold" }), /<span data-badge[^>]*>Bold<\/span>/);
@@ -114,7 +147,7 @@ assert.match(html({ running: { ...running, owner: "sign_in" }, stopping: "Stoppi
 assert.match(startButton(html({ running: { ...running, owner: "sign_in" }, stopping: "Stopping the sign-in server…" })), / disabled=""[^>]*>Switching…/);
 // a refused switch preview says that it concerns a restart; a plain refusal carries no such label
 const { RESTART_CONTEXT } = await load("src/components/DecisionPanel.tsx");
-assert.match(html({ running, view: view("doesnt_fit"), decision: refusal, canStart: false, context: RESTART_CONTEXT }), new RegExp(`${RESTART_CONTEXT}[\\s\\S]*Needs more memory\\.`));
+assert.match(html({ running, view: view("doesnt_fit"), decision: refusal, canStart: false, context: RESTART_CONTEXT, tab: "fit" }), new RegExp(`${RESTART_CONTEXT}[\\s\\S]*Needs more memory\\.`));
 assert.doesNotMatch(html({ view: view("doesnt_fit"), decision: refusal, canStart: false }), new RegExp(RESTART_CONTEXT));
 const signInCard = { kind: "running", owner: "sign_in", rowId: "setup:p1" };
 const signInRunning = { ...running, owner: "sign_in", context: null };
@@ -153,10 +186,10 @@ assert.throws(() => chatUrl("127.0.0.1:8080/x"));
 assert.match(read("../src/components/OpenChatButton.tsx"), /api\.openExternalUrl\(chatUrl\(endpoint\)\)/, "Open chat opens chatUrl's output");
 assert.match(html({ card: runningCard, running: { ...running, keyStatus: { status: "own_key" } } }), /passes its own API key option/);
 assert.match(html({ previous: cfg, view: view("doesnt_fit"), decision: refusal, canStart: false }), /Start the previous configuration/);
-// neutral marks for an admitted decision, with Options open
+// neutral marks for an admitted decision, on Basics
 const options = { ctx_size: null, n_gpu_layers: null, threads: null, extra_args: null };
 const marked = createElement(LlamaOptionsFields, { options, onChange() {}, onValidity() {}, note: "", marks: { ctx_size: "Chosen automatically: 32,768 tokens fit." }, hints: {}, tone: "note" });
-const open = html({ optionsOpen: true, options: marked, decision: { ...base, findings: [{ field: "ctx_size", value: "32768", provenance: null, limit: null, text: "Chosen automatically: 32,768 tokens fit." }] } });
+const open = html({ fields: { ...fields, basics: marked }, decision: { ...base, findings: [{ field: "ctx_size", value: "32768", provenance: null, limit: null, text: "Chosen automatically: 32,768 tokens fit." }] } });
 assert.match(open, /Chosen automatically: 32,768 tokens fit\./);
 assert.doesNotMatch(open, /rose-/);
 assert.doesNotMatch(open, /aria-invalid="true"/);
@@ -244,12 +277,12 @@ assert.deepEqual(withStartRefusal(view("fits"), true, null, { checksLaunches: tr
 assert.equal(withStartRefusal(view("fits"), true, startRefusal, { checksLaunches: false, revision: "r1", now: 7 }).view.kind, "doesnt_fit", "free Ion too");
 // a kept Start refusal shows under its neutral heading, with its actions unless the card's own refusal shows them
 const { LAST_START_REFUSED, admittedNotes } = await load("src/components/home/TopCard.tsx");
-const keptHtml = html({ lastStartRefusal: refusal });
+const keptHtml = html({ lastStartRefusal: refusal, tab: "fit" });
 assert.match(keptHtml, new RegExp(`<div class="[^"]*text-zinc-400[^"]*">${LAST_START_REFUSED}</div>[\\s\\S]*Needs more memory\\.`));
 assert.match(keptHtml, /<button[^>]*>Use 8,192 tokens and recheck<\/button>/);
-assert.equal(html({ view: view("doesnt_fit"), decision: refusal, canStart: false, lastStartRefusal: refusal }).match(/Use 8,192 tokens and recheck/g).length, 1, "one set of actions");
-assert.doesNotMatch(html(), new RegExp(LAST_START_REFUSED));
-assert.match(html({ view: view("doesnt_fit", { text: "Needs more memory." }), canStart: false, lastStartRefusal: refusal }), /✕ Doesn(?:'|&#x27;)t fit</, "the check line does not repeat the panel's text");
+assert.equal(html({ view: view("doesnt_fit"), decision: refusal, canStart: false, lastStartRefusal: refusal, tab: "fit" }).match(/Use 8,192 tokens and recheck/g).length, 1, "one set of actions");
+assert.doesNotMatch(html({ tab: "fit" }), new RegExp(LAST_START_REFUSED));
+assert.match(html({ view: view("doesnt_fit", { text: "Needs more memory." }), canStart: false, lastStartRefusal: refusal, tab: "fit" }), /✕ Doesn(?:'|&#x27;)t fit</, "the check line does not repeat the panel's text");
 // "Chosen automatically": under an admitted answer's check line, each applied proposal with its reason and each finding
 // no Options field shows, in neutral styling
 const proposal = { extension_id: "example.advisor", option: "--ctx-size", values: ["8192"], reason: "fits the example budget", replaces: [], field: "ctx_size" };
@@ -328,7 +361,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const q = queue("r1", "r1");
   setStore({ presets: [{ id: "p1" }], defaultPresetId: null, pathsBusy: false });
   const findAction = (extra) => pressWith(q, { onSaved: () => calls.push("reload"), ...extra })
-    .options.props.children.find((child) => child?.props?.children === "Set as auto-start default");
+    .fields.basics.props.children.find((child) => child?.props?.children === "Set as auto-start default");
   const action = findAction();
   assert.ok(action);
   assert.equal(action.props.disabled, false);
@@ -351,6 +384,10 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   assert.equal(findAction(), undefined);
   resetStore();
 }
+// Measure this model opens its text in Fit check
+{ resetStore(); const tabs = [];
+  pressWith(queue("r1", "r1"), { onTab: (t) => tabs.push(t) }).onMeasure();
+  assert.deepEqual(tabs, ["fit"]); }
 // a Start holds the queue first and makes its own Start only once the check in flight has returned
 { resetStore(); const steps = []; let release = null;
   const q = { ...queue("r1", "r1"), hold: (on) => steps.push(["hold", on]), recheck: (id) => steps.push(["recheck", id]),
@@ -402,18 +439,18 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const kept = cardStore.getState().startOutcome.refusal;
   assert.deepEqual([kept.fromStart, kept.after, kept.decision.headline], [true, 1, "Needs more memory."]);
   setStore({ startOutcome: cardStore.getState().startOutcome });
-  const refusedMarkup = renderToStaticMarkup(createElement(Container, cardProps(q)));
+  const refusedMarkup = renderToStaticMarkup(createElement(Container, cardProps(q, { tab: "fit" })));
   assert.doesNotMatch(refusedMarkup, /Fits/, "the kept admit no longer shows");
   assert.match(startButton(refusedMarkup), disabled);
   assert.match(refusedMarkup, new RegExp(`${LAST_START_REFUSED}[\\s\\S]*Needs more memory\\.`));
   assert.equal(refusedMarkup.match(/Needs more memory\./g).length, 1, "shown once, not also as the card's check");
   const newer = { ...q, answer: (id) => (id === "top" ? { check: base, error: null, revision: "r1", transientSince: null, checkedAt: 9 } : null) };
-  const newerMarkup = renderToStaticMarkup(createElement(Container, cardProps(newer)));
+  const newerMarkup = renderToStaticMarkup(createElement(Container, cardProps(newer, { tab: "fit" })));
   assert.doesNotMatch(newerMarkup, /✕ Doesn/, "the check line follows the newer answer (free Ion here: no fit line)");
   assert.doesNotMatch(startButton(newerMarkup), disabled, "and so does Start");
   assert.match(newerMarkup, new RegExp(`${LAST_START_REFUSED}[\\s\\S]*Needs more memory\\.`), "the refusal stays until the user acts");
   assert.match(newerMarkup, new RegExp(`text-zinc-400[^"]*">${LAST_START_REFUSED}<`), "under a neutral heading");
-  const otherConfig = renderToStaticMarkup(createElement(Container, cardProps(newer, { card: { ...card, config: { ...cfg, port: 9090 } } })));
+  const otherConfig = renderToStaticMarkup(createElement(Container, cardProps(newer, { tab: "fit", card: { ...card, config: { ...cfg, port: 9090 } } })));
   assert.doesNotMatch(otherConfig, /Needs more memory/, "only on the configuration it refused");
   // an Options edit is the user acting: it clears the kept refusal
   assert.match(cardSource, /const next = \{ \.\.\.base, \.\.\.patch \};\s*\/\/[^\n]*\s*if \(useAppStore\.getState\(\)\.startOutcome\.refusal !== null\) patchOutcome\(\{ refusal: null \}\);/);
@@ -461,6 +498,10 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const homeSource = read("../src/pages/Home.tsx");
   assert.match(homeSource, /const onSelect = \(id: string\) => \{\s*selectRowOutcome\(id\);/);
   assert.match(homeSource, /const onClearSelection = \(\) => \{\s*selectRowOutcome\("running"\);/);
+  // the server panel's tab is kept per card: a new card opens on Basics, the running server on Live; Edit opens Basics
+  assert.match(homeSource, /const tab: ServerTab = panelTab\?\.panel === panel \? panelTab\.tab : card\.kind === "running" \? "live" : "basics";/);
+  assert.match(homeSource, /const onEdit = \(id: string\) => \{[^}]*setPanelTab\(\{ panel: `config:\$\{id\}`, tab: "basics" \}\);/);
+  assert.match(homeSource, /<TopCardContainer[\s\S]*?tab=\{tab\}[\s\S]*?onTab=\{\(next\) => setPanelTab\(\{ panel, tab: next \}\)\}[\s\S]*?menu=\{\[\]\}/);
   // the offer a refused switch leaves names the Start's row, so selecting that row again keeps it
   const offerOnly = { ...noOutcome, rowId: "setup:p1", previous: { config: cfg, presetId: null, decision: null } };
   assert.equal(outcomeAfterSelect(offerOnly, "setup:p1"), offerOnly);

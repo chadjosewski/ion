@@ -74,17 +74,30 @@ export type AdvancedFieldsProps = Props;
 type Details = Awaited<ReturnType<typeof api.getAdvancedDetails>>;
 
 const generationKeys = new Set<Key>(groups.find(group => group.title === "Generation")!.fields.map(field => field.key));
-/** Whether `key` belongs to the shown group; with no group, to either. */
-const inGroup = (title: string | null, key: Key) => title === null || generationKeys.has(key) === (title === "Generation");
+const placementKeys = new Set<Key>(["devices", "tensor_split", "main_gpu"]);
+/** Whether `key` belongs to the shown group; with no group, to any. Runtime includes placement. */
+const inGroup = (title: string | null, key: Key) => title === null
+  || (title === "Generation" ? generationKeys.has(key) : title === "Placement" ? placementKeys.has(key) : !generationKeys.has(key));
 
-/** The engine's supported options and their metadata, read when the fields appear. */
-function useAdvanced({ value, onChange, onValidity }: Props) {
+/** The engine's supported options and their metadata, read once `enabled` (by default when the
+ *  fields appear), and read again, with resets forgotten, when `reload` changes. One state can
+ *  serve the Runtime, Generation and Placement fields together, so they share one read. */
+export function useAdvanced({ value, onChange, onValidity }: Props, { enabled = true, reload = "" }: { enabled?: boolean; reload?: string } = {}) {
   const [resetCounts, setResetCounts] = useState<Partial<Record<Key, number>>>({});
   const [capabilities, setCapabilities] = useState<AdvancedCapabilities | null>(null);
   const [details, setDetails] = useState<Details>({});
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState(reload);
+  if (loaded !== reload) {
+    setLoaded(reload);
+    setResetCounts({});
+    setCapabilities(null);
+    setDetails({});
+    setError(false);
+  }
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     setError(false);
     Promise.all([api.getAdvancedCapabilities(), api.getAdvancedDetails()]).then(([fields, metadata]) => {
@@ -96,7 +109,7 @@ function useAdvanced({ value, onChange, onValidity }: Props) {
       if (active) setError(true);
     });
     return () => { active = false; };
-  }, [attempt]);
+  }, [attempt, enabled, reload]);
 
   function change(key: Key, next: string | number | boolean | string[] | number[] | null) {
     const fields = { ...value };
@@ -114,6 +127,16 @@ function useAdvanced({ value, onChange, onValidity }: Props) {
   return { capabilities, details, error, retry: () => setAttempt(n => n + 1), resetCounts, change, reset };
 }
 type Advanced = ReturnType<typeof useAdvanced>;
+export type AdvancedState = Advanced;
+
+/** A state the caller shares between field groups; without one, the fields read their own. */
+type Shared = { advanced?: AdvancedState };
+
+/** The shared state, or the fields' own, which reads only when no state is shared. */
+function useShared(shared: AdvancedState | undefined, props: Props): AdvancedState {
+  const own = useAdvanced(props, { enabled: shared === undefined });
+  return shared ?? own;
+}
 
 /** What blocks the fields: options this engine cannot use, a failed read, or the read in flight. */
 function Status({ advanced, title, props }: { advanced: Advanced; title: string | null; props: Props }): JSX.Element {
@@ -261,29 +284,46 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
   );
 }
 
-/** The Runtime group, with device placement. */
-export function RuntimeFields(props: AdvancedFieldsProps): JSX.Element {
-  const advanced = useAdvanced(props);
-  return <RuntimeBody advanced={advanced} props={props} />;
+/** The Runtime group, with device placement unless `placement` is false (a panel that shows
+ *  placement on its own). */
+export function RuntimeFields({ advanced: shared, placement = true, ...props }: AdvancedFieldsProps & Shared & { placement?: boolean }): JSX.Element {
+  const advanced = useShared(shared, props);
+  return <RuntimeBody advanced={advanced} props={props} placement={placement} />;
 }
 
-function RuntimeBody({ advanced, props, status = true }: { advanced: Advanced; props: Props; status?: boolean }): JSX.Element {
-  const { value, onChange, onValidity, disabled, preset, sourcePending, presetSelected } = props;
+function RuntimeBody({ advanced, props, status = true, placement = true }: { advanced: Advanced; props: Props; status?: boolean; placement?: boolean }): JSX.Element {
   return (
     <div className="space-y-3">
       {status && <Status advanced={advanced} title="Runtime" props={props} />}
       <Group title="Runtime" advanced={advanced} props={props} />
-      {advanced.capabilities && (
-        <PlacementFields value={value} onChange={onChange} onValidity={onValidity} disabled={disabled}
-          capabilities={advanced.capabilities} details={advanced.details} preset={preset} sourcePending={sourcePending} presetSelected={presetSelected} />
-      )}
+      {placement && <Placement advanced={advanced} props={props} />}
+    </div>
+  );
+}
+
+function Placement({ advanced, props }: { advanced: Advanced; props: Props }): JSX.Element | null {
+  const { value, onChange, onValidity, disabled, preset, sourcePending, presetSelected } = props;
+  if (!advanced.capabilities) return null;
+  return (
+    <PlacementFields value={value} onChange={onChange} onValidity={onValidity} disabled={disabled}
+      capabilities={advanced.capabilities} details={advanced.details} preset={preset} sourcePending={sourcePending} presetSelected={presetSelected} />
+  );
+}
+
+/** Device placement on its own, once the engine's supported options are known. */
+export function PlacementGroupFields({ advanced: shared, ...props }: AdvancedFieldsProps & Shared): JSX.Element {
+  const advanced = useShared(shared, props);
+  return (
+    <div className="space-y-3">
+      <Status advanced={advanced} title="Placement" props={props} />
+      <Placement advanced={advanced} props={props} />
     </div>
   );
 }
 
 /** The Generation group: server defaults for sampling and output. */
-export function GenerationFields(props: AdvancedFieldsProps): JSX.Element {
-  const advanced = useAdvanced(props);
+export function GenerationFields({ advanced: shared, ...props }: AdvancedFieldsProps & Shared): JSX.Element {
+  const advanced = useShared(shared, props);
   return <GenerationBody advanced={advanced} props={props} />;
 }
 

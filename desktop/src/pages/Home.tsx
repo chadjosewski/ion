@@ -13,7 +13,7 @@ import { useLaunchPolicyFeatures } from "../components/IonDefaults";
 import { LogPanel, panelOpen } from "../components/LogPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
 import { ModelList } from "../components/home/ModelList";
-import { TopCardContainer } from "../components/home/TopCard";
+import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
 import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
 import { errorText } from "../lib/errorText";
@@ -325,6 +325,12 @@ export function Home(): JSX.Element {
   const running = card.kind === "running" ? card : topCard(rows, store, server, status, null, signIn);
   const runningRowId = running.kind === "running" ? running.rowId : null;
 
+  // The server panel's open tab, kept per card: a new card (another row, or the card turning into
+  // the running server) opens on Basics, or on Live for the running server.
+  const panel = card.kind === "running" ? `running:${card.rowId ?? ""}` : card.kind === "config" ? `config:${card.rowId}` : "empty";
+  const [panelTab, setPanelTab] = useState<{ panel: string; tab: ServerTab } | null>(null);
+  const tab: ServerTab = panelTab?.panel === panel ? panelTab.tab : card.kind === "running" ? "live" : "basics";
+
   // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
   // server Home can switch from runs. The revision goes first, so the first checks use it.
   const recheck = useRecheckRevision(true);
@@ -401,6 +407,7 @@ export function Home(): JSX.Element {
   const onEdit = (id: string) => {
     onSelect(id);
     setOptionsFor(id);
+    setPanelTab({ panel: `config:${id}`, tab: "basics" });
   };
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
@@ -430,7 +437,9 @@ export function Home(): JSX.Element {
                   onSaved={() => void reload()}
                   onClearSelection={onClearSelection}
                   onServersChanged={() => void readSignIn()}
-                  optionsOpen={card.kind === "config" && optionsFor === card.rowId}
+                  tab={tab}
+                  onTab={(next) => setPanelTab({ panel, tab: next })}
+                  menu={[]}
                 />
               </div>
               <div className="h-full min-h-0 min-w-0 overflow-hidden pl-3">

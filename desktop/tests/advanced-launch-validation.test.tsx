@@ -34,7 +34,7 @@ it("keeps Start disabled for invalid advanced drafts and stale check answers unt
     const [config, setConfig] = useState(initial);
     return <TopCardContainer
       card={{ kind: "config", rowId: "model:/model.gguf", config, label: "Selected", setupName: null }}
-      queue={queue} signIn={null} signInConfig={null} optionsOpen groups={[]}
+      queue={queue} signIn={null} signInConfig={null} tab="generation" groups={[]}
       onConfigChange={next => { setConfig(next); queue.setConfigs([{ id: "top", config: next }]); }}
       onSaved={() => {}} onClearSelection={() => {}} onServersChanged={() => {}} />;
   }
