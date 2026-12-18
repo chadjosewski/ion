@@ -81,6 +81,13 @@ it("lets a configuration card's named save button and name field narrow in a nar
   expect(header).not.toBeNull();
   const saveTo = [...header.querySelectorAll("button")].find((b) => b.textContent === `Save to "${longName}"`)!;
   expect([...saveTo.classList]).toEqual(expect.arrayContaining(["max-w-[10rem]", "truncate", "@max-[40rem]/header:max-w-[5rem]"]));
+  // The crumb, name and file name give way in a box of their own, before the kind and the format.
+  const spans = [...header.querySelectorAll("span")];
+  const names = spans.find((s) => s.textContent === longName)!.parentElement!;
+  expect(names.classList).toContain("overflow-hidden");
+  expect(names.contains(spans.find((s) => s.textContent === "Selected")!)).toBe(true);
+  expect(names.contains(spans.find((s) => s.textContent === "GGUF")!)).toBe(false);
+  expect(names.contains(spans.find((s) => s.textContent === "PRESET")!)).toBe(false);
   await act(async () => { [...header.querySelectorAll("button")].find((b) => b.textContent === "Save as new…")!.click(); });
   expect(header.querySelector<HTMLInputElement>('input[aria-label="Preset name"]')!.classList).toContain("@max-[40rem]/header:w-24");
 });

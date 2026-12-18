@@ -778,14 +778,17 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
       {/* The header is the container its named save button and name field narrow in (`/header`). */}
       <div className="@container/header flex shrink-0 items-center justify-between gap-3">
         {/* When the row is narrow the unsaved fields' names give way first, then the crumb, badge and file
-            name, then the name; the unsaved count, outside the box that cuts them, never does. */}
+            name, then the name, then the kind and format; the unsaved count, outside the boxes that cut
+            them, never does. */}
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex min-w-0 items-center gap-2 overflow-hidden">
             <span className="shrink-0 text-[10px] tracking-wider text-zinc-500">{kind === "preset" ? "PRESET" : "MODEL"}</span>
-            <span className="min-w-0 shrink-[50] truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
-            {badge !== null && <span data-badge className="min-w-0 shrink-[50] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
-            <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
-            {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
+            <span className="flex min-w-0 items-center gap-2 overflow-hidden">
+              <span className="min-w-0 shrink-[50] truncate rounded bg-zinc-800 px-1.5 text-[10px] tracking-wider text-zinc-400" title={card.label}>{card.label}</span>
+              {badge !== null && <span data-badge className="min-w-0 shrink-[50] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300" title={badge}>{badge}</span>}
+              <span className="min-w-0 text-sm font-semibold truncate" title={kind === "preset" ? `${name} · ${card.config.model_path}` : card.config.model_path}>{name}</span>
+              {kind === "preset" && <span className="min-w-0 shrink-[50] truncate text-[11px] text-zinc-500" title={card.config.model_path}>{fileName(card.config.model_path)}</span>}
+            </span>
             <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
           </div>
           <UnsavedLine changes={unsaved} />
