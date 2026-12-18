@@ -1714,6 +1714,8 @@ export function TopCardContainer(props: {
   }
   if (props.deletion) notices.push(deleteNotice(props.deletion));
   if (shownError) notices.push({ id: "error", rank: NOTICE_RANK.error, label: "Error", text: shownError, tone: "text-rose-400", role: "alert" });
+  // A save a launch policy refused: its panel is in Fit check, which the notice line opens.
+  if (saveRefused) notices.push({ id: "save-refused", rank: NOTICE_RANK.error, label: "Not saved", text: refusal!.decision.headline ? `Not saved: ${refusal!.decision.headline}` : "Not saved: a launch policy refused it.", tone: "text-rose-400", role: "alert" });
   if (exitText) notices.push({ id: "exit", rank: NOTICE_RANK.exit, label: "Server exit", text: exitText, tone: "text-rose-400", role: "alert" });
   if (stopNote) notices.push({ id: "stop-note", rank: NOTICE_RANK.stopping, label: "Stopping", text: stopNote, tone: "text-orange-300", role: "status" });
   if (card.kind !== "running" && progress) notices.push({ id: "progress", rank: NOTICE_RANK.progress, label: "Start progress", text: "", tone: "", line: progress });

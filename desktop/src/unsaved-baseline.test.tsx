@@ -152,3 +152,19 @@ for (const edits of [1, 2]) {
     expect(unsavedCount()).toBeNull();
   });
 }
+
+it("says on the panel's notice line that a save a launch policy refused was not saved", async () => {
+  const refused = { outcome: "refuse" as const, transient: false, blocks_save: true, headline: "Saves are paused on this computer.", findings: [], actions: [], working: [] };
+  vi.spyOn(api, "updatePreset").mockResolvedValue({ status: "refused", decision: refused } as never);
+  await act(async () => root.render(<Home />));
+  await flush();
+  await click(rowButton("setup:p1"));
+  await type("ctx_size", "4096");
+  await click(buttonNamed('Save to "coding-32k"'));
+  await flush();
+  const notice = container.querySelector('[data-notice="save-refused"]');
+  expect(notice?.textContent).toBe("Not saved: Saves are paused on this computer.");
+  expect(unsavedCount()).toBe("1 unsaved");
+  // The notice line opens Fit check, where the refusal's panel is.
+  expect(container.querySelector("[data-notice-more]")).not.toBeNull();
+});
