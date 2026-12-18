@@ -672,14 +672,22 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   const plain = slot(deletion());
   assert.match(plain, /Delete a\.gguf \(4\.9 GB\) from \/m\?/);
   assert.match(plain, />Cancel<\/button>[\s\S]*>Delete<\/button>|>Delete<\/button>[\s\S]*>Cancel<\/button>/);
-  const breaking = slot(deletion({ uses: { presets: ["coding-32k", "chat-8k"], other: [] } }));
+  // A model something names asks twice. Step 1 names the uses; its Continue… deletes nothing.
+  const two = { presets: ["coding-32k", "chat-8k"], other: [] };
+  const breaking = slot(deletion({ uses: two }));
   assert.match(breaking, /2 presets use it: coding-32k, chat-8k\. Deleting breaks them\./);
-  assert.match(breaking, />Delete model and break 2 presets</);
-  assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] } })), /1 preset uses it: coding-32k\. Deleting breaks it\.[\s\S]*>Delete model and break 1 preset</);
-  // The button that names the break deletes: no plain Delete follows it, and one Cancel.
-  assert.doesNotMatch(breaking, />Delete<\/button>/);
-  assert.equal(breaking.split(">Cancel</button>").length - 1, 1);
-  assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] } })), /Auto-start loads it at login\. Deleting breaks it\.[\s\S]*>Delete anyway</);
+  assert.match(breaking, />Cancel<\/button>[\s\S]*>Continue…<\/button>/);
+  assert.doesNotMatch(breaking, />Delete<\/button>|Delete model and break/, "step 1 deletes nothing");
+  assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] } })), /1 preset uses it: coding-32k\. Deleting breaks it\.[\s\S]*>Continue…</);
+  // Step 2: the delete button names the break; one Cancel.
+  const confirmed = slot(deletion({ uses: two, step: "acknowledged" }));
+  assert.match(confirmed, /Delete a\.gguf anyway\? It breaks 2 presets: coding-32k, chat-8k\./);
+  assert.match(confirmed, />Delete model and break 2 presets</);
+  assert.doesNotMatch(confirmed, />Delete<\/button>|Continue…/);
+  assert.equal(confirmed.split(">Cancel</button>").length - 1, 1);
+  assert.match(slot(deletion({ uses: { presets: ["coding-32k"], other: [] }, step: "acknowledged" })), />Delete model and break 1 preset</);
+  assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] } })), /Auto-start loads it at login\. Deleting breaks it\.[\s\S]*>Continue…</);
+  assert.match(slot(deletion({ uses: { presets: [], other: ["auto-start loads it at login"] }, step: "acknowledged" })), /Delete a\.gguf anyway\? Auto-start loads it at login\.[\s\S]*>Delete anyway</);
   assert.match(slot(deletion({ kind: "preset", key: "setup:p1", name: "coding-32k", size: null, folder: null })), /Delete coding-32k\?[\s\S]*>Delete</);
   assert.match(slot(deletion({ kind: "partial", key: "model:/m/h.gguf", name: "h.gguf" })), /Delete the partial download h\.gguf \(4\.9 GB\) from \/m\?/);
   assert.match(slot(deletion({ step: "checking" })), /Checking what uses a\.gguf…/);
@@ -687,7 +695,7 @@ const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes
   // It waits on a click, as the bind confirmation does: first in the slot's order.
   assert.equal(deleteNotice(deletion()).rank, NOTICE_RANK.bind);
   assert.equal(deleteNotice(deletion()).role, "alert");
-  const notice = deleteNotice(deletion({ uses: { presets: ["coding-32k", "chat-8k"], other: [] } }));
+  const notice = deleteNotice(deletion({ uses: { presets: ["coding-32k", "chat-8k"], other: [] }, step: "acknowledged" }));
   const buttons = [];
   const collect = (node) => {
     if (Array.isArray(node)) return node.forEach(collect);

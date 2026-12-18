@@ -17,23 +17,31 @@ import { RecheckSlot } from "./RecheckSlot";
 
 /** Where a model or setup Delete stands. `armed` is the key whose Delete waits for its second
  *  click: a setup row's id, or `model:<path>` for a model (a row or an incomplete download).
- *  `uses` names what refers to an armed model: the confirmation names them, and its button says
- *  what the delete breaks. `checking` is the model whose usage is being read, `deleting` the key
- *  being deleted. */
+ *  `uses` names what refers to an armed model: while it names anything, the confirmation names
+ *  them and one more click (`acknowledged`, the panel's Continue…) comes before the delete.
+ *  `checking` is the model whose usage is being read, `deleting` the key being deleted. */
 export interface DeleteState {
   armed: string | null;
   uses: string[];
+  acknowledged: boolean;
   checking: string | null;
   deleting: string | null;
 }
 
-export const NO_DELETE: DeleteState = { armed: null, uses: [], checking: null, deleting: null };
+export const NO_DELETE: DeleteState = { armed: null, uses: [], acknowledged: false, checking: null, deleting: null };
 
 /** What a click on Delete for `key` does: arm a setup's confirmation, read what names a model
- *  first (its confirmation then names them), or delete; nothing while a check or delete runs. */
-export function deleteStep(state: DeleteState, key: string): "arm" | "check_usage" | "delete" | null {
+ *  first, acknowledge what names it, or delete; nothing while a check or delete runs. A row menu's
+ *  Delete (`from` "menu") only asks: on a model something names, armed already, it does nothing,
+ *  so only the server panel's buttons acknowledge the breaks and delete. */
+export function deleteStep(state: DeleteState, key: string, from: "menu" | "panel" = "panel"): "arm" | "check_usage" | "acknowledge" | "delete" | null {
   if (state.checking !== null || state.deleting !== null) return null;
-  if (state.armed !== key) return key.startsWith("model:") ? "check_usage" : "arm";
+  const isModel = key.startsWith("model:");
+  if (state.armed !== key) return isModel ? "check_usage" : "arm";
+  if (isModel && state.uses.length > 0) {
+    if (from === "menu") return null;
+    if (!state.acknowledged) return "acknowledge";
+  }
   return "delete";
 }
 
@@ -75,8 +83,8 @@ export interface DeleteConfirmation {
   size: string | null;
   folder: string | null;
   uses: ModelUses;
-  /** Reading what uses it, waiting on the click, or deleting. */
-  step: "checking" | "armed" | "deleting";
+  /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
+  step: "checking" | "armed" | "acknowledged" | "deleting";
   onDelete(): void;
   onCancel(): void;
 }
@@ -96,7 +104,7 @@ function folderOf(path: string): string {
 function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onDelete" | "onCancel"> | null {
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
-  const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : "armed";
+  const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
   const uses = modelUses(state.uses);
   const row = rows.find((r) => r.id === key);
   if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, step };
@@ -596,12 +604,15 @@ export function ModelList(props: {
     if (topView?.kind === "setup") queue.recheck("top");
   };
 
-  const handleDelete = async (key: string) => {
+  const handleDelete = async (key: string, from: "menu" | "panel" = "panel") => {
     const store = useAppStore.getState();
     if (store.pathsBusy) return;
     const state = confirmingRef.current;
-    switch (deleteStep(state, key)) {
+    switch (deleteStep(state, key, from)) {
       case null:
+        return;
+      case "acknowledge":
+        setConfirming({ ...state, acknowledged: true });
         return;
       case "arm":
         setError(null);
@@ -651,7 +662,7 @@ export function ModelList(props: {
   /** Delete from a row's menu: the row is selected first, as the server panel confirms it. */
   const requestDelete = (key: string) => {
     if (rows.some((r) => r.id === key)) onSelect(key);
-    void handleDelete(key);
+    void handleDelete(key, "menu");
   };
 
   // The server panel's buttons act on the delete this list holds now.

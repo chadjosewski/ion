@@ -94,18 +94,55 @@ it("selects the row on Delete model…, confirms in the server panel and deletes
   expect(remove.mock.calls).toEqual([["/m/b.gguf"]]);
 });
 
-it("names the presets a model's deletion breaks, and its button that says so deletes", async () => {
+it("names the presets a model's deletion breaks, and deletes only on a second confirmation that says so", async () => {
   vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it', 'preset "chat-8k" (the default) loads it']);
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(row("model:/m/a.gguf"));
   await choose("Delete model…");
+  // Step 1 names what the delete breaks; its Continue… deletes nothing.
   expect(notice()?.textContent).toBe("Delete a.gguf (4.9 GB) from /m? 2 presets use it: coding-32k, chat-8k (the default). Deleting breaks them.");
+  expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Cancel", "Continue…"]);
+  await click(slotButton("Continue…")!);
   expect(remove).not.toHaveBeenCalled();
-  expect(slotButton("Delete")).toBeUndefined();
-  expect(slotButton("Cancel")).toBeDefined();
+  // Step 2: the button that deletes says what it breaks.
+  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 2 presets: coding-32k, chat-8k (the default).");
+  expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Cancel", "Delete model and break 2 presets"]);
   await click(slotButton("Delete model and break 2 presets")!);
   expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
+});
+
+it("never lets the row menu's Delete skip a referenced model's second confirmation", async () => {
+  vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it']);
+  const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
+  await render();
+  for (let i = 0; i < 3; i++) {
+    await rightClick(row("model:/m/a.gguf"));
+    await choose("Delete model…");
+  }
+  expect(remove).not.toHaveBeenCalled();
+  expect(slotButton("Continue…")).toBeDefined();
+  await click(slotButton("Continue…")!);
+  await rightClick(row("model:/m/a.gguf"));
+  await choose("Delete model…");
+  expect(remove).not.toHaveBeenCalled();
+  expect(slotButton("Delete model and break 1 preset")).toBeDefined();
+  await click(slotButton("Delete model and break 1 preset")!);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
+});
+
+it("asks twice for a model only something other than a preset names", async () => {
+  vi.spyOn(api, "modelUsage").mockResolvedValue(["the installed auto-start configuration loads it"]);
+  const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
+  await render();
+  await rightClick(row("model:/m/b.gguf"));
+  await choose("Delete model…");
+  expect(notice()?.textContent).toBe("Delete b.gguf (2.0 GB) from /m? The installed auto-start configuration loads it. Deleting breaks it.");
+  await click(slotButton("Continue…")!);
+  expect(remove).not.toHaveBeenCalled();
+  expect(notice()?.textContent).toBe("Delete b.gguf anyway? The installed auto-start configuration loads it.");
+  await click(slotButton("Delete anyway")!);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf"]]);
 });
 
 it("cancels the confirmation from the panel, and when another row is selected", async () => {

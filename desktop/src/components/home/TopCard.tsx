@@ -613,8 +613,10 @@ export function defaultSavedNotice(note: string | null): Notice {
   };
 }
 
-/** The confirmation of a delete the models pane asked for, on the notice slot's one line: the
- *  question, what the delete breaks, Cancel and the delete button, whose label names the break. */
+/** The confirmation of a delete the models pane asked for, on the notice slot's one line. A delete
+ *  that breaks nothing asks once: the question, Cancel and Delete. One that breaks what names the
+ *  model asks twice: first the question and what uses it, with Cancel and Continue… (which deletes
+ *  nothing); then what it breaks, with Cancel and the delete button, whose label names the break. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
   const cancel = <button type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
@@ -628,23 +630,25 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const { presets, other } = d.uses;
   const breaks = presets.length + other.length;
   const others = other.join("; ");
-  const uses = [
-    presets.length > 0 && `${presets.length} ${presets.length === 1 ? "preset uses" : "presets use"} it: ${presets.join(", ")}.`,
-    others && `${others[0].toUpperCase()}${others.slice(1)}.`,
-    breaks > 0 && `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
-  ].filter(Boolean).join(" ");
-  const label = breaks === 0 ? "Delete"
-    : presets.length > 0 ? `Delete model and break ${presets.length} ${presets.length === 1 ? "preset" : "presets"}` : "Delete anyway";
-  return {
-    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200",
-    text: uses ? `${question} ${uses}` : question,
-    actions: (
-      <>
-        {cancel}
-        <button type="button" onClick={d.onDelete} className={DELETE_BUTTON}>{label}</button>
-      </>
-    ),
-  };
+  const othersText = others && `${others[0].toUpperCase()}${others.slice(1)}.`;
+  const named = (n: number) => `${n} ${n === 1 ? "preset" : "presets"}`;
+  const notice = (text: string, button: ReactNode): Notice => ({
+    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text,
+    actions: <>{cancel}{button}</>,
+  });
+  if (breaks === 0) return notice(question, <button type="button" onClick={d.onDelete} className={DELETE_BUTTON}>Delete</button>);
+  if (d.step === "armed") {
+    const uses = [
+      presets.length > 0 && `${presets.length} ${presets.length === 1 ? "preset uses" : "presets use"} it: ${presets.join(", ")}.`,
+      othersText,
+      `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
+    ].filter(Boolean).join(" ");
+    return notice(`${question} ${uses}`, <button type="button" onClick={d.onDelete} className={COMPACT_BUTTON}>Continue…</button>);
+  }
+  const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
+  const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
+  const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
+  return notice(`Delete ${what} anyway? ${broken}`, <button type="button" onClick={d.onDelete} className={DELETE_BUTTON}>{label}</button>);
 }
 
 /** Home's server panel, pure: the configuration Start will launch, or the running server, with

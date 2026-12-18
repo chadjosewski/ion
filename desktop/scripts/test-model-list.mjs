@@ -348,14 +348,19 @@ const armedSetup = html({ confirming: { ...NO_DELETE, armed: "setup:p1" } });
 assert.doesNotMatch(armedSetup, />Cancel<|Confirm delete|Delete anyway|>Delete</);
 assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are inline, never window.confirm");
 
-// A model's deletion. The first click asks what names the model; the confirmation names them,
-// and the second click deletes.
+// A model's deletion. The first click asks what names the model; the confirmation names them.
 assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
 const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", uses: ["Long context"] };
-// The confirmation names the setups that use it, and its button says it breaks them: that click deletes.
-assert.equal(deleteStep(armedModel, "model:/m/a.gguf"), "delete");
-assert.equal("acknowledged" in NO_DELETE, false, "no separate acknowledging click");
+// A model something names takes an additional confirmation: the panel's Continue… acknowledges the
+// breaks, then the button that names them deletes.
+assert.equal(deleteStep(armedModel, "model:/m/a.gguf"), "acknowledge");
+assert.equal(deleteStep({ ...armedModel, acknowledged: true }, "model:/m/a.gguf"), "delete");
+// The row menu's Delete only asks: it neither acknowledges nor deletes a model something names.
+assert.equal(deleteStep(armedModel, "model:/m/a.gguf", "menu"), null);
+assert.equal(deleteStep({ ...armedModel, acknowledged: true }, "model:/m/a.gguf", "menu"), null);
+assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf", "menu"), "check_usage");
 assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "model:/m/a.gguf"), "delete", "a model nothing names takes two clicks");
+assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf" }, "model:/m/a.gguf", "menu"), "delete", "from the menu too");
 assert.equal(deleteStep({ ...NO_DELETE, checking: "model:/m/c.gguf" }, "model:/m/a.gguf"), null, "nothing starts while a usage check runs");
 assert.equal(deleteStep({ ...NO_DELETE, deleting: "setup:p1" }, "setup:p1"), null, "nothing starts while a delete runs");
 assert.doesNotMatch(html({ confirming: armedModel }), /In use|Delete anyway|Confirm delete/, "the uses show in the server panel");
@@ -447,14 +452,19 @@ renderToStaticMarkup(createElement(Probe, {}));
 assert.equal(findElement(listTree, (el) => el.type === "h2")?.props.children, "Your models");
 assert.equal(findElement(listTree, (el) => el.props?.["aria-expanded"] !== undefined && el.props?.["aria-controls"] === "home-models-content"), undefined);
 const viewProps = listView(listTree);
-// A model that setups name: the first click asks what names it, and the confirmation that names
-// them (Delete model and break 1 preset) deletes.
+// A model that setups name: the menu's first click asks what names it; more menu clicks delete
+// nothing, as only the server panel's two confirmations do (src/row-menu.test.tsx renders them).
 usage = ["Long context"];
 await viewProps.onDelete("model:/m/a.gguf");
 assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
-assert.equal(changed, 0);
 await viewProps.onDelete("model:/m/a.gguf");
-assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/a.gguf" } }]);
+await viewProps.onDelete("model:/m/a.gguf");
+assert.deepEqual(ipc.splice(0), [], "the menu never skips the confirmations");
+assert.equal(changed, 0);
+// Another row's Delete moves the confirmation there.
+await viewProps.onDelete("setup:p1");
+await viewProps.onDelete("setup:p1");
+assert.deepEqual(ipc.splice(0), [{ command: "delete_preset", args: { id: "p1" } }]);
 assert.equal(changed, 1, "Home reloads after a delete");
 // A model nothing names takes two clicks.
 usage = [];
