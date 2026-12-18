@@ -132,7 +132,23 @@ assert.doesNotMatch(html({ running: managed }), /Start server/);
   assert.match(stopped, /<div data-notice="policy-stop"[^>]*>[\s\S]*?Example stop\.[\s\S]*?<button[^>]*>1 more<\/button>/);
   assert.doesNotMatch(stopped, /data-decision-panel|<p role="status"/, "no block above the tabs");
   const stoppedFit = html({ card: editableCard, running: { ...managed, owner: "sign_in", phase: null }, stopReason: stop, tab: "fit" });
-  assert.match(stoppedFit, /data-tab="fit"[\s\S]*Example stop\./); }
+  assert.match(stoppedFit, /data-tab="fit"[\s\S]*Example stop\./);
+  // the running card's address and owner lines are one line each, whole on focus
+  const lines = html({ card: editableCard, running: { ...managed, owner: "sign_in", phase: null } });
+  assert.match(lines, /<span[^>]*data-full-text[^>]*title="127\.0\.0\.1:8080 · context 16,384"[^>]*block truncate/);
+  assert.match(lines, /<span[^>]*data-full-text[^>]*title="Started by Ion(?:'|&#x27;)s sign-in task"[^>]*block truncate/);
+  // MLX: on a running card with tabs, the chat client connection is a Fit check panel, so it adds no
+  // height above the tabs; its button stays the one line above them. A running card without tabs keeps it inline.
+  const mlx = { ...managed, engine: "mlx" };
+  const mlxCard = { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" };
+  const closed = html({ card: mlxCard, running: mlx, format: "MLX", tab: "basics" });
+  assert.match(closed, /<button type="button" aria-expanded="false" aria-controls="[^"]+"[^>]*>Connect a chat client<\/button>/);
+  assert.doesNotMatch(html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART" }), /Chat client connection/, "closed: no panel");
+  const opened = html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART", chatOpen: true });
+  assert.match(opened, /<button type="button" aria-expanded="true"[^>]*>Connect a chat client<\/button>/);
+  assert.match(opened, /<option value="0"[^>]*>Panel 1 of 2: Chat client connection<\/option>/, "the details are Fit check's first panel");
+  assert.match(html({ card: mlxCard, running: mlx, format: "MLX", tab: "basics", chatOpen: true }), /aria-expanded="false"[^>]*>Connect a chat client/, "not shown on another tab");
+  assert.match(read("../src/components/home/TopCard.tsx"), /hasFit \? <MlxChatButton[\s\S]*?: <MlxChatConnection className="shrink-0" \/>/, "the running card without tabs keeps the inline disclosure"); }
 const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
 assert.doesNotMatch(external, />Stop<|Copy API key/, "a server Ion does not manage has no Stop and no Copy");
 assert.doesNotMatch(read("../src/components/home/TopCard.tsx"), /overflow-(?:y-|x-)?(?:auto|scroll)/, "the server panel never scrolls");

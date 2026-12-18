@@ -21,7 +21,7 @@ import { IntField, PORT, useInvalidFields } from "../IntField";
 import { GenerationFields, PlacementGroupFields, RuntimeFields, useAdvanced } from "../AdvancedOptionsFields";
 import { ValueOrigin } from "../ValueOrigin";
 import { LlamaOptionsFields } from "../LlamaOptionsFields";
-import { MlxAccessNotice, MlxChatConnection } from "../MlxChatConnection";
+import { MlxAccessNotice, MlxChatButton, MlxChatConnection, MlxConnectionDetails } from "../MlxChatConnection";
 import { MlxOptionsFields } from "../MlxOptionsFields";
 import { OpenChatButton } from "../OpenChatButton";
 import { ServingDiagnostics } from "../ServingDiagnostics";
@@ -108,6 +108,10 @@ export interface TopCardViewProps {
   measure?: ReactNode;
   /** The restart preview, when there is one: one of Fit check's panels. */
   restart?: ReactNode;
+  /** A running MLX server's chat client connection details are open: on a running card with tabs,
+   *  Fit check's first panel, which `onChat` opens and closes. */
+  chatOpen?: boolean;
+  onChat?(open: boolean): void;
   /** The launch policy extensions' controls, when any are declared: the last of Fit check's
    *  panels, kept mounted while another shows. `controlsMarked`: a launch check finding is on one. */
   controls?: ReactNode;
@@ -551,6 +555,10 @@ export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element
 
 const DEFAULT_SAVED = "Auto-Start Default Saved";
 
+/** What Fit check's picker calls a running MLX server's chat client connection details, and their id. */
+const CHAT_PANEL = "Chat client connection";
+const CHAT_PANEL_ID = "running-chat-connection";
+
 /** The notice of a new auto-start default: on the slot's line the fixed text, then the orange note. */
 export function defaultSavedNotice(note: string | null): Notice {
   return {
@@ -570,7 +578,8 @@ export function defaultSavedNotice(note: string | null): Notice {
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onClearSelection, onMeasure,
-    canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false } = props;
+    canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
+    chatOpen = false, onChat } = props;
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -626,6 +635,11 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     const phase = running?.phase ?? "ready";
     const ready = running !== null && phase === "ready";
     const keyText = ready && running.owner !== "external" && running.keyStatus ? KEY_TEXT[running.keyStatus.status] : null;
+    // MLX's chat client connection: with tabs, its details are Fit check's first panel, so the one
+    // line above the tabs is its button; without tabs they open below the button.
+    const chat = ready && running.engine === "mlx";
+    const chatShown = chat && hasFit && chatOpen;
+    if (chatShown) panels.unshift({ name: CHAT_PANEL, panel: <MlxConnectionDetails id={CHAT_PANEL_ID} /> });
     // Above full tabs every line is one notice line: the stop and the key's status join the notices,
     // and the stop's whole panel is one of Fit check's.
     const notices = hasFit ? byRank([
@@ -659,11 +673,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
               <UnsavedLine changes={unsaved} />
             </div>
             {running && (
-              <div className="text-[11px] text-zinc-400 mt-0.5 mono">
-                {running.context !== null ? `${running.endpoint} · context ${tokens(running.context)}` : running.endpoint}
-              </div>
+              <FullText stop="cut" text={running.context !== null ? `${running.endpoint} · context ${tokens(running.context)}` : running.endpoint}
+                className="mt-0.5 text-[11px] text-zinc-400 mono" />
             )}
-            <div className="text-[11px] text-zinc-500 mt-0.5">{OWNER_TEXT[owner]}</div>
+            <FullText stop="cut" text={OWNER_TEXT[owner]} className="mt-0.5 text-[11px] text-zinc-500" />
           </div>
           {/* Two rows at most beside the four lines on the left: the server's buttons, then the saves. */}
           <div className="flex min-w-0 max-w-[70%] flex-wrap items-start justify-end gap-2">
@@ -676,7 +689,9 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           </div>
         </div>
         {keyText && !hasFit && <p role="status" className="shrink-0 text-[11px] text-zinc-400">{keyText}</p>}
-        {ready && running.engine === "mlx" && <MlxChatConnection className="shrink-0" />}
+        {chat && (hasFit ? <MlxChatButton className="shrink-0 self-start" expanded={chatShown && active === "fit"} controls={CHAT_PANEL_ID}
+          onClick={() => { if (chatShown && active === "fit") onChat?.(false); else { onChat?.(true); onTab("fit"); } }} />
+          : <MlxChatConnection className="shrink-0" />)}
         {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
         {stopReason && !hasFit && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
         {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} />}
@@ -934,6 +949,8 @@ export function TopCardContainer(props: {
   // Ion's own server a switch replaces, while the switch runs: its phase is not the start's.
   const replacedId = useRef<number | null>(null);
   const [measureOpen, setMeasureOpen] = useState(false);
+  // The server whose MLX chat client connection details are open in Fit check: a new server's are closed.
+  const [chatFor, setChatFor] = useState<number | null>(null);
   const [stopNote, setStopNote] = useState<string | null>(null);
   const [defaultNote, setDefaultNote] = useState<{ note: string | null } | null>(null);
   // The note of a new default belongs to the row it was set on.
@@ -1599,6 +1616,8 @@ export function TopCardContainer(props: {
         onTab("fit");
         setMeasureOpen(true);
       }}
+      chatOpen={chatFor === server.id}
+      onChat={(open) => setChatFor(open ? server.id : null)}
       canSave={canSave}
       busy={serverBusy || saving}
       context={preview && startDecision === null ? RESTART_CONTEXT : undefined}
