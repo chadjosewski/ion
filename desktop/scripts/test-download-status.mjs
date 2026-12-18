@@ -156,7 +156,8 @@ const listSource = read("../src/components/home/ModelList.tsx");
 assert.doesNotMatch(listSource, /<DownloadPanel|import \{[^}]*\bDownloadPanel\b[^}]*\}/, "the list holds no download form");
 assert.doesNotMatch(read("../src/components/DownloadPanel.tsx"), /scrollIntoView/);
 const homeSource = read("../src/pages/Home.tsx");
-assert.match(homeSource, /chosenPanel === "download"[\s\S]{0,300}hidden=\{panelMode !== "download"\}[\s\S]{0,200}<DownloadPanel onClose=\{\(\) => setPanelMode\("row"\)\} \/>/, "Home renders the form in the server panel, kept mounted while hidden");
+assert.match(homeSource, /\(chosenPanel === "download" \|\| downloadPreparing\)[\s\S]{0,300}hidden=\{panelMode !== "download"\}[\s\S]{0,200}<DownloadPanel onClose=\{\(\) => setPanelMode\("row"\)\} onAsk=\{\(\) => setPanelMode\("download"\)\} \/>/,
+  "Home renders the form in the server panel, kept mounted while hidden and while its download prepares (src/download-in-panel.test.tsx renders that)");
 assert.match(homeSource, /<ModelList[\s\S]*?onDownload=\{toggleDownload\}/, "+ Download toggles it there");
 assert.match(homeSource, /const toggleDownload = \(\) => \{\s*if \(panelAsks\) return;\s*setPanelMode\(panelMode === "download" \? "row" : "download"\);/,
   "it opens or closes the form, and does nothing while the panel asks (src/download-in-panel.test.tsx renders that)");

@@ -322,3 +322,23 @@ it("points the empty panel to + Download in Your models, which opens the form in
   await openDownload();
   expect(models_().contains(form())).toBe(false);
 });
+
+it("opens the form again to ask a whole-repo confirmation that comes after a row was chosen", async () => {
+  let answer: (outcome: Awaited<ReturnType<typeof api.downloadModel>>) => void = () => {};
+  vi.spyOn(api, "downloadModel").mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  await render();
+  await openDownload();
+  const [repo, quant] = [...form()!.querySelectorAll<HTMLInputElement>("input[type=text]")];
+  await type(repo, "owner/big-repo");
+  await type(quant, "");
+  await click(button("Start download", form()!)!);
+  // Preparing: a row chosen shows its content in place of the form.
+  await click(container.querySelector<HTMLElement>('[data-row-id="model:/m/b.gguf"]')!);
+  expect(formShown()).toBe(false);
+  expect(cardShown()).toBe(true);
+  // The size check asks for a confirmation: the form shows again, with the question.
+  await act(async () => answer({ status: "confirm_all", total_files: 214, total_bytes: 9 * GIB }));
+  await flush();
+  expect(formShown()).toBe(true);
+  expect(form()!.querySelector("[data-whole-repo]")?.textContent).toMatch(/every file in owner\/big-repo, 214 files/);
+});

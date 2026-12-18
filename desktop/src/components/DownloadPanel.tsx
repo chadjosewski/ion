@@ -30,7 +30,11 @@ interface PendingAll {
  *  custom repo and the whole-repo confirmation, each held to a fixed height (lists paged, long
  *  texts cut with the whole text on focus). The download itself lives in the store, and
  *  `DownloadStatus` shows its progress and result. */
-export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element {
+export function DownloadPanel({ onClose, onAsk }: {
+  onClose: () => void;
+  /** The whole-repo confirmation is asked: Home shows the form again if a row was chosen meanwhile. */
+  onAsk?: () => void;
+}): JSX.Element {
   const catalog = useAppStore((s) => s.catalog);
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
@@ -113,6 +117,7 @@ export function DownloadPanel({ onClose }: { onClose: () => void }): JSX.Element
         setDownload(null);
         if (revision === current.pathsRevision && !current.pathsBusy && confirmation === confirmationRevision.current) {
           setPendingAll({ repo, files: outcome.total_files, bytes: outcome.total_bytes });
+          onAsk?.();
         }
       } else if (outcome.status === "cancelled") {
         current.patchDownload(requestId, { status: "cancelled" });

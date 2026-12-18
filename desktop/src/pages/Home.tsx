@@ -545,6 +545,7 @@ export function Home(): JSX.Element {
   useEffect(() => { if (pendingSelect !== null && !pendingShown) setPendingSelect(null); }, [pendingSelect, pendingShown]);
   const panelAsks = deletion !== null || pendingShown || cardAsks;
   const panelMode = shownPanel(chosenPanel, panelAsks);
+  const downloadPreparing = download?.status === "downloading" && download.stage === "preparing";
   // + Download toggles the form. While the panel asks something (a delete, a click waiting on
   // unsaved changes, the bind confirmation) it is disabled and says why: the question is answered
   // first, and no form opens later on its own.
@@ -579,10 +580,12 @@ export function Home(): JSX.Element {
             <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
               <div className="h-full min-h-0 min-w-0 overflow-hidden pr-2">
                 {/* The form stays mounted, hidden, while the panel asks something over it: its typed
-                    repo, quant filter and whole-repo confirmation keep. Close or a row chosen ends it. */}
-                {chosenPanel === "download" && (
+                    repo, quant filter and whole-repo confirmation keep. Close or a row chosen ends it,
+                    once the download it started is past preparing: the size check may still ask for
+                    the whole repo's confirmation, which shows the form again. */}
+                {(chosenPanel === "download" || downloadPreparing) && (
                   <div hidden={panelMode !== "download"} className="h-full min-h-0">
-                    <DownloadPanel onClose={() => setPanelMode("row")} />
+                    <DownloadPanel onClose={() => setPanelMode("row")} onAsk={() => setPanelMode("download")} />
                   </div>
                 )}
                 {/* The row's content stays mounted under the form: its drafts and a Start under way keep. */}
