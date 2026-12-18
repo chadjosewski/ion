@@ -69,7 +69,7 @@ assert.equal(slot(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checki
 assert.match(slot(rowHtml(all, "model:/m/a.gguf"))[0], /\bh-4\b/, "the slot has a fixed height, so wrapping alone never changes the row's height");
 assert.match(rowHtml(all, "model:/m/b.gguf"), /12\.1 GB/);
 assert.match(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { text: "Checked 7.4 GB of 18.6 GB so far." }) } }), "model:/m/e.gguf"), /Checked 7\.4 GB of 18\.6 GB so far\./, "a checking row shows the provider's progress");
-assert.match(rowHtml(html({ views: { ...views, "model:/m/a.gguf": v("fits", { checkedAt: Date.UTC(2026, 10, 25, 12, 0, 5) }) } }), "model:/m/a.gguf"), /title="Checked \d\d:\d\d:\d\d"/, "every answer has its time");
+assert.match(rowHtml(html({ views: { ...views, "model:/m/a.gguf": v("fits", { checkedAt: Date.UTC(2026, 10, 25, 12, 0, 5) }) } }), "model:/m/a.gguf"), /title="✓ fits · context 32,768\nChecked \d\d:\d\d:\d\d"/, "every answer has its time");
 // if you switch only with a switch target
 assert.match(rowHtml(html({ runningRowId: "model:/m/a.gguf", switching: true }), "model:/m/a.gguf"), /● running/);
 assert.match(rowHtml(html({ runningRowId: "model:/m/a.gguf", switching: true }), "model:/m/c.gguf"), /if you switch/);
@@ -277,6 +277,9 @@ assert.equal(deleteModelItem({ running: true }).disabledReason, "This model is r
 assert.equal(deleteModelItem({ downloading: true }).disabledReason, "A download is writing this model.");
 assert.equal(deleteModelItem({}).disabledReason, undefined);
 assert.equal(deleteModelItem({}).danger, true, "deleting is the menu's danger item");
+// A model served through one of its presets is running too: its file cannot be deleted.
+assert.equal(menuOf(rowTree({ runningRowId: "setup:p1" }, baseId)).find((i) => i.label === "Delete model…").disabledReason, "This model is running.");
+assert.equal(menuOf(rowTree({ runningRowId: "setup:p1" }, "model:/m/b.gguf")).find((i) => i.label === "Delete model…").disabledReason, undefined);
 assert.deepEqual(rowMenuItems(rows[0], v("fits"), menuCtx()).map((i) => i.label), ["Delete model…", "Show in folder", "Set as auto-start default", "Check fit again"]);
 assert.deepEqual(rowMenuItems(rows[1], v("fits"), menuCtx()).map((i) => i.label).slice(0, 3), ["Rename", "Delete preset", "Set as auto-start default"]);
 assert.ok(!rowMenuItems(rows[0], v("no_info"), menuCtx()).some((i) => i.label === "Check fit again"), "no Check fit again without a result");

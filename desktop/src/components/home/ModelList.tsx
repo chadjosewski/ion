@@ -241,6 +241,13 @@ function Spinner() {
   return <span aria-hidden className="w-2 h-2 shrink-0 rounded-full bg-orange-400 animate-pulse" />;
 }
 
+/** A status on a row's one line, cut short when the row is narrow: the whole text, with the time
+ *  it was checked, shows on focus or hover. A status that is a warning is always a tab stop; the
+ *  others only while they are cut short. */
+function Cut({ text, title, className, stop = "cut" }: { text: string; title?: string; className: string; stop?: "always" | "cut" }): JSX.Element {
+  return <FullText stop={stop} text={[text, title].filter(Boolean).join("\n")} className={className}>{text}</FullText>;
+}
+
 /** A row's check state on its one line, with its optional Measure action. */
 function RowStatus(props: {
   id: string;
@@ -266,10 +273,10 @@ function RowStatus(props: {
       );
       break;
     case "fits":
-      state = <span title={title} className="truncate text-cyan-300">{`✓ fits${context}${suffix}`}</span>;
+      state = <Cut text={`✓ fits${context}${suffix}`} title={title} className="text-cyan-300" />;
       break;
     case "tight":
-      state = <span title={title} className="truncate text-cyan-300">{`◐ tight${context}${suffix}`}</span>;
+      state = <Cut text={`◐ tight${context}${suffix}`} title={title} className="text-cyan-300" />;
       break;
     case "doesnt_fit":
       state = view.text ? (
@@ -287,26 +294,26 @@ function RowStatus(props: {
             <button type="button" className={MENU_BUTTON} onClick={(event) => event.currentTarget.closest("dialog")?.close()}>Close</button>
           </dialog>
         </>
-      ) : <span title={title} className="truncate text-rose-300">✕ doesn't fit</span>;
+      ) : <Cut text="✕ doesn't fit" title={title} className="text-rose-300" />;
       break;
     case "not_measured":
       state = (
         <>
-          <span title={title} className="truncate text-zinc-300">○ not measured yet</span>
+          <Cut text="○ not measured yet" title={title} className="text-zinc-300" />
           <button type="button" onClick={act(() => onMeasure(id))} className={`${LINK_BUTTON} shrink-0`}>Measure</button>
         </>
       );
       break;
     case "cant_check": {
       const warning = `Couldn't check: ${view.text}`;
-      state = <FullText text={[warning, title].filter(Boolean).join("\n")} className="text-orange-300">{warning}</FullText>;
+      state = <Cut text={warning} title={title} className="text-orange-300" stop="always" />;
       break;
     }
     case "setup": {
       const warning = `Setup problem: ${view.text}`;
       state = banner !== null && view.text === banner
         ? <span title={title} className="text-zinc-500">—</span>
-        : <FullText text={[warning, title].filter(Boolean).join("\n")} className="text-rose-300">{warning}</FullText>;
+        : <Cut text={warning} title={title} className="text-rose-300" stop="always" />;
       break;
     }
     case "no_info":
@@ -326,7 +333,7 @@ function RowMenu({ items, label, shown, open, onClose }: {
 }): JSX.Element {
   return (
     <span onClick={(event) => event.stopPropagation()}
-      className={`shrink-0 ${shown || open ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"}`}>
+      className={`shrink-0 ${shown || open ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [&:has([aria-expanded=true])]:opacity-100"}`}>
       <ActionMenu items={items} label={label} open={open} onClose={onClose} />
     </span>
   );
@@ -346,6 +353,8 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
     onMenu({ id, x: event.clientX, y: event.clientY });
   };
   const openAt = (id: string) => (menuAt?.id === id ? { x: menuAt.x, y: menuAt.y } : null);
+  // The model file the running row serves: a model is running whether its own row or a preset on it runs.
+  const runningPath = rows.find((r) => r.id === runningRowId)?.model.path ?? null;
   return (
     <div className="space-y-2">
       {banner !== null && (
@@ -380,7 +389,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
           else if (view.pending || view.kind === "checking" || view.rechecking) retryTitle = "A fit check is in progress.";
           else if (view.kind === "no_info") retryTitle = "Fit checks are unavailable.";
           const items = rowMenuItems(row, view, {
-            running, downloading: row.model.downloading === true, retryTitle, missing,
+            running: running || row.model.path === runningPath, downloading: row.model.downloading === true, retryTitle, missing,
             onDelete: () => onDelete(row.id), onRename: () => onRename(row.id), onSetDefault: () => onSetDefault(row.id),
             onRecheck: () => onRecheck(row.id), onShowInFolder: () => onShowInFolder(row.model.path),
           });

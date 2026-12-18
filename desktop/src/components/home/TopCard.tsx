@@ -1518,7 +1518,8 @@ export function TopCardContainer(props: {
 
   // A row menu's Set as auto-start default runs the panel's own. Home selects the row in the same
   // update that asks, so the first render with the request shows that row, or the request lapses.
-  const defaultsDone = useRef(0);
+  // A panel mounted anew takes the request it finds as done.
+  const defaultsDone = useRef(props.setDefault?.n ?? 0);
   useEffect(() => {
     const request = props.setDefault;
     if (!request || request.n === defaultsDone.current) return;

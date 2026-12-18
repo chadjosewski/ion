@@ -59,7 +59,7 @@ async function rightClick(element: HTMLElement) {
   await act(async () => { element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
 }
 async function choose(label: string) {
-  const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === label);
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === label);
   expect(item, label).toBeDefined();
   await click(item!);
 }
@@ -71,7 +71,7 @@ async function render() {
 it("opens the row's menu at the pointer on a right-click, without selecting the row", async () => {
   await render();
   await rightClick(row("model:/m/b.gguf"));
-  const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
   expect(menu).not.toBeNull();
   expect(menu.style.position).toBe("fixed");
   expect([menu.style.left, menu.style.top]).toEqual(["40px", "50px"]);
@@ -206,4 +206,33 @@ it("sets a model as the auto-start default from its menu through the panel's own
   expect(create.mock.calls.map((c) => c[0])).toEqual(["b · auto-start"]);
   expect(setDefault.mock.calls).toEqual([["p9"]]);
   expect(container.querySelector('[data-notice="default-saved"]')?.textContent).toBe("Auto-Start Default Saved");
+});
+
+const partial: LocalModel = { name: "c.gguf", path: "/m/c.gguf", size_bytes: 1 * GIB, context_length: null, incomplete: "missing shard 2 of 3" };
+
+it("confirms a partial download's delete in the server panel, which no row selection moves", async () => {
+  vi.spyOn(api, "listAllModels").mockResolvedValue([...models, partial]);
+  const usage = vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
+  await render();
+  await rightClick(container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!);
+  await choose("Delete partial download");
+  expect(usage.mock.calls).toEqual([["/m/c.gguf"]]);
+  expect(notice()?.textContent).toBe("Delete the partial download c.gguf (1.0 GB) from /m?");
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf"]]);
+});
+
+it("confirms a partial download's delete on the empty panel, with no model to start", async () => {
+  vi.spyOn(api, "listAllModels").mockResolvedValue([partial]);
+  store = { presets: [], default_id: null, last_used: null };
+  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
+  await render();
+  expect(container.textContent).toContain("No model to start yet.");
+  await rightClick(container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!);
+  await choose("Delete partial download");
+  expect(notice()?.textContent).toBe("Delete the partial download c.gguf (1.0 GB) from /m?");
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf"]]);
 });

@@ -3,7 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clampSplit, loadSplit, saveSplit } from "../../lib/layout";
-import { ActionMenu, type MenuItem } from "./ActionMenu";
+import { ActionMenu, menuPlace, type MenuItem } from "./ActionMenu";
 import { HelpTip } from "./HelpTip";
 import { Splitter } from "./Splitter";
 import { Tabs } from "./Tabs";
@@ -159,11 +159,23 @@ it("ActionMenu shows a disabled item's reason and does not run it", async () => 
   await act(async () => root.render(<Host />));
   const trigger = container.querySelector('button[aria-label="Actions 0"]') as HTMLButtonElement;
   await act(async () => { trigger.click(); });
-  expect(container.textContent).toContain("In use by the server");
-  const del = Array.from(container.querySelectorAll('[role="menuitem"]')).find((e) => e.textContent?.includes("Delete")) as HTMLElement;
+  // The menu is laid over the page, outside the box the button is in.
+  expect(container.querySelector('[role="menu"]')).toBeNull();
+  expect(document.body.textContent).toContain("In use by the server");
+  const del = Array.from(document.querySelectorAll('[role="menuitem"]')).find((e) => e.textContent?.includes("Delete")) as HTMLElement;
   await act(async () => { del.click(); });
   expect(blocked).not.toHaveBeenCalled();
-  const go = Array.from(container.querySelectorAll('[role="menuitem"]')).find((e) => e.textContent?.includes("Go")) as HTMLElement;
+  const go = Array.from(document.querySelectorAll('[role="menuitem"]')).find((e) => e.textContent?.includes("Go")) as HTMLElement;
   await act(async () => { go.click(); });
   expect(allowed).toHaveBeenCalledTimes(1);
+});
+
+it("menuPlace keeps a menu inside the window", () => {
+  const view = { width: 1000, height: 600 };
+  const size = { width: 160, height: 120 };
+  expect(menuPlace({ x: 100, y: 50, alignRight: false }, size, view)).toEqual({ left: 100, top: 50 });
+  // A right-click near the right edge, or a ⋯ low in the window, opens the menu where it fits.
+  expect(menuPlace({ x: 950, y: 50, alignRight: false }, size, view)).toEqual({ left: 832, top: 50 });
+  expect(menuPlace({ x: 300, y: 560, alignRight: true }, size, view)).toEqual({ left: 140, top: 472 });
+  expect(menuPlace({ x: 20, y: 2, alignRight: true }, size, view)).toEqual({ left: 8, top: 8 });
 });
