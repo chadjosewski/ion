@@ -141,13 +141,13 @@ assert.doesNotMatch(html({ running: managed }), /Start server/);
   // height above the tabs; its button stays the one line above them. A running card without tabs keeps it inline.
   const mlx = { ...managed, engine: "mlx" };
   const mlxCard = { kind: "running", owner: "managed", rowId: "setup:p1", config: cfg, setupName: "Long context" };
+  // Its button shows the details there (each click shows them again), so it is not a disclosure.
   const closed = html({ card: mlxCard, running: mlx, format: "MLX", tab: "basics" });
-  assert.match(closed, /<button type="button" aria-expanded="false" aria-controls="[^"]+"[^>]*>Connect a chat client<\/button>/);
-  assert.doesNotMatch(html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART" }), /Chat client connection/, "closed: no panel");
-  const opened = html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART", chatOpen: true });
-  assert.match(opened, /<button type="button" aria-expanded="true"[^>]*>Connect a chat client<\/button>/);
+  assert.match(closed, /<button type="button" aria-controls="running-chat-connection"[^>]*>Connect a chat client<\/button>/);
+  assert.doesNotMatch(closed, /aria-expanded="(?:true|false)"[^>]*>Connect a chat client/);
+  assert.doesNotMatch(html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART" }), /Chat client connection/, "before a click: no panel");
+  const opened = html({ card: mlxCard, running: mlx, format: "MLX", tab: "fit", restart: "RESTART", chatShown: 1 });
   assert.match(opened, /<option value="0"[^>]*>Panel 1 of 2: Chat client connection<\/option>/, "the details are Fit check's first panel");
-  assert.match(html({ card: mlxCard, running: mlx, format: "MLX", tab: "basics", chatOpen: true }), /aria-expanded="false"[^>]*>Connect a chat client/, "not shown on another tab");
   assert.match(read("../src/components/home/TopCard.tsx"), /hasFit \? <MlxChatButton[\s\S]*?: <MlxChatConnection className="shrink-0" \/>/, "the running card without tabs keeps the inline disclosure"); }
 const external = html({ card: { kind: "running", owner: "external", rowId: null }, running: { ...managed, owner: "external", phase: null } });
 assert.doesNotMatch(external, />Stop<|Copy API key/, "a server Ion does not manage has no Stop and no Copy");
@@ -227,6 +227,11 @@ assert.doesNotMatch(html({ card: runningCard, running: { ...running, engine: "ml
 const lan = html({ card: runningCard, running: { ...running, endpoint: "192.0.2.20:8080" } });
 assert.doesNotMatch(lan, />Open chat</, "no Open chat button for a LAN bind");
 assert.match(lan, /only on a loopback address[\s\S]*http:\/\/192\.0\.2\.20:8080\/[\s\S]*in your browser/);
+// Open chat's failure is the card's error notice (one line, whole in Fit check), not a block in the header
+assert.match(read("../src/components/home/TopCard.tsx"), /<OpenChatButton [^>]*onError=\{onChatError\}/);
+assert.match(read("../src/components/home/TopCard.tsx"), /onChatError=\{\(message\) => setError\(message\)\}/);
+// held to three lines in the header, whole on focus
+assert.match(lan, /<span[^>]*data-full-text[^>]*title="Ion opens the chat page only on a loopback address\. Open http:\/\/192\.0\.2\.20:8080\/ in your browser\."[^>]*line-clamp-3/);
 assert.match(html({ card: runningCard, running: { ...running, endpoint: "0.0.0.0:8080" } }), />Open chat</, "a wildcard bind opens on loopback");
 // chatUrl's outputs are the loopback URLs the backend's allowlist accepts (open_url.rs tests)
 const { chatUrl, opensInIon } = await load("src/components/OpenChatButton.tsx");

@@ -56,8 +56,9 @@ export function MlxChatConnection({ className = "" }: { className?: string }) {
   );
 }
 
-/** The button that shows or hides the chat client connection details (`controls` is their id). */
-export function MlxChatButton({ expanded, controls, onClick, className = "" }: { expanded: boolean; controls: string; onClick(): void; className?: string }) {
+/** The button that shows the chat client connection details (`controls` is their id): a disclosure
+ *  when `expanded` is given, else it shows them where they are kept. */
+export function MlxChatButton({ expanded, controls, onClick, className = "" }: { expanded?: boolean; controls: string; onClick(): void; className?: string }) {
   return (
     <button type="button" aria-expanded={expanded} aria-controls={controls} onClick={onClick}
       className={`rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs text-zinc-200 hover:bg-zinc-700 ${className}`}>

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 import { formatError } from "../lib/errorText";
+import { FullText } from "./ui/FullText";
 
 /** The browser URL of a server endpoint (host:port). A wildcard bind address
  *  is not one a browser can reach, so it becomes loopback; IPv6 loopback
@@ -37,8 +38,11 @@ function remoteChatUrl(endpoint: string): string | null {
  *  has none, so nothing renders on MLX. A server bound to a LAN address
  *  shows its address to open by hand, since the backend opener refuses it.
  *  `engine` is the running server's; without it the button reads the
- *  platform's from the store. */
-export function OpenChatButton({ endpoint, className, engine: given }: { endpoint?: string; className: string; engine?: "mlx" | "llamacpp" }) {
+ *  platform's from the store. A failure to open goes to `onError` when it is
+ *  given, else it shows below the button. */
+export function OpenChatButton({ endpoint, className, engine: given, onError }: {
+  endpoint?: string; className: string; engine?: "mlx" | "llamacpp"; onError?(message: string): void;
+}) {
   const platformEngine = useAppStore((s) => s.platform?.engine);
   const engine = given ?? platformEngine;
   const [error, setError] = useState<string | null>(null);
@@ -46,10 +50,11 @@ export function OpenChatButton({ endpoint, className, engine: given }: { endpoin
   if (engine !== "llamacpp" || !endpoint) return null;
   const remote = remoteChatUrl(endpoint);
   if (remote) {
+    // At most three lines beside the running server's buttons; whole on focus.
     return (
-      <p className="text-xs text-zinc-400 max-w-sm">
+      <FullText lines={3} text={`Ion opens the chat page only on a loopback address. Open ${remote} in your browser.`} className="max-w-sm text-xs text-zinc-400">
         Ion opens the chat page only on a loopback address. Open <span className="font-mono text-zinc-200 select-text">{remote}</span> in your browser.
-      </p>
+      </FullText>
     );
   }
   const handleOpen = async () => {
@@ -59,7 +64,9 @@ export function OpenChatButton({ endpoint, className, engine: given }: { endpoin
     try {
       await api.openExternalUrl(chatUrl(endpoint));
     } catch (e) {
-      setError(`Could not open chat: ${formatError(e, "Try opening the server address in your browser.")}`);
+      const message = `Could not open chat: ${formatError(e, "Try opening the server address in your browser.")}`;
+      if (onError) onError(message);
+      else setError(message);
     } finally {
       setOpening(false);
     }
@@ -69,7 +76,7 @@ export function OpenChatButton({ endpoint, className, engine: given }: { endpoin
       <button onClick={handleOpen} disabled={opening} className={`${className} disabled:opacity-50`}>
         {opening ? "Opening..." : "Open chat"}
       </button>
-      {error && <div role="alert" className="mt-2 text-xs text-rose-400 max-w-sm">{error}</div>}
+      {error && <div role="alert" className="mt-2 max-w-sm"><FullText lines={2} text={error} className="text-xs text-rose-400" /></div>}
     </div>
   );
 }
