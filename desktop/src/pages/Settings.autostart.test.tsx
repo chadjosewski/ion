@@ -21,8 +21,8 @@ const environment: EnvironmentInfo = { ...paths, app_version: "0.1.0", log_dir: 
 const task: AutostartStatus = {
   kind: "scheduledtask",
   installed: true,
-  path: "Ion Server (fixture)",
-  label: "Ion Server (fixture)",
+  path: "ion Server (fixture)",
+  label: "ion Server (fixture)",
   loaded: false,
   task_running: false,
   bound_preset_name: "New",

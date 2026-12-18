@@ -90,6 +90,32 @@ fn xml(value: &str) -> IonResult<String> {
         .replace('\'', "&apos;"))
 }
 
+/// The executable a re-bind records: the bound one, except on macOS when the
+/// running executable is the same file under a path that differs only in
+/// letter case. v0.1.0 installed Ion.app, which is now ion.app; the default
+/// APFS volume ignores case, so the bound path still runs, and the re-bind
+/// records the current one. Another copy of ion is changed only by Remove and
+/// Install; Linux paths are case-sensitive and kept exactly.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn rebound_executable(
+    platform: Platform,
+    bound: &str,
+    current: Option<&str>,
+    same_file: impl FnOnce(&str, &str) -> bool,
+) -> String {
+    match current {
+        Some(current)
+            if platform == Platform::Macos
+                && current != bound
+                && current.eq_ignore_ascii_case(bound)
+                && same_file(bound, current) =>
+        {
+            current.to_owned()
+        }
+        _ => bound.to_owned(),
+    }
+}
+
 /// True when the unit text asks systemd to restart the service itself. ion's
 /// launcher owns restarts now; only v0.1.0-era units carry this.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -801,7 +827,8 @@ mod runtime {
     }
 
     /// Rewrites the owned definition and binding with today's definition for
-    /// `preset`, keeping the bound executable; Linux then registers the unit
+    /// `preset`, keeping the bound executable (on macOS under its current
+    /// letter case, `rebound_executable`); Linux then registers the unit
     /// again. Never starts it, and is refused while it runs. False, with
     /// nothing changed, when auto-start is not installed.
     pub(crate) async fn rebind(state: &AppState, preset: &presets::Preset) -> IonResult<bool> {
@@ -823,8 +850,16 @@ mod runtime {
             RebindStep::UnloadThenReplace => stop_locked(root).await?,
             RebindStep::Replace => {}
         }
+        let current = std::env::current_exe().ok();
+        let executable = rebound_executable(
+            platform(),
+            &before.executable,
+            current.as_deref().and_then(Path::to_str),
+            same_file,
+        );
         let binding = Binding {
-            definition: definition(platform(), &before.executable, &preset.id)?,
+            definition: definition(platform(), &executable, &preset.id)?,
+            executable,
             preset_id: preset.id.clone(),
             preset_name: preset.name.clone(),
             installed_at: chrono::Utc::now().to_rfc3339(),
@@ -846,6 +881,14 @@ mod runtime {
             manager_ok(&command).await?;
         }
         Ok(true)
+    }
+
+    /// Whether both paths name one file (same device and inode).
+    fn same_file(a: &str, b: &str) -> bool {
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
     }
 
     async fn save_new(root: &DataRoot, binding: Binding) -> IonResult<Binding> {
@@ -1398,6 +1441,62 @@ mod tests {
             installed_at: "2026-01-01T00:00:00Z".into(),
         }
     }
+    /// v0.1.0's app was Ion.app; it is now ion.app. On the default
+    /// case-insensitive APFS volume the bound path still names the running
+    /// file, so the LaunchAgent keeps working, and a re-bind records the
+    /// current path in the plist and the binding. Any other difference is
+    /// another copy of ion and is kept, as is every Linux path.
+    #[test]
+    fn a_macos_rebind_records_the_app_path_whose_case_changed() {
+        let old = "/Applications/Ion.app/Contents/MacOS/ion-llm";
+        let new = "/Applications/ion.app/Contents/MacOS/ion-llm";
+        let same = |_: &str, _: &str| true;
+        assert_eq!(
+            rebound_executable(Platform::Macos, old, Some(new), same),
+            new
+        );
+        assert_eq!(
+            rebound_executable(Platform::Macos, old, Some(new), |_, _| false),
+            old,
+            "a case-sensitive volume holding both apps keeps the bound one"
+        );
+        assert_eq!(
+            rebound_executable(Platform::Linux, old, Some(new), same),
+            old
+        );
+        assert_eq!(
+            rebound_executable(
+                Platform::Macos,
+                old,
+                Some("/Users/u/Applications/ion.app/Contents/MacOS/ion-llm"),
+                same
+            ),
+            old,
+            "another copy changes only through Remove and Install"
+        );
+        assert_eq!(rebound_executable(Platform::Macos, old, None, same), old);
+        assert_eq!(
+            rebound_executable(Platform::Macos, new, Some(new), same),
+            new
+        );
+
+        // The rewrite: the new plist and binding run the current path.
+        let executable = rebound_executable(Platform::Macos, old, Some(new), same);
+        let rebound = Binding {
+            definition: definition(Platform::Macos, &executable, "preset-1").unwrap(),
+            executable,
+            ..binding(Platform::Macos)
+        };
+        assert!(rebound.validate(Platform::Macos, 501).is_ok());
+        assert!(rebound
+            .definition
+            .contains("<array><string>/Applications/ion.app/Contents/MacOS/ion-llm</string>"));
+        let launchctl = format!(
+            "gui/501/com.ion-llm.app = {{\npath = /p.plist\nprogram = {new}\narguments = {{\n{new}\n--serve-preset\npreset-1\n}}\n}}\n"
+        );
+        assert!(launchd_matches(&launchctl, "/p.plist", &rebound));
+    }
+
     #[test]
     fn native_definitions_launch_only_ion_and_preset_id() {
         let linux = definition(Platform::Linux, "/opt/ion/ion-llm", "a$b%p").unwrap();

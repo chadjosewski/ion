@@ -76,7 +76,7 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
-      # Cargo.toml is Ion's one version source; package.json must match it
+      # Cargo.toml is ion's one version source; package.json must match it
       # and tauri.conf.json must not set its own (SDD-02 FR-16).
       - name: Check that the version fields agree
         if: runner.os == 'Linux'
@@ -168,7 +168,7 @@ jobs:
 
   # Dependency policy (SDD-02 FR-3, desktop/deny.toml), in its own job so that a
   # new advisory fails this job without hiding the desktop jobs' build and test
-  # results. Nothing here builds Ion: deny.toml names the three shipped
+  # results. Nothing here builds ion: deny.toml names the three shipped
   # triples, so one Linux runner checks them all, and npm audit reads only
   # package-lock.json.
   policy:

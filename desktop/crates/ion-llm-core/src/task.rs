@@ -20,7 +20,15 @@ pub(crate) fn task_name(username: &str) -> IonResult<String> {
                 .into(),
         ));
     }
-    Ok(format!("Ion Server ({username})"))
+    Ok(format!("ion Server ({username})"))
+}
+
+/// Whether two task names name the same task. Task Scheduler ignores case,
+/// so "Ion Server (<user>)", the name v0.1.0 registered and recorded, is the
+/// task now named "ion Server (<user>)".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_task_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 fn xml_escape(text: &str) -> IonResult<String> {
@@ -505,7 +513,8 @@ $state=[int]$task.State; $enginePids=$null;
             && launcher_arguments(&binding.preset_id)
                 .is_ok_and(|arguments| arguments == info.arguments)
             && info.user_id.eq_ignore_ascii_case(&identity.sid)
-            && task_name(&identity.username).is_ok_and(|name| name == binding.task_name)
+            && task_name(&identity.username)
+                .is_ok_and(|name| super::same_task_name(&name, &binding.task_name))
     }
 
     fn task_ok(args: &[&str]) -> IonResult<()> {
@@ -550,7 +559,7 @@ $state=[int]$task.State; $enginePids=$null;
     /// The status of the task `name` (this user's), as `info` and the stored
     /// binding describe it. A binding written for another task name binds nothing.
     fn make_status(name: String, info: &TaskInfo, binding: Option<Binding>) -> AutostartStatus {
-        let binding = binding.filter(|binding| binding.task_name == name);
+        let binding = binding.filter(|binding| super::same_task_name(&binding.task_name, &name));
         AutostartStatus {
             kind: "scheduledtask".into(),
             installed: info.exists,
@@ -896,14 +905,14 @@ $state=[int]$task.State; $enginePids=$null;
                 ..TaskInfo::default()
             };
             let status = |binding: Option<Binding>| {
-                serde_json::to_value(make_status("Ion Server (fixture)".into(), &info, binding))
+                serde_json::to_value(make_status("ion Server (fixture)".into(), &info, binding))
                     .unwrap()
             };
-            let bound = status(Some(binding("Ion Server (fixture)")));
+            let bound = status(Some(binding("ion Server (fixture)")));
             assert_eq!(bound["bound_preset_id"], "preset-1");
             assert_eq!(bound["bound_preset_name"], "Fixture");
             // A binding written for another task binds neither.
-            let other = status(Some(binding("Ion Server (other)")));
+            let other = status(Some(binding("ion Server (other)")));
             assert!(other["bound_preset_id"].is_null() && other["bound_preset_name"].is_null());
             let none = status(None);
             assert!(none["bound_preset_id"].is_null() && none.get("bound_preset_id").is_some());
@@ -1062,6 +1071,72 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             info.command = binding.exe_path.clone();
             info.user_id = "S-1-5-18".into();
             assert!(!owned(&info, &binding, &identity));
+        }
+
+        /// v0.1.0 registered and recorded "Ion Server (<user>)". Task
+        /// Scheduler names are not case-sensitive, so that is the task named
+        /// "ion Server (<user>)": its binding still owns it, so status, Stop
+        /// task, Remove, re-bind and the sign-in server check all find it.
+        #[test]
+        fn a_v0_1_0_task_named_ion_with_a_capital_is_still_owned() {
+            let identity = Identity {
+                username: "Fixture User".into(),
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            };
+            let v010 = Binding {
+                task_name: "Ion Server (Fixture User)".into(),
+                preset_id: "p1".into(),
+                preset_name: "Test".into(),
+                exe_path: r"C:\Users\Fixture User\AppData\Local\Ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            assert_ne!(task_name(&identity.username).unwrap(), v010.task_name);
+            let info = TaskInfo {
+                exists: true,
+                state: 4,
+                // The upgrade kept the install folder; NTFS ignores its case.
+                command: r"C:\Users\Fixture User\AppData\Local\ion\ion-llm.exe".into(),
+                arguments: launcher_arguments("p1").unwrap(),
+                user_id: identity.sid.clone(),
+                action_count: 1,
+                engine_pids: Some(vec![30]),
+                ..TaskInfo::default()
+            };
+            assert!(owned(&info, &v010, &identity), "found and owned");
+            assert_eq!(
+                task_engine(&info, Some(&v010), &identity).ok(),
+                Some(Some(30)),
+                "its running launcher is the sign-in server"
+            );
+            let status = serde_json::to_value(make_status(
+                task_name(&identity.username).unwrap(),
+                &info,
+                Some(v010.clone()),
+            ))
+            .unwrap();
+            assert_eq!(status["label"], "ion Server (Fixture User)");
+            assert_eq!(status["bound_preset_id"], "p1");
+            assert_eq!(status["bound_preset_name"], "Test");
+            // Stop task, Remove and re-bind act on an owned task; a running
+            // one is stopped before a re-bind.
+            let stopped = TaskInfo { state: 3, ..info };
+            assert!(owned(&stopped, &v010, &identity));
+            assert_eq!(
+                super::super::binding_change(
+                    true,
+                    owned(&stopped, &v010, &identity),
+                    stopped.state,
+                    true
+                )
+                .ok(),
+                Some(super::super::BindingChange::Write)
+            );
+            // Another user's task is still not this binding's.
+            let other = Binding {
+                task_name: "Ion Server (Other User)".into(),
+                ..v010
+            };
+            assert!(!owned(&stopped, &other, &identity));
         }
 
         #[test]
@@ -1338,8 +1413,16 @@ mod tests {
     fn task_fields_are_data_and_windows_quotes_cover_trailing_slashes() {
         assert_eq!(
             task_name("Fixture User").unwrap(),
-            "Ion Server (Fixture User)"
+            "ion Server (Fixture User)"
         );
+        assert!(same_task_name(
+            "Ion Server (Fixture User)",
+            "ion Server (Fixture User)"
+        ));
+        assert!(!same_task_name(
+            "ion Server (Fixture User)",
+            "ion Server (Other User)"
+        ));
         assert!(task_name("wrong\\user").is_err());
         assert!(task_name("").is_err());
         assert_eq!(quote_argument("p\"x\\"), "\"p\\\"x\\\\\"");

@@ -3,15 +3,15 @@
   <id>io.github.cjosewski.ion-llm</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-proprietary</project_license>
-  <name>Ion</name>
+  <name>ion</name>
   <summary>Manage local LLM inference servers</summary>
   <description>
     <p>
-      Ion downloads models, starts and stops a local llama.cpp or MLX inference
+      ion downloads models, starts and stops a local llama.cpp or MLX inference
       server, checks the hardware and keeps saved setups.
     </p>
     <p>
-      The engine serves its own OpenAI-compatible API. Ion does not proxy or
+      The engine serves its own OpenAI-compatible API. ion does not proxy or
       authenticate requests.
     </p>
   </description>

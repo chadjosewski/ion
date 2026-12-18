@@ -1,6 +1,6 @@
 name: Release
 
-# Builds Ion's installers from a vX.Y.Z tag and creates a draft GitHub
+# Builds ion's installers from a vX.Y.Z tag and creates a draft GitHub
 # release (SDD-02 FR-16, §4.1). The maintainer publishes the draft only after
 # the smoke checklists in docs/gates/P5-04/ pass.
 #
@@ -268,10 +268,10 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          notes="Ion $VERSION, built by $RUN_URL from $GITHUB_SHA.
+          notes="ion $VERSION, built by $RUN_URL from $GITHUB_SHA.
 
           Unsigned installers (macOS ad-hoc signed). Verify each download against SHA256SUMS.txt; see docs/install.md. Changes are in CHANGELOG.md.
 
           This draft is published only after the smoke checklists in docs/gates/P5-04/ pass."
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "Ion $VERSION" --notes "$notes" release/*
+            --title "ion $VERSION" --notes "$notes" release/*

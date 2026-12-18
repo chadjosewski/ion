@@ -15,6 +15,11 @@ const json = (name) => JSON.parse(read(tauriDir, name));
 // Shared bundle fields.
 const base = json("tauri.conf.json");
 assert.equal(base.version, undefined, "tauri.conf.json must read the version from Cargo.toml");
+// The brand is written "ion". productName names the window's app, the NSIS
+// install folder, uninstall entry, Start menu shortcut and installer file, and
+// the macOS .app and dmg; Windows and APFS ignore the case of the old "ion".
+assert.equal(base.productName, "ion");
+assert.deepEqual(base.app.windows.map((window) => window.title), ["ion"]);
 assert.equal(base.identifier, "io.github.cjosewski.ion-llm");
 assert.equal(base.bundle.publisher, "Chad Josewski");
 for (const field of ["copyright", "shortDescription", "longDescription", "category", "homepage", "licenseFile"]) {
@@ -44,19 +49,20 @@ const linux = json("tauri.linux.conf.json");
 assert.deepEqual(linux.bundle.targets, ["deb", "rpm"]);
 // Tauri names the deb and rpm package after productName; the Linux file sets
 // ion-llm, so the package is not "ion" (Ubuntu 22.04 has an unrelated ion),
-// and the desktop template keeps the menu entry's name "Ion".
+// and the desktop template keeps the menu entry's name "ion".
 assert.equal(linux.productName, "ion-llm");
-// Both packages install the AppStream metainfo, so software centres list Ion.
+// Both packages install the AppStream metainfo, so software centres list ion.
 const metainfoPath = "/usr/share/metainfo/io.github.cjosewski.ion-llm.metainfo.xml";
 for (const pkg of ["deb", "rpm"]) {
   assert.equal(linux.bundle.linux[pkg].desktopTemplate, "linux/ion-llm.desktop");
   assert.deepEqual(linux.bundle.linux[pkg].files, { [metainfoPath]: "linux/io.github.cjosewski.ion-llm.metainfo.xml" });
 }
 const desktopEntry = read(desktop, "src-tauri", "linux", "ion-llm.desktop");
-assert.match(desktopEntry, /^Name=Ion$/m);
+assert.match(desktopEntry, /^Name=ion$/m);
 assert.match(desktopEntry, /^Exec=\{\{exec\}\}$/m);
 const metainfo = read(desktop, "src-tauri", "linux", "io.github.cjosewski.ion-llm.metainfo.xml");
 assert.match(metainfo, /<component type="desktop-application">/);
+assert.match(metainfo, /<name>ion<\/name>/);
 assert.match(metainfo, new RegExp(`<id>${json("tauri.conf.json").identifier.replaceAll(".", "\\.")}</id>`));
 assert.match(metainfo, /<launchable type="desktop-id">ion-llm\.desktop<\/launchable>/);
 assert.match(metainfo, new RegExp(`<summary>${json("tauri.conf.json").bundle.shortDescription}</summary>`));
@@ -65,8 +71,14 @@ assert.match(metainfo, new RegExp(`<summary>${json("tauri.conf.json").bundle.sho
 // and the escaping of the executable path in the saved definition.
 const hooks = readFileSync(hooksPath, "utf8");
 const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
-assert.match(task, /format!\("Ion Server \(\{username\}\)"\)/);
-assert.match(hooks, /StrCpy \$R1 "Ion Server \(\$R1\)"/);
+assert.match(task, /format!\("ion Server \(\{username\}\)"\)/);
+assert.match(hooks, /StrCpy \$R1 "ion Server \(\$R1\)"/);
+// v0.1.0 named the task "ion Server (<user>)". schtasks finds a task by name
+// without regard to case, and so must every comparison in the hooks: no
+// case-sensitive StrCmpS, LogicLib S== / S!= / S< / S>, WordFindS or StrStrS.
+const hookCode = hooks.replace(/^\s*;.*$/gm, "");
+assert.doesNotMatch(hookCode, /\bStrCmpS\b|\sS(?:==|!=|<=|>=|<|>)\s|\bWordFindS\b|\bStrStrS\b/, "the hooks compare without regard to case");
+assert.match(hooks, /\$\{WordFind\} "\$R4" "\$R2" "E\*" \$R4/, "the saved definition's command is found without regard to case");
 assert.match(hooks, /ReadEnvStr \$R1 USERNAME/);
 assert.match(task, /\$env:USERNAME/, "task.rs names the task after USERNAME");
 for (const file of ["autostart.json", "autostart-task.xml"]) {
@@ -89,7 +101,7 @@ const macro = (name) => {
 const end = /'\/end \/tn "\$R1"'/;
 const remove = /'\/delete \/tn "\$R1" \/f'/;
 const create = /'\/create \/xml "\$\{ION_DATA_DIR\}\\autostart-task\.xml" \/tn "\$R1" \/f'/;
-// The uninstaller's "Ion is running" check runs between these two hooks and
+// The uninstaller's "ion is running" check runs between these two hooks and
 // can stop the uninstall, so the task is only ended before it (its launcher is
 // ion-llm.exe too) and deleted after it, once the uninstall goes on.
 const preUninstall = macro("NSIS_HOOK_PREUNINSTALL");
@@ -106,7 +118,7 @@ assert.match(postInstall, create);
 // schtasks runs with a timeout, and the ownership test leaves no error flag.
 assert.match(hooks, /nsExec::Exec \/TIMEOUT=\d+ /);
 assert.match(macro("ION_FIND_OWNED_TASK"), /ClearErrors\r?\n$/);
-// The hooks never delete Ion's data files: a later install restores autostart.
+// The hooks never delete ion's data files: a later install restores autostart.
 assert.doesNotMatch(hooks, /^\s*(Delete|RMDir)\b/im);
 
 console.log("release packaging: ok");

@@ -1,19 +1,22 @@
-; Ion's NSIS installer hooks (SDD-02 FR-15), wired through
+; ion's NSIS installer hooks (SDD-02 FR-15), wired through
 ; bundle.windows.nsis.installerHooks in tauri.windows.conf.json.
 ;
-; Ion's per-user sign-in task is "Ion Server (<USERNAME>)" (task.rs,
-; task_name). When Settings installs it, Ion saves the task definition as
-; autostart-task.xml beside its ownership record autostart.json, in
-; %LOCALAPPDATA%\com.ion-llm.app (task.rs, install_binding). Ion's own Remove
-; deletes both files; these hooks never do.
+; ion's per-user sign-in task is "ion Server (<USERNAME>)" (task.rs,
+; task_name). v0.1.0 named it "Ion Server (<USERNAME>)": schtasks finds a task
+; by name without regard to case, so these hooks end, delete and restore that
+; task too. Every comparison here ignores case as well (StrCmp, ==, WordFind),
+; never StrCmpS, S== or WordFindS. When Settings installs the task, ion saves
+; its definition as autostart-task.xml beside its ownership record
+; autostart.json, in %LOCALAPPDATA%\com.ion-llm.app (task.rs,
+; install_binding). ion's own Remove deletes both files; these hooks never do.
 ;
 ; - Before uninstalling, end the task, which ends its launcher. The launcher
-;   is ion-llm.exe too, so the uninstaller's "Ion is running" check, which runs
+;   is ion-llm.exe too, so the uninstaller's "ion is running" check, which runs
 ;   next, would otherwise count it.
 ; - After uninstalling, delete the task, so no task is left pointing at a
 ;   removed ion-llm.exe. This waits for the uninstall: that check can stop it
-;   (the user cancels, or Ion cannot be closed), and an uninstall stopped
-;   there leaves Ion installed with its task, whose server starts again at
+;   (the user cancels, or ion cannot be closed), and an uninstall stopped
+;   there leaves ion installed with its task, whose server starts again at
 ;   the next sign-in. The data folder is still there: the uninstaller's
 ;   "delete application data" box removes the webview's folders only.
 ; - After installing, re-create the task from the saved definition. Tauri's
@@ -23,12 +26,12 @@
 ;
 ; They act only on the task this installation owns: autostart.json and
 ; autostart-task.xml exist, and the saved definition runs this folder's
-; ion-llm.exe. A task bound to another copy of Ion, such as a development
+; ion-llm.exe. A task bound to another copy of ion, such as a development
 ; build, is left alone, and a definition saved by an install in another
 ; folder is not restored; Settings can install the task again.
 ;
 ; The installer is per-user (installMode currentUser), so $LOCALAPPDATA is
-; the user's own folder, the one Ion itself resolves. Tools run hidden
+; the user's own folder, the one ion itself resolves. Tools run hidden
 ; through nsExec, and their exit codes are not treated as failures: a task
 ; that does not exist cannot be ended or deleted, and the install goes on.
 
@@ -55,7 +58,7 @@
   ${If} $R1 != ""
   ${AndIf} ${FileExists} "${ION_DATA_DIR}\autostart.json"
   ${AndIf} ${FileExists} "${ION_DATA_DIR}\autostart-task.xml"
-    StrCpy $R1 "Ion Server ($R1)"
+    StrCpy $R1 "ion Server ($R1)"
     ; The Command element task.rs writes for this folder's ion-llm.exe, escaped
     ; as its xml_escape escapes it. A Windows path can hold & and ' but not
     ; < > or ". WordFind compares without regard to case, as Windows paths do.
@@ -132,7 +135,7 @@
     DetailPrint "Restoring the sign-in task $R1"
     !insertmacro ION_SCHTASKS '/create /xml "${ION_DATA_DIR}\autostart-task.xml" /tn "$R1" /f'
     ${If} $R2 != 0
-      DetailPrint "The sign-in task could not be restored (schtasks exit code $R2). Install it again in Ion's Settings."
+      DetailPrint "The sign-in task could not be restored (schtasks exit code $R2). Install it again in ion's Settings."
     ${EndIf}
   ${EndIf}
   !insertmacro ION_POP_REGISTERS

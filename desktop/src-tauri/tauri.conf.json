@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ion",
+  "productName": "ion",
   "identifier": "io.github.cjosewski.ion-llm",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "Ion",
+        "title": "ion",
         "width": 1840,
         "height": 1000,
         "minWidth": 1100,
@@ -33,7 +33,7 @@
     "copyright": "Copyright (c) 2026 Chad Josewski. All rights reserved.",
     "category": "DeveloperTool",
     "shortDescription": "Manage local LLM inference servers",
-    "longDescription": "Ion downloads models, starts and stops a local llama.cpp or MLX inference server, checks the hardware and keeps saved setups. The engine serves its own OpenAI-compatible API; Ion does not proxy or authenticate requests.",
+    "longDescription": "ion downloads models, starts and stops a local llama.cpp or MLX inference server, checks the hardware and keeps saved setups. The engine serves its own OpenAI-compatible API; ion does not proxy or authenticate requests.",
     "homepage": "https://github.com/chadjosewski/ion",
     "licenseFile": "../../LICENSE",
     "resources": {
