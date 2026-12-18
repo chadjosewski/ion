@@ -364,3 +364,32 @@ it("shows a cut text whole in a tooltip on keyboard focus, and not when nothing 
   await act(async () => { cell.focus(); });
   expect(document.querySelector('[role="tooltip"]')!.textContent).toBe("A cell.");
 });
+
+it("keeps the launch policy controls shown while an edit in them takes the card's refusal away and back", async () => {
+  const controls = <div><input id="ctl" aria-label="Control" /></div>;
+  const shownCard = (decision: Decision | null, context?: string) => <TopCardView {...props({ tab: "fit", decision, controls, context })} />;
+  const panel = () => container.querySelector<HTMLSelectElement>('select[aria-label="Panel shown"]')!;
+  const controlsShown = () => !container.querySelector("[data-fit-controls]")!.hasAttribute("hidden");
+  await render(shownCard(refusal()));
+  expect(options(panel())).toEqual(["Panel 1 of 2: This configuration", `Panel 2 of 2: ${CONTROLS_PANEL}`]);
+  await pick(panel(), 1);
+  expect(controlsShown()).toBe(true);
+  // An edit in a control is pending: the refusal leaves, then the same refusal comes back.
+  await render(shownCard(null));
+  expect(controlsShown()).toBe(true);
+  await render(shownCard(refusal()));
+  expect(controlsShown()).toBe(true);
+  expect(panel().value).toBe("1");
+
+  // A refusal in a new context is a new first panel: it shows first...
+  await render(shownCard(refusal(), "If you restart the server now"));
+  expect(controlsShown()).toBe(false);
+  expect(panel().value).toBe("0");
+  // ...unless the user is typing in the controls: the control being edited stays shown.
+  await pick(panel(), 1);
+  container.querySelector<HTMLInputElement>("#ctl")!.focus();
+  await render(shownCard(null));
+  await render(shownCard(refusal()));
+  expect(controlsShown()).toBe(true);
+  expect(document.activeElement?.id).toBe("ctl");
+});

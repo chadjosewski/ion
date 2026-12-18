@@ -532,47 +532,57 @@ export const CONTROLS_PANEL = CONTROLS_LABEL;
 /** One of Fit check's panels: `id` says which it is (two can share a `name`, the picker's words). */
 interface FitPanel { id: string; name: string; panel: ReactNode }
 
+/** The id Fit check's picker gives the launch policy controls. */
+const CONTROLS_ID = "controls";
+
 /** Fit check's panels, one at a time: the decisions, the Measure panel and the restart preview,
  *  then the chat client connection, then the launch policy controls. A picker names which of how
- *  many shows, so Fit check is as high for five panels as for one. A new first panel (by `id`) is
- *  the one shown. The controls stay mounted, hidden, while another panel shows, so what was typed
- *  in them and their validity stay. */
+ *  many shows, so Fit check is as high for five panels as for one. The picker keeps its choice by
+ *  `id`, so a panel that leaves and comes back (a refusal while an edit is checked) is still the
+ *  one shown. A new first panel (an `id` not first before, a moment with no panel aside) is the one
+ *  shown, unless focus is in the controls: the control being edited stays. The controls stay
+ *  mounted, hidden, while another panel shows, so what was typed in them and their validity stay. */
 function FitPanels({ panels, controls, controlsMarked, controlsInvalid = false, reveal }: {
   panels: FitPanel[]; controls?: ReactNode; controlsMarked: boolean; controlsInvalid?: boolean;
   /** The panel `id` is shown whenever `count` changes, whichever the picker showed, and on mount
    *  when `count` differs from `seen` (the count shown before, which this keeps up to date). */
   reveal?: { id: string; count: number; seen?: { current: number } };
 }): JSX.Element | null {
-  const [chosen, setChosen] = useState(0);
+  // The chosen panel's id; null shows the first.
+  const [chosen, setChosen] = useState<string | null>(null);
+  const controlsBox = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState(reveal?.seen?.current ?? 0);
   if (reveal && reveal.count !== revealed) {
     setRevealed(reveal.count);
-    const at = panels.findIndex((p) => p.id === reveal.id);
-    if (at >= 0) setChosen(at);
+    if (panels.some((p) => p.id === reveal.id)) setChosen(reveal.id);
   }
   useEffect(() => {
     if (reveal?.seen) reveal.seen.current = revealed;
   });
-  // A new first panel is the one shown. Not by a key: that would mount the controls anew.
+  // A new first panel is the one shown. Not by a key: that would mount the controls anew. A moment
+  // with no panel (an edit being checked) is no new first panel.
   const first = panels[0]?.id;
   const [shownFirst, setShownFirst] = useState(first);
-  if (first !== shownFirst) {
+  if (first !== undefined && first !== shownFirst) {
     setShownFirst(first);
-    setChosen(0);
+    const editing = typeof document !== "undefined" && controlsBox.current?.contains(document.activeElement) === true;
+    if (!editing) setChosen(null);
   }
+  const ids = [...panels.map((p) => p.id), ...(controls != null ? [CONTROLS_ID] : [])];
   const names = [...panels.map((p) => p.name), ...(controls != null ? [`${CONTROLS_PANEL}${controlsMarked ? " · marked" : ""}${controlsInvalid ? ` · ${INVALID_MARK}` : ""}`] : [])];
   if (names.length === 0) return null;
-  const at = Math.min(chosen, names.length - 1);
+  // A chosen panel that has left for now shows the first, and shows again when it is back.
+  const at = Math.max(0, chosen === null ? 0 : ids.indexOf(chosen));
   return (
     <div data-fit-panels className="min-w-0 space-y-1">
       {names.length > 1 && (
-        <select aria-label="Panel shown" value={at} onChange={(e) => setChosen(Number(e.currentTarget.value))}
+        <select aria-label="Panel shown" value={at} onChange={(e) => setChosen(ids[Number(e.currentTarget.value)] ?? null)}
           className="block max-w-full truncate rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-300">
           {names.map((name, i) => <option key={i} value={i}>{`Panel ${i + 1} of ${names.length}: ${name}`}</option>)}
         </select>
       )}
       {at < panels.length && panels[at].panel}
-      {controls != null && <div data-fit-controls hidden={at !== panels.length}>{controls}</div>}
+      {controls != null && <div ref={controlsBox} data-fit-controls hidden={at !== panels.length}>{controls}</div>}
     </div>
   );
 }
@@ -730,7 +740,8 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   // card shows its own stop reason, and keeps no Start's refusal or offer.
   const panels: FitPanel[] = [];
   if (measure != null) panels.push({ id: "measure", name: "Measure this model", panel: measure });
-  if (refusalShown && decision) panels.push({ id: "refusal", name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
+  // Keyed on its context, so a refusal in a new context (a restart preview's) is a new first panel.
+  if (refusalShown && decision) panels.push({ id: `refusal:${context ?? ""}`, name: context ?? THIS_CONFIGURATION, panel: <DecisionPanel decision={decision} onAction={onAction} busy={busy} context={context} /> });
   if (card.kind === "config" && showsDecision(lastStartRefusal)) {
     panels.push({
       id: "last-start",
