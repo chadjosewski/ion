@@ -16,7 +16,7 @@ const ORANGE_NOTE = "text-[11px] text-orange-400 bg-orange-500/5 border border-o
 
 /** Login auto-start: install or remove it, its state, and why it failed or waits. Each note is held
  *  to a few lines, its whole text on focus, so the section is as high for long texts as for short. */
-export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, defaultPreset, pendingInstall, installNote,
+export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, presets, defaultPreset, pendingInstall, installNote,
   rebindNote, installDecision, launcherRefusal, policyStop, policyStopError, acknowledgeError, policyStopRefreshing, acknowledging,
   onInstall, onRemove, onRecovery, onTaskStatus, onRebind, onAcknowledge, onRefreshPolicyStop, onRetryPresets }: {
   agent: AutostartStatus | null;
@@ -24,6 +24,8 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
   pathsBusy: boolean;
   presetsLoaded: boolean;
   presetError: string | null;
+  /** The saved presets: the bound preset is named by its current name. */
+  presets: Preset[];
   defaultPreset: Preset | undefined;
   pendingInstall: boolean;
   installNote: string | null;
@@ -78,7 +80,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
               </div>
               <div className="text-[11px] text-zinc-500 mt-0.5">
                 <FullText stop="cut" text={agent.installed
-                  ? `Bound to preset: ${agent.bound_preset_name ?? "unknown"}`
+                  ? `Bound to preset: ${boundName(agent, presets)}`
                   : agent.kind === "systemd"
                   ? "Installs a systemd user unit that starts your default preset on login"
                   : agent.kind === "launchagent"
@@ -215,6 +217,14 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
  *  bound, so the ids are compared; a status without an id (an older binding) falls back to the name. */
 function boundToDefault(agent: AutostartStatus, preset: Preset): boolean {
   return agent.bound_preset_id != null ? agent.bound_preset_id === preset.id : agent.bound_preset_name === preset.name;
+}
+
+/** The bound preset's name now: the binding stores the name from when it was bound, so a preset renamed
+ *  since is found by its id. Without that preset (deleted, or an older binding without an id) the stored
+ *  name stands. */
+function boundName(agent: AutostartStatus, presets: Preset[]): string {
+  const bound = agent.bound_preset_id != null ? presets.find((p) => p.id === agent.bound_preset_id) : undefined;
+  return bound?.name ?? agent.bound_preset_name ?? "unknown";
 }
 
 /** Which preset auto-start is bound to, against the default; two presets can share a name. */

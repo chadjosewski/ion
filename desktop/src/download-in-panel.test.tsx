@@ -51,7 +51,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-/** A scroll class, as scripts/check-no-scroll.mjs counts them. */
+/** A scroll class, as scripts/test-no-scroll.mjs counts them. */
 const SCROLL = /\boverflow-(?:y-|x-)?(?:auto|scroll)\b/;
 const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
 const click = async (element: HTMLElement) => { await act(async () => { element.click(); }); await flush(); };

@@ -1,6 +1,6 @@
 // Guard: no page scrolls. A scroll class (overflow-auto, overflow-y-scroll, ...) in src/**/*.tsx is allowed
 // only in the three places that own a scrolling body, and at most once in ModelList and LogPanel (the list
-// body, the log body). Task 10 renames this to test-no-scroll.mjs so `npm test` runs it.
+// body, the log body). `npm test` runs it with the other scripts/test-*.mjs.
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, relative } from "node:path";
@@ -27,7 +27,7 @@ for (const file of walk(join(root, "src"))) {
   else if (AT_MOST_ONE.includes(name) && count > 1) failures.push(`${name}: ${count} scroll classes; at most 1 allowed`);
 }
 if (failures.length > 0) {
-  console.error(`check-no-scroll failed:\n${failures.map((f) => `  ${f}`).join("\n")}`);
+  console.error(`no-scroll guard failed:\n${failures.map((f) => `  ${f}`).join("\n")}`);
   process.exit(1);
 }
-console.log("check-no-scroll: no page scrolls.");
+console.log("no scroll: ok");

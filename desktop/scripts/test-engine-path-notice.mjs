@@ -65,12 +65,17 @@ assert.doesNotMatch(asking, /Use this path|Forget stored path/);
 assert.match(render({ stored, inEffect: other, confirmingForget: true, disabled: true }), /<button[^>]*disabled=""[^>]*>Confirm forget/);
 assert.match(render({ stored, inEffect: other, confirmingForget: true, forgetting: true }), /Forgetting…/);
 assert.match(asking, /bg-rose-500 hover:bg-rose-400[^"]*">Confirm forget/, "Confirm forget is the rose destructive action");
+// A refusal or failure of any length is held to two lines, its whole text on focus (FullText), so Paths
+// is as high for a long message as for a short one.
+const clamped = (markup, text) => new RegExp(`role="alert"[^>]*><span [^>]*data-full-text="true" title="${text.replace(/[.]/g, "\\.")}"[^>]*class="line-clamp-2 [^"]*">${text.replace(/[.]/g, "\\.")}</span>`).test(markup);
 const refusedMarkup = render({ stored, inEffect: other, forgetError: "The paths file now sets this engine path. Nothing was changed." });
-assert.match(refusedMarkup, /role="alert"[^>]*>The paths file now sets this engine path\. Nothing was changed\./);
-// A refusal stays visible after the notice goes, with no action left.
+assert.ok(clamped(refusedMarkup, "The paths file now sets this engine path. Nothing was changed."), refusedMarkup);
+// A refusal stays visible after the notice goes, with no action left, held to two lines the same way.
 for (const inEffect of [stored, other]) {
   const gone = render({ stored: inEffect === stored ? stored : null, inEffect, forgetError: "Refused. Nothing was changed." });
-  assert.match(gone, /^<div class="text-\[11px\] text-rose-400" role="alert">Refused\. Nothing was changed\.<\/div>$/);
+  assert.match(gone, /^<div class="text-\[11px\] text-rose-400" role="alert"><span [^>]*>Refused\. Nothing was changed\.<\/span><\/div>$/);
+  assert.ok(clamped(gone, "Refused. Nothing was changed."), gone);
+  assert.doesNotMatch(gone, /<button/);
 }
 // Once used or forgotten, the notice gives way to the cyan note that says what happened.
 const used = render({ stored: null, inEffect: stored, note: `Save paths set the engine path to ${stored}.` });
@@ -322,7 +327,7 @@ assert.equal(vanished.view.unusedEngine, null);
 assert.equal(vanished.view.forgetError, inUse);
 const vanishedView = vanished.renderView();
 assert.doesNotMatch(vanishedView, /Use this path|Forget stored path|Confirm forget/);
-assert.match(vanishedView, /role="alert">The paths file now sets this engine path, so it is in use\. Nothing was changed\./);
+assert.match(vanishedView, /role="alert"><span [^>]*>The paths file now sets this engine path, so it is in use\. Nothing was changed\.<\/span>/);
 // A failed new answer keeps the notice as it was.
 const unanswered = fixture({ forget: async () => { throw "refused"; }, now: async () => { throw "unreadable"; } });
 unanswered.ask();

@@ -8,6 +8,49 @@ All notable changes to Ion are recorded here. The format follows
 
 ### Changed
 
+- A new layout in which no page scrolls. A status bar across the top is the
+  one place that states the server's status, with the hardware line at its
+  right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
+  the model list and the server log scroll, each inside its own box.
+- Home has three panes with movable dividers: the server panel, **Your
+  models** and the server log along the bottom. Ion remembers the divider
+  positions, and double-clicking a divider resets it. The log collapses to its
+  header bar.
+- Selecting a model or preset row loads it into the server panel, where its
+  settings are edited in place; the separate **Options** and **Edit** are
+  gone. The panel's tabs are Basics, Runtime, Generation, Placement (not on
+  MLX), Fit check and, for the running server, Live. Fit check shows one
+  panel at a time with a **Panel n of N** picker, launch policy controls show
+  one row at a time, and stop strings one string at a time.
+- A one-line notice slot above the tabs shows the most urgent notice, with a
+  **Notice n of N** picker for the rest.
+- Two save buttons replace Save Preset's name matching: on a preset,
+  **Save to "name"** updates it and **Save as new…** creates another; on a
+  model, **Save as preset…**. Saving works while a server runs and applies
+  at the next start.
+- Selecting another row while the panel has unsaved changes asks first, in
+  the panel: **Save**, **Discard** or **Cancel**.
+- Each row has a **⋯** menu, also opened by right-clicking the row: **Delete
+  model…** and **Show in folder** for a model; **Rename**, **Delete preset**
+  and **Set as auto-start default** for a preset; **Delete partial download**
+  for an incomplete download. **Check fit again** appears only where a
+  retry means something. **Set as auto-start default** on a model saves its
+  current settings as a "model · auto-start" preset and binds that.
+- Deleting a model asks in the server panel. When presets use the model, the
+  question names them and needs two steps: **Continue…**, then **Delete
+  model and break n presets**, which is disabled for a moment after it
+  appears so one gesture cannot answer both.
+- **+ Download** opens the download form in the server panel. Download
+  progress is pinned at the top of Your models, so it stays in view after
+  the form closes. **+ Download** is disabled while the panel waits for an
+  answer to a question.
+- Doctor shows a summary strip and one column per checkpoint, plus a System
+  column; long lists show a page at a time.
+- Settings shows one section at a time beside a section list: Server
+  defaults, Auto-start on login, Paths, Hugging Face, Reset and About.
+  Auto-start names the bound preset by its current name after a rename.
+- Ion opens at its design size, 1840 × 1000, and maximizes on a screen whose
+  work area is smaller. The window cannot shrink below 1100 × 978.
 - Install registers auto-start without starting the server. It first starts at
   the next sign-in, and the result says so.
 - The Windows task and the Linux unit no longer restart the server natively.

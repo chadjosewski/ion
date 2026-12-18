@@ -630,7 +630,7 @@ export function Settings() {
           </div>
           <div data-settings-section="autostart" hidden={section !== "autostart"}>
             <Autostart agent={agent} busy={busy} pathsBusy={pathsBusy} presetsLoaded={presetsLoaded} presetError={presetError}
-              defaultPreset={defaultPreset} pendingInstall={pendingInstall} installNote={installNote} rebindNote={rebindNote}
+              presets={presets} defaultPreset={defaultPreset} pendingInstall={pendingInstall} installNote={installNote} rebindNote={rebindNote}
               installDecision={installDecision} launcherRefusal={launcherRefusal} policyStop={policyStop}
               policyStopError={policyStopError} acknowledgeError={acknowledgeError} policyStopRefreshing={policyStopRefreshing}
               acknowledging={acknowledging} onInstall={() => void handleInstallAgent()} onRemove={() => void handleRemoveAgent()}

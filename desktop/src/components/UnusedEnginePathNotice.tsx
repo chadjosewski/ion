@@ -30,7 +30,7 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
     return (
       <>
         {note && <div className="text-[11px] text-cyan-300" role="status">{note}</div>}
-        {forgetError && <div className="text-[11px] text-rose-400" role="alert">{forgetError}</div>}
+        {forgetError && <div className="text-[11px] text-rose-400" role="alert"><FullText lines={2} text={forgetError} /></div>}
       </>
     );
   }
@@ -74,7 +74,8 @@ export function UnusedEnginePathNotice({ stored, inEffect, disabled, note, onUse
           <span className="text-zinc-500">Use this path saves the whole Paths form with this engine path.</span>
         </div>
       )}
-      {forgetError && <div className="mt-2 text-rose-400" role="alert">{forgetError}</div>}
+      {/* A message of any length: held to two lines, the whole message on focus. */}
+      {forgetError && <div className="mt-2 text-rose-400" role="alert"><FullText lines={2} text={forgetError} /></div>}
     </div>
   );
 }

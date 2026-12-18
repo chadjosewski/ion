@@ -115,7 +115,7 @@ copies the same key into the gateway.
 ### Autostart
 
 **Settings → Auto-start on login → Install** registers the task
-`Ion Server (<your user name>)`, which serves your sign-in default setup
+`Ion Server (<your user name>)`, which serves your auto-start default setup
 without opening a window. Install registers the task only; the server first
 starts at your next sign-in. See [Windows autostart and installation](windows-autostart.md).
 
@@ -230,13 +230,15 @@ MLX has no API key option, so an MLX server always listens on loopback only.
 **Settings → Auto-start on login → Install** writes the LaunchAgent
 `~/Library/LaunchAgents/com.ion-llm.app.plist`.
 
-Auto-start serves your **sign-in default** preset, not the model selected
+Auto-start serves your **auto-start default** preset, not the model selected
 on Home. Set one up before installing:
 
-1. On **Home**, choose the model and its options, then **Save as preset…**.
-   Saving works while a server runs; a saved change applies at the next start.
-2. With that preset selected, open **Options** and choose **Set as sign-in
-   default**.
+1. On **Home**, select the model, set its options in the server panel's tabs,
+   then choose **Save as preset…**. Saving works while a server runs; a saved
+   change applies at the next start.
+2. Right-click that preset's row in **Your models** (or open its **⋯** menu)
+   and choose **Set as auto-start default**. On a model's row the same item
+   saves the model's current settings as a preset and makes that the default.
 3. In **Settings → Auto-start on login**, choose **Install**.
 
 Install registers the service only. The server first starts at your next
@@ -351,13 +353,15 @@ Settings') replaces Ion's key. If the AIA gateway fronts this machine,
 **Settings → Auto-start on login → Install** writes the systemd user unit
 `~/.config/systemd/user/ion-llm.service`.
 
-Auto-start serves your **sign-in default** preset, not the model selected
+Auto-start serves your **auto-start default** preset, not the model selected
 on Home. Set one up before installing:
 
-1. On **Home**, choose the model and its options, then **Save as preset…**.
-   Saving works while a server runs; a saved change applies at the next start.
-2. With that preset selected, open **Options** and choose **Set as sign-in
-   default**.
+1. On **Home**, select the model, set its options in the server panel's tabs,
+   then choose **Save as preset…**. Saving works while a server runs; a saved
+   change applies at the next start.
+2. Right-click that preset's row in **Your models** (or open its **⋯** menu)
+   and choose **Set as auto-start default**. On a model's row the same item
+   saves the model's current settings as a preset and makes that the default.
 3. In **Settings → Auto-start on login**, choose **Install**.
 
 Install registers the service only. The server first starts at your next

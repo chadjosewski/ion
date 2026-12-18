@@ -152,4 +152,8 @@ assert.ok(topRowMin <= 815, `the top row's minimum ${topRowMin} is a budget of a
 assert.ok(mainWindow.minHeight < 1000, `minHeight ${mainWindow.minHeight} is under the 1000 px the app is designed at`);
 assert.ok(mainWindow.minWidth >= 48 + 32 + 560 + 4 + 300, `minWidth ${mainWindow.minWidth} holds the 560 px panel and the 300 px models pane`);
 assert.ok(mainWindow.width >= mainWindow.minWidth && mainWindow.height >= mainWindow.minHeight, "the default size is not below the minimum");
+// The default size is the design size, 1840 x 1000; on a smaller screen lib.rs maximizes the window.
+assert.equal(mainWindow.width, 1840, "the window opens at the 1840 px design width");
+assert.equal(mainWindow.height, 1000, "the window opens at the 1000 px design height");
+assert.equal(mainWindow.minWidth, 1100, "the floor is 1100 px wide");
 console.log("home window floor: ok");

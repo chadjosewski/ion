@@ -35,6 +35,50 @@ Preserve unrelated local changes.
   explicit confirmation and effective engine authentication; MLX remains on
   loopback. A saved approval is tied to the host that was confirmed.
 
+## Layout: no page scrolls
+
+- **Design size and floor.** Ion is designed at 1840 × 1000 logical pixels,
+  the default window size in `src-tauri/tauri.conf.json`. On a monitor whose
+  work area is smaller in either dimension, `src-tauri/src/lib.rs` maximizes
+  the window at start. The window cannot shrink below its floor,
+  1100 × 978 (`minWidth`, `minHeight`), so on a smaller screen it stays
+  maximized and some of it may lie beyond the screen edge.
+- **The floor follows Home's minimums.** `minHeight` is 37 (status bar) + 24
+  (Home's vertical padding) + `TOP_ROW_MIN` + 4 (the divider) + 120 (the log)
+  = 978. `TOP_ROW_MIN` (`src/pages/Home.tsx`) is a budget, now 793, not a
+  measurement: it may not pass 815, which keeps `minHeight` under the 1000 px
+  design height. `minWidth` holds the 48 px icon rail, Home's 32 px
+  horizontal padding, the 560 px server panel, the 4 px divider and the
+  300 px models pane. `scripts/test-home-page.mjs` checks these sums.
+- **No page scrolls.** Every page fits its window at the floor and at the
+  design size. A scroll class (`overflow-auto`, `overflow-y-scroll` and the
+  like) may appear only in the boxes whose content has no fixed size: the
+  model list body (`components/home/ModelList.tsx`, once), the log body
+  (`components/LogPanel.tsx`, once) and the pop-out log
+  (`pages/LogWindow.tsx`). `scripts/test-no-scroll.mjs`, which `npm test`
+  runs, fails on any other. Bound the content; do not widen that list.
+- **Bounded height in the server panel.** Every region of the server panel
+  has a greatest height that fits the panel at its narrowest (560 px): show
+  one item at a time with an "n of N" picker, as the notice slot, Fit check's
+  panels, the launch policy controls and the stop strings do (`Paged` is the
+  shared picker), or hold a text to a fixed number of lines with `FullText`. A new region is
+  bounded the same way; `TOP_ROW_MIN` is not raised to fit it. Doctor and
+  Settings follow the same rule for their cards and sections.
+- **Layout primitives** (`src/components/ui/`):
+  - `Splitter`: two panes with a draggable divider and a minimum size for
+    each; the position is remembered and a double-click resets it; pane B
+    can collapse to its minimum (the log's header bar).
+  - `Tabs`: the server panel's tabs and Settings' section list, with a mark
+    on a tab that holds an invalid value.
+  - `HelpTip`: a "?" button whose help shows on hover or focus; it keeps
+    help text out of the layout.
+  - `ActionMenu`: the ⋯ menu, also opened at a point by a right-click, laid
+    over the page and kept inside the window; a disabled item says why.
+  - `FullText`: a text held to one to four lines that takes focus and shows
+    the whole text in a tooltip, which takes no room in the layout.
+  - `Paged`: a list shown a number of items at a time, with a picker naming
+    which of how many show; it keeps the user's place across a resize.
+
 ## Windows
 
 Use [Windows process lifecycle](windows-process-lifecycle.md),
@@ -139,8 +183,12 @@ rules apply to Home and its components.
 - **C-8 Confirmation.** A confirmation is two inline clicks, never
   `window.confirm`: the first click arms the control (rose fill, a
   "Confirm …" label, a Cancel button), the second acts. Model and saved-setup
-  deletion in `components/home/ModelList.tsx` and the Settings page
-  (`pages/Settings.tsx`) are the reference. This applies to confirmations
+  deletion (its state in `components/home/ModelList.tsx`, its question in the
+  server panel's notice slot in `components/home/TopCard.tsx`) and the
+  Settings page (`pages/Settings.tsx`) are the reference. Deleting a model
+  that presets use takes a further step: **Continue…** acknowledges the
+  presets it breaks, and only then does a new, briefly disabled delete
+  button appear. This applies to confirmations
   that destroy nothing, too. The backend mirrors it with two-phase commands
   that return a `confirm_*` status or take a `confirm_*` argument
   (`confirm_nonloopback` for a start or a setup save beyond loopback,
@@ -153,7 +201,8 @@ rules apply to Home and its components.
   `text-2xl font-semibold tracking-tight`; page padding `px-8 py-6`; system UI
   fonts (`index.css`); `.mono` for paths, endpoints and logs; the running
   indicator dot is `#22d3ee` (`index.css`). Drag regions are inline
-  `WebkitAppRegion` styles (`App.tsx`, `components/Sidebar.tsx`), never a CSS
+  `WebkitAppRegion` styles (`components/StatusBar.tsx`,
+  `components/IconRail.tsx`), never a CSS
   class, because Tailwind v4's layer ordering drops it.
 - **C-10 Log lines.** `classifyLine` (`lib/logClass.ts`) decides a line's
   level from its content, never from stdout or stderr: a level the line
