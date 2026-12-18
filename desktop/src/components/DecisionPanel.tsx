@@ -53,7 +53,8 @@ function Tables({ tables }: { tables: WorkingTable[] }): JSX.Element | null {
     <Paged items={parts} noun="Table" name={(t) => (t.count > 1 ? `${t.title} (${t.part} of ${t.count})` : t.title)} className="mt-2">
       {([t]) => (
         <table className="w-full table-fixed text-left">
-          <caption className="text-left font-semibold"><FullText stop="cut" text={t.title} /></caption>
+          {/* No width of its own (w-0), so a long title cannot widen the table; it fills the caption (min-w-full). */}
+          <caption className="text-left font-semibold"><div className="w-0 min-w-full"><FullText stop="cut" text={t.title} /></div></caption>
           <tbody>
             {t.rows.map((r, j) => (
               <tr key={j}>

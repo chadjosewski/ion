@@ -83,7 +83,7 @@ await api.createPreset("p", config.model_path, config.host, config.port, config)
 assert.deepEqual(calls.at(-1).args.extensions, config.extensions);
 const { DecisionPanel, StopReasonPanel } = await load("src/components/DecisionPanel.tsx");
 const html = renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal, onAction() {} }));
-for (const text of [/role="alert"/, /Refused by policy: example\./, /ctx_size/, /this launch/, /Use 4,096/, /<caption[^>]*><span[^>]*>Working/]) assert.match(html, text);
+for (const text of [/role="alert"/, /Refused by policy: example\./, /ctx_size/, /this launch/, /Use 4,096/, /<caption[^>]*><div class="w-0 min-w-full"><span[^>]*>Working/]) assert.match(html, text);
 assert.doesNotMatch(html, /example_limit/, "limit names are not printed");
 assert.doesNotMatch(html, /Confirm/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(DecisionPanel, { decision: refusal })), /Use 4,096/, "no action buttons without onAction");
