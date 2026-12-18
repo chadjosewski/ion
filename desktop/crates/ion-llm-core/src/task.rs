@@ -227,6 +227,34 @@ pub(crate) fn binding_change(
     Ok(BindingChange::Write)
 }
 
+/// Writes the task `name` over the task Task Scheduler has `registered`, if any. A registered name
+/// that differs from `name` only in case (v0.1.0's "Ion Server (<user>)") is kept by a `/create /f`,
+/// so that task is deleted and `name` created afresh; if that create fails, the saved definition is
+/// registered again under its old name (`restore`). Anything else is written in place. True when the
+/// task was renamed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn write_task(
+    registered: Option<&str>,
+    name: &str,
+    mut delete: impl FnMut(&str) -> IonResult<()>,
+    mut create: impl FnMut(&str) -> IonResult<()>,
+    mut restore: impl FnMut(&str) -> IonResult<()>,
+) -> IonResult<bool> {
+    let Some(old) = registered.filter(|old| *old != name && same_task_name(old, name)) else {
+        return create(name).map(|_| false);
+    };
+    delete(old)?;
+    match create(name) {
+        Ok(()) => Ok(true),
+        Err(error) => match restore(old) {
+            Ok(()) => Err(error),
+            Err(_) => Err(internal_problem(
+                "the task was deleted to rename it and could not be restored; install auto-start again in Settings",
+            )),
+        },
+    }
+}
+
 #[cfg(windows)]
 pub(crate) mod windows {
     use super::*;
@@ -282,6 +310,11 @@ pub(crate) mod windows {
         last_result: Option<i64>,
         #[serde(default)]
         xml: String,
+        /// The name Task Scheduler holds the task under, which can differ from the
+        /// name asked for in case (v0.1.0's "Ion Server (<user>)"). Read from the
+        /// folder's list: a task looked up by name reports the name asked for.
+        #[serde(default)]
+        name: String,
     }
 
     async fn blocking<T: Send + 'static>(
@@ -410,8 +443,9 @@ $definition=$task.Definition; $actions=$definition.Actions;
 $command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
 $principalSid=Resolve-IonPrincipalSid $definition.Principal.UserId;
 $state=[int]$task.State; $enginePids=$null;
+$registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if ($listed.Name -ieq '{name}') {{ $registered=$listed.Name; break }} }}
 {instances}
-@{{exists=$true;state=$state;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;engine_pids=$enginePids;last_result=[int64]$task.LastTaskResult;xml=$task.Xml}}|ConvertTo-Json -Compress
+@{{exists=$true;state=$state;command=$command;arguments=$arguments;user_id=$principalSid;action_count=[int]$actions.Count;engine_pids=$enginePids;last_result=[int64]$task.LastTaskResult;xml=$task.Xml;name=$registered}}|ConvertTo-Json -Compress
 "#
         );
         serde_json::from_slice(&powershell_timed(&script, timeout)?)
@@ -635,35 +669,55 @@ $state=[int]$task.State; $enginePids=$null;
             Err(error) => return Err(IonError::io(&saved_xml, error)),
         };
         let staging = directory.join(format!(".autostart-task-{}.xml", std::process::id()));
-        crate::paths::atomic_write(&staging, &utf16_file(&xml))?;
-        let create = task_ok(&[
-            "/create",
-            "/xml",
-            &staging.to_string_lossy(),
-            "/tn",
+        // The name Task Scheduler holds the task under: v0.1.0's differs in case, and is renamed.
+        let registered = before.exists.then(|| {
+            if before.name.is_empty() {
+                previous_binding
+                    .as_ref()
+                    .map_or_else(|| name.clone(), |binding| binding.task_name.clone())
+            } else {
+                before.name.clone()
+            }
+        });
+        let create_from = |definition: &str, task: &str| {
+            crate::paths::atomic_write(&staging, &utf16_file(definition))?;
+            task_ok(&[
+                "/create",
+                "/xml",
+                &staging.to_string_lossy(),
+                "/tn",
+                task,
+                "/f",
+            ])
+        };
+        let written = super::write_task(
+            registered.as_deref(),
             &name,
-            "/f",
-        ]);
-        if let Err(error) = create {
-            let _ = fs::remove_file(&staging);
-            return Err(error);
-        }
+            |task| task_ok(&["/delete", "/tn", task, "/f"]),
+            |task| create_from(&xml, task),
+            |task| create_from(&before.xml, task),
+        );
+        let renamed = match written {
+            Ok(renamed) => renamed,
+            Err(error) => {
+                let _ = fs::remove_file(&staging);
+                return Err(error);
+            }
+        };
         let persist = crate::paths::atomic_write(&saved_xml, &utf16_file(&xml))
             .and_then(|_| crate::paths::atomic_write(&directory.join("autostart.json"), &bytes));
         if let Err(error) = persist {
             // Roll back the exact task changed above. Existing binding JSON is
             // atomically replaced last, so a failed replacement keeps the old one.
+            // A renamed task goes back under the name it had.
             let rollback = if before.exists {
-                crate::paths::atomic_write(&staging, &utf16_file(&before.xml)).and_then(|_| {
-                    task_ok(&[
-                        "/create",
-                        "/xml",
-                        &staging.to_string_lossy(),
-                        "/tn",
-                        &name,
-                        "/f",
-                    ])
-                })
+                let old = registered.as_deref().unwrap_or(&name);
+                let cleared = if renamed {
+                    task_ok(&["/delete", "/tn", &name, "/f"])
+                } else {
+                    Ok(())
+                };
+                cleared.and_then(|_| create_from(&before.xml, old))
             } else {
                 task_ok(&["/delete", "/tn", &name, "/f"])
             };
@@ -1001,6 +1055,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 engine_pids: None,
                 last_result: None,
                 xml: String::new(),
+                name: String::new(),
             };
             assert!(owned(&info, &binding, &identity));
             info.user_id = resolved.other_sid;
@@ -1061,6 +1116,7 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 engine_pids: None,
                 last_result: None,
                 xml: String::new(),
+                name: String::new(),
             };
             assert!(owned(&info, &binding, &identity));
             info.arguments.push_str(" --unexpected");
@@ -1236,6 +1292,12 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             let one: TaskInfo =
                 serde_json::from_str(r#"{"exists":true,"state":4,"engine_pids":[30]}"#).unwrap();
             assert_eq!(one.engine_pids, Some(vec![30]));
+            // The name Task Scheduler holds the task under is read as it is, case and all.
+            let v010: TaskInfo =
+                serde_json::from_str(r#"{"exists":true,"state":3,"name":"Ion Server (u)"}"#)
+                    .unwrap();
+            assert_eq!(v010.name, "Ion Server (u)");
+            assert_eq!(absent.name, "");
         }
 
         #[test]
@@ -1362,6 +1424,82 @@ mod tests {
                 assert!(error.detail().contains("Stop task"), "{}", error.detail());
             }
         }
+    }
+
+    /// What `write_task` asked of Task Scheduler, in order.
+    fn written(
+        registered: Option<&str>,
+        create_fails: bool,
+        restore_fails: bool,
+    ) -> (IonResult<bool>, Vec<String>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let result = write_task(
+            registered,
+            "ion Server (u)",
+            |name| {
+                calls.borrow_mut().push(format!("delete {name}"));
+                Ok(())
+            },
+            |name| {
+                calls.borrow_mut().push(format!("create {name}"));
+                if create_fails {
+                    Err(IonError::internal("create failed".into()))
+                } else {
+                    Ok(())
+                }
+            },
+            |name| {
+                calls.borrow_mut().push(format!("restore {name}"));
+                if restore_fails {
+                    Err(IonError::internal("restore failed".into()))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        (result, calls.into_inner())
+    }
+
+    #[test]
+    fn a_task_registered_under_another_case_is_created_again_under_todays_name() {
+        // v0.1.0 registered "Ion Server (u)": /create /f would keep that name, so it is deleted and
+        // created again, and Task Scheduler then shows "ion Server (u)".
+        let (result, calls) = written(Some("Ion Server (u)"), false, false);
+        assert!(result.unwrap(), "the task was renamed");
+        assert_eq!(calls, ["delete Ion Server (u)", "create ion Server (u)"]);
+        // A task already under today's name, or none, is written in place, as before.
+        for registered in [Some("ion Server (u)"), None] {
+            let (result, calls) = written(registered, false, false);
+            assert!(!result.unwrap());
+            assert_eq!(calls, ["create ion Server (u)"]);
+        }
+    }
+
+    #[test]
+    fn a_failed_create_after_the_delete_restores_the_saved_definition() {
+        let (result, calls) = written(Some("Ion Server (u)"), true, false);
+        assert_eq!(result.unwrap_err().detail(), "create failed");
+        assert_eq!(
+            calls,
+            [
+                "delete Ion Server (u)",
+                "create ion Server (u)",
+                "restore Ion Server (u)"
+            ]
+        );
+        // When the restore fails too, the error says the task is gone.
+        let (result, _) = written(Some("Ion Server (u)"), true, true);
+        assert!(
+            result
+                .unwrap_err()
+                .detail()
+                .contains("could not be restored"),
+            "the error names the lost task"
+        );
+        // A failed in-place write deletes and restores nothing.
+        let (result, calls) = written(Some("ion Server (u)"), true, false);
+        assert!(result.is_err());
+        assert_eq!(calls, ["create ion Server (u)"]);
     }
 
     #[test]

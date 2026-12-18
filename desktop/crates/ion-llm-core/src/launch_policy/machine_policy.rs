@@ -125,15 +125,16 @@ pub(crate) fn policy_path() -> Result<PathBuf, String> {
     Ok(Path::new("/etc/ion-llm").join(POLICY_FILE))
 }
 
-/// Where this computer's launch policy file lives: `Ion` in the Program
-/// Files folder that Windows reports, where standard users cannot create a
+/// Where this computer's launch policy file lives: `ion` in the Program
+/// Files folder that Windows reports (NTFS ignores case, so v0.1.0's `Ion`
+/// is the same folder), where standard users cannot create a
 /// folder or a file. ion itself never reads the ProgramFiles or SystemDrive
 /// variables, which any user can change. Whether the known-folder call
 /// follows a changed process environment is not verified yet: the
 /// maintainer checks it on Windows before release.
 #[cfg(windows)]
 pub(crate) fn policy_path() -> Result<PathBuf, String> {
-    windows::program_files().map(|folder| folder.join("Ion").join(POLICY_FILE))
+    windows::program_files().map(|folder| folder.join("ion").join(POLICY_FILE))
 }
 
 /// Reads the policy file at `path`: the file and every folder above it must
@@ -877,6 +878,18 @@ mod tests {
             "/etc/ion-llm/required-extensions.json"
         };
         assert_eq!(policy_path().unwrap(), Path::new(expected));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_policy_file_lives_in_an_ion_folder_under_program_files() {
+        let path = policy_path().unwrap();
+        assert_eq!(path.file_name().unwrap(), POLICY_FILE);
+        // NTFS ignores case, so a v0.1.0 "Ion" folder is the same folder.
+        assert_eq!(path.parent().unwrap().file_name().unwrap(), "ion");
+        assert_eq!(
+            path.parent().unwrap().parent().unwrap(),
+            windows::program_files().unwrap()
+        );
     }
     #[cfg(windows)]
     #[test]

@@ -27,7 +27,7 @@ web data.
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
 | MLX environment | the Python venv folder in Settings, else `~/.ion-llm/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
 | Policy-stop record, written when a launch policy extension stops a server | `~/Library/Application Support/com.ion-llm.app/policy-stop.json` | `$XDG_DATA_HOME/com.ion-llm.app/policy-stop.json` (default `~/.local/share`) | `%LOCALAPPDATA%\com.ion-llm.app\policy-stop.json` |
-| Launch policy file, writable only by administrators | `/Library/Application Support/Ion/required-extensions.json` | `/etc/ion-llm/required-extensions.json` | `%ProgramFiles%\Ion\required-extensions.json` |
+| Launch policy file, writable only by administrators | `/Library/Application Support/Ion/required-extensions.json` | `/etc/ion-llm/required-extensions.json` | `%ProgramFiles%\ion\required-extensions.json` |
 
 The Settings page shows the resolved paths. `settings.json` and `presets.json`
 can be moved (**Settings → Paths**); `paths.json`, the lock files and the
