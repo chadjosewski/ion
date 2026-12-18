@@ -77,7 +77,7 @@ assert.equal(topCard(rows, store, stopped, null, "setup:p2").rowId, "setup:p2", 
 assert.equal(topCard(rows, { ...store, last_used: { ...store.last_used, preset_id: "deleted" } }, stopped, null, null).setupName, null);
 // missing last-used model falls back
 const lost = { ...store, last_used: { ...store.last_used, config: { ...store.last_used.config, model_path: "/m/gone.gguf" } } };
-assert.deepEqual([topCard(rows, lost, stopped, null, null).rowId, topCard(rows, lost, stopped, null, null).label], ["setup:p1", "Sign-in default"]);
+assert.deepEqual([topCard(rows, lost, stopped, null, null).rowId, topCard(rows, lost, stopped, null, null).label], ["setup:p1", "Auto-start default"]);
 assert.deepEqual([topCard(rows, { ...lost, default_id: null }, stopped, null, null).rowId, topCard(rows, { ...lost, default_id: null }, stopped, null, null).label], ["model:/m/a.gguf", "Selected"]);
 assert.deepEqual(topCard([], { presets: [], default_id: null }, stopped, null, null), { kind: "empty" });
 // setup rows carry their badge
@@ -109,7 +109,7 @@ assert.equal(topCard(extRows, store, { ...ready, config: { ...fromRust, extensio
 const lastSetup = topCard(rows, { ...store, last_used: { ...store.last_used, config: { ...rows[1].config, ctx_size: 4096 }, preset_id: "p1" } }, stopped, null, null);
 assert.deepEqual([lastSetup.rowId, lastSetup.label, lastSetup.setupName, lastSetup.config.ctx_size], ["setup:p1", "Last used", "Alpha", 4096]);
 // a last-used model that is only a missing file's setup row falls back too
-assert.equal(topCard(rows, { ...store, last_used: { ...store.last_used, config: rows[5].config } }, stopped, null, null).label, "Sign-in default");
+assert.equal(topCard(rows, { ...store, last_used: { ...store.last_used, config: rows[5].config } }, stopped, null, null).label, "Auto-start default");
 // an unrecognised selection is ignored
 assert.equal(topCard(rows, store, stopped, null, "setup:deleted").label, "Last used");
 // a setup on a model that is still incomplete stays listed, with that model's own reason
@@ -119,7 +119,7 @@ assert.equal(partial[2].model.incomplete, "missing shard 2 of 3");
 assert.equal(rows[4].model.incomplete, "model file not found");
 assert.equal(rows[4].model.name, "/m/x.gguf");
 // the fallbacks never land on a model file that is missing or incomplete
-assert.equal(topCard(rows, { ...lost, default_id: "p3" }, stopped, null, null).rowId, "model:/m/a.gguf", "a sign-in default on a missing file is skipped");
+assert.equal(topCard(rows, { ...lost, default_id: "p3" }, stopped, null, null).rowId, "model:/m/a.gguf", "an auto-start default on a missing file is skipped");
 assert.equal(topCard(partial, { presets: [preset("p4", "Half", "/m/c.gguf")], default_id: "p4" }, stopped, null, null).rowId, "model:/m/a.gguf");
 const onlyMissing = homeRows([], { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, defaults);
 assert.deepEqual(topCard(onlyMissing, { presets: [preset("p3", "Gone", "/m/x.gguf")], default_id: "p3" }, stopped, null, null), { kind: "empty" });

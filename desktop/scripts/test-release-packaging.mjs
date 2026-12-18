@@ -17,7 +17,7 @@ const base = json("tauri.conf.json");
 assert.equal(base.version, undefined, "tauri.conf.json must read the version from Cargo.toml");
 // The brand is written "ion". productName names the window's app, the NSIS
 // install folder, uninstall entry, Start menu shortcut and installer file, and
-// the macOS .app and dmg; Windows and APFS ignore the case of the old "ion".
+// the macOS .app and dmg; Windows and APFS ignore the case of v0.1.0's "Ion".
 assert.equal(base.productName, "ion");
 assert.deepEqual(base.app.windows.map((window) => window.title), ["ion"]);
 assert.equal(base.identifier, "io.github.cjosewski.ion-llm");
@@ -73,7 +73,7 @@ const hooks = readFileSync(hooksPath, "utf8");
 const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
 assert.match(task, /format!\("ion Server \(\{username\}\)"\)/);
 assert.match(hooks, /StrCpy \$R1 "ion Server \(\$R1\)"/);
-// v0.1.0 named the task "ion Server (<user>)". schtasks finds a task by name
+// v0.1.0 named the task "Ion Server (<user>)". schtasks finds a task by name
 // without regard to case, and so must every comparison in the hooks: no
 // case-sensitive StrCmpS, LogicLib S== / S!= / S< / S>, WordFindS or StrStrS.
 const hookCode = hooks.replace(/^\s*;.*$/gm, "");

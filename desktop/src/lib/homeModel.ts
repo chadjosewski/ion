@@ -41,7 +41,7 @@ export interface HomeRow {
   preset: Preset | null;
   /** What a check or a Start of this row launches. */
   config: ServerConfig;
-  /** The setup is the sign-in default. */
+  /** The setup is the auto-start default. */
   isDefault: boolean;
 }
 
@@ -53,7 +53,7 @@ export type TopCard =
        *  can edit them; `topCard` leaves them out. */
       config?: ServerConfig; setupName?: string | null;
     }
-  | { kind: "config"; rowId: string; config: ServerConfig; label: "Last used" | "Sign-in default" | "Selected"; setupName: string | null }
+  | { kind: "config"; rowId: string; config: ServerConfig; label: "Last used" | "Auto-start default" | "Selected"; setupName: string | null }
   | { kind: "empty" };
 
 /** Why a setup's model has no row of its own when no model file is there at all. */
@@ -147,13 +147,13 @@ function runningCard(rows: HomeRow[], store: PresetStore, server: ServerState, s
   return null;
 }
 
-function configCard(row: HomeRow, label: "Last used" | "Sign-in default" | "Selected", config = row.config): TopCard {
+function configCard(row: HomeRow, label: "Last used" | "Auto-start default" | "Selected", config = row.config): TopCard {
   return { kind: "config", rowId: row.id, config, label, setupName: row.preset?.name ?? null };
 }
 
 /** What the top card shows. A selected row comes first unless it is the running server's row
  *  (while a server runs it is the switch candidate), then a running server, then the last
- *  started configuration while its model is listed, the sign-in default, the first model. The
+ *  started configuration while its model is listed, the auto-start default, the first model. The
  *  fallbacks skip a model file that is missing or incomplete, which no Start can load. */
 export function topCard(
   rows: HomeRow[],
@@ -179,7 +179,7 @@ export function topCard(
     return configCard(setup ?? lastModel, "Last used", config);
   }
   const defaultRow = store.default_id ? rows.find((r) => r.id === `setup:${store.default_id}` && !r.model.incomplete) : undefined;
-  if (defaultRow) return configCard(defaultRow, "Sign-in default");
+  if (defaultRow) return configCard(defaultRow, "Auto-start default");
   const first = rows.find((r) => r.kind === "model" && !r.model.incomplete);
   return first ? configCard(first, "Selected") : { kind: "empty" };
 }
