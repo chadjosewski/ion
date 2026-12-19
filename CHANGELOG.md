@@ -20,7 +20,8 @@ All notable changes to ion are recorded here. The format follows
   description, the macOS machine policy folder
   (`/Library/Application Support/Ion`) and the MLX engine's exit message when
   ion's process group changes.
-- A new app icon with a transparent background.
+- A new app icon with a transparent background. The Windows installer makes the
+  taskbar show it right away.
 - A new layout in which no page scrolls. A status bar across the top is the
   one place that states the server's status, with the hardware line at its
   right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
