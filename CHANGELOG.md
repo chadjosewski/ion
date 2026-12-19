@@ -6,7 +6,7 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-18
+## [0.2.0] - 2026-12-19
 
 ### Changed
 
