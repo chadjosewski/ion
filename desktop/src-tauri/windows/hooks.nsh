@@ -23,8 +23,11 @@
 ;   installer runs the previous version's uninstaller (and with it the hooks
 ;   above) before an upgrade or a reinstall, so without this the upgrade would
 ;   remove autostart.
+; - After installing, also tell Windows that icons may have changed, whether or
+;   not there is a task: the taskbar button keeps the icon of the version
+;   before until it hears so, or until the next sign-in.
 ;
-; They act only on the task this installation owns: autostart.json and
+; The task hooks act only on the task this installation owns: autostart.json and
 ; autostart-task.xml exist, and the saved definition runs this folder's
 ; ion-llm.exe. A task bound to another copy of ion, such as a development
 ; build, is left alone, and a definition saved by an install in another
@@ -106,6 +109,12 @@
   Pop $R0
 !macroend
 
+; SHChangeNotify with SHCNE_ASSOCCHANGED and SHCNF_FLUSH. The narrower
+; SHCNE_UPDATEITEM for ion-llm.exe and its shortcut leaves the taskbar's icon.
+!macro ION_REFRESH_ICONS
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro ION_PUSH_REGISTERS
   !insertmacro ION_FIND_OWNED_TASK
@@ -139,4 +148,5 @@
     ${EndIf}
   ${EndIf}
   !insertmacro ION_POP_REGISTERS
+  !insertmacro ION_REFRESH_ICONS
 !macroend

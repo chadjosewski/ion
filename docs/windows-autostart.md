@@ -197,7 +197,7 @@ the engine API key and follows the [token settings guide](settings-and-paths.md#
 ## Upgrade and uninstall
 
 The NSIS installer carries three hooks (`desktop/src-tauri/windows/hooks.nsh`,
-SDD-02 FR-15). They act only when `autostart.json` and `autostart-task.xml`
+SDD-02 FR-15). For the sign-in task they act only when `autostart.json` and `autostart-task.xml`
 exist in `%LOCALAPPDATA%\com.ion-llm.app` and the saved definition runs the
 `ion-llm.exe` of the folder being installed or uninstalled; a task bound to
 another copy of ion, such as a development build, is left alone.
@@ -217,6 +217,10 @@ another copy of ion, such as a development build, is left alone.
   keeps autostart across an upgrade or a reinstall. If the task cannot be
   created, the installer's details say so and installation continues; install
   autostart again in Settings.
+
+After every install, with or without a task, the installer also tells Windows
+that icons may have changed. Without that, the taskbar button keeps the icon of
+the version before until the next sign-in.
 
 To end autostart for good, choose **Settings → Auto-start on login → Remove**
 before uninstalling; that also deletes the two files, so a later install does

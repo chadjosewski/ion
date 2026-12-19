@@ -115,6 +115,10 @@ assert.doesNotMatch(postUninstall, end);
 const postInstall = macro("NSIS_HOOK_POSTINSTALL");
 assert.match(postInstall, /ION_FIND_OWNED_TASK/);
 assert.match(postInstall, create);
+// The taskbar keeps the last version's icon until Windows hears that icons
+// changed, so every install says so, outside the check for an owned task.
+assert.match(postInstall, /!insertmacro ION_POP_REGISTERS\r?\n\s*!insertmacro ION_REFRESH_ICONS\r?\n$/);
+assert.match(macro("ION_REFRESH_ICONS"), /SHChangeNotify\(i 0x08000000, i 0x1000, p 0, p 0\)/);
 // schtasks runs with a timeout, and the ownership test leaves no error flag.
 assert.match(hooks, /nsExec::Exec \/TIMEOUT=\d+ /);
 assert.match(macro("ION_FIND_OWNED_TASK"), /ClearErrors\r?\n$/);
