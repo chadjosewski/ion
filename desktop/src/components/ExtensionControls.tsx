@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import { type ControlDescriptor, type ControlGroup, type ControlScope, type ExtensionValues } from "../api/tauri";
 import { controlValue, loadControls, numberInputError, withControlValue } from "../lib/extensionControls";
 import { PROVENANCE_LABEL } from "../lib/launchPolicy";
+import { useShortWindow } from "../lib/shortWindow";
 import { IntField } from "./IntField";
 import { FullText } from "./ui/FullText";
 
-const INPUT = "w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono disabled:opacity-50";
+const INPUT = "w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 short:py-1 text-xs mono disabled:opacity-50";
 const MARKED = `${INPUT} border-rose-500/50`;
-const MESSAGE = "text-[10px] text-rose-400 mt-1";
+const MESSAGE = "text-[10px] text-rose-400 mt-1 short:mt-0.5";
 /** A finding of a decision that does not refuse for good: neutral, never an error. */
-const NOTE = "text-[10px] text-zinc-400 mt-1";
+const NOTE = "text-[10px] text-zinc-400 mt-1 short:mt-0.5";
 
 interface ViewProps {
   groups: ControlGroup[];
@@ -22,7 +23,8 @@ interface ViewProps {
   /** How the marks are drawn: "error" (the default) in rose, "note" as neutral text (IntField). */
   tone?: "error" | "note";
   /** For a place with a fixed height (Home's Fit check): one row of controls at a time, with a
-   *  picker naming which of how many show, and each text held to a line or two. */
+   *  picker naming which of how many show, and each text held to a line or two (to one in a short
+   *  window, where the picker alone names the extension). */
   bounded?: boolean;
   /** The `onValidity` names of the controls whose values are invalid: a bounded view's picker marks
    *  the row holding one. */
@@ -246,6 +248,7 @@ function Control({ id, extensionId, control, value, onValue, onValidity, disable
  *  marks a row that holds a launch check finding. */
 export function ExtensionControlsView({ groups, values, onChange, onValidity, disabled, marks, tone = "error", bounded = false, invalid }: ViewProps) {
   const [chosen, setChosen] = useState(0);
+  const short = useShortWindow();
   if (groups.length === 0) return null;
   const markOf = (group: ControlGroup, control: ControlDescriptor) => marks?.[`extensions/${group.extension_id}/${control.key}`];
   const cell = (group: ControlGroup, control: ControlDescriptor) => {
@@ -255,7 +258,7 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
     return (
       // Bounded: a finding or an error under the control is one line; the decision's panel has it whole.
       <div key={control.key} className={bounded ? "min-w-0 [&_[id$='-message']]:truncate" : undefined}>
-        <label htmlFor={id} title={bounded ? `${label} · ${restart}` : undefined} className={`text-[11px] text-zinc-400 block mb-1.5 ${bounded ? "truncate" : ""}`}>
+        <label htmlFor={id} title={bounded ? `${label} · ${restart}` : undefined} className={`text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5 ${bounded ? "truncate" : ""}`}>
           {label}
           <span className="ml-2 text-[10px] text-zinc-600">{restart}</span>
         </label>
@@ -271,8 +274,8 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
           tone={tone}
         />
         {control.help && (
-          <div id={`${id}-help`} className="text-[10px] text-zinc-600 mt-1">
-            {bounded ? <FullText lines={2} text={control.help} /> : control.help}
+          <div id={`${id}-help`} className="text-[10px] text-zinc-600 mt-1 short:mt-0.5">
+            {bounded ? <FullText lines={short ? 1 : 2} text={control.help} /> : control.help}
           </div>
         )}
       </div>
@@ -300,9 +303,9 @@ export function ExtensionControlsView({ groups, values, onChange, onValidity, di
           </select>
         )}
         {rows.map((row, i) => (
-          <div key={`${row.group.extension_id}:${row.first}`} hidden={i !== at} role="group" aria-label={row.group.extension_id} className="space-y-2">
-            <div className="truncate text-[11px] uppercase tracking-wider text-zinc-500">{row.group.extension_id}</div>
-            {row.group.problem && <div role="alert" className="text-[11px] text-rose-400"><FullText lines={2} text={row.group.problem} /></div>}
+          <div key={`${row.group.extension_id}:${row.first}`} hidden={i !== at} role="group" aria-label={row.group.extension_id} className="space-y-2 short:space-y-1">
+            {!(short && rows.length > 1) && <div className="truncate text-[11px] uppercase tracking-wider text-zinc-500">{row.group.extension_id}</div>}
+            {row.group.problem && <div role="alert" className="text-[11px] text-rose-400"><FullText lines={short ? 1 : 2} text={row.group.problem} /></div>}
             <div className="grid grid-cols-3 gap-3">{row.controls.map((control) => cell(row.group, control))}</div>
           </div>
         ))}

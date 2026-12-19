@@ -144,13 +144,17 @@ assert.doesNotMatch(homePanes, /max-h-\[60%\]/);
 assert.doesNotMatch(homePanes, /HardwareLine/);
 assert.doesNotMatch(homePanes, /overflow-(?:y-|x-)?(?:auto|scroll)/, "Home's pane wrappers do not scroll");
 
-// The window's minimum holds the server panel's minimum over a 120 px log: status bar 37, Home's
-// vertical padding 24 and the 4 px divider; and the 560 px panel beside the 300 px models pane:
-// rail 48, Home's horizontal padding 32 and the divider.
+// The window's minimum holds the server panel's budget in a short window over the log's 32 px title
+// bar: status bar 37, Home's vertical padding 24 and the 4 px divider; and the 560 px panel beside the
+// 300 px models pane: rail 48, Home's horizontal padding 32 and the divider. A window is short until
+// it holds the taller budget over a 120 px log.
 const topRowMin = Number(/export const TOP_ROW_MIN = (\d+);/.exec(homePanes)?.[1]);
 const mainWindow = JSON.parse(read("../src-tauri/tauri.conf.json")).app.windows[0];
-assert.equal(mainWindow.minHeight, 37 + 24 + topRowMin + 4 + 120, `minHeight ${mainWindow.minHeight} is the server panel ${topRowMin} over a 120 px log`);
-assert.ok(topRowMin <= 815, `the server panel's minimum ${topRowMin} is a budget of at most 815`);
+assert.equal(mainWindow.minHeight, 37 + 24 + topRowMin + 4 + 32, `minHeight ${mainWindow.minHeight} is the server panel ${topRowMin} over the log's title bar`);
+assert.equal(mainWindow.minHeight, 696, "the floor is 696 px high");
+const topRowTall = Number(/export const TOP_ROW_TALL = (\d+);/.exec(homePanes)?.[1]);
+const shortBelow = Number(/export const SHORT_WINDOW = "\(max-height: ([\d.]+)px\)";/.exec(read("../src/lib/shortWindow.ts"))?.[1]);
+assert.equal(Math.ceil(shortBelow), 37 + 24 + topRowTall + 4 + 120, `a window under ${shortBelow} px cannot hold the server panel's ${topRowTall} over a 120 px log`);
 assert.ok(mainWindow.minHeight < 1000, `minHeight ${mainWindow.minHeight} is under the 1000 px the app is designed at`);
 assert.ok(mainWindow.minWidth >= 48 + 32 + 560 + 4 + 300, `minWidth ${mainWindow.minWidth} holds the 560 px panel and the 300 px models pane`);
 assert.ok(mainWindow.width >= mainWindow.minWidth && mainWindow.height >= mainWindow.minHeight, "the default size is not below the minimum");

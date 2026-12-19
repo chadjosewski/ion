@@ -2,6 +2,7 @@ import { useEffect, useState, type JSX } from "react";
 import { api, type HardwareInfo } from "../api/tauri";
 import { formatError } from "../lib/errorText";
 import { serverDisplay, useAppStore } from "../store/appStore";
+import { FullText } from "./ui/FullText";
 
 export const HARDWARE_POLL_MS = 5000;
 
@@ -20,7 +21,8 @@ export function hardwareLine(hw: HardwareInfo | null): string {
 }
 
 /** The hardware line, read again every few seconds and when the server starts, stops or
- *  another one appears. A failed read labels the last reading as stale. */
+ *  another one appears. A failed read labels the last reading as stale: the two are held to one line
+ *  each, whole on focus, as the bar has room for two, and leave the server's state its share of it. */
 export function HardwareLine(): JSX.Element {
   const display = useAppStore((s) => serverDisplay(s.server, s.serverStatus));
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
@@ -54,11 +56,13 @@ export function HardwareLine(): JSX.Element {
     };
   }, [display]);
 
-  return (
-    <div className="text-xs text-zinc-400 mono">
-      {error && <div className="text-orange-400" role="status">Hardware reading unavailable. {error}</div>}
-      {hardware && error && <span>Last reading · </span>}
-      {(hardware || !error) && hardwareLine(hardware)}
-    </div>
-  );
+  if (error) {
+    return (
+      <div className="min-w-0 max-w-[60%] text-xs text-zinc-400 mono">
+        <div role="status"><FullText text={`Hardware reading unavailable. ${error}`} className="text-orange-400" /></div>
+        {hardware && <FullText text={`Last reading · ${hardwareLine(hardware)}`} />}
+      </div>
+    );
+  }
+  return <div className="text-xs text-zinc-400 mono">{hardwareLine(hardware)}</div>;
 }

@@ -4,6 +4,7 @@ import { GENERATION_LABELS, generationKeys, placementKeys, RUNTIME_LABELS, type 
 import { FieldRow } from "./FieldRow";
 import { IntField, type IntBounds } from "./IntField";
 import { PlacementFields } from "./PlacementFields";
+import { FullText } from "./ui/FullText";
 import { ValueOrigin } from "./ValueOrigin";
 
 type Key = keyof AdvancedOptions;
@@ -132,10 +133,13 @@ function useShared(shared: AdvancedState | undefined, props: Props): AdvancedSta
   return shared ?? own;
 }
 
-/** What blocks the fields: options this engine cannot use, a failed read, or the read in flight, which
- *  takes no height of its own with `readingAside`: it stands at the right of the group's title. */
-function Status({ advanced, title, props, readingAside = false }: { advanced: Advanced; title: string | null; props: Props; readingAside?: boolean }): JSX.Element {
+/** What blocks the fields: options this engine cannot use, a failed read, or the read in flight. With
+ *  `aside` it takes no height of its own: it stands at the right of the group's title, its text cut
+ *  short there when it must be, and whole on focus. */
+function Status({ advanced, title, props, aside = false }: { advanced: Advanced; title: string | null; props: Props; aside?: boolean }): JSX.Element {
   const { value, onChange, onValidity, disabled } = props;
+  const asideClass = aside ? "absolute right-0 top-0 flex max-w-[65%] items-baseline gap-2" : "";
+  const line = (text: string) => (aside ? <FullText text={text} /> : <>{text}{" "}</>);
   const { capabilities, error, retry } = advanced;
   const unsupported = value && capabilities
     ? (Object.keys(value) as Key[]).filter(key => !Object.hasOwn(capabilities, key) && inGroup(title, key))
@@ -143,9 +147,9 @@ function Status({ advanced, title, props, readingAside = false }: { advanced: Ad
   return (
     <>
       {unsupported.length > 0 && (
-        <div className="text-xs text-orange-300">
-          This setup contains options the current engine cannot use.{" "}
-          <button type="button" disabled={disabled} className="underline" onClick={() => {
+        <div className={`text-xs text-orange-300 ${asideClass}`}>
+          {line("This setup contains options the current engine cannot use.")}
+          <button type="button" disabled={disabled} className={`underline ${aside ? "shrink-0" : ""}`} onClick={() => {
             const remaining = { ...value };
             for (const key of unsupported) {
               delete remaining[key];
@@ -156,12 +160,12 @@ function Status({ advanced, title, props, readingAside = false }: { advanced: Ad
         </div>
       )}
       {error ? (
-        <div className="text-xs text-zinc-400" role="status">
-          Could not read the engine’s supported options.{" "}
-          <button type="button" className="underline" onClick={retry}>Retry</button>
+        <div className={`text-xs text-zinc-400 ${asideClass}`} role="status">
+          {line("Could not read the engine’s supported options.")}
+          <button type="button" className={`underline ${aside ? "shrink-0" : ""}`} onClick={retry}>Retry</button>
         </div>
       ) : !capabilities && (
-        <p className={`text-xs text-zinc-400 ${readingAside ? "absolute right-0 top-0" : ""}`} role="status">Reading supported options…</p>
+        <p className={`text-xs text-zinc-400 ${aside ? "absolute right-0 top-0" : ""}`} role="status">Reading supported options…</p>
       )}
     </>
   );
@@ -192,14 +196,14 @@ function StopStrings({ id, label, describedBy, value, disabled, onChange }: {
     <div id={id} role="group" aria-label={label} aria-describedby={describedBy} className="flex min-w-0 items-center gap-2">
       <select aria-label="Stop string shown" value={shown ? at : ""} disabled={disabled || !shown}
         onChange={event => setChosen(Number(event.currentTarget.value))}
-        className="min-w-0 shrink rounded-lg border border-zinc-800 bg-zinc-900 px-1 py-1 text-[11px] text-zinc-300 disabled:opacity-50">
+        className="min-w-0 shrink rounded-lg border border-zinc-800 bg-zinc-900 px-1 py-1 short:h-6 short:py-0 text-[11px] text-zinc-300 disabled:opacity-50">
         {shown ? value.map((_, index) => <option key={index} value={index}>{`String ${index + 1} of ${value.length}`}</option>)
           : <option value="">No strings</option>}
       </select>
       <textarea aria-label={shown ? `Stop string ${at + 1}` : "Stop string"} rows={1} value={shown ? value[at] : ""}
         placeholder={shown ? undefined : "None"} disabled={disabled || !shown}
         onInput={event => onChange(value.map((stop, index) => index === at ? event.currentTarget.value : stop))}
-        className="min-w-[3rem] flex-1 resize-none rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs leading-4 disabled:opacity-50" />
+        className="min-w-[3rem] flex-1 resize-none rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 short:h-6 short:py-[3px] text-xs leading-4 disabled:opacity-50" />
       <button type="button" disabled={disabled} aria-label="Add stop string" title="Add stop string"
         onClick={() => { onChange([...value, ""]); setChosen(value.length); }}
         className="shrink-0 text-[11px] text-zinc-400 underline disabled:opacity-50">Add</button>
@@ -215,8 +219,8 @@ function Group({ title, advanced, props }: { title: "Runtime" | "Generation"; ad
   const { capabilities, details, resetCounts, change, reset } = advanced;
   const fields = groups.find(group => group.title === title)!.fields;
   return (
-    <fieldset className="grid items-start gap-x-6 gap-y-1 @4xl:grid-cols-2">
-      <legend className="mb-1.5 text-xs text-zinc-300">
+    <fieldset className="grid items-start gap-x-6 gap-y-1 short:gap-y-px @4xl:grid-cols-2">
+      <legend className="mb-1.5 short:mb-0 text-xs text-zinc-300">
         {title} · needs restart
         {title === "Generation" && <span className="ml-2 text-[11px] text-zinc-400">Server defaults; clients can supply their own in each request.</span>}
       </legend>
@@ -308,8 +312,8 @@ export function RuntimeFields({ advanced: shared, placement = true, ...props }: 
 
 function RuntimeBody({ advanced, props, status = true, placement = true }: { advanced: Advanced; props: Props; status?: boolean; placement?: boolean }): JSX.Element {
   return (
-    <div className="relative space-y-3">
-      {status && <Status advanced={advanced} title="Runtime" props={props} readingAside />}
+    <div className="relative space-y-3 short:space-y-1">
+      {status && <Status advanced={advanced} title="Runtime" props={props} aside />}
       <Group title="Runtime" advanced={advanced} props={props} />
       {placement && <Placement advanced={advanced} props={props} />}
     </div>
@@ -344,7 +348,7 @@ export function GenerationFields({ advanced: shared, ...props }: AdvancedFieldsP
 
 function GenerationBody({ advanced, props, status = true }: { advanced: Advanced; props: Props; status?: boolean }): JSX.Element {
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 short:space-y-1">
       {status && <Status advanced={advanced} title="Generation" props={props} />}
       <Group title="Generation" advanced={advanced} props={props} />
     </div>

@@ -610,12 +610,12 @@ export function Settings() {
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col px-8 py-6">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col px-8 py-6 short:py-3">
       {/* The error shows beside the title, so it takes no height from the section below. */}
-      <div className="mb-6 flex shrink-0 items-start gap-4">
+      <div className="mb-6 flex shrink-0 items-start gap-4 short:mb-3">
         <h1 className="text-2xl font-semibold tracking-tight shrink-0">Settings</h1>
         {error && (
-          <div role="alert" className="min-w-0 flex-1 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg px-3 py-1.5">
+          <div role="alert" className="min-w-0 flex-1 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg px-3 py-1.5 short:py-0">
             <FullText lines={2} text={error} />
           </div>
         )}

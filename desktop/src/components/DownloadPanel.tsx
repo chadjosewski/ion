@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { api, type CatalogEntry } from "../api/tauri";
 import { errorText } from "../lib/errorText";
 import { formatBytes } from "../lib/format";
+import { usePanelNeed, type OnNeed } from "../lib/panelNeed";
 import { useAppStore, type DownloadState } from "../store/appStore";
 import { FullText } from "./ui/FullText";
 import { Paged } from "./ui/Paged";
@@ -30,11 +31,13 @@ interface PendingAll {
  *  custom repo and the whole-repo confirmation, each held to a fixed height (lists paged, long
  *  texts cut with the whole text on focus). The download itself lives in the store, and
  *  `DownloadStatus` shows its progress and result. */
-export function DownloadPanel({ onClose, onAsk }: {
+export function DownloadPanel({ onClose, onAsk, onNeed }: {
   onClose: () => void;
   /** The whole-repo confirmation is asked: Home shows the form again if a row was chosen meanwhile. */
   onAsk?: () => void;
+  onNeed?: OnNeed;
 }): JSX.Element {
+  const panel = usePanelNeed(onNeed);
   const catalog = useAppStore((s) => s.catalog);
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
@@ -136,7 +139,7 @@ export function DownloadPanel({ onClose, onAsk }: {
   };
 
   return (
-    <section aria-label="Download a new model"
+    <section ref={panel} aria-label="Download a new model"
       className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3 text-xs">
       <div className="flex shrink-0 items-center justify-between gap-3">
         <h2 className="min-w-0 truncate text-sm font-semibold">Download a new model</h2>

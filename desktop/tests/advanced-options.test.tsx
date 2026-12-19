@@ -3,7 +3,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, type AdvancedCapabilities, type AdvancedOptions } from "../src/api/tauri";
-import { AdvancedOptionsFields } from "../src/components/AdvancedOptionsFields";
+import { AdvancedOptionsFields, RuntimeFields } from "../src/components/AdvancedOptionsFields";
 import { useInvalidFields } from "../src/components/IntField";
 
 let container: HTMLDivElement;
@@ -91,6 +91,34 @@ it("can clear saved overrides unsupported by the current engine without losing i
   expect(container.textContent).not.toContain("Clear unsupported overrides");
 });
 
+it("says Runtime has unsupported options beside its title, where it takes no height: the text whole on focus, the button never cut", async () => {
+  vi.spyOn(api, "getAdvancedCapabilities").mockResolvedValue({ batch_size: [] });
+  vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({});
+  await act(async () => root.render(<RuntimeFields value={{ load_mode: "mmap" }} onChange={() => {}} onValidity={() => {}} placement={false} />));
+  const clear = [...container.querySelectorAll("button")].find(button => button.textContent === "Clear unsupported overrides")!;
+  expect(clear.className).toContain("shrink-0");
+  expect(clear.parentElement!.className).toContain("absolute right-0 top-0");
+  const text = clear.previousElementSibling as HTMLElement;
+  expect(text.title).toBe("This setup contains options the current engine cannot use.");
+  expect(text.tabIndex).toBe(0);
+});
+
+it("says a failed read beside Runtime's title, over the rows it leaves blank, and reads again on Retry", async () => {
+  const get = vi.spyOn(api, "getAdvancedCapabilities").mockRejectedValueOnce(new Error("no engine")).mockResolvedValue({ batch_size: [] });
+  vi.spyOn(api, "getAdvancedDetails").mockResolvedValue({});
+  await act(async () => root.render(<RuntimeFields value={{ load_mode: "mmap" }} onChange={() => {}} onValidity={() => {}} placement={false} />));
+  const status = container.querySelector<HTMLElement>('[role="status"]')!;
+  expect(status.className).toContain("absolute right-0 top-0");
+  expect(status.querySelector<HTMLElement>("[title]")!.title).toBe("Could not read the engine’s supported options.");
+  // The title and the rows give the box its height, and no second line stands in the same place.
+  expect(container.querySelector("legend")!.textContent).toContain("Runtime");
+  expect(container.querySelector<HTMLInputElement>("#advanced-batch_size")!.disabled).toBe(true);
+  expect(container.textContent).not.toContain("Clear unsupported overrides");
+  await act(async () => status.querySelector("button")!.click());
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain("Could not read");
+  expect(container.textContent).toContain("Clear unsupported overrides");
+});
 
 it("resets invalid drafts even when no override has been committed", async () => {
   const changed = await renderFields({ top_p: [] });

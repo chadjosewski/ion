@@ -67,6 +67,17 @@ const lostRows = rows.map((r) => r.id === "model:/m/g.gguf" ? { ...r, model: los
 assert.equal(slot(rowHtml(html({ rows: lostRows, views: recheckViews }), "model:/m/g.gguf"))[1], "", "a row whose file is missing never shows the label");
 assert.equal(slot(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { rechecking: true }) } }), "model:/m/e.gguf"))[1], "", "a checking row never shows the label");
 assert.match(slot(rowHtml(all, "model:/m/a.gguf"))[0], /\bh-4\b/, "the slot has a fixed height, so wrapping alone never changes the row's height");
+assert.match(slot(rowHtml(all, "model:/m/a.gguf"))[0], /@max-md\/list:w-2 /, "in a narrow list the slot is as wide as a dot, so the row's name and status have its width");
+assert.match(all, /data-list-body="true" class="@container\/list /, "the rows follow the list's own width");
+assert.match(rowHtml(all, "model:/m/g.gguf"), /title="Checking fit again"[^>]*><span data-recheck-slot/, "the dot says what it stands for");
+assert.doesNotMatch(rowHtml(all, "model:/m/a.gguf"), /Checking fit again/);
+// A button and a status that is never cut keep their width: nothing after them may lie over them.
+const statusClasses = (markup) => markup.match(/<span class="(ml-auto [^"]*)"/)[1].split(" ");
+assert.ok(statusClasses(rowHtml(all, "setup:p1")).includes("shrink-0"), "the doesn't fit button is never covered");
+assert.ok(statusClasses(rowHtml(all, "model:/m/e.gguf")).includes("shrink-0"), "nor is checking fit…");
+assert.ok(statusClasses(rowHtml(html({ runningRowId: "model:/m/a.gguf" }), "model:/m/a.gguf")).includes("shrink-0"), "nor is running");
+assert.ok(statusClasses(rowHtml(all, "model:/m/b.gguf")).includes("min-w-28"), "Measure keeps some of its text beside it");
+for (const id of ["model:/m/a.gguf", "model:/m/d.gguf"]) assert.ok(statusClasses(rowHtml(all, id)).includes("min-w-9"), "a status that is cut short gives way to the name, down to its first word");
 assert.match(rowHtml(all, "model:/m/b.gguf"), /12\.1 GB/);
 assert.match(rowHtml(html({ views: { ...views, "model:/m/e.gguf": v("checking", { text: "Checked 7.4 GB of 18.6 GB so far." }) } }), "model:/m/e.gguf"), /Checked 7\.4 GB of 18\.6 GB so far\./, "a checking row shows the provider's progress");
 assert.match(rowHtml(html({ views: { ...views, "model:/m/a.gguf": v("fits", { checkedAt: Date.UTC(2026, 10, 25, 12, 0, 5) }) } }), "model:/m/a.gguf"), /title="✓ fits · context 32,768\nChecked \d\d:\d\d:\d\d"/, "every answer has its time");
@@ -347,7 +358,7 @@ const openAt = (id) => elements(rowTree({ menuAt: { id: baseId, x: 12, y: 34 } }
 assert.deepEqual(openAt(baseId), { x: 12, y: 34 }, "the menu opens where the row was right-clicked");
 assert.equal(openAt(setupId), null, "only that row's menu");
 const defaultRows = rows.map((r) => (r.id === "setup:p1" ? { ...r, isDefault: true } : r));
-assert.match(rowHtml(html({ rows: defaultRows }), "setup:p1"), />Auto-start default</);
+assert.match(rowHtml(html({ rows: defaultRows }), "setup:p1"), /title="Auto-start default"[^>]*><span[^>]*>Auto-start default<\/span><span aria-hidden="true"[^>]*>Default</, "a narrow list has room for one word of it");
 assert.doesNotMatch(rowHtml(all, "setup:p1"), /Auto-start default|Sign-in default/);
 
 // The setup's two-step inline Delete. The first click only arms it; the second deletes.

@@ -6,7 +6,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
 import { api, events, type LocalModel, type Preset } from "./api/tauri";
-import { TOP_ROW_MIN } from "./pages/Home";
+import { SHORT_WINDOW } from "./lib/shortWindow";
+import { TOP_ROW_MIN, TOP_ROW_TALL } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
@@ -82,14 +83,19 @@ it("keeps the log in place while the models and presets are still being read", a
   expect(logToggle()).toBe(log);
 });
 
-/** Lays Home out: 1000 px for the left side, a 700 px server panel whose tab body is 550 px of it
- *  (so 150 px of header, tabs and padding), and each tab's content as high as `heights` says. */
-function layOut(heights: Record<string, number>) {
+/** Lays Home out: 1000 px (or `total`) for the left side, a 700 px server panel whose tab body is 550 px of it
+ *  (so 150 px of header, tabs and padding), and each tab's content as high as `heights` says. The download
+ *  form's parts end 13 px over the bottom its `form` height gives it, as they start 13 px under its top. */
+function layOut(heights: Record<string, number>, total = 1000) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const tab = this.dataset.tab;
+    const form = this.closest('[aria-label="Download a new model"]');
+    if (form && !this.closest("[hidden]")) {
+      return (this === form ? { top: 0, height: 700 } : { top: 13, bottom: (heights.form ?? 0) - 13, height: 1 }) as DOMRect;
+    }
     const height = this.closest("[hidden]") ? 0 : tab ? heights[tab] ?? 0
       : this.getAttribute("role") === "tabpanel" ? 550
-      : this.getAttribute("aria-label") === "Top card" ? 700 : 1000;
+      : this.getAttribute("aria-label") === "Top card" ? 700 : total;
     return { width: 1840, height } as DOMRect;
   });
 }
@@ -163,17 +169,99 @@ it("stops the log at the open tab's bottom when that is lower than Runtime's", a
   expect(highestLog()).toBe(546);
 });
 
-it("never asks for more than the server panel's budget, and keeps all of it for the download form", async () => {
-  layOut({ basics: 900, runtime: 300 });
+it("leaves a usable log over a Runtime that is not shown, less under an open one, and comes back to its stored height", async () => {
+  layOut({ basics: 200, runtime: 440 }, 700);
+  localStorage.setItem("ion.layout.v1.home-log", "260");
   useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
   await act(async () => root.render(<App />));
   await flush();
   await flush();
-  expect(highestLog()).toBe(1000 - 4 - TOP_ROW_MIN);
+  const height = () => Number(divider("horizontal").getAttribute("aria-valuenow"));
+  // 696 px beside the divider: Runtime's 590 would leave the log 106, so it keeps 120 until Runtime opens.
+  expect(highestLog()).toBe(120);
+  expect(height()).toBe(120);
+  await openTab("Runtime");
+  expect(highestLog()).toBe(106);
+  expect(height()).toBe(106);
+  await openTab("Basics");
+  expect(highestLog()).toBe(120);
+  expect(height()).toBe(120);
+  // The log gave way without losing the height it was set to.
+  expect(localStorage.getItem("ion.layout.v1.home-log")).toBe("260");
+});
+
+const download = () => act(async () => { [...container.querySelectorAll("button")].find((b) => b.textContent === "+ Download")!.click(); });
+
+it("never asks for more than the server panel's budget, and keeps only what the download form needs", async () => {
+  layOut({ basics: 900, runtime: 300, form: 280 });
+  useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  expect(highestLog()).toBe(1000 - 4 - TOP_ROW_TALL);
   await openTab("Runtime");
   expect(highestLog()).toBe(546);
-  await act(async () => { [...container.querySelectorAll("button")].find((b) => b.textContent === "+ Download")!.click(); });
-  expect(highestLog()).toBe(1000 - 4 - TOP_ROW_MIN);
+  await download();
+  expect(highestLog()).toBe(1000 - 4 - 280);
+});
+
+it("gives the log what a running server's card without tabs leaves", async () => {
+  vi.mocked(api.checkServerStatus).mockResolvedValue({ running: true, endpoint: "127.0.0.1:8080", model_id: "other", autostart: null });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const card = this.closest('[aria-label="Running server"]');
+    return (card === this ? { top: 0, height: 700 } : card ? { top: 13, bottom: 87, height: 74 } : { width: 1840, height: 1000 }) as unknown as DOMRect;
+  });
+  useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  expect(container.querySelector('[aria-label="Running server"] [role="tab"]')).toBeNull();
+  expect(highestLog()).toBe(1000 - 4 - 100);
+});
+
+it("asks for no more than the lower budget in a short window", async () => {
+  vi.stubGlobal("matchMedia", (media: string) => ({ media, matches: media === SHORT_WINDOW, addEventListener() {}, removeEventListener() {} }));
+  try {
+    layOut({ basics: 900, runtime: 300, form: 700 });
+    useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
+    await act(async () => root.render(<App />));
+    await flush();
+    await flush();
+    expect(highestLog()).toBe(1000 - 4 - TOP_ROW_MIN);
+    await download();
+    expect(highestLog()).toBe(1000 - 4 - TOP_ROW_MIN);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the log's limit and height while Home is hidden under another page", async () => {
+  const observers = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly report: () => void) {}
+    observe() { observers.add(this.report); }
+    disconnect() { observers.delete(this.report); }
+  });
+  try {
+    // Runtime is not shown and needs more than leaves the log 120 px, so the limit follows Home's own height.
+    layOut({ basics: 200, runtime: 440 }, 700);
+    useAppStore.setState({ logs: [{ ts: 1, stream: "stderr", message: "line" }] as never });
+    await act(async () => root.render(<App />));
+    await flush();
+    await flush();
+    const now = () => [highestLog(), Number(divider("horizontal").getAttribute("aria-valuenow"))];
+    const report = () => act(async () => { for (const each of [...observers]) each(); });
+    expect(now()).toEqual([120, 120]);
+    await act(async () => useAppStore.setState({ page: "doctor" }));
+    await report();
+    expect(now()).toEqual([120, 120]);
+    await act(async () => useAppStore.setState({ page: "home" }));
+    expect(now()).toEqual([120, 120]);
+    await report();
+    expect(now()).toEqual([120, 120]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("builds the Runtime tab out of reach, without asking the engine for its options", async () => {

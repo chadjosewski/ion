@@ -2,6 +2,7 @@ import { formatError } from "../lib/errorText";
 import { useEffect, useState } from "react";
 import { api, type IonDefaults, type LaunchPolicyFeatures } from "../api/tauri";
 import { ION_DEFAULT_LABEL, ionDefaultState, showsDefaultsNotice, type IonDefaultState } from "../lib/fieldStates";
+import { useShortWindow } from "../lib/shortWindow";
 import { useAppStore } from "../store/appStore";
 import { FullText } from "./ui/FullText";
 
@@ -83,26 +84,32 @@ const NOTICE_BODY = `Settings values that still hold the value ion ships are mar
 policy extension may choose another value for them at launch; nothing stored changes. Choose \
 Keep on a field in Settings to make its value yours.`;
 
-export function IonDefaultsNoticeView({ busy, error, onDismiss }: {
+export function IonDefaultsNoticeView({ busy, error, onDismiss, short = false }: {
   busy: boolean;
   error: string | null;
   onDismiss: () => void;
+  /** The window is short (`useShortWindow`). */
+  short?: boolean;
 }) {
   return (
-    <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4 flex items-start gap-3" role="status">
+    <div className="bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs rounded-lg p-3 mb-4 flex items-start gap-3 short:mb-1.5 short:items-center short:p-1.5" role="status">
       {/* Dismiss sits beside the text, the body is held to two lines and a Dismiss error to the rest of
-          the title's line, so the notice is as high with an error as without. */}
+          the title's line, so the notice is as high with an error as without. In a short window the
+          body is held to the title's line too, after the error. */}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-2">
           <div className="shrink-0 font-semibold">ion now marks its own defaults</div>
           {error && <FullText lines={1} className="text-rose-400" text={error} />}
+          {short && <FullText lines={1} text={NOTICE_BODY} />}
         </div>
-        <div className="mt-1">
-          <FullText lines={2} text={NOTICE_BODY} />
-        </div>
+        {!short && (
+          <div className="mt-1">
+            <FullText lines={2} text={NOTICE_BODY} />
+          </div>
+        )}
       </div>
       <button type="button" onClick={onDismiss} disabled={busy}
-        className="shrink-0 px-3 py-1.5 text-xs rounded-lg border border-current disabled:opacity-50">
+        className="shrink-0 px-3 py-1.5 short:py-1 text-xs rounded-lg border border-current disabled:opacity-50">
         Dismiss
       </button>
     </div>
@@ -117,6 +124,7 @@ export function IonDefaultsNotice() {
   const setDefaults = useAppStore((s) => s.setIonDefaults);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const short = useShortWindow();
   if (!showsDefaultsNotice(defaults, features)) return null;
   const dismiss = async () => {
     if (busy) return;
@@ -130,7 +138,7 @@ export function IonDefaultsNotice() {
       setBusy(false);
     }
   };
-  return <IonDefaultsNoticeView busy={busy} error={error} onDismiss={dismiss} />;
+  return <IonDefaultsNoticeView busy={busy} error={error} onDismiss={dismiss} short={short} />;
 }
 
 /** A field's ion-default mark with Keep, or Use ion default, confirmed inline since it

@@ -61,7 +61,7 @@ export function MlxChatConnection({ className = "" }: { className?: string }) {
 export function MlxChatButton({ expanded, controls, onClick, className = "" }: { expanded?: boolean; controls: string; onClick(): void; className?: string }) {
   return (
     <button type="button" aria-expanded={expanded} aria-controls={controls} onClick={onClick}
-      className={`rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs text-zinc-200 hover:bg-zinc-700 ${className}`}>
+      className={`rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 short:py-1 text-xs text-zinc-200 hover:bg-zinc-700 ${className}`}>
       Connect a chat client
     </button>
   );

@@ -204,6 +204,65 @@ it("Splitter keeps the stored size when the divider is clicked while a larger mi
   }
 });
 
+it("Splitter keeps the stored size when a key or a drag cannot move a pane held down by a larger minimum", async () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000, height: 1004 } as DOMRect);
+  const render = (minA: number) => act(async () => root.render(
+    <Splitter id="u" direction="column" fixed="b" defaultSize={260} minA={minA} minB={32}>
+      {[<div key="a">A</div>, <div key="b">B</div>]}
+    </Splitter>));
+  const stored = () => localStorage.getItem("ion.layout.v1.u");
+  try {
+    saveSplit("u", 400);
+    await render(800);
+    const bar = container.querySelector('[role="separator"]')!;
+    const key = (name: string) => act(async () => { bar.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })); });
+    expect(bar.getAttribute("aria-valuenow")).toBe("200");
+    await key("ArrowUp");
+    expect(stored()).toBe("400");
+    await act(async () => {
+      bar.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientY: 800 }));
+      bar.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientY: 740 }));
+      bar.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientY: 740 }));
+    });
+    expect(stored()).toBe("400");
+    await render(500);
+    expect(bar.getAttribute("aria-valuenow")).toBe("400");
+    // A key that does move the pane stores where it went.
+    await render(800);
+    await key("ArrowDown");
+    expect(stored()).toBe("184");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+it("Splitter keeps its panes as they were while it is hidden, so they come back fitted", async () => {
+  const observers = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly report: () => void) {}
+    observe() { observers.add(this.report); }
+    disconnect() { observers.delete(this.report); }
+  });
+  let height = 1004;
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ width: 1000, height }) as DOMRect);
+  try {
+    await act(async () => root.render(
+      <Splitter id="h" direction="column" fixed="b" defaultSize={400} minA={800} minB={32}>
+        {[<div key="a">A</div>, <div key="b">B</div>]}
+      </Splitter>));
+    const bar = container.querySelector('[role="separator"]')!;
+    const resize = (px: number) => act(async () => { height = px; for (const report of [...observers]) report(); });
+    expect(bar.getAttribute("aria-valuenow")).toBe("200");
+    await resize(0);
+    expect(bar.getAttribute("aria-valuenow")).toBe("200");
+    await resize(904);
+    expect(bar.getAttribute("aria-valuenow")).toBe("100");
+  } finally {
+    rect.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("Tabs switch with ArrowRight", async () => {
   const onChange = vi.fn();
   const tabs = [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }];
@@ -235,6 +294,24 @@ it("HelpTip moves up when the bottom of the tab panel around it would cut it off
     await act(async () => root.render(<section><div role="tabpanel"><HelpTip label="Context">Tokens kept in memory</HelpTip></div></section>));
     await act(async () => { container.querySelector("button")!.focus(); });
     expect(container.querySelector<HTMLElement>('[role="tooltip"]')!.style.marginTop).toBe("-64px");
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+it("HelpTip moves down when the top of the box around it would cut it off, and stays level when no box would", async () => {
+  // The tabs' box starts at 108 and its tab panel at 132; the tip would start at 85.
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return (this.dataset.box ? { top: 108, bottom: 524 } : this.getAttribute("role") === "tabpanel" ? { top: 132, bottom: 524 } : { top: 85, bottom: 199 }) as DOMRect;
+  });
+  const margin = async (overflowY: "hidden" | "visible") => {
+    await act(async () => root.render(<div key={overflowY} data-box="tabs" style={{ overflowY }}><div role="tabpanel"><HelpTip label="Devices">Device names</HelpTip></div></div>));
+    await act(async () => { container.querySelector("button")!.focus(); });
+    return container.querySelector<HTMLElement>('[role="tooltip"]')!.style.marginTop;
+  };
+  try {
+    expect(await margin("hidden")).toBe("27px");
+    expect(await margin("visible")).toBe("");
   } finally {
     rect.mockRestore();
   }

@@ -44,36 +44,63 @@ Preserve unrelated local changes.
   size plus the frame and title bar) in either dimension; `DESIGN_SIZE` there
   must match the config's width and height, which
   `scripts/test-home-page.mjs` checks. The window cannot be resized below its floor,
-  1100 × 978 (`minWidth`, `minHeight`). How each platform shows a maximized
+  1100 × 696 (`minWidth`, `minHeight`). How each platform shows a maximized
   window on a work area smaller than the floor has not been verified
   natively.
 - **The floor follows Home's minimums.** `minHeight` is 37 (status bar) + 24
   (Home's vertical padding) + `TOP_ROW_MIN` (the server panel) + 4 (the
-  divider) + 120 (the log under it) = 978. `TOP_ROW_MIN` (`src/pages/Home.tsx`) is a budget, now 793, not a
-  measurement: it may not pass 815, which keeps `minHeight` under the 1000 px
-  design height. `minWidth` holds the 48 px icon rail, Home's 32 px
-  horizontal padding, the 560 px server panel, the 4 px divider and the
-  300 px models pane. `scripts/test-home-page.mjs` checks these sums.
+  divider) + 32 (the log's title bar) = 696. `TOP_ROW_MIN`
+  (`src/pages/Home.tsx`), now 599, is a budget, not a measurement: the most
+  the server panel may need in a short window. `TOP_ROW_TALL`, 793, is the same
+  budget in a taller one, where the panel has its usual spacing. `minWidth`
+  holds the 48 px icon rail, Home's 32 px horizontal padding, the 560 px server
+  panel, the 4 px divider and the 300 px models pane.
+  `scripts/test-home-page.mjs` checks these sums.
+- **Short windows are denser.** A window less than 978 px high is short: it
+  cannot hold `TOP_ROW_TALL` over a 120 px log. There the pages have tighter
+  spacing, hold some texts to fewer lines and page some lists more finely;
+  Settings > Paths puts two fields on a line. From 978 px up they keep their
+  usual look. Use the `short:` variant (`src/index.css`) where a class is
+  enough, and `useShortWindow` (`src/lib/shortWindow.ts`) where a line count, a
+  page size or a place changes. Both read the window's height only, so a
+  layout that follows them cannot change them back. Keep the two numbers
+  equal, and keep click targets at 24 px where they have it.
 - **The log comes up to the server panel's content.** The log can be dragged
   up until the panel just holds its open tab, or Runtime when that is taller,
-  and gives way again when either needs more. `PanelTabs`
-  (`src/components/home/TopCard.tsx`) measures this, with Runtime laid out
-  unseen from the start, so opening Runtime moves the log by a few pixels at
-  most, unless Runtime has a notice to show. `TOP_ROW_MIN` caps it, and stands
-  in for it on the download form and on a card without tabs.
-- **No page scrolls.** Every page fits its window at the floor and at the
-  design size. A scroll class (`overflow-auto`, `overflow-y-scroll` and the
-  like) may appear only in the boxes whose content has no fixed size: the
-  model list body (`components/home/ModelList.tsx`, once), the log body
+  and gives way again when either needs more. A Runtime that is not shown never
+  takes the log under 120 px: the panel then keeps only the part of Runtime's
+  height that leaves that much, and never less than its open tab's. So making
+  the window higher never makes the log's greatest height less, except at
+  978 px, where the usual spacing starts. Under a tall open tab the log may
+  shrink to its 32 px title bar, and it returns to its stored height afterwards
+  (`serverPanelMin`, `src/lib/layout.ts`). `PanelTabs`
+  (`src/components/home/TopCard.tsx`) measures the tabs, with Runtime laid out
+  unseen from the start, so where both fit, opening Runtime moves the log by a
+  few pixels at most, unless Runtime has a notice to show. The download form and
+  a card without tabs are measured the same way (`usePanelNeed`,
+  `src/lib/panelNeed.ts`), so the log gets what they leave. `TOP_ROW_MIN`, or
+  `TOP_ROW_TALL` in a taller window, caps it. A divider that cannot move keeps the
+  stored height.
+- **No page scrolls.** Every page fits its window at every size from the floor
+  up, in its worst state too. A scroll class (`overflow-auto`,
+  `overflow-y-scroll` and the like) may appear only in the boxes whose content
+  has no fixed size: the model list body (`components/home/ModelList.tsx`, once), the log body
   (`components/LogPanel.tsx`, once) and the pop-out log
   (`pages/LogWindow.tsx`). `scripts/test-no-scroll.mjs`, which `npm test`
   runs, fails on any other. Bound the content; do not widen that list.
+- **Those bars always show.** The model list and the log (the pop-out log is
+  the same `LogPanel`) use `overflow-y-scroll` with `scroll-shown`
+  (`src/index.css`): the track stays when nothing overflows, and the thumb
+  stands out from it by at least 3:1. Never set `scrollbar-color` or
+  `scrollbar-width` anywhere in `src`: either one switches those rules off in
+  current Chromium and Safari. The same script checks this.
 - **Bounded height in the server panel.** Every region of the server panel
   has a greatest height that fits the panel at its narrowest (560 px): show
   one item at a time with an "n of N" picker, as the notice slot, Fit check's
   panels, the launch policy controls and the stop strings do (`Paged` is the
   shared picker), or hold a text to a fixed number of lines with `FullText`. A new region is
-  bounded the same way; `TOP_ROW_MIN` is not raised to fit it. Doctor and
+  bounded the same way, to fit `TOP_ROW_MIN` in a short window and
+  `TOP_ROW_TALL` in a taller one; neither is raised to fit it. Doctor and
   Settings follow the same rule for their cards and sections.
 - **Layout primitives** (`src/components/ui/`):
   - `Splitter`: two panes with a draggable divider and a minimum size for

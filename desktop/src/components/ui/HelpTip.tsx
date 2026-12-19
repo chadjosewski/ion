@@ -1,11 +1,20 @@
 import { useId, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
-/** The least gap in px between a tip and the edge of the tab panel or section around it. */
+/** The least gap in px between a tip and the edge of what would cut it off. */
 const EDGE = 4;
+
+/** The top of the nearest box around `el` that cuts off what passes its edge, such as Home's tabs; the
+ *  window's own when there is none. */
+function clipTop(el: HTMLElement): number {
+  for (let box = el.parentElement; box; box = box.parentElement) {
+    if (/hidden|clip|auto|scroll/.test(getComputedStyle(box).overflowY)) return box.getBoundingClientRect().top;
+  }
+  return 0;
+}
 
 /** A small "?" button whose children show in a tooltip on hover and on focus; Escape closes it.
  *  The tip stands level with the button, or higher where the bottom of the tab panel or section
- *  around it would cut it off. */
+ *  around it would cut it off, or lower where the top of the box around it would. */
 export function HelpTip({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -22,7 +31,9 @@ export function HelpTip({ label, children }: { label: string; children: ReactNod
       const { top, bottom } = el.getBoundingClientRect();
       const edges = around.getBoundingClientRect();
       const up = Math.min(bottom - (edges.bottom - EDGE), top - (edges.top + EDGE));
-      if (up > 0) el.style.marginTop = `${-up}px`;
+      const down = clipTop(el) + EDGE - top;
+      if (down > 0) el.style.marginTop = `${down}px`;
+      else if (up > 0) el.style.marginTop = `${-up}px`;
     };
     place();
     // The panel can change height under an open tip: the divider under it moves.

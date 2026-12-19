@@ -74,7 +74,7 @@ assert.ok(clamped(refusedMarkup, "The paths file now sets this engine path. Noth
 // A refusal stays visible after the notice goes, with no action left, held to two lines the same way.
 for (const inEffect of [stored, other]) {
   const gone = render({ stored: inEffect === stored ? stored : null, inEffect, forgetError: "Refused. Nothing was changed." });
-  assert.match(gone, /^<div class="text-\[11px\] text-rose-400" role="alert"><span [^>]*>Refused\. Nothing was changed\.<\/span><\/div>$/);
+  assert.match(gone, /^<div class="text-\[11px\] text-rose-400 short:col-span-2" role="alert"><span [^>]*>Refused\. Nothing was changed\.<\/span><\/div>$/);
   assert.ok(clamped(gone, "Refused. Nothing was changed."), gone);
   assert.doesNotMatch(gone, /<button/);
 }

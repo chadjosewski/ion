@@ -65,6 +65,13 @@ export function LogPanel(props: {
   // Follow new lines only while the reader is at the bottom; reopening the panel follows again.
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  // Where the log was last scrolled to: only a scroll up from there is the reader's. A pane made lower
+  // also leaves the end out of view, before the scroll event of the last new line comes.
+  const lastTop = useRef(0);
+  const toEnd = (el: HTMLDivElement) => {
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  };
   useEffect(() => {
     if (!collapsed) follow.current = true;
   }, [collapsed]);
@@ -72,8 +79,18 @@ export function LogPanel(props: {
   const lastAutostartLine = autostartLog[autostartLog.length - 1];
   useEffect(() => {
     // Scroll the log box only: scrollIntoView would also scroll the page.
-    if (box.current && follow.current) box.current.scrollTop = box.current.scrollHeight;
+    if (box.current && follow.current) toEnd(box.current);
   }, [collapsed, autostart, logs.length, lastLine, autostartLog.length, lastAutostartLine]);
+  // A lower pane (a tall tab opened over it) would hide the newest lines until the next one came.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) toEnd(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [collapsed]);
 
   const clear = () => {
     setError(null);
@@ -120,9 +137,11 @@ export function LogPanel(props: {
           ref={box}
           onScroll={(e) => {
             const el = e.currentTarget;
-            follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) follow.current = true;
+            else if (el.scrollTop < lastTop.current) follow.current = false;
+            lastTop.current = el.scrollTop;
           }}
-          className="min-h-0 flex-1 overflow-y-auto py-2"
+          className="min-h-0 flex-1 overflow-y-scroll scroll-shown py-2"
         >
           {autostart ? (
             autostartLog.length === 0 ? (

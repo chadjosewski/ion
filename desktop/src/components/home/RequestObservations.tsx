@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type ObservedRequestSlot } from "../../api/tauri";
+import { useShortWindow } from "../../lib/shortWindow";
+import { FullText } from "../ui/FullText";
 
 type Observations = Awaited<ReturnType<typeof api.getRequestObservations>>;
 const LABELS = {
@@ -7,6 +9,7 @@ const LABELS = {
   repeat_penalty: "Repeat penalty", presence_penalty: "Presence penalty",
   frequency_penalty: "Frequency penalty", seed: "Seed", max_tokens: "Maximum output tokens",
 } as const;
+const EXPLANATION = "Request parameters reported by the running server; they may inherit server defaults. They are independent of candidate edits and do not change your editable launch defaults. Maximum output tokens of -1 means the server default; seed 4294967295 is the random-seed marker. Active slots show the current request. Idle slots show the previous request; unused slots have no request values.";
 
 function stateText(state: ObservedRequestSlot["state"]): string {
   return state === "active" ? "Active request" : state === "previous" ? "Previous request (idle)" : "Unused — no request values";
@@ -24,6 +27,7 @@ export function shownSlot(slots: ObservedRequestSlot[], chosen: number | null): 
 /** The running server's request values, one slot at a time: the height stays the same however
  *  many slots the server has, so the Live tab fits its box without scrolling. */
 export function RequestObservations({ serverId }: { serverId: number }) {
+  const short = useShortWindow();
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [chosen, setChosen] = useState<number | null>(null);
@@ -53,10 +57,10 @@ export function RequestObservations({ serverId }: { serverId: number }) {
     if (nextOpen === open) return;
     setSnapshot(null);
     setOpen(nextOpen);
-  }} className="rounded-lg border border-zinc-800 p-3">
+  }} className="rounded-lg border border-zinc-800 p-3 short:p-2">
     <summary className="cursor-pointer text-xs text-zinc-300">Observed request values</summary>
-    {open && <div className="mt-2 space-y-2 text-xs text-zinc-400">
-      <p>Request parameters reported by the running server; they may inherit server defaults. They are independent of candidate edits and do not change your editable launch defaults. Maximum output tokens of -1 means the server default; seed 4294967295 is the random-seed marker. Active slots show the current request. Idle slots show the previous request; unused slots have no request values.</p>
+    {open && <div className="mt-2 space-y-2 text-xs text-zinc-400 short:mt-1 short:space-y-1">
+      {short ? <FullText lines={2} text={EXPLANATION} /> : <p>{EXPLANATION}</p>}
       <div className="flex min-w-0 items-center gap-2">
         <button type="button" onClick={() => { setSnapshot(null); setRefresh(value => value + 1); }}
           className="shrink-0 rounded border border-zinc-700 px-3 py-0.5 text-zinc-300">Refresh</button>

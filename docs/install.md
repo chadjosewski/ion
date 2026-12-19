@@ -41,8 +41,9 @@ connect to it directly. Every setting and file mentioned here is described in
 3. Decide where models live. ion uses the `models` folder in your home folder
    unless you choose another in **Settings → Paths**. Make sure the disk has
    room for the models you plan to use.
-4. Check the screen. ion's window needs at least 1100 × 978 logical pixels
-   (the screen's size after display scaling); see Known issues.
+4. Check the screen. ion's window needs at least 1100 × 696 logical pixels
+   (the screen's size after display scaling), besides its title bar and the
+   taskbar; see Known issues.
 
 ## Windows
 
@@ -427,13 +428,14 @@ ion sends no telemetry and has no update check.
 
 ## Known issues
 
-- **ion needs a screen of at least 1100 × 978 logical pixels.** The window
-  cannot shrink below that size, so that no page scrolls. Some supported
-  screens are smaller after scaling: a 1920 × 1080 display at 125% or 150%
-  scaling, or a 13-inch MacBook Air (about 900 logical pixels high). There ion
-  opens maximized, and the bottom of Home, the server log and the end of Your
-  models, may fall off the screen. How each platform shows the window on such a
-  screen has not yet been checked on the machines themselves.
+- **ion's window needs at least 1100 × 696 logical pixels.** It cannot shrink
+  below that size, so that no page scrolls; its title bar and the taskbar come
+  on top. Some supported screens have less room: a 1920 × 1080 display at 150%
+  scaling (720 logical pixels high) or a 1366 × 768 display. There ion opens
+  maximized, and the bottom of Home, the server log and the end of Your models,
+  may fall off the screen. At 125% scaling the 1920 × 1080 display has room.
+  How each platform shows the window on such a screen has not yet been checked
+  on the machines themselves.
 - **MLX downloads are not pinned or resumable.** MLX model downloads fetch
   the repository's current files rather than a fixed commit, and an
   interrupted or cancelled MLX download starts over from the beginning when

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type ExtraArgsCheck, type Resplit } from "../api/tauri";
 import { formatError } from "../lib/errorText";
+import { useShortWindow } from "../lib/shortWindow";
 import { FullText } from "./ui/FullText";
 
 export const QUOTING_HINT =
@@ -48,8 +49,8 @@ interface Props {
   /** Leave the quoting hint out because the caller shows it elsewhere, such as in a help tip.
    *  A problem with the arguments still shows. */
   hideHint?: boolean;
-  /** Hold each message to two lines, and a resplit warning to one, with the whole text on focus: for a
-   *  page that does not scroll. */
+  /** Hold each message to two lines (one in a short window), and a resplit warning to one, with the
+   *  whole text on focus: for a page that does not scroll. */
   clamp?: boolean;
   /** Hold only the resplit warning to its line: for a field whose row already cuts its messages short. */
   clampResplit?: boolean;
@@ -70,6 +71,7 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
   const validationError = result && "error" in result ? result.error : null;
   const problem = check?.problem ?? null;
   const markedError = !!mark && tone === "error";
+  const short = useShortWindow();
 
   useEffect(() => {
     if (problem === null) return;
@@ -77,8 +79,12 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
     return () => onValidity("extra_args", true);
   }, [problem, onValidity]);
 
-  // On a page that does not scroll, each message is held to two lines, its whole text on focus.
-  const held = (message: string) => (clamp ? <FullText lines={2} text={message} /> : message);
+  const resplit = !problem && text === saved ? check?.resplit : null;
+  // Held to its lines, the resplit warning also holds the quoting hint, which then takes no line of its own.
+  const joined = clamp && !!resplit;
+
+  // On a page that does not scroll, each message is held to its lines, its whole text on focus.
+  const held = (message: string) => (clamp ? <FullText lines={short ? 1 : 2} text={message} /> : message);
 
   return (
     <>
@@ -89,37 +95,37 @@ export function ExtraArgsField({ value, onChange, onValidity, placeholder, disab
         onChange={(e) => onChange(e.target.value || null)}
         disabled={disabled}
         aria-invalid={problem !== null || markedError}
-        className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
+        className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 short:py-1 text-xs mono disabled:opacity-50 ${
           problem || markedError ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
-      {(problem || !hideHint) && (
-        <div data-field-alert={problem ? true : undefined} className={`text-[10px] mt-1 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
+      {(problem || (!hideHint && !joined)) && (
+        <div data-field-alert={problem ? true : undefined} className={`text-[10px] mt-1 short:mt-0.5 ${problem ? "text-rose-400" : "text-zinc-600"}`}>
           {held(problem ? `These arguments ${problem}` : QUOTING_HINT)}
         </div>
       )}
-      {validationError && <div data-field-alert className="mt-1 text-[10px] text-orange-400" role="status">{held(`Argument validation unavailable. ${validationError}`)}</div>}
-      {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{held(mark)}</div>}
-      {!problem && text === saved && check?.resplit && (
-        <ResplitWarning subject="this saved value" resplit={check.resplit} clamp={clampResplit} />
+      {validationError && <div data-field-alert className="mt-1 short:mt-0.5 text-[10px] text-orange-400" role="status">{held(`Argument validation unavailable. ${validationError}`)}</div>}
+      {!problem && mark && <div data-field-alert={markedError || undefined} className={`text-[10px] mt-1 short:mt-0.5 ${markedError ? "text-rose-400" : "text-zinc-400"}`}>{held(mark)}</div>}
+      {resplit && (
+        <ResplitWarning subject="this saved value" resplit={resplit} clamp={clampResplit} hint={joined && !hideHint ? QUOTING_HINT : null} />
       )}
     </>
   );
 }
 
 /** Both splits of a value Start reads otherwise than ion used to. `clamp`: the whole warning held to
- *  one line, the chips inline, its whole text (each word bracketed) on focus. */
-function ResplitWarning({ subject, resplit, clamp }: { subject: string; resplit: Resplit; clamp: boolean }) {
+ *  one line, the chips inline, its whole text (each word bracketed) on focus, with `hint` after it. */
+function ResplitWarning({ subject, resplit, clamp, hint }: { subject: string; resplit: Resplit; clamp: boolean; hint: string | null }) {
   const lead = `Start reads ${subject} differently now. It passes:`;
   const middle = "Split at whitespace alone, as ion used to, they were:";
   const close = "Edit them if the old words are what you meant.";
-  const box = "text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5";
+  const box = "text-[10px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 mt-1.5 short:px-2 short:py-0.5 short:mt-0.5";
   if (clamp) {
     const bracketed = (words: string[]) => words.map((word) => `[${word}]`).join(" ");
     return (
       <div data-field-block className={box}>
-        <FullText lines={1} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}`}>
-          {lead} <Words words={resplit.now} inline /> {middle} <Words words={resplit.before} inline /> {close}
+        <FullText lines={1} text={`${lead} ${bracketed(resplit.now)} ${middle} ${bracketed(resplit.before)} ${close}${hint ? ` ${hint}` : ""}`}>
+          {lead} <Words words={resplit.now} inline /> {middle} <Words words={resplit.before} inline /> {close}{hint && ` ${hint}`}
         </FullText>
       </div>
     );
