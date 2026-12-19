@@ -250,3 +250,17 @@ it("shows an initial hardware failure, recovers, and labels a retained reading a
   expect(container.textContent).toContain("RAM 8.0/16.0 GB free");
   expect(container.textContent).toContain("Last reading");
 });
+
+it("holds a long hardware failure and the last reading to one line each, whole on focus", async () => {
+  vi.useFakeTimers();
+  const long = "The hardware probe ended early. ".repeat(12).trim();
+  vi.spyOn(api, "getHardwareInfo").mockResolvedValueOnce({ gpus: [], total_memory_gb: 16, free_memory_gb: 8 } as unknown as HardwareInfo).mockRejectedValue(failure(long));
+  await act(async () => { root.render(<HardwareLine />); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(HARDWARE_POLL_MS); });
+  const lines = [...container.querySelectorAll<HTMLElement>("[data-full-text]")];
+  expect(lines).toHaveLength(2);
+  expect(lines[0].title).toContain(long);
+  expect(lines[1].title).toBe("Last reading · RAM 8.0/16.0 GB free");
+  for (const line of lines) expect([line.className.includes("truncate"), line.tabIndex]).toEqual([true, 0]);
+  expect(container.querySelector('[role="status"]')!.contains(lines[0])).toBe(true);
+});

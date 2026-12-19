@@ -20,6 +20,8 @@ import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
 import { errorText } from "../lib/errorText";
 import { loadControls } from "../lib/extensionControls";
+import { serverPanelMin as panelMin, type PanelNeed } from "../lib/layout";
+import { useShortWindow } from "../lib/shortWindow";
 import { homeRows, setupBadges, slotHasServer, switchTarget, topCard, type HomeRow, type TopCard } from "../lib/homeModel";
 import { presetConfig, stableKey } from "../lib/launchPolicy";
 import { serverRevision } from "../lib/recheck";
@@ -30,15 +32,20 @@ import { NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome } from 
  *  server slot is empty: the status poll's period. */
 export const SIGN_IN_POLL_MS = 3000;
 
-/** The most height the server panel may keep from the log under it on Home's left side: a budget,
- *  not a measurement. The log can be dragged higher when the panel's content needs less. The window's minimum height is 37 (status bar) + 24 (Home's padding) + this +
- *  4 (the divider) + 120 (the log), and must stay under 1000, the height the app is designed at, so
- *  this may not pass 815. Every part of the server panel has a greatest height that fits in it at
- *  the narrowest panel (560 px), with 16 px to spare for other platforms' fonts: one notice line
- *  above the tabs, and in Fit check one notice and one panel at a time (a decision, or one row of
- *  the launch policy controls), each with its texts held to a few lines and its lists paged. A new part of the panel must be bounded the same
- *  way; the number is not raised to fit it. */
-export const TOP_ROW_MIN = 793;
+/** The most height the server panel may keep from the log under it on Home's left side, in a short
+ *  window (`useShortWindow`): a budget, not a measurement. The log can be dragged higher when the
+ *  panel's content needs less. The window's minimum height, 696, is 37 (status bar) + 24 (Home's
+ *  padding) + this + 4 (the divider) + 32 (the log's title bar). Every part of the server panel has a
+ *  greatest height that fits in it at the narrowest panel (560 px), with at least 12 px to spare for
+ *  other platforms' fonts: one notice line above the tabs, and in Fit check one notice and one panel
+ *  at a time (a decision, or one row of the launch policy controls), each with its texts held to a
+ *  few lines and its lists paged. A new part of the panel must be bounded the same way; the number is
+ *  not raised to fit it. */
+export const TOP_ROW_MIN = 599;
+
+/** The same budget in a taller window, where the panel has its usual spacing. A window is tall from
+ *  978 px: 37 + 24 + this + 4 + 120 (a usable log). */
+export const TOP_ROW_TALL = 793;
 
 /** Where new launches listen until Settings has been read, or when it cannot be. */
 const FALLBACK_DEFAULTS = { host: "127.0.0.1", port: 8080 };
@@ -428,7 +435,12 @@ export function Home(): JSX.Element {
   // the running server) opens on Basics, or on Live for the running server.
   const panel = card.kind === "running" ? `running:${card.rowId ?? ""}` : card.kind === "config" ? `config:${card.rowId}` : "empty";
   const [panelTab, setPanelTab] = useState<{ panel: string; tab: ServerTab } | null>(null);
-  const [panelNeed, setPanelNeed] = useState<number | null>(null);
+  const [panelNeed, setPanelNeed] = useState<PanelNeed | null>(null);
+  const onNeed = useCallback((need: PanelNeed | null) => setPanelNeed((known) =>
+    (known !== null && need !== null && known.open === need.open && known.runtime === need.runtime ? known : need)), []);
+  // The download form's own, kept apart: the row's content stays mounted under it.
+  const [formNeed, setFormNeed] = useState<number | null>(null);
+  const onFormNeed = useCallback((need: PanelNeed | null) => setFormNeed(need?.open ?? null), []);
   const tab: ServerTab = panelTab?.panel === panel ? panelTab.tab : card.kind === "running" ? "live" : "basics";
 
   // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
@@ -562,22 +574,45 @@ export function Home(): JSX.Element {
     : "Answer the question in the server panel first.";
 
   const autostart = serverDisplay(server, status) === "autostart" || signIn !== null;
-  // The log may come up to the bottom of the server panel's content, and never asks for more than the
-  // window's minimum holds. What is not measured (the download form, a card without tabs) keeps it all.
-  const serverPanelMin = panelMode === "download" || panelNeed === null ? TOP_ROW_MIN : Math.min(panelNeed, TOP_ROW_MIN);
   const logOpen = panelOpen(server, logs.length, userOpen, autostart);
+  const short = useShortWindow();
+  // The height the server panel and the log share. Hidden under another page it reads 0: what it last was stands.
+  const panes = useRef<HTMLDivElement>(null);
+  const [panesHeight, setPanesHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = panes.current;
+    if (!el) return;
+    const measure = () => {
+      const { height } = el.getBoundingClientRect();
+      if (height > 0) setPanesHeight(height);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  // The log may come up to the bottom of the server panel's content (`panelMin`), less the divider,
+  // and never asks for more than the window's minimum holds.
+  const need = panelMode !== "download" ? panelNeed : formNeed === null ? null : { open: formNeed, runtime: formNeed };
+  const serverPanelMin = panelMin(need,
+    panesHeight === null ? null : panesHeight - (logOpen ? 4 : 1), short ? TOP_ROW_MIN : TOP_ROW_TALL);
   const totalBytes = [...models, ...incomplete].reduce((sum, m) => sum + m.size_bytes, 0);
   const shownError = [loadError, defaultsError, catalogError].filter(Boolean).join(" ");
 
+  // Two lines at most, whole on focus: the server panel under it keeps its least height. In a short
+  // window, where that panel needs all the height, it stands over Your models, whose list scrolls.
+  const errorBanner = shownError && (
+    <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
+      <FullText lines={2} text={shownError} />
+    </div>
+  );
+  const listReady = queue !== null && loaded && defaults !== null;
+
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-3 px-4 py-3">
-      {/* Two lines at most, whole on focus: the server panel under it keeps its least height. */}
-      {shownError && (
-        <div role="alert" className="shrink-0 bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3">
-          <FullText lines={2} text={shownError} />
-        </div>
-      )}
-      <div className="min-h-0 flex-1">
+      {!short && errorBanner}
+      <div ref={panes} className="min-h-0 flex-1">
         {/* The server panel over the log on the left; Your models the full height on the right. The log
             stays mounted while the models and presets are read. */}
         <Splitter id="home-main" direction="row" defaultSize={1100} minA={560} minB={300}>
@@ -592,7 +627,7 @@ export function Home(): JSX.Element {
                     the whole repo's confirmation, which shows the form again. */}
                 {(chosenPanel === "download" || downloadPreparing) && (
                   <div hidden={panelMode !== "download"} className="h-full min-h-0">
-                    <DownloadPanel onClose={() => setPanelMode("row")} onAsk={() => setPanelMode("download")} />
+                    <DownloadPanel onClose={() => setPanelMode("row")} onAsk={() => setPanelMode("download")} onNeed={onFormNeed} />
                   </div>
                 )}
                 {/* The row's content stays mounted under the form: its drafts and a Start under way keep. */}
@@ -620,7 +655,7 @@ export function Home(): JSX.Element {
                     setDefault={defaultRequest}
                     tab={tab}
                     onTab={(next) => setPanelTab({ panel, tab: next })}
-                    onNeed={setPanelNeed}
+                    onNeed={onNeed}
                     menu={[]}
                   />
                 </div>
@@ -630,29 +665,34 @@ export function Home(): JSX.Element {
               <LogPanel collapsed={!logOpen} onToggle={() => setUserOpen(!logOpen)} onPopOut={api.openLogWindow} autostart={autostart} />
             </div>
           </Splitter>
-          {queue !== null && loaded && defaults !== null && (
-            <div className="h-full min-h-0 min-w-0 overflow-hidden pl-2">
-              <ModelList
-                rows={rows}
-                queue={queue}
-                checksLaunches={checksLaunches}
-                selected={card.kind === "config" ? card.rowId : null}
-                unsaved={shownRow !== null && shownRow.startsWith("setup:") && unsavedShown ? shownRow : null}
-                badges={setupBadges(rows, groups)}
-                topView={topView}
-                runningRowId={runningRowId}
-                switching={target !== null}
-                incomplete={incomplete}
-                totalBytes={totalBytes}
-                shownRow={shownRow}
-                onSelect={onSelect}
-                onSetDefault={onSetDefault}
-                onDeletion={setDeletion}
-                onChanged={() => void reload()}
-                onDownload={toggleDownload}
-                downloadOpen={panelMode === "download"}
-                downloadWait={downloadWait}
-              />
+          {(listReady || (short && errorBanner)) && (
+            <div className="flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden pl-2">
+              {short && errorBanner}
+              {listReady && (
+                <div className="min-h-0 flex-1">
+                  <ModelList
+                    rows={rows}
+                    queue={queue}
+                    checksLaunches={checksLaunches}
+                    selected={card.kind === "config" ? card.rowId : null}
+                    unsaved={shownRow !== null && shownRow.startsWith("setup:") && unsavedShown ? shownRow : null}
+                    badges={setupBadges(rows, groups)}
+                    topView={topView}
+                    runningRowId={runningRowId}
+                    switching={target !== null}
+                    incomplete={incomplete}
+                    totalBytes={totalBytes}
+                    shownRow={shownRow}
+                    onSelect={onSelect}
+                    onSetDefault={onSetDefault}
+                    onDeletion={setDeletion}
+                    onChanged={() => void reload()}
+                    onDownload={toggleDownload}
+                    downloadOpen={panelMode === "download"}
+                    downloadWait={downloadWait}
+                  />
+                </div>
+              )}
             </div>
           )}
         </Splitter>

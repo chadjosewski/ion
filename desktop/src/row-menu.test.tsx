@@ -206,6 +206,8 @@ it("renames a preset inline: its saved configuration under the new name", async 
   await choose("Rename");
   const input = row("setup:p1").querySelector<HTMLInputElement>('input[aria-label="New name for coding-32k"]')!;
   expect(input.value).toBe("coding-32k");
+  // In a narrow list the field takes the place of the row's status, or little of the name would show.
+  expect(row("setup:p1").querySelector(".ml-auto")!.className).toContain("@max-xl/list:hidden");
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "coding-64k");
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -215,6 +217,7 @@ it("renames a preset inline: its saved configuration under the new name", async 
   expect(update.mock.calls.map((c) => [c[0], c[1], c[2], c[3], c[4], c[5]?.ctx_size, c[6]])).toEqual([["p1", "coding-64k", "/m/a.gguf", "127.0.0.1", 8080, 32768, false]]);
   expect(row("setup:p1").textContent).toContain("coding-64k");
   expect(row("setup:p1").querySelector("input")).toBeNull();
+  expect(row("setup:p1").querySelector(".ml-auto")!.className).not.toContain("hidden");
 });
 
 it("asks before renaming a preset with network access, and writes it confirmed", async () => {

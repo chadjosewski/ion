@@ -64,6 +64,7 @@ assert.match(read("../src/components/LogPanel.tsx"), /api\.clearServerLog\(/, "C
 const panel = renderToStaticMarkup(createElement(LogPanel, { collapsed: false, onToggle() {}, onPopOut() {}, autostart: false }));
 for (const text of [/Server log/, /Clear/, /Pop out/]) assert.match(panel, text);
 assert.doesNotMatch(renderToStaticMarkup(createElement(LogWindow)), /Pop out/);
+for (const markup of [panel, renderToStaticMarkup(createElement(LogWindow))]) assert.match(markup, /class="[^"]*overflow-y-scroll scroll-shown/, "the log's scroll bar always shows, popped out too");
 // classification stays content-based
 assert.equal(classifyLine("[ion] server ready", "llamacpp"), "ok");
 assert.equal(classifyLine("E failed to load model", "llamacpp"), "error");

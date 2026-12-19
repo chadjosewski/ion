@@ -31,28 +31,28 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
       <button
         onClick={onSave}
         disabled={hasInvalid || savingDefaults || pathsBusy || ionDefaultBusy}
-        className="px-4 py-2 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
+        className="px-4 py-2 short:py-1 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded-lg"
       >
         {savingDefaults ? "Saving…" : "Save defaults"}
       </button>
     )}>
       {isLlama && <IonDefaultsNotice />}
       {settings ? (
-        <div className="space-y-3">
+        <div className="space-y-3 short:space-y-1.5">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
+              <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>
               <input
                 type="text"
                 value={settings.default_host}
                 onChange={(e) =>
                   setSettings({ ...settings, default_host: e.target.value })
                 }
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 text-xs mono"
+                className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2 short:py-1 text-xs mono"
               />
             </div>
             <div>
-              <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
+              <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Port</label>
               <IntField
                 name="default_port"
                 bounds={PORT}
@@ -67,7 +67,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
           <NonLoopbackWarning host={settings.default_host} isMlx={isMlx} />
           {isMlx && <MlxAccessNotice />}
           {isLlama && (
-            <div className="pt-3 border-t border-zinc-800/60 space-y-3">
+            <div className="pt-3 border-t border-zinc-800/60 space-y-3 short:pt-1.5 short:space-y-1.5">
               {/* The engine's heading shares its line with Recommended flags, near it so the help opens inside the window. */}
               <div className="flex items-center gap-6">
                 <div className="text-[11px] uppercase tracking-wider text-zinc-500">
@@ -109,7 +109,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1.5">Context size</label>
+                  <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Context size</label>
                   <IntField
                     name="ctx_size"
                     bounds={CTX_SIZE}
@@ -121,7 +121,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                     onValue={(ctx_size) => setSettings((draft) => draft && { ...draft, ctx_size })} />
                 </div>
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1.5">GPU layers</label>
+                  <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">GPU layers</label>
                   <IntField
                     name="n_gpu_layers"
                     bounds={GPU_LAYERS}
@@ -133,7 +133,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                     onValue={(n_gpu_layers) => setSettings((draft) => draft && { ...draft, n_gpu_layers })} />
                 </div>
                 <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1.5">Threads</label>
+                  <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Threads</label>
                   <IntField
                     name="threads"
                     bounds={THREADS}
@@ -145,7 +145,7 @@ export function ServerDefaults({ settings, setSettings, isLlama, isMlx, savingDe
                 </div>
               </div>
               <div>
-                <label className="text-[11px] text-zinc-400 block mb-1.5">Extra arguments</label>
+                <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Extra arguments</label>
                 <ExtraArgsField
                   value={settings.extra_args}
                   placeholder={EXTRA_ARGS_EXAMPLE}

@@ -117,12 +117,12 @@ export function IntField({ name, bounds, value, onChange, onValidity, placeholde
         onInput={handleInput}
         disabled={disabled}
         aria-invalid={invalid}
-        className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${
+        className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 short:py-1 text-xs mono disabled:opacity-50 ${
           invalid ? "border-rose-500/50" : "border-zinc-800"
         }`}
       />
       {message !== null && (
-        <div id={messageId} data-field-alert={invalid || undefined} className={`text-[10px] mt-1 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
+        <div id={messageId} data-field-alert={invalid || undefined} className={`text-[10px] mt-1 short:mt-0.5 ${invalid ? "text-rose-400" : "text-zinc-400"}`}>
           {message}
         </div>
       )}

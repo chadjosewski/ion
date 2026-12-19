@@ -3,6 +3,7 @@ import type { AutostartStatus, Decision, PolicyStopStatus, Preset, UnitState } f
 import { DecisionPanel } from "../../components/DecisionPanel";
 import { PolicyStopNotice } from "../../components/PolicyStopNotice";
 import { FullText } from "../../components/ui/FullText";
+import { useShortWindow } from "../../lib/shortWindow";
 import { SectionCard } from "./SectionCard";
 
 /** The launcher's exit code for a launch refused before start (SDD-01 FR-16): by a launch policy, or
@@ -11,11 +12,12 @@ const EXIT_REFUSED = 6;
 /** The launcher's exit code for a run a launch policy extension stopped (SDD-01 FR-16). */
 const EXIT_POLICY_STOP = 7;
 
-const ROSE_NOTE = "text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2";
-const ORANGE_NOTE = "text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2";
+const ROSE_NOTE = "text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2 short:mb-1.5 short:p-1.5";
+const ORANGE_NOTE = "text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 short:p-1.5";
 
 /** Login auto-start: install or remove it, its state, and why it failed or waits. Each note is held
- *  to a few lines, its whole text on focus, so the section is as high for long texts as for short. */
+ *  to a few lines, fewer in a short window, its whole text on focus, so the section is as high for long
+ *  texts as for short, and holds every note at once. */
 export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, presets, defaultPreset, pendingInstall, installNote,
   rebindNote, installDecision, launcherRefusal, policyStop, policyStopError, acknowledgeError, policyStopRefreshing, acknowledging,
   onInstall, onRemove, onRecovery, onTaskStatus, onRebind, onAcknowledge, onRefreshPolicyStop, onRetryPresets }: {
@@ -46,6 +48,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
   onRefreshPolicyStop: () => void;
   onRetryPresets: () => void;
 }): JSX.Element {
+  const lines = useShortWindow() ? 1 : 2;
   const help = agent && agent.kind !== "unsupported" && (
     <>
       {agent.kind === "scheduledtask" ? "Task Scheduler" : agent.kind === "systemd" ? "systemd" : "launchd"} runs
@@ -63,7 +66,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
     <SectionCard title="Auto-start on login" help={help}>
       {agent ? (
         <>
-          <div className="flex items-center justify-between gap-4 mb-3">
+          <div className="flex items-center justify-between gap-4 mb-3 short:mb-1.5">
             <div className="min-w-0">
               <div className="text-sm">
                 {agent.installed ? (
@@ -94,7 +97,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
               <button
                 onClick={onRemove}
                 disabled={busy || pathsBusy}
-                className="shrink-0 px-3 py-1.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded border border-rose-500/30 disabled:opacity-50"
+                className="shrink-0 px-3 py-1.5 short:py-1 text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 rounded border border-rose-500/30 disabled:opacity-50"
               >
                 {busy ? "Removing…" : "Remove"}
               </button>
@@ -102,7 +105,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
               <button
                 onClick={onInstall}
                 disabled={busy || pathsBusy || !presetsLoaded || !defaultPreset || agent.kind === "unsupported"}
-                className={`shrink-0 px-3 py-1.5 text-xs disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${
+                className={`shrink-0 px-3 py-1.5 short:py-1 text-xs disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${
                   pendingInstall
                     ? "bg-orange-500 hover:bg-orange-400"
                     : "bg-sky-500 hover:bg-sky-400"
@@ -113,7 +116,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             )}
           </div>
           {agent.installed && (
-            <label className="flex items-center gap-2 text-xs text-zinc-300 mb-3">
+            <label className="flex items-center gap-2 text-xs text-zinc-300 mb-3 short:mb-1.5">
               <input type="checkbox" checked={agent.recovery} disabled={busy || pathsBusy}
                 onChange={(e) => onRecovery(e.currentTarget.checked)}
                 className="accent-sky-500" />
@@ -121,21 +124,21 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             </label>
           )}
           {agent.kind !== "unsupported" && (
-            <div className="flex gap-2 mb-3">
+            <div className="flex gap-2 mb-3 short:mb-1.5">
               <button type="button" onClick={() => onTaskStatus()} disabled={busy || pathsBusy}
-                className="px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
+                className="px-3 py-1.5 short:py-1 text-xs bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
                 Refresh status
               </button>
               {agent.installed && (
                 <button type="button" onClick={() => onTaskStatus(true)} disabled={busy || pathsBusy}
-                  className="px-3 py-1.5 text-xs text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 rounded disabled:opacity-50">
+                  className="px-3 py-1.5 short:py-1 text-xs text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 rounded disabled:opacity-50">
                   {agent.kind === "scheduledtask" ? "Stop task" : "Stop service"}
                 </button>
               )}
             </div>
           )}
           {agent.installed && agent.unit && waitsForFiles(agent.unit) && (
-            <div className={`${ORANGE_NOTE} mb-2`}>
+            <div className={`${ORANGE_NOTE} mb-2 short:mb-1.5`}>
               <FullText lines={3} text={waitNote(agent, agent.unit)}>
                 {waitNote(agent, agent.unit, true)}
               </FullText>
@@ -155,8 +158,8 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             </div>
           )}
           {agent.conflict && (
-            <div className={`${ORANGE_NOTE} mb-2`}>
-              <FullText lines={2} text={`${agent.conflict}${!agent.installed && pendingInstall ? " Click Confirm install to install ion's unit anyway." : ""}`} />
+            <div className={`${ORANGE_NOTE} mb-2 short:mb-1.5`}>
+              <FullText lines={lines} text={`${agent.conflict}${!agent.installed && pendingInstall ? " Click Confirm install to install ion's unit anyway." : ""}`} />
             </div>
           )}
           <PolicyStopNotice
@@ -168,15 +171,15 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             busy={acknowledging}
             onAcknowledge={onAcknowledge}
           />
-          {installDecision && <div className="mb-4"><DecisionPanel decision={installDecision} /></div>}
+          {installDecision && <div className="mb-4 short:mb-1.5"><DecisionPanel decision={installDecision} /></div>}
           {installNote && (
-            <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2">
-              <FullText lines={2} text={installNote} />
+            <div className="text-[11px] text-cyan-300 bg-cyan-500/5 border border-cyan-500/20 rounded p-2 mb-2 short:mb-1.5 short:p-1.5">
+              <FullText lines={lines} text={installNote} />
             </div>
           )}
           {presetError ? (
-            <div role="alert" className="flex items-start gap-2 text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2">
-              <FullText lines={2} text={`Could not load saved presets: ${presetError}`} />
+            <div role="alert" className="flex items-start gap-2 text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 short:p-1.5">
+              <FullText lines={lines} text={`Could not load saved presets: ${presetError}`} />
               <button type="button" onClick={onRetryPresets} disabled={pathsBusy}
                 className="shrink-0 underline disabled:opacity-50">Retry presets</button>
             </div>
@@ -189,7 +192,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             </div>
           )}
           {presetsLoaded && agent.installed && defaultPreset && !boundToDefault(agent, defaultPreset) && (
-            <div className={`${ORANGE_NOTE} mt-2 flex items-start gap-2`}>
+            <div className={`${ORANGE_NOTE} mt-2 short:mt-1.5 flex items-start gap-2`}>
               <FullText lines={3} text={`${mismatch(agent, presets, defaultPreset)} If the auto-start server is running, stop it first, then choose Re-bind to default.`} />
               <button type="button" onClick={onRebind} disabled={busy || pathsBusy}
                 className="shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
@@ -198,11 +201,11 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             </div>
           )}
           {rebindNote && (
-            <div role="status" className={`${ORANGE_NOTE} mt-2`}>
-              <FullText lines={2} text={rebindNote} />
+            <div role="status" className={`${ORANGE_NOTE} mt-2 short:mt-1.5`}>
+              <FullText lines={lines} text={rebindNote} />
             </div>
           )}
-          <div className="mt-3 text-[10px] text-zinc-600 mono">
+          <div className="mt-3 text-[10px] text-zinc-600 mono short:mt-1.5">
             <FullText stop="cut" text={agent.path} />
           </div>
         </>

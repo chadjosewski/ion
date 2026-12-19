@@ -37,7 +37,7 @@ export function Tabs<T extends string>({ tabs, active, onChange, orientation = "
               aria-selected={selected} aria-controls={`${base}-panel`} tabIndex={selected ? 0 : -1}
               aria-label={tab.mark ? `${tab.label} (${tab.mark})` : undefined} title={tab.mark}
               onClick={() => onChange(tab.id)}
-              className={`${vertical ? "-mr-px border-r-2 text-left" : "-mb-px border-b-2"} px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
+              className={`${vertical ? "-mr-px border-r-2 text-left" : "-mb-px border-b-2 short:py-px"} px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-500 ${
                 selected ? "border-sky-500 text-sky-300" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}>
               {tab.label}
               {tab.mark && <span aria-hidden className="ml-1 font-semibold text-rose-400">!</span>}

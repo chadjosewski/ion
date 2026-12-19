@@ -24,12 +24,14 @@ All notable changes to ion are recorded here. The format follows
 - A new layout in which no page scrolls. A status bar across the top is the
   one place that states the server's status, with the hardware line at its
   right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
-  the model list and the server log scroll, each inside its own box.
+  the model list and the server log scroll, each inside its own box with a
+  scroll bar that is always in view.
 - Home has three panes with movable dividers: the server panel with the server
   log under it, and **Your models** down the whole right side. ion remembers
   the divider positions, and double-clicking a divider resets it. The log can be
   dragged up to the bottom of the **Runtime** tab's fields, and collapses to its
-  header bar.
+  header bar. In a low window it makes room for the open tab or the download
+  form, down to its header bar, then returns to the height it was set to.
 - Selecting a model or preset row loads it into the server panel, where its
   settings are edited in place; the separate **Options** and **Edit** are
   gone. The panel's tabs are Basics, Runtime, Generation, Placement (not on
@@ -64,7 +66,8 @@ All notable changes to ion are recorded here. The format follows
   defaults, Auto-start on login, Paths, Hugging Face, Reset and About.
   Auto-start names the bound preset by its current name after a rename.
 - ion opens at its design size, 1840 × 1000, and maximizes on a screen whose
-  work area is smaller. The window cannot shrink below 1100 × 978.
+  work area is smaller. The window cannot shrink below 1100 × 696. Under 978
+  pixels of height the pages close up, so that everything still fits.
 - Install registers auto-start without starting the server. It first starts at
   the next sign-in, and the result says so.
 - The Windows task and the Linux unit no longer restart the server natively.

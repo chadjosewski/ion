@@ -254,7 +254,7 @@ const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50
 const MENU_BUTTON = "px-2 py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded border border-zinc-700";
 const CHIP = "shrink-0 whitespace-nowrap px-1.5 rounded border text-[10px]";
 /** Every row and incomplete download is one line, of one height. */
-const ROW = "group flex h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded px-2 text-xs";
+const ROW = "group flex h-7 w-full min-w-0 shrink-0 items-center gap-2 rounded px-2 text-xs @max-md/list:gap-1.5";
 /** A row's dialog: its content is held to a few lines, so it never needs to scroll. */
 const DIALOG = "m-auto w-96 max-w-[90vw] rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-xs text-zinc-200 shadow-lg backdrop:bg-black/60";
 const NO_INFO: RowView = { kind: "no_info", text: "", context: null, rechecking: false, pending: false, checkedAt: null };
@@ -295,6 +295,14 @@ function Spinner() {
  *  others only while they are cut short. */
 function Cut({ text, title, className, stop = "cut" }: { text: string; title?: string; className: string; stop?: "always" | "cut" }): JSX.Element {
   return <FullText stop={stop} text={[text, title].filter(Boolean).join("\n")} className={className}>{text}</FullText>;
+}
+
+/** How far a row's status gives way to the row's name: a button, and a status that is never cut
+ *  short, keep their width, so nothing after them lies over them; Measure keeps some of its text, and
+ *  any other status its first word or so ("✓ fits"). */
+function statusWidth(view: RowView, running: boolean): string {
+  if (running || (view.kind === "checking" && !view.text) || (view.kind === "doesnt_fit" && view.text)) return "shrink-0";
+  return view.kind === "not_measured" ? "min-w-28" : "min-w-9";
 }
 
 /** A row's check state on its one line, with its optional Measure action. */
@@ -427,7 +435,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
         </div>
       )}
 
-      <div data-list-body className="min-h-0 flex-1 space-y-px overflow-y-auto">
+      <div data-list-body className="@container/list min-h-0 flex-1 space-y-px overflow-y-scroll scroll-shown">
         {rows.map((row) => {
           const view = views[row.id] ?? NO_INFO;
           const isSelected = selected === row.id;
@@ -448,6 +456,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
             onDelete: () => onDelete(row.id), onRename: () => onRename(row.id), onSetDefault: () => onSetDefault(row.id),
             onRecheck: () => onRecheck(row.id), onShowInFolder: () => onShowInFolder(row.model.path),
           });
+          const rechecking = missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info";
           const editing = renaming?.id === row.id ? renaming : null;
           const rowClass = `${ROW} cursor-pointer ${isSelected ? "bg-sky-500/10" : "hover:bg-zinc-800/70"}`;
           if (editing?.confirm) {
@@ -459,6 +468,7 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               </div>
             );
           }
+          // In a narrow list the name being written takes the place of the row's chip and status until it is done.
           return (
             <div key={row.id} data-row-id={row.id} onClick={() => onSelect(row.id)} onContextMenu={menuHere(row.id)} className={rowClass}>
               {editing ? (
@@ -480,15 +490,20 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               {row.kind === "setup" && badges[row.id] !== undefined && (
                 <span data-badge title={badges[row.id]} className="min-w-0 max-w-[30%] truncate px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-300">{badges[row.id]}</span>
               )}
-              {row.isDefault && <span className={`${CHIP} border-sky-500/30 bg-sky-500/10 text-sky-400`}>Auto-start default</span>}
+              {row.isDefault && (
+                <span title="Auto-start default" className={`${CHIP} ${editing ? "@max-xl/list:hidden" : ""} relative border-sky-500/30 bg-sky-500/10 text-sky-400`}>
+                  <span className="@max-md/list:sr-only">Auto-start default</span>
+                  <span aria-hidden className="hidden @max-md/list:inline">Default</span>
+                </span>
+              )}
               {row.kind === "model" && row.model.size_bytes > 0 && <span className="shrink-0 whitespace-nowrap text-[11px] text-zinc-400 mono">{gb(row.model.size_bytes)}</span>}
-              <span className="ml-auto flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+              <span className={`ml-auto flex items-center gap-1.5 whitespace-nowrap ${editing ? "@max-xl/list:hidden" : ""} ${missing === null ? statusWidth(view, running) : "min-w-0"}`}>
                 {missing !== null
                   ? <FullText text={missing} className="text-orange-400" />
                   : <RowStatus id={row.id} view={view} banner={banner} running={running}
                       ifSwitch={switching && !running} onMeasure={onMeasure} />}
               </span>
-              <RecheckSlot on={missing === null && !running && view.rechecking && view.kind !== "checking" && view.kind !== "no_info"} />
+              <span title={rechecking ? "Checking fit again" : undefined} className="inline-flex shrink-0"><RecheckSlot on={rechecking} /></span>
               <RowMenu items={items} label={`Actions for ${name}`} shown={isSelected} open={openAt(row.id)} onClose={() => onMenu(null)} />
               {measuring === row.id && view.kind === "not_measured" && missing === null && !running && (
                 <dialog aria-label="Measure this model" className={DIALOG}

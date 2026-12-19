@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 import { formatError } from "../lib/errorText";
+import { useShortWindow } from "../lib/shortWindow";
 import { FullText } from "./ui/FullText";
 
 /** The browser URL of a server endpoint (host:port). A wildcard bind address
@@ -47,13 +48,23 @@ export function OpenChatButton({ endpoint, className, engine: given, onError }: 
   const engine = given ?? platformEngine;
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  const short = useShortWindow();
   if (engine !== "llamacpp" || !endpoint) return null;
   const remote = remoteChatUrl(endpoint);
   if (remote) {
+    const address = <span className="font-mono text-zinc-200 select-text">{remote}</span>;
+    // One line in a short window, so the address comes first there: the end of the line is what is cut.
+    if (short) {
+      return (
+        <FullText lines={1} text={`Open ${remote} in your browser. ion opens the chat page only on a loopback address.`} className="max-w-sm text-xs text-zinc-400">
+          Open {address} in your browser. ion opens the chat page only on a loopback address.
+        </FullText>
+      );
+    }
     // At most three lines beside the running server's buttons; whole on focus.
     return (
       <FullText lines={3} text={`ion opens the chat page only on a loopback address. Open ${remote} in your browser.`} className="max-w-sm text-xs text-zinc-400">
-        ion opens the chat page only on a loopback address. Open <span className="font-mono text-zinc-200 select-text">{remote}</span> in your browser.
+        ion opens the chat page only on a loopback address. Open {address} in your browser.
       </FullText>
     );
   }

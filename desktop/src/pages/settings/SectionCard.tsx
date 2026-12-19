@@ -14,8 +14,8 @@ export function SectionCard({ title, help, action, danger = false, children }: {
   children: ReactNode;
 }): JSX.Element {
   return (
-    <div className={`max-w-3xl bg-zinc-800/40 border rounded-xl p-4 ${danger ? "border-rose-500/20" : "border-zinc-800"}`}>
-      <div className="mb-3 flex items-center gap-2">
+    <div className={`max-w-3xl bg-zinc-800/40 border rounded-xl p-4 short:p-3 ${danger ? "border-rose-500/20" : "border-zinc-800"}`}>
+      <div className="mb-3 flex items-center gap-2 short:mb-1.5">
         <h2 className={`text-xs uppercase tracking-wider ${danger ? "text-rose-400/80" : "text-zinc-500"}`}>{title}</h2>
         {help && <HelpTip label={title}>{help}</HelpTip>}
         {action && <div className="ml-auto shrink-0">{action}</div>}

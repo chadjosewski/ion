@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import type { ServerState, ServerStatus } from "../api/tauri";
+import { useShortWindow } from "../lib/shortWindow";
 import { launchContext } from "../lib/rowState";
 import { formatEndpoint, useAppStore } from "../store/appStore";
 import { HardwareLine } from "./HardwareLine";
@@ -58,8 +59,14 @@ export function StatusBar({ errors = [] }: StatusBarProps): JSX.Element {
   const platform = useAppStore((s) => s.platform);
   const platformError = useAppStore((s) => s.platformError);
   const overlayTitleBar = platform?.os === "macos";
+  const short = useShortWindow();
   const summary = statusSummary(server, status, status?.autostart != null);
   const dragStyle = overlayTitleBar ? ({ WebkitAppRegion: "drag" } as React.CSSProperties) : undefined;
+
+  const lines = [
+    platformError && `ion could not detect the platform, so engine-specific labels and options are hidden. Restart ion to try again. (${platformError})`,
+    ...errors,
+  ].filter((line): line is string => !!line);
 
   return (
     <header className="shrink-0 border-b border-zinc-800 bg-zinc-950">
@@ -74,13 +81,11 @@ export function StatusBar({ errors = [] }: StatusBarProps): JSX.Element {
         </div>
         <HardwareLine />
       </div>
-      {(platformError || errors.length > 0) && (
-        <div className="space-y-1 border-t border-zinc-800/50 px-4 py-1.5 text-xs text-rose-400" role="status">
-          {/* One line each, whole on focus: the strip's height is bounded, as the panel under it counts on. */}
-          {platformError && (
-            <FullText text={`ion could not detect the platform, so engine-specific labels and options are hidden. Restart ion to try again. (${platformError})`} />
-          )}
-          {errors.map((line) => <FullText key={line} text={line} />)}
+      {lines.length > 0 && (
+        <div className="space-y-1 border-t border-zinc-800/50 px-4 py-1.5 text-xs text-rose-400 short:py-0" role="status">
+          {/* One line each, or one for all in a short window, whole on focus: the strip's height is
+              bounded, as the panel under it counts on. */}
+          {(short ? [lines.join(" ")] : lines).map((line) => <FullText key={line} text={line} />)}
         </div>
       )}
     </header>

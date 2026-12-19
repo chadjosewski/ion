@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type JSX, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type JSX, type PointerEvent, type ReactNode } from "react";
 import { clampSplit, loadSplit, saveSplit } from "../../lib/layout";
 
 const KEY_STEP = 16;
@@ -27,12 +27,14 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
   const [size, setSize] = useState(() => loadSplit(id, defaultSize));
   const [total, setTotal] = useState(0);
 
-  useEffect(() => {
+  // Hidden under another page the panes read 0: the size they last had stands, so they come back as they were.
+  useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
-      setTotal(row ? rect.width : rect.height);
+      const length = row ? rect.width : rect.height;
+      if (length > 0) setTotal(length);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -55,8 +57,14 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
   // The divider's value is the fixed pane's size, so its bounds are that pane's.
   const [valueMin, valueMax] = bFixed ? [minB, Math.max(minB, space - minA)] : [minA, Math.max(minA, space - minB)];
 
-  const commit = (value: number) => {
+  // Nothing moved when the size that fits is the one shown as the action began (`from`): the size stays
+  // the one before (`kept`), which can be more than fits for now.
+  const commit = (value: number, from: number, kept: number) => {
     const next = fit(value);
+    if (next === from) {
+      setSize(kept);
+      return;
+    }
     setSize(next);
     saveSplit(id, next);
   };
@@ -73,10 +81,7 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
-      const moved = (row ? e.clientX : e.clientY) - origin;
-      // Nothing moved in the end: the size stays the one before, which can be more than fits for now.
-      if (moved !== 0) commit(start + sign * moved);
-      else setSize(size);
+      commit(start + sign * ((row ? e.clientX : e.clientY) - origin), start, size);
     };
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", up);
@@ -87,8 +92,8 @@ export function Splitter({ id, direction, defaultSize, minA, minB, collapsedB = 
     if (collapsedB) return;
     const grow = row ? "ArrowRight" : "ArrowDown";
     const shrink = row ? "ArrowLeft" : "ArrowUp";
-    if (event.key === grow) commit(shown + sign * KEY_STEP);
-    else if (event.key === shrink) commit(shown - sign * KEY_STEP);
+    if (event.key === grow) commit(shown + sign * KEY_STEP, shown, size);
+    else if (event.key === shrink) commit(shown - sign * KEY_STEP, shown, size);
     else return;
     event.preventDefault();
   };

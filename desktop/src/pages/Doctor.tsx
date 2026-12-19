@@ -101,7 +101,7 @@ function useChecksThatFit(checks: CheckResult[]): [RefObject<HTMLDivElement | nu
 function Column({ title, children, bodyRef }: { title: ReactNode; children: ReactNode; bodyRef?: RefObject<HTMLDivElement | null> }): JSX.Element {
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col rounded-xl border border-zinc-800 bg-zinc-800/40">
-      <h2 className="shrink-0 border-b border-zinc-800 px-4 py-2.5 text-xs font-normal uppercase tracking-wider text-zinc-500">{title}</h2>
+      <h2 className="shrink-0 border-b border-zinc-800 px-4 py-2.5 short:py-1 text-xs font-normal uppercase tracking-wider text-zinc-500">{title}</h2>
       <div ref={bodyRef} className="min-h-0 flex-1">{children}</div>
     </section>
   );
@@ -215,16 +215,16 @@ export function Doctor() {
   const summaryStyle = overallStatus ? SUMMARY_STYLE[overallStatus] : null;
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col px-8 py-6">
-      <div className="mb-4 shrink-0">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col px-8 py-6 short:py-3">
+      <div className="mb-4 shrink-0 short:mb-2 short:flex short:items-baseline short:gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Doctor</h1>
-        <p className="text-xs text-zinc-500 mt-1">
+        <p className="text-xs text-zinc-500 mt-1 short:mt-0">
           System health checks for ion's 5 journey checkpoints
         </p>
       </div>
 
       <div data-doctor-summary
-        className={`mb-3 flex shrink-0 items-center gap-3 rounded-xl border p-3 ${summaryStyle?.bg ?? "bg-zinc-800/40 border-zinc-800"}`}>
+        className={`mb-3 flex shrink-0 items-center gap-3 rounded-xl border p-3 short:mb-2 short:p-2 ${summaryStyle?.bg ?? "bg-zinc-800/40 border-zinc-800"}`}>
         {overallStatus && <StatusIcon status={overallStatus} />}
         <div className="min-w-0 flex-1">
           {summaryStyle && report ? (
@@ -264,7 +264,7 @@ export function Doctor() {
             readHardware();
           }}
           disabled={loading}
-          className="shrink-0 px-4 py-2 text-sm bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded-lg border border-zinc-700 flex items-center gap-2"
+          className="shrink-0 px-4 py-2 short:py-1 text-sm bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 rounded-lg border border-zinc-700 flex items-center gap-2"
         >
           <svg
             width="14"
@@ -281,7 +281,7 @@ export function Doctor() {
         </button>
       </div>
 
-      <div data-doctor-grid className="grid min-h-0 flex-1 gap-3"
+      <div data-doctor-grid className="grid min-h-0 flex-1 gap-3 short:gap-2"
         style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gridAutoRows: "minmax(0, 1fr)" }}>
         {report?.sections.map((section, i) => <SectionColumn key={section.title} section={section} index={i} />)}
         <SystemSection hardware={hardware} engine={engine} error={hardwareError} />

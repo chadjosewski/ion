@@ -39,6 +39,8 @@ import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
 import { launchPreset, startPreviousConfig, type PresetLaunchOutcome } from "../../lib/presetLaunch";
+import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
+import { useShortWindow } from "../../lib/shortWindow";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
 import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
@@ -64,10 +66,6 @@ export interface RunningServer {
   /** ion's own server's phase; null for a server ion's slot does not hold, which is running. */
   phase: ServerPhase | null;
 }
-
-/** Told the height in px the panel needs to show the open tab, or Runtime when that is taller,
- *  whole, whenever it changes; null once the panel has no tabs. */
-export type OnNeed = (height: number | null) => void;
 
 /** The server panel's tabs. */
 export type ServerTab = "basics" | "runtime" | "generation" | "placement" | "fit" | "live";
@@ -193,12 +191,12 @@ const OWNER_TEXT: Record<RunningServer["owner"], string> = {
 };
 
 const STOP_BUTTON =
-  "px-3 py-1.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
+  "px-3 py-1.5 short:py-1 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
 /** Stop in the one-line Running strip above a configuration card's header. */
 const STRIP_STOP_BUTTON =
   "px-3 py-0.5 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
 const SECONDARY_BUTTON =
-  "px-3 py-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
+  "px-3 py-1.5 short:py-1 text-xs bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-300 rounded-lg border border-zinc-700";
 const LINK_BUTTON = "text-xs text-sky-400 hover:text-sky-300 disabled:opacity-50";
 /** A secondary button in the notice slot, one line high. */
 const COMPACT_BUTTON =
@@ -373,9 +371,9 @@ function SaveActions({ kind, name, canSave, canUpdate = true, onUpdate, onCreate
     <div className="flex shrink-0 items-center gap-2">
       <input type="text" aria-label="Preset name" placeholder="Preset name" value={draft} autoFocus
         onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") create(); else if (e.key === "Escape") setDraft(null); }}
-        className={`w-36 rounded border border-zinc-800 bg-zinc-900 px-3 text-xs ${compact ? "" : "py-1.5 @max-[40rem]/header:w-24"}`} />
+        className={`w-36 rounded border border-zinc-800 bg-zinc-900 px-3 text-xs ${compact ? "" : "py-1.5 short:py-1 @max-[40rem]/header:w-24"}`} />
       <button type="button" disabled={!canSave || draft.trim() === ""} onClick={create}
-        className={`px-3 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${compact ? "" : "py-1.5"}`}>
+        className={`px-3 text-xs bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${compact ? "" : "py-1.5 short:py-1"}`}>
         Save
       </button>
       <button type="button" onClick={() => setDraft(null)} className={button}>Cancel</button>
@@ -410,7 +408,7 @@ function ChatButtons({ running, onCopyKey, onChatError, busy }: { running: Runni
   return (
     <>
       <OpenChatButton endpoint={running.endpoint} engine={running.engine} onError={onChatError}
-        className="px-3 py-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
+        className="px-3 py-1.5 short:py-1 text-xs bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold rounded-lg" />
       {running.owner !== "external" && <button type="button" onClick={onCopyKey} disabled={busy} className={SECONDARY_BUTTON}>Copy API key</button>}
     </>
   );
@@ -434,28 +432,34 @@ function PanelTabs({ tabs, active, onTab, content, invalid = [], onNeed }: {
     const section = box.current?.closest("section");
     const body = box.current?.querySelector('[role="tabpanel"]');
     if (!onNeed || !section || !body) return;
-    const counted = [...new Set([active, "runtime"])].flatMap((t) => body.querySelector(`:scope > [data-tab="${t}"]`) ?? []);
+    const tab = (t: ServerTab) => body.querySelector(`:scope > [data-tab="${t}"]`);
+    const open = tab(active);
+    if (!open) return;
+    const runtime = tab("runtime") ?? open;
     const height = (el: Element) => el.getBoundingClientRect().height;
     const measure = () => {
       // Under the download form the panel has no height: what it last needed stands.
       if (height(section) === 0) return;
       // The tolerance keeps rounding noise at a fractional display scale from asking for 1 px more.
-      onNeed(Math.ceil(height(section) - height(body) + Math.max(...counted.map(height)) - 0.01));
+      const around = height(section) - height(body) - 0.01;
+      onNeed({ open: Math.ceil(around + height(open)), runtime: Math.ceil(around + height(runtime)) });
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    for (const el of [section, body, ...counted]) observer.observe(el);
+    for (const el of [section, body, open, runtime]) observer.observe(el);
     return () => observer.disconnect();
   }, [active, onNeed]);
   // A layout effect, as the measuring is: when another row's panel takes over, its measure comes after this.
   useLayoutEffect(() => () => onNeed?.(null), [onNeed]);
+  // Clipped, not hidden: a hidden box is still scrolled by a focus in the unseen Runtime's overflow,
+  // which would take the tab row out of view.
   return (
-    <div ref={box} className="relative min-h-0 flex-1 overflow-hidden">
+    <div ref={box} className="relative min-h-0 flex-1 overflow-clip">
       <Tabs tabs={tabs.map((id) => ({ id, label: TAB_LABELS[id], mark: invalid.includes(id) ? INVALID_MARK : undefined }))} active={active} onChange={onTab}>
         {tabs.filter((t) => opened.current.has(t)).map((t) => (
           <div key={t} hidden={t !== active && t !== "runtime"} inert={t !== active && t === "runtime"} data-tab={t}
-            className={`@container space-y-3 pt-2 ${t !== active && t === "runtime" ? "invisible absolute inset-x-0 top-0" : "relative"}`}>{content(t)}</div>
+            className={`@container space-y-3 pt-2 short:space-y-1 short:pt-0.5 ${t !== active && t === "runtime" ? "invisible absolute inset-x-0 top-0" : "relative"}`}>{content(t)}</div>
         ))}
       </Tabs>
     </div>
@@ -541,16 +545,17 @@ function NoticeSlot({ notices, hasFit, onOpen }: { notices: Notice[]; hasFit: bo
 }
 
 /** Every notice in Fit check, one at a time: a picker names which of how many shows, and the one
- *  shown has its text on up to four lines (whole on focus) and its buttons, unless the slot above
- *  already holds them (`slotId`). A new first notice shows first. */
+ *  shown has its text on up to four lines (two in a short window, its buttons beside them; whole on
+ *  focus) and its buttons, unless the slot above already holds them (`slotId`). A new first notice shows first. */
 function NoticeList({ notices, slotId }: { notices: Notice[]; slotId: string | null }): JSX.Element | null {
+  const short = useShortWindow();
   const listed = notices.filter((n) => n.text !== "" || n.line != null || n.detail != null || (n.actions != null && n.id !== slotId));
   return (
     <Paged key={listed[0]?.id} items={listed} noun="Notice" name={(n) => n.label}>
       {([n]) => (
-        <div data-notice-detail={n.id} className="space-y-1 text-xs">
-          {n.detail ?? n.line ?? (n.text !== "" && <FullText lines={4} text={n.text} className={n.tone} />)}
-          {n.actions != null && n.id !== slotId && <div className="flex flex-wrap items-center gap-2">{n.actions}</div>}
+        <div data-notice-detail={n.id} className="space-y-1 text-xs short:flex short:items-center short:gap-3 short:space-y-0">
+          {n.detail ?? n.line ?? (n.text !== "" && <FullText lines={short ? 2 : 4} text={n.text} className={n.tone} />)}
+          {n.actions != null && n.id !== slotId && <div className="flex flex-wrap items-center gap-2 short:shrink-0 short:flex-nowrap">{n.actions}</div>}
         </div>
       )}
     </Paged>
@@ -619,13 +624,14 @@ function FitPanels({ panels, controls, controlsMarked, controlsInvalid = false, 
 }
 
 /** The owner-fixed confirmation of a new auto-start default, and on its own line, in orange,
- *  why an installed auto-start still launches the previous default: on up to three lines, whole
- *  on focus. This is how Fit check shows it; the notice slot holds both on its one line. */
+ *  why an installed auto-start still launches the previous default: on up to three lines (one in a
+ *  short window), whole on focus. This is how Fit check shows it; the notice slot holds both on its one line. */
 export function DefaultSavedNote({ note }: { note: string | null }): JSX.Element {
+  const short = useShortWindow();
   return (
     <div className="min-w-0">
       <p className="truncate text-xs text-zinc-400">{DEFAULT_SAVED}</p>
-      {note && <FullText lines={3} text={note} className="text-xs text-orange-400" />}
+      {note && <FullText lines={short ? 1 : 3} text={note} className="text-xs text-orange-400" />}
     </div>
   );
 }
@@ -744,6 +750,9 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onMeasure,
     canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
     chatShown = 0, chatSeen, onChat, onNeed } = props;
+  const short = useShortWindow();
+  // For the cards without tabs; `PanelTabs` measures the others.
+  const tabless = usePanelNeed(onNeed);
   const tabs = panelTabs(card, format === "MLX" ? "mlx" : "llamacpp", live != null);
   const active = shownTab(tabs, tab);
   const actionMenu = menu.length > 0 && <ActionMenu items={menu} label="Server actions" />;
@@ -751,9 +760,11 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
 
   if (card.kind === "empty") {
     return (
-      <section className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 text-xs text-zinc-400">
-        No model to start yet. Use + Download in Your models, or check the models folder in{" "}
-        <button type="button" onClick={() => useAppStore.getState().setPage("settings")} className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Settings</button>.
+      <section ref={tabless} className="rounded-xl border border-zinc-800 bg-zinc-800/40 p-4 text-xs text-zinc-400">
+        <div>
+          No model to start yet. Use + Download in Your models, or check the models folder in{" "}
+          <button type="button" onClick={() => useAppStore.getState().setPage("settings")} className="text-sky-400 hover:text-sky-300 underline underline-offset-2">Settings</button>.
+        </div>
         {ownNotices.length > 0 && <div className="mt-2"><NoticeSlot key={ownNotices[0].id} notices={ownNotices} hasFit={false} /></div>}
         {stopReason && <div className="mt-2"><StopReasonPanel reason={stopReason} /></div>}
       </section>
@@ -803,8 +814,9 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
     const keyText = ready && running.owner !== "external" && running.keyStatus ? KEY_TEXT[running.keyStatus.status] : null;
     // MLX's chat client connection: with tabs, its details are one of Fit check's panels, after the
     // decisions and the restart preview, which a click shows, so the one line above the tabs is its
-    // button; without tabs they open below the button.
+    // button, which in a short window stands with the header's buttons; without tabs they open below the button.
     const chat = ready && running.engine === "mlx";
+    const chatInHeader = chat && hasFit && short;
     const chatPanel = chat && hasFit && chatShown > 0;
     if (chatPanel) panels.push({ id: "chat", name: CHAT_PANEL, panel: <MlxConnectionDetails id={CHAT_PANEL_ID} /> });
     // Above full tabs every line is one notice line: the stop and the key's status join the notices,
@@ -822,8 +834,10 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         {fit}
       </>
     );
+    const showChat = () => { onChat?.(); onTab("fit"); };
+    const hasTabs = live != null || config !== null;
     return (
-      <section aria-label="Running server" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-3">
+      <section ref={hasTabs ? undefined : tabless} aria-label="Running server" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-cyan-800/40 bg-gradient-to-br from-cyan-900/20 to-zinc-900 p-3 short:gap-1 short:px-2 short:py-1.5">
         <div className="flex shrink-0 items-start justify-between gap-4">
           <div className="min-w-0 flex-1">
             {phase === "starting" || phase === "stopping" ? (
@@ -835,21 +849,23 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
                 <span className="pulse-dot" />Running
               </div>
             )}
-            <div className="flex min-w-0 items-center gap-2 mt-0.5">
+            <div className="flex min-w-0 items-center gap-2 mt-0.5 short:mt-0">
               <span className="text-sm font-semibold truncate">{running?.model ?? ""}</span>
               <span className="shrink-0 px-1.5 rounded border border-zinc-700 text-[10px] text-zinc-400">{format}</span>
               <UnsavedLine changes={unsaved} />
             </div>
             {running && (
               <FullText stop="cut" text={running.context !== null ? `${running.endpoint} · context ${tokens(running.context)}` : running.endpoint}
-                className="mt-0.5 text-[11px] text-zinc-400 mono" />
+                className="mt-0.5 short:mt-0 text-[11px] text-zinc-400 mono" />
             )}
-            <FullText stop="cut" text={OWNER_TEXT[owner]} className="mt-0.5 text-[11px] text-zinc-500" />
+            <FullText stop="cut" text={OWNER_TEXT[owner]} className="mt-0.5 short:mt-0 text-[11px] text-zinc-500" />
           </div>
           {/* Beside the four lines on the left: the server's buttons, then the saves, on a second row in a
-              narrow panel; on a LAN address the chat address takes the place of Open chat, on three lines at most. */}
-          <div className="flex min-w-0 max-w-[70%] flex-wrap items-start justify-end gap-2">
+              narrow panel; on a LAN address the chat address takes the place of Open chat, on three lines at most
+              (one in a short window). */}
+          <div className="flex min-w-0 max-w-[70%] flex-wrap items-start justify-end gap-2 short:gap-1">
             {ready && <ChatButtons running={running} onCopyKey={onCopyKey} onChatError={onChatError} busy={busy} />}
+            {chatInHeader && <MlxChatButton controls={CHAT_PANEL_ID} onClick={showChat} />}
             {owner !== "external" && (
               <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
             )}
@@ -858,11 +874,11 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
           </div>
         </div>
         {keyText && !hasFit && <p role="status" className="shrink-0 text-[11px] text-zinc-400">{keyText}</p>}
-        {chat && (hasFit ? <MlxChatButton className="shrink-0 self-start" controls={CHAT_PANEL_ID} onClick={() => { onChat?.(); onTab("fit"); }} />
+        {chat && !chatInHeader && (hasFit ? <MlxChatButton className="shrink-0 self-start" controls={CHAT_PANEL_ID} onClick={showChat} />
           : <MlxChatConnection className="shrink-0" />)}
         {notices.length > 0 && <NoticeSlot key={notices[0].id} notices={notices} hasFit={hasFit} onOpen={hasFit && active !== "fit" ? () => onTab("fit") : undefined} />}
         {stopReason && !hasFit && <div className="shrink-0"><StopReasonPanel reason={stopReason} /></div>}
-        {(live != null || config !== null) && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} onNeed={onNeed} />}
+        {hasTabs && <PanelTabs tabs={tabs} active={active} onTab={onTab} content={fieldContent} invalid={invalidTabs} onNeed={onNeed} />}
       </section>
     );
   }
@@ -901,9 +917,9 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
   );
 
   return (
-    <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3">
+    <section aria-label="Top card" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-800/40 p-3 short:gap-1 short:px-2 short:py-1.5">
       {running && (
-        <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-1 text-xs">
+        <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-cyan-800/40 bg-cyan-500/5 px-3 py-1 short:py-0 text-xs">
           <span className="text-cyan-300 min-w-0 truncate" title={`Running: ${running.model} · ${running.endpoint}`}>{`Running: ${running.model} · ${running.endpoint}`}</span>
           <div className="flex shrink-0 items-center gap-3">
             <button type="button" onClick={onClearSelection} className={`${LINK_BUTTON} whitespace-nowrap`}>Back to the running server</button>
@@ -934,12 +950,12 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
         <div className="flex shrink-0 items-center gap-2">
           {saveActions}
           {view.kind === "not_measured" && switchCheck === null && stopping === null ? (
-            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
+            <button type="button" onClick={() => onMeasure?.()} className="px-4 py-1.5 short:py-1 text-sm bg-sky-500 hover:bg-sky-400 text-zinc-950 rounded-lg font-semibold">
               Measure this model
             </button>
           ) : (
             <button type="button" onClick={onStart} disabled={startDisabled}
-              className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
+              className="px-4 py-1.5 short:py-1 text-sm bg-sky-500 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 rounded-lg font-semibold">{startLabel}</button>
           )}
           {actionMenu}
         </div>
@@ -1662,7 +1678,7 @@ export function TopCardContainer(props: {
   const advanced = useAdvanced(advancedProps, { enabled: advancedFor === panelKey, reload: panelKey });
 
   const basics = current === null ? null : (
-    <div className="space-y-3">
+    <div className="space-y-3 short:space-y-1">
       {canSetDefault && (
         <button type="button" onClick={handleSetDefault} disabled={pathsBusy || saving || (presetId === null && !canSave)} className={SECONDARY_BUTTON}>
           Set as auto-start default
@@ -1673,15 +1689,15 @@ export function TopCardContainer(props: {
       <div className="text-[11px] text-zinc-500">Connection · needs restart</div>
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <label htmlFor="top-card-host" className="text-[11px] text-zinc-400 block mb-1.5">Host</label>
+          <label htmlFor="top-card-host" className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Host</label>
           <input id="top-card-host" type="text" value={current.host} onChange={(e) => editConfig({ host: e.target.value })}
             disabled={locked} aria-invalid={hostMarked}
-            className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 text-xs mono disabled:opacity-50 ${hostMarked ? "border-rose-500/50" : "border-zinc-800"}`} />
+            className={`w-full bg-zinc-900 border rounded-lg px-3 py-2 short:py-1 text-xs mono disabled:opacity-50 ${hostMarked ? "border-rose-500/50" : "border-zinc-800"}`} />
           {marks.host && <div className={`text-[10px] mt-1 ${hostMarked ? "text-rose-400" : "text-zinc-400"}`}>{marks.host}</div>}
           <ValueOrigin field="host" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
         <div>
-          <label className="text-[11px] text-zinc-400 block mb-1.5">Port</label>
+          <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Port</label>
           <IntField name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
             onValidity={reportValidity} disabled={locked} mark={marks.port} tone={tone} />
           <ValueOrigin field="port" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />

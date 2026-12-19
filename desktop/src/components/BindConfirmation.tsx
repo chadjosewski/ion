@@ -4,7 +4,7 @@ import { formatEndpoint } from "../store/appStore";
 export function NonLoopbackWarning({ host, isMlx = false }: { host: string; isMlx?: boolean }) {
   if (isLoopbackHost(host)) return null;
   return (
-    <div role="note" className="text-[11px] text-orange-300 bg-orange-500/10 border border-orange-500/30 rounded-lg p-3">
+    <div role="note" className="text-[11px] text-orange-300 bg-orange-500/10 border border-orange-500/30 rounded-lg p-3 short:py-1">
       {isMlx
         ? "MLX can serve only on this computer. Choose a loopback host such as 127.0.0.1."
         : "This host can listen beyond this computer. Starting requires confirmation and an engine API key."}
