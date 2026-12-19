@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "ion-llm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ion-llm-core",
  "tauri",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "ion-llm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "chrono",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "ion-llm-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ion-llm-core",
 ]

@@ -6,6 +6,8 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 ### Changed
 
 - The product name is now written "ion", lowercase, including the window
@@ -18,6 +20,7 @@ All notable changes to ion are recorded here. The format follows
   description, the macOS machine policy folder
   (`/Library/Application Support/Ion`) and the MLX engine's exit message when
   ion's process group changes.
+- A new app icon with a transparent background.
 - A new layout in which no page scrolls. A status bar across the top is the
   one place that states the server's status, with the hardware line at its
   right end; an icon rail (Home, Doctor, Settings) replaces the sidebar. Only
@@ -79,6 +82,9 @@ All notable changes to ion are recorded here. The format follows
   badge and the macOS re-bind (which first unloads an idle LaunchAgent) are
   implemented and unit-tested; native acceptance on Windows and macOS is
   pending.
+- MLX starts with `python -m mlx_lm server`, the form mlx-lm now asks for, so
+  ion needs mlx-lm 0.22.4 or later. An MLX engine that v0.1.0 started is still
+  recognized.
 
 ### Added
 
@@ -89,6 +95,23 @@ All notable changes to ion are recorded here. The format follows
   a non-zero exit is unverified; turning the setting off and on once moves it
   to the launcher's recovery. Changing the setting rewrites the task or unit
   and is refused while the auto-start server runs, so stop it first.
+- The deb and rpm install AppStream metainfo, so that software centres such as
+  Ubuntu's App Center and GNOME Software can list ion.
+
+### Fixed
+
+- Doctor on Linux no longer lists a display adapter that is not a PCI device,
+  such as a DisplayLink dock, as an unknown GPU.
+- The message for a port in use no longer guesses that ion's own auto-start
+  holds it: it says another program does, and names ion's auto-start only as a
+  possibility.
+
+### Security
+
+- On Linux and macOS, ion's settings, presets and logs are readable only by
+  their owner (mode 600). Logs an older version left readable are tightened
+  when ion opens its logs, and the settings and presets files at their next
+  save.
 
 ## [0.1.0] - 2026-12-13
 
