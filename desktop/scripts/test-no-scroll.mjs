@@ -50,6 +50,11 @@ for (const part of ["thumb", "thumb:hover"]) {
   if (!track || !thumb) failures.push(`src/index.css: no .scroll-shown colour for the track or the ${part}`);
   else if ((luminance(thumb) + 0.05) / (luminance(track) + 0.05) < 3) failures.push(`src/index.css: the ${part} #${thumb} is under 3:1 on its track #${track}`);
 }
+// A native drop-down in WebKit (Linux, macOS) needs more height than a short window's fields have, so
+// index.css draws its own there. Chromium keeps the native one.
+if (!/@supports not \(-webkit-app-region: drag\) \{\s*select \{[^}]*appearance: none;[^}]*background-image: url\("data:/.test(css)) {
+  failures.push("src/index.css: WebKit's drop-downs are native again, which cuts their text off in a short window");
+}
 if (failures.length > 0) {
   console.error(`no-scroll guard failed:\n${failures.map((f) => `  ${f}`).join("\n")}`);
   process.exit(1);
