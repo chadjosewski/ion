@@ -23,3 +23,6 @@ tauri-plugin-clipboard-manager = "2"
 ion-llm-core = { path = "../crates/ion-llm-core" }
 tokio = { version = "1", features = ["full"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

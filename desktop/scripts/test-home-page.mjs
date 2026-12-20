@@ -158,15 +158,15 @@ assert.equal(Math.ceil(shortBelow), 37 + 24 + topRowTall + 4 + 120, `a window un
 assert.ok(mainWindow.minHeight < 1000, `minHeight ${mainWindow.minHeight} is under the 1000 px the app is designed at`);
 assert.ok(mainWindow.minWidth >= 48 + 32 + 560 + 4 + 300, `minWidth ${mainWindow.minWidth} holds the 560 px panel and the 300 px models pane`);
 assert.ok(mainWindow.width >= mainWindow.minWidth && mainWindow.height >= mainWindow.minHeight, "the default size is not below the minimum");
-// The default size is the design size, 1840 x 1000; on a smaller screen lib.rs maximizes the window.
-assert.equal(mainWindow.width, 1840, "the window opens at the 1840 px design width");
-assert.equal(mainWindow.height, 1000, "the window opens at the 1000 px design height");
+// The window opens at 1320 x 740; on a smaller screen lib.rs maximizes it.
+assert.equal(mainWindow.width, 1320, "the window opens 1320 px wide");
+assert.equal(mainWindow.height, 740, "the window opens 740 px high");
 assert.equal(mainWindow.minWidth, 1100, "the floor is 1100 px wide");
-// lib.rs decides whether to maximize from the same design size, then shows the window it created
+// lib.rs decides whether to maximize from the same opening size, then shows the window it created
 // hidden and centred, so it never opens past the screen's edge.
-const designSize = /const DESIGN_SIZE: \(f64, f64\) = \(([\d.]+), ([\d.]+)\);/.exec(read("../src-tauri/src/lib.rs"));
-assert.ok(designSize, "lib.rs declares DESIGN_SIZE");
-assert.deepEqual([Number(designSize[1]), Number(designSize[2])], [mainWindow.width, mainWindow.height], "lib.rs DESIGN_SIZE is tauri.conf.json's window size");
+const openingSize = /const OPENING_SIZE: \(f64, f64\) = \(([\d.]+), ([\d.]+)\);/.exec(read("../src-tauri/src/lib.rs"));
+assert.ok(openingSize, "lib.rs declares OPENING_SIZE");
+assert.deepEqual([Number(openingSize[1]), Number(openingSize[2])], [mainWindow.width, mainWindow.height], "lib.rs OPENING_SIZE is tauri.conf.json's window size");
 assert.equal(mainWindow.center, true, "the window opens centred");
 assert.equal(mainWindow.visible, false, "the window is created hidden and shown once the maximize decision is made");
 // A window created hidden that lib.rs cannot find by its label never shows: the label lib.rs looks

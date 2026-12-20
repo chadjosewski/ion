@@ -12,8 +12,8 @@
     "windows": [
       {
         "title": "ion",
-        "width": 1840,
-        "height": 1000,
+        "width": 1320,
+        "height": 740,
         "minWidth": 1100,
         "minHeight": 696,
         "resizable": true,

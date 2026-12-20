@@ -66,8 +66,8 @@ All notable changes to ion are recorded here. The format follows
 - Settings shows one section at a time beside a section list: Server
   defaults, Auto-start on login, Paths, Hugging Face, Reset and About.
   Auto-start names the bound preset by its current name after a rename.
-- ion opens at its design size, 1840 × 1000, and maximizes on a screen whose
-  work area is smaller. The window cannot shrink below 1100 × 696. Under 978
+- ion opens at 1320 × 740, and maximizes on a screen whose work area is
+  smaller. The window cannot shrink below 1100 × 696. Under 978
   pixels of height the pages close up, so that everything still fits.
 - Install registers auto-start without starting the server. It first starts at
   the next sign-in, and the result says so.
@@ -104,6 +104,9 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
+- On Linux under Wayland, ion's windows have minimize, maximize and close
+  buttons that can always be seen. With some KDE window decorations the title
+  bar showed only its title.
 - Doctor on Linux no longer lists a display adapter that is not a PCI device,
   such as a DisplayLink dock, as an unknown GPU.
 - The message for a port in use no longer guesses that ion's own auto-start
