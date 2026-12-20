@@ -125,7 +125,7 @@ installers, `SHA256SUMS.txt` and `THIRD-PARTY-NOTICES.md`.
 6. Multi-model serving: several models pinned to GPUs on one node, routed by task
 7. A thin chat client for people, built into ion, that talks to the engine through its OpenAI-compatible API
 
-ion is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
+ion is the serving layer of a larger project: governed agentic tooling for enterprise codebases.
 
 ## Security
 
