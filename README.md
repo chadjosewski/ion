@@ -14,7 +14,7 @@ v0.1.0 is the first packaged release. A platform is listed as released only afte
 | macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; smoke-tested on macOS 27 |
 | Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; smoke-tested on Fedora 45 |
 | Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; smoke-tested on Ubuntu 26.04 LTS |
-| Linux (NVIDIA) | – | vLLM | planned; not in v0.1.0 |
+| Linux (NVIDIA) | – | vLLM | planned; not in v0.2.0 |
 
 The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
 
