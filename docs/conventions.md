@@ -37,11 +37,12 @@ Preserve unrelated local changes.
 
 ## Layout: no page scrolls
 
-- **Design size and floor.** ion is designed at 1840 × 1000 logical pixels,
-  the default window size in `src-tauri/tauri.conf.json`, which opens it
-  centred and hidden. Before showing it, `src-tauri/src/lib.rs` maximizes the
-  window when the monitor's work area cannot hold its outer size (the design
-  size plus the frame and title bar) in either dimension; `DESIGN_SIZE` there
+- **Opening size and floor.** ion opens at 1320 × 740 logical pixels, the
+  default window size in `src-tauri/tauri.conf.json`, which opens it centred
+  and hidden. That is under 978 px, so it opens in the closed-up layout; the
+  roomier one is designed at 1840 × 1000. Before showing it, `src-tauri/src/lib.rs` maximizes the
+  window when the monitor's work area cannot hold its outer size (the opening
+  size plus the frame and title bar) in either dimension; `OPENING_SIZE` there
   must match the config's width and height, which
   `scripts/test-home-page.mjs` checks. The window cannot be resized below its floor,
   1100 × 696 (`minWidth`, `minHeight`). How each platform shows a maximized
