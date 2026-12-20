@@ -104,6 +104,9 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
+- On Linux under Wayland, ion's windows have minimize, maximize and close
+  buttons that can always be seen. With some KDE window decorations the title
+  bar showed only its title.
 - Doctor on Linux no longer lists a display adapter that is not a PCI device,
   such as a DisplayLink dock, as an unknown GPU.
 - The message for a port in use no longer guesses that ion's own auto-start

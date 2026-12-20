@@ -56,7 +56,7 @@ ion/
 │   │   │       └── commands/     # system, server, server_log, models, doctor, presets, settings, chat_key, policy, open_url
 │   │   └── ion-llm-daemon/       # Headless server shell (refuses `serve` before MS-4)
 │   └── src-tauri/                # Tauri desktop package (ion-llm)
-│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, ion-llm-core, tokio
+│       ├── Cargo.toml            # tauri, tauri-plugin-clipboard-manager, ion-llm-core, tokio; gtk on Linux
 │       ├── tauri.conf.json       # io.github.cjosewski.ion-llm bundle id, overlay title bar
 │       ├── tauri.windows.conf.json # NSIS currentUser installer and its hooks
 │       ├── tauri.macos.conf.json # app and dmg targets, ad-hoc signed, macOS 11.0 minimum
@@ -68,6 +68,7 @@ ion/
 │       └── src/
 │           ├── main.rs, lib.rs   # Composition root: run, run_with
 │           ├── tauri_sink.rs     # Tauri event emission for core events
+│           ├── title_bar.rs      # Linux: window buttons in the Wayland title bar
 │           └── ipc/              # Tauri command wrappers over ion-llm-core commands
 │
 ├── .github/workflows/            # ci.yml (pull requests, main); release.yml (v* tags, draft release)

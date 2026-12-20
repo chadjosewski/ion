@@ -5,6 +5,8 @@ pub use ion_llm_core::{commands, engine, events, hf_auth, logging, paths, state}
 mod ipc;
 pub use ion_llm_core::launch_policy;
 mod tauri_sink;
+#[cfg(target_os = "linux")]
+mod title_bar;
 
 // Crate-root reexports of core items: ipc/ uses AppState, IonError and
 // IonResult, and the rest keep ion_llm_lib's surface as it was before the move.
@@ -47,6 +49,8 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::App<R>) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    title_bar::show_window_buttons(&window);
     let monitor = match window.current_monitor() {
         Ok(Some(monitor)) => Some(monitor),
         _ => window.primary_monitor().ok().flatten(),
