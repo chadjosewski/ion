@@ -184,6 +184,7 @@ const KEY_TEXT: Record<CopyKeyStatus["status"], string> = {
   copied: "Key copied. Paste it into the chat page's key prompt.",
   own_key: "This launch passes its own API key option.",
   no_key: "ion has no engine key file yet.",
+  unconfirmed: "ion could not confirm the copy. Paste to check, or try Copy API key again.",
 };
 
 const OWNER_TEXT: Record<RunningServer["owner"], string> = {
@@ -1496,14 +1497,19 @@ export function TopCardContainer(props: {
     }
   };
 
+  // A copy can wait up to ten seconds for the clipboard; clicks meanwhile start no second copy.
+  const copyingKey = useRef(false);
   const handleCopyKey = async () => {
-    if (running === null) return;
+    if (running === null || copyingKey.current) return;
+    copyingKey.current = true;
     const endpoint = running.endpoint;
     setError(null);
     try {
       setKeyStatus({ endpoint, status: await api.copyEngineKey() });
     } catch (e) {
       setError(errorText(e, "ion could not copy the API key."));
+    } finally {
+      copyingKey.current = false;
     }
   };
 
