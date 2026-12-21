@@ -73,6 +73,53 @@ it("opens a configuration at its Port field from the card of a server ion does n
   expect(port.disabled).toBe(false);
   expect(port.value).toBe("8080");
   expect(document.activeElement).toBe(port);
+
+  await act(async () => button("Back to the running server")!.click());
+  await flush();
+  expect(container.querySelector('[aria-label="Running server"]')).not.toBeNull();
+  expect(button("Use another port")).toBeDefined();
+});
+
+it("opens the last used launch as ion would start it", async () => {
+  // Started at 16384 from the preset saved at 32768: the card is that launch, not the preset.
+  const launched = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 16384, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
+  vi.mocked(api.listPresets).mockResolvedValue({ presets: [coding], default_id: null, last_used: { config: launched, preset_id: "p1", per_model: {} } });
+  await renderApp();
+  await act(async () => button("Use another port")!.click());
+  await flush();
+
+  const card = container.querySelector('[aria-label="Top card"]')!;
+  expect(card.textContent).toContain("Last used");
+  expect(card.textContent).toContain("coding-32k");
+  expect(container.querySelector<HTMLInputElement>("#ctx_size")!.value).toBe("16384");
+  expect(document.activeElement).toBe(container.querySelector("#top-card-port"));
+
+  // The launch differs from the preset it was started from, so Back asks first, as it does for any
+  // Last used card with unsaved changes; Discard then returns to the outside server.
+  await act(async () => button("Back to the running server")!.click());
+  await flush();
+  expect(container.querySelector('[data-notice="unsaved"]')?.textContent).toBe("1 unsaved change to coding-32k");
+  expect(container.querySelector('[aria-label="Running server"]')).toBeNull();
+  await act(async () => button("Discard")!.click());
+  await flush();
+  expect(container.querySelector('[aria-label="Running server"]')).not.toBeNull();
+  expect(button("Use another port")).toBeDefined();
+});
+
+it("keeps the configuration when the poll moves to its host and finds the outside server again", async () => {
+  // The poll was on 0.0.0.0:8080; the Last used card is 127.0.0.1:8080, so the poll moves there,
+  // drops its answer for a moment, and then sees the same outside server.
+  const launched = { model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, n_gpu_layers: null, threads: null, extra_args: null, preset_id: "p1" };
+  vi.mocked(api.listPresets).mockResolvedValue({ presets: [coding], default_id: null, last_used: { config: launched, preset_id: "p1", per_model: {} } });
+  useAppStore.setState({ serverConfig: { ...useAppStore.getState().serverConfig, host: "0.0.0.0", port: 8080 } });
+  await renderApp();
+  await act(async () => button("Use another port")!.click());
+  await flush();
+  await flush();
+
+  expect(vi.mocked(api.checkServerStatus).mock.calls.map(([host]) => host)).toContain("127.0.0.1");
+  expect(container.querySelector('[aria-label="Running server"]')).toBeNull();
+  expect(container.querySelector("#top-card-port")).not.toBeNull();
 });
 
 it("offers no other port when there is no model to start", async () => {

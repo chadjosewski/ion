@@ -10,8 +10,9 @@ use tokio::sync::Mutex;
 
 use super::sign_in::SignInEngine;
 use super::{
-    bare_host, bind_probe, host_port, port_in_use_message, port_reserved_message, probe_host,
-    BindProbe, ServerConfig, BIND_GUARD_TIMEOUT, PORT_PROBE_TIMEOUT,
+    accepts_connection, bare_host, bind_probe, host_port, port_in_use_message,
+    port_reserved_message, probe_host, BindProbe, ServerConfig, BIND_GUARD_TIMEOUT,
+    PORT_PROBE_TIMEOUT,
 };
 use crate::launch_policy::decision::{
     setup_bind_unavailable, setup_engine_unavailable, setup_key_unverified, setup_port_reserved,
@@ -153,11 +154,14 @@ impl Setup {
                     &port_in_use_message(host, port),
                 ))
             }
+            // A port another account listens on can also fail the bind with
+            // PermissionDenied: one that answers is in use, not reserved.
             BindProbe::Reserved => {
-                return Some(setup_port_reserved(
-                    &endpoint,
-                    &port_reserved_message(host, port),
-                ))
+                return Some(if accepts_connection(host, port).await {
+                    setup_port_taken(&endpoint, &port_in_use_message(host, port))
+                } else {
+                    setup_port_reserved(&endpoint, &port_reserved_message(host, port))
+                })
             }
             // A bind that fails otherwise is left to the connect, as a start does.
             BindProbe::Free | BindProbe::Unknown => {}

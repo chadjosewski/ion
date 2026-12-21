@@ -415,7 +415,15 @@ export function Home(): JSX.Element {
   }, [pathsRevision]);
 
   const rows = loaded && defaults !== null ? homeRows(models, store, defaults) : [];
-  const shown = withRunningConfig(topCard(rows, store, server, status, selected, signIn, false, posix), rows);
+  // Use another port: while a server ion does not manage holds the port, the card shows what it
+  // would show without that server (the last used configuration, the auto-start default or the
+  // first model), as that card.
+  const external = serverDisplay(server, status) === "external";
+  // Kept while Port is edited, even when the poll, which follows the card's port, stops seeing that
+  // server; a row choice, Back or a start ends it.
+  const [anotherPort, setAnotherPort] = useState(false);
+  const cardStatus = anotherPort && external ? null : status;
+  const shown = withRunningConfig(topCard(rows, store, server, cardStatus, selected, signIn, false, posix), rows);
   const card: TopCard = (shown.kind === "config" || shown.kind === "running") && cardConfig(shown) !== null && edited?.rowId === shown.rowId
     ? { ...shown, config: edited.config } : shown;
   const shownRow = cardRow(card);
@@ -443,16 +451,15 @@ export function Home(): JSX.Element {
   const onFormNeed = useCallback((need: PanelNeed | null) => setFormNeed(need?.open ?? null), []);
   const tab: ServerTab = panelTab?.panel === panel ? panelTab.tab : card.kind === "running" ? "live" : "basics";
 
-  // A server ion does not manage holds the port: Use another port opens the configuration the card
-  // would show without it (the last used, the auto-start default or the first model) on Basics, and
-  // focuses Port once that card shows.
-  const portCard = card.kind === "running" && card.owner === "external" ? topCard(rows, store, server, null, null, null, false, posix) : null;
+  // Use another port opens that card on Basics and focuses Port once it shows. Without a model to
+  // start there is no such card, and no Use another port.
+  const portCard = card.kind === "running" && card.owner === "external" ? topCard(rows, store, server, null, selected, signIn, false, posix) : null;
   const portRow = portCard?.kind === "config" ? portCard.rowId : null;
   const [portFocus, setPortFocus] = useState<string | null>(null);
   const onAnotherPort = portRow === null ? undefined : () => {
     setPanelTab({ panel: `config:${portRow}`, tab: "basics" });
     setPortFocus(portRow);
-    onSelect(portRow);
+    setAnotherPort(true);
   };
   const portShown = portFocus !== null && card.kind === "config" && card.rowId === portFocus;
   useEffect(() => {
@@ -522,11 +529,15 @@ export function Home(): JSX.Element {
   };
   const selectRow = (id: string) => {
     selectRowOutcome(id);
+    setAnotherPort(false);
+    setPortFocus(null);
     if (cardRow(cardRef.current) !== id) setEdited(null);
     setSelected(id);
   };
   const clearSelection = () => {
     selectRowOutcome("running");
+    setAnotherPort(false);
+    setPortFocus(null);
     setSelected(null);
     setEdited(null);
   };
@@ -535,6 +546,7 @@ export function Home(): JSX.Element {
   const afterStart = () => {
     selectRowOutcome("running");
     setSelected(null);
+    setAnotherPort(false);
   };
   const go = (to: Leave) => {
     setPendingSelect(null);

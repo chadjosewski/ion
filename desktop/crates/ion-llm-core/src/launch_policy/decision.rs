@@ -1290,6 +1290,10 @@ mod tests {
                 "127.0.0.1:8080",
                 "127.0.0.1:8080 is already in use by another program.",
             ),
+            setup_port_reserved(
+                "127.0.0.1:49200",
+                "Windows reserves 127.0.0.1:49200 for other programs.",
+            ),
         ] {
             assert!(
                 d.is_refusal() && !d.transient && !d.blocks_save,

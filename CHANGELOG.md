@@ -16,9 +16,11 @@ All notable changes to ion are recorded here. The format follows
 ### Fixed
 
 - On Windows, a port in one of Windows' excluded port ranges is refused before
-  the start, with the PowerShell command that lists the ranges
-  (`netsh int ipv4 show excludedportrange protocol=tcp`). Before, ion treated
-  such a port as free, and llama-server then failed to start on it.
+  the start, by Home's launch check, by Start and by the sign-in launcher,
+  which logs why it stopped. The message gives the PowerShell command that
+  lists the ranges (`netsh int ipv4 show excludedportrange protocol=tcp`, or
+  `ipv6` for an IPv6 host). Before, ion treated such a port as free, and
+  llama-server then failed to start on it.
 
 ## [0.2.0] - 2026-12-20
 

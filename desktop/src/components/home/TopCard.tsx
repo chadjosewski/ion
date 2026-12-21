@@ -876,7 +876,7 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
               <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
             )}
             {owner === "external" && onAnotherPort && (
-              <button type="button" onClick={onAnotherPort} className={SECONDARY_BUTTON}>Use another port</button>
+              <button type="button" onClick={onAnotherPort} disabled={busy} className={SECONDARY_BUTTON}>Use another port</button>
             )}
             {saveActions}
             {actionMenu}
