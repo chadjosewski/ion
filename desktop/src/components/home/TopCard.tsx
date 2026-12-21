@@ -699,10 +699,10 @@ function counted(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** The first five names, then how many more: "a, b, c, d, e and 2 more". */
-function firstFive(names: string[]): string {
+/** The first five names, then how many more of `total` (all of them by default): "a, b, c, d, e and 2 more". */
+function firstFive(names: string[], total = names.length): string {
   const shown = names.slice(0, 5).join(", ");
-  return names.length > 5 ? `${shown} and ${names.length - 5} more` : shown;
+  return total > 5 ? `${shown} and ${total - 5} more` : shown;
 }
 
 /** A plan's files as the confirmation names them: below the folder they all share, when they do. */
@@ -721,7 +721,7 @@ function planText(plan: DeletePlan): string {
   return [
     `Deletes ${counted(removed.length, "file", "files")} (${formatBytes(bytes)})${removed.length > 0 ? `: ${firstFive(removed)}` : ""}.`,
     plan.optional.length > 0 && `${counted(plan.optional.length, "file came", "files came")} with it and stay unless ticked: ${firstFive(names(plan.optional))}.`,
-    plan.keep.length > 0 && `Keeps ${counted(plan.keep.length, "other file", "other files")} in this folder: ${firstFive(names(plan.keep))}.`,
+    plan.keep_count > 0 && `Keeps ${counted(plan.keep_count, "other file", "other files")} in this folder: ${firstFive(names(plan.keep), plan.keep_count)}.`,
   ].filter(Boolean).join(" ");
 }
 

@@ -22,7 +22,7 @@ const BREAK = "Delete model and break 1 preset";
 /** The delete plan of a model alone in its folder: its own file goes, nothing else is there. */
 async function planOf(path: string): Promise<DeletePlan> {
   const bytes = models.find((m) => m.path === path)?.size_bytes ?? 0;
-  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes }], optional: [], keep: [], id: `plan:${path}` };
+  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, id: `plan:${path}` };
 }
 
 

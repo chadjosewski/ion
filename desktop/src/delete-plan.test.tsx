@@ -19,6 +19,8 @@ const plan: DeletePlan = {
   remove: [{ path: "o__r/b.gguf", bytes: 2 * GIB }],
   optional: [{ path: "o__r/README.md", bytes: 4856 }, { path: "o__r/LICENSE", bytes: 1100 }],
   keep: [{ path: "o__r/notes.txt", bytes: 10 }],
+  keep_count: 1,
+  keep_bytes: 10,
   id: "plan-1",
 };
 
@@ -63,10 +65,10 @@ const slotButton = (label: string) => [...container.querySelectorAll<HTMLButtonE
 const optionalBox = () => container.querySelector<HTMLInputElement>('[data-notice-actions] input[type="checkbox"]');
 
 /** Home with Delete model… chosen on the row: the confirmation shows in the server panel. */
-async function askToDelete() {
+async function askToDelete(path = "/m/o__r/b.gguf") {
   await act(async () => { root.render(<Home />); });
   await flush();
-  const row = container.querySelector<HTMLElement>('[data-row-id="model:/m/o__r/b.gguf"]')!;
+  const row = container.querySelector<HTMLElement>(`[data-row-id="model:${path}"]`)!;
   await act(async () => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })); });
   const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.firstChild?.textContent === "Delete model…")!;
   await click(item);
@@ -101,7 +103,7 @@ it("sends the reviewed plan's id, and keeps the offered files unless the box is 
 
 it("names the first five files and counts the rest, and offers nothing when nothing qualifies", async () => {
   const shards = Array.from({ length: 7 }, (_, i) => ({ path: `o__r/b-0000${i + 1}-of-00007.gguf`, bytes: GIB }));
-  planned.mockResolvedValue({ ...plan, remove: shards, optional: [], keep: [] });
+  planned.mockResolvedValue({ ...plan, remove: shards, optional: [], keep: [], keep_count: 0, keep_bytes: 0 });
   await askToDelete();
   expect(notice()?.textContent).toBe(
     "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 7 files (7.0 GB): b-00001-of-00007.gguf, b-00002-of-00007.gguf, b-00003-of-00007.gguf, b-00004-of-00007.gguf, b-00005-of-00007.gguf and 2 more.",
@@ -115,4 +117,27 @@ it("shows a refused plan as the delete's error and deletes nothing", async () =>
   expect(notice()).toBeNull();
   expect(container.textContent).toContain("x.gguf is still downloading.");
   expect(remove).not.toHaveBeenCalled();
+});
+
+it("counts every kept file, the ones the plan does not name included", async () => {
+  const kept = Array.from({ length: 50 }, (_, i) => ({ path: `o__r/notes/${String(i).padStart(2, "0")}.txt`, bytes: 2 }));
+  planned.mockResolvedValue({ ...plan, optional: [], keep: kept, keep_count: 60, keep_bytes: 120 });
+  await askToDelete();
+  expect(notice()?.textContent).toBe(
+    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. Keeps 60 other files in this folder: notes/00.txt, notes/01.txt, notes/02.txt, notes/03.txt, notes/04.txt and 55 more.",
+  );
+});
+
+it("starts every model's confirmation with the box unticked", async () => {
+  vi.spyOn(api, "listAllModels").mockResolvedValue([...models, { name: "c.gguf", path: "/m/o__r/c.gguf", size_bytes: GIB, context_length: null }]);
+  planned.mockImplementation(async (path) => ({ ...plan, model: path, id: `plan:${path}` }));
+  await askToDelete();
+  await click(optionalBox()!);
+  expect(optionalBox()!.checked).toBe(true);
+
+  await askToDelete("/m/o__r/c.gguf");
+  expect(notice()?.textContent).toContain("Delete c.gguf");
+  expect(optionalBox()!.checked).toBe(false);
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls).toEqual([["/m/o__r/c.gguf", "plan:/m/o__r/c.gguf", false]]);
 });

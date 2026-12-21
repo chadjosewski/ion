@@ -21,7 +21,7 @@ const models: LocalModel[] = [
 /** The delete plan of a model alone in its folder: its own file goes, nothing else is there. */
 async function planOf(path: string): Promise<DeletePlan> {
   const bytes = [...models, partial].find((m) => m.path === path)?.size_bytes ?? 0;
-  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes }], optional: [], keep: [], id: `plan:${path}` };
+  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, id: `plan:${path}` };
 }
 const coding: Preset = { id: "p1", name: "coding-32k", model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, created_at: 1 };
 

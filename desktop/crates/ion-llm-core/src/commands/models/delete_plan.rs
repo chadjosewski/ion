@@ -14,8 +14,8 @@ use std::time::UNIX_EPOCH;
 
 use super::{
     is_downloading, is_ion_repo_dir, is_projector, is_weight, missing_model_or_io, model_file_name,
-    resolve_inside, split_shard, with_suffix, Manifest, ModelEntry, CLEANUP_DEPTH, MANIFEST,
-    MANIFEST_TMP, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
+    resolve_inside, split_shard, Manifest, ModelEntry, CLEANUP_DEPTH, MANIFEST, MANIFEST_TMP,
+    METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};
@@ -32,11 +32,19 @@ pub struct DeletePlan {
     /// Metadata that came with the model but cannot be proven unchanged: kept unless the user ticks
     /// "Also remove". Empty when nothing qualifies.
     pub optional: Vec<PlanFile>,
-    /// Everything else in the model's folder that stays (unknown files, edited files, other models' files).
+    /// Everything else in the model's folder that stays (unknown files, edited files, other models' files):
+    /// the first KEEP_LISTED by path.
     pub keep: Vec<PlanFile>,
-    /// Changes whenever a listed path, size or modification time changes.
+    /// How many files stay, and their size, the ones not in `keep` included.
+    pub keep_count: usize,
+    pub keep_bytes: u64,
+    /// Changes whenever a path in any list (the ones `keep` leaves out included), its size or modification
+    /// time, or an offered file's content changes.
     pub id: String,
 }
+
+/// How many kept files a plan names; the rest are counted.
+const KEEP_LISTED: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanFile {
@@ -90,6 +98,8 @@ struct Entry {
     shown: String,
     bytes: u64,
     modified: u128,
+    /// An offered file's git blob id.
+    content: Option<String>,
 }
 
 /// What happens after the files are gone.
@@ -166,6 +176,16 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
         (parent, after)
     };
 
+    // An offered file is bound to its content; one that cannot be read as a
+    // small regular file stays.
+    for e in &mut entries {
+        if e.section == Section::Optional {
+            e.content = git_blob_id(&e.path);
+            if e.content.is_none() {
+                e.section = Section::Keep;
+            }
+        }
+    }
     entries.sort_by(|a, b| (a.section, &a.shown).cmp(&(b.section, &b.shown)));
     let id = plan_id(path, &entries);
     let (mut remove, mut optional) = (Vec::new(), Vec::new());
@@ -174,6 +194,8 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
         remove: Vec::new(),
         optional: Vec::new(),
         keep: Vec::new(),
+        keep_count: 0,
+        keep_bytes: 0,
         id,
     };
     for e in entries {
@@ -190,7 +212,13 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
                 optional.push(e.path);
                 plan.optional.push(file);
             }
-            Section::Keep => plan.keep.push(file),
+            Section::Keep => {
+                plan.keep_count += 1;
+                plan.keep_bytes += file.bytes;
+                if plan.keep.len() < KEEP_LISTED {
+                    plan.keep.push(file);
+                }
+            }
         }
     }
     Ok(Planned {
@@ -218,7 +246,7 @@ pub(crate) fn delete_listed_model(
             "The model's files changed since you reviewed them. Review the delete again.".into(),
         ));
     }
-    apply(&planned, include_optional, |from, to| fs::rename(from, to))
+    apply(&planned, include_optional, move_no_replace)
 }
 
 /// Remove what `planned` lists (and what it offers, with `include_optional`),
@@ -226,7 +254,7 @@ pub(crate) fn delete_listed_model(
 fn apply(
     planned: &Planned,
     include_optional: bool,
-    rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    move_file: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> IonResult<()> {
     if let After::Link(link) = &planned.after {
         // remove_dir_all removes a symlink itself, never what it points to.
@@ -245,7 +273,7 @@ fn apply(
     if include_optional {
         files.extend(planned.optional.iter().cloned());
     }
-    remove_all_or_nothing(&files, &planned.staging_parent, rename)?;
+    remove_all_or_nothing(&files, &planned.staging_parent, move_file)?;
     match &planned.after {
         After::Repo { repo, tidy } => tidy_download_dir(repo, &files, *tidy),
         After::Folder(dir) => {
@@ -270,11 +298,12 @@ fn entry(base: &Path, section: Section, path: &Path, meta: Option<&fs::Metadata>
         shown,
         bytes,
         modified,
+        content: None,
     }
 }
 
 /// A SHA-1 over the model and every listed path with its list, size and
-/// modification time, in hex.
+/// modification time, and an offered file's content id, in hex.
 fn plan_id(model: &str, entries: &[Entry]) -> String {
     let mut hash = Sha1::new();
     hash.update(model.as_bytes());
@@ -284,6 +313,7 @@ fn plan_id(model: &str, entries: &[Entry]) -> String {
         hash.update([0]);
         hash.update(e.bytes.to_le_bytes());
         hash.update(e.modified.to_le_bytes());
+        hash.update(e.content.as_deref().unwrap_or_default().as_bytes());
     }
     hex(&hash.finalize())
 }
@@ -294,8 +324,35 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The git blob id of the file at `path`: the SHA-1 of `blob <len>\0` and its
 /// content, which is the oid Hugging Face lists for a file not stored in LFS.
+/// None, so the file stays unproven, for a link, anything but a regular file,
+/// or more than METADATA_MAX_BYTES.
 fn git_blob_id(path: &Path) -> Option<String> {
-    let content = fs::read(path).ok()?;
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // Open the path itself, never what a link points to; on Unix also never
+    // wait on a FIFO put there since the folder was read.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut content = Vec::new();
+    file.take(METADATA_MAX_BYTES + 1)
+        .read_to_end(&mut content)
+        .ok()?;
+    if content.len() as u64 > METADATA_MAX_BYTES {
+        return None;
+    }
     let mut hash = Sha1::new();
     hash.update(format!("blob {}\0", content.len()).as_bytes());
     hash.update(&content);
@@ -427,15 +484,27 @@ fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
         return Ok(vec![target.to_path_buf()]);
     }
     let Some(shard) = split_shard(model) else {
-        let file = dir.join(model);
-        let part = with_suffix(&file, ".part");
+        // The folder's own names, matched exactly: on a disk that ignores
+        // case, a probe for `x.gguf.part` would also find `X.GGUF.PART`,
+        // which the plan lists, and keeps, under its own name.
+        let part = format!("{model}.part");
         let mut files = Vec::new();
-        for path in [file, part] {
-            match fs::symlink_metadata(&path) {
-                Ok(_) => files.push(path),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(IonError::io(&path, e)),
+        for entry in fs::read_dir(dir).map_err(|e| IonError::io(dir, e))? {
+            let entry = entry.map_err(|e| IonError::io(dir, e))?;
+            let name = entry.file_name();
+            if name == model || name == part.as_str() {
+                files.push((name != model, entry.path()));
             }
+        }
+        files.sort();
+        let files: Vec<PathBuf> = files.into_iter().map(|(_, path)| path).collect();
+        // The listed file is always among them; a plan without it would
+        // delete nothing and report success.
+        if !files.iter().any(|f| f == target) {
+            return Err(IonError::not_found(format!(
+                "{} is not a model in the models folder. Refresh the model list and try again.",
+                target.display()
+            )));
         }
         return Ok(files);
     };
@@ -464,7 +533,121 @@ fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
     Ok(shards.into_iter().map(|(_, _, path)| path).collect())
 }
 
-/// A new staging folder in `parent`: `fs::create_dir` fails when the name
+/// Move `from` to `to` in the same folder tree, never replacing a file: when
+/// `to` exists the move fails with `AlreadyExists` and nothing moves.
+#[cfg(windows)]
+fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // Without MOVEFILE_REPLACE_EXISTING, an existing `to` fails the move.
+    // SAFETY: both are NUL-terminated wide strings that outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_no_replace(from, to) {
+        Err(e) if unsupported(&e) => move_by_link(from, to),
+        done => done,
+    }
+}
+
+/// `rename` with the kernel's no-replace flag.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    let done = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// `rename` with the kernel's no-replace flag.
+#[cfg(target_os = "macos")]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Other Unix systems: no no-replace rename here; the link fallback moves.
+#[cfg(all(
+    unix,
+    not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))
+))]
+fn rename_no_replace(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+}
+
+/// The filesystem, kernel or C library does not offer the call or its flag.
+#[cfg(unix)]
+fn unsupported(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Unsupported
+        || e.raw_os_error().is_some_and(|code| {
+            [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS].contains(&code)
+        })
+}
+
+/// A move without a no-replace rename: a hard link at `to`, which fails when
+/// `to` exists, then `from` goes (the link is undone if it cannot). Where the
+/// filesystem has no hard links either, the move checks `to` and renames.
+#[cfg(any(unix, test))]
+fn move_by_link(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from).inspect_err(|_| {
+            let _ = fs::remove_file(to);
+        }),
+        Err(e) if links_unsupported(&e) => {
+            // One race remains on such a filesystem: a file created at `to`
+            // between this check and the rename is replaced.
+            match fs::symlink_metadata(to) {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The filesystem has no hard links.
+#[cfg(any(unix, test))]
+fn links_unsupported(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [libc::EPERM, libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+    // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED.
+    #[cfg(windows)]
+    let codes = [1, 50];
+    e.kind() == io::ErrorKind::Unsupported
+        || e.raw_os_error().is_some_and(|code| codes.contains(&code))
+}
+
+/// A new staging folder in `parent`:`fs::create_dir` fails when the name
 /// exists, so the folder is this delete's alone.
 fn create_staging(parent: &Path) -> io::Result<PathBuf> {
     let pid = std::process::id();
@@ -484,14 +667,14 @@ fn create_staging(parent: &Path) -> io::Result<PathBuf> {
 
 /// Remove every file in `files` or none of them. They are first moved into a
 /// new staging folder in `parent`, as `0`, `1`, …, which needs the same folder
-/// permissions as removing them; as the folder is new, no move replaces a
-/// file. If a move fails, the files already staged go back where their
-/// original path is still free, and any that cannot are reported for manual
-/// recovery.
+/// permissions as removing them. `move_file` never replaces a file, in
+/// either direction: if a move fails, the files already staged go back
+/// where their original path is still free, and any that cannot (a file
+/// took its place) stay staged and are reported for manual recovery.
 fn remove_all_or_nothing(
     files: &[PathBuf],
     parent: &Path,
-    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    mut move_file: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> IonResult<()> {
     if files.is_empty() {
         return Ok(());
@@ -509,21 +692,19 @@ fn remove_all_or_nothing(
             ))
         }
     })?;
-    // One race remains: another process could write a file into the new
-    // staging folder between its creation and a move, and the move would
-    // replace that file.
     let mut staged: Vec<(&PathBuf, PathBuf)> = Vec::new();
     for (n, file) in files.iter().enumerate() {
         let tmp = staging.join(n.to_string());
-        if let Err(e) = rename(file, &tmp) {
+        if let Err(e) = move_file(file, &tmp) {
             let mut stuck = Vec::new();
             for (orig, tmp) in staged.iter().rev() {
-                let free = matches!(fs::symlink_metadata(orig), Err(e) if e.kind() == io::ErrorKind::NotFound);
-                let back = if free {
-                    rename(tmp, orig).err().map(|e| e.to_string())
-                } else {
-                    Some("its original path is taken".to_string())
-                };
+                let back = move_file(tmp, orig).err().map(|e| {
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        "its original path is taken".to_string()
+                    } else {
+                        e.to_string()
+                    }
+                });
                 if let Some(why) = back {
                     stuck.push(format!("{} to {} ({why})", tmp.display(), orig.display()));
                 }
@@ -750,15 +931,37 @@ mod tests {
         (path, vec![entry])
     }
 
+    /// `plan` after checking that no file is in two of its lists, compared
+    /// without case where the disk ignores case.
+    fn checked(plan: DeletePlan) -> DeletePlan {
+        let all = [&plan.remove, &plan.optional, &plan.keep];
+        let key = |p: &str| {
+            if cfg!(any(windows, target_os = "macos")) {
+                p.to_lowercase()
+            } else {
+                p.to_string()
+            }
+        };
+        let mut seen = BTreeSet::new();
+        for file in all.into_iter().flatten() {
+            assert!(
+                seen.insert(key(&file.path)),
+                "{} is listed twice: {plan:?}",
+                file.path
+            );
+        }
+        plan
+    }
+
     fn reviewed(models: &Path, path: &Path) -> DeletePlan {
         let (path, listed) = one(path);
-        plan(models, &path, &listed).unwrap().plan
+        checked(plan(models, &path, &listed).unwrap().plan)
     }
 
     /// Review the plan for `path`, then delete with its id.
     fn delete_one(models: &Path, path: &Path, include_optional: bool) -> IonResult<DeletePlan> {
         let (path, listed) = one(path);
-        let reviewed = plan(models, &path, &listed)?.plan;
+        let reviewed = checked(plan(models, &path, &listed)?.plan);
         delete_listed_model(models, &path, &listed, &reviewed.id, include_optional)?;
         Ok(reviewed)
     }
@@ -789,6 +992,25 @@ mod tests {
         ] {
             fs::write(&file, content).unwrap();
             assert_eq!(git_blob_id(&file).as_deref(), Some(id));
+        }
+    }
+
+    /// Only a regular file of at most METADATA_MAX_BYTES is hashed; anything
+    /// else stays unproven.
+    #[test]
+    fn hashing_reads_only_small_regular_files() {
+        let dir = TempDir::new("cap");
+        let file = dir.path().join("f");
+        write_file(&file, METADATA_MAX_BYTES as usize);
+        assert!(git_blob_id(&file).is_some());
+        write_file(&file, METADATA_MAX_BYTES as usize + 1);
+        assert_eq!(git_blob_id(&file), None);
+        assert_eq!(git_blob_id(dir.path()), None);
+        #[cfg(unix)]
+        {
+            fs::write(dir.path().join("small"), b"MIT\n").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("small"), dir.path().join("link")).unwrap();
+            assert_eq!(git_blob_id(&dir.path().join("link")), None);
         }
     }
 
@@ -931,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_second_move_puts_every_file_back() {
+    fn a_failed_second_move_still_puts_every_file_back() {
         let dir = TempDir::new("secondmove");
         let (a, b) = (dir.path().join("a.gguf"), dir.path().join("b.gguf"));
         fs::write(&a, b"a").unwrap();
@@ -943,7 +1165,7 @@ mod tests {
                     "fixture denied",
                 ));
             }
-            fs::rename(from, to)
+            move_no_replace(from, to)
         })
         .unwrap_err();
         assert!(
@@ -970,7 +1192,7 @@ mod tests {
                     "fixture denied",
                 ));
             }
-            fs::rename(from, to)
+            move_no_replace(from, to)
         })
         .unwrap_err();
         let message = error.detail();
@@ -980,6 +1202,111 @@ mod tests {
         let staging = staging_dirs(dir.path());
         assert_eq!(staging.len(), 1);
         assert_eq!(fs::read(staging[0].join("0")).unwrap(), b"a");
+    }
+
+    /// A file that appears at a staged file's original path after every
+    /// check the delete makes, just before the move back, keeps its place;
+    /// the staged file stays staged and is reported.
+    #[test]
+    fn a_rollback_never_replaces_a_file_that_reappeared() {
+        let dir = TempDir::new("reappeared");
+        let (a, b) = (dir.path().join("a.gguf"), dir.path().join("b.gguf"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let error = remove_all_or_nothing(&[a.clone(), b.clone()], dir.path(), |from, to| {
+            if from == b {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "fixture denied",
+                ));
+            }
+            if to == a {
+                fs::write(to, b"new").unwrap();
+            }
+            move_no_replace(from, to)
+        })
+        .unwrap_err();
+        let message = error.detail();
+        assert!(message.contains("Restore these staged files"), "{message}");
+        assert!(message.contains("original path is taken"), "{message}");
+        assert_eq!(fs::read(&a).unwrap(), b"new");
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        let staging = staging_dirs(dir.path());
+        assert_eq!(staging.len(), 1);
+        assert_eq!(fs::read(staging[0].join("0")).unwrap(), b"a");
+    }
+
+    /// Both moves refuse a taken path and keep both files.
+    #[test]
+    fn a_move_never_replaces_a_file() {
+        let dir = TempDir::new("noreplace");
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        let moves: [fn(&Path, &Path) -> io::Result<()>; 2] = [move_no_replace, move_by_link];
+        for move_file in moves {
+            fs::write(&from, b"from").unwrap();
+            fs::write(&to, b"to").unwrap();
+            let error = move_file(&from, &to).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+            assert_eq!(fs::read(&from).unwrap(), b"from");
+            assert_eq!(fs::read(&to).unwrap(), b"to");
+
+            fs::remove_file(&to).unwrap();
+            move_file(&from, &to).unwrap();
+            assert!(!from.exists());
+            assert_eq!(fs::read(&to).unwrap(), b"from");
+            fs::remove_file(&to).unwrap();
+        }
+    }
+
+    /// On a disk that ignores case, a partial download named in another case
+    /// is a file of its own: kept, and never also deleted as the model's.
+    #[test]
+    fn a_partial_download_named_in_another_case_is_listed_once() {
+        let dir = TempDir::new("case");
+        let models = dir.path().join("models");
+        let repo = models.join("o__r");
+        write_file(&repo.join("x.gguf"), 8);
+        write_file(&repo.join("X.GGUF.PART"), 4);
+        let plan = reviewed(&models, &repo.join("x.gguf"));
+        assert_eq!(names(&plan.remove), ["o__r/x.gguf"]);
+        assert_eq!(names(&plan.keep), ["o__r/X.GGUF.PART"]);
+        delete_one(&models, &repo.join("x.gguf"), true).unwrap();
+        assert!(repo.join("X.GGUF.PART").exists());
+    }
+
+    /// An offered file edited in place, at the same size and with its
+    /// modification time put back, still refuses the reviewed delete.
+    #[test]
+    fn an_offered_file_edited_in_place_refuses_the_delete() {
+        let dir = TempDir::new("sameSize");
+        let models = dir.path().join("models");
+        let model = models.join("m");
+        fs::create_dir_all(&model).unwrap();
+        let config = model.join("config.json");
+        fs::write(&config, b"{\"a\":1}").unwrap();
+        write_file(&model.join("model.safetensors"), 8);
+        let (path, listed) = one(&model);
+        let before = checked(plan(&models, &path, &listed).unwrap().plan);
+        assert_eq!(names(&before.optional), ["m/config.json"]);
+
+        let modified = fs::metadata(&config).unwrap().modified().unwrap();
+        fs::write(&config, b"{\"b\":2}").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&config)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let meta = fs::metadata(&config).unwrap();
+        assert_eq!((meta.len(), meta.modified().unwrap()), (7, modified));
+
+        let error = delete_listed_model(&models, &path, &listed, &before.id, true).unwrap_err();
+        assert_eq!(
+            error.detail(),
+            "The model's files changed since you reviewed them. Review the delete again."
+        );
+        assert!(model.join("model.safetensors").exists());
+        assert_eq!(fs::read(&config).unwrap(), b"{\"b\":2}");
     }
 
     #[test]
@@ -1004,7 +1331,7 @@ mod tests {
                         "fixture rollback access denied",
                     ));
                 }
-                fs::rename(from, to)
+                move_no_replace(from, to)
             })
             .unwrap_err();
 
@@ -1030,7 +1357,7 @@ mod tests {
         write_file(&repo.join("x.gguf"), 8);
         fs::write(repo.join("README.md"), b"# Model card\n").unwrap();
         let (path, listed) = one(&repo.join("x.gguf"));
-        let before = plan(&models, &path, &listed).unwrap().plan;
+        let before = checked(plan(&models, &path, &listed).unwrap().plan);
         fs::write(repo.join("notes.txt"), b"added").unwrap();
         let error = delete_listed_model(&models, &path, &listed, &before.id, true).unwrap_err();
         let payload = serde_json::to_value(&error).unwrap();
@@ -1052,6 +1379,29 @@ mod tests {
         assert_ne!(plan(&models, &path, &listed).unwrap().plan.id, now.id);
     }
 
+    /// A plan names the first 50 kept files and counts them all; its id
+    /// covers the ones it leaves out.
+    #[test]
+    fn a_plan_names_fifty_kept_files_and_counts_the_rest() {
+        let dir = TempDir::new("manykept");
+        let models = dir.path().join("models");
+        let repo = models.join("o__r");
+        write_file(&repo.join("x.gguf"), 8);
+        for n in 0..60 {
+            write_file(&repo.join(format!("notes/{n:02}.txt")), 2);
+        }
+        let plan = reviewed(&models, &repo.join("x.gguf"));
+        assert_eq!(plan.keep.len(), 50);
+        assert_eq!(plan.keep[0].path, "o__r/notes/00.txt");
+        assert_eq!(plan.keep[49].path, "o__r/notes/49.txt");
+        assert_eq!((plan.keep_count, plan.keep_bytes), (60, 120));
+
+        write_file(&repo.join("notes/55.txt"), 3);
+        let now = reviewed(&models, &repo.join("x.gguf"));
+        assert_eq!(now.keep, plan.keep);
+        assert_ne!(now.id, plan.id);
+    }
+
     /// `plan_download_dir` on everything in `repo` besides `files`: the repo
     /// paths it removes, offers and keeps, and whether it may tidy.
     fn sorted(repo: &Path, files: &[PathBuf]) -> (Vec<String>, Vec<String>, Vec<String>, bool) {
@@ -1071,6 +1421,24 @@ mod tests {
         remove.sort();
         optional.sort();
         keep.sort();
+        let files = |paths: &[String]| {
+            paths
+                .iter()
+                .map(|p| PlanFile {
+                    path: p.clone(),
+                    bytes: 0,
+                })
+                .collect()
+        };
+        checked(DeletePlan {
+            model: String::new(),
+            remove: files(&remove),
+            optional: files(&optional),
+            keep: files(&keep),
+            keep_count: keep.len(),
+            keep_bytes: 0,
+            id: String::new(),
+        });
         (remove, optional, keep, tidy)
     }
 
@@ -1243,13 +1611,51 @@ mod tests {
             include_optional: bool,
         ) -> IonResult<DeletePlan> {
             let (path, listed) = as_listed(models, path)?;
-            let reviewed = plan(models, &path, &listed)?.plan;
+            let reviewed = checked(plan(models, &path, &listed)?.plan);
             delete_listed_model(models, &path, &listed, &reviewed.id, include_optional)?;
             Ok(reviewed)
         }
 
         fn delete(models: &Path, path: &Path) -> IonResult<()> {
             delete_with(models, path, false).map(|_| ())
+        }
+
+        /// A model and a partial download named in another case: deleting
+        /// either removes exactly that file. On a disk that ignores case,
+        /// discovery lists the partial only once the model is gone.
+        #[test]
+        fn models_named_in_another_case_delete_alone() {
+            let dir = TempDir::new("case-listed");
+            let models = dir.path().join("models");
+            for (n, first) in ["x.gguf", "X.GGUF.part"].into_iter().enumerate() {
+                let repo = models.join(format!("o__r{n}"));
+                fs::create_dir_all(&repo).unwrap();
+                fs::write(repo.join("x.gguf"), b"model").unwrap();
+                fs::write(repo.join("X.GGUF.part"), b"partial").unwrap();
+                let (other, content) = if first == "x.gguf" {
+                    ("X.GGUF.part", &b"partial"[..])
+                } else {
+                    ("x.gguf", &b"model"[..])
+                };
+                if first == "X.GGUF.part" && repo.join("X.GGUF").exists() {
+                    let error = delete_with(&models, &repo.join(first), true).unwrap_err();
+                    let payload = serde_json::to_value(&error).unwrap();
+                    assert_eq!(payload["error"]["code"], "not_found", "{payload}");
+                    assert_eq!(fs::read(repo.join(first)).unwrap(), b"partial");
+                    assert_eq!(fs::read(repo.join(other)).unwrap(), content);
+                    continue;
+                }
+                let plan = delete_with(&models, &repo.join(first), true).unwrap();
+                assert_eq!(names(&plan.remove), [format!("o__r{n}/{first}")]);
+                let left: Vec<_> = fs::read_dir(&repo)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                assert_eq!(left, [other]);
+                assert_eq!(fs::read(repo.join(other)).unwrap(), content);
+                delete_with(&models, &repo.join(other), true).unwrap();
+                assert!(!repo.exists());
+            }
         }
 
         #[test]
@@ -1453,7 +1859,7 @@ mod tests {
                 if from.file_name() == second.file_name() {
                     return Err(io::Error::new(io::ErrorKind::ResourceBusy, "fixture busy"));
                 }
-                fs::rename(from, to)
+                move_no_replace(from, to)
             })
             .unwrap_err()
             .to_string();

@@ -366,9 +366,12 @@ export interface DeletePlan {
   remove: PlanFile[];
   /** Metadata that came with the model but may have been changed: kept unless the user ticks it. */
   optional: PlanFile[];
-  /** Everything else in the model's folder, which stays. */
+  /** Everything else in the model's folder, which stays: the first 50 by path. */
   keep: PlanFile[];
-  /** Changes whenever a listed file's path, size or modification time changes. */
+  /** How many files stay, and their size, the ones `keep` leaves out included. */
+  keep_count: number;
+  keep_bytes: number;
+  /** Changes whenever a file's path, size or modification time, or an offered file's content, changes. */
   id: string;
 }
 
