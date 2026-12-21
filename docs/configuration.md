@@ -25,7 +25,7 @@ itself) resets the dividers to their defaults and touches nothing else.
 | Autostart record and local data | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_DATA_HOME/com.ion-llm.app/` (default `~/.local/share/com.ion-llm.app/`) | `%LOCALAPPDATA%\com.ion-llm.app\` (`autostart.json`, `autostart-task.xml`) |
 | ion's log, `ion-llm.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.ion-llm.app/` | `$XDG_STATE_HOME/com.ion-llm.app/logs/` (default `~/.local/state/com.ion-llm.app/logs/`) | `%LOCALAPPDATA%\com.ion-llm.app\logs\`, beside `autostart.log` |
 | Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.ion-llm.app/engine.key` (default `~/.local/share`), created and passed by ion | `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, created and passed by ion |
-| Engines ion finds without a setting | – | `~/llama.cpp/build/bin/` and `PATH` | `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\<build>\` |
+| Engines ion finds without a setting | – | `~/.local/bin/`, `PATH` and `~/llama.cpp/build/bin/` | `%LOCALAPPDATA%\com.ion-llm.app\engines\llama.cpp\<build>\` |
 | Models | `~/models`, or the Models folder in Settings | same | `%USERPROFILE%\models`, or the Models folder in Settings |
 | Hugging Face token | `HF_TOKEN`, else the token file (below) | same | same, under `%USERPROFILE%` |
 | MLX environment | the Python venv folder in Settings, else `~/.ion-llm/mlx-venv` (the legacy `~/traveller-referee-env` while it is the only one with `bin/python`) | – | – |
@@ -47,7 +47,7 @@ looks for the other files.
 | --- | --- | --- |
 | `models_dir` | string, absolute path | The models folder: discovery, downloads and deletion use it. |
 | `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.ion-llm/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
-| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets ion search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `PATH`, then `~/llama.cpp/build/bin`). |
+| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets ion search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `~/.local/bin`, then `PATH`, then `~/llama.cpp/build/bin`). |
 | `presets_path` | string, absolute path | Where `presets.json` is. |
 | `settings_path` | string, absolute path | Where `settings.json` is. |
 

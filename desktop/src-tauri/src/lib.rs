@@ -104,8 +104,11 @@ pub fn run_with(extensions: Extensions) {
         "ion started.",
         None,
     );
-    tauri::Builder::default()
-        .plugin(tauri_plugin_clipboard_manager::init())
+    let builder = tauri::Builder::default();
+    // Linux writes the clipboard through GTK (ipc/chat_key.rs).
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+    builder
         .manage(AppState::new(extensions))
         .setup(|app| {
             show_main_window(app);
