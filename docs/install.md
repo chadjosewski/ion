@@ -2,7 +2,7 @@
 
 This guide installs an ion release on Windows, macOS or Linux, sets up the
 inference engine ion starts, and explains what uninstalling leaves behind.
-The v0.1.0 smoke test follows these steps as written
+Each release's smoke test follows these steps as written
 ([checklists](gates/P5-04/)); a step that changes must change here first.
 
 ion manages the engine; it does not include one. The engine serves the
@@ -281,8 +281,9 @@ Remove the environment, models and token separately if nothing else uses them.
 ## Linux
 
 ion for Linux serves GGUF models with llama.cpp on AMD GPUs through Vulkan.
-The v0.1.0 smoke test ran the rpm on Fedora 45 and the deb on Ubuntu 26.04
-LTS, both on an AMD GPU.
+The smoke tests ran the rpm on Fedora 45 (v0.1.0 and v0.2.0) and the deb on
+Ubuntu 26.04 LTS (v0.1.0), both on an AMD GPU. On Ubuntu, read the
+[known issues](#on-ubuntu) first.
 
 ### Install
 
@@ -453,3 +454,19 @@ ion sends no telemetry and has no update check.
 - **Autostart and another install folder.** The Windows installer restores
   autostart only into the folder the task was created for. After installing
   elsewhere, install autostart again in Settings.
+
+### On Ubuntu
+
+These were found in v0.1.0. v0.2.0 does not change them; they are planned for
+the next release.
+
+- **Copy API key** may not reach the clipboard in a Wayland session. Print the
+  key in a terminal and copy it from there:
+  `cat ~/.local/share/com.ion-llm.app/engine.key`
+- **Settings → Auto-start on login → Install** can refuse the folder
+  `~/.config/systemd/user`, because Ubuntu's defaults can leave it writable by
+  your group. Run `chmod g-w ~/.config/systemd/user`, then choose **Install**
+  again.
+- ion opened from the applications menu may not find a `llama-server` in
+  `~/.local/bin`. Set its full path in **Settings → Paths → llama-server
+  binary**.
