@@ -14,7 +14,7 @@ v0.1.0 is the first packaged release. A platform is listed as released only afte
 | macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; smoke-tested on macOS 27 |
 | Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; smoke-tested on Fedora 45 |
 | Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; smoke-tested on Ubuntu 26.04 LTS |
-| Linux (NVIDIA) | – | vLLM | planned; not in v0.1.0 |
+| Linux (NVIDIA) | – | vLLM | planned; not in v0.2.0 |
 
 The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
 
@@ -125,7 +125,7 @@ installers, `SHA256SUMS.txt` and `THIRD-PARTY-NOTICES.md`.
 6. Multi-model serving: several models pinned to GPUs on one node, routed by task
 7. A thin chat client for people, built into ion, that talks to the engine through its OpenAI-compatible API
 
-ion is the serving layer of a larger project: governed agentic tooling for engineering codebases (AEC, GIS, modeling & simulation), built during the newline AI Accelerator.
+ion is the serving layer of a larger project: governed agentic tooling for enterprise codebases.
 
 ## Security
 
