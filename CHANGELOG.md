@@ -6,6 +6,25 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux, **Copy API key** writes through the window's own GTK clipboard
+  instead of the clipboard plugin, which on GNOME under Wayland did not reach
+  other apps. A copy that cannot start within 5 seconds is cancelled and
+  never reaches the clipboard later. One that started but did not finish in
+  time says it could not be confirmed, and asks to paste to check.
+- On Linux, auto-start **Install** creates missing folders such as
+  `~/.config/systemd/user` without group write, so Ubuntu's umask no longer
+  makes it refuse a folder it has just created. A folder that already exists
+  and that other users can write to, for example one an earlier version
+  created, is still refused; the message now gives the `chmod go-w` command
+  that fixes it.
+- On Linux, ion finds a `llama-server` in `~/.local/bin` also when it is
+  started from the applications menu or at sign-in, whose `PATH` lacks that
+  folder. When `PATH` has no `~/.local/bin`, ion looks there after its known
+  build trees and before `PATH`, as a login shell does; otherwise `PATH`'s
+  order decides.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed
