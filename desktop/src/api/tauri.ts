@@ -244,7 +244,7 @@ export interface SignInServer {
 
 /** What Copy API key did (copy_engine_key). No key crosses IPC: the backend puts ion's own
  *  engine key on the system clipboard and returns only this. */
-export type CopyKeyStatus = { status: "copied" | "own_key" | "no_key" };
+export type CopyKeyStatus = { status: "copied" | "own_key" | "no_key" | "unconfirmed" };
 
 /** launch_recheck's answer: check an unchanged launch again when `key` changes. */
 export interface LaunchRecheck {

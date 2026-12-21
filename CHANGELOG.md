@@ -11,8 +11,8 @@ All notable changes to ion are recorded here. The format follows
 - On Linux, **Copy API key** writes through the window's own GTK clipboard
   instead of the clipboard plugin, which on GNOME under Wayland did not reach
   other apps. A copy that cannot start within 5 seconds is cancelled and
-  never reaches the clipboard later; one that started but cannot be
-  confirmed says so instead of reporting a failure.
+  never reaches the clipboard later. One that started but did not finish in
+  time says it could not be confirmed, and asks to paste to check.
 - On Linux, auto-start **Install** creates missing folders such as
   `~/.config/systemd/user` without group write, so Ubuntu's umask no longer
   makes it refuse a folder it has just created. A folder that already exists

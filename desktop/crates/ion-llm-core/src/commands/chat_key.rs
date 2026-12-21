@@ -19,6 +19,18 @@ pub enum CopyKeyStatus {
     OwnKey,
     /// ion has no engine key file yet; nothing was copied.
     NoKey,
+    /// ion handed the key to the clipboard, which did not confirm in time
+    /// that it took it: pasting shows whether it did.
+    Unconfirmed,
+}
+
+/// What a clipboard writer could tell about its write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// The key is on the clipboard.
+    Confirmed,
+    /// The write started but did not report its end in time.
+    Unconfirmed,
 }
 
 /// Copies the key `read` gives with `write`, unless the launch passes its own
@@ -26,16 +38,16 @@ pub enum CopyKeyStatus {
 pub(crate) fn copy_key_with(
     read: impl FnOnce() -> IonResult<Option<String>>,
     own_key: bool,
-    write: impl FnOnce(String) -> IonResult<()>,
+    write: impl FnOnce(String) -> IonResult<Written>,
 ) -> IonResult<CopyKeyStatus> {
     if own_key {
         return Ok(CopyKeyStatus::OwnKey);
     }
     match read()? {
-        Some(key) => {
-            write(key)?;
-            Ok(CopyKeyStatus::Copied)
-        }
+        Some(key) => Ok(match write(key)? {
+            Written::Confirmed => CopyKeyStatus::Copied,
+            Written::Unconfirmed => CopyKeyStatus::Unconfirmed,
+        }),
         None => Ok(CopyKeyStatus::NoKey),
     }
 }
@@ -102,7 +114,7 @@ fn key_source(_root: &DataRoot, _managed: Option<ServerConfig>) -> IonResult<(bo
 /// file yet, and returns only what it did, never the key.
 pub async fn copy_engine_key(
     state: AppState,
-    write: impl FnOnce(&str) -> IonResult<()> + Send + 'static,
+    write: impl FnOnce(&str) -> IonResult<Written> + Send + 'static,
 ) -> IonResult<CopyKeyStatus> {
     // The slot lock is released before any file is read.
     let managed = state
@@ -133,7 +145,7 @@ mod tests {
             false,
             |key| {
                 written = Some(key);
-                Ok(())
+                Ok(Written::Confirmed)
             },
         )
         .unwrap();
@@ -148,7 +160,7 @@ mod tests {
             true,
             |_| {
                 called = true;
-                Ok(())
+                Ok(Written::Confirmed)
             },
         )
         .unwrap();
@@ -157,10 +169,20 @@ mod tests {
             r#"{"status":"own_key"}"#
         );
         assert!(!called, "a launch with its own key option copies nothing");
-        let none = copy_key_with(|| Ok(None), false, |_| Ok(())).unwrap();
+        let none = copy_key_with(|| Ok(None), false, |_| Ok(Written::Confirmed)).unwrap();
         assert_eq!(
             serde_json::to_string(&none).unwrap(),
             r#"{"status":"no_key"}"#
+        );
+        let unconfirmed = copy_key_with(
+            || Ok(Some("synthetic-key-0123".into())),
+            false,
+            |_| Ok(Written::Unconfirmed),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&unconfirmed).unwrap(),
+            r#"{"status":"unconfirmed"}"#
         );
     }
 
