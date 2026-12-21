@@ -355,7 +355,10 @@ export interface ControlGroup {
 /** One file a model's delete lists, by its path below the models folder ('/'-separated). */
 export interface PlanFile {
   path: string;
-  bytes: number;
+  /** Null when it is not known: a folder, or an entry that cannot be read. */
+  bytes: number | null;
+  /** `folder`: a folder listed as a whole, or a link to one. `unreadable`: its metadata cannot be read. */
+  kind: "file" | "folder" | "unreadable";
 }
 
 /** What deleting a model removes, offers and keeps (models.rs `DeletePlan`). */
@@ -368,9 +371,12 @@ export interface DeletePlan {
   optional: PlanFile[];
   /** Everything else in the model's folder, which stays: the first 50 by path. */
   keep: PlanFile[];
-  /** How many files stay, and their size, the ones `keep` leaves out included. */
+  /** How many entries stay, the ones `keep` leaves out included, and the size of those whose size is known. */
   keep_count: number;
   keep_bytes: number;
+  /** How many of them are folders, and how many cannot be read: `keep_bytes` covers neither. */
+  keep_folders: number;
+  keep_unreadable: number;
   /** Changes whenever a file's path, size or modification time, or an offered file's content, changes. */
   id: string;
 }

@@ -454,8 +454,9 @@ const ipc = [];
 let usage = [];
 globalThis.fixtureInvoke = async (command, args) => {
   ipc.push({ command, args });
-  return command === "model_usage" ? usage : null;
+  return command === "model_usage" ? usage : command === "delete_plan" ? planOf(args.path) : null;
 };
+const planOf = (path) => ({ model: path, remove: [{ path: path.slice(3), bytes: gb, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` });
 /** Search the container's rendered tree without expanding components that use hooks. */
 function findElement(node, matches) {
   if (Array.isArray(node)) return node.map((child) => findElement(child, matches)).find(Boolean);
@@ -497,7 +498,17 @@ usage = [];
 await viewProps.onDelete("model:/m/c.gguf");
 await settle();
 await viewProps.onDelete("model:/m/c.gguf");
-assert.deepEqual(ipc.splice(0).map((c) => c.command), ["model_usage", "delete_plan", "delete_model"]);
+assert.deepEqual(ipc.splice(0), [
+  { command: "model_usage", args: { path: "/m/c.gguf" } },
+  { command: "delete_plan", args: { path: "/m/c.gguf" } },
+  { command: "delete_model", args: { path: "/m/c.gguf", planId: "plan:/m/c.gguf", includeOptional: false } },
+], "the delete sends the reviewed plan's id, and the box unticked");
+{
+  // A ticked box reaches the command (src/delete-plan.test.tsx ticks it).
+  const { api } = await load("src/api/tauri.ts");
+  await api.deleteModel("/m/c.gguf", "plan-1", true);
+  assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/c.gguf", planId: "plan-1", includeOptional: true } }]);
+}
 assert.equal(changed, 2);
 // A setup's first click only arms the inline confirmation; the second deletes it.
 await viewProps.onDelete("setup:p1");

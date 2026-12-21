@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
-import { api, events, type DeletePlan, type LocalModel, type PresetStore } from "./api/tauri";
+import { api, events, type DeletePlan, type LocalModel, type PlanFile, type PresetStore } from "./api/tauri";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
 
@@ -14,13 +14,16 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 
 const GIB = 1024 ** 3;
 const models: LocalModel[] = [{ name: "b.gguf", path: "/m/o__r/b.gguf", size_bytes: 2 * GIB, context_length: null }];
+const file = (path: string, bytes: number): PlanFile => ({ path, bytes, kind: "file" });
 const plan: DeletePlan = {
   model: "/m/o__r/b.gguf",
-  remove: [{ path: "o__r/b.gguf", bytes: 2 * GIB }],
-  optional: [{ path: "o__r/README.md", bytes: 4856 }, { path: "o__r/LICENSE", bytes: 1100 }],
-  keep: [{ path: "o__r/notes.txt", bytes: 10 }],
+  remove: [file("o__r/b.gguf", 2 * GIB)],
+  optional: [file("o__r/README.md", 4856), file("o__r/LICENSE", 1100)],
+  keep: [file("o__r/notes.txt", 10)],
   keep_count: 1,
   keep_bytes: 10,
+  keep_folders: 0,
+  keep_unreadable: 0,
   id: "plan-1",
 };
 
@@ -101,14 +104,78 @@ it("sends the reviewed plan's id, and keeps the offered files unless the box is 
   expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", true]]);
 });
 
-it("names the first five files and counts the rest, and offers nothing when nothing qualifies", async () => {
-  const shards = Array.from({ length: 7 }, (_, i) => ({ path: `o__r/b-0000${i + 1}-of-00007.gguf`, bytes: GIB }));
-  planned.mockResolvedValue({ ...plan, remove: shards, optional: [], keep: [], keep_count: 0, keep_bytes: 0 });
+const none = { optional: [], keep: [], keep_count: 0, keep_bytes: 0 };
+
+it("names every file beside one set's shards, sizes the question by what goes, and offers nothing when nothing qualifies", async () => {
+  const shards = Array.from({ length: 6 }, (_, i) => file(`o__r/model-0000${i + 1}-of-00006.safetensors`, GIB));
+  planned.mockResolvedValue({ ...plan, ...none, remove: [...shards, file("o__r/my-lora.safetensors", GIB)] });
   await askToDelete();
   expect(notice()?.textContent).toBe(
-    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 7 files (7.0 GB): b-00001-of-00007.gguf, b-00002-of-00007.gguf, b-00003-of-00007.gguf, b-00004-of-00007.gguf, b-00005-of-00007.gguf and 2 more.",
+    "Delete b.gguf (7.0 GB) from /m/o__r? Deletes 7 files (7.0 GB): model-00001-of-00006.safetensors (6 shards), my-lora.safetensors.",
   );
+  // The tooltip has the whole text too.
+  expect(notice()?.querySelector("[data-full-text]")?.getAttribute("title")).toBe(notice()?.textContent);
   expect(optionalBox()).toBeNull();
+});
+
+it("leaves out no name of unrelated files", async () => {
+  const names = ["adapter.pt", "b.gguf", "c.bin", "d.bin", "e.bin", "optimizer.pt", "zeta.safetensors"];
+  planned.mockResolvedValue({ ...plan, ...none, remove: names.map((n) => file(`o__r/${n}`, GIB)) });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(`Deletes 7 files (7.0 GB): ${names.join(", ")}.`);
+});
+
+it("shares an entry only among the shards of one set", async () => {
+  const names = ["a-00001-of-00002.gguf", "a-00001-of-00003.gguf", "a-00002-of-00002.gguf", "a-00003-of-00003.gguf.part", "a-00009-of-00003.gguf", "b-00001-of-00002.gguf"];
+  planned.mockResolvedValue({ ...plan, ...none, remove: names.map((n) => file(`o__r/${n}`, GIB)) });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(
+    ": a-00001-of-00002.gguf (2 shards), a-00001-of-00003.gguf, a-00003-of-00003.gguf.part, a-00009-of-00003.gguf, b-00001-of-00002.gguf.",
+  );
+});
+
+it("says one offered file as one", async () => {
+  planned.mockResolvedValue({ ...plan, ...none, optional: [file("o__r/README.md", 5)] });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(" 1 file came with it and stays unless ticked: README.md.");
+  expect(optionalBox()!.closest("label")!.textContent).toBe("Also remove 1 file that came with this model");
+});
+
+it("names kept folders as folders, with no size of their own", async () => {
+  const old: PlanFile = { path: "o__r/old", bytes: null, kind: "folder" };
+  const odd: PlanFile = { path: "o__r/odd", bytes: null, kind: "unreadable" };
+  planned.mockResolvedValue({ ...plan, ...none, keep: [file("o__r/notes.txt", 10), odd, old], keep_count: 3, keep_bytes: 10, keep_folders: 1, keep_unreadable: 1 });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(
+    " Keeps 1 other file, 1 folder and 1 unreadable item (at least 10.0 B) in this folder: notes.txt, odd (unreadable), old (folder).",
+  );
+
+  await click(slotButton("Cancel")!);
+  planned.mockResolvedValue({ ...plan, ...none, keep: [old], keep_count: 1, keep_folders: 1 });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(" Keeps 1 folder in this folder: old (folder).");
+});
+
+it("says that only the link goes when the model's folder is one", async () => {
+  planned.mockResolvedValue({ ...plan, ...none, remove: [{ path: "linked", bytes: null, kind: "folder" }] });
+  await askToDelete();
+  expect(notice()?.textContent).toBe("Delete b.gguf from /m/o__r? Deletes only the link to a folder: linked.");
+});
+
+it("shows the backend's refusal, closes the confirmation, and starts the next one anew", async () => {
+  remove.mockRejectedValueOnce({ error: { code: "conflict", message: "The model's files changed since you reviewed them. Review the delete again.", retryable: false } });
+  await askToDelete();
+  await click(optionalBox()!);
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls).toEqual([["/m/o__r/b.gguf", "plan-1", true]]);
+  expect(container.textContent).toContain("The model's files changed since you reviewed them.");
+  expect(notice()).toBeNull();
+
+  planned.mockResolvedValue({ ...plan, id: "plan-2" });
+  await askToDelete();
+  expect(optionalBox()!.checked).toBe(false);
+  await click(slotButton("Delete")!);
+  expect(remove.mock.calls[1]).toEqual(["/m/o__r/b.gguf", "plan-2", false]);
 });
 
 it("shows a refused plan as the delete's error and deletes nothing", async () => {
@@ -120,7 +187,7 @@ it("shows a refused plan as the delete's error and deletes nothing", async () =>
 });
 
 it("counts every kept file, the ones the plan does not name included", async () => {
-  const kept = Array.from({ length: 50 }, (_, i) => ({ path: `o__r/notes/${String(i).padStart(2, "0")}.txt`, bytes: 2 }));
+  const kept = Array.from({ length: 50 }, (_, i) => file(`o__r/notes/${String(i).padStart(2, "0")}.txt`, 2));
   planned.mockResolvedValue({ ...plan, optional: [], keep: kept, keep_count: 60, keep_bytes: 120 });
   await askToDelete();
   expect(notice()?.textContent).toBe(

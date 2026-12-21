@@ -37,7 +37,7 @@ import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
-import { formatBytes } from "../../lib/format";
+import { filesSize, knownSize } from "../../lib/format";
 import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
@@ -699,8 +699,29 @@ function counted(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** The first five names, then how many more of `total` (all of them by default): "a, b, c, d, e and 2 more". */
-function firstFive(names: string[], total = names.length): string {
+/** "a", "a and b", "a, b and c". */
+function listed(parts: string[]): string {
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts.join("");
+}
+
+/** A numbered shard: "model-00002-of-00006.safetensors", or its partial download. */
+const SHARD = /^(.+)-(\d+)-of-(\d+)(\.[^/]+)$/i;
+
+/** Every name, none left out: only the numbered shards of one set (the same name but for the
+ *  number) share an entry, its first name and how many they are. */
+function everyName(names: string[]): string {
+  const sets = new Map<string, string[]>();
+  for (const name of names) {
+    const [, stem, number, total, end] = SHARD.exec(name) ?? [];
+    const shard = number !== undefined && Number(number) >= 1 && Number(number) <= Number(total);
+    const key = JSON.stringify(shard ? [stem, number.length, total, end] : [name]);
+    sets.set(key, [...(sets.get(key) ?? []), name]);
+  }
+  return [...sets.values()].map((set) => (set.length > 1 ? `${set[0]} (${set.length} shards)` : set[0])).join(", ");
+}
+
+/** The first five names, then how many more of `total`: "a, b, c, d, e and 2 more". */
+function firstFive(names: string[], total: number): string {
   const shown = names.slice(0, 5).join(", ");
   return total > 5 ? `${shown} and ${total - 5} more` : shown;
 }
@@ -713,15 +734,26 @@ function planNames(plan: DeletePlan): (files: PlanFile[]) => string[] {
   return (files) => files.map((f) => (shared ? f.path.slice(top.length + 1) : f.path));
 }
 
-/** What a model's delete removes, offers and keeps, as the confirmation says it. */
+/** What a model's delete removes, offers and keeps, as the confirmation says it. What goes, or may
+ *  go, is named in full; what stays is named up to five. */
 function planText(plan: DeletePlan): string {
   const names = planNames(plan);
-  const bytes = plan.remove.reduce((sum, f) => sum + f.bytes, 0);
-  const removed = names(plan.remove);
+  const sized = (size: string | null) => (size ? ` (${size})` : "");
+  const removed = everyName(names(plan.remove));
+  // A folder is removed only as a link to one: the model's folder is a link, and what it points to stays.
+  const link = plan.remove.some((f) => f.kind === "folder");
+  const keptFiles = plan.keep_count - plan.keep_folders - plan.keep_unreadable;
+  const kept = listed([
+    keptFiles > 0 && counted(keptFiles, "other file", "other files"),
+    plan.keep_folders > 0 && counted(plan.keep_folders, "folder", "folders"),
+    plan.keep_unreadable > 0 && counted(plan.keep_unreadable, "unreadable item", "unreadable items"),
+  ].filter((part) => part !== false));
+  const keptNames = names(plan.keep).map((name, i) => (plan.keep[i].kind === "file" ? name : `${name} (${plan.keep[i].kind})`));
   return [
-    `Deletes ${counted(removed.length, "file", "files")} (${formatBytes(bytes)})${removed.length > 0 ? `: ${firstFive(removed)}` : ""}.`,
-    plan.optional.length > 0 && `${counted(plan.optional.length, "file came", "files came")} with it and stay unless ticked: ${firstFive(names(plan.optional))}.`,
-    plan.keep_count > 0 && `Keeps ${counted(plan.keep_count, "other file", "other files")} (${formatBytes(plan.keep_bytes)}) in this folder: ${firstFive(names(plan.keep), plan.keep_count)}.`,
+    link ? `Deletes only the link to a folder: ${removed}.`
+      : `Deletes ${counted(plan.remove.length, "file", "files")}${sized(filesSize(plan.remove))}${removed && `: ${removed}`}.`,
+    plan.optional.length > 0 && `${counted(plan.optional.length, "file came with it and stays", "files came with it and stay")} unless ticked: ${everyName(names(plan.optional))}.`,
+    plan.keep_count > 0 && `Keeps ${kept}${sized(knownSize(plan.keep_bytes, plan.keep_folders + plan.keep_unreadable))} in this folder: ${firstFive(keptNames, plan.keep_count)}.`,
   ].filter(Boolean).join(" ");
 }
 
@@ -755,7 +787,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
     return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Deleting ${d.name}…`, tone: "text-zinc-400", role: "status" };
   }
   const question = d.kind === "preset" ? `Delete ${d.name}?`
-    : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name} (${d.size}) from ${d.folder}?`;
+    : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name}${d.size ? ` (${d.size})` : ""} from ${d.folder}?`;
   // A model's delete says which files go and which stay, and offers the ones it may not take alone.
   const files = d.plan ? ` ${planText(d.plan)}` : "";
   const offer = optionalBox(d);

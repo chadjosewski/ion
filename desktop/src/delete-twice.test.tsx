@@ -22,7 +22,7 @@ const BREAK = "Delete model and break 1 preset";
 /** The delete plan of a model alone in its folder: its own file goes, nothing else is there. */
 async function planOf(path: string): Promise<DeletePlan> {
   const bytes = models.find((m) => m.path === path)?.size_bytes ?? 0;
-  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, id: `plan:${path}` };
+  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` };
 }
 
 
@@ -233,4 +233,33 @@ it("acknowledges on Continue… and deletes only from the second step's button",
   await act(async () => { slotButton(BREAK)!.click(); });
   await act(async () => { slotButton("Cancel")!.click(); });
   expect(calls).toEqual(["delete", "cancel"]);
+});
+
+/** Step 1 with one offered file, its box ticked, then Continue… and the delay. */
+async function tickAndContinue(): Promise<HTMLInputElement> {
+  vi.spyOn(api, "deletePlan").mockImplementation(async (path) => ({ ...(await planOf(path)), optional: [{ path: "README.md", bytes: 5, kind: "file" }] }));
+  const proceed = await stepOne();
+  const box = () => container.querySelector<HTMLInputElement>('[data-notice-actions] input[type="checkbox"]')!;
+  await act(async () => { box().click(); });
+  await pass(0);
+  await act(async () => { proceed.click(); });
+  await pass(CONFIRM_DELAY_MS);
+  expect(notice()?.textContent).toMatch(/^Delete a\.gguf anyway\?/);
+  return box();
+}
+
+it("keeps a ticked box through Continue…, and sends it", async () => {
+  expect((await tickAndContinue()).checked).toBe(true);
+  await act(async () => { slotButton(BREAK)!.click(); });
+  await pass(0);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", true]]);
+});
+
+it("sends a box unticked on the second step as unticked", async () => {
+  const box = await tickAndContinue();
+  await act(async () => { box.click(); });
+  await pass(0);
+  await act(async () => { slotButton(BREAK)!.click(); });
+  await pass(0);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
 });

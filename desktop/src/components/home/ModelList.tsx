@@ -7,7 +7,7 @@ import { FullText } from "../ui/FullText";
 import { isBindConfirmation } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
-import { formatBytes } from "../../lib/format";
+import { filesSize, formatBytes } from "../../lib/format";
 import { ownAutoStartPreset, type HomeRow } from "../../lib/homeModel";
 import { isRefused } from "../../lib/launchPolicy";
 import { rowState, type RowView } from "../../lib/rowState";
@@ -96,7 +96,8 @@ export interface DeleteConfirmation {
   key: string;
   kind: "model" | "preset" | "partial";
   name: string;
-  /** The file's size and the folder it is in; null for a preset. */
+  /** The size of what the delete removes (the model's own until the plan is read), null for a preset
+   *  and when it is not known; and the folder the model is in, null for a preset. */
   size: string | null;
   folder: string | null;
   uses: ModelUses;
@@ -135,9 +136,10 @@ function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: Loc
   const row = rows.find((r) => r.id === key);
   if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, step };
   const { plan, includeOptional } = state;
-  if (row) return { key, kind: "model", name: row.model.name, size: gb(row.model.size_bytes), folder: folderOf(row.model.path), uses, plan, includeOptional, step };
+  const size = (m: LocalModel) => (plan ? filesSize(plan.remove) : gb(m.size_bytes));
+  if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), uses, plan, includeOptional, step };
   const partial = incomplete.find((m) => `model:${m.path}` === key);
-  return partial ? { key, kind: "partial", name: partial.name, size: gb(partial.size_bytes), folder: folderOf(partial.path), uses, plan, includeOptional, step } : null;
+  return partial ? { key, kind: "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), uses, plan, includeOptional, step } : null;
 }
 
 /** The items of a row's ⋯ menu, which a right-click on the row also opens. Check fit again is there

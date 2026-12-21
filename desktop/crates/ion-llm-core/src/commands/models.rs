@@ -20,7 +20,7 @@ use crate::{IonError, IonResult};
 mod delete_plan;
 use delete_plan::delete_listed_model;
 pub(crate) use delete_plan::is_delete_staging;
-pub use delete_plan::{DeletePlan, PlanFile};
+pub use delete_plan::{DeletePlan, PlanFile, PlanKind};
 
 // ========================================================================
 // Types

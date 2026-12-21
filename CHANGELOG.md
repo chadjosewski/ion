@@ -8,11 +8,14 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
-- Deleting a model removes only what the confirmation lists. It names the
-  files it deletes and the files it keeps, and offers, unticked, the small
-  files that came with the model but may have been changed since (an MLX
-  model's config and tokenizer files, or the README and license of a download
-  from before ion recorded what it fetched). A README or other file edited
+- Deleting a model removes only what the confirmation lists. It names every
+  file it deletes (the numbered shards of one set as one entry) with their
+  total size. For an ion download folder or an MLX model folder it also says
+  what stays there, and offers, unticked, the small files that came with the
+  model but may have been changed since (an MLX model's config and tokenizer
+  files, or the README and license of a download from before ion recorded what
+  it fetched). In a download folder that also holds another model's weights or
+  partial download, those small files all stay. A README or other file edited
   after the download, the user's own files and subfolders, and other models'
   files stay. Deleting an MLX model no longer removes its whole folder, and a
   folder with a `config.json` but no `.safetensors` weights is no longer
