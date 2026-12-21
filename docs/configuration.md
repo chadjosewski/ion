@@ -47,7 +47,7 @@ looks for the other files.
 | --- | --- | --- |
 | `models_dir` | string, absolute path | The models folder: discovery, downloads and deletion use it. |
 | `venv_path` | string or null | macOS: the Python virtual environment that holds `mlx-lm`. Null uses `~/.ion-llm/mlx-venv`, or the legacy `~/traveller-referee-env` while it is the only one with `bin/python`. |
-| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets ion search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `~/.local/bin`, then `PATH`, then `~/llama.cpp/build/bin`). |
+| `llama_server_path` | string or null | Linux and Windows: the `llama-server` executable. Null lets ion search (Windows: its engines folder, then `PATH`, then `~/llama.cpp/build/bin`; Linux: its known build trees, then `~/.local/bin` when `PATH` does not name it, then `PATH`, then `~/llama.cpp/build/bin`. When `PATH` names `~/.local/bin`, `PATH`'s own order decides: with `/usr/bin` first, a `llama-server` there wins). Set this path to choose one. |
 | `presets_path` | string, absolute path | Where `presets.json` is. |
 | `settings_path` | string, absolute path | Where `settings.json` is. |
 
