@@ -162,6 +162,19 @@ it("says that only the link goes when the model's folder is one", async () => {
   expect(notice()?.textContent).toBe("Delete b.gguf from /m/o__r? Deletes only the link to a folder: linked.");
 });
 
+it("never says only a link goes when a file goes too", async () => {
+  planned.mockResolvedValue({ ...plan, ...none, remove: [{ path: "m/extra.safetensors", bytes: null, kind: "folder" }, file("m/model.safetensors", 5 * GIB)] });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(" Deletes 2 files (at least 5.0 GB): extra.safetensors, model.safetensors.");
+  expect(notice()?.textContent).not.toContain("only the link");
+});
+
+it("names a shard whose name differs in case on its own", async () => {
+  planned.mockResolvedValue({ ...plan, ...none, remove: ["m-00001-of-00002.gguf", "m-00002-OF-00002.gguf", "m-00002-of-00002.gguf"].map((n) => file(`o__r/${n}`, GIB)) });
+  await askToDelete();
+  expect(notice()?.textContent).toContain(": m-00001-of-00002.gguf (2 shards), m-00002-OF-00002.gguf.");
+});
+
 it("shows the backend's refusal, closes the confirmation, and starts the next one anew", async () => {
   remove.mockRejectedValueOnce({ error: { code: "conflict", message: "The model's files changed since you reviewed them. Review the delete again.", retryable: false } });
   await askToDelete();

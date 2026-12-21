@@ -430,7 +430,10 @@ fn plan_folder(
             for (path, meta) in &walk.found {
                 add(Section::Keep, path, meta.as_ref());
             }
-        } else if name.is_some_and(is_weight) && (meta.is_file() || meta.is_symlink()) {
+        } else if name.is_some_and(is_weight)
+            && (meta.is_file() || meta.is_symlink())
+            && !links_to_folder(&path, meta.file_type())
+        {
             if is_downloading(&path) {
                 return Err(IonError::conflict(format!(
                     "{} is still downloading. Let the download finish, then delete the model.",
@@ -1213,6 +1216,45 @@ mod tests {
             fs::read(model.join("notes/working.md")).unwrap(),
             b"my notes"
         );
+        assert!(staging_dirs(&model).is_empty());
+    }
+
+    /// A link to a folder at `link`: a junction on Windows, which needs
+    /// no elevation, a symlink elsewhere.
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A link to a folder is no weight, whatever its name: it stays, with
+    /// what it points to, and the model beside it still goes.
+    #[test]
+    fn an_mlx_folder_keeps_a_link_to_a_folder_named_like_a_weight() {
+        let dir = TempDir::new("mlx-dirlink");
+        let models = dir.path().join("models");
+        let target = dir.path().join("elsewhere");
+        write_file(&target.join("mine.txt"), 4);
+        let model = models.join("m");
+        write_file(&model.join("config.json"), 2);
+        write_file(&model.join("model.safetensors"), 8);
+        let link = model.join("extra.safetensors");
+        link_folder(&target, &link);
+        let plan = delete_one(&models, &model, false).unwrap();
+        assert_eq!(names(&plan.remove), ["m/model.safetensors"]);
+        assert_eq!(names(&plan.keep), ["m/extra.safetensors"]);
+        assert_eq!(plan.keep[0].kind, PlanKind::Folder);
+        assert!(!model.join("model.safetensors").exists());
+        assert!(link.join("mine.txt").exists());
         assert!(staging_dirs(&model).is_empty());
     }
 
@@ -2083,23 +2125,6 @@ mod tests {
                 b"mine"
             );
             assert!(staging_dirs(&repo).is_empty());
-        }
-
-        /// A link to a folder at `link`: a junction on Windows, which needs
-        /// no elevation, a symlink elsewhere.
-        fn link_folder(target: &Path, link: &Path) {
-            #[cfg(windows)]
-            {
-                let made = std::process::Command::new("cmd")
-                    .args(["/C", "mklink", "/J"])
-                    .arg(link)
-                    .arg(target)
-                    .output()
-                    .unwrap();
-                assert!(made.status.success(), "{made:?}");
-            }
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(target, link).unwrap();
         }
 
         /// Links to folders named like a partial download or a shard are

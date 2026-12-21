@@ -704,8 +704,9 @@ function listed(parts: string[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts.join("");
 }
 
-/** A numbered shard: "model-00002-of-00006.safetensors", or its partial download. */
-const SHARD = /^(.+)-(\d+)-of-(\d+)(\.[^/]+)$/i;
+/** A numbered shard: "model-00002-of-00006.safetensors", or its partial download. A name in another
+ *  case is its own file on some disks, so it never shares an entry. */
+const SHARD = /^(.+)-(\d+)-of-(\d+)(\.[^/]+)$/;
 
 /** Every name, none left out: only the numbered shards of one set (the same name but for the
  *  number) share an entry, its first name and how many they are. */
@@ -741,7 +742,7 @@ function planText(plan: DeletePlan): string {
   const sized = (size: string | null) => (size ? ` (${size})` : "");
   const removed = everyName(names(plan.remove));
   // A folder is removed only as a link to one: the model's folder is a link, and what it points to stays.
-  const link = plan.remove.some((f) => f.kind === "folder");
+  const link = plan.remove.length === 1 && plan.remove[0].kind === "folder";
   const keptFiles = plan.keep_count - plan.keep_folders - plan.keep_unreadable;
   const kept = listed([
     keptFiles > 0 && counted(keptFiles, "other file", "other files"),

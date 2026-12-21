@@ -17,7 +17,8 @@ All notable changes to ion are recorded here. The format follows
   it fetched). In a download folder that also holds another model's weights or
   partial download, those small files all stay. A README or other file edited
   after the download, the user's own files and subfolders, and other models'
-  files stay. Deleting an MLX model no longer removes its whole folder, and a
+  files stay. ion's own record of a download is not listed, and goes with the
+  folder once nothing else is left in it. Deleting an MLX model no longer removes its whole folder, and a
   folder with a `config.json` but no `.safetensors` weights is no longer
   listed as a model. When the files change between the confirmation and the
   delete, ion deletes nothing and asks to review the delete again. A file
