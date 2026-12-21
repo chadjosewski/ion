@@ -721,7 +721,7 @@ function planText(plan: DeletePlan): string {
   return [
     `Deletes ${counted(removed.length, "file", "files")} (${formatBytes(bytes)})${removed.length > 0 ? `: ${firstFive(removed)}` : ""}.`,
     plan.optional.length > 0 && `${counted(plan.optional.length, "file came", "files came")} with it and stay unless ticked: ${firstFive(names(plan.optional))}.`,
-    plan.keep_count > 0 && `Keeps ${counted(plan.keep_count, "other file", "other files")} in this folder: ${firstFive(names(plan.keep), plan.keep_count)}.`,
+    plan.keep_count > 0 && `Keeps ${counted(plan.keep_count, "other file", "other files")} (${formatBytes(plan.keep_bytes)}) in this folder: ${firstFive(names(plan.keep), plan.keep_count)}.`,
   ].filter(Boolean).join(" ");
 }
 

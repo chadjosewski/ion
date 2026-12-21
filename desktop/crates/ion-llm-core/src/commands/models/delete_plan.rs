@@ -475,6 +475,21 @@ fn plan_download_dir(
 /// and is only itself: a finished projector beside it is no model entry and
 /// stays. Only files that exist are named.
 fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
+    let files = model_files_found(target)?;
+    // The listed file is always among them; a plan without it (a file or a
+    // split set renamed in another case since the list was read) would
+    // delete nothing and report success.
+    if !files.iter().any(|f| f == target) {
+        return Err(IonError::not_found(format!(
+            "{} is not a model in the models folder. Refresh the model list and try again.",
+            target.display()
+        )));
+    }
+    Ok(files)
+}
+
+/// The files `model_files` names, before its check that `target` is one.
+fn model_files_found(target: &Path) -> IonResult<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
     else {
         return Ok(vec![target.to_path_buf()]);
@@ -492,21 +507,21 @@ fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
         for entry in fs::read_dir(dir).map_err(|e| IonError::io(dir, e))? {
             let entry = entry.map_err(|e| IonError::io(dir, e))?;
             let name = entry.file_name();
-            if name == model || name == part.as_str() {
-                files.push((name != model, entry.path()));
+            if name != model && name != part.as_str() {
+                continue;
+            }
+            // A folder of that name is no file of the model: it stays.
+            let path = entry.path();
+            if !entry
+                .file_type()
+                .map_err(|e| IonError::io(&path, e))?
+                .is_dir()
+            {
+                files.push((name != model, path));
             }
         }
         files.sort();
-        let files: Vec<PathBuf> = files.into_iter().map(|(_, path)| path).collect();
-        // The listed file is always among them; a plan without it would
-        // delete nothing and report success.
-        if !files.iter().any(|f| f == target) {
-            return Err(IonError::not_found(format!(
-                "{} is not a model in the models folder. Refresh the model list and try again.",
-                target.display()
-            )));
-        }
-        return Ok(files);
+        return Ok(files.into_iter().map(|(_, path)| path).collect());
     };
     let mut shards = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| IonError::io(dir, e))? {
@@ -614,14 +629,14 @@ fn unsupported(e: &io::Error) -> bool {
 }
 
 /// A move without a no-replace rename: a hard link at `to`, which fails when
-/// `to` exists, then `from` goes (the link is undone if it cannot). Where the
-/// filesystem has no hard links either, the move checks `to` and renames.
+/// `to` exists, then `from` goes. If `from` cannot go, both names stay and
+/// the error says so (`second_names`): which one to remove depends on the
+/// move's direction. Where the filesystem has no hard links either, the move
+/// checks `to` and renames.
 #[cfg(any(unix, test))]
 fn move_by_link(from: &Path, to: &Path) -> io::Result<()> {
     match fs::hard_link(from, to) {
-        Ok(()) => fs::remove_file(from).inspect_err(|_| {
-            let _ = fs::remove_file(to);
-        }),
+        Ok(()) => fs::remove_file(from).map_err(second_names),
         Err(e) if links_unsupported(&e) => {
             // One race remains on such a filesystem: a file created at `to`
             // between this check and the rename is replaced.
@@ -635,7 +650,43 @@ fn move_by_link(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// The filesystem has no hard links.
+/// A move that made `to` but could not remove `from`: both names of the
+/// file exist, and the caller decides which one goes. Only the link
+/// fallback, which Windows never takes, makes one.
+#[derive(Debug)]
+struct SecondName(io::Error);
+
+impl std::fmt::Display for SecondName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SecondName {}
+
+/// `e`, the reason `from` could not be removed, as a SecondName.
+#[cfg(any(unix, test))]
+fn second_names(e: io::Error) -> io::Error {
+    io::Error::other(SecondName(e))
+}
+
+/// The reason inside a SecondName error, or the error itself when it is
+/// another.
+fn as_second_names(e: io::Error) -> Result<io::Error, io::Error> {
+    if !e.get_ref().is_some_and(|inner| inner.is::<SecondName>()) {
+        return Err(e);
+    }
+    match e.into_inner().map(|inner| inner.downcast::<SecondName>()) {
+        Some(Ok(second)) => Ok(second.0),
+        _ => unreachable!("checked to be a SecondName"),
+    }
+}
+
+/// The filesystem has no hard links. EPERM counts too, as FAT and some
+/// network filesystems answer `link()` with it; on Linux with
+/// `fs.protected_hardlinks`, linking another user's file also gives EPERM, and
+/// the move then takes the checked rename, which matters only where the
+/// no-replace rename is unsupported as well.
 #[cfg(any(unix, test))]
 fn links_unsupported(e: &io::Error) -> bool {
     #[cfg(unix)]
@@ -696,24 +747,53 @@ fn remove_all_or_nothing(
     for (n, file) in files.iter().enumerate() {
         let tmp = staging.join(n.to_string());
         if let Err(e) = move_file(file, &tmp) {
+            // Staged names that are second names of files in place.
+            let mut second = Vec::new();
+            let e = match as_second_names(e) {
+                Ok(e) => {
+                    // The file is still in place: its staged name goes.
+                    if let Err(left) = fs::remove_file(&tmp) {
+                        second.push(format!("{} (of {}: {left})", tmp.display(), file.display()));
+                    }
+                    e
+                }
+                Err(e) => e,
+            };
             let mut stuck = Vec::new();
             for (orig, tmp) in staged.iter().rev() {
-                let back = move_file(tmp, orig).err().map(|e| {
-                    if e.kind() == io::ErrorKind::AlreadyExists {
-                        "its original path is taken".to_string()
-                    } else {
-                        e.to_string()
+                match move_file(tmp, orig).map_err(as_second_names) {
+                    Ok(()) => {}
+                    // The original name is back; the staged one stays as a
+                    // second name, never the restored one.
+                    Err(Ok(e)) => {
+                        second.push(format!("{} (of {}: {e})", tmp.display(), orig.display()))
                     }
-                });
-                if let Some(why) = back {
-                    stuck.push(format!("{} to {} ({why})", tmp.display(), orig.display()));
+                    Err(Err(e)) => {
+                        let why = if e.kind() == io::ErrorKind::AlreadyExists {
+                            "its original path is taken".to_string()
+                        } else {
+                            e.to_string()
+                        };
+                        stuck.push(format!("{} to {} ({why})", tmp.display(), orig.display()));
+                    }
                 }
             }
-            if !stuck.is_empty() {
-                return Err(IonError::internal(format!(
-                    "Could not delete {}: {e}. Restore these staged files before deleting the model again: {}.",
-                    file.display(), stuck.join(", ")
-                )));
+            if !stuck.is_empty() || !second.is_empty() {
+                let mut message = format!("Could not delete {}: {e}.", file.display());
+                if !stuck.is_empty() {
+                    message += &format!(
+                        " Restore these staged files before deleting the model again: {}.",
+                        stuck.join(", ")
+                    );
+                }
+                if !second.is_empty() {
+                    message += &format!(
+                        " These names in {} are second names of files that are in place; remove them before deleting the model again: {}.",
+                        staging.display(),
+                        second.join(", ")
+                    );
+                }
+                return Err(IonError::internal(message));
             }
             let _ = fs::remove_dir(&staging);
             return Err(if is_file_in_use(&e) {
@@ -1236,6 +1316,82 @@ mod tests {
         assert_eq!(fs::read(staging[0].join("0")).unwrap(), b"a");
     }
 
+    /// A move that linked the staged name but could not remove the file's
+    /// own, where the staged name then cannot be removed either: the
+    /// delete names it and never says it left nothing behind. The staged
+    /// name is a folder here, which no file removal takes, so the failure
+    /// is the same on every system.
+    #[test]
+    fn a_staged_second_name_that_stays_is_reported() {
+        let dir = TempDir::new("linkedfwd");
+        let (a, b) = (dir.path().join("a.gguf"), dir.path().join("b.gguf"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let error = remove_all_or_nothing(&[a.clone(), b.clone()], dir.path(), |from, to| {
+            if from == b {
+                write_file(&to.join("held"), 1);
+                return Err(second_names(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "fixture denied",
+                )));
+            }
+            move_no_replace(from, to)
+        })
+        .unwrap_err();
+        let message = error.detail();
+        let staging = staging_dirs(dir.path());
+        assert_eq!(staging.len(), 1);
+        assert!(!message.contains("Nothing was deleted"), "{message}");
+        assert!(message.contains("fixture denied"), "{message}");
+        assert!(
+            message.contains(&*staging[0].join("1").to_string_lossy()),
+            "{message}"
+        );
+        assert_eq!(fs::read(&a).unwrap(), b"a");
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        assert!(!staging[0].join("0").exists());
+    }
+
+    /// A move back that restored the original name but could not remove the
+    /// staged one: the original stays, and the staged name is reported as a
+    /// second name, not as a file to restore.
+    #[test]
+    fn a_restored_file_keeps_its_name_when_the_staged_one_stays() {
+        let dir = TempDir::new("linkedback");
+        let (a, b) = (dir.path().join("a.gguf"), dir.path().join("b.gguf"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let error = remove_all_or_nothing(&[a.clone(), b.clone()], dir.path(), |from, to| {
+            if from == b {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "fixture denied",
+                ));
+            }
+            if to == a {
+                fs::hard_link(from, to).unwrap();
+                return Err(second_names(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "fixture staged name stays",
+                )));
+            }
+            move_no_replace(from, to)
+        })
+        .unwrap_err();
+        let message = error.detail();
+        let staging = staging_dirs(dir.path());
+        assert_eq!(staging.len(), 1);
+        assert!(!message.contains("Restore these staged files"), "{message}");
+        assert!(!message.contains("Nothing was deleted"), "{message}");
+        assert!(
+            message.contains(&*staging[0].join("0").to_string_lossy()),
+            "{message}"
+        );
+        assert_eq!(fs::read(&a).unwrap(), b"a");
+        assert_eq!(fs::read(staging[0].join("0")).unwrap(), b"a");
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+    }
+
     /// Both moves refuse a taken path and keep both files.
     #[test]
     fn a_move_never_replaces_a_file() {
@@ -1618,6 +1774,51 @@ mod tests {
 
         fn delete(models: &Path, path: &Path) -> IonResult<()> {
             delete_with(models, path, false).map(|_| ())
+        }
+
+        #[test]
+        #[cfg(windows)]
+        fn a_split_set_named_in_another_case_plans_nothing_and_is_refused() {
+            // The disk ignores case, so the listed name still opens, but no
+            // shard carries that base name: the plan would delete nothing.
+            let dir = TempDir::new("case-split");
+            let repo = dir.path().join("o__r");
+            fs::create_dir_all(&repo).unwrap();
+            for i in 1..=2 {
+                fs::write(repo.join(format!("m-0000{i}-of-00002.gguf")), b"shard").unwrap();
+            }
+            let listed = repo.join("M-00001-of-00002.gguf");
+            assert!(listed.exists());
+            let error = model_files(&listed).unwrap_err();
+            let payload = serde_json::to_value(&error).unwrap();
+            assert_eq!(payload["error"]["code"], "not_found", "{payload}");
+            for i in 1..=2 {
+                assert_eq!(
+                    fs::read(repo.join(format!("m-0000{i}-of-00002.gguf"))).unwrap(),
+                    b"shard"
+                );
+            }
+        }
+
+        /// A folder named like the model's partial download is no file of
+        /// the model: it and what it holds stay, listed as kept.
+        #[test]
+        fn a_folder_named_like_a_partial_download_stays() {
+            let dir = TempDir::new("partdir");
+            let models = dir.path().join("models");
+            let repo = models.join("o__r");
+            write_file(&repo.join("x.gguf"), 8);
+            fs::create_dir_all(repo.join("x.gguf.part")).unwrap();
+            fs::write(repo.join("x.gguf.part/notes.txt"), b"mine").unwrap();
+            let plan = delete_with(&models, &repo.join("x.gguf"), true).unwrap();
+            assert_eq!(names(&plan.remove), ["o__r/x.gguf"]);
+            assert_eq!(names(&plan.keep), ["o__r/x.gguf.part/notes.txt"]);
+            assert!(!repo.join("x.gguf").exists());
+            assert_eq!(
+                fs::read(repo.join("x.gguf.part/notes.txt")).unwrap(),
+                b"mine"
+            );
+            assert!(staging_dirs(&repo).is_empty());
         }
 
         /// A model and a partial download named in another case: deleting

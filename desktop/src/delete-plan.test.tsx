@@ -78,7 +78,7 @@ it("lists what the delete removes and keeps, and offers the rest unticked", asyn
   await askToDelete();
   expect(planned.mock.calls).toEqual([["/m/o__r/b.gguf"]]);
   expect(notice()?.textContent).toBe(
-    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. 2 files came with it and stay unless ticked: README.md, LICENSE. Keeps 1 other file in this folder: notes.txt.",
+    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. 2 files came with it and stay unless ticked: README.md, LICENSE. Keeps 1 other file (10.0 B) in this folder: notes.txt.",
   );
   const box = optionalBox()!;
   expect(box).not.toBeNull();
@@ -124,7 +124,7 @@ it("counts every kept file, the ones the plan does not name included", async () 
   planned.mockResolvedValue({ ...plan, optional: [], keep: kept, keep_count: 60, keep_bytes: 120 });
   await askToDelete();
   expect(notice()?.textContent).toBe(
-    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. Keeps 60 other files in this folder: notes/00.txt, notes/01.txt, notes/02.txt, notes/03.txt, notes/04.txt and 55 more.",
+    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. Keeps 60 other files (120.0 B) in this folder: notes/00.txt, notes/01.txt, notes/02.txt, notes/03.txt, notes/04.txt and 55 more.",
   );
 });
 
