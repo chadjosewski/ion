@@ -762,6 +762,15 @@ pub(crate) fn setup_port_taken(endpoint: &str, text: &str) -> Decision {
     )
 }
 
+pub(crate) fn setup_port_reserved(endpoint: &str, text: &str) -> Decision {
+    setup_refusal(
+        "Windows reserves this port for other programs, so ion cannot start a server on it.",
+        "port",
+        Some(endpoint),
+        text,
+    )
+}
+
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`
 pub(crate) fn valid_extension_id(id: &str) -> bool {
     let mut chars = id.chars();

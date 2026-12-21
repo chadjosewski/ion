@@ -6,6 +6,20 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- When a server ion does not manage holds ion's port, its card on Home has
+  **Use another port**. It opens the configuration ion would start, on Basics,
+  with the Port field ready to change. Before, that card had no control, and
+  another port could only be set by picking a model in Your models first.
+
+### Fixed
+
+- On Windows, a port in one of Windows' excluded port ranges is refused before
+  the start, with the PowerShell command that lists the ranges
+  (`netsh int ipv4 show excludedportrange protocol=tcp`). Before, ion treated
+  such a port as free, and llama-server then failed to start on it.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed

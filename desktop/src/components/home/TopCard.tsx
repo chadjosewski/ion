@@ -158,6 +158,9 @@ export interface TopCardViewProps {
   /** Open chat could not open the page: the card shows `message` as its error notice. */
   onChatError?(message: string): void;
   onClearSelection(): void;
+  /** On the card of a server ion does not manage: opens a configuration on Basics with its Port field
+   *  focused, so a start can use another port. Without it the card offers none. */
+  onAnotherPort?(): void;
   /** Opens the Measure panel (the container renders it below the check line). */
   onMeasure?(): void;
   /** Whether the save buttons may run (no invalid field, no refusal that blocks a save). */
@@ -189,6 +192,9 @@ const OWNER_TEXT: Record<RunningServer["owner"], string> = {
   autostart: "Started at sign-in by ion's auto-start job",
   external: "A server ion does not manage. ion cannot stop it: stop it where it was started, or choose another port.",
 };
+
+/** The Basics tab's Port field, which Use another port focuses. */
+export const PORT_FIELD_ID = "top-card-port";
 
 const STOP_BUTTON =
   "px-3 py-1.5 short:py-1 text-xs bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 text-rose-400 rounded-lg border border-rose-500/30 font-semibold";
@@ -747,7 +753,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
  *  its fields, Fit check and Live content in tabs. */
 export function TopCardView(props: TopCardViewProps): JSX.Element {
   const { card, kind, view, decision, canStart, format, badge, fields, fit, live, tab, onTab, menu, running, switchCheck, stopping, previous,
-    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onMeasure,
+    previousDecision = null, lastStartRefusal = null, onStart, onStop, onRecheck, onAction, onStartPrevious, onUpdate, onCreate, onCopyKey, onChatError, onClearSelection, onAnotherPort, onMeasure,
     canSave = true, busy = false, context, stopReason = null, measure, restart, controls, controlsMarked = false, unsaved = [], invalidTabs = [], controlsInvalid = false,
     chatShown = 0, chatSeen, onChat, onNeed } = props;
   const short = useShortWindow();
@@ -868,6 +874,9 @@ export function TopCardView(props: TopCardViewProps): JSX.Element {
             {chatInHeader && <MlxChatButton controls={CHAT_PANEL_ID} onClick={showChat} />}
             {owner !== "external" && (
               <button type="button" onClick={onStop} disabled={busy} className={STOP_BUTTON}>Stop</button>
+            )}
+            {owner === "external" && onAnotherPort && (
+              <button type="button" onClick={onAnotherPort} className={SECONDARY_BUTTON}>Use another port</button>
             )}
             {saveActions}
             {actionMenu}
@@ -1028,6 +1037,8 @@ export function TopCardContainer(props: {
   saved?: ServerConfig | null;
   /** Told the labels of the unsaved changes on the row `rowId` whenever they change. */
   onUnsaved?(rowId: string, changes: string[]): void;
+  /** Use another port, on the card of a server ion does not manage (`TopCardViewProps.onAnotherPort`). */
+  onAnotherPort?(): void;
   /** Back to the running server, which Home asks about first when changes are unsaved; without it,
    *  `onClearSelection`, which is also how a start clears the selection. */
   onBack?(): void;
@@ -1697,8 +1708,8 @@ export function TopCardContainer(props: {
           <ValueOrigin field="host" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
         <div>
-          <label className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Port</label>
-          <IntField name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
+          <label htmlFor={PORT_FIELD_ID} className="text-[11px] text-zinc-400 block mb-1.5 short:mb-0.5">Port</label>
+          <IntField id={PORT_FIELD_ID} name="port" bounds={PORT} value={current.port} onChange={(port) => { if (port !== null) editConfig({ port }); }}
             onValidity={reportValidity} disabled={locked} mark={marks.port} tone={tone} />
           <ValueOrigin field="port" configured preset={checkedPreset} pending={sourcePending} presetSelected={presetSelected} />
         </div>
@@ -1841,6 +1852,7 @@ export function TopCardContainer(props: {
       onCopyKey={() => void handleCopyKey()}
       onChatError={(message) => setError(message)}
       onClearSelection={props.onBack ?? onClearSelection}
+      onAnotherPort={props.onAnotherPort}
       onMeasure={() => {
         // The measure text sits in Fit check: Measure opens it there.
         onTab("fit");

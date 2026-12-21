@@ -14,7 +14,7 @@ import { LogPanel, panelOpen } from "../components/LogPanel";
 import { DownloadPanel } from "../components/DownloadPanel";
 import { useRecheckRevision } from "../components/useLaunchCheck";
 import { DELETE_UNDER_WAY, ModelList, type DeleteConfirmation } from "../components/home/ModelList";
-import { TopCardContainer, type ServerTab } from "../components/home/TopCard";
+import { PORT_FIELD_ID, TopCardContainer, type ServerTab } from "../components/home/TopCard";
 import { FullText } from "../components/ui/FullText";
 import { Splitter } from "../components/ui/Splitter";
 import { createCheckQueue, type CheckQueue } from "../lib/checkQueue";
@@ -443,6 +443,24 @@ export function Home(): JSX.Element {
   const onFormNeed = useCallback((need: PanelNeed | null) => setFormNeed(need?.open ?? null), []);
   const tab: ServerTab = panelTab?.panel === panel ? panelTab.tab : card.kind === "running" ? "live" : "basics";
 
+  // A server ion does not manage holds the port: Use another port opens the configuration the card
+  // would show without it (the last used, the auto-start default or the first model) on Basics, and
+  // focuses Port once that card shows.
+  const portCard = card.kind === "running" && card.owner === "external" ? topCard(rows, store, server, null, null, null, false, posix) : null;
+  const portRow = portCard?.kind === "config" ? portCard.rowId : null;
+  const [portFocus, setPortFocus] = useState<string | null>(null);
+  const onAnotherPort = portRow === null ? undefined : () => {
+    setPanelTab({ panel: `config:${portRow}`, tab: "basics" });
+    setPortFocus(portRow);
+    onSelect(portRow);
+  };
+  const portShown = portFocus !== null && card.kind === "config" && card.rowId === portFocus;
+  useEffect(() => {
+    if (!portShown) return;
+    document.getElementById(PORT_FIELD_ID)?.focus();
+    setPortFocus(null);
+  }, [portShown]);
+
   // The queue's revision moves with every recheck trigger; rows are previews of a switch while a
   // server Home can switch from runs. The revision goes first, so the first checks use it.
   const recheck = useRecheckRevision(true);
@@ -643,6 +661,7 @@ export function Home(): JSX.Element {
                     onCreated={onCreated}
                     onClearSelection={afterStart}
                     onBack={onClearSelection}
+                    onAnotherPort={onAnotherPort}
                     saved={savedConfig}
                     onUnsaved={(rowId, changes) => setUnsaved({ rowId, changes })}
                     leaving={pendingShown ? {
