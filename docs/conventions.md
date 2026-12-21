@@ -232,7 +232,10 @@ rules apply to Home and its components.
   download runs) is shown as blocked, never as a question. Deleting a model
   that presets use takes a further step: **Continue…** acknowledges the
   presets it breaks, and only then does a new, briefly disabled delete
-  button appear. This applies to confirmations
+  button appear. A model's question also lists the files the delete removes
+  and keeps (`delete_plan`), and offers the files that came with the model in
+  an unticked box; the delete sends the reviewed plan's id, and the backend
+  refuses it once the files have changed. This applies to confirmations
   that destroy nothing, too. The backend mirrors it with two-phase commands
   that return a `confirm_*` status or take a `confirm_*` argument
   (`confirm_nonloopback` for a start or a setup save beyond loopback,

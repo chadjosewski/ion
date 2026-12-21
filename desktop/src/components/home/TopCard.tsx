@@ -713,27 +713,29 @@ function planNames(plan: DeletePlan): (files: PlanFile[]) => string[] {
   return (files) => files.map((f) => (shared ? f.path.slice(top.length + 1) : f.path));
 }
 
-/** What a model's delete removes and keeps, as the confirmation says it. */
+/** What a model's delete removes, offers and keeps, as the confirmation says it. */
 function planText(plan: DeletePlan): string {
   const names = planNames(plan);
   const bytes = plan.remove.reduce((sum, f) => sum + f.bytes, 0);
   const removed = names(plan.remove);
   return [
     `Deletes ${counted(removed.length, "file", "files")} (${formatBytes(bytes)})${removed.length > 0 ? `: ${firstFive(removed)}` : ""}.`,
+    plan.optional.length > 0 && `${counted(plan.optional.length, "file came", "files came")} with it and stay unless ticked: ${firstFive(names(plan.optional))}.`,
     plan.keep.length > 0 && `Keeps ${counted(plan.keep.length, "other file", "other files")} in this folder: ${firstFive(names(plan.keep))}.`,
   ].filter(Boolean).join(" ");
 }
 
 /** The confirmation's box that also removes the files that came with the model, unticked until
- *  the user ticks it; null when the plan offers none. */
+ *  the user ticks it; null when the plan offers none. The text names those files; the label is
+ *  capped so the box and the step's buttons fit the narrowest server panel. */
 function optionalBox(d: DeleteConfirmation): ReactNode {
   const offered = d.plan?.optional ?? [];
   if (!d.plan || offered.length === 0) return null;
   const names = planNames(d.plan)(offered);
   return (
-    <label key="optional" title={names.join(", ")} className="flex min-w-0 max-w-xs items-center gap-1 text-zinc-300">
+    <label key="optional" title={names.join(", ")} className="flex min-w-0 max-w-48 items-center gap-1 text-zinc-300">
       <input type="checkbox" checked={d.includeOptional ?? false} onChange={(e) => d.onIncludeOptional?.(e.currentTarget.checked)} className="shrink-0 accent-sky-500" />
-      <span className="truncate">{`Also remove ${counted(offered.length, "file", "files")} that came with this model: ${firstFive(names)}`}</span>
+      <span className="truncate">{`Also remove ${counted(offered.length, "file", "files")} that came with this model`}</span>
     </label>
   );
 }

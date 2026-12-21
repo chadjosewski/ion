@@ -75,11 +75,15 @@ async function askToDelete() {
 it("lists what the delete removes and keeps, and offers the rest unticked", async () => {
   await askToDelete();
   expect(planned.mock.calls).toEqual([["/m/o__r/b.gguf"]]);
-  expect(notice()?.textContent).toBe("Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. Keeps 1 other file in this folder: notes.txt.");
+  expect(notice()?.textContent).toBe(
+    "Delete b.gguf (2.0 GB) from /m/o__r? Deletes 1 file (2.0 GB): b.gguf. 2 files came with it and stay unless ticked: README.md, LICENSE. Keeps 1 other file in this folder: notes.txt.",
+  );
   const box = optionalBox()!;
   expect(box).not.toBeNull();
   expect(box.checked).toBe(false);
-  expect(box.closest("label")?.textContent).toBe("Also remove 2 files that came with this model: README.md, LICENSE");
+  const label = box.closest("label")!;
+  expect(label.textContent).toBe("Also remove 2 files that came with this model");
+  expect(label.title).toBe("README.md, LICENSE");
 });
 
 it("sends the reviewed plan's id, and keeps the offered files unless the box is ticked", async () => {
