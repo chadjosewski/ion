@@ -6,14 +6,14 @@ Formerly *Llama Manager*. Built with Tauri 2, Rust, React 19, Tailwind v4 and Zu
 
 ## Status
 
-v0.1.0 is the first packaged release. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) passes on real hardware; a platform whose smoke test fails is marked "source build only".
+v0.2.0 is the current release; v0.1.0 was the first. A platform is listed as released only after its smoke test ([checklists](docs/gates/P5-04/)) has passed on real hardware; a platform whose smoke test fails is marked "source build only". The table says which release each smoke test last passed on.
 
-| Platform | Package | Engine | v0.1.0 |
+| Platform | Package | Engine | v0.2.0 |
 | --- | --- | --- | --- |
-| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | released; smoke-tested on Windows 11, administrator and standard accounts |
-| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; smoke-tested on macOS 27 |
-| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; smoke-tested on Fedora 45 |
-| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; smoke-tested on Ubuntu 26.04 LTS |
+| Windows 10 and 11 (NVIDIA, CUDA) | NSIS installer, per user | llama.cpp `llama-server` | released; v0.2.0 smoke-tested on Windows 11 with an administrator account, the standard account only for v0.1.0 |
+| macOS (Apple Silicon) | dmg, ad-hoc signed | MLX `mlx_lm.server` | released; v0.2.0 smoke-tested on macOS 27 |
+| Linux x86_64 (AMD, Vulkan): Fedora | rpm | llama.cpp `llama-server` | released; v0.2.0 smoke-tested on Fedora 45 |
+| Linux x86_64 (AMD, Vulkan): Debian and Ubuntu | deb | llama.cpp `llama-server` | released; v0.1.0 smoke-tested on Ubuntu 26.04 LTS, v0.2.0 not yet; see the [known issues](docs/install.md#known-issues) |
 | Linux (NVIDIA) | – | vLLM | planned; not in v0.2.0 |
 
 The installers are not code-signed (Windows) or notarized (macOS); [docs/install.md](docs/install.md) explains the warnings this causes. ion bundles no inference engine, model or GPU runtime: install the engine as the install guide describes.
