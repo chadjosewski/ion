@@ -352,6 +352,26 @@ export interface ControlGroup {
   problem: string | null;
 }
 
+/** One file a model's delete lists, by its path below the models folder ('/'-separated). */
+export interface PlanFile {
+  path: string;
+  bytes: number;
+}
+
+/** What deleting a model removes, offers and keeps (models.rs `DeletePlan`). */
+export interface DeletePlan {
+  /** The model path the plan is for, as listed. */
+  model: string;
+  /** Deleted: the weights with their partial downloads, and metadata ion fetched, unchanged. */
+  remove: PlanFile[];
+  /** Metadata that came with the model but may have been changed: kept unless the user ticks it. */
+  optional: PlanFile[];
+  /** Everything else in the model's folder, which stays. */
+  keep: PlanFile[];
+  /** Changes whenever a listed file's path, size or modification time changes. */
+  id: string;
+}
+
 export interface LocalModel {
   name: string;
   path: string;
@@ -667,7 +687,13 @@ export const api = {
   /** Every model on disk, incomplete split sets included (Home's model list). */
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
-  deleteModel: (path: string) => invoke<void>("delete_model", { path }),
+  /** Deletes the model at `path` as the plan the user reviewed (`planId`) says, and the offered
+   *  files too with `includeOptional`. Refused with a conflict when the files changed since. */
+  deleteModel: (path: string, planId: string, includeOptional: boolean) =>
+    invoke<void>("delete_model", { path, planId, includeOptional }),
+
+  /** What deleting the model at `path` removes, offers and keeps. */
+  deletePlan: (path: string) => invoke<DeletePlan>("delete_plan", { path }),
 
   /** What uses a model now (servers, presets, auto-start); empty when nothing does. */
   modelUsage: (path: string) => invoke<string[]>("model_usage", { path }),

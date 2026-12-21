@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
-import { api, events, type LocalModel, type PresetStore } from "./api/tauri";
+import { api, events, type DeletePlan, type LocalModel, type PresetStore } from "./api/tauri";
 import { CONFIRM_DELAY_MS, deleteNotice } from "./components/home/TopCard";
 import type { DeleteConfirmation } from "./components/home/ModelList";
 import { Home } from "./pages/Home";
@@ -19,6 +19,12 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 const GIB = 1024 ** 3;
 const models: LocalModel[] = [{ name: "a.gguf", path: "/m/a.gguf", size_bytes: 4.9 * GIB, context_length: null }];
 const BREAK = "Delete model and break 1 preset";
+/** The delete plan of a model alone in its folder: its own file goes, nothing else is there. */
+async function planOf(path: string): Promise<DeletePlan> {
+  const bytes = models.find((m) => m.path === path)?.size_bytes ?? 0;
+  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes }], optional: [], keep: [], id: `plan:${path}` };
+}
+
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -37,6 +43,7 @@ beforeEach(() => {
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
   vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it']);
+  vi.spyOn(api, "deletePlan").mockImplementation(planOf);
   remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
   useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" }, serverBusy: false, pathsBusy: false });
@@ -93,7 +100,7 @@ it("deletes nothing on a double-click of Continue…", async () => {
   await act(async () => { proceed.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   await pass(0);
   expect(remove).not.toHaveBeenCalled();
-  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 1 preset: coding-32k.");
+  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 1 preset: coding-32k. Deletes 1 file (4.9 GB): a.gguf.");
   // Continue… acknowledged once; clicked again, even after the delay, it never deletes.
   await pass(CONFIRM_DELAY_MS * 2);
   await act(async () => { proceed.click(); });
@@ -123,7 +130,7 @@ it("moves focus from Continue… to the second step's Cancel", async () => {
   const proceed = await stepOne();
   proceed.focus();
   await enter();
-  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 1 preset: coding-32k.");
+  expect(notice()?.textContent).toBe("Delete a.gguf anyway? It breaks 1 preset: coding-32k. Deletes 1 file (4.9 GB): a.gguf.");
   expect(document.activeElement).toBe(slotButton("Cancel"));
   expect(document.activeElement).not.toBe(document.body);
 });
@@ -181,7 +188,7 @@ it("reaches the second step's delete button from Cancel with Shift+Tab once it i
   before().focus();
   expect(document.activeElement).toBe(slotButton(BREAK));
   await enter();
-  expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
 });
 
 it("puts the second step's delete button where Continue… was not, disabled for a moment, then deletes once", async () => {
@@ -206,7 +213,7 @@ it("puts the second step's delete button where Continue… was not, disabled for
   expect(confirm.getAttribute("aria-disabled")).not.toBe("true");
   await act(async () => { confirm.click(); confirm.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf"]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
 });
 
 it("acknowledges on Continue… and deletes only from the second step's button", async () => {

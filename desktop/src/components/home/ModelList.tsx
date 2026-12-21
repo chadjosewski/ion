@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
-import { api, type LocalModel } from "../../api/tauri";
+import { api, type DeletePlan, type LocalModel } from "../../api/tauri";
 import { BindActions, bindText } from "../BindConfirmation";
 import { DownloadStatus } from "../DownloadPanel";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
@@ -19,16 +19,20 @@ import { RecheckSlot } from "./RecheckSlot";
  *  click: a setup row's id, or `model:<path>` for a model (a row or an incomplete download).
  *  `uses` names what refers to an armed model: while it names anything, the confirmation names
  *  them and one more click (`acknowledged`, the panel's Continue…) comes before the delete.
+ *  `plan` is what an armed model's delete removes, offers and keeps, and `includeOptional` whether
+ *  the offered files go too (the confirmation's box, unticked at first).
  *  `checking` is the model whose usage is being read, `deleting` the key being deleted. */
 export interface DeleteState {
   armed: string | null;
   uses: string[];
+  plan: DeletePlan | null;
+  includeOptional: boolean;
   acknowledged: boolean;
   checking: string | null;
   deleting: string | null;
 }
 
-export const NO_DELETE: DeleteState = { armed: null, uses: [], acknowledged: false, checking: null, deleting: null };
+export const NO_DELETE: DeleteState = { armed: null, uses: [], plan: null, includeOptional: false, acknowledged: false, checking: null, deleting: null };
 
 /** What a click on Delete for `key` does: arm a setup's confirmation, read what names a model
  *  first, acknowledge what names it, or delete; nothing while a check or delete runs. A row menu's
@@ -96,8 +100,14 @@ export interface DeleteConfirmation {
   size: string | null;
   folder: string | null;
   uses: ModelUses;
+  /** What a model's delete removes, offers and keeps; absent for a preset and while it is read. */
+  plan?: DeletePlan | null;
+  /** Whether the offered files go too. */
+  includeOptional?: boolean;
   /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
   step: "checking" | "armed" | "acknowledged" | "deleting";
+  /** The box that offers the files that came with the model. */
+  onIncludeOptional?(include: boolean): void;
   /** Continue…: acknowledges what the delete breaks, on a model something names; it never deletes. */
   onAcknowledge(): void;
   /** The delete button: deletes one that breaks nothing, or one whose breaks are acknowledged. */
@@ -117,16 +127,17 @@ function folderOf(path: string): string {
 }
 
 /** The delete `state` waits on, as the server panel names it; null when none waits. */
-function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
+function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onIncludeOptional" | "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
   const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
   const uses = modelUses(state.uses);
   const row = rows.find((r) => r.id === key);
   if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, step };
-  if (row) return { key, kind: "model", name: row.model.name, size: gb(row.model.size_bytes), folder: folderOf(row.model.path), uses, step };
+  const { plan, includeOptional } = state;
+  if (row) return { key, kind: "model", name: row.model.name, size: gb(row.model.size_bytes), folder: folderOf(row.model.path), uses, plan, includeOptional, step };
   const partial = incomplete.find((m) => `model:${m.path}` === key);
-  return partial ? { key, kind: "partial", name: partial.name, size: gb(partial.size_bytes), folder: folderOf(partial.path), uses, step } : null;
+  return partial ? { key, kind: "partial", name: partial.name, size: gb(partial.size_bytes), folder: folderOf(partial.path), uses, plan, includeOptional, step } : null;
 }
 
 /** The items of a row's ⋯ menu, which a right-click on the row also opens. Check fit again is there
@@ -663,18 +674,20 @@ export function ModelList(props: {
         setConfirming({ ...NO_DELETE, armed: key });
         return;
       case "check_usage": {
-        // First click on a model: arm its confirmation, naming the setups that use it.
+        // First click on a model: arm its confirmation, naming the setups that use it and the
+        // files the delete removes, offers and keeps.
         const request = ++usageRequest.current;
         const revision = store.pathsRevision;
+        const path = key.slice("model:".length);
         setError(null);
         setConfirming({ ...NO_DELETE, checking: key });
         try {
-          const uses = await api.modelUsage(key.slice("model:".length));
+          const [uses, plan] = await Promise.all([api.modelUsage(path), api.deletePlan(path)]);
           if (request !== usageRequest.current || revision !== useAppStore.getState().pathsRevision || useAppStore.getState().pathsBusy) return;
-          setConfirming({ ...NO_DELETE, armed: key, uses });
+          setConfirming({ ...NO_DELETE, armed: key, uses, plan });
         } catch (e) {
           if (request === usageRequest.current) {
-            setError(`Could not check what uses this model. ${errorText(e, "Try Delete again.")}`);
+            setError(`Could not prepare the delete. ${errorText(e, "Try Delete again.")}`);
             setConfirming(NO_DELETE);
           }
         }
@@ -686,12 +699,14 @@ export function ModelList(props: {
   };
 
   const performDelete = async (key: string) => {
+    // The plan the user reviewed: the backend refuses it when the files changed since.
+    const { plan, includeOptional } = confirmingRef.current;
     setConfirming({ ...NO_DELETE, deleting: key });
     try {
       if (key.startsWith("setup:")) {
         await api.deletePreset(key.slice("setup:".length));
       } else {
-        await api.deleteModel(key.slice("model:".length));
+        await api.deleteModel(key.slice("model:".length), plan?.id ?? "", includeOptional);
       }
       onChanged();
     } catch (e) {
@@ -713,6 +728,11 @@ export function ModelList(props: {
   const confirmDelete = async (key: string) => {
     if (!useAppStore.getState().pathsBusy && deleteStep(confirmingRef.current, key) === "delete") await performDelete(key);
   };
+  /** The confirmation's box: whether the files that came with the model go too. */
+  const includeOptional = (key: string, include: boolean) => {
+    const state = confirmingRef.current;
+    if (state.armed === key && state.checking === null && state.deleting === null) setConfirming({ ...state, includeOptional: include });
+  };
 
   /** Delete from a row's menu: the row is selected first, as the server panel confirms it. */
   const requestDelete = (key: string) => {
@@ -721,8 +741,8 @@ export function ModelList(props: {
   };
 
   // The server panel's buttons act on the delete this list holds now.
-  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete });
-  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete };
+  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional });
+  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional };
   const onDeletion = useRef(props.onDeletion);
   onDeletion.current = props.onDeletion;
   const deletion = deleteConfirmation(confirming, rows, incomplete);
@@ -730,6 +750,7 @@ export function ModelList(props: {
   useEffect(() => {
     onDeletion.current?.(deletion && {
       ...deletion,
+      onIncludeOptional: (include) => actions.current.include(deletion.key, include),
       onAcknowledge: () => actions.current.acknowledge(deletion.key),
       onConfirmDelete: () => void actions.current.remove(deletion.key),
       onCancel: () => actions.current.cancel(),

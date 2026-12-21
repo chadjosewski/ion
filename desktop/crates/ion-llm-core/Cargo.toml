@@ -38,6 +38,7 @@ tracing-appender = "=0.2.5"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+sha1 = { version = "0.10", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -474,11 +474,15 @@ renderToStaticMarkup(createElement(Probe, {}));
 assert.equal(findElement(listTree, (el) => el.type === "h2")?.props.children, "Your models");
 assert.equal(findElement(listTree, (el) => el.props?.["aria-expanded"] !== undefined && el.props?.["aria-controls"] === "home-models-content"), undefined);
 const viewProps = listView(listTree);
-// A model that setups name: the menu's first click asks what names it; more menu clicks delete
-// nothing, as only the server panel's two confirmations do (src/row-menu.test.tsx renders them).
+// A model that setups name: the menu's first click asks what names it and what its delete
+// removes; more menu clicks delete nothing, as only the server panel's two confirmations do
+// (src/row-menu.test.tsx renders them).
 usage = ["Long context"];
+// The row menu's Delete does not wait for the checks it starts: let them answer first.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 await viewProps.onDelete("model:/m/a.gguf");
-assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
+await settle();
+assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }, { command: "delete_plan", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
 await viewProps.onDelete("model:/m/a.gguf");
 await viewProps.onDelete("model:/m/a.gguf");
 assert.deepEqual(ipc.splice(0), [], "the menu never skips the confirmations");
@@ -491,8 +495,9 @@ assert.equal(changed, 1, "Home reloads after a delete");
 // A model nothing names takes two clicks.
 usage = [];
 await viewProps.onDelete("model:/m/c.gguf");
+await settle();
 await viewProps.onDelete("model:/m/c.gguf");
-assert.deepEqual(ipc.splice(0).map((c) => c.command), ["model_usage", "delete_model"]);
+assert.deepEqual(ipc.splice(0).map((c) => c.command), ["model_usage", "delete_plan", "delete_model"]);
 assert.equal(changed, 2);
 // A setup's first click only arms the inline confirmation; the second deletes it.
 await viewProps.onDelete("setup:p1");

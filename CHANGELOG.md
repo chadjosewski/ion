@@ -6,6 +6,20 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Deleting a model removes only what the confirmation lists. It names the
+  files it deletes and the files it keeps, and offers, unticked, the small
+  files that came with the model but may have been changed since (an MLX
+  model's config and tokenizer files, or the README and license of a download
+  from before ion recorded what it fetched). A README or other file edited
+  after the download, the user's own files and subfolders, and other models'
+  files stay. Deleting an MLX model no longer removes its whole folder, and a
+  folder with a `config.json` but no `.safetensors` weights is no longer
+  listed as a model. When the files change between the confirmation and the
+  delete, ion deletes nothing and asks to review the delete again. A file
+  whose name ends in `.ion-llm-delete` is no longer replaced by a delete.
+
 ## [0.2.0] - 2026-12-20
 
 ### Changed

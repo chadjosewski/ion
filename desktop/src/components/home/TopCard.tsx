@@ -6,8 +6,10 @@ import {
   type ControlGroup,
   type CopyKeyStatus,
   type Decision,
+  type DeletePlan,
   type DecisionAction,
   type LaunchCheck,
+  type PlanFile,
   type ServerConfig,
   type ServerPhase,
   type SignInServer,
@@ -35,6 +37,7 @@ import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
+import { formatBytes } from "../../lib/format";
 import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
@@ -691,6 +694,50 @@ function DelayedDeleteButton({ label, onClick, cancel }: { label: string; onClic
   );
 }
 
+/** "1 file", "2 files". */
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** The first five names, then how many more: "a, b, c, d, e and 2 more". */
+function firstFive(names: string[]): string {
+  const shown = names.slice(0, 5).join(", ");
+  return names.length > 5 ? `${shown} and ${names.length - 5} more` : shown;
+}
+
+/** A plan's files as the confirmation names them: below the folder they all share, when they do. */
+function planNames(plan: DeletePlan): (files: PlanFile[]) => string[] {
+  const paths = [...plan.remove, ...plan.optional, ...plan.keep].map((f) => f.path);
+  const top = paths[0]?.split("/")[0] ?? "";
+  const shared = top !== "" && paths.every((p) => p.startsWith(`${top}/`));
+  return (files) => files.map((f) => (shared ? f.path.slice(top.length + 1) : f.path));
+}
+
+/** What a model's delete removes and keeps, as the confirmation says it. */
+function planText(plan: DeletePlan): string {
+  const names = planNames(plan);
+  const bytes = plan.remove.reduce((sum, f) => sum + f.bytes, 0);
+  const removed = names(plan.remove);
+  return [
+    `Deletes ${counted(removed.length, "file", "files")} (${formatBytes(bytes)})${removed.length > 0 ? `: ${firstFive(removed)}` : ""}.`,
+    plan.keep.length > 0 && `Keeps ${counted(plan.keep.length, "other file", "other files")} in this folder: ${firstFive(names(plan.keep))}.`,
+  ].filter(Boolean).join(" ");
+}
+
+/** The confirmation's box that also removes the files that came with the model, unticked until
+ *  the user ticks it; null when the plan offers none. */
+function optionalBox(d: DeleteConfirmation): ReactNode {
+  const offered = d.plan?.optional ?? [];
+  if (!d.plan || offered.length === 0) return null;
+  const names = planNames(d.plan)(offered);
+  return (
+    <label key="optional" title={names.join(", ")} className="flex min-w-0 max-w-xs items-center gap-1 text-zinc-300">
+      <input type="checkbox" checked={d.includeOptional ?? false} onChange={(e) => d.onIncludeOptional?.(e.currentTarget.checked)} className="shrink-0 accent-sky-500" />
+      <span className="truncate">{`Also remove ${counted(offered.length, "file", "files")} that came with this model: ${firstFive(names)}`}</span>
+    </label>
+  );
+}
+
 /** The confirmation of a delete the models pane asked for, on the notice slot's one line. A delete
  *  that breaks nothing asks once: the question, Cancel and Delete. One that breaks what names the
  *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
@@ -707,6 +754,9 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   }
   const question = d.kind === "preset" ? `Delete ${d.name}?`
     : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name} (${d.size}) from ${d.folder}?`;
+  // A model's delete says which files go and which stay, and offers the ones it may not take alone.
+  const files = d.plan ? ` ${planText(d.plan)}` : "";
+  const offer = optionalBox(d);
   const { presets, other, serving = [] } = d.uses;
   const breaks = presets.length + other.length;
   const others = other.join("; ");
@@ -721,7 +771,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
       text: `Stop the server before deleting ${d.name}: ${serving.join("; ")}.`, actions: cancel };
   }
   if (breaks === 0) {
-    return notice(question, <>{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
+    return notice(`${question}${files}`, <>{offer}{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
   }
   if (d.step === "armed") {
     const uses = [
@@ -729,14 +779,15 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
       othersText,
       `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
     ].filter(Boolean).join(" ");
-    return notice(`${question} ${uses}`, <>{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
+    return notice(`${question} ${uses}${files}`, <>{offer}{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
   }
   const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
   const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
   const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
   const stay = createRef<HTMLButtonElement>();
-  return notice(`Delete ${what} anyway? ${broken}`, (
+  return notice(`Delete ${what} anyway? ${broken}${files}`, (
     <>
+      {offer}
       <DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} />
       <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
     </>

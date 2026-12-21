@@ -137,6 +137,7 @@ pub fn run_with(extensions: Extensions) {
             ipc::models::list_models,
             ipc::models::delete_model,
             ipc::models::model_usage,
+            ipc::models::delete_plan,
             ipc::models::list_model_catalog,
             ipc::models::check_hf_auth,
             ipc::models::download_model,

@@ -12,11 +12,15 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
-use crate::error::is_file_in_use;
 use crate::events::{EventSink, IonEvent};
 use crate::paths::DataRoot;
 use crate::state::{AppState, ServerPhase, ServerState};
 use crate::{IonError, IonResult};
+
+mod delete_plan;
+use delete_plan::delete_listed_model;
+pub(crate) use delete_plan::is_delete_staging;
+pub use delete_plan::{DeletePlan, PlanFile};
 
 // ========================================================================
 // Types
@@ -605,6 +609,26 @@ fn file_len(path: &Path) -> Option<u64> {
         .map(|m| m.len())
 }
 
+/// An MLX model folder: a `config.json` and at least one finished
+/// `*.safetensors` file at its top level. A folder with a config.json alone
+/// (notes, a project) is no model.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX discovery uses it
+pub(crate) fn is_mlx_model_dir(dir: &Path) -> bool {
+    if !dir.join("config.json").is_file() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.to_ascii_lowercase().ends_with(".safetensors"))
+            && entry.path().is_file()
+    })
+}
+
 // ========================================================================
 // Basic model commands
 // ========================================================================
@@ -648,19 +672,33 @@ pub(crate) fn model_inventory(root: &DataRoot) -> IonResult<(PathBuf, Vec<ModelE
     Ok((dir, out))
 }
 
-pub async fn delete_model(state: AppState, path: String) -> IonResult<()> {
+/// Delete the model at `path` as the plan the user reviewed (`plan_id`, from
+/// `delete_plan`) says, the offered metadata too with `include_optional`.
+/// Refused when the plan computed now differs.
+pub async fn delete_model(
+    state: AppState,
+    path: String,
+    plan_id: String,
+    include_optional: bool,
+) -> IonResult<()> {
     let admission = state.path_change_lock.clone().lock_owned().await;
     let ion = state.server.lock().await.snapshot();
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
-        delete_model_sync(&root, &path, &ion)
+        delete_model_sync(&root, &path, &ion, &plan_id, include_optional)
     })
         .await
         .map_err(|_| IonError::internal("Model deletion stopped. Refresh the model list and check whether the model is still present.".into()))?
 }
 
-fn delete_model_sync(root: &DataRoot, path: &str, ion: &ServerState) -> IonResult<()> {
+fn delete_model_sync(
+    root: &DataRoot,
+    path: &str,
+    ion: &ServerState,
+    plan_id: &str,
+    include_optional: bool,
+) -> IonResult<()> {
     let _storage = crate::paths::storage_mutex()
         .lock()
         .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
@@ -672,7 +710,31 @@ fn delete_model_sync(root: &DataRoot, path: &str, ion: &ServerState) -> IonResul
     refuse_serving_model(path, ion, &running_model_processes(ion.pid))?;
     let dir = models_dir(root)?;
     let listed = ActiveEngine::discover_all(&dir)?;
-    delete_listed_model(&dir, path, &listed)
+    delete_listed_model(&dir, path, &listed, plan_id, include_optional)
+}
+
+/// What deleting the model at `path` removes, offers and keeps, for the
+/// delete confirmation to show; `delete_model` takes its `id`.
+pub async fn delete_plan(state: AppState, path: String) -> IonResult<DeletePlan> {
+    let admission = state.path_change_lock.clone().lock_owned().await;
+    let root = state.data_root.clone();
+    tokio::task::spawn_blocking(move || {
+        let _admission = admission;
+        delete_plan_sync(&root, &path)
+    })
+    .await
+    .map_err(|_| {
+        IonError::internal("Reading the model's files stopped. Try Delete again.".into())
+    })?
+}
+
+fn delete_plan_sync(root: &DataRoot, path: &str) -> IonResult<DeletePlan> {
+    let _storage = crate::paths::storage_mutex()
+        .lock()
+        .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
+    let dir = models_dir(root)?;
+    let listed = ActiveEngine::discover_all(&dir)?;
+    delete_plan::plan(&dir, path, &listed).map(|planned| planned.plan)
 }
 
 /// What uses the model at `path` now, for the delete confirm to name: ion's
@@ -846,52 +908,6 @@ fn same_model(a: &Path, b: &Path) -> bool {
     a.parent() == b.parent() && shard(&a).is_some() && shard(&a) == shard(&b)
 }
 
-/// Delete `path`, which must be exactly one of the `listed` models found under
-/// `models_dir`. A model directory (MLX) is removed whole. A GGUF loses only
-/// its own file, or every shard of its split set, with their partial
-/// downloads; the ion download folder it sat in goes too once nothing but
-/// metadata ion fetched is left there. A model a download is writing to is
-/// refused.
-pub(crate) fn delete_listed_model(
-    models_dir: &Path,
-    path: &str,
-    listed: &[ModelEntry],
-) -> IonResult<()> {
-    if !listed.iter().any(|m| m.path == path) {
-        return Err(IonError::not_found(format!(
-            "{path} is not a model in the models folder. Refresh the model list and try again."
-        )));
-    }
-    let (base, target) = resolve_inside(models_dir, Path::new(path))?;
-    fs::symlink_metadata(&target).map_err(|e| missing_model_or_io(&target, e))?;
-
-    // MLX models are directories; a symlinked one loses only the link.
-    if target.is_dir() {
-        fs::remove_dir_all(&target).map_err(|e| {
-            if is_file_in_use(&e) {
-                IonError::conflict(format!(
-                    "{} is in use. Close the app using it before deleting the model.",
-                    target.display()
-                ))
-            } else {
-                missing_model_or_io(&target, e)
-            }
-        })?;
-        return Ok(());
-    }
-
-    let files = model_files(&target)?;
-    if let Some(busy) = files.iter().find(|f| is_downloading(f)) {
-        return Err(IonError::conflict(format!(
-            "{} is still downloading. Let the download finish, then delete the model.",
-            busy.display()
-        )));
-    }
-    remove_all_or_nothing(&files, |from, to| fs::rename(from, to))?;
-    tidy_download_dir(&base, &target);
-    Ok(())
-}
-
 /// The canonical models dir and `target` resolved below it. Folder symlinks on
 /// the way are followed (~/models may itself link to another drive); the
 /// target's own name is kept, so a symlinked model is removed as a link. The
@@ -940,276 +956,6 @@ pub(crate) fn model_file_name(file_name: &str) -> (&str, bool) {
         Some(name) => (name, true),
         None => (file_name, false),
     }
-}
-
-/// The files of the GGUF model at `target` (its file or its `.part`): the
-/// file and its partial download, or every shard of its split set in the
-/// same folder (same base name and shard count), finished or partial, in
-/// shard order. A vision projector's partial download is listed on its own
-/// and is only itself: a finished projector beside it is no model entry and
-/// stays. Only files that exist are named.
-fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
-    else {
-        return Ok(vec![target.to_path_buf()]);
-    };
-    let (model, partial) = model_file_name(name);
-    if partial && is_projector(model) {
-        return Ok(vec![target.to_path_buf()]);
-    }
-    let Some(shard) = split_shard(model) else {
-        let file = dir.join(model);
-        let part = with_suffix(&file, ".part");
-        let mut files = Vec::new();
-        for path in [file, part] {
-            match fs::symlink_metadata(&path) {
-                Ok(_) => files.push(path),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(IonError::io(&path, e)),
-            }
-        }
-        return Ok(files);
-    };
-    let mut shards = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|e| IonError::io(dir, e))? {
-        let entry = entry.map_err(|e| IonError::io(dir, e))?;
-        let name = entry.file_name();
-        let Some((other, partial)) = name.to_str().map(model_file_name) else {
-            continue;
-        };
-        let index = split_shard(other)
-            .filter(|s| s.base == shard.base && s.total == shard.total)
-            .map(|s| s.index);
-        if let Some(index) = index {
-            let path = entry.path();
-            if !entry
-                .file_type()
-                .map_err(|e| IonError::io(&path, e))?
-                .is_dir()
-            {
-                shards.push((index, partial, path));
-            }
-        }
-    }
-    shards.sort();
-    Ok(shards.into_iter().map(|(_, _, path)| path).collect())
-}
-
-/// Remove every file in `files` or none of them. Each is first renamed to a
-/// `.ion-llm-delete` name beside it, which needs the same folder permissions as
-/// removing it. If a rename fails, restore already staged files and report
-/// any that need manual recovery.
-fn remove_all_or_nothing(
-    files: &[PathBuf],
-    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
-) -> IonResult<()> {
-    let mut staged: Vec<(&PathBuf, PathBuf)> = Vec::new();
-    for file in files {
-        let tmp = with_suffix(file, ".ion-llm-delete");
-        if let Err(e) = rename(file, &tmp) {
-            let mut stuck = Vec::new();
-            for (orig, tmp) in staged.iter().rev() {
-                if let Err(rollback) = rename(tmp, orig) {
-                    stuck.push(format!(
-                        "{} to {} ({rollback})",
-                        tmp.display(),
-                        orig.display()
-                    ));
-                }
-            }
-            if !stuck.is_empty() {
-                return Err(IonError::internal(format!(
-                    "Could not delete {}: {e}. Restore these staged files before deleting the model again: {}.",
-                    file.display(), stuck.join(", ")
-                )));
-            }
-            return Err(if is_file_in_use(&e) {
-                IonError::conflict(format!(
-                    "{} is in use. Nothing was deleted. Close the app using it and retry.",
-                    file.display()
-                ))
-            } else if e.kind() == io::ErrorKind::NotFound {
-                missing_model_or_io(file, e)
-            } else {
-                IonError::internal(format!(
-                    "Could not delete {}: {e}. Nothing was deleted. Check the folder and retry.",
-                    file.display()
-                ))
-            });
-        }
-        staged.push((file, tmp));
-    }
-
-    let mut failed = Vec::new();
-    for (_, tmp) in &staged {
-        if let Err(e) = fs::remove_file(tmp) {
-            failed.push(format!("{} ({e})", tmp.display()));
-        }
-    }
-    if !failed.is_empty() {
-        return Err(IonError::internal(format!(
-            "Deleted {} of {} files, but could not remove {}. Check access and remove the remaining files.",
-            files.len() - failed.len(),
-            files.len(),
-            failed.join(", ")
-        )));
-    }
-    Ok(())
-}
-
-/// What tidying an ion download folder may remove besides its manifest.
-#[derive(Debug)]
-enum Leftovers {
-    /// The files its manifest lists, by exact repo path, weights and their
-    /// `.part`s excepted.
-    Listed(Manifest),
-    /// No manifest (a download from before them): the files named exactly
-    /// as in PRE_MANIFEST_METADATA, at most METADATA_MAX_BYTES each.
-    PreManifest,
-    /// The manifest cannot be read: nothing.
-    Nothing,
-}
-
-impl Leftovers {
-    fn for_folder(repo_dir: &Path) -> Self {
-        match Manifest::load(repo_dir) {
-            Ok(Some(manifest)) => Leftovers::Listed(manifest),
-            Ok(None) => Leftovers::PreManifest,
-            Err(_) => Leftovers::Nothing,
-        }
-    }
-
-    /// Whether the file at `path` (`len` bytes) in `repo_dir` may go.
-    fn removes(&self, repo_dir: &Path, path: &Path, len: u64) -> bool {
-        let Some(rel) = repo_path(repo_dir, path) else {
-            return false;
-        };
-        match self {
-            Leftovers::Listed(manifest) => manifest.files.contains_key(&rel) && !is_weight(&rel),
-            Leftovers::PreManifest => {
-                len <= METADATA_MAX_BYTES && PRE_MANIFEST_METADATA.contains(&rel.as_str())
-            }
-            Leftovers::Nothing => false,
-        }
-    }
-}
-
-/// `path` below `repo_dir` as a repo path ("Q4_K_M/x.gguf").
-fn repo_path(repo_dir: &Path, path: &Path) -> Option<String> {
-    let parts = path
-        .strip_prefix(repo_dir)
-        .ok()?
-        .components()
-        .map(|c| match c {
-            Component::Normal(part) => part.to_str(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(parts.join("/"))
-}
-
-/// After a GGUF delete, tidy the ion download folder (`owner__name` directly
-/// under the models dir) the model sat in. When nothing is left there but
-/// files ion fetched with the weights (`Leftovers`) and its manifest, remove
-/// those files and the then-empty folders one by one, never recursively; the
-/// manifest goes last. Anything else (a weight, another file, a symlink, an
-/// entry that cannot be read, a file being downloaded) keeps the folder; then
-/// only the emptied quant subfolder the model sat in is removed.
-fn tidy_download_dir(base: &Path, removed: &Path) {
-    let Ok(rel) = removed.strip_prefix(base) else {
-        return;
-    };
-    let Some(Component::Normal(top)) = rel.components().next() else {
-        return;
-    };
-    let repo_dir = base.join(top);
-    if repo_dir == removed || !top.to_str().is_some_and(is_ion_repo_dir) {
-        return;
-    }
-    if !fs::symlink_metadata(&repo_dir).is_ok_and(|m| m.is_dir()) {
-        return;
-    }
-
-    let rule = Leftovers::for_folder(&repo_dir);
-    let mut files = Vec::new();
-    let mut dirs = Vec::new();
-    if collect_leftovers(
-        &repo_dir,
-        &repo_dir,
-        CLEANUP_DEPTH,
-        &rule,
-        &mut files,
-        &mut dirs,
-    ) {
-        for file in &files {
-            if fs::remove_file(file).is_err() {
-                return;
-            }
-        }
-        // Deepest first, so each folder is empty when its turn comes.
-        dirs.sort_by_key(|d| Reverse(d.components().count()));
-        for dir in &dirs {
-            if fs::remove_dir(dir).is_err() {
-                return;
-            }
-        }
-        for own in [MANIFEST_TMP, MANIFEST] {
-            match fs::remove_file(repo_dir.join(own)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return,
-                _ => {}
-            }
-        }
-        let _ = fs::remove_dir(&repo_dir);
-    } else if let Some(parent) = removed.parent() {
-        if parent != repo_dir && parent.starts_with(&repo_dir) {
-            // Succeeds only when the folder is empty.
-            let _ = fs::remove_dir(parent);
-        }
-    }
-}
-
-/// Collect what tidying `dir` (in `repo_dir`) would remove: the files `rule`
-/// allows and the folders (at most `depth` levels down) that hold them.
-/// False if anything else is there or an entry cannot be read. The manifest
-/// is left to the caller.
-fn collect_leftovers(
-    repo_dir: &Path,
-    dir: &Path,
-    depth: u32,
-    rule: &Leftovers,
-    files: &mut Vec<PathBuf>,
-    dirs: &mut Vec<PathBuf>,
-) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            return false;
-        };
-        let own =
-            dir == repo_dir && (entry.file_name() == MANIFEST || entry.file_name() == MANIFEST_TMP);
-        if meta.is_dir() {
-            if depth == 0 || !collect_leftovers(repo_dir, &path, depth - 1, rule, files, dirs) {
-                return false;
-            }
-            dirs.push(path);
-        } else if meta.is_file() && own {
-            continue;
-        } else if meta.is_file()
-            && rule.removes(repo_dir, &path, meta.len())
-            && !is_downloading(&path)
-        {
-            files.push(path);
-        } else {
-            return false;
-        }
-    }
-    true
 }
 
 pub fn list_model_catalog() -> Vec<CatalogEntry> {
@@ -2515,42 +2261,6 @@ mod tests {
     }
 
     #[test]
-    fn fr10_incomplete_model_deletion_rollback_requires_recovery() {
-        let dir = TempDir::new("delete-incomplete-rollback");
-        let first = dir.path().join("first.gguf");
-        let busy = dir.path().join("busy.gguf");
-        let staged = with_suffix(&first, ".ion-llm-delete");
-        write_file(&first, 1);
-        write_file(&busy, 1);
-        let error = remove_all_or_nothing(&[first.clone(), busy.clone()], |from, to| {
-            if from == busy {
-                return Err(io::Error::new(
-                    io::ErrorKind::ResourceBusy,
-                    "fixture sharing violation",
-                ));
-            }
-            if from == staged {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "fixture rollback access denied",
-                ));
-            }
-            fs::rename(from, to)
-        })
-        .unwrap_err();
-
-        assert!(staged.is_file());
-        assert!(!first.exists());
-        assert!(busy.is_file());
-        let payload = serde_json::to_value(&error).unwrap();
-        assert_eq!(payload["error"]["code"], "internal", "{payload}");
-        assert_eq!(payload["error"]["retryable"], false, "{payload}");
-        let message = error.detail();
-        assert!(message.contains(&*staged.to_string_lossy()), "{message}");
-        assert!(message.contains("fixture sharing violation"), "{message}");
-    }
-
-    #[test]
     fn configured_models_root_never_creates_or_falls_back() {
         let dir = TempDir::new("configured-root");
         let chosen = dir.path().join("chosen");
@@ -2940,37 +2650,6 @@ mod tests {
         assert!(is_imatrix("model.imatrix"));
         assert!(is_imatrix("imatrix_unsloth.dat"));
         assert!(!is_imatrix("readme.md"));
-    }
-
-    #[test]
-    fn a_folder_from_before_manifests_tidies_exact_names_only() {
-        let repo = Path::new("models").join("o__r");
-        let removes = |rel: &str| Leftovers::PreManifest.removes(&repo, &repo.join(rel), 100);
-        for name in PRE_MANIFEST_METADATA {
-            assert!(removes(name), "{name}");
-        }
-        for name in [
-            "README-notes.txt",
-            "README.md.bak",
-            "readme.md",
-            "README",
-            "LICENSE.mine",
-            "LICENSE.txt",
-            "LICENSES",
-            "Qwen2.5-Coder-14B-Instruct.imatrix",
-            "imatrix_unsloth.dat",
-            "configs.json",
-            "README.md.part",
-            "Q4_K_M/README.md",
-            "my-notes.txt",
-            "tokenizer.json",
-        ] {
-            assert!(!removes(name), "{name}");
-        }
-        let big = repo.join("README.md");
-        assert!(!Leftovers::PreManifest.removes(&repo, &big, METADATA_MAX_BYTES + 1));
-        // Outside the folder nothing is a leftover of it.
-        assert!(!Leftovers::PreManifest.removes(&repo, Path::new("README.md"), 1));
     }
 
     #[test]
@@ -4107,603 +3786,9 @@ mod tests {
             size_bytes: 1,
         })];
         let sneaky = models.join("../outside/victim.gguf");
-        assert!(delete_listed_model(&models, &sneaky.to_string_lossy(), &listed).is_err());
-        assert!(root.path().join("outside/victim.gguf").exists());
-    }
-
-    /// A manifest listing `paths`.
-    fn listing(paths: &[&str]) -> Manifest {
-        Manifest {
-            files: paths
-                .iter()
-                .map(|p| (p.to_string(), format!("oid-of-{p}")))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn leftover_rules_for_tidying() {
-        let dir = TempDir::new("leftovers");
-        let repo = dir.path().join("o__r");
-        write_file(&repo.join("README.md"), 100);
-        write_file(&repo.join("Q4_K_M/params"), 10);
-        // The files and folders tidying would remove, or None to keep it all.
-        let collect = |rule: &Leftovers| {
-            let (mut files, mut dirs) = (Vec::new(), Vec::new());
-            collect_leftovers(&repo, &repo, CLEANUP_DEPTH, rule, &mut files, &mut dirs)
-                .then_some((files.len(), dirs))
-        };
-        let quant_dir = vec![repo.join("Q4_K_M")];
-        // Without a manifest only top-level names count: Q4_K_M/params stays.
-        assert_eq!(collect(&Leftovers::PreManifest), None);
-        assert_eq!(collect(&Leftovers::Nothing), None);
-        // With a manifest, exactly the files it lists may go, weights never.
-        let listed = Leftovers::Listed(listing(&["README.md", "Q4_K_M/params"]));
-        assert_eq!(collect(&listed), Some((2, quant_dir.clone())));
-        assert_eq!(collect(&Leftovers::Listed(listing(&["README.md"]))), None);
-        write_file(&repo.join("x.gguf.part"), 1);
-        let with_weight =
-            Leftovers::Listed(listing(&["README.md", "Q4_K_M/params", "x.gguf.part"]));
-        assert_eq!(collect(&with_weight), None);
-        fs::remove_file(repo.join("x.gguf.part")).unwrap();
-        // ion's own manifest files never keep the folder, and are left out.
-        write_file(&repo.join(MANIFEST), 2);
-        write_file(&repo.join(MANIFEST_TMP), 2);
-        assert_eq!(collect(&listed), Some((2, quant_dir.clone())));
-        fs::remove_file(repo.join("Q4_K_M/params")).unwrap();
-        assert_eq!(collect(&Leftovers::PreManifest), Some((1, quant_dir)));
-        // Too deep counts as "keep", even for a file the manifest lists.
-        write_file(&repo.join("a/b/c/d/e/f.md"), 1);
-        assert_eq!(
-            collect(&Leftovers::Listed(listing(&[
-                "README.md",
-                "a/b/c/d/e/f.md"
-            ]))),
-            None
+        assert!(
+            delete_listed_model(&models, &sneaky.to_string_lossy(), &listed, "", false).is_err()
         );
-    }
-
-    /// GGUF deletes run discovery for real, so they need the llama.cpp engine.
-    #[cfg(not(target_os = "macos"))]
-    mod gguf_delete {
-        use super::super::test_dirs::{write_file, TempDir};
-        use super::super::*;
-        use super::listing;
-
-        /// Delete as Home's model list does: with the path string discovery
-        /// listed (paths built here may use other separators on Windows).
-        fn delete(models: &Path, path: &Path) -> IonResult<()> {
-            let listed = ActiveEngine::discover_all(models)?;
-            let as_listed = listed
-                .iter()
-                .find(|m| Path::new(&m.path) == path)
-                .map_or_else(|| path.to_string_lossy().into_owned(), |m| m.path.clone());
-            delete_listed_model(models, &as_listed, &listed)
-        }
-
-        #[test]
-        fn deleting_a_gguf_keeps_other_files_in_a_foreign_folder() {
-            let dir = TempDir::new("foreign");
-            let models = dir.path().join("models");
-            let flux = models.join("flux");
-            write_file(&flux.join("flux1-dev-Q8_0.gguf"), 4);
-            write_file(&flux.join("ae.safetensors"), 4);
-            write_file(&flux.join("notes.txt"), 4);
-            delete(&models, &flux.join("flux1-dev-Q8_0.gguf")).unwrap();
-            assert!(!flux.join("flux1-dev-Q8_0.gguf").exists());
-            assert!(flux.join("ae.safetensors").exists());
-            assert!(flux.join("notes.txt").exists());
-        }
-
-        #[test]
-        fn ion_folder_goes_once_only_metadata_is_left() {
-            let dir = TempDir::new("tidy");
-            let models = dir.path().join("models");
-            let repo = models.join("unsloth__Qwen3-30B-A3B-GGUF");
-            for name in PRE_MANIFEST_METADATA {
-                write_file(&repo.join(name), 10);
-            }
-            write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
-            write_file(&repo.join("Qwen3-30B-A3B-Q8_0.gguf"), 8);
-            // An imatrix file is no metadata name ion knows: it keeps the folder.
-            write_file(&repo.join("Qwen3-30B-A3B.imatrix"), 10);
-            delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
-            delete(&models, &repo.join("Qwen3-30B-A3B-Q8_0.gguf")).unwrap();
-            assert!(repo.join("Qwen3-30B-A3B.imatrix").exists());
-            assert!(repo.join("README.md").exists());
-
-            fs::remove_file(repo.join("Qwen3-30B-A3B.imatrix")).unwrap();
-            write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
-            delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
-            assert!(!repo.exists());
-            assert!(models.exists());
-        }
-
-        /// Names that only start like Hugging Face metadata are the user's,
-        /// with a manifest and without one.
-        #[test]
-        fn files_named_like_metadata_survive_the_tidy() {
-            for manifest in [false, true] {
-                let dir = TempDir::new("lookalike");
-                let models = dir.path().join("models");
-                let repo = models.join("unsloth__Qwen3-30B-A3B-GGUF");
-                write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 8);
-                write_file(&repo.join("README.md"), 10);
-                write_file(&repo.join("LICENSE"), 10);
-                write_file(&repo.join("README-notes.txt"), 10);
-                write_file(&repo.join("LICENSE.mine"), 10);
-                if manifest {
-                    listing(&["Qwen3-30B-A3B-Q4_K_M.gguf", "README.md", "LICENSE"])
-                        .save(&repo)
-                        .unwrap();
-                }
-                delete(&models, &repo.join("Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
-                assert!(!repo.join("Qwen3-30B-A3B-Q4_K_M.gguf").exists());
-                for f in ["README-notes.txt", "LICENSE.mine", "README.md", "LICENSE"] {
-                    assert!(repo.join(f).exists(), "{f}, manifest: {manifest}");
-                }
-            }
-        }
-
-        #[test]
-        fn ion_folder_stays_while_it_holds_other_data() {
-            let dir = TempDir::new("keep");
-            let models = dir.path().join("models");
-            let repo = models.join("bartowski__Llama-3.3-70B-Instruct-GGUF");
-            write_file(&repo.join("README.md"), 10);
-            write_file(&repo.join("Llama-3.3-70B-Instruct-Q4_K_M.gguf"), 8);
-            write_file(&repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf"), 8);
-            let big = repo.join("tokenizer.json");
-            fs::File::create(&big)
-                .unwrap()
-                .set_len(METADATA_MAX_BYTES + 1)
-                .unwrap();
-            delete(&models, &repo.join("Llama-3.3-70B-Instruct-Q4_K_M.gguf")).unwrap();
-            assert!(repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf").exists());
-            assert!(repo.join("README.md").exists());
-
-            delete(&models, &repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf")).unwrap();
-            assert!(big.exists(), "a large leftover keeps the folder");
-            assert!(repo.join("README.md").exists());
-        }
-
-        #[test]
-        fn split_delete_removes_exactly_its_own_shards() {
-            let dir = TempDir::new("split");
-            let models = dir.path().join("models");
-            let repo = models.join("unsloth__Qwen3-235B-A22B-GGUF");
-            let quant = repo.join("Q4_K_M");
-            for i in 1..=3 {
-                write_file(
-                    &quant.join(format!("Qwen3-235B-Q4_K_M-0000{i}-of-00003.gguf")),
-                    4,
-                );
-            }
-            // Same base with another shard count, and another set beside it.
-            write_file(&quant.join("Qwen3-235B-Q4_K_M-00001-of-00002.gguf"), 4);
-            write_file(&quant.join("Other-00001-of-00001.gguf"), 4);
-            write_file(&repo.join("README.md"), 10);
-
-            delete(
-                &models,
-                &quant.join("Qwen3-235B-Q4_K_M-00001-of-00003.gguf"),
-            )
-            .unwrap();
-            let mut left: Vec<String> = fs::read_dir(&quant)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            left.sort();
-            assert_eq!(
-                left,
-                [
-                    "Other-00001-of-00001.gguf",
-                    "Qwen3-235B-Q4_K_M-00001-of-00002.gguf"
-                ]
-            );
-            assert!(repo.join("README.md").exists());
-        }
-
-        #[test]
-        fn nested_split_delete_tidies_the_quant_folder_and_repo() {
-            let dir = TempDir::new("nested");
-            let models = dir.path().join("models");
-            let repo = models.join("unsloth__GLM-4.5-Air-GGUF");
-            let quant = repo.join("Q4_K_M");
-            write_file(&quant.join("GLM-4.5-Air-Q4_K_M-00001-of-00002.gguf"), 4);
-            write_file(&quant.join("GLM-4.5-Air-Q4_K_M-00002-of-00002.gguf"), 4);
-            write_file(&repo.join("README.md"), 10);
-            write_file(&repo.join(".gitattributes"), 10);
-            delete(
-                &models,
-                &quant.join("GLM-4.5-Air-Q4_K_M-00001-of-00002.gguf"),
-            )
-            .unwrap();
-            assert!(!repo.exists());
-        }
-
-        #[test]
-        fn emptied_quant_folder_goes_even_when_the_repo_stays() {
-            let dir = TempDir::new("quantdir");
-            let models = dir.path().join("models");
-            let repo = models.join("unsloth__GLM-4.5-Air-GGUF");
-            write_file(
-                &repo.join("Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00001.gguf"),
-                4,
-            );
-            write_file(&repo.join("Q8_0/GLM-4.5-Air-Q8_0-00001-of-00001.gguf"), 4);
-            delete(
-                &models,
-                &repo.join("Q4_K_M/GLM-4.5-Air-Q4_K_M-00001-of-00001.gguf"),
-            )
-            .unwrap();
-            assert!(!repo.join("Q4_K_M").exists());
-            assert!(repo
-                .join("Q8_0/GLM-4.5-Air-Q8_0-00001-of-00001.gguf")
-                .exists());
-        }
-
-        #[test]
-        fn incomplete_sets_are_listed_and_deletable() {
-            let dir = TempDir::new("incomplete");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("M-00002-of-00003.gguf"), 4);
-            let listed = ActiveEngine::discover_all(&models).unwrap();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(
-                listed[0].incomplete.as_deref(),
-                Some("missing shards 1, 3 of 3")
-            );
-            delete(&models, &repo.join("M-00002-of-00003.gguf")).unwrap();
-            assert!(!repo.exists());
-        }
-
-        #[test]
-        fn a_shard_that_cannot_be_deleted_rolls_the_others_back() {
-            let dir = TempDir::new("rollback");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("M-00001-of-00002.gguf"), 4);
-            write_file(&repo.join("M-00002-of-00002.gguf"), 4);
-            // A folder in the way of the second shard's staging name.
-            write_file(&repo.join("M-00002-of-00002.gguf.ion-llm-delete/keep"), 1);
-            let err = delete(&models, &repo.join("M-00001-of-00002.gguf"))
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("M-00002-of-00002.gguf"), "{err}");
-            assert!(err.contains("Nothing was deleted"), "{err}");
-            assert!(repo.join("M-00001-of-00002.gguf").exists());
-            assert!(repo.join("M-00002-of-00002.gguf").exists());
-            assert!(!repo.join("M-00001-of-00002.gguf.ion-llm-delete").exists());
-        }
-
-        /// The verifier's case: an ion folder from before manifests, with the
-        /// user's own files in it.
-        #[test]
-        fn an_ion_folder_with_the_users_files_keeps_them_all() {
-            let dir = TempDir::new("userfiles");
-            let models = dir.path().join("models");
-            let repo = models.join("bartowski__Llama-3.3-70B-Instruct-GGUF");
-            write_file(&repo.join("Llama-3.3-70B-Instruct-Q4_K_M.gguf"), 8);
-            write_file(&repo.join("README.md"), 10);
-            let user = [
-                "my-notes.txt",
-                "my-chat-template.jinja",
-                "photos/cat.png",
-                "adapter.onnx",
-            ];
-            for f in user {
-                write_file(&repo.join(f), 100);
-            }
-            delete(&models, &repo.join("Llama-3.3-70B-Instruct-Q4_K_M.gguf")).unwrap();
-            for f in user.iter().chain(&["README.md"]) {
-                assert!(repo.join(f).exists(), "{f}");
-            }
-
-            // Its manifest does not list them either.
-            write_file(&repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf"), 8);
-            listing(&["README.md", "Llama-3.3-70B-Instruct-Q8_0.gguf"])
-                .save(&repo)
-                .unwrap();
-            delete(&models, &repo.join("Llama-3.3-70B-Instruct-Q8_0.gguf")).unwrap();
-            for f in user.iter().chain(&["README.md", MANIFEST]) {
-                assert!(repo.join(f).exists(), "{f}");
-            }
-        }
-
-        #[test]
-        fn a_manifest_lets_the_folder_go_with_exactly_its_files() {
-            let dir = TempDir::new("listed");
-            let models = dir.path().join("models");
-            let repo = models.join("unsloth__Qwen3-30B-A3B-GGUF");
-            let files = [
-                "Q4_K_M/Qwen3-30B-A3B-Q4_K_M.gguf",
-                "README.md",
-                "chat_template.jinja",
-                "params",
-            ];
-            for f in files {
-                write_file(&repo.join(f), 8);
-            }
-            listing(&files).save(&repo).unwrap();
-            delete(&models, &repo.join("Q4_K_M/Qwen3-30B-A3B-Q4_K_M.gguf")).unwrap();
-            assert!(!repo.exists());
-            assert!(models.exists());
-        }
-
-        #[test]
-        fn an_unreadable_manifest_keeps_the_folder() {
-            let dir = TempDir::new("badmanifest");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("m.gguf"), 4);
-            write_file(&repo.join("README.md"), 4);
-            fs::write(repo.join(MANIFEST), "{").unwrap();
-            delete(&models, &repo.join("m.gguf")).unwrap();
-            assert!(repo.join("README.md").exists());
-        }
-
-        /// The verifier's second case: an incomplete split set whose missing
-        /// shard is a partial download.
-        #[test]
-        fn deleting_a_split_set_takes_its_partial_shards_along() {
-            let dir = TempDir::new("partshards");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("M-00001-of-00002.gguf"), 4);
-            write_file(&repo.join("M-00002-of-00002.gguf.part"), 2);
-            write_file(&repo.join("README.md"), 4);
-            let listed = ActiveEngine::discover_all(&models).unwrap();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(
-                listed[0].incomplete.as_deref(),
-                Some("missing shard 2 of 2")
-            );
-            assert_eq!(listed[0].size_bytes, 6);
-            delete(&models, &repo.join("M-00001-of-00002.gguf")).unwrap();
-            assert!(!repo.exists());
-
-            // Another set's partial download is not this set's.
-            write_file(&repo.join("M-00001-of-00002.gguf"), 4);
-            write_file(&repo.join("M-00002-of-00003.gguf.part"), 2);
-            delete(&models, &repo.join("M-00001-of-00002.gguf")).unwrap();
-            assert!(repo.join("M-00002-of-00003.gguf.part").exists());
-        }
-
-        #[test]
-        fn a_set_of_partial_shards_only_is_listed_and_deletable() {
-            let dir = TempDir::new("allparts");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("M-00001-of-00002.gguf.part"), 3);
-            let listed = ActiveEngine::discover_all(&models).unwrap();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(
-                listed[0].incomplete.as_deref(),
-                Some("missing shards 1-2 of 2")
-            );
-            assert!(listed[0].path.ends_with("M-00001-of-00002.gguf.part"));
-            delete(&models, Path::new(&listed[0].path)).unwrap();
-            assert!(!repo.exists());
-        }
-
-        #[test]
-        fn a_cut_off_download_is_listed_and_deletable() {
-            let dir = TempDir::new("cutoff");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("X-Q4_K_M.gguf.part"), 4);
-            write_file(&repo.join("README.md"), 4);
-            let listed = ActiveEngine::discover_all(&models).unwrap();
-            assert_eq!(listed.len(), 1);
-            let entry = &listed[0];
-            assert_eq!(
-                (
-                    entry.name.as_str(),
-                    entry.incomplete.as_deref(),
-                    entry.downloading
-                ),
-                ("X-Q4_K_M", Some("download cut off"), false)
-            );
-            delete(&models, Path::new(&entry.path)).unwrap();
-            assert!(!repo.exists());
-
-            // Beside its finished file it is not a model of its own, and goes
-            // with that file.
-            write_file(&repo.join("Y.gguf"), 4);
-            write_file(&repo.join("Y.gguf.part"), 2);
-            let listed = ActiveEngine::discover_all(&models).unwrap();
-            assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].incomplete, None);
-            delete(&models, &repo.join("Y.gguf")).unwrap();
-            assert!(!repo.exists());
-        }
-
-        #[test]
-        fn a_projectors_partial_download_is_listed_and_deleted_alone() {
-            let dir = TempDir::new("projector");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            write_file(&repo.join("M-Q4_K_M.gguf"), 8);
-            write_file(&repo.join("mmproj-M-f16.gguf"), 4);
-            write_file(&repo.join("mmproj-M-f16.gguf.part"), 2);
-            let f32_part = repo.join("mmproj-M-f32.gguf.part");
-            write_file(&f32_part, 3);
-            let writing = Writing::new(&f32_part);
-
-            let mut incomplete: Vec<(String, u64, Option<String>, bool)> =
-                ActiveEngine::discover_all(&models)
-                    .unwrap()
-                    .into_iter()
-                    .filter(|m| m.incomplete.is_some())
-                    .map(|m| {
-                        (
-                            m.model.name,
-                            m.model.size_bytes,
-                            m.incomplete,
-                            m.downloading,
-                        )
-                    })
-                    .collect();
-            incomplete.sort();
-            assert_eq!(
-                incomplete,
-                [
-                    (
-                        "mmproj-M-f16".into(),
-                        2,
-                        Some("vision projector, download cut off".into()),
-                        false
-                    ),
-                    (
-                        "mmproj-M-f32".into(),
-                        3,
-                        Some("vision projector, still downloading".into()),
-                        true
-                    ),
-                ]
-            );
-
-            // Its finished projector is no model entry, so it stays.
-            delete(&models, &repo.join("mmproj-M-f16.gguf.part")).unwrap();
-            assert!(!repo.join("mmproj-M-f16.gguf.part").exists());
-            assert!(repo.join("mmproj-M-f16.gguf").exists());
-            assert!(delete(&models, &repo.join("mmproj-M-f16.gguf")).is_err());
-
-            // One a download is writing is refused, as for any model.
-            let err = delete(&models, &f32_part).unwrap_err().to_string();
-            assert!(err.contains("still downloading"), "{err}");
-            drop(writing);
-            delete(&models, &f32_part).unwrap();
-            assert!(!f32_part.exists());
-            assert!(repo.join("M-Q4_K_M.gguf").exists());
-        }
-
-        #[test]
-        fn a_file_being_downloaded_is_shown_and_not_deleted() {
-            let dir = TempDir::new("inflight");
-            let models = dir.path().join("models");
-            let repo = models.join("o__r");
-            let part = repo.join("Z.gguf.part");
-            write_file(&part, 4);
-            let writing = Writing::new(&part);
-            let listed = ActiveEngine::discover_all(&models).unwrap();
-            assert_eq!(
-                (listed[0].incomplete.as_deref(), listed[0].downloading),
-                (Some("still downloading"), true)
-            );
-            let err = delete(&models, &part).unwrap_err().to_string();
-            assert!(err.contains("still downloading"), "{err}");
-            assert!(part.exists());
-            drop(writing);
-            assert!(!ActiveEngine::discover_all(&models).unwrap()[0].downloading);
-            delete(&models, &part).unwrap();
-            assert!(!part.exists());
-        }
-
-        #[test]
-        fn unknown_paths_are_refused() {
-            let dir = TempDir::new("unlisted");
-            let models = dir.path().join("models");
-            write_file(&models.join("o__r/m.gguf"), 4);
-            write_file(&models.join("o__r/README.md"), 4);
-            assert!(delete(&models, &models.join("o__r/README.md")).is_err());
-            assert!(delete(&models, &models.join("o__r")).is_err());
-            assert!(delete(&models, &models).is_err());
-            assert!(models.join("o__r/README.md").exists());
-        }
-
-        #[cfg(unix)]
-        mod unix {
-            use super::super::super::test_dirs::{write_file, TempDir};
-            use super::super::super::*;
-            use super::delete;
-            use std::os::unix::fs::{symlink, PermissionsExt};
-
-            fn running_as_root() -> bool {
-                extern "C" {
-                    fn geteuid() -> u32;
-                }
-                unsafe { geteuid() == 0 }
-            }
-
-            fn chmod(path: &Path, mode: u32) {
-                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-            }
-
-            #[test]
-            fn deletes_work_through_a_symlinked_models_dir() {
-                let dir = TempDir::new("symlinked");
-                let data = dir.path().join("data/Linux-AMD/models");
-                let repo = data.join("unsloth__Qwen3-30B-A3B-GGUF");
-                write_file(&repo.join("Qwen3-30B-A3B-Q4_K_M.gguf"), 4);
-                write_file(&repo.join("README.md"), 4);
-                write_file(&dir.path().join("data/Linux-AMD/secret.gguf"), 4);
-                let home = dir.path().join("home");
-                fs::create_dir_all(&home).unwrap();
-                let models = home.join("models");
-                symlink(&data, &models).unwrap();
-
-                // `..` resolves after the link: models/.. is data/Linux-AMD, outside.
-                let escape = models.join("../secret.gguf");
-                assert!(resolve_inside(&models, &escape).is_err());
-
-                let linked = models.join("unsloth__Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M.gguf");
-                delete(&models, &linked).unwrap();
-                assert!(!repo.exists());
-                assert!(data.exists());
-                assert!(dir.path().join("data/Linux-AMD/secret.gguf").exists());
-            }
-
-            #[test]
-            fn a_symlinked_model_loses_only_its_link() {
-                let dir = TempDir::new("linkfile");
-                let models = dir.path().join("models");
-                let real = dir.path().join("elsewhere/real.gguf");
-                write_file(&real, 4);
-                fs::create_dir_all(&models).unwrap();
-                symlink(&real, models.join("link.gguf")).unwrap();
-                delete(&models, &models.join("link.gguf")).unwrap();
-                assert!(fs::symlink_metadata(models.join("link.gguf")).is_err());
-                assert!(real.exists());
-            }
-
-            #[test]
-            fn an_unreadable_subfolder_keeps_the_ion_folder() {
-                if running_as_root() {
-                    return;
-                }
-                let dir = TempDir::new("unreadable");
-                let models = dir.path().join("models");
-                let repo = models.join("o__r");
-                write_file(&repo.join("m.gguf"), 4);
-                write_file(&repo.join("locked/x.md"), 4);
-                chmod(&repo.join("locked"), 0o000);
-                let result = delete(&models, &repo.join("m.gguf"));
-                chmod(&repo.join("locked"), 0o755);
-                result.unwrap();
-                assert!(repo.join("locked/x.md").exists());
-            }
-
-            #[test]
-            fn a_failed_split_delete_deletes_nothing() {
-                if running_as_root() {
-                    return;
-                }
-                let dir = TempDir::new("readonly");
-                let models = dir.path().join("models");
-                let repo = models.join("o__r");
-                write_file(&repo.join("M-00001-of-00002.gguf"), 4);
-                write_file(&repo.join("M-00002-of-00002.gguf"), 4);
-                chmod(&repo, 0o555);
-                let result = delete(&models, &repo.join("M-00001-of-00002.gguf"));
-                chmod(&repo, 0o755);
-                let err = result.unwrap_err().to_string();
-                assert!(err.contains("Nothing was deleted"), "{err}");
-                assert!(repo.join("M-00001-of-00002.gguf").exists());
-                assert!(repo.join("M-00002-of-00002.gguf").exists());
-            }
-        }
+        assert!(root.path().join("outside/victim.gguf").exists());
     }
 }
