@@ -358,18 +358,27 @@ async fn without_a_listed_hash_only_a_part_ion_stopped_itself_resumes() {
     assert_eq!(read(&home, MODEL), weights);
 }
 
-/// Cancel a running download of `home` once `name` has `len` bytes.
-async fn cancel_at(home: &Home, hub: &Hub, name: &str, len: u64) {
+/// Cancel a running download of `home` once `name` has `len` bytes, after a
+/// call of `look`.
+pub(super) async fn cancel_at(
+    home: &Home,
+    env: &Env<'_>,
+    quant: Option<&str>,
+    name: &str,
+    len: u64,
+    look: impl FnOnce(),
+) {
     let cancel = Arc::new(AtomicBool::new(false));
     let path = home.target().join(name);
-    let (sink, env) = (RecordingSink::default(), home.env(hub));
+    let sink = RecordingSink::default();
     let stop = async {
         while fs::metadata(&path).map_or(0, |meta| meta.len()) < len {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        look();
         cancel.store(true, Ordering::Release);
     };
-    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel);
+    let run = do_download(env, &sink, REPO, quant, false, None, &cancel);
     let both = async { tokio::join!(run, stop) };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(20), both)
         .await
@@ -386,7 +395,8 @@ async fn a_cancel_after_the_last_byte_does_not_vouch_for_the_file() {
     home.download(&hub, &sink).await.unwrap();
     put_stored(&hub, MODEL, &new);
     hub.fault(MODEL, Fault::FlipAndHold(30_000));
-    cancel_at(&home, &hub, &format!("{MODEL}.part"), 60_000).await;
+    let part = format!("{MODEL}.part");
+    cancel_at(&home, &home.env(&hub), Some("Q4_K_M"), &part, 60_000, || ()).await;
     hub.fault(MODEL, None);
     hub.take_fetched();
     let error = error_json(home.download(&hub, &sink).await.unwrap_err());
@@ -404,7 +414,8 @@ async fn a_cancelled_download_resumes_where_it_stopped() {
     let listing = serde_json::json!({ "oid": "o1", "xetHash": "x" });
     hub.put_listed(MODEL, &weights, listing);
     hub.fault(MODEL, Fault::Stall(20_000));
-    cancel_at(&home, &hub, &format!("{MODEL}.part"), 20_000).await;
+    let part = format!("{MODEL}.part");
+    cancel_at(&home, &home.env(&hub), Some("Q4_K_M"), &part, 20_000, || ()).await;
     let sink = RecordingSink::default();
     hub.fault(MODEL, None);
     hub.take_fetched();

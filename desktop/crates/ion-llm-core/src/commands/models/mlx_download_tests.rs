@@ -532,6 +532,285 @@ async fn an_mlx_download_needs_known_sizes_and_room_before_it_writes() {
     assert!(!home.target().exists() && hub.take_fetched().is_empty());
 }
 
+/// The rows Home shows for the models folder of `home` on a Mac: the path
+/// below the model folder, the state, whether it downloads, and the size.
+fn rows(home: &Home) -> Vec<(String, Option<String>, bool, u64)> {
+    let entries = mlx_folder::mlx_entries(&home.dir.path().join("models")).unwrap();
+    let row = |entry: ModelEntry| {
+        assert_eq!(entry.name, "owner__repo");
+        let path = Path::new(&entry.path).strip_prefix(home.target()).unwrap();
+        let path = path.to_string_lossy().replace('\\', "/");
+        let size = entry.size_bytes;
+        (path, entry.incomplete, entry.downloading, size)
+    };
+    entries.into_iter().map(row).collect()
+}
+
+fn state(text: &str) -> Option<String> {
+    Some(text.into())
+}
+
+/// The bytes of the files whose names `wanted` accepts.
+fn bytes(home: &Home, wanted: impl Fn(&str) -> bool) -> u64 {
+    let files = tree(home).into_iter().filter(|(name, _)| wanted(name));
+    files
+        .map(|(_, content)| content.unwrap_or_default().len() as u64)
+        .sum()
+}
+
+/// Cancel an MLX download at its first weight, and return the rows then.
+async fn cancelled_at_the_weights(hub: &Hub, home: &Home) -> Vec<(String, Option<String>, bool)> {
+    let first = weights(2)[0].clone();
+    hub.fault(&first, Fault::Stall(10_000));
+    let env = Env {
+        whole_folder: true,
+        ..home.env(hub)
+    };
+    let part = format!("{first}.part");
+    let mut seen = Vec::new();
+    cancel_at(home, &env, None, &part, 10_000, || seen = rows(home)).await;
+    hub.fault(&first, None);
+    seen.into_iter()
+        .map(|(path, text, busy, _)| (path, text, busy))
+        .collect()
+}
+
+#[tokio::test]
+async fn rows_tell_what_can_be_started_from_what_is_unfinished() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-rows"));
+    put_model(&hub, 2, 1);
+    let seen = cancelled_at_the_weights(&hub, &home).await;
+    assert_eq!(seen, [(String::new(), state("still downloading"), true)]);
+    let all = bytes(&home, |_| true);
+    let cut_off = (String::new(), state("download cut off"), false, all);
+    assert_eq!(rows(&home), [cut_off]);
+
+    download(&hub, &home).await;
+    let ready = (String::new(), None, false, bytes(&home, |_| true));
+    assert_eq!(rows(&home), [ready]);
+
+    put_model(&hub, 2, 11);
+    let first = "README.md.part".to_string();
+    let text = "update still downloading; the installed version still works";
+    let seen = cancelled_at_the_weights(&hub, &home).await;
+    assert_eq!(
+        seen,
+        [
+            (String::new(), None, true),
+            (first.clone(), state(text), true)
+        ]
+    );
+    let is_part = |name: &str| name.ends_with(".part");
+    let text = "update cut off; the installed version still works";
+    let update = (first, state(text), false, bytes(&home, is_part));
+    let ready = (
+        String::new(),
+        None,
+        false,
+        bytes(&home, |name| !is_part(name)),
+    );
+    assert_eq!(rows(&home), [ready, update]);
+
+    // A delete's staging folder is no model, whatever it holds.
+    let staging = home.dir.path().join("models/.ion-llm-delete-1-0");
+    fs::create_dir(&staging).unwrap();
+    for name in ["config.json", "model.safetensors"] {
+        fs::write(staging.join(name), b"x").unwrap();
+    }
+    assert_eq!(rows(&home).len(), 2);
+    fs::remove_dir_all(&staging).unwrap();
+
+    // Of a linked folder only the link can be deleted.
+    let elsewhere = home.dir.path().join("elsewhere");
+    fs::rename(home.target(), &elsewhere).unwrap();
+    let link = home.dir.path().join("models").join("owner__repo");
+    delete_plan::tests::link_folder(&elsewhere, &link);
+    let linked = rows(&home);
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].1, None);
+}
+
+/// The plan Home would show for the row at `path` below the model folder.
+fn plan_row(home: &Home, path: &str) -> IonResult<DeletePlan> {
+    let models = home.dir.path().join("models");
+    let listed = mlx_folder::mlx_entries(&models).unwrap();
+    let at = |entry: &&ModelEntry| Path::new(&entry.path) == home.target().join(path);
+    let row = listed.iter().find(at).unwrap();
+    delete_plan::plan(&models, &row.path, &listed).map(|planned| planned.plan)
+}
+
+fn delete_row(home: &Home, path: &str, include_optional: bool) -> DeletePlan {
+    let plan = plan_row(home, path).unwrap();
+    let models = home.dir.path().join("models");
+    let listed = mlx_folder::mlx_entries(&models).unwrap();
+    delete_listed_model(&models, &plan.model, &listed, &plan.id, include_optional).unwrap();
+    plan
+}
+
+/// The planned paths below the model folder.
+fn planned(files: &[PlanFile]) -> Vec<&str> {
+    let paths = files
+        .iter()
+        .map(|file| file.path.strip_prefix("owner__repo/"));
+    paths.collect::<Option<_>>().unwrap()
+}
+
+#[tokio::test]
+async fn deleting_an_unfinished_update_leaves_the_installed_model() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-drop-update"));
+    put_model(&hub, 2, 1);
+    hub.put("a/vocab.json", b"a 1");
+    download(&hub, &home).await;
+    fs::write(home.target().join("mine.part"), b"not ion's").unwrap();
+    let before = model(&home);
+    put_model(&hub, 2, 11);
+    hub.put("a/vocab.json", b"a 11");
+    hub.put("b/new.json", b"b 11");
+    hub.fault(&weights(2)[1], Fault::Cut(10_000));
+    fails(&hub, &home).await;
+
+    let writing = Writing::new(&home.target());
+    for path in ["", "README.md.part"] {
+        let error = plan_row(&home, path).unwrap_err().detail();
+        assert!(error.contains("is still downloading"), "{error}");
+    }
+    drop(writing);
+    let plan = delete_row(&home, "README.md.part", false);
+    let part = |name: &String| format!("{name}.part");
+    let shards: Vec<String> = weights(2).iter().map(part).collect();
+    let parts = [
+        "README.md.part",
+        "a/vocab.json.part",
+        "b/new.json.part",
+        "config.json.part",
+        &shards[0],
+        &shards[1],
+    ];
+    assert_eq!(planned(&plan.remove), parts);
+    assert!(plan.optional.is_empty() && plan.keep.is_empty());
+    assert_eq!(model(&home), before);
+    assert_eq!(rows(&home).len(), 1);
+    // The update can still be made.
+    hub.fault(&weights(2)[1], None);
+    download(&hub, &home).await;
+    assert_eq!(read(&home, "a/vocab.json"), b"a 11");
+}
+
+#[tokio::test]
+async fn deleting_an_unfinished_first_download_leaves_no_folder() {
+    for cut in [&weights(2)[0], "a/vocab.json"] {
+        let (hub, home) = (Hub::start().await, Home::new("mlx-drop-first"));
+        put_model(&hub, 2, 1);
+        hub.put("a/vocab.json", b"a 1");
+        hub.fault(cut, Fault::Cut(2));
+        fails(&hub, &home).await;
+        assert!(exists(&home, &format!("{cut}.part")));
+        let plan = delete_row(&home, "", false);
+        assert!(plan.optional.is_empty() && plan.keep.is_empty(), "{cut}");
+        assert!(!home.target().exists(), "{cut}");
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_model_takes_what_ion_can_prove_and_keeps_the_rest() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-delete"));
+    put_model(&hub, 2, 1);
+    hub.put("a/vocab.json", b"a 1");
+    hub.put("a/other.json", b"a 1");
+    download(&hub, &home).await;
+    let mine: [(&str, &[u8]); 3] = [
+        ("config.json", b"my own configuration"),
+        ("model.safetensors.before-update", b"old weights"),
+        ("a/other.json", b"edited since"),
+    ];
+    installed(&home, &mine, None);
+    let plan = delete_row(&home, "", false);
+    let shards = weights(2);
+    assert_eq!(
+        planned(&plan.remove),
+        [
+            "README.md",
+            "a/vocab.json",
+            &shards[0],
+            &shards[1],
+            "tokenizer.json"
+        ]
+    );
+    assert_eq!(planned(&plan.optional), ["config.json"]);
+    assert_eq!(
+        planned(&plan.keep),
+        ["a/other.json", "model.safetensors.before-update"]
+    );
+    assert_eq!(plan.keep[1].bytes, Some(11));
+    for (name, content) in mine {
+        assert_eq!(read(&home, name), content);
+    }
+    assert_eq!(names(&home).len(), 4);
+    assert!(rows(&home).is_empty());
+}
+
+/// An update stopped after its old files moved out, one of which is lost:
+/// nothing can bring the old version back.
+#[tokio::test]
+async fn a_model_no_recovery_can_put_back_can_be_deleted_or_downloaded() {
+    for readable in [true, false] {
+        for delete in [true, false] {
+            let what = format!("readable {readable}, delete {delete}");
+            let (hub, home) = (Hub::start().await, Home::new("mlx-stuck"));
+            put_model(&hub, 2, 1);
+            download(&hub, &home).await;
+            let (dir, shards) = (home.target(), weights(2));
+            fs::write(dir.join("config.json"), b"my own configuration").unwrap();
+            let changes = [
+                ("config.json", switch::Change::Hold),
+                (&*shards[0], switch::Change::Retire),
+                ("tokenizer.json", switch::Change::Retire),
+                // The undo goes backwards, and stops at this one.
+                (&*shards[1], switch::Change::Retire),
+            ];
+            let journal = switch::Journal::new(&dir, &changes, manifest(&home)).unwrap();
+            let journal = match readable {
+                true => serde_json::to_vec(&journal).unwrap(),
+                false => b"{".to_vec(),
+            };
+            fs::write(dir.join(".ion-llm-update.json"), journal).unwrap();
+            let out = |name: &str| dir.join(format!("{name}.ion-old"));
+            for (name, _) in changes {
+                fs::rename(dir.join(name), out(name)).unwrap();
+            }
+            fs::remove_file(out(&shards[1])).unwrap();
+            let root = &home.state.data_root;
+            switch::settle_all(root, &home.dir.path().join("models"), switch::settle);
+            let text = "update interrupted; ion could not undo it yet";
+            let size = bytes(&home, |_| true);
+            assert_eq!(
+                rows(&home),
+                [(String::new(), state(text), false, size)],
+                "{what}"
+            );
+            mlx_folder::refuse_incomplete(&dir).unwrap_err();
+
+            if delete {
+                let plan = delete_row(&home, "", false);
+                let optional = match readable {
+                    true => vec!["config.json.ion-old"],
+                    false => vec!["config.json.ion-old", "tokenizer.json.ion-old"],
+                };
+                assert_eq!(planned(&plan.optional), optional, "{what}");
+                assert!(plan.keep.is_empty(), "{what}");
+                assert_eq!(names(&home), optional, "{what}");
+                assert!(rows(&home).is_empty(), "{what}");
+            } else {
+                download(&hub, &home).await;
+                assert_eq!(rows(&home).len(), 1, "{what}");
+                assert_eq!(rows(&home)[0].1, None, "{what}");
+                let kept = "config.json.before-update";
+                assert_eq!(read(&home, kept), b"my own configuration", "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_model_folder_starts_only_when_it_is_whole() {
     let dir = test_dirs::TempDir::new("mlx-gate");

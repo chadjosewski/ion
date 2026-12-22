@@ -44,7 +44,7 @@ const DONE: &str = ".ion-llm-update-done.json";
 /// delete.
 const CLEAN: &str = ".ion-llm-update-clean.json";
 /// An old file moved out during a switch.
-const OLD: &str = ".ion-old";
+pub(super) const OLD: &str = ".ion-old";
 /// A file ion could not prove it wrote, moved out of the way for good.
 const KEPT: &str = ".before-update";
 
@@ -619,6 +619,25 @@ pub(super) fn stranded_files(repo: &Path, target: &Path) -> Vec<PathBuf> {
         (model_id(&old.with_file_name(name)) == model_id(target)).then_some(old)
     };
     old_files(repo).into_iter().filter_map(of_model).collect()
+}
+
+/// The old files in `dir` that ion wrote and a switch moved out. They go when
+/// the whole folder's model does.
+pub(super) fn moved_out_files(dir: &Path) -> Vec<PathBuf> {
+    let records = [JOURNAL, DONE, CLEAN].map(|name| Journal::load(dir, name).ok());
+    let names = records.iter().flatten().flat_map(Journal::old_names);
+    let paths = names.map(|name| dir.join(name));
+    paths
+        .filter(|path| matches!(exists(path), Ok(true)))
+        .collect()
+}
+
+/// After a delete of the model that is the folder `dir`: no recovery can
+/// bring it back.
+pub(super) fn drop_records(dir: &Path) {
+    for name in [JOURNAL, DONE, CLEAN] {
+        let _ = remove_if_there(&mut RealDisk, &dir.join(name));
+    }
 }
 
 /// After a delete of `model`: a record that could not be used goes with the

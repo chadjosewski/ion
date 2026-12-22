@@ -3,10 +3,14 @@
 //! changes only as a whole, and it is no model without its `config.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::delete_plan::MLX_METADATA;
-use super::{is_mlx_model_dir, switch, PlannedFile, MAX_SHARDS};
+use super::{
+    is_delete_staging, is_downloading, is_mlx_model_dir, local_path_for, part_of, switch, Loaded,
+    LocalModel, Manifest, ModelEntry, PlannedFile, Stamp, MAX_SHARDS,
+};
 use crate::{IonError, IonResult};
 
 /// The file no MLX model starts without. It leaves first and comes last.
@@ -103,6 +107,100 @@ pub(super) fn check_repo(repo_id: &str, target: &Path, files: &[PlannedFile]) ->
         }
     }
     Ok(())
+}
+
+/// The partial downloads in `dir` that ion recorded, with their sizes. Any
+/// other `.part` is somebody else's.
+pub(super) fn recorded_parts(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let Ok(Loaded::Found(manifest)) = Manifest::load(dir) else {
+        return Vec::new();
+    };
+    let on_disk = |key: &String| {
+        part_of(key)?;
+        let path = local_path_for(dir, key)?;
+        let size = Stamp::at(&path)?.size;
+        Some((path, size))
+    };
+    manifest.files.keys().filter_map(on_disk).collect()
+}
+
+/// `part` is the partial download of a GGUF, which is a model of its own.
+pub(super) fn is_gguf_part(part: &Path) -> bool {
+    let name = part.file_name().unwrap_or_default().to_string_lossy();
+    name.to_ascii_lowercase().ends_with(".gguf.part")
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let mut total: u64 = 0;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Ok(meta) = fs::metadata(&p) {
+                if meta.is_file() {
+                    total += meta.len();
+                } else if meta.is_dir() {
+                    total += dir_size(&p);
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Every MLX model in `models_dir`: the folders that can be started, the
+/// unfinished downloads, and beside an installed model an unfinished update
+/// of it, whose path is its first `.part`. A delete's staging folder is none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX discovery uses it
+pub(crate) fn mlx_entries(models_dir: &Path) -> IonResult<Vec<ModelEntry>> {
+    let unreadable = |error| IonError::io(models_dir, error);
+    let mut out = Vec::new();
+    for entry in fs::read_dir(models_dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        let dir = entry.path();
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or("unknown");
+        if !dir.is_dir() || is_delete_staging(name) {
+            continue;
+        }
+        let downloading = is_downloading(&dir);
+        let row = |path: &Path, size_bytes: u64, incomplete: Option<&str>| ModelEntry {
+            incomplete: incomplete.map(str::to_string),
+            downloading,
+            ..ModelEntry::ready(LocalModel {
+                name: name.to_string(),
+                path: path.to_string_lossy().into_owned(),
+                size_bytes,
+            })
+        };
+        let mut parts = recorded_parts(&dir);
+        parts.retain(|(part, _)| !is_gguf_part(part));
+        let part_bytes = parts.iter().map(|(_, size)| size).sum();
+        let size = dir_size(&dir);
+        if is_mlx_model_dir(&dir) {
+            out.push(row(&dir, size.saturating_sub(part_bytes), None));
+            // Nothing inside a linked folder can be deleted.
+            let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+            if let Some((first, _)) = parts.first().filter(|_| !linked) {
+                let state = if downloading {
+                    "update still downloading; the installed version still works"
+                } else {
+                    "update cut off; the installed version still works"
+                };
+                out.push(row(first, part_bytes, Some(state)));
+            }
+            continue;
+        }
+        let half_done = switch::is_half_done(&dir);
+        let state = match (downloading, half_done) {
+            (true, _) => "still downloading",
+            (false, true) => "update interrupted; ion could not undo it yet",
+            (false, false) => "download cut off",
+        };
+        if half_done || !parts.is_empty() {
+            out.push(row(&dir, size, Some(state)));
+        }
+    }
+    Ok(out)
 }
 
 /// Refuse to start the model folder `model` while an update of it is cut off,
