@@ -442,10 +442,8 @@ ion sends no telemetry and has no update check.
   interrupted or cancelled MLX download starts over from the beginning when
   you try again. GGUF downloads are pinned and resume.
   Fixed by SDD-02 FR-23 (later release).
-- **No VRAM-fit warning and no excluded-port check on Windows.** ion does
-  not warn before starting a model that does not fit in GPU memory, and does
-  not check Windows' excluded port ranges, which can make a port unusable
-  without any process holding it. Planned in SDD-01 FR-24 and FR-26.
+- **No VRAM-fit warning on Windows.** ion does not warn before starting a
+  model that does not fit in GPU memory. Planned in SDD-01 FR-24.
 - **An engine can outlive a crashed ion on macOS.** If ion ends abnormally,
   the MLX engine may keep running and hold port 8080. Find it with
   `lsof -nP -iTCP:8080 -sTCP:LISTEN` and stop it with `kill <pid>`.

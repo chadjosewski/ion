@@ -762,6 +762,15 @@ pub(crate) fn setup_port_taken(endpoint: &str, text: &str) -> Decision {
     )
 }
 
+pub(crate) fn setup_port_reserved(endpoint: &str, text: &str) -> Decision {
+    setup_refusal(
+        "Windows reserves this port for other programs, so ion cannot start a server on it.",
+        "port",
+        Some(endpoint),
+        text,
+    )
+}
+
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`
 pub(crate) fn valid_extension_id(id: &str) -> bool {
     let mut chars = id.chars();
@@ -1280,6 +1289,10 @@ mod tests {
             setup_port_taken(
                 "127.0.0.1:8080",
                 "127.0.0.1:8080 is already in use by another program.",
+            ),
+            setup_port_reserved(
+                "127.0.0.1:49200",
+                "Windows reserves 127.0.0.1:49200 for other programs.",
             ),
         ] {
             assert!(

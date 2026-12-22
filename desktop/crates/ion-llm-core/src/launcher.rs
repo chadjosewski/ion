@@ -526,20 +526,29 @@ async fn serve(root: &DataRoot, id: String, log: &File, stop: &mut Stop, ext: &E
             }
         }
     }
+    use crate::commands::server::PortState;
     let occupied = cancellable(
         stop,
-        crate::commands::server::port_in_use(&config.host, config.port),
+        crate::commands::server::port_state(&config.host, config.port),
     )
     .await;
-    if occupied.is_none() {
-        return 0;
-    }
-    if occupied == Some(true) {
-        launcher_event(
-            Level::WARN,
-            "Launch refused because the preset endpoint is already in use.",
-        );
-        return 1;
+    match occupied {
+        None => return 0,
+        Some(PortState::InUse) => {
+            launcher_event(
+                Level::WARN,
+                "Launch refused because the preset endpoint is already in use.",
+            );
+            return 1;
+        }
+        Some(PortState::Reserved) => {
+            launcher_event(
+                Level::WARN,
+                "Launch refused because Windows reserves the preset port (an excluded port range).",
+            );
+            return 1;
+        }
+        Some(PortState::Free) => {}
     }
     let build_config = config.clone();
     let want_grammar = ext.wants_grammar();

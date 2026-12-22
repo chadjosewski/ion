@@ -6,8 +6,21 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- When a server ion does not manage holds ion's port, its card on Home has
+  **Use another port**. It opens the configuration ion would start, on Basics,
+  with the Port field ready to change. Before, that card had no control, and
+  another port could only be set by picking a model in Your models first.
+
 ### Fixed
 
+- On Windows, a port in one of Windows' excluded port ranges is refused before
+  the start, by Home's launch check, by Start and by the sign-in launcher,
+  which logs why it stopped. The message gives the PowerShell command that
+  lists the ranges (`netsh int ipv4 show excludedportrange protocol=tcp`, or
+  `ipv6` for an IPv6 host). Before, ion treated such a port as free, and
+  llama-server then failed to start on it.
 - On Linux, **Copy API key** writes through the window's own GTK clipboard
   instead of the clipboard plugin, which on GNOME under Wayland did not reach
   other apps. A copy that cannot start within 5 seconds is cancelled and

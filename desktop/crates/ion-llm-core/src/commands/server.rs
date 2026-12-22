@@ -1680,34 +1680,50 @@ fn decode_line(raw: &[u8]) -> String {
     String::from_utf8_lossy(line).into_owned()
 }
 
-/// Refuse to start when something already owns host:port (see
-/// `port_in_use`). Otherwise the readiness probe could take another
+/// Refuse to start when something already owns host:port, or Windows
+/// reserves it (see `port_state`). Otherwise the readiness probe could take another
 /// server's answer for our child's.
 async fn ensure_port_free(host: &str, port: u16) -> IonResult<()> {
-    if port_in_use(host, port).await {
-        return Err(IonError::conflict(port_in_use_message(host, port)));
+    match port_state(host, port).await {
+        PortState::InUse => Err(IonError::conflict(port_in_use_message(host, port))),
+        PortState::Reserved => Err(IonError::conflict(port_reserved_message(host, port))),
+        PortState::Free => Ok(()),
     }
-    Ok(())
 }
 
-/// Whether something already owns host:port: it accepts a connection, or
-/// binding the address fails with AddrInUse (e.g. 0.0.0.0:8080 is held while
-/// `host` is `::`, so nothing answers on [::1]).
-pub(crate) async fn port_in_use(host: &str, port: u16) -> bool {
-    let accepts = matches!(
+/// What a start would meet on host:port, from one connect and one bind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PortState {
+    Free,
+    /// Something answers there, or the bind fails with AddrInUse (e.g.
+    /// 0.0.0.0:8080 is held while `host` is `::`, so nothing answers on
+    /// [::1]).
+    InUse,
+    /// Nothing answers, but Windows keeps the port in an excluded range.
+    Reserved,
+}
+
+pub(crate) async fn port_state(host: &str, port: u16) -> PortState {
+    if accepts_connection(host, port).await {
+        return PortState::InUse;
+    }
+    match bind_probe(host, port).await {
+        BindProbe::InUse => PortState::InUse,
+        BindProbe::Reserved => PortState::Reserved,
+        BindProbe::Free | BindProbe::NotHere | BindProbe::Unknown => PortState::Free,
+    }
+}
+
+/// Whether something accepts a connection on host:port within the probe timeout.
+pub(crate) async fn accepts_connection(host: &str, port: u16) -> bool {
+    matches!(
         tokio::time::timeout(
             PORT_PROBE_TIMEOUT,
             tokio::net::TcpStream::connect((probe_host(host), port))
         )
         .await,
         Ok(Ok(_))
-    );
-    accepts || bind_in_use(host, port).await
-}
-
-/// Whether binding host:port fails with AddrInUse (`bind_probe`).
-async fn bind_in_use(host: &str, port: u16) -> bool {
-    bind_probe(host, port).await == BindProbe::InUse
+    )
 }
 
 /// What binding host:port shows, as a listener bind would report it.
@@ -1717,6 +1733,9 @@ pub(crate) enum BindProbe {
     Free,
     /// Something already owns the port (AddrInUse).
     InUse,
+    /// Windows keeps the port in one of its excluded port ranges: the bind
+    /// fails with PermissionDenied (WSAEACCES) and no program can listen there.
+    Reserved,
     /// `host` is not an address of this computer (AddrNotAvailable), or it
     /// cannot be looked up.
     NotHere,
@@ -1740,14 +1759,22 @@ pub(crate) async fn bind_probe(host: &str, port: u16) -> BindProbe {
     for addr in addrs {
         probe = match bind_only(addr) {
             Ok(()) => return BindProbe::Free,
-            Err(e) => match e.kind() {
-                io::ErrorKind::AddrInUse => BindProbe::InUse,
-                io::ErrorKind::AddrNotAvailable => BindProbe::NotHere,
-                _ => BindProbe::Unknown,
-            },
+            Err(e) => probe_of(e.kind(), cfg!(windows)),
         };
     }
     probe
+}
+
+/// What a failed bind's error kind says about the port. PermissionDenied is
+/// an excluded port range only on Windows; elsewhere it is a port below 1024,
+/// which is left to the connect, as before.
+fn probe_of(kind: io::ErrorKind, windows: bool) -> BindProbe {
+    match kind {
+        io::ErrorKind::AddrInUse => BindProbe::InUse,
+        io::ErrorKind::AddrNotAvailable => BindProbe::NotHere,
+        io::ErrorKind::PermissionDenied if windows => BindProbe::Reserved,
+        _ => BindProbe::Unknown,
+    }
 }
 
 fn bind_only(addr: SocketAddr) -> io::Result<()> {
@@ -1778,6 +1805,20 @@ fn port_in_use_message(host: &str, port: u16) -> String {
     };
     format!(
         "{} is already in use by another program. Stop that program or choose another port.{own}",
+        host_port(host, port)
+    )
+}
+
+pub(crate) fn port_reserved_message(host: &str, port: u16) -> String {
+    let family = if bare_host(host).contains(':') {
+        "ipv6"
+    } else {
+        "ipv4"
+    };
+    format!(
+        "Windows reserves {} for other programs (an excluded port range), so no server can \
+         listen there. Choose another port. To list the reserved ranges, run in PowerShell: \
+         netsh int {family} show excludedportrange protocol=tcp",
         host_port(host, port)
     )
 }
@@ -3058,9 +3099,51 @@ mod tests {
             tokio::time::timeout(PORT_PROBE_TIMEOUT, connect).await,
             Ok(Ok(_))
         ));
-        assert!(port_in_use("127.0.0.1", port).await);
+        assert_eq!(port_state("127.0.0.1", port).await, PortState::InUse);
         drop(holder);
-        assert!(!port_in_use("127.0.0.1", port).await);
+        assert_eq!(port_state("127.0.0.1", port).await, PortState::Free);
+    }
+
+    #[test]
+    fn a_denied_bind_is_a_reserved_port_only_on_windows() {
+        use io::ErrorKind::*;
+        assert_eq!(probe_of(PermissionDenied, true), BindProbe::Reserved);
+        assert_eq!(probe_of(PermissionDenied, false), BindProbe::Unknown);
+        for windows in [true, false] {
+            assert_eq!(probe_of(AddrInUse, windows), BindProbe::InUse);
+            assert_eq!(probe_of(AddrNotAvailable, windows), BindProbe::NotHere);
+            assert_eq!(probe_of(ConnectionRefused, windows), BindProbe::Unknown);
+        }
+    }
+
+    #[test]
+    fn the_reserved_port_message_names_the_netsh_command() {
+        let text = port_reserved_message("127.0.0.1", 13508);
+        assert!(text.contains("127.0.0.1:13508"), "{text}");
+        assert!(text.contains("Choose another port"), "{text}");
+        assert!(
+            text.contains("netsh int ipv4 show excludedportrange protocol=tcp"),
+            "{text}"
+        );
+        let v6 = port_reserved_message("::1", 13508);
+        assert!(v6.contains("[::1]:13508"), "{v6}");
+        assert!(v6.contains("netsh int ipv6 show excludedportrange"), "{v6}");
+    }
+
+    /// Run by hand on Windows with a port inside one of the ranges
+    /// `netsh int ipv4 show excludedportrange protocol=tcp` lists, not marked
+    /// as administered, that nothing listens on (a one-port exclusion is often
+    /// a port Windows itself serves): `ION_RESERVED_PORT=49200 cargo test -p
+    /// ion-llm-core a_port_windows_reserves -- --ignored`.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "needs a port in one of this computer's excluded ranges"]
+    async fn a_port_windows_reserves_is_refused_with_the_netsh_command() {
+        let port: u16 = std::env::var("ION_RESERVED_PORT").unwrap().parse().unwrap();
+        assert_eq!(bind_probe("127.0.0.1", port).await, BindProbe::Reserved);
+        assert_eq!(port_state("127.0.0.1", port).await, PortState::Reserved);
+        let err = ensure_port_free("127.0.0.1", port).await.unwrap_err();
+        assert!(err.to_string().contains("netsh"), "{err}");
     }
 
     #[tokio::test]
