@@ -34,7 +34,7 @@ import { CONFIRM_DELAY_MS, DelayedButton } from "../ui/DelayedButton";
 import { FullText } from "../ui/FullText";
 import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
-import { questionText } from "../../lib/autostartQuestion";
+import { actLabel, questionText } from "../../lib/autostartQuestion";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
@@ -689,8 +689,8 @@ function AutostartSelect({ question, choice, onChoice }: { question: AutostartQu
       onChange={(e) => onChoice(e.currentTarget.value === "remove" ? { choice: "remove" } : { choice: "rebind", preset_id: e.currentTarget.value.slice("preset:".length) })}
       className="w-40 truncate rounded border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-300">
       {choice === null && <option value="" disabled>Choose…</option>}
-      {presets.map((p) => <option key={p.id} value={`preset:${p.id}`}>{`Re-bind to ${p.name}${p.id === question.default_id ? " (default)" : ""}`}</option>)}
-      <option value="remove">Remove auto-start</option>
+      {presets.map((p) => <option key={p.id} value={`preset:${p.id}`}>{`Re-bind to ${p.name}${p.id === question.default_id ? " (default)" : question.becomes_default ? " (becomes the default)" : ""}`}</option>)}
+      <option value="remove">Remove auto-start (stops its server)</option>
     </select>
   );
 }
@@ -806,11 +806,10 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   if (d.autostart) {
     const { question: asked, choice } = d.autostart;
     const stay = createRef<HTMLButtonElement>();
-    const label = asked.autostart !== "bound" ? "Delete anyway" : asked.presets.length > 0 ? "Delete" : "Remove auto-start and delete";
-    return { ...notice(questionText(asked, choice, "Delete", d.name), (
+    return { ...notice(questionText(asked, choice, d.name), (
       <>
         {asked.presets.length > 0 && <AutostartSelect question={asked} choice={choice} onChoice={(next) => d.onAutostartChoice?.(next)} />}
-        <DelayedButton key={asked.review} label={label} onClick={d.onConfirmDelete} cancel={stay} disabled={choice === null} className={DELETE_BUTTON} />
+        <DelayedButton key={asked.review} label={actLabel(asked, choice, "delete")} onClick={d.onConfirmDelete} cancel={stay} disabled={choice === null} className={DELETE_BUTTON} />
         <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
       </>
     )), tone: "text-orange-300" };

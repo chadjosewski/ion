@@ -54,11 +54,31 @@ task to another preset, or remove it. **Clear all presets** offers only the
 removal. The task changes before anything is deleted; when the change fails or
 is refused, the presets stay and the reason is shown. A re-bind passes the same
 network, option and launch policy checks as an install, and is refused while
-the server runs; a removal stops the server. A binding file without a task is
-not asked about. When the binding file cannot be read, or the task does not
-match it, ion says so and deletes only on **Delete anyway**. A task that is
-already bound to a missing preset exits with code 2 at each sign-in; Settings
-says so and offers **Re-bind to default** and **Remove**.
+the server runs; a removal stops the server.
+
+For every preset delete, ion compares three things: its record
+(`autostart.json`), the saved definition (`autostart-task.xml`) and the
+arguments of the task registered under ion's name, which one short
+`schtasks /query` gives:
+
+- The record and the definition name other presets and the task agrees, or none
+  of the three exists: ion deletes without a question.
+- One of them names the preset, or they do not agree: ion reads the task's full
+  state. If the task starts the preset, ion asks as above. If it starts another
+  preset, ion deletes without a question.
+- No task is registered, but the record or the definition still names the
+  preset: ion clears both files first, without asking, because the next
+  installer run could restore a task from them. If they cannot be cleared, the
+  preset stays.
+- The files cannot be read, or the task does not match the record: ion says
+  that it cannot tell, and deletes only on **Delete anyway**.
+
+On Linux and macOS the unit or LaunchAgent file takes the place of the last two.
+A LaunchAgent whose file is gone but which is still loaded is not looked for
+when ion has no record of it: it does not start at the next sign-in.
+
+A task that is already bound to a missing preset exits with code 2 at each
+sign-in; Settings says so and offers **Re-bind to default** and **Remove**.
 
 To change the executable location, remove and reinstall the task; do this
 around path relocation as described in [Settings and paths](settings-and-paths.md).

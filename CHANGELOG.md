@@ -127,7 +127,11 @@ All notable changes to ion are recorded here. The format follows
   all presets** offers to remove it. ion changes auto-start first and keeps the
   presets when that fails, for example a re-bind while its server runs. When
   the deleted preset was the default, the chosen one becomes the default. If
-  ion cannot tell what auto-start starts, it says so before it deletes.
+  ion cannot tell what auto-start starts, for example because the task or
+  service does not match ion's record of it, it says so before it deletes. When
+  auto-start is no longer installed but ion still has a record for that preset,
+  ion clears the record first, without asking, so that a later install over
+  this version does not bring it back.
 - **Settings → Auto-start on login** says when auto-start is bound to a preset
   that no longer exists, which made every sign-in start fail, and offers
   **Re-bind to default** and **Remove**. This also covers a presets file chosen

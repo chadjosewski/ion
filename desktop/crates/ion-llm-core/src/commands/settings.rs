@@ -1832,6 +1832,36 @@ pub(crate) fn autostart_bound_preset_id(root: &DataRoot) -> IonResult<Option<Str
     }
 }
 
+/// What ion recorded about auto-start, before the scheduler is asked for its state.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AutostartRecord {
+    /// The presets the record and the saved definition name.
+    pub presets: Vec<String>,
+    /// Nothing found contradicts the record, so only a preset it names can be
+    /// the one auto-start starts.
+    pub settled: bool,
+}
+
+/// Reads ion's record with a check cheap enough for every preset delete.
+pub(crate) fn autostart_record(root: &DataRoot) -> IonResult<AutostartRecord> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        crate::unix_autostart::record(root)
+    }
+    #[cfg(windows)]
+    {
+        crate::task::windows::record(root)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = root;
+        Ok(AutostartRecord {
+            settled: true,
+            ..AutostartRecord::default()
+        })
+    }
+}
+
 /// Legacy definitions contain a model path. New definitions contain only the
 /// bound preset ID, which callers resolve through autostart_bound_preset_id.
 pub(crate) fn autostart_text() -> Option<String> {

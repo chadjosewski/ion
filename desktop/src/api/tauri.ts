@@ -645,7 +645,7 @@ export interface AutostartQuestion {
   /** Names these facts; the backend asks again when an answer names others. */
   review: string;
   /** "bound": the installed auto-start starts one of them. "unknown": ion cannot find out, and
-   *  `reason` says why. "unbound": it no longer starts any, after an answer that said otherwise. */
+   *  `reason` says why. "unbound": it starts none of them now, after an answer that no longer applies. */
   autostart: "bound" | "unknown" | "unbound";
   preset_name: string | null;
   /** Its server runs now: a re-bind is refused while it does. */
@@ -659,7 +659,9 @@ export interface AutostartQuestion {
   becomes_default: boolean;
 }
 
-export type AutostartChoice = { choice: "rebind"; preset_id: string } | { choice: "remove" } | { choice: "leave" };
+export type AutostartChoice = { choice: "rebind"; preset_id: string } | { choice: "remove" } | { choice: "leave" }
+  /** Only reads the question again: nothing is changed or deleted. */
+  | { choice: "ask" };
 export type AutostartAnswer = AutostartChoice & { review: string };
 
 /** What a preset delete did: deleted, or nothing yet because auto-start needs a decision first. */

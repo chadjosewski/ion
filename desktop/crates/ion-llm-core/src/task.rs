@@ -78,6 +78,38 @@ pub(crate) fn launcher_arguments(preset_id: &str) -> IonResult<String> {
     Ok(format!("--serve-preset {}", quote_argument(preset_id)))
 }
 
+/// The arguments a task definition passes its program; None without any.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn arguments_in_xml(xml: &str) -> Option<String> {
+    let (_, rest) = xml.split_once("<Arguments>")?;
+    let (arguments, _) = rest.split_once("</Arguments>")?;
+    Some(
+        arguments
+            .trim()
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+    )
+}
+
+/// Whether ion's record alone says what auto-start starts: the saved
+/// definition and the task Task Scheduler has both launch `recorded`, or
+/// there is none of the three. `saved` and `registered` are the arguments
+/// they launch with; `registered` is None without a task.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn record_settled(
+    recorded: Option<&str>,
+    saved: Option<&str>,
+    registered: impl FnOnce() -> Option<String>,
+) -> bool {
+    let expected = recorded.and_then(|id| launcher_arguments(id).ok());
+    recorded.is_some() == expected.is_some()
+        && saved == expected.as_deref()
+        && registered() == expected
+}
+
 /// True when a task definition still asks Task Scheduler to restart it; the
 /// launcher owns restarts, so only v0.1.0-era tasks carry this.
 pub(crate) fn native_restart_in_xml(xml: &str) -> bool {
@@ -259,7 +291,7 @@ pub(crate) fn write_task(
 pub(crate) mod windows {
     use super::*;
     use crate::commands::presets::{self, Preset};
-    use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::commands::settings::{AutostartInstall, AutostartRecord, AutostartStatus};
     use crate::paths::DataRoot;
     use crate::state::AppState;
     use serde::{Deserialize, Serialize};
@@ -495,6 +527,60 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
     /// Advisory model-use lookup; never performs a Task Scheduler mutation.
     pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
+    }
+
+    /// The presets ion's record and its saved definition name, and whether
+    /// the record can be taken at its word. Costs one short read of the task's
+    /// definition, not a full status.
+    pub(crate) fn record(root: &DataRoot) -> IonResult<AutostartRecord> {
+        record_with(root, registered_arguments)
+    }
+
+    fn record_with(
+        root: &DataRoot,
+        registered: impl FnOnce() -> Option<String>,
+    ) -> IonResult<AutostartRecord> {
+        let recorded = bound_preset_id(root)?;
+        let path = data_dir(root)?.join("autostart-task.xml");
+        let saved = match fs::read(&path) {
+            // Unreadable text agrees with no record, so the status is asked.
+            Ok(bytes) => Some(
+                decode_utf16_file(&bytes)
+                    .and_then(|xml| super::arguments_in_xml(&xml))
+                    .unwrap_or_default(),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(IonError::io(&path, error)),
+        };
+        let settled = super::record_settled(recorded.as_deref(), saved.as_deref(), registered);
+        let saved_id = saved
+            .as_deref()
+            .and_then(|arguments| arguments.strip_prefix("--serve-preset "))
+            .map(|id| id.trim_matches('"').to_owned());
+        Ok(AutostartRecord {
+            presets: recorded.into_iter().chain(saved_id).collect(),
+            settled,
+        })
+    }
+
+    /// The arguments of the task registered under ion's name for this user,
+    /// from `schtasks`; None when there is no such task. A task that cannot
+    /// be read has arguments that match no record.
+    fn registered_arguments() -> Option<String> {
+        let unreadable = Some(String::new());
+        let Ok(name) = std::env::var("USERNAME")
+            .map_err(drop)
+            .and_then(|user| task_name(&user).map_err(drop))
+        else {
+            return unreadable;
+        };
+        match run("schtasks.exe", &["/query", "/tn", &name, "/xml"]) {
+            Ok(output) if output.status.success() => {
+                super::arguments_in_xml(&String::from_utf8_lossy(&output.stdout)).or(unreadable)
+            }
+            Ok(_) => None,
+            Err(_) => unreadable,
+        }
     }
 
     /// The bound preset's id and the launcher program the task runs, from
@@ -943,6 +1029,42 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart.json"]
             );
+        }
+
+        #[test]
+        fn the_record_names_the_presets_of_both_saved_files() {
+            let (_dir, root) = crate::paths::root_tests::temp_root("root-task-record");
+            let read = |registered: Option<&str>| {
+                let found = registered.map(|id| launcher_arguments(id).unwrap());
+                let record = record_with(&root, || found).unwrap();
+                (record.presets, record.settled)
+            };
+            assert_eq!(read(None), (vec![], true));
+            assert_eq!(read(Some("p1")), (vec![], false));
+            let local = root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let definition = super::super::xml(r"C:\ion\ion-llm.exe", "p2", "S-1-5-21-1").unwrap();
+            let saved = local.join("autostart-task.xml");
+            fs::write(&saved, utf16_file(&definition)).unwrap();
+            assert_eq!(read(None), (vec!["p2".to_owned()], false));
+            let binding = |id: &str| Binding {
+                task_name: "ion fixture".into(),
+                preset_id: id.into(),
+                preset_name: "Fixture".into(),
+                exe_path: r"C:\ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            for (id, settled) in [("p1", false), ("p2", true)] {
+                let bytes = serde_json::to_vec(&binding(id)).unwrap();
+                fs::write(local.join("autostart.json"), bytes).unwrap();
+                assert_eq!(
+                    read(Some("p2")),
+                    (vec![id.to_owned(), "p2".to_owned()], settled)
+                );
+            }
+            // A definition that cannot be read contradicts the record.
+            fs::write(&saved, b"not utf-16").unwrap();
+            assert!(!read(Some("p2")).1);
         }
 
         #[test]
@@ -1395,6 +1517,40 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_record_is_taken_at_its_word_only_when_nothing_contradicts_it() {
+        let arguments = |id: &str| launcher_arguments(id).unwrap();
+        let definition = xml(r"C:\ion & co\ion-llm.exe", "p1", "S-1-5-21-1").unwrap();
+        assert_eq!(arguments_in_xml(&definition), Some(arguments("p1")));
+        assert_eq!(arguments_in_xml("<Exec><Command>x</Command></Exec>"), None);
+
+        let settled = |recorded: Option<&str>, saved: Option<&str>, registered: Option<&str>| {
+            record_settled(recorded, saved.map(|id| arguments(id)).as_deref(), || {
+                registered.map(arguments)
+            })
+        };
+        assert!(settled(None, None, None));
+        assert!(settled(Some("p1"), Some("p1"), Some("p1")));
+        for (recorded, saved, registered) in [
+            // A task or a definition without a record.
+            (None, None, Some("p1")),
+            (None, Some("p1"), None),
+            // One that names another preset than the record.
+            (Some("p1"), Some("p1"), Some("p2")),
+            (Some("p1"), Some("p2"), Some("p1")),
+            // A record without its task or its definition.
+            (Some("p1"), Some("p1"), None),
+            (Some("p1"), None, Some("p1")),
+        ] {
+            assert!(
+                !settled(recorded, saved, registered),
+                "{recorded:?} {saved:?} {registered:?}"
+            );
+        }
+        // Arguments that could not be read match nothing.
+        assert!(!record_settled(None, None, || Some(String::new())));
+    }
 
     #[test]
     fn a_rebind_never_registers_a_task_that_is_not_there() {

@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
-import { api, events, type AutostartQuestion, type LocalModel, type Preset, type PresetStore } from "./api/tauri";
+import { api, events, type AutostartQuestion, type LocalModel, type Preset, type PresetRemoval, type PresetStore } from "./api/tauri";
 import { CONFIRM_DELAY_MS } from "./components/home/TopCard";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
@@ -87,13 +87,13 @@ async function askDelete() {
 it("offers the default first, and re-binds to it on Delete", async () => {
   remove.mockResolvedValueOnce(confirm()).mockResolvedValue({ status: "deleted" });
   await askDelete();
-  expect(notice()).toContain("Auto-start starts Alpha at sign-in. Delete first re-binds it to Beta.");
-  expect([...choice()!.options].map((o) => o.textContent)).toEqual(["Re-bind to Beta (default)", "Re-bind to Gamma", "Remove auto-start"]);
+  expect(notice()).toContain("Auto-start is first re-bound to Beta: it starts Alpha at sign-in now.");
+  expect([...choice()!.options].map((o) => o.textContent)).toEqual(["Re-bind to Beta (default)", "Re-bind to Gamma", "Remove auto-start (stops its server)"]);
   // The click that answered the first question lands on nothing.
-  expect(button("Delete").disabled).toBe(true);
+  expect(button("Re-bind and delete").disabled).toBe(true);
   expect(document.activeElement).toBe(button("Cancel"));
   await ready();
-  await click(button("Delete"));
+  await click(button("Re-bind and delete"));
   expect(remove.mock.calls).toEqual([["a", { review: "r1", choice: "rebind", preset_id: "b" }]]);
   expect(notice()).toBeNull();
 });
@@ -101,23 +101,23 @@ it("offers the default first, and re-binds to it on Delete", async () => {
 it("waits for a choice when the default is the preset that goes, and says the choice becomes the default", async () => {
   remove.mockResolvedValueOnce(confirm({ default_id: null, becomes_default: true })).mockResolvedValue({ status: "deleted" });
   await askDelete();
-  expect(notice()).toContain("Choose what it does instead.");
+  expect(notice()).toMatch(/^Choose what auto-start does instead/);
   await ready();
   expect(button("Delete").disabled).toBe(true);
-  await choose("Re-bind to Gamma");
-  expect(notice()).toContain("Delete first re-binds it to Gamma, which also becomes the default.");
-  await click(button("Delete"));
+  await choose("Re-bind to Gamma (becomes the default)");
+  expect(notice()).toMatch(/^Also becomes the default\. Auto-start is first re-bound to Gamma/);
+  await click(button("Re-bind and delete"));
   expect(remove.mock.calls).toEqual([["a", { review: "r1", choice: "rebind", preset_id: "c" }]]);
 });
 
 it("removes auto-start when that is chosen, and says a running server stops", async () => {
   remove.mockResolvedValueOnce(confirm({ running: true })).mockResolvedValue({ status: "deleted" });
   await askDelete();
-  expect(notice()).toContain("Its server is running: stop it in Settings first.");
-  await choose("Remove auto-start");
-  expect(notice()).toContain("Delete first removes auto-start and stops its server, which is running.");
+  expect(notice()).toMatch(/^Stop its server in Settings first\./);
+  await choose("Remove auto-start (stops its server)");
+  expect(notice()).toMatch(/^Stops its running server\./);
   await ready();
-  await click(button("Delete"));
+  await click(button("Remove auto-start and delete"));
   expect(remove.mock.calls).toEqual([["a", { review: "r1", choice: "remove" }]]);
 });
 
@@ -158,12 +158,12 @@ it("asks again when the facts changed meanwhile", async () => {
     .mockResolvedValue({ status: "deleted" });
   await askDelete();
   await ready();
-  await click(button("Delete"));
-  expect(notice()).toContain("Auto-start has changed and no longer starts Alpha.");
+  await click(button("Re-bind and delete"));
+  expect(notice()).toContain("Auto-start does not start Alpha now.");
   // The new question's button is new too, so it waits again.
-  expect(button("Delete anyway").disabled).toBe(true);
+  expect(button("Delete").disabled).toBe(true);
   await ready();
-  await click(button("Delete anyway"));
+  await click(button("Delete"));
   expect(remove.mock.calls[1]).toEqual(["a", { review: "r2", choice: "leave" }]);
 });
 
@@ -172,7 +172,56 @@ it("shows why auto-start could not be changed", async () => {
     .mockRejectedValue({ error: { code: "conflict", message: 'Auto-start could not be re-bound to "Beta", so "Alpha" was not deleted. The auto-start server is running.', retryable: true } });
   await askDelete();
   await ready();
-  await click(button("Delete"));
+  await click(button("Re-bind and delete"));
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('so "Alpha" was not deleted. The auto-start server is running.');
   expect(notice()).toBeNull();
+});
+
+it("says the preset was not deleted when another row was chosen before the question came", async () => {
+  let answer!: (outcome: PresetRemoval) => void;
+  remove.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  await act(async () => { root.render(<Home />); });
+  await flush();
+  await menuDelete();
+  await click(button("Delete"));
+  expect(notice()).toBe("Deleting Alpha…");
+  await click(container.querySelector<HTMLElement>('[data-row-id="setup:c"]')!);
+  await act(async () => { answer(confirm()); });
+  await flush();
+  expect(notice()).toBeNull();
+  expect(container.querySelector('[role="alert"]')?.textContent)
+    .toContain("Alpha was not deleted: auto-start starts it. Choose Delete preset on it again to decide what auto-start does instead.");
+  // It is not under way any more: the same row can be deleted again.
+  remove.mockResolvedValue(confirm());
+  await menuDelete();
+  expect(notice()).toBe("Delete Alpha?");
+});
+
+/** Another page, then Home again, as after Stop task in Settings. */
+const leaveAndReturn = async () => {
+  await act(async () => { useAppStore.getState().setPage("settings"); });
+  await act(async () => { useAppStore.getState().setPage("home"); });
+  await flush();
+};
+
+it("reads the question again when Home shows again, and keeps the choice made", async () => {
+  remove.mockResolvedValueOnce(confirm({ running: true }));
+  await askDelete();
+  await choose("Re-bind to Gamma");
+  expect(notice()).toMatch(/^Stop its server in Settings first\./);
+  remove.mockResolvedValueOnce(confirm({ review: "r2" })).mockResolvedValue({ status: "deleted" });
+  await leaveAndReturn();
+  expect(remove.mock.calls).toEqual([["a", { review: "r1", choice: "ask" }]]);
+  expect(notice()).toMatch(/^Auto-start is first re-bound to Gamma/);
+  await ready();
+  await click(button("Re-bind and delete"));
+  expect(remove.mock.calls[1]).toEqual(["a", { review: "r2", choice: "rebind", preset_id: "c" }]);
+});
+
+it("reads nothing again when Home shows again without a question about auto-start", async () => {
+  await act(async () => { root.render(<Home />); });
+  await flush();
+  await menuDelete();
+  await leaveAndReturn();
+  expect(remove).not.toHaveBeenCalled();
 });

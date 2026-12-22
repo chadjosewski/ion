@@ -5,7 +5,7 @@ import { DownloadStatus } from "../DownloadPanel";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
 import { FullText } from "../ui/FullText";
 import { isBindConfirmation } from "../../lib/bindGuard";
-import { firstChoice } from "../../lib/autostartQuestion";
+import { firstChoice, keptChoice } from "../../lib/autostartQuestion";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { filesSize, formatBytes } from "../../lib/format";
@@ -644,6 +644,8 @@ export function ModelList(props: {
     confirmingRef.current = next;
     setConfirmingState(next);
   };
+  const shownRowRef = useRef(shownRow);
+  shownRowRef.current = shownRow;
   const usageRequest = useRef(0);
   const cancelDelete = () => {
     usageRequest.current += 1;
@@ -730,8 +732,15 @@ export function ModelList(props: {
         const outcome = await api.deletePreset(key.slice("setup:".length),
           autostart?.choice ? { ...autostart.choice, review: autostart.question.review } : undefined);
         if (outcome.status === "confirm_autostart") {
-          // Nothing was deleted: the panel asks what auto-start does instead, unless the delete was dropped meanwhile.
-          if (confirmingRef.current.deleting === key) setConfirming({ ...NO_DELETE, armed: key, autostart: { question: outcome, choice: firstChoice(outcome) } });
+          // Nothing was deleted. The panel asks what auto-start does instead, while it still shows the row.
+          const shown = shownRowRef.current;
+          if (confirmingRef.current.deleting === key && (shown === undefined || shown === key)) {
+            setConfirming({ ...NO_DELETE, armed: key, autostart: { question: outcome, choice: firstChoice(outcome) } });
+          } else {
+            const name = rows.find((r) => r.id === key)?.preset?.name ?? "The preset";
+            const why = outcome.autostart === "bound" ? "auto-start starts it" : outcome.autostart === "unknown" ? "ion cannot tell whether auto-start starts it" : "auto-start changed";
+            setError(`${name} was not deleted: ${why}. Choose Delete preset on it again to decide what auto-start does instead.`);
+          }
           return;
         }
       } else {
@@ -762,6 +771,33 @@ export function ModelList(props: {
     const state = confirmingRef.current;
     if (state.armed === key && state.checking === null && state.deleting === null) setConfirming({ ...state, includeOptional: include });
   };
+
+  /** Reads the question about auto-start again, as its answer can have changed on another page. */
+  const refreshQuestion = async () => {
+    const { armed: key, autostart } = confirmingRef.current;
+    if (key === null || autostart === null) return;
+    const standing = () => confirmingRef.current.armed === key && confirmingRef.current.autostart?.question === autostart.question;
+    try {
+      const outcome = await api.deletePreset(key.slice("setup:".length), { choice: "ask", review: autostart.question.review });
+      if (!standing()) return;
+      if (outcome.status === "deleted") {
+        // The preset is gone already.
+        setConfirming(NO_DELETE);
+        onChanged();
+      } else if (outcome.review !== autostart.question.review) {
+        setConfirming({ ...confirmingRef.current, autostart: { question: outcome, choice: keptChoice(outcome, confirmingRef.current.autostart?.choice ?? null) } });
+      }
+    } catch (e) {
+      if (standing()) setError(`Could not read auto-start again. ${errorText(e, "Cancel, then try Delete again.")}`);
+    }
+  };
+  const page = useAppStore((s) => s.page);
+  const pageShown = useRef(page);
+  useEffect(() => {
+    if (page === "home" && pageShown.current !== "home") void refreshQuestion();
+    pageShown.current = page;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
 
   const chooseAutostart = (key: string, choice: AutostartChoice) => {
     const state = confirmingRef.current;

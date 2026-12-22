@@ -36,7 +36,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 /// The outcomes of the three steps, and what was done, in order.
 struct Fake {
     rebind: IonResult<bool>,
-    uninstall: IonResult<()>,
+    uninstall: IonResult<Uninstalled>,
     delete: IonResult<()>,
     done: RefCell<Vec<String>>,
 }
@@ -45,7 +45,7 @@ impl Fake {
     fn new() -> Self {
         Self {
             rebind: Ok(true),
-            uninstall: Ok(()),
+            uninstall: Ok(Uninstalled::Nothing),
             delete: Ok(()),
             done: RefCell::default(),
         }
@@ -300,6 +300,7 @@ fn a_failed_delete_says_what_auto_start_does_now() {
         .unwrap_err()
         .detail();
     assert_eq!(message, "The disk is full.");
+    assert!(fake.done().contains(&"uninstall".to_owned()));
 }
 
 #[test]
@@ -410,76 +411,197 @@ fn status(installed: bool, id: Option<&str>) -> AutostartStatus {
     }
 }
 
+fn record(presets: &[&str], settled: bool) -> IonResult<AutostartRecord> {
+    Ok(AutostartRecord {
+        presets: presets.iter().map(|id| (*id).to_owned()).collect(),
+        settled,
+    })
+}
+
 #[test]
-fn only_an_installed_job_for_a_deleted_preset_is_bound() {
+fn a_settled_record_of_other_presets_asks_no_scheduler() {
     let store = store(&["a", "b"], None);
-    let read = |target, recorded: IonResult<Option<&str>>, status: IonResult<AutostartStatus>| {
-        block_on(bound_to(
-            &store,
-            target,
-            recorded.map(|id| id.map(str::to_owned)),
-            async { status },
-        ))
-    };
-    // Nothing recorded, another preset, or one already gone: the scheduler is not asked.
     for (target, recorded) in [
-        (Target::One("a"), None),
-        (Target::One("a"), Some("b")),
-        (Target::All, Some("gone")),
-        (Target::One("gone"), Some("gone")),
+        (Target::One("a"), &[][..]),
+        (Target::One("a"), &["b"][..]),
+        (Target::All, &["gone"][..]),
+        (Target::One("gone"), &["gone"][..]),
     ] {
-        let found = block_on(bound_to(
-            &store,
-            target,
-            Ok(recorded.map(str::to_owned)),
-            async { panic!("asked the scheduler") },
-        ));
+        let found = block_on(bound_to(&store, target, record(recorded, true), async {
+            panic!("asked the scheduler")
+        }));
         assert_eq!(found, Bound::No);
     }
+}
+
+#[test]
+fn a_named_or_contradicted_record_is_settled_by_the_status() {
+    let store = store(&["a", "b"], None);
+    let read = |target, record, status: IonResult<AutostartStatus>| {
+        block_on(bound_to(&store, target, record, async { status }))
+    };
+    let one = Target::One("a");
     let yes = Bound::Yes {
         id: "a".into(),
         running: Some(true),
     };
-    for target in [Target::One("a"), Target::All] {
-        assert_eq!(
-            read(target, Ok(Some("a")), Ok(status(true, Some("a")))),
-            yes
-        );
+    for (target, settled) in [(one, true), (one, false), (Target::All, true)] {
+        let found = read(target, record(&["a"], settled), Ok(status(true, Some("a"))));
+        assert_eq!(found, yes);
     }
-    // A binding file that outlived its job, as Windows and then as Linux and macOS report it.
-    assert_eq!(
-        read(
-            Target::One("a"),
-            Ok(Some("a")),
-            Ok(status(false, Some("a")))
-        ),
-        Bound::No
-    );
-    assert_eq!(
-        read(
-            Target::One("a"),
-            Ok(Some("a")),
-            Err(IonError::not_found("definition missing".into()))
-        ),
-        Bound::No
-    );
-    // Re-bound between the two reads.
-    assert_eq!(
-        read(Target::One("a"), Ok(Some("a")), Ok(status(true, Some("b")))),
-        Bound::No
-    );
-    for (recorded, status) in [
-        (
-            Err(IonError::internal("invalid".into())),
-            Ok(status(true, Some("a"))),
-        ),
-        (Ok(Some("a")), Err(IonError::conflict("invalid".into()))),
+    // A record that names no deleted preset, but something contradicts it.
+    for recorded in [&[][..], &["b"][..]] {
+        let found = |status| read(one, record(recorded, false), status);
+        assert_eq!(found(Ok(status(true, Some("a")))), yes);
+        assert_eq!(found(Ok(status(true, Some("b")))), Bound::No);
+        assert_eq!(found(Ok(status(false, None))), Bound::No);
+        let conflict = found(Err(IonError::conflict("an existing service".into())));
+        assert!(matches!(conflict, Bound::Unknown(_)), "{conflict:?}");
+    }
+    // A record that outlived its job, as Windows and then as Linux and macOS report it.
+    for gone in [
+        Ok(status(false, Some("a"))),
+        Err(IonError::not_found("definition missing".into())),
     ] {
-        assert_eq!(
-            read(Target::One("a"), recorded, status),
-            Bound::Unknown("invalid".into())
-        );
+        assert_eq!(read(one, record(&["a"], true), gone), Bound::Stale);
     }
+    // Re-bound between the two reads.
+    let found = read(one, record(&["a"], true), Ok(status(true, Some("b"))));
+    assert_eq!(found, Bound::No);
+}
+
+#[test]
+fn a_reason_reads_as_a_sentence_of_the_question() {
+    let store = store(&["a"], None);
+    let reason = |record, status: IonResult<AutostartStatus>| match block_on(bound_to(
+        &store,
+        Target::One("a"),
+        record,
+        async { status },
+    )) {
+        Bound::Unknown(reason) => reason,
+        other => panic!("{other:?}"),
+    };
+    let internal = |text: &str| IonError::internal(text.into());
+    assert_eq!(
+        reason(
+            Err(internal("the record is unreadable")),
+            Ok(status(false, None))
+        ),
+        "The record is unreadable."
+    );
+    assert_eq!(
+        reason(
+            record(&["a"], true),
+            Err(internal("The manager timed out."))
+        ),
+        "The manager timed out."
+    );
+    let conflict = "an existing service was changed. Remove it before installing this version";
+    let said = reason(
+        record(&["a"], true),
+        Err(IonError::conflict(conflict.into())),
+    );
+    assert!(
+        said.starts_with("The task or service under ion's name does not match ion's record")
+            && !said.contains("installing"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_record_without_a_job_is_cleared_before_the_delete_without_asking() {
+    let store = store(&["a", "b"], Some("b"));
+    let mut fake = Fake::new();
+    for target in [Target::One("a"), Target::All] {
+        deleted(fake.run(&store, target, Bound::Stale, None));
+        assert_eq!(fake.done(), ["uninstall", "delete, bound to None"]);
+    }
+    // The job went between the question and the re-bind: its record goes too.
+    let asked = question(fake.run(&store, Target::One("a"), bound("a"), None));
+    fake.rebind = Ok(false);
+    let chosen = answer(&asked, rebind_to("b"));
+    deleted(fake.run(&store, Target::One("a"), bound("a"), chosen));
+    assert_eq!(
+        fake.done(),
+        ["rebind b", "uninstall", "delete, bound to Some(\"b\")"]
+    );
+    // It cannot be cleared: the preset stays.
+    for failed in [
+        Err(IonError::internal("Access is denied.".into())),
+        Ok(Uninstalled::Record(IonError::internal(
+            "Access is denied.".into(),
+        ))),
+    ] {
+        fake.uninstall = failed;
+        let error = fake.run(&store, Target::One("a"), Bound::Stale, None);
+        assert_eq!(
+            error.unwrap_err().detail(),
+            "Auto-start is no longer installed, but ion could not clear its record of it, so \"A\" was not deleted. Access is denied."
+        );
+        assert_eq!(fake.done(), ["uninstall"]);
+    }
+}
+
+#[test]
+fn a_removed_job_whose_record_stays_is_not_a_failed_removal() {
+    let store = store(&["a"], None);
+    let mut fake = Fake::new();
+    fake.uninstall = Ok(Uninstalled::Record(IonError::internal(
+        "Access is denied.".into(),
+    )));
+    let asked = question(fake.run(&store, Target::One("a"), bound("a"), None));
+    let chosen = answer(&asked, AutostartChoice::Remove);
+    let error = fake.run(&store, Target::One("a"), bound("a"), chosen);
+    assert_eq!(
+        error.unwrap_err().detail(),
+        "Auto-start was removed, but ion could not clear its record of it, so \"A\" was not deleted. Access is denied."
+    );
+    assert_eq!(fake.done(), ["uninstall"]);
+}
+
+#[test]
+fn a_server_that_started_or_stopped_asks_again() {
+    let store = store(&["a", "b"], Some("b"));
+    let fake = Fake::new();
+    let running = |running| Bound::Yes {
+        id: "a".into(),
+        running: Some(running),
+    };
+    let asked = question(fake.run(&store, Target::One("a"), running(false), None));
+    let chosen = answer(&asked, AutostartChoice::Remove);
+    let now = question(fake.run(&store, Target::One("a"), running(true), chosen));
+    assert_eq!(now.running, Some(true));
+    assert!(fake.done().is_empty());
+}
+
+#[test]
+fn delete_anyway_holds_once_nothing_is_bound_and_asking_changes_nothing() {
+    let store = store(&["a", "b"], Some("b"));
+    let fake = Fake::new();
+    let unknown = Bound::Unknown("Unreadable.".into());
+    let asked = question(fake.run(&store, Target::One("a"), unknown, None));
+    let leave = || answer(&asked, AutostartChoice::Leave);
+    // Bound after all: that is another question.
+    question(fake.run(&store, Target::One("a"), bound("a"), leave()));
+    assert!(fake.done().is_empty());
+    deleted(fake.run(&store, Target::One("a"), Bound::No, leave()));
+    assert_eq!(fake.done(), ["delete, bound to None"]);
+    deleted(fake.run(&store, Target::One("a"), Bound::Stale, leave()));
+    assert_eq!(fake.done(), ["uninstall", "delete, bound to None"]);
+
+    for (now, expected) in [
+        (Bound::No, AutostartUse::Unbound),
+        (Bound::Stale, AutostartUse::Unbound),
+        (bound("a"), AutostartUse::Bound),
+    ] {
+        let ask = answer(&asked, AutostartChoice::Ask);
+        let again = question(fake.run(&store, Target::One("a"), now.clone(), ask));
+        assert_eq!(again.autostart, expected);
+        let ask = answer(&again, AutostartChoice::Ask);
+        question(fake.run(&store, Target::One("a"), now, ask));
+    }
+    assert!(fake.done().is_empty());
 }
 
 #[test]
@@ -550,6 +672,7 @@ fn the_wire_forms_are_the_ones_the_page_uses() {
             false,
         ),
         (serde_json::json!({"review": "r", "choice": "leave"}), false),
+        (serde_json::json!({"review": "r", "choice": "ask"}), false),
     ] {
         let read: AutostartAnswer = serde_json::from_value(sent).unwrap();
         assert_eq!(

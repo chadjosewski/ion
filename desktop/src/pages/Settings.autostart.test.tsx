@@ -297,7 +297,7 @@ it("asks about auto-start before it clears the presets it starts one of, then re
   const clear = vi.spyOn(api, "clearAllPresets").mockResolvedValueOnce(clearQuestion).mockResolvedValue({ status: "deleted" });
   await askClear();
   expect(clear.mock.calls).toEqual([[undefined]]);
-  expect(container.textContent).toContain("Auto-start starts New at sign-in.");
+  expect(container.textContent).toContain("Auto-start is removed first: it starts New at sign-in now.");
   const clearButton = buttonsNamed("Remove auto-start and clear")[0];
   expect(clearButton.disabled).toBe(true);
   await armed();
