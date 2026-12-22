@@ -1,6 +1,7 @@
 //! A checked download: every file comes from one commit and waits as
 //! `<name>.part` until its content is known. Files that must change together
-//! (a split set) are installed together, once all of them are there.
+//! (a split set, an MLX model) are installed together, once all of them are
+//! there.
 
 use futures_util::StreamExt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,13 +12,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::delete_plan::{move_checked, sync_dir};
+use super::delete_plan::{move_checked, sync_dir, tidy_download_dir};
 use super::switch::{self, in_use_or_io, Change, Journal, RealDisk};
 use super::verify::{file_step, is_users_edit, part_step, Digest, FileStep, Hasher};
 use super::{
-    cancellable_network, check_cancel, is_weight, local_path_for, model_users, open_from, part_key,
-    part_of, split_shard, with_suffix, write_download_stream, Env, HfTreeEntry, Manifest,
-    PlannedFile, Progress, Stamp, Writing,
+    cancellable_network, check_cancel, is_weight, local_path_for, mlx_folder, model_users,
+    open_from, part_key, part_of, split_shard, with_suffix, write_download_stream, Env,
+    HfTreeEntry, Loaded, Manifest, PlannedFile, Progress, Stamp, Writing,
 };
 use crate::error::ErrorCode;
 use crate::paths::store_lock::{lock_store, Store};
@@ -86,9 +87,45 @@ impl CheckedDownload<'_> {
                 _ => {}
             }
         }
-        self.manifest.files.remove(key);
-        self.manifest.checked.remove(key);
+        self.manifest.forget(key);
         Ok(())
+    }
+
+    /// Where the repo changed only the case of a name, a disk that ignores
+    /// case has the new name already: its record goes over to that.
+    pub(super) fn adopt_new_case(&mut self, files: &[PlannedFile]) -> IonResult<()> {
+        let recorded: Vec<String> = self.manifest.files.keys().cloned().collect();
+        for old in recorded {
+            let Some(file) = self.renamed_in_case(&old, files)? else {
+                continue;
+            };
+            let new = file.repo_path;
+            if let Some(oid) = self.manifest.files.remove(&old) {
+                self.manifest.files.entry(new.into()).or_insert(oid);
+            }
+            if let Some(stamp) = self.manifest.checked.remove(&old) {
+                self.manifest.checked.entry(new.into()).or_insert(stamp);
+            }
+        }
+        Ok(())
+    }
+
+    /// The file of the new version that the file at `old` is, under a name
+    /// that differs only in case.
+    fn renamed_in_case<'f>(
+        &self,
+        old: &str,
+        files: &'f [PlannedFile<'f>],
+    ) -> IonResult<Option<&'f PlannedFile<'f>>> {
+        let lower = old.to_lowercase();
+        let same = |file: &&PlannedFile| file.repo_path.to_lowercase() == lower;
+        let Some(file) = files.iter().find(same) else {
+            return Ok(None);
+        };
+        let one_file = file.repo_path != old
+            && fs::symlink_metadata(&file.local).is_ok()
+            && !is_spelled(self.target, file.repo_path)?;
+        Ok(one_file.then_some(file))
     }
 
     /// Record that `key` holds the content of `oid` as it looks now.
@@ -112,13 +149,15 @@ impl CheckedDownload<'_> {
             let (FileStep::Check, Some(digest)) = (*step, &file.digest) else {
                 continue;
             };
-            let (content, stamp) = self.hash_whole(&file.local, file, i, progress).await?;
+            let (content, stamp) = self
+                .hash_whole(&file.local, file.repo_path, i, progress)
+                .await?;
             if content.matches(digest) {
                 self.credit(file.repo_path.into(), file.oid, stamp)?;
                 *step = FileStep::Done;
                 continue;
             }
-            self.judge(file, &content, stamp)?;
+            self.judge(file.repo_path, &content, stamp)?;
             if is_users_edit(file, &self.manifest) {
                 *step = FileStep::Edited;
             } else {
@@ -132,11 +171,10 @@ impl CheckedDownload<'_> {
     /// Keep what `content`, the old file's, says about who wrote it.
     fn judge(
         &mut self,
-        file: &PlannedFile<'_>,
+        path: &str,
         content: &super::verify::Content,
         stamp: Stamp,
     ) -> IonResult<bool> {
-        let path = file.repo_path;
         let ours = match self.manifest.files.get(path) {
             Some(recorded) => content.is(recorded),
             None => false,
@@ -158,40 +196,108 @@ impl CheckedDownload<'_> {
         index: usize,
         progress: &Progress<'_>,
     ) -> IonResult<Change> {
-        let path = file.repo_path;
         match fs::symlink_metadata(&file.local) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Change::New),
             Err(e) => return Err(IonError::io(&file.local, e)),
             Ok(_) => {}
         }
-        let Some(now) = Stamp::at(&file.local) else {
-            return Ok(Change::SetAside);
-        };
-        let known = self.manifest.checked.get(path);
-        let ours = if known.is_some_and(|stamp| stamp.holds(&now)) {
-            true
-        } else if self.foreign.contains(path) || !self.manifest.files.contains_key(path) {
-            false
-        } else {
-            let (content, stamp) = self.hash_whole(&file.local, file, index, progress).await?;
-            self.judge(file, &content, stamp)?
-        };
-        Ok(if ours {
+        let ours = self.is_ours(file.repo_path, &file.local, index, progress);
+        Ok(if ours.await? {
             Change::Replace
         } else {
             Change::SetAside
         })
     }
 
+    /// Whether the file at `local` holds what ion recorded for `path`.
+    async fn is_ours(
+        &mut self,
+        path: &str,
+        local: &Path,
+        index: usize,
+        progress: &Progress<'_>,
+    ) -> IonResult<bool> {
+        let Some(now) = Stamp::at(local) else {
+            return Ok(false);
+        };
+        let known = self.manifest.checked.get(path);
+        if known.is_some_and(|stamp| stamp.holds(&now)) {
+            return Ok(true);
+        }
+        if self.foreign.contains(path) || !self.manifest.files.contains_key(path) {
+            return Ok(false);
+        }
+        let (content, stamp) = self.hash_whole(local, path, index, progress).await?;
+        self.judge(path, &content, stamp)
+    }
+
+    /// The files in an MLX folder that have no place in the new version: what
+    /// ion recorded and the repo no longer has, shards of another set that an
+    /// earlier version of ion left, and, when anything changes (`changes`),
+    /// files of others that mlx_lm would use with the new weights. Everything
+    /// else stays.
+    async fn retired(
+        &mut self,
+        files: &[PlannedFile<'_>],
+        changes: bool,
+        progress: &Progress<'_>,
+    ) -> IonResult<Vec<(String, Change)>> {
+        let listed: BTreeSet<&str> = files.iter().map(|file| file.repo_path).collect();
+        let gone = |key: &&String| part_of(key).is_none() && !listed.contains(key.as_str());
+        let recorded: Vec<String> = self.manifest.files.keys().filter(gone).cloned().collect();
+        let mut retired = Vec::new();
+        for path in recorded {
+            let local = local_path_for(self.target, &path);
+            let Some(local) = local.filter(|local| is_file_or_link(local)) else {
+                // Deleted since. A file of that name is somebody else's.
+                self.manifest.forget(&path);
+                continue;
+            };
+            let ours = self.is_ours(&path, &local, files.len() - 1, progress);
+            let change = if ours.await? {
+                Change::Retire
+            } else {
+                Change::RetireAside
+            };
+            retired.push((path, change));
+        }
+        let changes = changes || !retired.is_empty();
+        let unreadable = |e| IonError::io(self.target, e);
+        for entry in fs::read_dir(self.target).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            // Until a download has finished here, no record says whose the
+            // small files are.
+            let in_the_way = match changes {
+                true => {
+                    mlx_folder::is_loaded(name)
+                        || (self.manifest.commit.is_none() && mlx_folder::describes_model(name))
+                }
+                false => mlx_folder::is_of_another_set(name, files),
+            };
+            if in_the_way
+                && !listed.contains(name)
+                && !self.manifest.files.contains_key(name)
+                && is_file_or_link(&entry.path())
+                && self.renamed_in_case(name, files)?.is_none()
+            {
+                retired.push((name.into(), Change::RetireAside));
+            }
+        }
+        Ok(retired)
+    }
+
     /// Fetch what `unit` still lacks, then install it. The first file of a
-    /// unit is the one no engine starts the model without.
+    /// unit is the one no engine starts the model without. Returns whether
+    /// files went that the new version does not have.
     pub(super) async fn update(
         &mut self,
         unit: &[usize],
         files: &[PlannedFile<'_>],
         steps: &[FileStep],
         progress: &mut Progress<'_>,
-    ) -> IonResult<()> {
+    ) -> IonResult<bool> {
         let in_place = |i: &usize| matches!(steps[*i], FileStep::Done | FileStep::Edited);
         let (kept, staged): (Vec<usize>, Vec<usize>) = unit.iter().partition(|i| in_place(i));
         for &i in &kept {
@@ -220,7 +326,8 @@ impl CheckedDownload<'_> {
                     return Err(changed(&key));
                 }
                 let part = with_suffix(&files[i].local, ".part");
-                let (content, stamp) = self.hash_whole(&part, &files[i], i, progress).await?;
+                let name = files[i].repo_path;
+                let (content, stamp) = self.hash_whole(&part, name, i, progress).await?;
                 self.accept(&files[i], &content, stamp)?;
             }
         }
@@ -230,21 +337,29 @@ impl CheckedDownload<'_> {
             let change = self.change_for(&files[i], i, progress).await?;
             changes.push((files[i].repo_path, change));
         }
+        let mut retired = Vec::new();
+        if self.env.whole_folder {
+            retired = self.retired(files, !changes.is_empty(), progress).await?;
+        }
+        changes.extend(retired.iter().map(|(path, change)| (&path[..], *change)));
         // What must still be as ion saw it at the moment of the switch.
         let mut watched: Vec<String> = Vec::new();
         for &i in kept.iter().filter(|&&i| steps[i] == FileStep::Done) {
             watched.push(files[i].repo_path.into());
         }
         for (path, change) in &changes {
-            watched.push(part_key(path));
-            if *change == Change::Replace {
+            if !matches!(change, Change::Retire | Change::RetireAside) {
+                watched.push(part_key(path));
+            }
+            if matches!(change, Change::Replace | Change::Retire) {
                 watched.push(path.to_string());
             }
         }
         match changes[..] {
-            [] => return Ok(()),
+            [] => return Ok(false),
             [(path, change @ (Change::New | Change::Replace))] => {
-                return self.replace(path, change, &watched);
+                self.replace(path, change, &watched)?;
+                return Ok(false);
             }
             _ => {}
         }
@@ -252,7 +367,10 @@ impl CheckedDownload<'_> {
         if in_place(&unit[0]) {
             changes.insert(0, (key, Change::Hold));
         }
-        self.switch(key, &changes, watched).await
+        self.switch(key, &changes, watched).await?;
+        let gone: Vec<PathBuf> = retired.iter().map(|(p, _)| self.target.join(p)).collect();
+        tidy_download_dir(self.target, &gone, false);
+        Ok(!gone.is_empty())
     }
 
     /// One rename, which needs no journal: it happens or it does not.
@@ -294,6 +412,11 @@ impl CheckedDownload<'_> {
         let cancel = Arc::clone(self.cancel);
         let dir = self.target.to_path_buf();
         let repo_id = self.repo_id.to_string();
+        let whole_folder = self.env.whole_folder;
+        let only_leaves = |(_, change): &(&str, Change)| {
+            matches!(change, Change::Hold | Change::Retire | Change::RetireAside)
+        };
+        let is_current = changes.iter().all(only_leaves);
         let key = self.target.join(key);
         let before = self.manifest.clone();
         let journal = tokio::task::spawn_blocking(move || {
@@ -302,12 +425,19 @@ impl CheckedDownload<'_> {
                 IonError::internal("path storage lock is poisoned; restart ion".into())
             })?;
             let _lock = lock_store(&root, Store::Models)?;
-            let uses = model_users(&key, &ion);
+            let model = match whole_folder {
+                // Of a link to the folder, only the link itself would count.
+                true => fs::canonicalize(&dir).map_err(|e| IonError::io(&dir, e))?,
+                false => key,
+            };
+            let uses = model_users(&model, &ion);
             if !uses.is_empty() {
-                return Err(IonError::conflict(format!(
-                    "The new version of {repo_id} is downloaded and checked, but the model is in use: {}. Your current model is unchanged. Stop the server, then start the download again to switch to it.",
-                    uses.join(", ")
-                )));
+                let uses = uses.join(", ");
+                return Err(IonError::conflict(if is_current {
+                    format!("{repo_id} is up to date, but its folder holds files that do not belong to it, and the model is in use: {uses}. Nothing was changed. Stop the server, then start the download again to move them out of the way.")
+                } else {
+                    format!("The new version of {repo_id} is downloaded and checked, but the model is in use: {uses}. Your current model is unchanged. Stop the server, then start the download again to switch to it.")
+                }));
             }
             for key in &watched {
                 before.assert_unchanged(&dir, key)?;
@@ -345,14 +475,16 @@ impl CheckedDownload<'_> {
                 return Ok(());
             }
             FileStep::CheckPart => {
-                let (content, stamp) = self.hash_whole(&part, file, index, progress).await?;
+                let name = file.repo_path;
+                let (content, stamp) = self.hash_whole(&part, name, index, progress).await?;
                 self.accept(file, &content, stamp)?;
                 progress.overall_done += size;
                 progress.emit(file.repo_path, index + 1, size, size);
                 return Ok(());
             }
             FileStep::Resume(have) => {
-                let hasher = self.hash(&part, have, file, index, progress).await?;
+                let name = file.repo_path;
+                let hasher = self.hash(&part, have, name, index, progress).await?;
                 if hasher.size() != have {
                     return Err(changed(&key));
                 }
@@ -500,13 +632,13 @@ impl CheckedDownload<'_> {
     async fn hash_whole(
         &self,
         path: &Path,
-        file: &PlannedFile<'_>,
+        name: &str,
         index: usize,
         progress: &Progress<'_>,
     ) -> IonResult<(super::verify::Content, Stamp)> {
-        let gone = || changed(file.repo_path);
+        let gone = || changed(name);
         let before = Stamp::at(path).ok_or_else(gone)?;
-        let hasher = self.hash(path, u64::MAX, file, index, progress).await?;
+        let hasher = self.hash(path, u64::MAX, name, index, progress).await?;
         match Stamp::at(path) {
             Some(stamp) if stamp == before && hasher.size() == stamp.size => {
                 Ok((hasher.finish(), stamp))
@@ -515,12 +647,12 @@ impl CheckedDownload<'_> {
         }
     }
 
-    /// Hash the first `limit` bytes of `path`, reported as a check of `file`.
+    /// Hash the first `limit` bytes of `path`, reported as a check of `name`.
     async fn hash(
         &self,
         path: &Path,
         limit: u64,
-        file: &PlannedFile<'_>,
+        name: &str,
         index: usize,
         progress: &Progress<'_>,
     ) -> IonResult<Hasher> {
@@ -528,7 +660,7 @@ impl CheckedDownload<'_> {
         let done = Arc::new(AtomicU64::new(0));
         let report = |done: u64| {
             let percent = done.min(total) * 100 / total.max(1);
-            let what = format!("checking {} ({percent}%)", file.repo_path);
+            let what = format!("checking {name} ({percent}%)");
             progress.emit(&what, index + 1, done, total);
         };
         report(0);
@@ -578,7 +710,6 @@ impl CheckedDownload<'_> {
         for (file, &step) in files.iter().zip(steps) {
             self.recheck(file, step)?;
         }
-        let before = self.manifest.clone();
         for file in files {
             let key = part_key(file.repo_path);
             if self.manifest.files.contains_key(&key) {
@@ -586,10 +717,10 @@ impl CheckedDownload<'_> {
             }
         }
         self.manifest.commit = Some(self.commit.clone());
-        if self.manifest == before {
-            return Ok(());
+        match Manifest::load(self.target)? {
+            Loaded::Found(saved) if saved == self.manifest => Ok(()),
+            _ => self.manifest.save(self.target),
         }
-        self.manifest.save(self.target)
     }
 }
 
@@ -609,6 +740,11 @@ impl Manifest {
         Err(changed(key))
     }
 
+    pub(super) fn forget(&mut self, key: &str) {
+        self.files.remove(key);
+        self.checked.remove(key);
+    }
+
     /// `<path>.part` is now `path`.
     pub(super) fn installed(&mut self, path: &str) {
         let key = part_key(path);
@@ -619,6 +755,24 @@ impl Manifest {
             self.checked.insert(path.into(), stamp);
         }
     }
+}
+
+/// Something other than a folder is at `path`; a link to one counts.
+fn is_file_or_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir())
+}
+
+/// Whether the folders list `path` below `dir` in exactly this spelling.
+fn is_spelled(dir: &Path, path: &str) -> IonResult<bool> {
+    let mut folder = dir.to_path_buf();
+    for part in path.split('/') {
+        let entries = fs::read_dir(&folder).map_err(|e| IonError::io(&folder, e))?;
+        if !entries.flatten().any(|entry| entry.file_name() == *part) {
+            return Ok(false);
+        }
+        folder.push(part);
+    }
+    Ok(true)
 }
 
 /// The files that change together, by their places in `files`: the shards of a

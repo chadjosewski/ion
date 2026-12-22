@@ -139,7 +139,7 @@ function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: Loc
   const size = (m: LocalModel) => (plan ? filesSize(plan.remove) : gb(m.size_bytes));
   if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), uses, plan, includeOptional, step };
   const partial = incomplete.find((m) => `model:${m.path}` === key);
-  return partial ? { key, kind: "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), uses, plan, includeOptional, step } : null;
+  return partial ? { key, kind: isInterruptedUpdate(partial) ? "model" : "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), uses, plan, includeOptional, step } : null;
 }
 
 /** The items of a row's ⋯ menu, which a right-click on the row also opens. Check fit again is there
@@ -187,11 +187,17 @@ export function rowMenuItems(row: HomeRow, view: RowView, ctx: {
   ];
 }
 
+/** The files of an installed model, its update cut off halfway, not of a download: the backend
+ *  says "update interrupted" (`mlx_entries`). */
+function isInterruptedUpdate(model: LocalModel): boolean {
+  return model.incomplete?.startsWith("update interrupted") ?? false;
+}
+
 /** The ⋯ menu of an incomplete download; `deleteWait` is why no Delete can start now, and
  *  `downloadActive` that a download runs, which no model delete waits out. */
 export function partialMenuItems(model: LocalModel, onDelete: () => void, deleteWait: string | null = null, downloadActive = false): MenuItem[] {
   return [{
-    id: "delete", label: "Delete partial download", danger: true, onSelect: onDelete,
+    id: "delete", label: isInterruptedUpdate(model) ? "Delete model…" : "Delete partial download", danger: true, onSelect: onDelete,
     disabledReason: model.downloading ? "A download is writing this model." : downloadActive ? DOWNLOAD_UNDER_WAY : deleteWait ?? undefined,
   }];
 }
@@ -537,8 +543,8 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               <span title={m.name} className="min-w-0 truncate font-semibold text-zinc-200">{m.name}</span>
               <span className={`${CHIP} border-orange-500/30 bg-orange-500/10 uppercase tracking-wider text-orange-400`}>Incomplete</span>
               <FullText className="flex-1 text-[11px] text-orange-400/80" text={m.downloading
-                ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
-                : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`} />
+                ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be deleted once the download has ended.`
+                : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Download it again to finish, or delete it.`} />
               <RowMenu items={partialMenuItems(m, () => onDelete(key), deleteWait, downloadActive)} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
             </div>
           );

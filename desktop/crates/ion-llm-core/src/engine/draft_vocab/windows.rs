@@ -309,6 +309,9 @@ pub(super) fn dispatch(selected: Mode) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// For runs that must not end by the deadline: PowerShell alone can take
+    /// longer than DEADLINE to start on a busy machine.
+    const PATIENT: Duration = Duration::from_secs(60);
     fn shell(script: &str) -> Command {
         let mut command = Command::new(
             crate::process::system32("WindowsPowerShell/v1.0/powershell.exe").unwrap(),
@@ -326,7 +329,7 @@ mod tests {
         let mut oversized =
             shell("$null=[Console]::In.ReadLine(); [Console]::Out.Write(('x'*5000))");
         assert_eq!(
-            run(&mut oversized, DEADLINE, Job::assign),
+            run(&mut oversized, PATIENT, Job::assign),
             Outcome::Unavailable(Reason::OutputLimit)
         );
         let marker = std::env::temp_dir().join(format!(
@@ -342,7 +345,7 @@ mod tests {
         let mut blocked = shell(&script);
         blocked.env("ION_DRAFT_TEST_MARKER", &marker);
         assert_eq!(
-            run(&mut blocked, DEADLINE, |_, _| false),
+            run(&mut blocked, PATIENT, |_, _| false),
             Outcome::Unavailable(Reason::Containment)
         );
         assert!(
@@ -351,10 +354,7 @@ mod tests {
         );
         let mut allowed = shell(&script);
         allowed.env("ION_DRAFT_TEST_MARKER", &marker);
-        assert_eq!(
-            run(&mut allowed, DEADLINE, Job::assign),
-            Outcome::Compatible
-        );
+        assert_eq!(run(&mut allowed, PATIENT, Job::assign), Outcome::Compatible);
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "entered");
         std::fs::remove_file(marker).unwrap();
     }

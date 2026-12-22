@@ -44,7 +44,7 @@ const DONE: &str = ".ion-llm-update-done.json";
 /// delete.
 const CLEAN: &str = ".ion-llm-update-clean.json";
 /// An old file moved out during a switch.
-const OLD: &str = ".ion-old";
+pub(super) const OLD: &str = ".ion-old";
 /// A file ion could not prove it wrote, moved out of the way for good.
 const KEPT: &str = ".before-update";
 
@@ -85,6 +85,10 @@ pub(super) enum Change {
     SetAside,
     /// The key file stays the same; it only leaves during the switch.
     Hold,
+    /// The new version has no such file: one ion wrote is deleted.
+    Retire,
+    /// The new version has no such file, and ion cannot prove it wrote it.
+    RetireAside,
 }
 
 impl Journal {
@@ -93,13 +97,18 @@ impl Journal {
         let mut manifest = before.clone();
         let (mut take_out, mut put_in) = (Vec::new(), Vec::new());
         for &(path, change) in changes {
-            if change != Change::Hold {
+            let retires = matches!(change, Change::Retire | Change::RetireAside);
+            if retires {
+                manifest.forget(path);
+            } else if change != Change::Hold {
                 manifest.installed(path);
             }
             let old = match change {
                 Change::New => None,
-                Change::Replace | Change::Hold => Some(format!("{path}{OLD}")),
-                Change::SetAside => Some(format!("{path}{}", free_kept_suffix(&dir.join(path))?)),
+                Change::Replace | Change::Hold | Change::Retire => Some(format!("{path}{OLD}")),
+                Change::SetAside | Change::RetireAside => {
+                    Some(format!("{path}{}", free_kept_suffix(&dir.join(path))?))
+                }
             };
             let new = match (change, &old) {
                 (Change::Hold, Some(old)) => old.clone(),
@@ -108,6 +117,9 @@ impl Journal {
             if let Some(to) = old {
                 let from = path.to_string();
                 take_out.push(Move { from, to });
+            }
+            if retires {
+                continue;
             }
             // The key file's comes last.
             let to = path.to_string();
@@ -445,7 +457,13 @@ fn finish(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Trou
         let expected = part_of(&put.from).and_then(|_| journal.manifest.checked.get(&put.to));
         size.is_some() && expected.is_none_or(|stamp| size == Some(stamp.size))
     };
-    if !journal.put_in.iter().all(in_place) {
+    // A file the new version does not have is still there, or is again.
+    let mut left = false;
+    for out in &journal.take_out {
+        let dropped = !journal.put_in.iter().any(|put| put.to == out.from);
+        left |= dropped && exists(&dir.join(&out.from))?;
+    }
+    if left || !journal.put_in.iter().all(in_place) {
         uncommit(disk, dir)?;
         return undo(disk, dir, journal);
     }
@@ -518,6 +536,12 @@ fn has_record(dir: &Path, names: &[&str]) -> bool {
 /// recovery has succeeded yet.
 pub(super) fn is_unsettled(dir: &Path) -> bool {
     has_record(dir, &[JOURNAL, DONE])
+}
+
+/// The switch in `dir` was cut off before the new version counted, and the
+/// old one is not back yet.
+pub(super) fn is_half_done(dir: &Path) -> bool {
+    has_record(dir, &[JOURNAL])
 }
 
 fn interrupted(dir: &Path) -> bool {
@@ -601,6 +625,25 @@ pub(super) fn stranded_files(repo: &Path, target: &Path) -> Vec<PathBuf> {
         (model_id(&old.with_file_name(name)) == model_id(target)).then_some(old)
     };
     old_files(repo).into_iter().filter_map(of_model).collect()
+}
+
+/// The old files in `dir` that ion wrote and a switch moved out. They go when
+/// the whole folder's model does.
+pub(super) fn moved_out_files(dir: &Path) -> Vec<PathBuf> {
+    let records = [JOURNAL, DONE, CLEAN].map(|name| Journal::load(dir, name).ok());
+    let names = records.iter().flatten().flat_map(Journal::old_names);
+    let paths = names.map(|name| dir.join(name));
+    paths
+        .filter(|path| matches!(exists(path), Ok(true)))
+        .collect()
+}
+
+/// After a delete of the model that is the folder `dir`: no recovery can
+/// bring it back.
+pub(super) fn drop_records(dir: &Path) {
+    for name in [JOURNAL, DONE, CLEAN] {
+        let _ = remove_if_there(&mut RealDisk, &dir.join(name));
+    }
 }
 
 /// After a delete of `model`: a record that could not be used goes with the

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use super::launch::{inherited_env, ArgGroup, KeyPlan, ProposalRule, ResolveOptions, Resolved};
 use super::{InferenceEngine, Readiness};
-use crate::commands::models::{is_delete_staging, is_mlx_model_dir, CatalogEntry, LocalModel};
+use crate::commands::models::mlx_folder::{mlx_entries, refuse_incomplete};
+use crate::commands::models::{CatalogEntry, LocalModel, ModelEntry};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::Provenance;
 use crate::paths::DataRoot;
@@ -90,23 +91,6 @@ fn resolve_venv_dir(
     Ok(home.map(|h| default_venv_dir(&h)))
 }
 
-fn dir_size(path: &Path) -> u64 {
-    let mut total: u64 = 0;
-    if let Ok(entries) = fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Ok(meta) = fs::metadata(&p) {
-                if meta.is_file() {
-                    total += meta.len();
-                } else if meta.is_dir() {
-                    total += dir_size(&p);
-                }
-            }
-        }
-    }
-    total
-}
-
 /// A venv replacement or mlx_lm upgrade invalidates the cached parser definitions.
 fn server_stamp(python: &Path) -> Option<(PathBuf, std::time::SystemTime, std::time::SystemTime)> {
     let python_changed = python.metadata().ok()?.modified().ok()?;
@@ -169,6 +153,7 @@ impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
     fn resolve_launch(config: &ServerConfig, options: ResolveOptions) -> IonResult<Resolved> {
+        refuse_incomplete(Path::new(&config.model_path))?;
         let root = &options.root;
         let venv_python = venv_python(root)?;
 
@@ -244,31 +229,16 @@ impl InferenceEngine for Mlx {
 
     /// MLX models are directories with a config.json and at least one
     /// finished *.safetensors file at their top level (`is_mlx_model_dir`).
-    /// A delete's staging folder is never one.
     fn discover_models(dir: &Path) -> IonResult<Vec<LocalModel>> {
-        let mut out = Vec::new();
-        for entry in fs::read_dir(dir).map_err(|error| IonError::io(dir, error))? {
-            let entry = entry.map_err(|error| IonError::io(dir, error))?;
-            let path = entry.path();
-            if !path.is_dir() || entry.file_name().to_str().is_some_and(is_delete_staging) {
-                continue;
-            }
-            if !is_mlx_model_dir(&path) {
-                continue;
-            }
-            let size_bytes = dir_size(&path);
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-            out.push(LocalModel {
-                name,
-                path: path.to_string_lossy().into_owned(),
-                size_bytes,
-            });
-        }
-        Ok(out)
+        Ok(Self::discover_all(dir)?
+            .into_iter()
+            .filter(|m| m.incomplete.is_none())
+            .map(|m| m.model)
+            .collect())
+    }
+
+    fn discover_all(dir: &Path) -> IonResult<Vec<ModelEntry>> {
+        mlx_entries(dir)
     }
 
     fn catalog() -> Vec<CatalogEntry> {
@@ -366,6 +336,31 @@ mod tests {
         );
         assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
         assert!(resolve_venv_dir(None, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_incomplete_model_folder_never_becomes_a_launch() {
+        use crate::engine::launch::ResolveMode;
+        let fixture = TempDir::new("mlx-incomplete");
+        let model = fixture.path().join("owner__repo");
+        fs::create_dir(&model).unwrap();
+        fs::write(model.join("config.json.part"), "{}").unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": &model, "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap();
+        for mode in [ResolveMode::Start, ResolveMode::Check] {
+            let options = ResolveOptions {
+                mode,
+                want_grammar: false,
+                root: crate::paths::root_tests::fixed(fixture.path()),
+            };
+            let error = Mlx::resolve_launch(&config, options).err().unwrap();
+            assert!(
+                error.detail().starts_with("owner__repo is not complete"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

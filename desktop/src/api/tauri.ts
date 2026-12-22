@@ -695,7 +695,7 @@ export const api = {
   listModels: () =>
     invoke<LocalModel[]>("list_models").then((all) => all.filter((m) => !m.incomplete)),
 
-  /** Every model on disk, incomplete split sets included (Home's model list). */
+  /** Every model on disk, incomplete ones included (Home's model list). */
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
   /** Deletes the model at `path` as the plan the user reviewed (`planId`) says, and the offered

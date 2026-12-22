@@ -293,7 +293,6 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
 export function DownloadStatus(): JSX.Element | null {
   const download = useAppStore((s) => s.download);
   const setDownload = useAppStore((s) => s.setDownload);
-  const isLlama = useAppStore((s) => s.platform?.engine) === "llamacpp";
   const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
@@ -337,7 +336,7 @@ export function DownloadStatus(): JSX.Element | null {
         <FullText stop="cut" className={`flex-1 font-medium ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}
           text={download.status === "finished"
             ? download.already_present
-              ? isLlama ? "Already downloaded and up to date." : "Already downloaded — checked against repository file sizes."
+              ? "Already downloaded and up to date."
               : "Download complete."
             : download.status === "error"
             ? "Download stopped."
@@ -345,7 +344,7 @@ export function DownloadStatus(): JSX.Element | null {
             ? "Download cancelled."
             : download.stage === "preparing"
             ? "Preparing download — checking repository files and available space…"
-            : isLlama ? "Downloading and checking model files…" : "Downloading model files…"} />
+            : "Downloading and checking model files…"} />
         {download.status === "downloading" ? (
           <button onClick={handleCancelDownload} disabled={cancelling}
             className="shrink-0 whitespace-nowrap px-2 py-0.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
@@ -381,9 +380,7 @@ export function DownloadStatus(): JSX.Element | null {
       )}
       {download.status === "cancelled" && (
         <FullText stop="cut" lines={2} className="text-zinc-400"
-          text={isLlama
-            ? "What was downloaded is kept. Open + Download and start the download again to continue."
-            : "Completed files are kept. Open + Download and start the download again; incomplete MLX files restart from the beginning."} />
+          text="What was downloaded is kept. Open + Download and start the download again to continue." />
       )}
     </div>
   );

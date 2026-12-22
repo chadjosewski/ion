@@ -469,6 +469,42 @@ fn a_crash_while_a_whole_folder_switches_leaves_one_version() {
     crash_matrix(whole_folder());
 }
 
+/// The journal of that fixture is the one a download makes.
+#[test]
+fn a_file_the_new_version_lacks_only_moves_out() {
+    let (temp, _) = temp_root("switch-retire");
+    let dir = temp.path().join("owner__model");
+    let fixture = whole_folder();
+    fixture.write(&dir);
+    let changes = [
+        ("config.json", Change::Replace),
+        ("extra/vocab.json", Change::New),
+        ("chat_template.jinja", Change::New),
+        ("model-00001-of-00003.safetensors", Change::Replace),
+        ("model-00002-of-00003.safetensors", Change::RetireAside),
+        ("model-00003-of-00003.safetensors", Change::Retire),
+    ];
+    let before = fixture.journal.before.clone().unwrap();
+    let journal = Journal::new(&dir, &changes, before).unwrap();
+    assert_eq!(journal.take_out, fixture.journal.take_out);
+    assert_eq!(journal.put_in, fixture.journal.put_in);
+    run(&mut RealDisk, &dir, &journal).unwrap();
+    let mut now = files(&dir);
+    let manifest: Manifest = serde_json::from_str(&now.remove(MANIFEST).unwrap()).unwrap();
+    let mut expected = fixture.after();
+    expected.remove(MANIFEST);
+    assert_eq!(now, expected);
+    let recorded: Vec<&str> = manifest.files.keys().map(String::as_str).collect();
+    let installed = [
+        "README.md",
+        "chat_template.jinja",
+        "config.json",
+        "extra/vocab.json",
+        "model-00001-of-00003.safetensors",
+    ];
+    assert_eq!(recorded, installed);
+}
+
 #[test]
 fn a_crash_under_a_held_key_file_leaves_one_version() {
     crash_matrix(held_key());
@@ -677,6 +713,23 @@ fn a_committed_switch_that_lost_a_new_file_goes_back() {
         }
         settle(&root, &dir).unwrap();
         assert_eq!(files(&dir), expected);
+    }
+}
+
+/// The new version is not whole while a file it dropped is still there.
+#[test]
+fn a_committed_switch_whose_dropped_file_came_back_goes_back() {
+    let (temp, root) = temp_root("switch-came-back");
+    let dir = temp.path().join("owner__model");
+    let fixture = whole_folder();
+    let (_, commit) = writes(&fixture, &dir);
+    for m in &fixture.journal.take_out[2..] {
+        fixture.write(&dir);
+        let mut disk = Faulty::new(Fail::CrashAt(commit + 2));
+        run(&mut disk, &dir, &fixture.journal).unwrap_err();
+        fs::rename(dir.join(&m.to), dir.join(&m.from)).unwrap();
+        settle(&root, &dir).unwrap();
+        assert_eq!(files(&dir), fixture.before, "{}", m.from);
     }
 }
 

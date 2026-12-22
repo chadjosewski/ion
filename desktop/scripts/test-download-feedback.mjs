@@ -76,7 +76,7 @@ function fixture({ llama = false } = {}) {
     const download = state();
     return renderToStaticMarkup(loadModule(`${bytesFunction}\nmodule.exports = (${initializer("downloadFeedback")});`, {
       download, downloadPct: 0, FullText,
-      isLlama: context.isLlama, cancelling: context.cancelling,
+      cancelling: context.cancelling,
       handleCancelDownload: cancel, setDownload: context.setDownload,
     }));
   }
@@ -99,7 +99,7 @@ for (const [present, llama] of [[false, true], [true, true], [true, false]]) {
   await work;
   assert.equal(f.state().status, "finished");
   assert.equal(f.context.downloadRequest.current, null);
-  assert.match(f.render(), !present ? /Download complete/ : llama ? /Already downloaded and up to date\./ : /Already downloaded.*repository file sizes/);
+  assert.match(f.render(), present ? /Already downloaded and up to date\./ : /Download complete/);
   assert.match(f.render(), /Select the installed model/);
   assert.doesNotMatch(f.render(), /Cancel download/);
   f.cleanup();
@@ -140,7 +140,7 @@ for (const llama of [false, true]) {
   f.requests[0].resolve({ status: "cancelled" });
   await pending;
   assert.equal(f.state().status, "cancelled");
-  assert.match(f.render(), llama ? /What was downloaded is kept\./ : /incomplete MLX files restart/);
+  assert.match(f.render(), /What was downloaded is kept\./);
   assert.match(f.render(), /Open \+ Download and start the download again/);
 }
 const unregistered = fixture();
@@ -185,6 +185,14 @@ for (const resolve of [true, false]) {
   assert.equal(f.state().status, "downloading");
   assert.equal(f.state().repo_id, "owner/model");
   assert.equal(f.context.error, null);
+}
+for (const llama of [false, true]) {
+  const f = fixture({ llama });
+  const pending = f.start();
+  f.listeners.onDownloadStarted({ request_id: f.state().request_id, repo_id: "owner/model", total_files: 1, overall_bytes_total: 10 });
+  assert.match(f.render(), /Downloading and checking model files…/);
+  f.requests[0].resolve(finished());
+  await pending;
 }
 const order = fixture();
 work = order.start();

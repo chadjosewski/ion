@@ -13,10 +13,12 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use super::{
-    is_downloading, is_ion_repo_dir, is_weight, missing_model_or_io, model_file_name,
+    is_downloading, is_ion_repo_dir, is_weight, missing_model_or_io,
+    mlx_folder::{is_gguf_part, recorded_parts},
+    model_file_name,
     model_files::model_id,
     resolve_inside, split_shard,
-    switch::{is_own_file, stranded_files},
+    switch::{drop_records, is_own_file, moved_out_files, stranded_files, OLD},
     verify::git_blob_id,
     verify::hex,
     Loaded, Manifest, ModelEntry, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
@@ -82,9 +84,9 @@ pub(crate) fn is_delete_staging(name: &str) -> bool {
 }
 
 /// What an MLX model folder may hold at its top level besides weights, by
-/// exact name: offered with the delete, never removed without the user's tick
-/// (no MLX download writes a manifest yet).
-const MLX_METADATA: [&str; 17] = [
+/// exact name: offered with the delete, and removed without the user's tick
+/// only when the manifest proves it unchanged.
+pub(super) const MLX_METADATA: [&str; 17] = [
     "config.json",
     "generation_config.json",
     "model.safetensors.index.json",
@@ -132,7 +134,7 @@ enum After {
     /// emptied go, and the manifest and the folder go once nothing else is
     /// left there, unless something in it could not be read (`tidy` false).
     Repo { repo: PathBuf, tidy: bool },
-    /// An MLX folder: it goes once it is empty.
+    /// An MLX folder: it goes once nothing but ion's own records is left.
     Folder(PathBuf),
     /// A symlinked MLX folder: only the link goes.
     Link(PathBuf),
@@ -171,6 +173,20 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
     } else if meta.is_dir() {
         plan_folder(&target, &mut add)?;
         (target.clone(), After::Folder(target.clone()))
+    } else if let Some(folder) = updated_folder(&base, &target) {
+        // Only the new files go; the installed model is another row.
+        if is_downloading(&folder) {
+            return Err(still_downloading(&folder));
+        }
+        for (part, _) in recorded_parts(&folder) {
+            let meta = fs::symlink_metadata(&part).ok();
+            add(Section::Remove, &part, meta.as_ref());
+        }
+        let after = After::Repo {
+            repo: folder.clone(),
+            tidy: false,
+        };
+        (folder, after)
     } else {
         let mut files = model_files(&target)?;
         let repo = download_dir(&base, &target);
@@ -178,10 +194,7 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
             files.extend(stranded_files(repo, &target));
         }
         if let Some(busy) = files.iter().find(|f| is_downloading(f)) {
-            return Err(IonError::conflict(format!(
-                "{} is still downloading. Let the download finish, then delete the model.",
-                busy.display()
-            )));
+            return Err(still_downloading(busy));
         }
         for file in &files {
             add(
@@ -310,12 +323,27 @@ fn apply(
     match &planned.after {
         After::Repo { repo, tidy } => tidy_download_dir(repo, &files, *tidy),
         After::Folder(dir) => {
-            // Succeeds only when the folder is empty.
-            let _ = fs::remove_dir(dir);
+            drop_records(dir);
+            tidy_download_dir(dir, &files, true);
         }
         After::Nothing | After::Link(_) => {}
     }
     Ok(())
+}
+
+fn still_downloading(path: &Path) -> IonError {
+    IonError::conflict(format!(
+        "{} is still downloading. Let the download finish, then delete the model.",
+        path.display()
+    ))
+}
+
+/// The MLX model folder that `target`, a `.part` ion recorded in it, is an
+/// unfinished update of.
+fn updated_folder(base: &Path, target: &Path) -> Option<PathBuf> {
+    let folder = download_dir(base, target).filter(|_| !is_gguf_part(target))?;
+    let mut parts = recorded_parts(&folder).into_iter();
+    parts.any(|(part, _)| part == target).then_some(folder)
 }
 
 fn entry(base: &Path, section: Section, path: &Path, meta: Option<&fs::Metadata>) -> Entry {
@@ -377,22 +405,35 @@ fn plan_id(model: &str, entries: &[Entry]) -> String {
 }
 
 /// Whether the delete of an MLX model folder removes the entry `path` at its
-/// top level, whose own metadata (links not followed) is `meta`: a weight or
-/// a partial download of one.
+/// top level, whose own metadata (links not followed) is `meta`: a weight, a
+/// partial download of one, or one an update moved out.
 pub(super) fn is_folder_weight(path: &Path, meta: &fs::Metadata) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
-    name.is_some_and(is_weight)
+    name.is_some_and(|name| is_weight(name.strip_suffix(OLD).unwrap_or(name)))
         && (meta.is_file() || meta.is_symlink())
         && !links_to_folder(path, meta.file_type())
 }
 
-/// An MLX model folder: its top-level weights and their partial downloads go,
-/// the metadata in MLX_METADATA (at most METADATA_MAX_BYTES) is offered, and
-/// everything else, every subfolder's content included, stays.
+/// An MLX model folder: its top-level weights go, and at any depth the partial
+/// downloads and moved-out files ion recorded and the metadata it can prove it
+/// fetched. The other metadata in MLX_METADATA (at most METADATA_MAX_BYTES) is
+/// offered, and everything else stays. ion's own records are not listed.
 fn plan_folder(
     dir: &Path,
     add: &mut impl FnMut(Section, &Path, Option<&fs::Metadata>),
 ) -> IonResult<()> {
+    if is_downloading(dir) {
+        return Err(still_downloading(dir));
+    }
+    let mut recorded: BTreeSet<PathBuf> = moved_out_files(dir).into_iter().collect();
+    recorded.extend(recorded_parts(dir).into_iter().map(|(part, _)| part));
+    let rule = match Leftovers::for_folder(dir) {
+        listed @ Leftovers::Listed(_) => listed,
+        _ => Leftovers::Nothing,
+    };
+    let is_ions = |path: &Path, meta: &fs::Metadata| {
+        recorded.contains(path) || rule.section(dir, path, meta) == Section::Remove
+    };
     for entry in fs::read_dir(dir).map_err(|e| missing_model_or_io(dir, e))? {
         let entry = entry.map_err(|e| IonError::io(dir, e))?;
         let path = entry.path();
@@ -405,19 +446,19 @@ fn plan_folder(
             let mut walk = Walk::default();
             collect_leftovers(&path, CLEANUP_DEPTH, &mut walk);
             for (path, meta) in &walk.found {
-                add(Section::Keep, path, meta.as_ref());
+                let section = match meta {
+                    Some(meta) if is_ions(path, meta) => Section::Remove,
+                    _ => Section::Keep,
+                };
+                add(section, path, meta.as_ref());
             }
-        } else if is_folder_weight(&path, &meta) {
-            if is_downloading(&path) {
-                return Err(IonError::conflict(format!(
-                    "{} is still downloading. Let the download finish, then delete the model.",
-                    path.display()
-                )));
-            }
+        } else if meta.is_file() && is_own_file(&entry.file_name()) {
+            continue;
+        } else if is_folder_weight(&path, &meta) || is_ions(&path, &meta) {
             add(Section::Remove, &path, Some(&meta));
         } else if meta.is_file()
             && meta.len() <= METADATA_MAX_BYTES
-            && name.is_some_and(|n| MLX_METADATA.contains(&n))
+            && name.is_some_and(|n| MLX_METADATA.contains(&n.strip_suffix(OLD).unwrap_or(n)))
         {
             add(Section::Optional, &path, Some(&meta));
         } else {
@@ -969,11 +1010,11 @@ fn repo_path(repo_dir: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// After a GGUF delete in the ion download folder `repo`: the folders the
+/// After a delete in the download or model folder `repo`: the folders the
 /// `removed` files sat in go when they are empty, deepest first, never
 /// recursively. Then, when `tidy` and nothing but ion's own records is left,
 /// they go, and the folder.
-fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
+pub(super) fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
     let mut dirs = BTreeSet::new();
     for file in removed {
         let mut dir = file.parent();
@@ -1063,7 +1104,7 @@ pub(super) fn collect_leftovers(dir: &Path, depth: u32, walk: &mut Walk) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::commands::models::test_dirs::{write_file, TempDir};
     use crate::commands::models::{is_mlx_model_dir, LocalModel, MANIFEST, MANIFEST_TMP};
@@ -1186,7 +1227,7 @@ mod tests {
 
     /// A link to a folder at `link`: a junction on Windows, which needs
     /// no elevation, a symlink elsewhere.
-    fn link_folder(target: &Path, link: &Path) {
+    pub(in crate::commands::models) fn link_folder(target: &Path, link: &Path) {
         #[cfg(windows)]
         {
             let made = std::process::Command::new("cmd")

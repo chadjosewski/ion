@@ -398,7 +398,16 @@ choose(incompleteItem, "Delete partial download");
 assert.deepEqual(calls.splice(0), [["delete", "model:/m/h.gguf"]]);
 incompleteItem.props.onContextMenu({ preventDefault() {}, clientX: 1, clientY: 2 });
 assert.deepEqual(calls.splice(0), [["menu", { id: "model:/m/h.gguf", x: 1, y: 2 }]]);
-assert.match(html({ incomplete: [{ ...partial, downloading: true }] }), /It can be loaded or deleted once the download has finished/);
+assert.match(html({ incomplete: [{ ...partial, downloading: true }] }), /missing shard 2 of 3\. It can be deleted once the download has ended\./);
+assert.match(html({ incomplete: [partial] }), /missing shard 2 of 3\. Download it again to finish, or delete it\./);
+// An MLX model whose update was cut off is listed twice: the installed version, and the new files.
+{
+  const installed = row("model:/m/owner__repo", "model", { ...model("owner__repo"), path: "/m/owner__repo" });
+  const update = { ...model("owner__repo"), path: "/m/owner__repo/config.json.part", incomplete: "update cut off; the installed version still works" };
+  const both = html({ rows: [installed], incomplete: [update] });
+  assert.match(both, /update cut off; the installed version still works\. Download it again to finish, or delete it\./);
+  assert.match(both, /data-incomplete="\/m\/owner__repo\/config\.json\.part"/);
+}
 const downloadingItem = elements(ModelListView(props({ incomplete: [{ ...partial, downloading: true }] })))
   .find((el) => el.props["data-incomplete"] === partial.path);
 assert.equal(menuOf(downloadingItem)[0].disabledReason, "A download is writing this model.");
