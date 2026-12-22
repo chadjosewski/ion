@@ -168,6 +168,8 @@ pub(super) enum Trouble {
     Damaged(String),
     /// A file operation failed; the same recovery may work later.
     Failed(IonError),
+    /// As Failed, with the new version in place but not yet recorded.
+    Unrecorded(IonError),
 }
 
 impl From<IonError> for Trouble {
@@ -277,7 +279,7 @@ pub(super) fn run(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResu
         Trouble::Damaged(reason) => {
             IonError::conflict(format!("{reason}. Start the download again."))
         }
-        Trouble::Failed(error) => error,
+        Trouble::Failed(error) | Trouble::Unrecorded(error) => error,
     })?;
     let taken = |path: &Path| {
         IonError::conflict(format!(
@@ -311,7 +313,7 @@ pub(super) fn run(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResu
             Err(trouble) => unsettled(dir, &trouble),
         });
     }
-    record(disk, dir, journal).map_err(|error| unrecorded(dir, &error))?;
+    record(disk, dir, journal).map_err(|error| unsettled(dir, &Trouble::Unrecorded(error)))?;
     clean_up_or_log(disk, dir);
     Ok(())
 }
@@ -435,7 +437,7 @@ fn finish(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Trou
         uncommit(disk, dir)?;
         return undo(disk, dir, journal);
     }
-    Ok(record(disk, dir, journal)?)
+    record(disk, dir, journal).map_err(Trouble::Unrecorded)
 }
 
 /// Step 5: DONE becomes CLEAN once its manifest is saved.
@@ -609,7 +611,7 @@ pub(super) fn forget_deleted(root: &DataRoot, model: &Path) {
                     names.all(|name| kept(name) || matches!(exists(&dir.join(name)), Ok(false)))
                 }
                 Err(Trouble::Damaged(_)) => old_files(dir).is_empty(),
-                Err(Trouble::Failed(_)) => false,
+                Err(_) => false,
             };
             if gone {
                 let _ = remove_if_there(&mut RealDisk, &dir.join(name));
@@ -705,11 +707,6 @@ pub(super) fn kept_files(dir: &Path) -> Vec<(PathBuf, u64)> {
     })
 }
 
-fn repo_name(dir: &Path) -> String {
-    let repo = dir.file_name().unwrap_or_default().to_string_lossy();
-    repo.replacen("__", "/", 1)
-}
-
 /// `error` said as `message`; trying again helps when it did before.
 fn retry_later(error: &IonError, message: String) -> IonError {
     match error {
@@ -718,23 +715,21 @@ fn retry_later(error: &IonError, message: String) -> IonError {
     }
 }
 
-/// The new version is in place, but not yet in ion's records.
-fn unrecorded(dir: &Path, error: &IonError) -> IonError {
-    let message = format!(
-        "The new version of {} is installed, but ion could not finish its records: {}. ion tries again when you refresh Your models.",
-        repo_name(dir),
-        error.detail().trim_end_matches('.')
-    );
-    retry_later(error, message)
-}
-
 fn unsettled(dir: &Path, trouble: &Trouble) -> IonError {
-    let repo = repo_name(dir);
+    let repo = dir.file_name().unwrap_or_default().to_string_lossy();
+    let repo = repo.replacen("__", "/", 1);
     match trouble {
         Trouble::Damaged(reason) => IonError::internal(format!(
             "The update of {repo} stopped partway and cannot be undone: {reason}. Download the model again, or delete it under Your models on Home."
         )),
-        Trouble::Failed(error) if has_record(dir, &[DONE]) => unrecorded(dir, error),
+        Trouble::Unrecorded(error) => {
+            let reason = error.detail();
+            let message = format!(
+                "The new version of {repo} is installed, but ion could not finish its records: {}. ion tries again when you refresh Your models.",
+                reason.trim_end_matches('.')
+            );
+            retry_later(error, message)
+        }
         Trouble::Failed(error) => {
             let reason = error.detail();
             let message = format!(

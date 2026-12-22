@@ -737,6 +737,27 @@ fn a_recovery_never_says_the_model_is_unchanged() {
 
 const OLD_KEY: &str = "Q4/M-Q4-00001-of-00003.gguf.ion-old";
 
+/// Only a failure to record it says that the new version is installed.
+#[test]
+fn a_recovery_says_installed_only_when_all_new_files_are_there() {
+    for lost in [false, true] {
+        let (temp, _root) = temp_root("switch-installed");
+        let dir = temp.path().join("owner__model");
+        let fixture = whole_folder();
+        let (_, commit) = writes(&fixture, &dir);
+        fixture.write(&dir);
+        let mut disk = Faulty::new(Fail::CrashAt(commit + 1));
+        run(&mut disk, &dir, &fixture.journal).unwrap_err();
+        if lost {
+            fs::remove_file(dir.join("config.json")).unwrap();
+        }
+        let trouble = replay(&mut Faulty::new(Fail::CrashAt(0)), &dir).unwrap_err();
+        let text = unsettled(&dir, &trouble).detail();
+        assert_eq!(text.contains("is installed"), !lost, "{text}");
+        assert_eq!(text.contains("could not be undone yet"), lost, "{text}");
+    }
+}
+
 /// `split_set` stopped with both changed shards out, the key as `key`, and
 /// the other one gone.
 fn broken_set(dir: &Path, key: &str) {
