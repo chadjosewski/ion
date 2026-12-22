@@ -58,7 +58,7 @@ jobs:
       # rust-toolchain.toml at the root names the same version and components.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
-          toolchain: 1.89.0
+          toolchain: 1.92.0
           components: clippy, rustfmt
 
       # Only main saves the cache; pull requests restore it without writing
@@ -182,7 +182,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
         with:
-          toolchain: 1.89.0
+          toolchain: 1.92.0
           components: clippy, rustfmt
 
       # Keeps the cargo-deny binary between runs; only main saves.
@@ -201,7 +201,8 @@ jobs:
         working-directory: desktop
         run: npm audit --omit=dev --audit-level=high
 
-      # 0.21.0 is the newest cargo-deny that builds with Rust 1.89.
+      # 0.21.0 was the newest cargo-deny that built with Rust 1.89, the earlier
+      # pin; it builds with 1.92 too.
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny@0.21.0
 

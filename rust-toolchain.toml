@@ -2,5 +2,5 @@
 # this file from desktop/, the cargo workspace root, by searching parent folders.
 # The declared minimum is rust-version in the Cargo manifests.
 [toolchain]
-channel = "1.89.0"
+channel = "1.92.0"
 components = ["rustfmt", "clippy"]
