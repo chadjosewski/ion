@@ -1840,6 +1840,9 @@ pub(crate) struct AutostartRecord {
     /// Nothing found contradicts the record, so only a preset it names can be
     /// the one auto-start starts.
     pub settled: bool,
+    /// Windows: the task the record was written for, when it is not the one
+    /// looked up now, as after a rename of the account. It can still exist.
+    pub other_task: Option<String>,
 }
 
 /// Reads ion's record with a check cheap enough for every preset delete.

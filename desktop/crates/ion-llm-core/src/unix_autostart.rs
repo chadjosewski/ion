@@ -425,6 +425,7 @@ mod runtime {
         Ok(AutostartRecord {
             settled: service.as_deref() == binding.as_ref().map(|b| b.definition.as_bytes()),
             presets: binding.into_iter().map(|b| b.preset_id).collect(),
+            other_task: None,
         })
     }
     /// Whether the stored binding's unit still carries a native restart.

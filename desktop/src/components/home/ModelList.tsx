@@ -739,7 +739,7 @@ export function ModelList(props: {
           } else {
             const name = rows.find((r) => r.id === key)?.preset?.name ?? "The preset";
             const why = outcome.autostart === "bound" ? "auto-start starts it" : outcome.autostart === "unknown" ? "ion cannot tell whether auto-start starts it" : "auto-start changed";
-            setError(`${name} was not deleted: ${why}. Choose Delete preset on it again to decide what auto-start does instead.`);
+            setError(`${name} was not deleted: ${why}. Choose Delete preset on it again to ${outcome.autostart === "bound" ? "decide what auto-start does instead" : "delete it"}.`);
           }
           return;
         }

@@ -117,7 +117,8 @@ it("removes auto-start when that is chosen, and says a running server stops", as
   await choose("Remove auto-start (stops its server)");
   expect(notice()).toMatch(/^Stops its running server\./);
   await ready();
-  await click(button("Remove auto-start and delete"));
+  // The button says it too: the sentence can be cut.
+  await click(button("Stop server, remove and delete"));
   expect(remove.mock.calls).toEqual([["a", { review: "r1", choice: "remove" }]]);
 });
 
@@ -175,6 +176,20 @@ it("shows why auto-start could not be changed", async () => {
   await click(button("Re-bind and delete"));
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('so "Alpha" was not deleted. The auto-start server is running.');
   expect(notice()).toBeNull();
+});
+
+it("promises no choice about auto-start when there is none to make", async () => {
+  let answer!: (outcome: PresetRemoval) => void;
+  remove.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  await act(async () => { root.render(<Home />); });
+  await flush();
+  await menuDelete();
+  await click(button("Delete"));
+  await click(container.querySelector<HTMLElement>('[data-row-id="setup:c"]')!);
+  await act(async () => { answer(confirm({ autostart: "unknown", preset_name: null, reason: "Unreadable.", presets: [], default_id: null })); });
+  await flush();
+  expect(container.querySelector('[role="alert"]')?.textContent)
+    .toContain("Alpha was not deleted: ion cannot tell whether auto-start starts it. Choose Delete preset on it again to delete it.");
 });
 
 it("says the preset was not deleted when another row was chosen before the question came", async () => {

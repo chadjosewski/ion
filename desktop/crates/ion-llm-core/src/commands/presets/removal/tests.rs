@@ -415,6 +415,7 @@ fn record(presets: &[&str], settled: bool) -> IonResult<AutostartRecord> {
     Ok(AutostartRecord {
         presets: presets.iter().map(|id| (*id).to_owned()).collect(),
         settled,
+        other_task: None,
     })
 }
 
@@ -465,6 +466,19 @@ fn a_named_or_contradicted_record_is_settled_by_the_status() {
     ] {
         assert_eq!(read(one, record(&["a"], true), gone), Bound::Stale);
     }
+    // A record of a task under another account name proves nothing about it.
+    let renamed = |presets: &[&str]| {
+        record(presets, false).map(|found| AutostartRecord {
+            other_task: Some("ion Server (Old)".into()),
+            ..found
+        })
+    };
+    match read(one, renamed(&["a"]), Ok(status(false, None))) {
+        Bound::Unknown(reason) => assert!(reason.contains("\"ion Server (Old)\""), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    let found = read(one, renamed(&["b"]), Ok(status(false, None)));
+    assert_eq!(found, Bound::No);
     // Re-bound between the two reads.
     let found = read(one, record(&["a"], true), Ok(status(true, Some("b"))));
     assert_eq!(found, Bound::No);

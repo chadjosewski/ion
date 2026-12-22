@@ -18,7 +18,7 @@ export function keptChoice(q: AutostartQuestion, choice: AutostartChoice | null)
 /** The button that acts on `choice`; `act` is "delete" or "clear". */
 export function actLabel(q: AutostartQuestion, choice: AutostartChoice | null, act: "delete" | "clear"): string {
   if (choice?.choice === "rebind") return `Re-bind and ${act}`;
-  if (choice?.choice === "remove") return `Remove auto-start and ${act}`;
+  if (choice?.choice === "remove") return q.running ? `Stop server, remove and ${act}` : `Remove auto-start and ${act}`;
   const alone = `${act[0].toUpperCase()}${act.slice(1)}`;
   return q.autostart === "unknown" ? `${alone} anyway` : alone;
 }

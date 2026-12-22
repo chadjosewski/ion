@@ -58,8 +58,9 @@ the server runs; a removal stops the server.
 
 For every preset delete, ion compares three things: its record
 (`autostart.json`), the saved definition (`autostart-task.xml`) and the
-arguments of the task registered under ion's name, which one short
-`schtasks /query` gives:
+arguments of the task registered under ion's name. The registry says whether
+there is such a task, in well under a millisecond; only when there is one does
+`schtasks /query` read its arguments, in about 50 ms:
 
 - The record and the definition name other presets and the task agrees, or none
   of the three exists: ion deletes without a question.
@@ -68,9 +69,11 @@ arguments of the task registered under ion's name, which one short
   preset, ion deletes without a question.
 - No task is registered, but the record or the definition still names the
   preset: ion clears both files first, without asking, because the next
-  installer run could restore a task from them. If they cannot be cleared, the
-  preset stays.
-- The files cannot be read, or the task does not match the record: ion says
+  installer run could restore a task from them. The record goes last. If they
+  cannot be cleared, the preset stays.
+- The files cannot be read, the task cannot be read or does not match the
+  record, or the record is for a task under another account name (Windows
+  accounts can be renamed) and names the preset: ion clears nothing, says
   that it cannot tell, and deletes only on **Delete anyway**.
 
 On Linux and macOS the unit or LaunchAgent file takes the place of the last two.

@@ -160,7 +160,13 @@ async fn bound_to(
     if !named && record.settled {
         return Bound::No;
     }
-    let gone = if named { Bound::Stale } else { Bound::No };
+    let gone = match (named, record.other_task) {
+        (false, _) => Bound::No,
+        (true, None) => Bound::Stale,
+        (true, Some(task)) => Bound::Unknown(format!(
+            "ion's record is for the task \"{task}\", made under another account name, and ion cannot tell whether that task is still there. Look for it in Task Scheduler."
+        )),
+    };
     match status.await {
         Ok(status) if !status.installed => gone,
         Ok(status) => match status.bound_preset_id {
