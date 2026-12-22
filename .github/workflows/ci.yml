@@ -44,14 +44,16 @@ jobs:
           persist-credentials: false
 
       # Tauri 2 Linux prerequisites (tauri.app/start/prerequisites), plus
-      # pkg-config for openssl-sys.
+      # pkg-config for openssl-sys and libdbus-1-dev for libdbus-sys, which
+      # tauri's default dbus feature builds. No libxdo-dev: Tauri 2.13 no longer
+      # uses libxdo, and nothing else here does.
       - name: Install Linux system packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config file \
-            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libwebkit2gtk-4.1-dev libdbus-1-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev
 
       # The crate's rust-version; preserved until a toolchain change is verified.
