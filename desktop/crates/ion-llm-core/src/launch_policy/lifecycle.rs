@@ -408,7 +408,7 @@ impl Engine {
         if let Some(child) = &mut self.child {
             let _ = tokio::time::timeout(Duration::from_secs(5), async {
                 let _ = crate::process::kill_engine(child).await;
-                child.wait().await
+                crate::process::wait_killed(child).await
             })
             .await;
         }
@@ -432,7 +432,7 @@ impl Drop for Engine {
                     let mut child = child;
                     let reaped = tokio::time::timeout(Duration::from_secs(5), async {
                         let _ = crate::process::kill_engine(&mut child).await;
-                        child.wait().await
+                        crate::process::wait_killed(&mut child).await
                     })
                     .await;
                     if let (Ok(Ok(_)), Some(identity)) = (reaped, identity) {
