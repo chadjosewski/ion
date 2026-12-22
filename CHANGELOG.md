@@ -121,6 +121,13 @@ All notable changes to ion are recorded here. The format follows
   folder. When `PATH` has no `~/.local/bin`, ion looks there after its known
   build trees and before `PATH`, as a login shell does; otherwise `PATH`'s
   order decides.
+- ion reports a server as stopped only once it has seen its process end. Before,
+  when waiting for the process or ending it failed, ion said the server had
+  stopped and let another one start, although the first could still hold the
+  port and the GPU memory. Now the status bar says that the stop is not
+  confirmed, and Home says why, with the process id. ion keeps checking and
+  starts no other server until the process has ended, and **Stop** tries again
+  each time.
 
 ## [0.2.0] - 2026-12-20
 

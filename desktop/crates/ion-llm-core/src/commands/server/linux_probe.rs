@@ -66,6 +66,35 @@ impl ProcessPin {
         (unsafe { libc::poll(&mut descriptor, 1, 0) == 0 })
             && process_start(self.pid) == Some(self.start)
     }
+    /// Whether the process has ended, reaped or not. False when the pidfd
+    /// cannot be read, unlike `!running()`.
+    pub(crate) fn ended(&self) -> bool {
+        let mut descriptor = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        (unsafe { libc::poll(&mut descriptor, 1, 0) == 1 })
+            && descriptor.revents & libc::POLLIN != 0
+    }
+    /// Signals this process and never a later one with its pid.
+    pub(crate) fn signal(&self, signal: i32) -> io::Result<()> {
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.fd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        let error = io::Error::last_os_error();
+        if sent == 0 || error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
 }
 
 fn bounded_text(path: impl AsRef<std::path::Path>) -> io::Result<String> {
@@ -88,7 +117,7 @@ fn stat_start(text: &str) -> Option<u64> {
         .parse()
         .ok()
 }
-fn process_start(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     stat_start(&bounded_text(format!("/proc/{pid}/stat")).ok()?)
 }
 
@@ -310,10 +339,10 @@ mod tests {
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpSocket};
-    use tokio::sync::{oneshot, watch, Notify};
+    use tokio::sync::{mpsc, watch, Notify};
 
     fn serving(pid: u32, address: SocketAddr) -> (Arc<Mutex<ServerSlot>>, watch::Sender<bool>) {
-        let (kill, _) = oneshot::channel();
+        let (kill, _) = mpsc::unbounded_channel();
         let (exited, receiver) = watch::channel(false);
         let slot = ServerSlot {
             last_id: 1,
@@ -327,6 +356,7 @@ mod tests {
                 phase: ServerPhase::Ready,
                 stop_error: None,
                 kill_tx: Some(kill),
+                stop_requested: false,
                 stop_reason: None,
                 exited: receiver,
                 launch: None,

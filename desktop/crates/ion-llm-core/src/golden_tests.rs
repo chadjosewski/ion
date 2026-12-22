@@ -693,7 +693,7 @@ async fn a_stale_stop_while_another_server_runs_is_its_golden() {
     let (_root_dir, root) =
         crate::paths::root_tests::temp_root("a_stale_stop_while_another_server_runs");
     let state = AppState::with_data_root(Extensions::none(), root);
-    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
+    let (kill_tx, mut kill_rx) = tokio::sync::mpsc::unbounded_channel();
     let (_exited_tx, exited) = tokio::sync::watch::channel(false);
     {
         let mut slot = state.server.lock().await;
@@ -711,6 +711,7 @@ async fn a_stale_stop_while_another_server_runs_is_its_golden() {
             phase: ServerPhase::Ready,
             stop_error: None,
             kill_tx: Some(kill_tx),
+            stop_requested: false,
             stop_reason: None,
             exited,
         });
@@ -734,7 +735,7 @@ async fn a_stale_stop_while_another_server_runs_is_its_golden() {
     assert!(
         matches!(
             kill_rx.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ),
         "no stop was requested"
     );

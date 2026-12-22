@@ -340,7 +340,8 @@ impl Guards {
 }
 
 /// Keeps the native child and callbacks together across cancellation and
-/// early returns. A successful wait is the only proof of exit.
+/// early returns. A successful wait proves the exit; so does the exit
+/// watcher's own check of the process when waiting fails.
 pub(crate) struct Engine {
     child: Option<Child>,
     guards: Option<Guards>,
@@ -388,6 +389,19 @@ impl Engine {
         if let Some(guards) = self.take_exited() {
             guards.finalize().await;
         }
+    }
+
+    /// Ends the callbacks for a process that is proven gone although waiting
+    /// for it fails.
+    pub(crate) async fn finish_unreaped(mut self) {
+        if let (Some(guards), Some(identity)) = (self.guards.take(), self.identity) {
+            guards.set(LaunchEnd::Exited(identity));
+            guards.finalize().await;
+        }
+        // On Unix a dropped Child is killed by its pid, which another process
+        // may have by now, so it is not dropped.
+        #[cfg(unix)]
+        std::mem::forget(self.child.take());
     }
 
     async fn stop(&mut self, wait_for_callbacks: bool) {

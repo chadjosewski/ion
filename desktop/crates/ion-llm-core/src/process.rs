@@ -3,6 +3,8 @@
 
 use crate::launch_policy::pipeline::Admitted;
 
+pub(crate) mod identity;
+
 /// Marks why an engine attempt ended without creating a child. Failures
 /// after spawning carry no such assurance for lifecycle finalization.
 #[derive(Debug, thiserror::Error)]

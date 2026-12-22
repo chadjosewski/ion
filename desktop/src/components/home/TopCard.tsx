@@ -1301,6 +1301,8 @@ export function TopCardContainer(props: {
 
   // The exit of the server ion last stopped, or started, as the card shows it.
   const stopRequested = useRef<number | null>(null);
+  // The server whose Stop failed: its error goes once that server has ended after all.
+  const stopFailed = useRef<number | null>(null);
   const [exit, setExit] = useState<{ id: number; view: ReturnType<typeof exitView> } | null>(null);
   const [exitError, setExitError] = useState<string | null>(null);
   useEffect(() => {
@@ -1310,6 +1312,10 @@ export function TopCardContainer(props: {
       // A switch's own stop ends the server it replaces: the Start's steps go on.
       if (!inFlight.current) setRequest(null);
       setExit({ id: evt.id, view: exitView(evt, stopRequested.current === evt.id) });
+      if (stopFailed.current === evt.id) {
+        stopFailed.current = null;
+        patchOutcome({ error: null });
+      }
     });
     void subscription.catch((e) => {
       if (!disposed) setExitError(errorText(e, "Open Home again to reconnect."));
@@ -1575,6 +1581,7 @@ export function TopCardContainer(props: {
         clearServerStatus();
       }
     } catch (e) {
+      if (running.owner === "managed") stopFailed.current = st.server.id;
       setError(errorText(e, "ion could not stop the server."));
     } finally {
       setStopNote(null);

@@ -10,8 +10,23 @@ acceptance remain pending. The complete Windows port is not yet accepted.
 A switch on Home checks the proposed launch while the current engine is running.
 The check receives the current generation, PID and available Windows creation time
 from the owned child handle. A replacement Stop accepts only that generation.
-Once the exit watcher reaps the child, Start checks the new launch again. If this
+Once the exit watcher has seen the child end, Start checks the new launch again. If this
 check refuses, Home's server panel offers to start the previous configuration on request.
+
+The exit watcher empties the server slot only after it has seen the engine's
+process end: an exit status, or proof that the process ion started is gone when
+its status cannot be read. A failed wait or kill is no such proof. The server
+then stays in its slot as Stopping, with an error that names the PID, and ion
+keeps checking, at most five seconds apart. Until the end is seen, ion starts
+no other server, protects the model files from deletion and reports no exit.
+Each Stop sends another kill. The proof never rests on the PID alone: Windows uses the child's
+own handle, Linux a pidfd (the start time where a kernel has none), and macOS
+the PID with its start time.
+
+Quit makes one more Stop within its 12-second limit. If that Stop cannot be
+confirmed either, ion logs it and exits; closing ion's Job Object then ends the
+engine. Linux ends the engine through its parent-death signal, and macOS
+through the watcher in the MLX bootstrap.
 
 An attached launch extension can request a readiness notification on Windows.
 For desktop and sign-in launches, ion sends an unauthenticated `GET /health`
