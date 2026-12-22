@@ -32,7 +32,10 @@ All notable changes to ion are recorded here. The format follows
   interrupted update broke a working model. An unfinished MLX download is
   listed under Your models, where it can be deleted; an unfinished update has
   its own row beside the installed version. ion does not start a model folder
-  that is not complete.
+  without a `config.json` or a weight file, or in the middle of an update.
+- An MLX model folder in which an earlier version of ion left weight files of
+  two versions is put right by the next download: the numbered files that do
+  not belong to the repository's set are kept aside as `.before-update`.
 - After an update, an MLX model folder no longer holds weight files of the
   earlier version that `mlx_lm` would load with the new ones.
 - When a download replaces a file that ion cannot confirm as its own, such as
@@ -51,14 +54,19 @@ All notable changes to ion are recorded here. The format follows
   filter also matches a complete GGUF, ion downloads that one, and the finished
   message names the incomplete set it left out. On a Mac it also ends when the
   repository is no MLX model ion can run, or lacks some of its numbered weight
-  files.
+  files. Weight files with irregular numbers are accepted when the repository's
+  index names exactly those files.
 
 ### Fixed
 
 - A download stops when Hugging Face sends more bytes than it lists for a GGUF
   file, instead of writing them all to disk.
 - Deleting an MLX model also removes the small files ion downloaded with it when
-  they are unchanged, and leaves no folder behind when nothing else is in it.
+  it can prove them unchanged. A file Hugging Face keeps in large storage, as
+  many `tokenizer.json` files are, cannot be proven: ion offers it up to 10 MB
+  and keeps it above that, and the folder then stays. When nothing is left in
+  the folder, it goes too.
+- Doctor no longer counts an unfinished download as a model.
 - A repository whose file listing comes in several pages is read whole.
   Before, only the files on the first page were downloaded.
 - Deleting a model removes only what the confirmation lists. It names every file

@@ -38,8 +38,10 @@ Preserve unrelated local changes.
   `<name>.part`, count only once their content is checked
   (`commands/models/checked.rs`), and move into place in one rename or, when
   several names change, through the journal in `commands/models/switch.rs`. A
-  file ion cannot prove it wrote is renamed, never deleted. An engine starts
-  no model whose files are not all there.
+  file ion cannot prove it wrote is renamed, never deleted. llama.cpp starts
+  no split set with a shard missing; MLX starts no model folder without a
+  `config.json` or a weight file, or in the middle of a switch. Neither check
+  reads the files.
 
 ## Layout: no page scrolls
 
