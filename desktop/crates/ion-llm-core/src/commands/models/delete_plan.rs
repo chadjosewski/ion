@@ -13,9 +13,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use super::{
-    is_downloading, is_ion_repo_dir, is_projector, is_weight, missing_model_or_io, model_file_name,
-    resolve_inside, split_shard, Manifest, ModelEntry, CLEANUP_DEPTH, MANIFEST, MANIFEST_TMP,
-    METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
+    is_downloading, is_ion_repo_dir, is_weight, missing_model_or_io, model_file_name,
+    model_files::model_id, resolve_inside, split_shard, Manifest, ModelEntry, CLEANUP_DEPTH,
+    MANIFEST, MANIFEST_TMP, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};
@@ -409,6 +409,16 @@ fn git_blob_id(path: &Path) -> Option<String> {
     Some(hex(&hash.finalize()))
 }
 
+/// Whether the delete of an MLX model folder removes the entry `path` at its
+/// top level, whose own metadata (links not followed) is `meta`: a weight or
+/// a partial download of one.
+pub(super) fn is_folder_weight(path: &Path, meta: &fs::Metadata) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(is_weight)
+        && (meta.is_file() || meta.is_symlink())
+        && !links_to_folder(path, meta.file_type())
+}
+
 /// An MLX model folder: its top-level weights and their partial downloads go,
 /// the metadata in MLX_METADATA (at most METADATA_MAX_BYTES) is offered, and
 /// everything else, every subfolder's content included, stays.
@@ -430,10 +440,7 @@ fn plan_folder(
             for (path, meta) in &walk.found {
                 add(Section::Keep, path, meta.as_ref());
             }
-        } else if name.is_some_and(is_weight)
-            && (meta.is_file() || meta.is_symlink())
-            && !links_to_folder(&path, meta.file_type())
-        {
+        } else if is_folder_weight(&path, &meta) {
             if is_downloading(&path) {
                 return Err(IonError::conflict(format!(
                     "{} is still downloading. Let the download finish, then delete the model.",
@@ -523,8 +530,7 @@ fn plan_download_dir(
 
 /// The files of the GGUF model at `target` (its file or its `.part`): the
 /// file and its partial download, or every shard of its split set in the
-/// same folder (same base name and shard count), finished or partial, in
-/// shard order. A vision projector's partial download is listed on its own
+/// same folder, finished or partial, in shard order (`model_id`). A vision projector's partial download is listed on its own
 /// and is only itself: a finished projector beside it is no model entry and
 /// stays. Only files that exist are named.
 fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
@@ -543,57 +549,32 @@ fn model_files(target: &Path) -> IonResult<Vec<PathBuf>> {
 
 /// The files `model_files` names, before its check that `target` is one.
 fn model_files_found(target: &Path) -> IonResult<Vec<PathBuf>> {
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str()))
-    else {
+    let Some(dir) = target.parent() else {
         return Ok(vec![target.to_path_buf()]);
     };
-    let (model, partial) = model_file_name(name);
-    if partial && is_projector(model) {
-        return Ok(vec![target.to_path_buf()]);
-    }
-    let Some(shard) = split_shard(model) else {
-        // The folder's own names, matched exactly: on a disk that ignores
-        // case, a probe for `x.gguf.part` would also find `X.GGUF.PART`,
-        // which the plan lists, and keeps, under its own name.
-        let part = format!("{model}.part");
-        let mut files = Vec::new();
-        for entry in fs::read_dir(dir).map_err(|e| IonError::io(dir, e))? {
-            let entry = entry.map_err(|e| IonError::io(dir, e))?;
-            let name = entry.file_name();
-            if name != model && name != part.as_str() {
-                continue;
-            }
-            // A folder of that name, or a link to one, is no file of the
-            // model: it stays.
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|e| IonError::io(&path, e))?;
-            if !kind.is_dir() && !links_to_folder(&path, kind) {
-                files.push((name != model, path));
-            }
-        }
-        files.sort();
-        return Ok(files.into_iter().map(|(_, path)| path).collect());
-    };
-    let mut shards = Vec::new();
+    // The folder's own names, matched exactly: on a disk that ignores case,
+    // a probe for `x.gguf.part` would also find `X.GGUF.PART`, which the
+    // plan lists, and keeps, under its own name.
+    let model = model_id(target);
+    let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| IonError::io(dir, e))? {
         let entry = entry.map_err(|e| IonError::io(dir, e))?;
-        let name = entry.file_name();
-        let Some((other, partial)) = name.to_str().map(model_file_name) else {
+        let path = entry.path();
+        if model_id(&path) != model {
             continue;
-        };
-        let index = split_shard(other)
-            .filter(|s| s.base == shard.base && s.total == shard.total)
-            .map(|s| s.index);
-        if let Some(index) = index {
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|e| IonError::io(&path, e))?;
-            if !kind.is_dir() && !links_to_folder(&path, kind) {
-                shards.push((index, partial, path));
-            }
+        }
+        // A folder of that name, or a link to one, is no file of the
+        // model: it stays.
+        let kind = entry.file_type().map_err(|e| IonError::io(&path, e))?;
+        if !kind.is_dir() && !links_to_folder(&path, kind) {
+            let name = entry.file_name();
+            let (name, partial) = model_file_name(name.to_str().unwrap_or_default());
+            let index = split_shard(name).map(|shard| shard.index);
+            files.push((index, partial, path));
         }
     }
-    shards.sort();
-    Ok(shards.into_iter().map(|(_, _, path)| path).collect())
+    files.sort();
+    Ok(files.into_iter().map(|(_, _, path)| path).collect())
 }
 
 /// Move `from` to `to` in the same folder tree, never replacing a file: when

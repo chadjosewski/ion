@@ -375,6 +375,7 @@ mod scenario {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use ion_llm_core::commands::models::delete_model;
     use ion_llm_core::launch_policy::{
         Decision, EngineProcess, LaunchEnd, LaunchLifecycle, LaunchView, PreparedStart, Provider,
         ServerConfig,
@@ -549,6 +550,11 @@ mod scenario {
         // of these; this process has already taken the scenario branch.
         let env = [
             ("ION_DENY_KNOWN_FOLDERS", PathBuf::from("1")),
+            // An engine option the running server takes from its environment.
+            (
+                "LLAMA_ARG_MMPROJ",
+                root.join("models").join("projector.gguf"),
+            ),
             ("ION_LIFECYCLE_PARENT", PathBuf::from("1")),
             ("ION_LIFECYCLE_ENGINE", PathBuf::from("1")),
             (ROOT_VAR, root.path.clone()),
@@ -603,12 +609,21 @@ mod scenario {
         let model = root.join("models").join("model.gguf");
         std::fs::write(&model, b"GGUF placeholder")
             .map_err(|e| format!("cannot write the model: {e}"))?;
-        let settings = serde_json::json!({ "llama_server_path": exe.to_string_lossy() });
-        std::fs::write(
-            root.join("config").join("settings.json"),
-            settings.to_string(),
-        )
-        .map_err(|e| format!("cannot write settings.json: {e}"))?;
+        let draft = root.join("models").join("draft.gguf");
+        std::fs::write(&draft, b"GGUF placeholder")
+            .map_err(|e| format!("cannot write the draft model: {e}"))?;
+        let write_settings = |extra_args: &str| {
+            let settings = serde_json::json!({
+                "llama_server_path": exe.to_string_lossy(),
+                "extra_args": extra_args,
+            });
+            std::fs::write(
+                root.join("config").join("settings.json"),
+                settings.to_string(),
+            )
+            .map_err(|e| format!("cannot write settings.json: {e}"))
+        };
+        write_settings(&format!("--model-draft '{}'", draft.display()))?;
         let data_root = DataRoot::Fixed {
             config: root.join("config"),
             local_data: root.join("local"),
@@ -658,6 +673,17 @@ mod scenario {
             .events()
             .iter()
             .any(|e| matches!(e, IonEvent::ServerReady(_)));
+        // The running server keeps the draft it was started with, whatever
+        // Settings name now, and the projector its environment names.
+        let settings_changed = write_settings("");
+        let deletes = [draft, root.join("models").join("projector.gguf")].map(|path| {
+            runtime.block_on(delete_model(
+                state.clone(),
+                path.to_string_lossy().into_owned(),
+                String::new(),
+                false,
+            ))
+        });
         // Stop in every case, so no engine outlives the scenario.
         let stopped = runtime.block_on(stop_server(state.clone(), sink.clone(), None));
         let exited = recorder.wait_for(EXIT_LIMIT, |e| matches!(e, IonEvent::ServerExited(_)));
@@ -675,6 +701,19 @@ mod scenario {
             "lifecycle: ready {:.2}s after the start",
             ready_after.as_secs_f64()
         );
+        settings_changed?;
+        for (what, delete) in ["draft model", "projector"].into_iter().zip(deletes) {
+            match delete {
+                Err(error) if error.to_string().contains("ion's server is running it") => {
+                    println!("lifecycle: deleting the running server's {what} is refused: {error}")
+                }
+                other => {
+                    return Err(format!(
+                        "expected the delete of the running server's {what} to be refused, got {other:?}"
+                    ))
+                }
+            }
+        }
         stopped.map_err(|e| format!("stop_server failed: {e}"))?;
         if !exited {
             return Err(format!(
