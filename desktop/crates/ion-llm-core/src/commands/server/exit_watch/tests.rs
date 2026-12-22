@@ -112,7 +112,15 @@ impl Observed {
         #[cfg(target_os = "linux")]
         return self.pin.ended();
         #[cfg(target_os = "macos")]
-        return crate::process::identity::child_ended(self.pid);
+        {
+            // Not by ion's own check: no state, or a zombie's.
+            let state = std::process::Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &self.pid.to_string()])
+                .output()
+                .unwrap()
+                .stdout;
+            state.is_empty() || state.trim_ascii_start().starts_with(b"Z")
+        }
     }
 }
 

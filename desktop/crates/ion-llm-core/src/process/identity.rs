@@ -62,7 +62,11 @@ impl ProcessIdentity {
             // The child was already waited for.
             return true;
         };
-        child_ended(pid)
+        // SAFETY: signal 0 only checks that the process exists.
+        let missing = unsafe { libc::kill(pid, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        missing
+            || waits_to_be_reaped(pid)
             || matches!((self.start, process_start(pid as u32)), (Some(ours), Some(now)) if ours != now)
     }
 
@@ -98,19 +102,17 @@ impl ProcessIdentity {
     }
 }
 
-/// Whether ion's child `pid` has ended, without reaping it: it waits to be
-/// reaped, or it was and is no child any more. Checking that the pid is taken
-/// is not enough, because an ended process keeps it until it is reaped.
+/// Whether ion's child `pid` has ended and nobody has reaped it, which leaves
+/// it its pid. An error is no proof of an end: under a debugger on macOS a
+/// live child is another process's for a while.
 #[cfg(unix)]
-pub(crate) fn child_ended(pid: libc::pid_t) -> bool {
+fn waits_to_be_reaped(pid: libc::pid_t) -> bool {
     // SAFETY: an all-zero siginfo_t is valid, and the call only writes to it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0 {
-        // Still zero while the child runs. SAFETY: filled in for a child.
-        return unsafe { info.si_pid() } == pid;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+    let asked = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0;
+    // Still zero while the child runs. SAFETY: filled in for a child.
+    asked && unsafe { info.si_pid() } == pid
 }
 
 /// The process's start time in microseconds.
@@ -175,6 +177,22 @@ mod tests {
         }
         // SAFETY: signal 0 only checks that the pid is taken.
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "it was not reaped");
+    }
+
+    /// As a server under a debugger on macOS: waiting for it says that ion has
+    /// no such child.
+    #[tokio::test]
+    async fn a_live_process_that_is_no_child_has_not_ended() {
+        let (child, _) = sleeper().await;
+        // SAFETY: takes nothing and cannot fail.
+        let parent = unsafe { libc::getppid() };
+        let identity = ProcessIdentity {
+            pid: Some(parent),
+            start: process_start(parent as u32),
+            #[cfg(target_os = "linux")]
+            pin: None,
+        };
+        assert!(!identity.ended(&child));
     }
 
     #[tokio::test]
