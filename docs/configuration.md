@@ -169,4 +169,4 @@ runs; `autostart-task.xml` is the task definition ion registered. ion
 writes both when Settings installs autostart and deletes both when Settings
 removes it. Uninstalling ion keeps them, so installing ion again into the
 same folder restores the task. Do not edit them; ion checks the task against
-`autostart.json` before it changes or stops it.
+`autostart.json` before it changes or stops it, and so does the installer.

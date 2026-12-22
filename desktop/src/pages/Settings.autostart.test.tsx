@@ -330,3 +330,66 @@ it("shows why the presets were kept, and reads auto-start again", async () => {
   expect(status.mock.calls.length).toBe(reads + 1);
   expect(buttonsNamed("Clear all presets")).toHaveLength(1);
 });
+
+const button = (label: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label);
+
+it("names a task that is not ion's, says how to fix it, and offers no change to it", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, installed: false, bound_preset_id: "old", problem: "not_ions" });
+  await act(async () => { root.render(<Settings />); });
+
+  const note = container.querySelector('[role="alert"]')?.textContent;
+  expect(note).toContain('The task "ion Server (fixture)" in Task Scheduler is not the one ion installed');
+  expect(note).toContain("rename or delete that task in Task Scheduler");
+  expect(button("Install")!.disabled).toBe(true);
+  for (const label of ["Remove", "Stop task", "Re-bind to default"]) expect(button(label)).toBeUndefined();
+
+  // The user deleted it in Task Scheduler.
+  vi.mocked(api.getAutostartStatus).mockResolvedValue({ ...task, installed: false, bound_preset_id: null, bound_preset_name: null });
+  await act(async () => { button("Refresh status")!.click(); });
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(button("Install")!.disabled).toBe(false);
+});
+
+it("offers to register or forget a task that is gone while ion's record says installed", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, installed: false, problem: "missing" });
+  const remove = vi.spyOn(api, "uninstallAutostart").mockResolvedValue({ ...task, installed: false, bound_preset_id: null, bound_preset_name: null });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('its task "ion Server (fixture)" is no longer in Task Scheduler');
+  expect(button("Install")!.disabled).toBe(false);
+  await act(async () => { button("Keep off")!.click(); });
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("shows a task's problem alone, not that its preset is gone or not the default", async () => {
+  for (const problem of ["not_ions", "missing"] as const) {
+    vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...orphan, installed: false, problem });
+    for (const default_id of ["new", null]) {
+      vi.mocked(api.listPresets).mockResolvedValue({ ...presets, default_id });
+      await act(async () => { root.render(<Settings />); });
+      const section = container.querySelector<HTMLElement>('[data-settings-section="autostart"]')!;
+      expect(section.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(section.textContent).not.toContain("no longer exists");
+      expect(section.textContent).not.toContain("but the default preset is now");
+      expect(section.textContent).not.toContain("Set a default preset first");
+      expect(rebindOffered()).toBe(false);
+      // Install is off without a default, so the notice says what it waits for.
+      if (problem === "missing") {
+        expect(section.textContent!.includes("Set a default preset, then choose Install to register it again")).toBe(default_id === null);
+        expect(button("Install")!.disabled).toBe(default_id === null);
+      }
+      await act(async () => root.unmount());
+      root = createRoot(container);
+    }
+  }
+});
+
+it("offers Refresh status when the first status read failed", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockRejectedValueOnce(new Error("no answer")).mockResolvedValue(task);
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).toContain("The auto-start status could not be read.");
+  await act(async () => { button("Refresh status")!.click(); });
+  expect(badge()).toBe("not running");
+});

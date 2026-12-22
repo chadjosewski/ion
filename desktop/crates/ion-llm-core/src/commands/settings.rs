@@ -465,6 +465,19 @@ pub struct AutostartStatus {
     /// never ran, stopped normally or the scheduler could not say. systemd
     /// reports a failed run through `unit`.
     pub failed_exit_code: Option<i32>,
+    /// Scheduled task: why auto-start needs the user; `installed` is false then.
+    pub problem: Option<AutostartProblem>,
+}
+
+/// A scheduled task that does not fit ion's record. ion changes neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum AutostartProblem {
+    /// The task under ion's name is not the one ion registered.
+    NotIons,
+    /// ion's record says installed, but no task is registered.
+    Missing,
 }
 
 /// Note shown after auto-start registers. Installing never starts a server.
@@ -1843,6 +1856,23 @@ pub(crate) struct AutostartRecord {
     /// Windows: the task the record was written for, when it is not the one
     /// looked up now, as after a rename of the account. It can still exist.
     pub other_task: Option<String>,
+    /// Windows: the definition of the task registered under ion's name, when
+    /// it could be read, to see what a task that is not ion's starts.
+    pub definition: Option<String>,
+}
+
+/// Clears ion's record of an auto-start that is not there any more. No task is
+/// looked at or changed.
+pub(crate) async fn clear_autostart_record(root: &DataRoot) -> IonResult<()> {
+    #[cfg(windows)]
+    {
+        crate::task::windows::clear_record(root).await
+    }
+    // The uninstall clears only the record when the definition and the job are gone.
+    #[cfg(not(windows))]
+    {
+        uninstall_autostart_impl(root).await.map(drop)
+    }
 }
 
 /// Reads ion's record with a check cheap enough for every preset delete.
@@ -2231,6 +2261,7 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         file_wait_secs: None,
         recovery: false,
         failed_exit_code: None,
+        problem: None,
     })
 }
 
@@ -2407,6 +2438,7 @@ mod tests {
             file_wait_secs: None,
             recovery: false,
             failed_exit_code: None,
+            problem: None,
         };
         let v = serde_json::to_value(super::refused_install(
             crate::launch_policy::Decision::refuse("No."),

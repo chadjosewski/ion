@@ -632,6 +632,9 @@ export interface AutostartStatus {
   /** Scheduled task and LaunchAgent: the launcher's exit code (1 to 7) when it is not running
    *  and its last run failed, e.g. after recovery used up its restarts. systemd uses `unit`. */
   failed_exit_code: number | null;
+  /** Scheduled task: the task under ion's name is not the one ion registered, or ion's record says
+   *  installed but no task is registered. `installed` is false then. */
+  problem?: "not_ions" | "missing" | null;
 }
 
 /** What install_autostart did: installed, or (Linux) waiting to confirm a conflicting unit. */

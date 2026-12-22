@@ -426,6 +426,7 @@ mod runtime {
             settled: service.as_deref() == binding.as_ref().map(|b| b.definition.as_bytes()),
             presets: binding.into_iter().map(|b| b.preset_id).collect(),
             other_task: None,
+            definition: None,
         })
     }
     /// Whether the stored binding's unit still carries a native restart.
@@ -654,6 +655,7 @@ mod runtime {
                 .filter(|native| platform() == Platform::Macos && native.exists && !native.running)
                 .and_then(|native| launchd_last_exit(&native.details))
                 .and_then(crate::launcher::failed_exit_code),
+            problem: None,
         })
     }
 

@@ -51,6 +51,7 @@ export function Settings() {
   // so the status is unknown: the same path read can fail while logging works.
   const [loggingStatus, setLoggingStatus] = useState<Pick<EnvironmentInfo, "log_dir" | "file_log"> | null>();
   const [agent, setAgent] = useState<AutostartStatus | null>(null);
+  const [agentUnread, setAgentUnread] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const agentOperation = useRef(false);
@@ -155,7 +156,7 @@ export function Settings() {
         }
       });
     api.getAutostartStatus().then((a) => { if (current) setAgent(a); })
-      .catch((e) => { if (current) setError(formatError(e, "ion could not complete this Settings action. Try again.")); });
+      .catch((e) => { if (current) { setAgentUnread(true); setError(formatError(e, "ion could not complete this Settings action. Try again.")); } });
     api.getPaths().then((p) => {
       if (valid()) { setPaths((draft) => draft ?? p); setSavedPaths(p); }
     }).catch((e) => { if (valid()) { setPathError(formatError(e, "ion could not complete the path action. Try again.")); setRefreshFailed(true); } });
@@ -649,7 +650,7 @@ export function Settings() {
               reportValidity={reportValidity} invalidFields={invalidFields} onSave={() => void handleSaveServerDefaults()} />
           </div>
           <div data-settings-section="autostart" hidden={section !== "autostart"}>
-            <Autostart agent={agent} busy={busy} pathsBusy={pathsBusy} presetsLoaded={presetsLoaded} presetError={presetError}
+            <Autostart agent={agent} unread={agentUnread} busy={busy} pathsBusy={pathsBusy} presetsLoaded={presetsLoaded} presetError={presetError}
               presets={presets} defaultPreset={defaultPreset} pendingInstall={pendingInstall} installNote={installNote} rebindNote={rebindNote}
               installDecision={installDecision} launcherRefusal={launcherRefusal} policyStop={policyStop}
               policyStopError={policyStopError} acknowledgeError={acknowledgeError} policyStopRefreshing={policyStopRefreshing}

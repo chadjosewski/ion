@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Preset, PresetStore};
 use crate::commands::server::ServerConfig;
-use crate::commands::settings::{self, AutostartRecord, AutostartStatus};
+use crate::commands::settings::{self, AutostartProblem, AutostartRecord, AutostartStatus};
 use crate::error::ErrorCode;
 use crate::launch_policy::Decision;
 use crate::paths::DataRoot;
@@ -144,6 +144,18 @@ fn has_code(error: &IonError, code: ErrorCode) -> bool {
     matches!(error, IonError::Failure(failure) if failure.code == code)
 }
 
+/// Why ion cannot tell what a task or service that is not in its record starts.
+const MISMATCH: &str = "The task or service under ion's name does not match ion's record of it; Settings → Auto-start on login says more.";
+
+/// Whether `status`, read after a failed uninstall, says that the job is gone
+/// all the same. A task that is not ion's is there, though it is not installed.
+fn job_gone(status: &IonResult<AutostartStatus>) -> bool {
+    match status {
+        Ok(status) => !status.installed && status.problem != Some(AutostartProblem::NotIons),
+        Err(error) => has_code(error, ErrorCode::NotFound),
+    }
+}
+
 /// What is known of auto-start: from ion's record, and from the scheduler's
 /// `status` when the record names a preset being deleted or is contradicted.
 async fn bound_to(
@@ -168,6 +180,17 @@ async fn bound_to(
         )),
     };
     match status.await {
+        // Another's task, or ion's changed by somebody, may still start the preset.
+        Ok(status) if status.problem == Some(AutostartProblem::NotIons) => {
+            let starts = |definition: &String| {
+                let mut presets = store.presets.iter().map(|preset| preset.id.as_str());
+                presets.any(|id| deletes(target, store, id) && definition.contains(id))
+            };
+            match &record.definition {
+                Some(definition) if !starts(definition) => gone,
+                _ => Bound::Unknown(MISMATCH.into()),
+            }
+        }
         Ok(status) if !status.installed => gone,
         Ok(status) => match status.bound_preset_id {
             Some(id) if deletes(target, store, &id) => Bound::Yes {
@@ -179,9 +202,7 @@ async fn bound_to(
         },
         // Linux and macOS: the binding outlived its definition and its job.
         Err(error) if has_code(&error, ErrorCode::NotFound) => gone,
-        Err(error) if has_code(&error, ErrorCode::Conflict) => Bound::Unknown(
-            "The task or service under ion's name does not match ion's record of it; Settings → Auto-start on login says more.".into(),
-        ),
+        Err(error) if has_code(&error, ErrorCode::Conflict) => Bound::Unknown(MISMATCH.into()),
         Err(error) => Bound::Unknown(sentence(&error.detail())),
     }
 }
@@ -246,21 +267,24 @@ fn explained(mut error: IonError, message: impl FnOnce(&str) -> String) -> IonEr
 /// Deletes `target`: at once when auto-start does not start it, else as
 /// `answer` says, and with no answer to these facts it asks and changes
 /// nothing. Auto-start changes first; when that fails, nothing is deleted.
-/// `uninstall` also clears a record without a job. `rebind` returns false
+/// `clear` clears a record without a job. `rebind` returns false
 /// when no job is registered any more, and `delete`
 /// takes the preset auto-start was bound to instead.
-async fn remove_presets<R, U, D>(
+#[allow(clippy::too_many_arguments)]
+async fn remove_presets<R, U, C, D>(
     store: &PresetStore,
     target: Target<'_>,
     bound: Bound,
     answer: Option<AutostartAnswer>,
     rebind: impl FnOnce(Preset) -> R,
     uninstall: impl FnOnce() -> U,
+    clear: impl FnOnce() -> C,
     delete: impl FnOnce(Option<String>) -> D,
 ) -> IonResult<PresetRemoval>
 where
     R: Future<Output = IonResult<bool>>,
     U: Future<Output = IonResult<Uninstalled>>,
+    C: Future<Output = IonResult<()>>,
     D: Future<Output = IonResult<()>>,
 {
     let what = match target {
@@ -293,10 +317,6 @@ where
             format!("Auto-start is no longer installed, but ion could not clear its record of it, so {kept}. {why}")
         })
     };
-    let cleared = |left: Uninstalled| match left {
-        Uninstalled::Nothing => Ok(()),
-        Uninstalled::Record(error) => Err(error),
-    };
     // What auto-start does now, for a delete that fails after the change.
     let mut changed = None;
     let mut rebound = None;
@@ -315,7 +335,7 @@ where
             if installed {
                 changed = Some(format!("Auto-start now starts \"{name}\" at sign-in"));
             } else {
-                uninstall().await.and_then(cleared).map_err(stale)?;
+                clear().await.map_err(stale)?;
             }
             rebound = Some(preset_id);
         }
@@ -325,15 +345,15 @@ where
                     format!("Auto-start could not be removed, so {kept}. {why}")
                 })
             })?;
-            cleared(left).map_err(|error| {
-                explained(error, |why| {
+            if let Uninstalled::Record(error) = left {
+                return Err(explained(error, |why| {
                     format!("Auto-start was removed, but ion could not clear its record of it, so {kept}. {why}")
-                })
-            })?;
+                }));
+            }
             changed = Some("Auto-start was removed".into());
         }
         (Bound::Stale, AutostartChoice::Leave) => {
-            uninstall().await.and_then(cleared).map_err(stale)?;
+            clear().await.map_err(stale)?;
         }
         (Bound::Unknown(_) | Bound::No, AutostartChoice::Leave) => {}
         _ => return Ok(PresetRemoval::ConfirmAutostart(asked)),
@@ -421,14 +441,13 @@ pub(crate) async fn remove(
             {
                 return Ok(Uninstalled::Nothing);
             }
-            match settings::autostart_status(root).await {
-                Ok(status) if !status.installed => Ok(Uninstalled::Record(error)),
-                Err(status) if has_code(&status, ErrorCode::NotFound) => {
-                    Ok(Uninstalled::Record(error))
-                }
-                _ => Err(error),
+            if job_gone(&settings::autostart_status(root).await) {
+                Ok(Uninstalled::Record(error))
+            } else {
+                Err(error)
             }
         },
+        || settings::clear_autostart_record(root),
         |rebound| {
             let root = root.clone();
             let one = match target {

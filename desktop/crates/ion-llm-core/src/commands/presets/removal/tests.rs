@@ -37,6 +37,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 struct Fake {
     rebind: IonResult<bool>,
     uninstall: IonResult<Uninstalled>,
+    clear: IonResult<()>,
     delete: IonResult<()>,
     done: RefCell<Vec<String>>,
 }
@@ -46,6 +47,7 @@ impl Fake {
         Self {
             rebind: Ok(true),
             uninstall: Ok(Uninstalled::Nothing),
+            clear: Ok(()),
             delete: Ok(()),
             done: RefCell::default(),
         }
@@ -71,6 +73,10 @@ impl Fake {
             || async {
                 step("uninstall".into());
                 self.uninstall.clone()
+            },
+            || async {
+                step("clear".into());
+                self.clear.clone()
             },
             |chosen| async move {
                 step(format!("delete, bound to {chosen:?}"));
@@ -300,7 +306,7 @@ fn a_failed_delete_says_what_auto_start_does_now() {
         .unwrap_err()
         .detail();
     assert_eq!(message, "The disk is full.");
-    assert!(fake.done().contains(&"uninstall".to_owned()));
+    assert!(fake.done().contains(&"clear".to_owned()));
 }
 
 #[test]
@@ -408,6 +414,7 @@ fn status(installed: bool, id: Option<&str>) -> AutostartStatus {
         file_wait_secs: None,
         recovery: false,
         failed_exit_code: None,
+        problem: None,
     }
 }
 
@@ -416,6 +423,7 @@ fn record(presets: &[&str], settled: bool) -> IonResult<AutostartRecord> {
         presets: presets.iter().map(|id| (*id).to_owned()).collect(),
         settled,
         other_task: None,
+        definition: None,
     })
 }
 
@@ -529,7 +537,7 @@ fn a_record_without_a_job_is_cleared_before_the_delete_without_asking() {
     let mut fake = Fake::new();
     for target in [Target::One("a"), Target::All] {
         deleted(fake.run(&store, target, Bound::Stale, None));
-        assert_eq!(fake.done(), ["uninstall", "delete, bound to None"]);
+        assert_eq!(fake.done(), ["clear", "delete, bound to None"]);
     }
     // The job went between the question and the re-bind: its record goes too.
     let asked = question(fake.run(&store, Target::One("a"), bound("a"), None));
@@ -538,23 +546,85 @@ fn a_record_without_a_job_is_cleared_before_the_delete_without_asking() {
     deleted(fake.run(&store, Target::One("a"), bound("a"), chosen));
     assert_eq!(
         fake.done(),
-        ["rebind b", "uninstall", "delete, bound to Some(\"b\")"]
+        ["rebind b", "clear", "delete, bound to Some(\"b\")"]
     );
     // It cannot be cleared: the preset stays.
-    for failed in [
-        Err(IonError::internal("Access is denied.".into())),
-        Ok(Uninstalled::Record(IonError::internal(
-            "Access is denied.".into(),
-        ))),
-    ] {
-        fake.uninstall = failed;
-        let error = fake.run(&store, Target::One("a"), Bound::Stale, None);
-        assert_eq!(
-            error.unwrap_err().detail(),
-            "Auto-start is no longer installed, but ion could not clear its record of it, so \"A\" was not deleted. Access is denied."
-        );
-        assert_eq!(fake.done(), ["uninstall"]);
+    fake.clear = Err(IonError::internal("Access is denied.".into()));
+    let error = fake.run(&store, Target::One("a"), Bound::Stale, None);
+    assert_eq!(
+        error.unwrap_err().detail(),
+        "Auto-start is no longer installed, but ion could not clear its record of it, so \"A\" was not deleted. Access is denied."
+    );
+    assert_eq!(fake.done(), ["clear"]);
+}
+
+fn problem(problem: AutostartProblem) -> AutostartStatus {
+    AutostartStatus {
+        problem: Some(problem),
+        ..status(false, Some("a"))
     }
+}
+
+#[test]
+fn a_task_that_is_not_ions_is_bound_only_as_far_as_its_definition_says() {
+    let store = store(&["preset-a", "preset-b"], None);
+    let read = |target, recorded: &[&str], definition: Option<&str>| {
+        let found = record(recorded, false).map(|found| AutostartRecord {
+            definition: definition.map(str::to_owned),
+            ..found
+        });
+        let status = Ok(problem(AutostartProblem::NotIons));
+        block_on(bound_to(&store, target, found, async { status }))
+    };
+    let one = Target::One("preset-a");
+    let stranger = Some("<Exec><Command>calc.exe</Command></Exec>");
+    let starts_it = Some(
+        "<Command>D:\\ion.exe</Command><Arguments>--serve-preset \"preset-a\" --x</Arguments>",
+    );
+    let starts_other = Some("<Arguments>--serve-preset \"preset-b\"</Arguments>");
+    // It does not start the preset. ion's own record of it is of no use any more.
+    for recorded in [&[][..], &["preset-b"][..]] {
+        assert_eq!(read(one, recorded, stranger), Bound::No);
+        assert_eq!(read(one, recorded, starts_other), Bound::No);
+    }
+    assert_eq!(read(one, &["preset-a"], stranger), Bound::Stale);
+    // It names the preset, or could not be read: ion cannot tell.
+    for (target, definition) in [
+        (one, starts_it),
+        (one, None),
+        (Target::All, starts_other),
+        (Target::All, None),
+    ] {
+        for recorded in [&[][..], &["preset-a"][..]] {
+            let found = read(target, recorded, definition);
+            assert!(
+                matches!(&found, Bound::Unknown(reason) if reason.contains("does not match ion's record")),
+                "{found:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_task_leaves_a_stale_record() {
+    let store = store(&["a", "b"], None);
+    let read = |recorded: &[&str]| {
+        let status = Ok(problem(AutostartProblem::Missing));
+        let found = record(recorded, false);
+        block_on(bound_to(&store, Target::One("a"), found, async { status }))
+    };
+    assert_eq!(read(&["a"]), Bound::Stale);
+    assert_eq!(read(&["b"]), Bound::No);
+}
+
+#[test]
+fn a_refused_uninstall_is_no_removal_while_a_task_is_there() {
+    assert!(job_gone(&Ok(problem(AutostartProblem::Missing))));
+    assert!(job_gone(&Ok(status(false, None))));
+    assert!(job_gone(&Err(IonError::not_found("gone".into()))));
+    assert!(!job_gone(&Ok(problem(AutostartProblem::NotIons))));
+    assert!(!job_gone(&Ok(status(true, Some("a")))));
+    assert!(!job_gone(&Err(IonError::internal("timed out".into()))));
 }
 
 #[test]
@@ -602,7 +672,7 @@ fn delete_anyway_holds_once_nothing_is_bound_and_asking_changes_nothing() {
     deleted(fake.run(&store, Target::One("a"), Bound::No, leave()));
     assert_eq!(fake.done(), ["delete, bound to None"]);
     deleted(fake.run(&store, Target::One("a"), Bound::Stale, leave()));
-    assert_eq!(fake.done(), ["uninstall", "delete, bound to None"]);
+    assert_eq!(fake.done(), ["clear", "delete, bound to None"]);
 
     for (now, expected) in [
         (Bound::No, AutostartUse::Unbound),
