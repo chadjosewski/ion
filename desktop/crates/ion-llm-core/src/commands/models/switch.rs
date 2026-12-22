@@ -457,7 +457,13 @@ fn finish(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Trou
         let expected = part_of(&put.from).and_then(|_| journal.manifest.checked.get(&put.to));
         size.is_some() && expected.is_none_or(|stamp| size == Some(stamp.size))
     };
-    if !journal.put_in.iter().all(in_place) {
+    // A file the new version does not have is still there, or is again.
+    let mut left = false;
+    for out in &journal.take_out {
+        let dropped = !journal.put_in.iter().any(|put| put.to == out.from);
+        left |= dropped && exists(&dir.join(&out.from))?;
+    }
+    if left || !journal.put_in.iter().all(in_place) {
         uncommit(disk, dir)?;
         return undo(disk, dir, journal);
     }

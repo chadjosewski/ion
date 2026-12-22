@@ -716,6 +716,23 @@ fn a_committed_switch_that_lost_a_new_file_goes_back() {
     }
 }
 
+/// The new version is not whole while a file it dropped is still there.
+#[test]
+fn a_committed_switch_whose_dropped_file_came_back_goes_back() {
+    let (temp, root) = temp_root("switch-came-back");
+    let dir = temp.path().join("owner__model");
+    let fixture = whole_folder();
+    let (_, commit) = writes(&fixture, &dir);
+    for m in &fixture.journal.take_out[2..] {
+        fixture.write(&dir);
+        let mut disk = Faulty::new(Fail::CrashAt(commit + 2));
+        run(&mut disk, &dir, &fixture.journal).unwrap_err();
+        fs::rename(dir.join(&m.to), dir.join(&m.from)).unwrap();
+        settle(&root, &dir).unwrap();
+        assert_eq!(files(&dir), fixture.before, "{}", m.from);
+    }
+}
+
 #[test]
 fn both_records_together_mean_the_new_version_is_in_place() {
     let (temp, root) = temp_root("switch-both-records");

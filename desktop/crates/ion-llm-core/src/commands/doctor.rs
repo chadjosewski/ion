@@ -915,7 +915,10 @@ fn check_models(root: &DataRoot) -> Vec<CheckResult> {
     let mut checks = Vec::new();
 
     match models::model_inventory(root) {
-        Ok((models_dir, list)) => {
+        Ok((models_dir, mut list)) => {
+            // An unfinished download is no model, and an unfinished update is
+            // listed beside the model it is for.
+            list.retain(|m| m.incomplete.is_none());
             let total_gb: u64 = list.iter().map(|m| m.size_bytes).sum::<u64>() / 1024 / 1024 / 1024;
             if list.is_empty() {
                 checks.push(CheckResult {
@@ -1989,6 +1992,38 @@ mod tests {
         for id in ["cpu", "model_inventory", "settings_store", "server_health"] {
             assert!(checks.iter().any(|row| row.id == id));
         }
+    }
+
+    #[test]
+    fn unfinished_downloads_are_not_counted_as_models() {
+        let (temp, root) = crate::paths::root_tests::temp_root("doctor-models");
+        let models = temp.path().join("models");
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let paths = serde_json::json!({
+            "models_dir": &models, "venv_path": null, "llama_server_path": null,
+            "presets_path": config.join("presets.json"),
+            "settings_path": config.join("settings.json"),
+        });
+        fs::write(config.join("paths.json"), paths.to_string()).unwrap();
+        let recorded = r#"{"files":{"config.json.part":"o"}}"#;
+        let write = |name: &str, content: &str| {
+            let path = models.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+        let detail = || check_models(&root).swap_remove(0).detail;
+        // What each engine lists: GGUF files, or MLX folders on a Mac.
+        write("gguf/b.gguf.part", "x");
+        write("owner__first/config.json.part", "x");
+        write("owner__first/.ion-llm-download.json", recorded);
+        assert!(detail().starts_with("No models found in"), "{}", detail());
+        write("gguf/a.gguf", "x");
+        for file in ["config.json", "model.safetensors", "config.json.part"] {
+            write(&format!("owner__repo/{file}"), "x");
+        }
+        write("owner__repo/.ion-llm-download.json", recorded);
+        assert_eq!(detail(), "1 model · 0 GB total");
     }
 
     #[test]

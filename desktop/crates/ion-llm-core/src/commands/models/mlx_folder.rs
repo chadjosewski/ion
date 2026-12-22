@@ -2,6 +2,7 @@
 //! top level. mlx_lm loads every weight it finds there by name, so the folder
 //! changes only as a whole, and it is no model without its `config.json`.
 
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,16 +46,24 @@ fn shard(name: &str) -> Option<(&str, &str, &str)> {
     (digits(number) && digits(count)).then_some((base, number, count))
 }
 
-/// Refuse a repo whose `files` are no whole MLX model. Only names count: the
-/// index file of several popular repos lists weights they do not have.
-pub(super) fn check_repo(repo_id: &str, target: &Path, files: &[PlannedFile]) -> IonResult<()> {
-    let top = || {
-        let paths = files.iter().map(|file| file.repo_path);
-        paths.filter(|path| !path.contains('/'))
-    };
-    let missing = if !top().any(|name| name == KEY) {
+/// The names in `files` at the model's top level.
+fn top<'a>(files: &'a [PlannedFile<'a>]) -> impl Iterator<Item = &'a str> {
+    let paths = files.iter().map(|file| file.repo_path);
+    paths.filter(|path| !path.contains('/'))
+}
+
+/// Refuse a repo whose `files` are no whole MLX model. A gap in the numbers of
+/// the weights mlx_lm loads is returned: it is the refusal unless the repo's
+/// index names exactly these weights (`index_names_exactly`). The index is no
+/// reason to refuse: those of several popular repos list files they lack.
+pub(super) fn check_repo(
+    repo_id: &str,
+    target: &Path,
+    files: &[PlannedFile],
+) -> IonResult<Option<IonError>> {
+    let missing = if !top(files).any(|name| name == KEY) {
         Some("config.json")
-    } else if !top().any(is_safetensors) {
+    } else if !top(files).any(is_safetensors) {
         Some(".safetensors file")
     } else {
         None
@@ -65,8 +74,18 @@ pub(super) fn check_repo(repo_id: &str, target: &Path, files: &[PlannedFile]) ->
         )));
     }
 
+    let mut first = BTreeMap::new();
+    for name in files.iter().map(|file| file.repo_path) {
+        if let Some(one) = first.insert(name.to_lowercase(), name) {
+            return Err(IonError::validation(format!(
+                "{repo_id} lists {one} and {name}, whose names differ only in upper and lower case. ion cannot keep both in an MLX model. Choose another repository."
+            )));
+        }
+    }
+
     let mut sets: BTreeMap<_, (BTreeSet<u32>, usize)> = BTreeMap::new();
-    for (base, number, count) in top().filter_map(shard) {
+    let loaded = top(files).filter(|name| is_loaded(name));
+    for (base, number, count) in loaded.filter_map(shard) {
         if let Ok(n) = number.parse() {
             let (numbers, _) = sets
                 .entry((base, count))
@@ -93,28 +112,57 @@ pub(super) fn check_repo(repo_id: &str, target: &Path, files: &[PlannedFile]) ->
         } else {
             ""
         };
-        return Err(IonError::upstream(format!(
+        return Ok(Some(IonError::upstream(format!(
             "{repo_id} is missing {base}-{gap:0digits$}-of-{count}.safetensors (weight file {place} of {total}) on Hugging Face.{unchanged} Try again later."
-        ), true));
+        ), true)));
     }
+    Ok(None)
+}
 
-    let mut first = BTreeMap::new();
-    for name in files.iter().map(|file| file.repo_path) {
-        if let Some(one) = first.insert(name.to_lowercase(), name) {
-            return Err(IonError::validation(format!(
-                "{repo_id} lists {one} and {name}, whose names differ only in upper and lower case. ion cannot keep both in an MLX model. Choose another repository."
-            )));
-        }
-    }
-    Ok(())
+/// The file that says which weight file holds which part of a model.
+pub(super) const INDEX: &str = "model.safetensors.index.json";
+
+#[derive(Deserialize)]
+struct WeightIndex {
+    #[serde(default)]
+    weight_map: BTreeMap<String, String>,
+}
+
+/// Whether `index` names every weight in `files` that mlx_lm loads, and no
+/// other. While a repo is uploaded again its index can name one whole set
+/// beside half of another, and mlx_lm would load both.
+pub(super) fn index_names_exactly(index: &[u8], files: &[PlannedFile]) -> serde_json::Result<bool> {
+    let index: WeightIndex = serde_json::from_slice(index)?;
+    let named: BTreeSet<&str> = index.weight_map.values().map(String::as_str).collect();
+    let loaded = top(files).filter(|name| is_loaded(name));
+    Ok(named == loaded.collect())
+}
+
+/// mlx_lm would load the weight `name`, which the repo does not list, as part
+/// of the model in `files`: it is a shard of the same name in a set of another
+/// size.
+pub(super) fn is_of_another_set(name: &str, files: &[PlannedFile]) -> bool {
+    let Some((base, _, count)) = shard(name).filter(|_| is_loaded(name)) else {
+        return false;
+    };
+    let number = |count: &str| count.trim_start_matches('0').to_string();
+    let whole = format!("{base}.safetensors");
+    top(files).any(|listed| {
+        listed == whole
+            || shard(listed).is_some_and(|(b, _, c)| b == base && number(c) != number(count))
+    })
 }
 
 /// The partial downloads in `dir` that ion recorded, with their sizes. Any
 /// other `.part` is somebody else's.
 pub(super) fn recorded_parts(dir: &Path) -> Vec<(PathBuf, u64)> {
-    let Ok(Loaded::Found(manifest)) = Manifest::load(dir) else {
-        return Vec::new();
-    };
+    match Manifest::load(dir) {
+        Ok(Loaded::Found(manifest)) => parts_of(&manifest, dir),
+        _ => Vec::new(),
+    }
+}
+
+fn parts_of(manifest: &Manifest, dir: &Path) -> Vec<(PathBuf, u64)> {
     let on_disk = |key: &String| {
         part_of(key)?;
         let path = local_path_for(dir, key)?;
@@ -130,6 +178,8 @@ pub(super) fn is_gguf_part(part: &Path) -> bool {
     name.to_ascii_lowercase().ends_with(".gguf.part")
 }
 
+/// The bytes in the folder `path`. A link to a file counts with the file; one
+/// to a folder is not followed, as it may lead back here.
 fn dir_size(path: &Path) -> u64 {
     let mut total: u64 = 0;
     if let Ok(entries) = fs::read_dir(path) {
@@ -138,7 +188,7 @@ fn dir_size(path: &Path) -> u64 {
             if let Ok(meta) = fs::metadata(&p) {
                 if meta.is_file() {
                     total += meta.len();
-                } else if meta.is_dir() {
+                } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     total += dir_size(&p);
                 }
             }
@@ -150,6 +200,7 @@ fn dir_size(path: &Path) -> u64 {
 /// Every MLX model in `models_dir`: the folders that can be started, the
 /// unfinished downloads, and beside an installed model an unfinished update
 /// of it, whose path is its first `.part`. A delete's staging folder is none.
+/// Home knows an "update interrupted" row by these words.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX discovery uses it
 pub(crate) fn mlx_entries(models_dir: &Path) -> IonResult<Vec<ModelEntry>> {
     let unreadable = |error| IonError::io(models_dir, error);
@@ -172,19 +223,25 @@ pub(crate) fn mlx_entries(models_dir: &Path) -> IonResult<Vec<ModelEntry>> {
                 size_bytes,
             })
         };
-        let mut parts = recorded_parts(&dir);
+        let manifest = match Manifest::load(&dir) {
+            Ok(Loaded::Found(manifest)) => manifest,
+            _ => Manifest::default(),
+        };
+        let mut parts = parts_of(&manifest, &dir);
         parts.retain(|(part, _)| !is_gguf_part(part));
-        let part_bytes = parts.iter().map(|(_, size)| size).sum();
-        let size = dir_size(&dir);
         if is_mlx_model_dir(&dir) {
-            out.push(row(&dir, size.saturating_sub(part_bytes), None));
+            let part_bytes = parts.iter().map(|(_, size)| size).sum();
+            let size = dir_size(&dir).saturating_sub(part_bytes);
+            out.push(row(&dir, size, None));
             // Nothing inside a linked folder can be deleted.
             let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
             if let Some((first, _)) = parts.first().filter(|_| !linked) {
-                let state = if downloading {
-                    "update still downloading; the installed version still works"
-                } else {
-                    "update cut off; the installed version still works"
+                // Only a finished download shows that the version works.
+                let state = match (downloading, manifest.commit.is_some()) {
+                    (true, true) => "update still downloading; the installed version still works",
+                    (false, true) => "update cut off; the installed version still works",
+                    (true, false) => "still downloading",
+                    (false, false) => "download cut off",
                 };
                 out.push(row(first, part_bytes, Some(state)));
             }
@@ -197,17 +254,17 @@ pub(crate) fn mlx_entries(models_dir: &Path) -> IonResult<Vec<ModelEntry>> {
             (false, false) => "download cut off",
         };
         if half_done || !parts.is_empty() {
-            out.push(row(&dir, size, Some(state)));
+            out.push(row(&dir, dir_size(&dir), Some(state)));
         }
     }
     Ok(out)
 }
 
 /// Refuse to start the model folder `model` while an update of it is cut off,
-/// and one without its `config.json`, as an unfinished download is.
+/// and one without a `config.json` or a weight, as an unfinished download is.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX's launch uses it
 pub(crate) fn refuse_incomplete(model: &Path) -> IonResult<()> {
-    if !model.is_dir() || (!switch::is_half_done(model) && model.join(KEY).is_file()) {
+    if !model.is_dir() || is_mlx_model_dir(model) {
         return Ok(());
     }
     let name = model.file_name().unwrap_or(model.as_os_str());

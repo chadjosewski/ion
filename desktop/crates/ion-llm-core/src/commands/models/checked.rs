@@ -232,9 +232,10 @@ impl CheckedDownload<'_> {
     }
 
     /// The files in an MLX folder that have no place in the new version: what
-    /// ion recorded and the repo no longer has, and, when anything changes
-    /// (`changes`), files of others that mlx_lm would use with the new
-    /// weights. Everything else stays.
+    /// ion recorded and the repo no longer has, shards of another set that an
+    /// earlier version of ion left, and, when anything changes (`changes`),
+    /// files of others that mlx_lm would use with the new weights. Everything
+    /// else stays.
     async fn retired(
         &mut self,
         files: &[PlannedFile<'_>],
@@ -260,9 +261,7 @@ impl CheckedDownload<'_> {
             };
             retired.push((path, change));
         }
-        if !changes && retired.is_empty() {
-            return Ok(retired);
-        }
+        let changes = changes || !retired.is_empty();
         let unreadable = |e| IonError::io(self.target, e);
         for entry in fs::read_dir(self.target).map_err(unreadable)? {
             let entry = entry.map_err(unreadable)?;
@@ -270,8 +269,13 @@ impl CheckedDownload<'_> {
             let Some(name) = name.to_str() else { continue };
             // Until a download has finished here, no record says whose the
             // small files are.
-            let in_the_way = mlx_folder::is_loaded(name)
-                || (self.manifest.commit.is_none() && mlx_folder::describes_model(name));
+            let in_the_way = match changes {
+                true => {
+                    mlx_folder::is_loaded(name)
+                        || (self.manifest.commit.is_none() && mlx_folder::describes_model(name))
+                }
+                false => mlx_folder::is_of_another_set(name, files),
+            };
             if in_the_way
                 && !listed.contains(name)
                 && !self.manifest.files.contains_key(name)

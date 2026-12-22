@@ -1423,7 +1423,18 @@ async fn do_download(
     let lands_on = if target.is_dir() { &target } else { &models };
     let mut notes = Vec::new();
     if env.whole_folder {
-        mlx_folder::check_repo(repo_id, &target, &files)?;
+        if let Some(gap) = mlx_folder::check_repo(repo_id, &target, &files)? {
+            if !files.iter().any(|file| file.repo_path == mlx_folder::INDEX) {
+                return Err(gap);
+            }
+            let index = weight_index(&client, env.hub, token, repo_id, &commit);
+            let index = cancellable_network(cancel, index).await?;
+            match mlx_folder::index_names_exactly(&index, &files) {
+                Ok(true) => {}
+                Ok(false) => return Err(gap),
+                Err(_) => return Err(index_unreadable(repo_id)),
+            }
+        }
     } else {
         notes = checked::leave_out_incomplete_sets(repo_id, &mut files, quant.is_none())?;
         checked::keep_names_apart(repo_id, lands_on, &mut files)?;
@@ -1626,6 +1637,37 @@ async fn list_tree(
         tree.extend(entries);
     }
     Ok(tree)
+}
+
+/// More than any repo's weight index holds.
+const INDEX_MAX_BYTES: usize = 100_000_000;
+
+fn index_unreadable(repo_id: &str) -> IonError {
+    IonError::upstream(
+        format!("The weight index of {repo_id} could not be read from Hugging Face. Check your connection and retry the download."),
+        true,
+    )
+}
+
+/// The content of the repo's `mlx_folder::INDEX` at `commit`.
+async fn weight_index(
+    client: &reqwest::Client,
+    hub: &str,
+    token: Option<&str>,
+    repo_id: &str,
+    commit: &str,
+) -> IonResult<Vec<u8>> {
+    let url = format!("{hub}/{repo_id}/resolve/{commit}/{}", mlx_folder::INDEX);
+    let mut resp = hf_api_get(client, token, &url, repo_id, "weight index").await?;
+    let mut index = Vec::new();
+    let unreadable = |_| index_unreadable(repo_id);
+    while let Some(chunk) = resp.chunk().await.map_err(unreadable)? {
+        if index.len() + chunk.len() > INDEX_MAX_BYTES {
+            return Err(index_unreadable(repo_id));
+        }
+        index.extend_from_slice(&chunk);
+    }
+    Ok(index)
 }
 
 /// The URL a `Link` header names as `rel="next"`.
