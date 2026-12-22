@@ -1526,7 +1526,7 @@ mod tests {
         assert_eq!(arguments_in_xml("<Exec><Command>x</Command></Exec>"), None);
 
         let settled = |recorded: Option<&str>, saved: Option<&str>, registered: Option<&str>| {
-            record_settled(recorded, saved.map(&arguments).as_deref(), || {
+            record_settled(recorded, saved.map(arguments).as_deref(), || {
                 registered.map(arguments)
             })
         };
