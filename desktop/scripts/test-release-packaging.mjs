@@ -67,61 +67,48 @@ assert.match(metainfo, new RegExp(`<id>${json("tauri.conf.json").identifier.repl
 assert.match(metainfo, /<launchable type="desktop-id">ion-llm\.desktop<\/launchable>/);
 assert.match(metainfo, new RegExp(`<summary>${json("tauri.conf.json").bundle.shortDescription}</summary>`));
 
-// The hooks and task.rs agree on the task name, the saved files and folder,
-// and the escaping of the executable path in the saved definition.
+// The hooks and task.rs agree on the task name, the record and its folder, and
+// the hidden mode the hooks run. scripts/test-installer-hooks.mjs runs the hooks.
 const hooks = readFileSync(hooksPath, "utf8");
 const task = read(desktop, "crates", "ion-llm-core", "src", "task.rs");
 assert.match(task, /format!\("ion Server \(\{username\}\)"\)/);
 assert.match(hooks, /StrCpy \$R1 "ion Server \(\$R1\)"/);
-// v0.1.0 named the task "Ion Server (<user>)". schtasks finds a task by name
-// without regard to case, and so must every comparison in the hooks: no
-// case-sensitive StrCmpS, LogicLib S== / S!= / S< / S>, WordFindS or StrStrS.
-const hookCode = hooks.replace(/^\s*;.*$/gm, "");
-assert.doesNotMatch(hookCode, /\bStrCmpS\b|\sS(?:==|!=|<=|>=|<|>)\s|\bWordFindS\b|\bStrStrS\b/, "the hooks compare without regard to case");
-assert.match(hooks, /\$\{WordFind\} "\$R4" "\$R2" "E\*" \$R4/, "the saved definition's command is found without regard to case");
 assert.match(hooks, /ReadEnvStr \$R1 USERNAME/);
 assert.match(task, /\$env:USERNAME/, "task.rs names the task after USERNAME");
-for (const file of ["autostart.json", "autostart-task.xml"]) {
-  assert.ok(task.includes(`"${file}"`), `task.rs writes ${file}`);
-  assert.ok(hooks.includes(`\${ION_DATA_DIR}\\${file}`), `the hooks read ${file}`);
-}
+assert.ok(task.includes('"autostart.json"'), "task.rs writes autostart.json");
+assert.ok(hooks.includes("${ION_DATA_DIR}\\autostart.json"), "the hooks look for ion's record");
 assert.ok(hooks.includes('!define ION_DATA_DIR "$LOCALAPPDATA\\com.ion-llm.app"'));
 assert.match(read(desktop, "crates", "ion-llm-core", "src", "paths", "data_root.rs"), /config_local_dir\(\)/);
-assert.match(task, /<Command>\{executable\}<\/Command>/, "the saved definition holds the command on one element");
-assert.match(task, /\.replace\('&', "&amp;"\)/);
-assert.match(task, /\.replace\('\\'', "&apos;"\)/);
-assert.match(hooks, /"&" "&amp;" "\+"/);
-assert.match(hooks, /"'" "&apos;" "\+"/);
+// The hidden mode: its name, its operations, its exit codes and its time.
+const mode = task.match(/INSTALLER_MODE: &str = "([^"]+)"/)[1];
+assert.ok(hooks.includes(`'"\${EXE}" ${mode} \${OPERATION} "$INSTDIR\\\${MAINBINARYNAME}.exe"'`), "the hooks run task.rs's mode");
+for (const operation of ["end", "remove", "restore"]) {
+  assert.ok(task.includes(`Some("${operation}") => InstallerOperation::`), `task.rs knows ${operation}`);
+}
+for (const [outcome, define] of [["Changed", "CHANGED"], ["Nothing", "NOTHING"], ["NotIons", "NOT_IONS"], ["Failed", "FAILED"]]) {
+  const code = task.match(new RegExp(`^ +${outcome} = (\\d+),$`, "m"))[1];
+  assert.match(hooks, new RegExp(`^!define ION_TASK_${define} ${code}\\r?$`, "m"), `${outcome} is ${code} in the hooks`);
+}
+const toolSeconds = Number(task.match(/const TOOL_TIMEOUT: .*from_secs\((\d+)\)/)[1]);
+const hookTimeout = Number(hooks.match(/!define ION_TASK_TIMEOUT (\d+)/)[1]);
+assert.ok(hookTimeout > 3 * toolSeconds * 1000, "the hooks outwait the mode's three tools");
 // The body of `!macro name`, up to its !macroend.
 const macro = (name) => {
   const match = hooks.match(new RegExp(`^!macro ${name}\\r?\\n([\\s\\S]*?)^!macroend`, "m"));
   assert.ok(match, `${name} is defined`);
   return match[1];
 };
-const end = /'\/end \/tn "\$R1"'/;
-const remove = /'\/delete \/tn "\$R1" \/f'/;
-const create = /'\/create \/xml "\$\{ION_DATA_DIR\}\\autostart-task\.xml" \/tn "\$R1" \/f'/;
 // The uninstaller's "ion is running" check runs between these two hooks and
 // can stop the uninstall, so the task is only ended before it (its launcher is
 // ion-llm.exe too) and deleted after it, once the uninstall goes on.
-const preUninstall = macro("NSIS_HOOK_PREUNINSTALL");
-assert.match(preUninstall, /ION_FIND_OWNED_TASK/);
-assert.match(preUninstall, end);
-assert.doesNotMatch(preUninstall, remove, "the task survives an uninstall the running check stops");
-const postUninstall = macro("NSIS_HOOK_POSTUNINSTALL");
-assert.match(postUninstall, /ION_FIND_OWNED_TASK/);
-assert.match(postUninstall, remove);
-assert.doesNotMatch(postUninstall, end);
-const postInstall = macro("NSIS_HOOK_POSTINSTALL");
-assert.match(postInstall, /ION_FIND_OWNED_TASK/);
-assert.match(postInstall, create);
+const operations = (name) => [...macro(name).matchAll(/!insertmacro ION_TASK "[^"]+" (\w+)/g)].map((match) => match[1]);
+assert.deepEqual(operations("NSIS_HOOK_PREUNINSTALL"), ["end"], "the task survives an uninstall the running check stops");
+assert.deepEqual(operations("NSIS_HOOK_POSTUNINSTALL"), ["remove"]);
+assert.deepEqual(operations("NSIS_HOOK_POSTINSTALL"), ["restore"]);
 // The taskbar keeps the last version's icon until Windows hears that icons
-// changed, so every install says so, outside the check for an owned task.
-assert.match(postInstall, /!insertmacro ION_POP_REGISTERS\r?\n\s*!insertmacro ION_REFRESH_ICONS\r?\n$/);
+// changed, so every install says so, outside the check for a recorded task.
+assert.match(macro("NSIS_HOOK_POSTINSTALL"), /!insertmacro ION_END\r?\n\s*!insertmacro ION_REFRESH_ICONS\r?\n$/);
 assert.match(macro("ION_REFRESH_ICONS"), /SHChangeNotify\(i 0x08000000, i 0x1000, p 0, p 0\)/);
-// schtasks runs with a timeout, and the ownership test leaves no error flag.
-assert.match(hooks, /nsExec::Exec \/TIMEOUT=\d+ /);
-assert.match(macro("ION_FIND_OWNED_TASK"), /ClearErrors\r?\n$/);
 // The hooks never delete ion's data files: a later install restores autostart.
 assert.doesNotMatch(hooks, /^\s*(Delete|RMDir)\b/im);
 

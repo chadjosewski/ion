@@ -2,111 +2,93 @@
 ; bundle.windows.nsis.installerHooks in tauri.windows.conf.json.
 ;
 ; ion's per-user sign-in task is "ion Server (<USERNAME>)" (task.rs,
-; task_name). v0.1.0 named it "Ion Server (<USERNAME>)": schtasks finds a task
-; by name without regard to case, so these hooks end, delete and restore that
-; task too. Every comparison here ignores case as well (StrCmp, ==, WordFind),
-; never StrCmpS, S== or WordFindS. When Settings installs the task, ion saves
-; its definition as autostart-task.xml beside its ownership record
-; autostart.json, in %LOCALAPPDATA%\com.ion-llm.app (task.rs,
-; install_binding). ion's own Remove deletes both files; these hooks never do.
+; task_name; v0.1.0 wrote a capital, which Task Scheduler ignores). When
+; Settings installs the task, ion saves its ownership record autostart.json and
+; its definition autostart-task.xml in %LOCALAPPDATA%\com.ion-llm.app. ion's own
+; Remove deletes both files; these hooks never do.
 ;
-; - Before uninstalling, end the task, which ends its launcher. The launcher
-;   is ion-llm.exe too, so the uninstaller's "ion is running" check, which runs
-;   next, would otherwise count it.
+; These hooks never touch the task themselves. They run ion-llm.exe in a hidden
+; mode (task.rs, installer_dispatch), which reads the task that is registered now
+; and changes it only when ion's ownership rule accepts it and ion's record names
+; this folder's ion-llm.exe. A task that is not ion's, or that cannot be read,
+; stays as it is, and the details say what the user can do. So does the task of
+; another copy of ion, such as a development build.
+;
+; - Before uninstalling, keep a copy of ion-llm.exe for the hook after it, and
+;   end the task, which ends its launcher. The launcher is ion-llm.exe too, so
+;   the uninstaller's "ion is running" check, which runs next, would otherwise
+;   count it. The copy has another name, so that check never counts it.
 ; - After uninstalling, delete the task, so no task is left pointing at a
 ;   removed ion-llm.exe. This waits for the uninstall: that check can stop it
 ;   (the user cancels, or ion cannot be closed), and an uninstall stopped
 ;   there leaves ion installed with its task, whose server starts again at
 ;   the next sign-in. The data folder is still there: the uninstaller's
 ;   "delete application data" box removes the webview's folders only.
-; - After installing, re-create the task from the saved definition. Tauri's
-;   installer runs the previous version's uninstaller (and with it the hooks
-;   above) before an upgrade or a reinstall, so without this the upgrade would
-;   remove autostart.
+; - After installing, register the task again from the saved definition.
+;   Tauri's installer runs the previous version's uninstaller (and with it that
+;   version's hooks) before an upgrade, so without this the upgrade would
+;   remove autostart. The uninstallers of v0.1.0 and v0.2.0 end and delete the
+;   task by name, without looking at it.
 ; - After installing, also tell Windows that icons may have changed, whether or
 ;   not there is a task: the taskbar button keeps the icon of the version
 ;   before until it hears so, or until the next sign-in.
 ;
-; The task hooks act only on the task this installation owns: autostart.json and
-; autostart-task.xml exist, and the saved definition runs this folder's
-; ion-llm.exe. A task bound to another copy of ion, such as a development
-; build, is left alone, and a definition saved by an install in another
-; folder is not restored; Settings can install the task again.
-;
 ; The installer is per-user (installMode currentUser), so $LOCALAPPDATA is
-; the user's own folder, the one ion itself resolves. Tools run hidden
-; through nsExec, and their exit codes are not treated as failures: a task
-; that does not exist cannot be ended or deleted, and the install goes on.
-
-; Runs schtasks.exe with ARGS, hidden; leaves its exit code in $R2, or
-; "timeout" when it writes nothing for 30 s. A test harness may define
-; ION_SCHTASKS itself to record the calls instead.
-!ifmacrondef ION_SCHTASKS
-  !macro ION_SCHTASKS ARGS
-    nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\schtasks.exe" ${ARGS}'
-    Pop $R2
-  !macroend
-!endif
+; the user's own folder, the one ion itself resolves. Whatever the answer, the
+; install or uninstall goes on.
 
 !ifndef ION_DATA_DIR
   !define ION_DATA_DIR "$LOCALAPPDATA\com.ion-llm.app"
 !endif
 
-; Sets $R0 to 1 when this installation owns a saved sign-in task, else 0,
-; and $R1 to the task's name. Uses $R2 to $R4 and leaves the error flag
-; clear.
-!macro ION_FIND_OWNED_TASK
-  StrCpy $R0 0
-  ReadEnvStr $R1 USERNAME
-  ${If} $R1 != ""
-  ${AndIf} ${FileExists} "${ION_DATA_DIR}\autostart.json"
-  ${AndIf} ${FileExists} "${ION_DATA_DIR}\autostart-task.xml"
-    StrCpy $R1 "ion Server ($R1)"
-    ; The Command element task.rs writes for this folder's ion-llm.exe, escaped
-    ; as its xml_escape escapes it. A Windows path can hold & and ' but not
-    ; < > or ". WordFind compares without regard to case, as Windows paths do.
-    ${WordReplace} "$INSTDIR\${MAINBINARYNAME}.exe" "&" "&amp;" "+" $R2
-    ${WordReplace} "$R2" "'" "&apos;" "+" $R2
-    StrCpy $R2 "<Command>$R2</Command>"
-    ClearErrors
-    FileOpen $R3 "${ION_DATA_DIR}\autostart-task.xml" r
-    ${IfNot} ${Errors}
-      ${Do}
-        ClearErrors
-        FileReadUTF16LE $R3 $R4
-        ${If} ${Errors}
-          ${ExitDo}
-        ${EndIf}
-        ClearErrors
-        ${WordFind} "$R4" "$R2" "E*" $R4
-        ${IfNot} ${Errors}
-          StrCpy $R0 1
-          ${ExitDo}
-        ${EndIf}
-      ${Loop}
-      FileClose $R3
-    ${EndIf}
-  ${Else}
-    StrCpy $R1 ""
-  ${EndIf}
-  ; ReadEnvStr sets it when USERNAME is absent.
-  ClearErrors
+; Longer than the hidden mode can take: three tools of 15 s each (task.rs,
+; TOOL_TIMEOUT).
+!ifndef ION_TASK_TIMEOUT
+  !define ION_TASK_TIMEOUT 60000
+!endif
+
+!define ION_TASK_COPY "$PLUGINSDIR\ion-task-helper.exe"
+
+; Its exit codes (task.rs, InstallerOutcome). Any other answer, such as nsExec's
+; "error" and "timeout", counts as a task that could not be read.
+!define ION_TASK_CHANGED 0
+!define ION_TASK_NOTHING 10
+!define ION_TASK_NOT_IONS 11
+!define ION_TASK_FAILED 13
+
+; Asks EXE, this folder's ion-llm.exe or its copy, for OPERATION: end, remove or
+; restore. The one place these hooks run a program. Leaves its answer in $R2.
+!macro ION_TASK EXE OPERATION
+  nsExec::Exec /TIMEOUT=${ION_TASK_TIMEOUT} '"${EXE}" --installer-task ${OPERATION} "$INSTDIR\${MAINBINARYNAME}.exe"'
+  Pop $R2
 !macroend
 
-!macro ION_PUSH_REGISTERS
-  Push $R0
+; Adds a line to the details. A test harness may define it to record the lines.
+!ifmacrondef ION_DETAIL
+  !macro ION_DETAIL TEXT
+    DetailPrint `${TEXT}`
+  !macroend
+!endif
+
+; A line the user has to act on: also opens the details, which start closed.
+!macro ION_WARN TEXT
+  SetDetailsView show
+  !insertmacro ION_DETAIL `${TEXT}`
+!macroend
+
+; $R1 is the task's name, for the details only.
+!macro ION_BEGIN
   Push $R1
   Push $R2
-  Push $R3
-  Push $R4
+  ReadEnvStr $R1 USERNAME
+  StrCpy $R1 "ion Server ($R1)"
 !macroend
 
-!macro ION_POP_REGISTERS
-  Pop $R4
-  Pop $R3
+!macro ION_END
+  ; ReadEnvStr and CopyFiles can leave it set.
+  ClearErrors
   Pop $R2
   Pop $R1
-  Pop $R0
 !macroend
 
 ; SHChangeNotify with SHCNE_ASSOCCHANGED and SHCNF_FLUSH. The narrower
@@ -116,37 +98,55 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro ION_PUSH_REGISTERS
-  !insertmacro ION_FIND_OWNED_TASK
-  ${If} $R0 == 1
-    DetailPrint "Stopping the sign-in task $R1"
+  !insertmacro ION_BEGIN
+  ; Without ion's record there is no task of ion's to ask about.
+  ${If} ${FileExists} "${ION_DATA_DIR}\autostart.json"
+    InitPluginsDir
+    CopyFiles /SILENT "$INSTDIR\${MAINBINARYNAME}.exe" "${ION_TASK_COPY}"
     ; Ending the task ends its launcher; the engine, in the launcher's
     ; kill-on-close Job Object, ends with it.
-    !insertmacro ION_SCHTASKS '/end /tn "$R1"'
+    !insertmacro ION_TASK "${ION_TASK_COPY}" end
+    ${If} $R2 == ${ION_TASK_CHANGED}
+      !insertmacro ION_DETAIL `Stopped the sign-in task "$R1".`
+    ${ElseIf} $R2 != ${ION_TASK_NOTHING}
+      ; The hook after the uninstall says why, and what to do.
+      !insertmacro ION_DETAIL `Did not stop the sign-in task "$R1".`
+    ${EndIf}
   ${EndIf}
-  !insertmacro ION_POP_REGISTERS
+  !insertmacro ION_END
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  !insertmacro ION_PUSH_REGISTERS
-  !insertmacro ION_FIND_OWNED_TASK
-  ${If} $R0 == 1
-    DetailPrint "Removing the sign-in task $R1"
-    !insertmacro ION_SCHTASKS '/delete /tn "$R1" /f'
+  !insertmacro ION_BEGIN
+  ${If} ${FileExists} "${ION_DATA_DIR}\autostart.json"
+    !insertmacro ION_TASK "${ION_TASK_COPY}" remove
+    ${If} $R2 == ${ION_TASK_CHANGED}
+      !insertmacro ION_DETAIL `Removed the sign-in task "$R1".`
+    ${ElseIf} $R2 == ${ION_TASK_NOT_IONS}
+      !insertmacro ION_WARN `The task "$R1" is not the one ion installed, so it was left as it is. If you do not need it, delete it in Windows Task Scheduler.`
+    ${ElseIf} $R2 == ${ION_TASK_FAILED}
+      !insertmacro ION_WARN `Windows did not remove the sign-in task "$R1". Delete it in Windows Task Scheduler.`
+    ${ElseIf} $R2 != ${ION_TASK_NOTHING}
+      !insertmacro ION_WARN `The sign-in task "$R1" could not be checked, so it was left as it is. Open Windows Task Scheduler and delete it there if it starts $INSTDIR\${MAINBINARYNAME}.exe.`
+    ${EndIf}
   ${EndIf}
-  !insertmacro ION_POP_REGISTERS
+  !insertmacro ION_END
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  !insertmacro ION_PUSH_REGISTERS
-  !insertmacro ION_FIND_OWNED_TASK
-  ${If} $R0 == 1
-    DetailPrint "Restoring the sign-in task $R1"
-    !insertmacro ION_SCHTASKS '/create /xml "${ION_DATA_DIR}\autostart-task.xml" /tn "$R1" /f'
-    ${If} $R2 != 0
-      DetailPrint "The sign-in task could not be restored (schtasks exit code $R2). Install it again in ion's Settings."
+  !insertmacro ION_BEGIN
+  ${If} ${FileExists} "${ION_DATA_DIR}\autostart.json"
+    !insertmacro ION_TASK "$INSTDIR\${MAINBINARYNAME}.exe" restore
+    ${If} $R2 == ${ION_TASK_CHANGED}
+      !insertmacro ION_DETAIL `Restored the sign-in task "$R1".`
+    ${ElseIf} $R2 == ${ION_TASK_NOT_IONS}
+      !insertmacro ION_WARN `The task "$R1" is not the one ion installed, so it was left as it is. To use auto-start, rename or delete it in Windows Task Scheduler, then choose Install in ion's Settings, Auto-start on login.`
+    ${ElseIf} $R2 == ${ION_TASK_FAILED}
+      !insertmacro ION_WARN `The sign-in task "$R1" could not be restored. Choose Install in ion's Settings, Auto-start on login.`
+    ${ElseIf} $R2 != ${ION_TASK_NOTHING}
+      !insertmacro ION_WARN `The sign-in task "$R1" could not be checked, so it was left as it is. Open ion's Settings, Auto-start on login, to see its state; choose Install if it is not installed.`
     ${EndIf}
   ${EndIf}
-  !insertmacro ION_POP_REGISTERS
+  !insertmacro ION_END
   !insertmacro ION_REFRESH_ICONS
 !macroend

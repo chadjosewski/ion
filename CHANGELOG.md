@@ -121,6 +121,17 @@ All notable changes to ion are recorded here. The format follows
   folder. When `PATH` has no `~/.local/bin`, ion looks there after its known
   build trees and before `PATH`, as a login shell does; otherwise `PATH`'s
   order decides.
+- The Windows installer and uninstaller look at the registered sign-in task
+  before they stop, remove or restore it, and change it only when it is the one
+  ion installed. A task under ion's name that somebody changed, or that cannot
+  be read, stays as it is, and the installer's details say what to do. Before,
+  they went by ion's saved files alone. The uninstallers of v0.1.0 and v0.2.0,
+  which run first in an upgrade from those versions, still do.
+- **Settings → Auto-start on login** says when the task under ion's name is not
+  the one ion installed, or when it is gone from Task Scheduler although ion
+  had installed it, and how to fix it. Before, the first showed an error and
+  a section that kept loading, and the second looked as if auto-start had
+  never been installed. After a failed status read it offers **Refresh status**.
 
 ## [0.2.0] - 2026-12-20
 

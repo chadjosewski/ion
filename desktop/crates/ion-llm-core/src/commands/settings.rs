@@ -465,6 +465,19 @@ pub struct AutostartStatus {
     /// never ran, stopped normally or the scheduler could not say. systemd
     /// reports a failed run through `unit`.
     pub failed_exit_code: Option<i32>,
+    /// Scheduled task: why auto-start needs the user; `installed` is false then.
+    pub problem: Option<AutostartProblem>,
+}
+
+/// A scheduled task that does not fit ion's record. ion changes neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum AutostartProblem {
+    /// The task under ion's name is not the one ion registered.
+    NotIons,
+    /// ion's record says installed, but no task is registered.
+    Missing,
 }
 
 /// Note shown after auto-start registers. Installing never starts a server.
@@ -2194,6 +2207,7 @@ pub(crate) async fn autostart_status(_root: &DataRoot) -> IonResult<AutostartSta
         file_wait_secs: None,
         recovery: false,
         failed_exit_code: None,
+        problem: None,
     })
 }
 
@@ -2370,6 +2384,7 @@ mod tests {
             file_wait_secs: None,
             recovery: false,
             failed_exit_code: None,
+            problem: None,
         };
         let v = serde_json::to_value(super::refused_install(
             crate::launch_policy::Decision::refuse("No."),

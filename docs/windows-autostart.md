@@ -28,7 +28,7 @@ task from a development build binds it to that development executable.
    user token and least privilege. It does not store an account password.
    Task Scheduler names are not case-sensitive, so a task an older install
    registered as `Ion Server (<username>)` is the same task: ion and the
-   installer hooks find, stop, remove and restore it. Task Scheduler keeps
+   installer find, stop, remove and restore it. Task Scheduler keeps
    showing the old capital until the task is deleted and created again, as
    an upgrade through the installer, or Remove then Install, does.
 4. Read the result message. Install registers the task only and does not
@@ -149,6 +149,18 @@ executable, arguments and current-user identity before changing an existing
 task. A mismatch produces an error for inspection in Task Scheduler; ion does
 not take over an unrelated task with the same name.
 
+Settings also says when the task and ion's record do not fit:
+
+- **The task is not the one ion installed.** A task under ion's name exists,
+  but its program, arguments, user or number of actions differ from ion's
+  record, or ion has no record of one. ion neither changes nor deletes it.
+  Rename or delete it in Task Scheduler, choose **Refresh status**, then
+  **Install**.
+- **The task is gone.** ion's record says auto-start is installed, but no task
+  is registered, for example because it was deleted in Task Scheduler.
+  **Install** registers it again for the auto-start default; **Keep off**
+  deletes ion's record, so a later install of ion does not bring it back.
+
 However the launcher stops, its engine belongs to ion's Windows Job Object.
 Release acceptance must still establish the engine, listener and GPU-memory
 outcomes for the packaged build. The desktop window is a separate process and
@@ -197,26 +209,46 @@ the engine API key and follows the [token settings guide](settings-and-paths.md#
 ## Upgrade and uninstall
 
 The NSIS installer carries three hooks (`desktop/src-tauri/windows/hooks.nsh`,
-SDD-02 FR-15). For the sign-in task they act only when `autostart.json` and `autostart-task.xml`
-exist in `%LOCALAPPDATA%\com.ion-llm.app` and the saved definition runs the
-`ion-llm.exe` of the folder being installed or uninstalled; a task bound to
-another copy of ion, such as a development build, is left alone.
+SDD-02 FR-15). When `autostart.json` exists in `%LOCALAPPDATA%\com.ion-llm.app`,
+each hook runs `ion-llm.exe` in a hidden mode,
+`--installer-task <end|remove|restore> <path of ion-llm.exe>`. It reads the task
+that is registered now and makes its one change only when both hold:
+
+- ion's record names the `ion-llm.exe` of the folder being installed or
+  uninstalled. The task of another copy of ion, such as a development build,
+  is left alone.
+- The registered task is the one in ion's record, by the same check that
+  Settings uses: program, arguments, user, name and a single action.
+
+A task that is not ion's, or that cannot be read within the time limit, stays
+exactly as it is. The install or uninstall goes on, opens its details and says
+there what to do. The mode takes no task name or file, opens no window and
+writes no log.
 
 - **Uninstall** first ends `ion Server (<username>)` (`schtasks /end`),
   which ends its launcher and, through the Job Object, its engine. The
   uninstaller then checks that ion is not running; once that check passes
-  and ion's files are removed, it deletes the task (`schtasks /delete /f`).
+  and ion's files are removed, it deletes the task (`schtasks /delete /f`),
+  using a temporary copy of `ion-llm.exe` it made before removing it.
   If you cancel at that check, or ion cannot be closed, ion stays
   installed with its task, and the task's server starts again at the next
   sign-in. Uninstall keeps `autostart.json` and `autostart-task.xml`, like
   settings, presets, models, engine files, keys and logs.
-- **Install** re-creates the task from the saved definition
-  (`schtasks /create /xml autostart-task.xml /f`) when those files exist.
+- **Install** registers the task from the saved definition
+  (`schtasks /create /xml autostart-task.xml`) when none is registered, or
+  replaces ion's own when it is not running. It uses only a saved definition
+  that matches ion's record, and never starts the task.
   Installing over an existing version runs the previous version's
   uninstaller first, unless you choose not to uninstall it, so this is what
   keeps autostart across an upgrade or a reinstall. If the task cannot be
   created, the installer's details say so and installation continues; install
   autostart again in Settings.
+
+The uninstallers of v0.1.0 and v0.2.0 do not look at the registered task: when
+you upgrade from one of them and let it uninstall first, it ends and deletes
+the task under ion's name even if somebody changed it. If you changed that task
+and want to keep it, rename it in Task Scheduler before the upgrade, or choose
+not to uninstall first.
 
 After every install, with or without a task, the installer also tells Windows
 that icons may have changed. Without that, the taskbar button keeps the icon of

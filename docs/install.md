@@ -130,7 +130,9 @@ models, engine and key. If autostart is installed, the previous version's
 uninstaller removes its task and the new installer creates it again from the
 definition ion saved, so autostart continues at the next sign-in. This
 works when the new version goes into the same folder; after installing into
-another folder, install autostart again in Settings.
+another folder, install autostart again in Settings. When the task under
+ion's name is not the one ion installed, the new installer leaves it as it is
+and says so in its details.
 
 ### Uninstall
 
@@ -141,7 +143,9 @@ another folder, install autostart again in Settings.
    choose **Uninstall**. The uninstaller stops ion's sign-in task if it
    belongs to this installation, and removes the task once ion's files are
    removed. If you cancel when it says ion is running, ion and its task
-   stay, and the task's server starts again at the next sign-in.
+   stay, and the task's server starts again at the next sign-in. A task that
+   somebody changed, or that Windows does not let ion read, is left as it is;
+   the uninstaller's details then say how to remove it in Task Scheduler.
 3. The uninstaller offers to delete application data. That box removes only
    the window's WebView2 data (`%APPDATA%\io.github.cjosewski.ion-llm` and
    `%LOCALAPPDATA%\io.github.cjosewski.ion-llm`), never ion's own data. That

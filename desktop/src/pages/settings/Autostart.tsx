@@ -18,10 +18,12 @@ const ORANGE_NOTE = "text-[11px] text-orange-400 bg-orange-500/5 border border-o
 /** Login auto-start: install or remove it, its state, and why it failed or waits. Each note is held
  *  to a few lines, fewer in a short window, its whole text on focus, so the section is as high for long
  *  texts as for short, and holds every note at once. */
-export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, presets, defaultPreset, pendingInstall, installNote,
+export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, presetError, presets, defaultPreset, pendingInstall, installNote,
   rebindNote, installDecision, launcherRefusal, policyStop, policyStopError, acknowledgeError, policyStopRefreshing, acknowledging,
   onInstall, onRemove, onRecovery, onTaskStatus, onRebind, onAcknowledge, onRefreshPolicyStop, onRetryPresets }: {
   agent: AutostartStatus | null;
+  /** The status read failed; the page's error says why. */
+  unread: boolean;
   busy: boolean;
   pathsBusy: boolean;
   presetsLoaded: boolean;
@@ -104,7 +106,7 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             ) : (
               <button
                 onClick={onInstall}
-                disabled={busy || pathsBusy || !presetsLoaded || !defaultPreset || agent.kind === "unsupported"}
+                disabled={busy || pathsBusy || !presetsLoaded || !defaultPreset || agent.kind === "unsupported" || agent.problem === "not_ions"}
                 className={`shrink-0 px-3 py-1.5 short:py-1 text-xs disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold rounded ${
                   pendingInstall
                     ? "bg-orange-500 hover:bg-orange-400"
@@ -135,6 +137,20 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
                   {agent.kind === "scheduledtask" ? "Stop task" : "Stop service"}
                 </button>
               )}
+            </div>
+          )}
+          {agent.problem === "not_ions" && (
+            <div role="alert" className={`${ORANGE_NOTE} mb-2 short:mb-1.5`}>
+              <FullText lines={3} text={`The task "${agent.label}" in Task Scheduler is not the one ion installed, so ion does not change it. To use auto-start, rename or delete that task in Task Scheduler, choose Refresh status, then Install.`} />
+            </div>
+          )}
+          {agent.problem === "missing" && (
+            <div role="alert" className={`${ORANGE_NOTE} mb-2 short:mb-1.5 flex items-start gap-2`}>
+              <FullText lines={3} text={`Auto-start was installed, but its task "${agent.label}" is no longer in Task Scheduler, so no server starts at sign-in. Choose Install to register it again, or Keep off to clear ion's record of it.`} />
+              <button type="button" onClick={onRemove} disabled={busy || pathsBusy}
+                className="shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
+                Keep off
+              </button>
             </div>
           )}
           {agent.installed && agent.unit && waitsForFiles(agent.unit) && (
@@ -209,6 +225,14 @@ export function Autostart({ agent, busy, pathsBusy, presetsLoaded, presetError, 
             <FullText stop="cut" text={agent.path} />
           </div>
         </>
+      ) : unread ? (
+        <div className="flex items-center justify-between gap-4 text-xs text-zinc-500">
+          The auto-start status could not be read.
+          <button type="button" onClick={() => onTaskStatus()} disabled={busy || pathsBusy}
+            className="px-3 py-1.5 short:py-1 text-xs text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded disabled:opacity-50">
+            Refresh status
+          </button>
+        </div>
       ) : (
         <div className="text-xs text-zinc-500">Loading…</div>
       )}
