@@ -1,0 +1,9 @@
+{
+  "name": "gst-plugin-tauri",
+  "tag": "gst-plugin-tauri-v0.0.2",
+  "upstream": "https://github.com/tauri-apps/tauri-gstreamer-plugin",
+  "license": "MIT OR Apache-2.0",
+  "installed_as": "/usr/lib/ion-llm/gstreamer-1.0/libgsttauriasset.so",
+  "sha256_x86_64": "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8",
+  "tauri_cli": "2.13.1"
+}

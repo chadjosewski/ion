@@ -3,7 +3,7 @@
 
 [graph]
 # The three shipped triples. Without this filter, crates for targets ion
-# never builds (Android's dom_query, the WASI path to foldhash) enter every check.
+# never builds (Android's ndk and jni, the WASI path to foldhash) enter every check.
 targets = [
     "x86_64-pc-windows-msvc",
     "aarch64-apple-darwin",
@@ -44,8 +44,10 @@ unused-allowed-license = "allow"
 # option B). Each admits one license for one crate; any other crate with these
 # licenses still fails the check.
 [[licenses.exceptions]]
-# Zlib, on Linux: tauri-plugin-clipboard-manager -> arboard -> wl-clipboard-rs
-# -> tree_magic_mini -> petgraph -> hashbrown 0.15.5.
+# Zlib. 0.1.5 on Linux: tauri-plugin-clipboard-manager -> arboard ->
+# wl-clipboard-rs -> tree_magic_mini -> petgraph -> hashbrown 0.15.5. 0.2.0 on
+# all three triples, at build time: tauri-utils' html-manipulation-2 feature ->
+# dom_query, under tauri-build, tauri-codegen and tauri-plugin.
 crate = "foldhash"
 allow = ["Zlib"]
 

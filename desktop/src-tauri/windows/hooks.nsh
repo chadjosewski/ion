@@ -17,7 +17,9 @@
 ; - Before uninstalling, keep a copy of ion-llm.exe for the hook after it, and
 ;   end the task, which ends its launcher. The launcher is ion-llm.exe too, so
 ;   the uninstaller's "ion is running" check, which runs next, would otherwise
-;   count it. The copy has another name, so that check never counts it.
+;   count it: that check asks Windows' Restart Manager which processes run
+;   $INSTDIR\ion-llm.exe. The copy is another file, in $PLUGINSDIR, so that
+;   check never counts it.
 ; - After uninstalling, delete the task, so no task is left pointing at a
 ;   removed ion-llm.exe. This waits for the uninstall: that check can stop it
 ;   (the user cancels, or ion cannot be closed), and an uninstall stopped

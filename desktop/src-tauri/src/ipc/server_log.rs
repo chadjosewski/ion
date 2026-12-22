@@ -76,12 +76,6 @@ pub async fn open_log_window(app: AppHandle, state: State<'_, AppState>) -> IonR
             return Ok(());
         }
     };
-    #[cfg(target_os = "linux")]
-    {
-        let built = window.clone();
-        // GTK is for the main thread only.
-        let _ = app.run_on_main_thread(move || crate::title_bar::show_window_buttons(&built));
-    }
     let closing = window.clone();
     window.on_window_event(move |event| {
         if !matches!(event, WindowEvent::CloseRequested { .. }) {

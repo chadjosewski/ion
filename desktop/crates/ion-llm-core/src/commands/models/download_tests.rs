@@ -700,8 +700,12 @@ async fn names_that_differ_only_in_case_never_share_a_file() {
     let (hub, home) = (Hub::start().await, Home::new("dl-case"));
     let models = home.dir.path().join("models");
     let one_name = checked::ignores_case(&models).unwrap();
-    assert!(!cfg!(windows) || one_name);
-    assert!(!cfg!(target_os = "linux") || !one_name);
+    if cfg!(windows) {
+        assert!(one_name);
+    }
+    if cfg!(target_os = "linux") {
+        assert!(!one_name);
+    }
     assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
 
     let sink = RecordingSink::default();

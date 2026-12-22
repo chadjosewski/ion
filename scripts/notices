@@ -3,8 +3,9 @@
 #
 # Lists the Rust crates the shipped binaries contain on the three target
 # triples (cargo about, configured by desktop/about.toml), the npm runtime
-# packages in desktop/package-lock.json, and the vendored llama.cpp headers,
-# which cargo about cannot see. License texts come from the crates and from
+# packages in desktop/package-lock.json, the vendored llama.cpp headers and the
+# GStreamer plugin that Tauri's bundler puts in the deb and rpm, which cargo
+# about cannot see. License texts come from the crates and from
 # desktop/node_modules, so run `npm ci` in desktop/ first.
 #
 # Needs bash, node and cargo-about (cargo install --locked cargo-about --features cli).
@@ -101,6 +102,29 @@ for (const field of ["tag", "revision", "upstream"]) {
   }
 }
 
+// The asset:// GStreamer plugin the Tauri CLI embeds and installs in every deb
+// and rpm. Its record names the CLI it was checked against, so a CLI update
+// stops here until the plugin is checked again.
+const gstDir = path.join(desktop, "src-tauri/linux/gst-plugin");
+const gst = JSON.parse(fs.readFileSync(path.join(gstDir, "provenance.json"), "utf8"));
+for (const field of ["name", "tag", "upstream", "license", "installed_as", "tauri_cli"]) {
+  if (typeof gst[field] !== "string" || gst[field] === "") {
+    throw new Error(`notices: gst-plugin/provenance.json has no ${field}`);
+  }
+}
+const cliManifest = path.join(desktop, "node_modules/@tauri-apps/cli/package.json");
+const cliVersion = JSON.parse(fs.readFileSync(cliManifest, "utf8")).version;
+if (cliVersion !== gst.tauri_cli) {
+  throw new Error(
+    `notices: @tauri-apps/cli is ${cliVersion}, but gst-plugin/provenance.json was checked against ${gst.tauri_cli}; ` +
+      "check which GStreamer plugin that CLI bundles and update the record",
+  );
+}
+const gstLicenses = ["LICENSE-MIT", "LICENSE-APACHE-2.0"].map((f) => ({
+  file: f,
+  text: lf(fs.readFileSync(path.join(gstDir, f), "utf8")),
+}));
+
 const out = [];
 out.push("# Third-party notices", "");
 out.push(
@@ -132,6 +156,15 @@ out.push(
   `| llama.cpp headers (\`desktop/crates/ion-llm-core/native/draft-vocab/include\`) | ${cell(provenance.tag)} (${cell(provenance.revision)}) | MIT | ${cell(provenance.upstream)} |`,
   "",
 );
+out.push("## Bundled binaries", "");
+out.push(
+  "Prebuilt by their authors and added to ion's packages by the Tauri bundler.",
+  "",
+  "| Component | Version | License | Source |",
+  "| --- | --- | --- | --- |",
+  `| ${cell(gst.name)} (\`${cell(gst.installed_as)}\`, deb and rpm) | ${cell(gst.tag)} | ${cell(gst.license)} | ${cell(gst.upstream)} |`,
+  "",
+);
 out.push("## License texts", "");
 out.push("### Rust crates", "");
 for (const l of crateLicenses) {
@@ -146,6 +179,8 @@ for (const p of npm) {
   for (const t of p.texts) out.push(`From \`${t.file}\`:`, "", fenced(t.text));
 }
 out.push("### llama.cpp headers (MIT)", "", fenced(llamaLicense));
+out.push(`### ${gst.name} (${gst.license})`, "");
+for (const t of gstLicenses) out.push(`From \`${t.file}\`:`, "", fenced(t.text));
 
 fs.writeFileSync(output, out.join("\n").replace(/\n+$/, "\n"));
 console.log(`notices: wrote ${output} (${crates.length} crates, ${npm.length} npm packages)`);
