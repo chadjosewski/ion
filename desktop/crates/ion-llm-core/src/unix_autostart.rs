@@ -638,6 +638,7 @@ mod runtime {
                 .filter(|native| platform() == Platform::Macos && native.exists && !native.running)
                 .and_then(|native| launchd_last_exit(&native.details))
                 .and_then(crate::launcher::failed_exit_code),
+            problem: None,
         })
     }
 

@@ -181,6 +181,12 @@ pub fn startup(
     if let Some(code) = diagnostic() {
         return Err(code);
     }
+    // Before the log opens: the installer runs this mode on a machine where
+    // ion has no data folder yet, and it reports by exit code alone.
+    #[cfg(windows)]
+    if let Some(code) = crate::task::windows::installer_dispatch(std::env::args_os().skip(1)) {
+        return Err(code);
+    }
     let guard = logging::init(logging::LogOptions {
         dir: logging::log_dir(),
         stdout: false,

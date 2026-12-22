@@ -259,15 +259,17 @@ pub(crate) fn write_task(
 pub(crate) mod windows {
     use super::*;
     use crate::commands::presets::{self, Preset};
-    use crate::commands::settings::{AutostartInstall, AutostartStatus};
+    use crate::commands::settings::{AutostartInstall, AutostartProblem, AutostartStatus};
     use crate::paths::DataRoot;
     use crate::state::AppState;
     use serde::{Deserialize, Serialize};
+    use std::ffi::OsString;
     use std::fs;
     use std::path::PathBuf;
     use std::process::{Command, Output};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 
     static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     static IDENTITY: OnceLock<Identity> = OnceLock::new();
@@ -414,6 +416,15 @@ function Resolve-IonPrincipalSid([string]$userId) {
 }
 "#;
 
+    // The program and arguments of a task's one action; empty for any other task.
+    // Task Scheduler gives null for arguments that are not set, hence the casts.
+    const ACTION_SCRIPT: &str = r#"$command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) { $command=[string]$actions.Item(1).Path; $arguments=[string]$actions.Item(1).Arguments }"#;
+
+    // The SID the task runs as. A task that runs as a group names no user: its
+    // SID reads as empty, which `owned` never accepts. A name that cannot be
+    // resolved stays an error, because it could be ion's own user.
+    const PRINCIPAL_SCRIPT: &str = r#"$principalSid=''; if (-not [string]::IsNullOrWhiteSpace($definition.Principal.UserId)) { $principalSid=Resolve-IonPrincipalSid $definition.Principal.UserId }"#;
+
     // The running instances' processes, for a task in state 4: an instance
     // with no process is skipped, and a failed read is null (unread), never an
     // empty list. Inserted as a format argument, so its braces are single.
@@ -440,8 +451,8 @@ try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
   throw
 }}
 $definition=$task.Definition; $actions=$definition.Actions;
-$command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
-$principalSid=Resolve-IonPrincipalSid $definition.Principal.UserId;
+{ACTION_SCRIPT}
+{PRINCIPAL_SCRIPT}
 $state=[int]$task.State; $enginePids=$null;
 $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if ($listed.Name -ieq '{name}') {{ $registered=$listed.Name; break }} }}
 {instances}
@@ -537,13 +548,22 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         task_engine(&info, binding.as_ref(), &identity)
     }
 
+    /// Whether two paths are the same to Windows: ordinal, without regard to
+    /// the case of any letter, not only ASCII ones.
+    fn same_path(a: &str, b: &str) -> bool {
+        let wide = |path: &str| -> Vec<u16> { path.replace('/', "\\").encode_utf16().collect() };
+        let (a, b) = (wide(a), wide(b));
+        let (Ok(a_len), Ok(b_len)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+            return false;
+        };
+        // SAFETY: each pointer is valid for its length for the whole call.
+        unsafe { CompareStringOrdinal(a.as_ptr(), a_len, b.as_ptr(), b_len, 1) == CSTR_EQUAL }
+    }
+
     fn owned(info: &TaskInfo, binding: &Binding, identity: &Identity) -> bool {
         info.exists
             && info.action_count == 1
-            && info
-                .command
-                .replace('/', "\\")
-                .eq_ignore_ascii_case(&binding.exe_path.replace('/', "\\"))
+            && same_path(&info.command, &binding.exe_path)
             && launcher_arguments(&binding.preset_id)
                 .is_ok_and(|arguments| arguments == info.arguments)
             && info.user_id.eq_ignore_ascii_case(&identity.sid)
@@ -580,36 +600,45 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
     pub(crate) async fn status(root: &DataRoot) -> IonResult<AutostartStatus> {
         let root = root.clone();
         let (identity, name, info, binding) = blocking(move || snapshot(&root)).await?;
-        if info.exists
-            && !binding
-                .as_ref()
-                .is_some_and(|binding| owned(&info, binding, &identity))
-        {
-            return Err(IonError::conflict("Windows auto-start: the registered task does not match its ion binding; inspect it in Task Scheduler before changing it.".into()));
-        }
-        Ok(make_status(name, &info, binding))
+        Ok(make_status(name, &info, binding, &identity))
     }
 
     /// The status of the task `name` (this user's), as `info` and the stored
-    /// binding describe it. A binding written for another task name binds nothing.
-    fn make_status(name: String, info: &TaskInfo, binding: Option<Binding>) -> AutostartStatus {
+    /// binding describe it. A binding written for another task name binds
+    /// nothing, and a task the binding does not own is not ion's auto-start:
+    /// only its presence is reported.
+    fn make_status(
+        name: String,
+        info: &TaskInfo,
+        binding: Option<Binding>,
+        identity: &Identity,
+    ) -> AutostartStatus {
         let binding = binding.filter(|binding| super::same_task_name(&binding.task_name, &name));
+        let installed = binding
+            .as_ref()
+            .is_some_and(|binding| owned(info, binding, identity));
+        let problem = match (info.exists, &binding) {
+            (true, _) if !installed => Some(AutostartProblem::NotIons),
+            (false, Some(_)) => Some(AutostartProblem::Missing),
+            _ => None,
+        };
         AutostartStatus {
             kind: "scheduledtask".into(),
-            installed: info.exists,
+            installed,
             path: name.clone(),
             label: name,
             // Task state proves the launcher's scheduler state, not ownership
             // of an arbitrary HTTP listener. Keep endpoint attribution separate.
             loaded: false,
-            task_running: Some(info.state == 4),
+            task_running: Some(installed && info.state == 4),
             bound_preset_id: binding.as_ref().map(|b| b.preset_id.clone()),
             bound_preset_name: binding.map(|b| b.preset_name),
             unit: None,
             conflict: None,
             file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
             recovery: false,
-            failed_exit_code: failed_run(info),
+            failed_exit_code: failed_run(info).filter(|_| installed),
+            problem,
         }
     }
 
@@ -779,6 +808,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                     file_wait_secs: Some(crate::launcher::FILE_WAIT_SECS),
                     recovery: false,
                     failed_exit_code: None,
+                    problem: None,
                 }
             }
         };
@@ -897,9 +927,510 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         status(root).await
     }
 
+    /// The hidden mode the installer's hooks run (`windows/hooks.nsh`).
+    const INSTALLER_MODE: &str = "--installer-task";
+
+    /// What an installer hook asks of ion's sign-in task.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum InstallerOperation {
+        End,
+        Remove,
+        Restore,
+    }
+
+    /// The answer to an installer hook, which reads it as the exit code.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum InstallerOutcome {
+        /// ion's own task was ended, removed or registered.
+        Changed = 0,
+        /// This copy of ion has no task to change.
+        Nothing = 10,
+        /// The task under ion's name is not ion's: left as it is.
+        NotIons = 11,
+        /// The record or the task could not be read: nothing was changed.
+        Unread = 12,
+        /// Task Scheduler did not make the change, or there is no saved
+        /// definition to register.
+        Failed = 13,
+    }
+
+    /// Runs the installer's hidden mode, when `args` ask for it. It opens no
+    /// log, prints nothing and takes no task name or file: only what to do
+    /// and which ion-llm.exe is being installed or uninstalled.
+    pub(crate) fn installer_dispatch(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
+        let args: Vec<OsString> = args.into_iter().collect();
+        let outcome = match installer_args(&args)? {
+            Some((operation, executable)) => installer_task(
+                operation,
+                executable,
+                &DataRoot::KnownFolders,
+                || {
+                    let identity = identity()?;
+                    let info = query(&task_name(&identity.username)?)?;
+                    Ok((identity, info))
+                },
+                task_ok,
+            ),
+            None => InstallerOutcome::Unread,
+        };
+        Some(outcome as i32)
+    }
+
+    /// None when `args` are another mode's; Some(None) when they are this
+    /// mode's but malformed, which must not open ion's window.
+    fn installer_args(args: &[OsString]) -> Option<Option<(InstallerOperation, &str)>> {
+        if args.first()? != INSTALLER_MODE {
+            return None;
+        }
+        let [_, operation, executable] = args else {
+            return Some(None);
+        };
+        let operation = match operation.to_str() {
+            Some("end") => InstallerOperation::End,
+            Some("remove") => InstallerOperation::Remove,
+            Some("restore") => InstallerOperation::Restore,
+            _ => return Some(None),
+        };
+        Some(
+            executable
+                .to_str()
+                .map(|executable| (operation, executable)),
+        )
+    }
+
+    /// One change the installer asks for, made only to the task `owned`
+    /// accepts and only when its record names `executable`. `read` and
+    /// `schtasks` are Task Scheduler's, each bounded by TOOL_TIMEOUT.
+    fn installer_task(
+        operation: InstallerOperation,
+        executable: &str,
+        root: &DataRoot,
+        read: impl FnOnce() -> IonResult<(Identity, TaskInfo)>,
+        schtasks: impl FnOnce(&[&str]) -> IonResult<()>,
+    ) -> InstallerOutcome {
+        let binding = match read_binding(root) {
+            Ok(Some(binding)) if same_path(&binding.exe_path, executable) => binding,
+            Ok(_) => return InstallerOutcome::Nothing,
+            Err(_) => return InstallerOutcome::Unread,
+        };
+        let Ok((identity, info)) = read() else {
+            return InstallerOutcome::Unread;
+        };
+        if info.exists && !owned(&info, &binding, &identity) {
+            return InstallerOutcome::NotIons;
+        }
+        let Ok(name) = task_name(&identity.username) else {
+            return InstallerOutcome::Unread;
+        };
+        let running = info.exists && matches!(info.state, 2 | 4);
+        let changed = match operation {
+            // Not by the launchers' stop event, which another copy's shares.
+            InstallerOperation::End if running => schtasks(&["/end", "/tn", &name]),
+            InstallerOperation::Remove if info.exists => schtasks(&["/delete", "/tn", &name, "/f"]),
+            InstallerOperation::Restore if !running => {
+                let Ok(directory) = data_dir(root) else {
+                    return InstallerOutcome::Unread;
+                };
+                let saved = directory.join("autostart-task.xml");
+                if !super::same_task_name(&binding.task_name, &name)
+                    || !saved_by_ion(&saved, &binding, &identity.sid)
+                {
+                    return if info.exists {
+                        InstallerOutcome::Nothing
+                    } else {
+                        InstallerOutcome::Failed
+                    };
+                }
+                let saved = saved.to_string_lossy();
+                let create = ["/create", "/xml", &saved, "/tn", &name, "/f"];
+                // Without /f, schtasks refuses to replace a task that was
+                // registered since the read, or that this user cannot see.
+                schtasks(&create[..if info.exists { 6 } else { 5 }])
+            }
+            _ => return InstallerOutcome::Nothing,
+        };
+        match changed {
+            Ok(()) => InstallerOutcome::Changed,
+            Err(_) => InstallerOutcome::Failed,
+        }
+    }
+
+    /// Whether `path` holds, to the letter, a definition a released ion saves
+    /// for this record and user. An edited one is not registered. A change to
+    /// `xml` needs the form it had before added here, or upgrades lose the task.
+    fn saved_by_ion(path: &std::path::Path, binding: &Binding, sid: &str) -> bool {
+        let Ok(current) = xml(&binding.exe_path, &binding.preset_id, sid) else {
+            return false;
+        };
+        // v0.2.0 saved today's form. v0.1.0 wrote the brand with a capital and
+        // left restarts to Task Scheduler.
+        let v010 = current
+            .replace("<Description>ion ", "<Description>Ion ")
+            .replace("  </Settings>", "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n  </Settings>");
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| decode_utf16_file(&bytes))
+            .is_some_and(|saved| saved == current || saved == v010)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        const INSTALLED_EXE: &str = r"C:\Users\O'Neil & Co\AppData\Local\ion\ion-llm.exe";
+
+        /// A stand-in for Task Scheduler that holds one task. It answers and
+        /// changes only this value: no scheduled task is read or changed.
+        struct Scheduler {
+            task: Option<TaskInfo>,
+            unreadable: bool,
+            fails: bool,
+            calls: Vec<String>,
+        }
+
+        impl Scheduler {
+            fn identity() -> Identity {
+                Identity {
+                    username: "Fixture".into(),
+                    sid: "S-1-5-21-1-2-3-1001".into(),
+                }
+            }
+
+            fn task(state: u32) -> TaskInfo {
+                TaskInfo {
+                    exists: true,
+                    state,
+                    command: INSTALLED_EXE.into(),
+                    arguments: launcher_arguments("p1").unwrap(),
+                    user_id: Self::identity().sid,
+                    action_count: 1,
+                    ..TaskInfo::default()
+                }
+            }
+
+            fn with(task: Option<TaskInfo>) -> Self {
+                Self {
+                    task,
+                    unreadable: false,
+                    fails: false,
+                    calls: Vec::new(),
+                }
+            }
+
+            /// Runs `operation` for `executable` and returns its outcome.
+            fn run(
+                &mut self,
+                operation: InstallerOperation,
+                executable: &str,
+                root: &DataRoot,
+            ) -> InstallerOutcome {
+                let live = self.task.as_ref().map(|task| TaskInfo {
+                    exists: true,
+                    state: task.state,
+                    command: task.command.clone(),
+                    arguments: task.arguments.clone(),
+                    user_id: task.user_id.clone(),
+                    action_count: task.action_count,
+                    ..TaskInfo::default()
+                });
+                let unreadable = self.unreadable;
+                installer_task(
+                    operation,
+                    executable,
+                    root,
+                    move || {
+                        if unreadable {
+                            return Err(internal_problem("unreadable"));
+                        }
+                        Ok((Self::identity(), live.unwrap_or_default()))
+                    },
+                    |args| {
+                        self.calls.push(args.join(" "));
+                        if self.fails {
+                            return Err(internal_problem("schtasks failed"));
+                        }
+                        match args[0] {
+                            "/end" => self.task.as_mut().unwrap().state = 3,
+                            "/delete" => self.task = None,
+                            "/create" => self.task = Some(Self::task(3)),
+                            other => panic!("unexpected schtasks {other}"),
+                        }
+                        Ok(())
+                    },
+                )
+            }
+        }
+
+        /// A temporary root holding what an install of auto-start saved for
+        /// `INSTALLED_EXE`, under the task name `name`.
+        fn installed_root(name: &str) -> (impl Sized, DataRoot) {
+            let (dir, root) = crate::paths::root_tests::temp_root("installer-task");
+            let local = root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let binding = Binding {
+                task_name: name.into(),
+                preset_id: "p1".into(),
+                preset_name: "Fixture".into(),
+                exe_path: INSTALLED_EXE.into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            fs::write(
+                local.join("autostart.json"),
+                serde_json::to_vec_pretty(&binding).unwrap(),
+            )
+            .unwrap();
+            let definition = xml(INSTALLED_EXE, "p1", &Scheduler::identity().sid).unwrap();
+            fs::write(local.join("autostart-task.xml"), utf16_file(&definition)).unwrap();
+            (dir, root)
+        }
+
+        const OPERATIONS: [InstallerOperation; 3] = [
+            InstallerOperation::End,
+            InstallerOperation::Remove,
+            InstallerOperation::Restore,
+        ];
+
+        #[test]
+        fn the_installer_leaves_a_task_that_is_not_ions_as_it_is() {
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            type Change = fn(&mut TaskInfo);
+            let changes: [(&str, Change); 5] = [
+                ("executable", |task| {
+                    task.command = r"C:\Tools\other.exe".into()
+                }),
+                ("arguments", |task| task.arguments.push_str(" --extra")),
+                ("principal", |task| task.user_id = "S-1-5-18".into()),
+                ("group principal", |task| task.user_id = String::new()),
+                ("additional action", |task| {
+                    task.action_count = 2;
+                    task.command = String::new();
+                    task.arguments = String::new();
+                }),
+            ];
+            for operation in OPERATIONS {
+                for state in [3, 4] {
+                    for (what, change) in changes {
+                        let mut task = Scheduler::task(state);
+                        change(&mut task);
+                        let mut scheduler = Scheduler::with(Some(task));
+                        assert_eq!(
+                            scheduler.run(operation, INSTALLED_EXE, &root),
+                            InstallerOutcome::NotIons,
+                            "{operation:?}, changed {what}"
+                        );
+                        assert_eq!(scheduler.calls, [""; 0], "{operation:?}, changed {what}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_installer_changes_nothing_when_the_task_or_its_record_cannot_be_read() {
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            for operation in OPERATIONS {
+                let mut scheduler = Scheduler::with(Some(Scheduler::task(4)));
+                scheduler.unreadable = true;
+                assert_eq!(
+                    scheduler.run(operation, INSTALLED_EXE, &root),
+                    InstallerOutcome::Unread
+                );
+                assert_eq!(scheduler.calls, [""; 0], "{operation:?}");
+            }
+            let record = root.local_data_dir().unwrap().join("autostart.json");
+            fs::write(record, "{ not json").unwrap();
+            for operation in OPERATIONS {
+                let mut scheduler = Scheduler::with(Some(Scheduler::task(4)));
+                assert_eq!(
+                    scheduler.run(operation, INSTALLED_EXE, &root),
+                    InstallerOutcome::Unread
+                );
+                assert_eq!(scheduler.calls, [""; 0], "{operation:?}");
+            }
+        }
+
+        #[test]
+        fn an_upgrade_ends_removes_and_restores_ions_own_task() {
+            // v0.1.0 recorded the capital; Task Scheduler ignores case.
+            for recorded in ["ion Server (Fixture)", "Ion Server (Fixture)"] {
+                let (_dir, root) = installed_root(recorded);
+                let saved = root.local_data_dir().unwrap().join("autostart-task.xml");
+                let mut scheduler = Scheduler::with(Some(Scheduler::task(4)));
+                // The upgrade kept v0.1.0's folder, whose name differs in case.
+                let folder = INSTALLED_EXE.replace(r"\ion\", r"\Ion\");
+                for (operation, call) in [
+                    (
+                        InstallerOperation::End,
+                        "/end /tn ion Server (Fixture)".to_owned(),
+                    ),
+                    (
+                        InstallerOperation::Remove,
+                        "/delete /tn ion Server (Fixture) /f".to_owned(),
+                    ),
+                    // None is registered now, so nothing is replaced: no /f.
+                    (
+                        InstallerOperation::Restore,
+                        format!("/create /xml {} /tn ion Server (Fixture)", saved.display()),
+                    ),
+                ] {
+                    assert_eq!(
+                        scheduler.run(operation, &folder, &root),
+                        InstallerOutcome::Changed
+                    );
+                    assert_eq!(scheduler.calls.pop(), Some(call));
+                }
+                assert_eq!(scheduler.task.as_ref().unwrap().state, 3, "never started");
+                // Installing over it without uninstalling replaces ion's own.
+                assert_eq!(
+                    scheduler.run(InstallerOperation::Restore, &folder, &root),
+                    InstallerOutcome::Changed
+                );
+                assert!(scheduler.calls.pop().unwrap().ends_with(" /f"));
+            }
+        }
+
+        #[test]
+        fn the_installer_has_nothing_to_do_without_a_task_of_this_copy() {
+            let nothing =
+                |scheduler: &mut Scheduler, operation, executable: &str, root: &DataRoot| {
+                    assert_eq!(
+                        scheduler.run(operation, executable, root),
+                        InstallerOutcome::Nothing,
+                        "{operation:?}"
+                    );
+                    assert_eq!(scheduler.calls, [""; 0], "{operation:?}");
+                };
+            let (_dir, empty) = crate::paths::root_tests::temp_root("installer-task-none");
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            for operation in OPERATIONS {
+                // No record: Task Scheduler is not even asked.
+                let mut scheduler = Scheduler::with(None);
+                scheduler.unreadable = true;
+                nothing(&mut scheduler, operation, INSTALLED_EXE, &empty);
+                // The record is another copy's, whose task keeps running.
+                let mut scheduler = Scheduler::with(Some(Scheduler::task(4)));
+                nothing(&mut scheduler, operation, r"D:\build\ion-llm.exe", &root);
+            }
+            // No task to end or remove, and one that is not running to end.
+            nothing(
+                &mut Scheduler::with(None),
+                InstallerOperation::End,
+                INSTALLED_EXE,
+                &root,
+            );
+            nothing(
+                &mut Scheduler::with(None),
+                InstallerOperation::Remove,
+                INSTALLED_EXE,
+                &root,
+            );
+            let mut ready = Scheduler::with(Some(Scheduler::task(3)));
+            nothing(&mut ready, InstallerOperation::End, INSTALLED_EXE, &root);
+            // ion's own task is registered and running: it stays as it is.
+            let mut running = Scheduler::with(Some(Scheduler::task(4)));
+            nothing(
+                &mut running,
+                InstallerOperation::Restore,
+                INSTALLED_EXE,
+                &root,
+            );
+        }
+
+        #[test]
+        fn the_installer_registers_only_a_definition_ion_would_own() {
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            let saved = root.local_data_dir().unwrap().join("autostart-task.xml");
+            let good = xml(INSTALLED_EXE, "p1", &Scheduler::identity().sid).unwrap();
+            for v010 in [false, true] {
+                fs::write(&saved, utf16_file(&released_definition(v010))).unwrap();
+                let mut scheduler = Scheduler::with(None);
+                assert_eq!(
+                    scheduler.run(InstallerOperation::Restore, INSTALLED_EXE, &root),
+                    InstallerOutcome::Changed,
+                    "v0.1.0: {v010}"
+                );
+            }
+            // A record made under another user name binds nothing here.
+            let (_dir, renamed) = installed_root("ion Server (Other)");
+            assert_eq!(
+                Scheduler::with(None).run(InstallerOperation::Restore, INSTALLED_EXE, &renamed),
+                InstallerOutcome::Failed
+            );
+            let second = "<Exec><Command >calc.exe</Command ></Exec></Actions>";
+            let system =
+                "<Principal id=\"Other\"><UserId >S-1-5-18</UserId ></Principal></Principals>";
+            for bad in [
+                good.replace("ion-llm.exe", "other.exe"),
+                good.replace("&quot;p1&quot;", "&quot;p2&quot;"),
+                good.replace("S-1-5-21-1-2-3-1001", "S-1-5-18"),
+                good.replace("</Actions>", second),
+                good.replace("</Triggers>", "<BootTrigger></BootTrigger></Triggers>"),
+                good.replace("</Principals>", system),
+                good.replace("LeastPrivilege", "HighestAvailable"),
+                String::new(),
+            ] {
+                fs::write(&saved, utf16_file(&bad)).unwrap();
+                let mut scheduler = Scheduler::with(None);
+                assert_eq!(
+                    scheduler.run(InstallerOperation::Restore, INSTALLED_EXE, &root),
+                    InstallerOutcome::Failed,
+                    "{bad}"
+                );
+                assert_eq!(scheduler.calls, [""; 0]);
+                // ion's own registered task needs no saved definition.
+                let mut scheduler = Scheduler::with(Some(Scheduler::task(3)));
+                assert_eq!(
+                    scheduler.run(InstallerOperation::Restore, INSTALLED_EXE, &root),
+                    InstallerOutcome::Nothing
+                );
+            }
+        }
+
+        #[test]
+        fn a_change_task_scheduler_refuses_is_reported() {
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            for operation in OPERATIONS {
+                let state = if operation == InstallerOperation::Restore {
+                    3
+                } else {
+                    4
+                };
+                let mut scheduler = Scheduler::with(Some(Scheduler::task(state)));
+                scheduler.fails = true;
+                assert_eq!(
+                    scheduler.run(operation, INSTALLED_EXE, &root),
+                    InstallerOutcome::Failed
+                );
+            }
+        }
+
+        #[test]
+        fn the_installer_mode_takes_an_operation_and_an_executable_only() {
+            let parse = |args: &[&str]| {
+                let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+                installer_args(&args)
+                    .map(|mode| mode.map(|(operation, exe)| (operation, exe.to_owned())))
+            };
+            assert_eq!(
+                parse(&["--installer-task", "remove", INSTALLED_EXE]),
+                Some(Some((InstallerOperation::Remove, INSTALLED_EXE.to_owned())))
+            );
+            // Another mode's arguments, and the desktop's none.
+            assert_eq!(parse(&[]), None);
+            assert_eq!(parse(&["--serve-preset", "p1"]), None);
+            // Malformed: answered, so ion's window does not open.
+            for args in [
+                &["--installer-task"][..],
+                &["--installer-task", "end"],
+                &["--installer-task", "run", INSTALLED_EXE],
+                &["--installer-task", "end", INSTALLED_EXE, "/tn"],
+            ] {
+                assert_eq!(parse(args), Some(None), "{args:?}");
+            }
+            assert_eq!(
+                installer_dispatch(["--installer-task".into(), "run".into(), "x".into()]),
+                Some(12)
+            );
+        }
 
         #[test]
         fn the_binding_read_finds_a_planted_binding_under_a_fixed_root() {
@@ -954,13 +1485,22 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                 exe_path: r"C:\ion\ion-llm.exe".into(),
                 installed_at: "2026-01-01T00:00:00Z".into(),
             };
+            let identity = Identity {
+                username: "fixture".into(),
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            };
             let info = TaskInfo {
                 exists: true,
                 ..TaskInfo::default()
             };
             let status = |binding: Option<Binding>| {
-                serde_json::to_value(make_status("ion Server (fixture)".into(), &info, binding))
-                    .unwrap()
+                serde_json::to_value(make_status(
+                    "ion Server (fixture)".into(),
+                    &info,
+                    binding,
+                    &identity,
+                ))
+                .unwrap()
             };
             let bound = status(Some(binding("ion Server (fixture)")));
             assert_eq!(bound["bound_preset_id"], "preset-1");
@@ -970,6 +1510,37 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             assert!(other["bound_preset_id"].is_null() && other["bound_preset_name"].is_null());
             let none = status(None);
             assert!(none["bound_preset_id"].is_null() && none.get("bound_preset_id").is_some());
+        }
+
+        #[test]
+        fn the_status_names_a_task_that_is_not_ions_and_one_that_is_gone() {
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            let status = |info: &TaskInfo, recorded: bool| {
+                let binding = read_binding(&root).unwrap().filter(|_| recorded);
+                let name = "ion Server (Fixture)".to_owned();
+                serde_json::to_value(make_status(name, info, binding, &Scheduler::identity()))
+                    .unwrap()
+            };
+            let own = status(&Scheduler::task(4), true);
+            assert!(own["installed"] == true && own["task_running"] == true);
+            assert!(own["problem"].is_null());
+            // Somebody changed the task, or it was there without a record.
+            let changed = TaskInfo {
+                command: r"C:\Tools\other.exe".into(),
+                last_result: Some(1),
+                ..Scheduler::task(3)
+            };
+            for stranger in [status(&changed, true), status(&Scheduler::task(4), false)] {
+                assert_eq!(stranger["problem"], "not_ions");
+                assert_eq!(stranger["label"], "ion Server (Fixture)");
+                assert!(stranger["installed"] == false && stranger["task_running"] == false);
+                assert!(stranger["failed_exit_code"].is_null());
+            }
+            let gone = status(&TaskInfo::default(), true);
+            assert_eq!(gone["problem"], "missing");
+            assert!(gone["installed"] == false && gone["bound_preset_id"] == "p1");
+            let never = status(&TaskInfo::default(), false);
+            assert!(never["installed"] == false && never["problem"].is_null());
         }
 
         #[test]
@@ -1060,6 +1631,96 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             assert!(owned(&info, &binding, &identity));
             info.user_id = resolved.other_sid;
             assert!(!owned(&info, &binding, &identity));
+        }
+
+        #[test]
+        fn an_action_without_arguments_is_read_and_is_not_ions() {
+            // The production fragment against a stand-in `$actions`; no
+            // scheduled task is read. Task Scheduler gives null for what an
+            // action does not have.
+            let read = |action: &str| -> IonResult<TaskInfo> {
+                let output = powershell(&format!(
+                    r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+$actions=New-Object psobject -Property @{{Count=1}}; $actions|Add-Member ScriptMethod Item {{ param($index) [pscustomobject]@{{Type=0;{action}}} }};
+{ACTION_SCRIPT}
+@{{exists=$true;state=3;command=$command;arguments=$arguments;user_id='S-1-5-21-1-2-3-1001';action_count=1}}|ConvertTo-Json -Compress
+"#
+                ))?;
+                serde_json::from_slice(&output)
+                    .map_err(|_| internal_problem("invalid Task Scheduler response"))
+            };
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            let binding = read_binding(&root).unwrap().unwrap();
+            let ions = |info: &TaskInfo| owned(info, &binding, &Scheduler::identity());
+            let path = INSTALLED_EXE.replace('\'', "''");
+            let own = read(&format!(r#"Path='{path}';Arguments='--serve-preset "p1"'"#)).unwrap();
+            assert!(ions(&own));
+            let bare = read(&format!("Path='{path}';Arguments=$null")).unwrap();
+            assert!(bare.arguments.is_empty() && !ions(&bare));
+            let empty = read("Path=$null;Arguments=$null").unwrap();
+            assert!(empty.command.is_empty() && !ions(&empty));
+        }
+
+        #[test]
+        fn paths_compare_as_windows_does_for_every_letter() {
+            assert!(same_path(
+                r"C:\Users\JOSÉ Ñandú\Žlutý\ion",
+                r"c:/users/josé ñANDÚ/žLUTÝ/ION"
+            ));
+            assert!(same_path(r"C:\Пользователи\ion", r"C:\ПОЛЬЗОВАТЕЛИ\ion"));
+            // Other letters, and spellings Windows keeps apart.
+            assert!(!same_path(r"C:\José\ion", r"C:\Jose\ion"));
+            assert!(!same_path(r"C:\Straße\ion", r"C:\STRASSE\ion"));
+            assert!(!same_path(r"C:\ion", r"C:\ion\"));
+        }
+
+        /// The definition v0.2.0 saved, and v0.1.0 with its two differences,
+        /// written out here so a change to `xml` cannot change them too.
+        fn released_definition(v010: bool) -> String {
+            let (brand, restart) = if v010 {
+                ("Ion", "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n")
+            } else {
+                ("ion", "")
+            };
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>{brand} per-user model server</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>S-1-5-21-1-2-3-1001</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-21-1-2-3-1001</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+{restart}  </Settings>
+  <Actions Context="Author"><Exec><Command>C:\Users\O&apos;Neil &amp; Co\AppData\Local\ion\ion-llm.exe</Command><Arguments>--serve-preset &quot;p1&quot;</Arguments></Exec></Actions>
+</Task>
+"#
+            )
+        }
+
+        #[test]
+        fn a_task_that_runs_as_a_group_reads_as_nobodys_and_an_unknown_user_as_unread() {
+            // The production fragment against a stand-in `$definition`; no
+            // scheduled task is read.
+            let read = |user: &str| {
+                powershell(&format!(
+                    r#"$ErrorActionPreference='Stop';
+{PRINCIPAL_SID_SCRIPT}
+$definition=[pscustomobject]@{{Principal=[pscustomobject]@{{UserId={user}}}}};
+{PRINCIPAL_SCRIPT}
+[Console]::Out.Write("[$principalSid]")
+"#
+                ))
+                .map(|bytes| String::from_utf8(bytes).unwrap())
+            };
+            assert_eq!(read("$null").unwrap(), "[]");
+            assert_eq!(read("''").unwrap(), "[]");
+            assert_eq!(read("'S-1-5-18'").unwrap(), "[S-1-5-18]");
+            assert!(read("'ion-no-such-user-fixture'").is_err());
         }
 
         #[test]
@@ -1168,11 +1829,13 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
                 task_name(&identity.username).unwrap(),
                 &info,
                 Some(v010.clone()),
+                &identity,
             ))
             .unwrap();
             assert_eq!(status["label"], "ion Server (Fixture User)");
             assert_eq!(status["bound_preset_id"], "p1");
             assert_eq!(status["bound_preset_name"], "Test");
+            assert!(status["installed"] == true && status["problem"].is_null());
             // Stop task, Remove and re-bind act on an owned task; a running
             // one is stopped before a re-bind.
             let stopped = TaskInfo { state: 3, ..info };

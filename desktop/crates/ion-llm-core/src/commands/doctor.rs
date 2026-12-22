@@ -1089,6 +1089,23 @@ fn launchagent_check(status: &settings::AutostartStatus) -> CheckResult {
 }
 
 fn scheduled_task_check(status: &settings::AutostartStatus) -> CheckResult {
+    if let Some(problem) = status.problem {
+        return CheckResult {
+            id: "autostart".into(),
+            label: "Task Scheduler (auto-start)".into(),
+            status: CheckStatus::Warn,
+            detail: match problem {
+                settings::AutostartProblem::NotIons => {
+                    "The task under ion's name is not the one ion installed"
+                }
+                settings::AutostartProblem::Missing => {
+                    "Installed according to ion's record, but the task is missing"
+                }
+            }
+            .into(),
+            hint: Some("Open Settings → Auto-start on login, which says how to fix it.".into()),
+        };
+    }
     let detail = if status.installed {
         let state = if status.task_running == Some(true) {
             "Task running"
@@ -2361,6 +2378,7 @@ mod tests {
             file_wait_secs: Some(300),
             recovery: false,
             failed_exit_code: None,
+            problem: None,
         }
     }
 
@@ -2387,6 +2405,17 @@ mod tests {
         assert!(scheduled_task_check(&status)
             .detail
             .starts_with("Not installed"));
+
+        for (problem, detail) in [
+            (settings::AutostartProblem::NotIons, "not the one ion"),
+            (settings::AutostartProblem::Missing, "missing"),
+        ] {
+            status.problem = Some(problem);
+            let check = scheduled_task_check(&status);
+            assert_eq!(check.status, CheckStatus::Warn);
+            assert!(check.detail.contains(detail), "{}", check.detail);
+            assert!(check.hint.unwrap().contains("Auto-start on login"));
+        }
     }
 
     /// A unit whose server ran in its latest start.
