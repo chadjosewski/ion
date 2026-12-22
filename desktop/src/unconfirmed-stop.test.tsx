@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { api, events, type ExitEvent, type ServerState } from "./api/tauri";
+import { api, events, type ExitEvent, type LaunchCheck, type ServerState } from "./api/tauri";
 import { useAppStore } from "./store/appStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
@@ -97,4 +97,60 @@ it("forgets the failed Stop of the strip on another model's card too", async () 
   await flush();
   expect(container.querySelector('[aria-label="Top card"]')!.textContent).toContain("b.gguf");
   expect(container.textContent).not.toContain("could not confirm");
+});
+
+const ready: ServerState = { ...pending, phase: "ready", stop_error: null };
+const admit = { outcome: "admit", transient: false, blocks_save: false, headline: "", findings: [], actions: [], working: [], applied: [] } as unknown as LaunchCheck;
+const topCard = () => container.querySelector('[aria-label="Top card"]')!;
+const button = (text: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === text)!;
+
+/** Opens b.gguf's card while a.gguf's server runs, and waits until it can switch. */
+async function openOther() {
+  vi.mocked(api.getServerState).mockResolvedValue(ready);
+  vi.mocked(api.checkLaunch).mockResolvedValue(admit);
+  await act(async () => root.render(<App />));
+  await flush();
+  await flush();
+  await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("b.gguf"))!.click());
+  await vi.waitFor(async () => { await flush(); expect(button("Switch to this").disabled).toBe(false); }, 5000);
+}
+
+it("forgets a switch's failed stop once that server has ended", async () => {
+  await openOther();
+  vi.spyOn(api, "stopServer").mockRejectedValue(UNCONFIRMED);
+  const start = vi.spyOn(api, "startServer");
+  await act(async () => button("Switch to this").click());
+  await vi.waitFor(async () => { await flush(); expect(topCard().textContent).toContain("nothing was started"); }, 5000);
+  expect(start).not.toHaveBeenCalled();
+  // An older server's late exit says nothing about this one.
+  await act(async () => { useAppStore.getState().applyServerExit({ id: 2, code: 0, signal: null, message: "exited with code 0" }); });
+  expect(topCard().textContent).toContain("nothing was started");
+  await exit();
+  await flush();
+  expect(topCard().textContent).not.toContain("could not confirm");
+});
+
+for (const control of ["Switch to this", "Stop"]) {
+  it(`keeps no failed stop of a server that has already ended (${control})`, async () => {
+    await openOther();
+    const stopServer = vi.spyOn(api, "stopServer").mockImplementation(async () => {
+      exitHandlers.forEach((handler) => handler({ id: 3, code: 1, signal: null, message: "exited with code 1" }));
+      throw UNCONFIRMED;
+    });
+    await act(async () => button(control).click());
+    await vi.waitFor(async () => { await flush(); expect(stopServer).toHaveBeenCalled(); expect(useAppStore.getState().serverBusy).toBe(false); }, 5000);
+    expect(container.textContent).not.toContain("could not confirm");
+  });
+}
+
+it("leaves a newer, unrelated error when the server ends late", async () => {
+  await openOther();
+  vi.spyOn(api, "stopServer").mockRejectedValue(UNCONFIRMED);
+  await act(async () => button("Stop").click());
+  await flush();
+  expect(topCard().textContent).toContain(UNCONFIRMED);
+  await act(async () => { useAppStore.getState().patchStartOutcome({ error: "ion could not save this preset." }); });
+  await exit();
+  await flush();
+  expect(topCard().textContent).toContain("ion could not save this preset.");
 });

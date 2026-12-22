@@ -47,6 +47,8 @@ export interface StartRefusal {
 export interface StartOutcome {
   rowId: string | null;
   error: string | null;
+  /** The server whose failed stop `error` tells of: the error goes once that server has ended. */
+  stopOf?: number | null;
   refusal: StartRefusal | null;
   previous: { config: ServerConfig; presetId: string | null; decision: Decision | null } | null;
 }
@@ -119,6 +121,11 @@ const PHASE_ORDER: Record<ServerPhase, number> = {
 function isStale(next: ServerState, cur: ServerState): boolean {
   if (next.id !== cur.id) return next.id < cur.id;
   return PHASE_ORDER[next.phase] < PHASE_ORDER[cur.phase];
+}
+
+/** Whether server `id` has ended, as far as `server` tells: it is stopped, or a later one is known. */
+export function serverEnded(server: ServerState, id: number): boolean {
+  return server.id > id || (server.id === id && server.phase === "stopped");
 }
 
 interface AppState {
@@ -221,7 +228,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   applyServerState: (server) => {
     if (isStale(server, get().server)) return false;
     const reset = server.id !== get().server.id || server.phase === "stopped";
-    set((s) => ({ server, servingDiagnostics: reset ? emptyServingDiagnostics() : s.servingDiagnostics }));
+    set((s) => ({
+      server,
+      servingDiagnostics: reset ? emptyServingDiagnostics() : s.servingDiagnostics,
+      ...(s.startOutcome.stopOf != null && serverEnded(server, s.startOutcome.stopOf)
+        ? { startOutcome: { ...s.startOutcome, error: null, stopOf: null } } : {}),
+    }));
     return true;
   },
   applyServerExit: (evt) =>
@@ -324,5 +336,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   serverBusy: false,
   setServerBusy: (serverBusy) => set({ serverBusy }),
   startOutcome: NO_START_OUTCOME,
-  patchStartOutcome: (patch) => set((s) => ({ startOutcome: { ...s.startOutcome, ...patch } })),
+  // An error set without a server is no failed stop's.
+  patchStartOutcome: (patch) => set((s) => ({ startOutcome: { ...s.startOutcome, ...("error" in patch ? { stopOf: null } : {}), ...patch } })),
 }));
