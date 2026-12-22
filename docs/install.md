@@ -437,11 +437,12 @@ ion sends no telemetry and has no update check.
   may fall off the screen. At 125% scaling the 1920 × 1080 display has room.
   How each platform shows the window on such a screen has not yet been checked
   on the machines themselves.
-- **MLX downloads are not pinned or resumable.** MLX model downloads fetch
-  the repository's current files rather than a fixed commit, and an
-  interrupted or cancelled MLX download starts over from the beginning when
-  you try again. GGUF downloads are pinned and resume.
-  Fixed by SDD-02 FR-23 (later release).
+- **MLX downloads are not pinned or resumable in v0.2.0.** They fetch the
+  repository's current files rather than a fixed commit, write them over the
+  installed ones, and start an unfinished file over. An update that is
+  interrupted can leave a model that no longer works; download it again.
+  GGUF downloads are pinned and resume. The next release downloads MLX models
+  the same way and replaces the installed version only as a whole.
 - **No VRAM-fit warning on Windows.** ion does not warn before starting a
   model that does not fit in GPU memory. Planned in SDD-01 FR-24.
 - **An engine can outlive a crashed ion on macOS.** If ion ends abnormally,

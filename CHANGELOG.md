@@ -15,7 +15,7 @@ All notable changes to ion are recorded here. The format follows
 
 ### Changed
 
-- A GGUF file counts as downloaded only when its content is what Hugging Face
+- A model file counts as downloaded only when its content is what Hugging Face
   lists for it, where the listing names a hash of the content. Before, a file
   of the right size counted, so a changed or damaged file could be reported as
   up to date. The first download of a repo into a folder from an earlier
@@ -25,6 +25,16 @@ All notable changes to ion are recorded here. The format follows
   shards are downloaded and checked, and not while the model is in use. If ion
   or the computer stops during the change, ion puts the old version back, or
   finishes the new one, the next time it lists or starts the model.
+- MLX downloads come from one fixed commit and resume, as GGUF downloads do. A
+  newer version of an MLX model replaces the installed one only as a whole,
+  once every file is downloaded and checked, and not while the model is in
+  use. Before, files were written over the installed ones as they came, so an
+  interrupted update broke a working model. An unfinished MLX download is
+  listed under Your models, where it can be deleted; an unfinished update has
+  its own row beside the installed version. ion does not start a model folder
+  that is not complete.
+- After an update, an MLX model folder no longer holds weight files of the
+  earlier version that `mlx_lm` would load with the new ones.
 - When a download replaces a file that ion cannot confirm as its own, such as
   one you changed, ion keeps the old file beside the new one with
   `.before-update` added to its name, and the finished message names it with
@@ -32,17 +42,23 @@ All notable changes to ion are recorded here. The format follows
   a folder, a README or other small file you edit there stays in use as long as
   the repository does not change it. The first download into a folder from an
   earlier version may set a file you had already edited aside as
-  `.before-update`.
+  `.before-update`. The first update of an MLX model from an earlier version
+  keeps its old weights this way, once, because ion had no record of them.
+  Delete them when you no longer need them.
 - A download ends before it changes anything when the repository lists only
   some of the numbered files of a split GGUF, or two weights whose names differ
   only in upper and lower case and the disk cannot hold both. When a quant
   filter also matches a complete GGUF, ion downloads that one, and the finished
-  message names the incomplete set it left out.
+  message names the incomplete set it left out. On a Mac it also ends when the
+  repository is no MLX model ion can run, or lacks some of its numbered weight
+  files.
 
 ### Fixed
 
 - A download stops when Hugging Face sends more bytes than it lists for a GGUF
   file, instead of writing them all to disk.
+- Deleting an MLX model also removes the small files ion downloaded with it when
+  they are unchanged, and leaves no folder behind when nothing else is in it.
 - A repository whose file listing comes in several pages is read whole.
   Before, only the files on the first page were downloaded.
 - Deleting a model removes only what the confirmation lists. It names every file

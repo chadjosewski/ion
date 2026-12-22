@@ -20,7 +20,7 @@ Read [AGENTS.md](AGENTS.md), [ion desktop conventions](docs/conventions.md), [Wi
 | Styling | Tailwind CSS v4 (`@tailwindcss/vite`) | Utility-first styling with sky/cyan/orange palette |
 | State | Zustand v5 | App store (page, serverConfig, models, logs, presets, download) |
 | Subprocess mgmt | `tokio::process::Command`, platform process helpers | Supervises MLX or llama.cpp; Windows engines use Job Object containment |
-| HF downloads | `reqwest` streaming + `futures-util` | Shared Settings token, optional auth for public repos, GGUF resume, cancellation and progress events |
+| HF downloads | `reqwest` streaming + `futures-util` | Shared Settings token, optional auth for public repos, one pinned commit, content checks, resume, cancellation and progress events |
 | Hardware detect | `sysinfo`, platform probes, Windows NVIDIA CSV/CIM | CPU/system RAM and separate discrete GPU capacity; bounded cached NVIDIA probe, names-only CIM fallback |
 | IPC events | Tauri `emit()` | `server://log`, `server://log-cleared { through }`, `server://started`, `server://exited`, `download://*` |
 

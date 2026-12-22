@@ -34,6 +34,12 @@ Preserve unrelated local changes.
   127/8, `::1`, `[::1]` and case-insensitive `localhost`. Remote binding requires
   explicit confirmation and effective engine authentication; MLX remains on
   loopback. A saved approval is tied to the host that was confirmed.
+- A download never writes to a model file's own name. Bytes go to
+  `<name>.part`, count only once their content is checked
+  (`commands/models/checked.rs`), and move into place in one rename or, when
+  several names change, through the journal in `commands/models/switch.rs`. A
+  file ion cannot prove it wrote is renamed, never deleted. An engine starts
+  no model whose files are not all there.
 
 ## Layout: no page scrolls
 
