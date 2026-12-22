@@ -520,10 +520,10 @@ mod tests {
     use std::time::Instant;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpSocket};
-    use tokio::sync::{oneshot, watch, Notify};
+    use tokio::sync::{mpsc, watch, Notify};
 
     fn serving(pid: u32, address: SocketAddr) -> (Arc<Mutex<ServerSlot>>, watch::Sender<bool>) {
-        let (kill, _) = oneshot::channel();
+        let (kill, _) = mpsc::unbounded_channel();
         let (exited, receiver) = watch::channel(false);
         let slot = ServerSlot {
             last_id: 1,
@@ -536,6 +536,7 @@ mod tests {
                 phase: ServerPhase::Ready,
                 stop_error: None,
                 kill_tx: Some(kill),
+                stop_requested: false,
                 stop_reason: None,
                 exited: receiver,
                 launch: None,

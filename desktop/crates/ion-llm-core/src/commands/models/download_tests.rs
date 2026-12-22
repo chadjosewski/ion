@@ -770,6 +770,7 @@ pub(super) async fn serve_model(home: &Home, model: Option<&Path>) {
         phase: crate::state::ServerPhase::Ready,
         stop_error: None,
         kill_tx: None,
+        stop_requested: false,
         stop_reason: None,
         exited: tokio::sync::watch::channel(false).1,
     });

@@ -46,7 +46,7 @@ import { usePanelNeed, type OnNeed } from "../../lib/panelNeed";
 import { useShortWindow } from "../../lib/shortWindow";
 import { launchContext, rowState, startEnabled, type CheckAnswer, type RowView } from "../../lib/rowState";
 import { CONTROLS_LABEL, fieldPlace, unsavedChanges } from "../../lib/unsaved";
-import { formatEndpoint, NO_START_OUTCOME, serverDisplay, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
+import { formatEndpoint, NO_START_OUTCOME, serverDisplay, serverEnded, useAppStore, type StartOutcome, type StartRefusal } from "../../store/appStore";
 import { MeasurePanel } from "./MeasurePanel";
 import type { DeleteConfirmation } from "./ModelList";
 import { RecheckSlot } from "./RecheckSlot";
@@ -1269,6 +1269,11 @@ export function TopCardContainer(props: {
   const error = kept.error !== null && kept.rowId === cardRow ? kept.error : null;
   const setError = (text: string | null) => patchOutcome(text === null ? { error: null } : { error: text, rowId: cardRow });
 
+  // ion's own server `id` could not be stopped: said until that server has ended.
+  const setStopError = (id: number, text: string) => {
+    if (!serverEnded(useAppStore.getState().server, id)) patchOutcome({ rowId: cardRow, error: text, stopOf: id });
+  };
+
   const revision = queue.revision();
   const answer = cardConfig !== null ? queue.answer("top") : null;
   const pending = queue.pending("top");
@@ -1490,9 +1495,12 @@ export function TopCardContainer(props: {
         case "check_failed":
           patchOutcome({ rowId: row, error: ["ion could not check the switch, so nothing was stopped.", outcome.error].filter(Boolean).join(" ") });
           break;
-        case "stop_failed":
-          patchOutcome({ rowId: row, error: `ion could not stop the running server, so nothing was started: ${outcome.error}` });
+        case "stop_failed": {
+          const text = `ion could not stop the running server, so nothing was started: ${outcome.error}`;
+          if (runningId !== null) setStopError(runningId, text);
+          else patchOutcome({ rowId: row, error: text });
           break;
+        }
         case "start_failed":
           patchOutcome({ rowId: row, error: outcome.error, previous: offered(outcome.previous) });
           break;
@@ -1575,7 +1583,9 @@ export function TopCardContainer(props: {
         clearServerStatus();
       }
     } catch (e) {
-      setError(errorText(e, "ion could not stop the server."));
+      const text = errorText(e, "ion could not stop the server.");
+      if (running.owner === "managed") setStopError(st.server.id, text);
+      else setError(text);
     } finally {
       setStopNote(null);
       setServerBusy(false);

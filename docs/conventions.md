@@ -27,7 +27,8 @@ Preserve unrelated local changes.
   external diagnostic tool by a timeout. Prefer small OS shims for isolated
   native calls. Errors should identify a useful next action.
 - Classify logs by content, not stdout/stderr origin. ion's own engine-lifecycle
-  lines start `[ion]`. Only the exit watcher clears the managed server slot;
+  lines start `[ion]`. Only the exit watcher clears the managed server slot,
+  and only once it has seen the process end;
   lifecycle events carry the server generation. A separate launcher reads
   settings and presets without rewriting them.
 - Resolve and validate the effective bind before starting. Loopback includes
