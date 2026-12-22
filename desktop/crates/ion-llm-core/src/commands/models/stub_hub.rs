@@ -113,6 +113,7 @@ pub(super) enum Fault {
     IgnoreRange,
 }
 
+#[derive(Clone)]
 struct HubFile {
     body: Vec<u8>,
     /// The tree entry without its path and size.
@@ -122,8 +123,11 @@ struct HubFile {
 
 #[derive(Default)]
 struct HubState {
+    /// Where `main` points; `files` is what it holds.
     commit: String,
     files: BTreeMap<String, HubFile>,
+    /// What the commits `main` has left hold.
+    earlier: BTreeMap<String, BTreeMap<String, HubFile>>,
     /// Files a tree page lists; 0 lists all of them on one.
     page: usize,
     /// The tree page that answers 500, from 0.
@@ -172,6 +176,14 @@ impl Hub {
         self.state.lock().unwrap().files.remove(path);
     }
 
+    /// `main` moves on to `commit`, with the same files until they change.
+    pub fn move_main(&self, commit: &str) {
+        let mut state = self.state.lock().unwrap();
+        let (left, files) = (state.commit.clone(), state.files.clone());
+        state.earlier.insert(left, files);
+        state.commit = commit.into();
+    }
+
     pub fn fault(&self, path: &str, fault: impl Into<Option<Fault>>) {
         let mut state = self.state.lock().unwrap();
         state.files.get_mut(path).unwrap().fault = fault.into();
@@ -199,13 +211,17 @@ fn answer(hub: &mut HubState, head: &str) -> Answer {
     if path == format!("/api/models/{REPO}/tree/{}", hub.commit) {
         return tree_page(hub, head, query);
     }
-    let resolve = format!("/{REPO}/resolve/{}/", hub.commit);
-    let Some(name) = path.strip_prefix(&resolve) else {
+    let asked = path.strip_prefix(&format!("/{REPO}/resolve/"));
+    let Some((commit, name)) = asked.and_then(|asked| asked.split_once('/')) else {
         return plain("404 Not Found", "");
     };
     let range = header_value(head, "range").unwrap_or_default();
     hub.fetched.push(format!("{name} {range}").trim().into());
-    match hub.files.get(name) {
+    let files = match commit == hub.commit {
+        true => Some(&hub.files),
+        false => hub.earlier.get(commit),
+    };
+    match files.and_then(|files| files.get(name)) {
         Some(file) => file_answer(file, range),
         None => plain("404 Not Found", ""),
     }
@@ -345,5 +361,19 @@ impl Home {
         let cancel = Arc::new(AtomicBool::new(false));
         let env = self.env(hub);
         do_download(&env, sink, REPO, Some("Q4_K_M"), false, None, &cancel).await
+    }
+
+    /// Download `REPO` as an MLX model.
+    pub async fn download_mlx(
+        &self,
+        hub: &Hub,
+        sink: &dyn EventSink,
+    ) -> IonResult<DownloadOutcome> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let env = Env {
+            whole_folder: true,
+            ..self.env(hub)
+        };
+        do_download(&env, sink, REPO, None, false, None, &cancel).await
     }
 }

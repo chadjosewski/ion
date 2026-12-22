@@ -8,7 +8,7 @@ use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 use crate::engine::{ActiveEngine, InferenceEngine};
@@ -25,6 +25,7 @@ pub(crate) mod model_files;
 use model_files::{is_part_of, loaded_files};
 
 mod checked;
+pub(crate) mod mlx_folder;
 mod switch;
 mod verify;
 use checked::CheckedDownload;
@@ -206,12 +207,12 @@ const DISK_HEADROOM: u64 = 1_000_000_000;
 /// check is skipped then.
 const DISK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The manifest in a folder ion's llama.cpp downloads write into (see
-/// `Manifest`), and the temporary file it is saved through.
+/// The manifest in a folder ion's downloads write into (see `Manifest`), and
+/// the temporary file it is saved through.
 const MANIFEST: &str = ".ion-llm-download.json";
 const MANIFEST_TMP: &str = ".ion-llm-download.json.tmp";
 
-/// Every file a llama.cpp download wrote into its `owner__name` folder, by
+/// Every file ion's downloads wrote into their `owner__name` folder, by
 /// repo path (`<path>.part` while it is still downloading), with the repo
 /// oid of the content written there. A delete tidies exactly these files,
 /// and a `.part` is continued only while the repo still has its content.
@@ -309,7 +310,8 @@ fn part_of(key: &str) -> Option<&str> {
     key.strip_suffix(".part")
 }
 
-/// `.part` files downloads are writing now, by canonical folder and name.
+/// `.part` files downloads are writing now, by canonical folder and name, and
+/// the whole folder while an MLX model downloads.
 /// Discovery shows their models as downloading, and deletes leave them alone.
 static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
@@ -669,20 +671,11 @@ pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Size of a regular file, or None if there is none.
-fn file_len(path: &Path) -> Option<u64> {
-    fs::metadata(path)
-        .ok()
-        .filter(|m| m.is_file())
-        .map(|m| m.len())
-}
-
 /// An MLX model folder: a `config.json` and at least one finished
 /// `*.safetensors` file at its top level. A folder with a config.json alone
-/// (notes, a project) is no model.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only MLX discovery uses it
+/// (notes, a project) is no model, nor is one whose update was cut off.
 pub(crate) fn is_mlx_model_dir(dir: &Path) -> bool {
-    if !dir.join("config.json").is_file() {
+    if !dir.join("config.json").is_file() || switch::is_half_done(dir) {
         return false;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -1346,14 +1339,12 @@ fn hf_client() -> reqwest::ClientBuilder {
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
 /// files tagged with that quant (plus small metadata files) are fetched.
 ///
-/// llama.cpp downloads are checked (`CheckedDownload`): every file comes from
-/// the commit `main` points at and is written to `<name>.part`, which replaces
-/// the file in place only once its content is what the repo lists. Files
-/// already there count only by their content too. Running a download again
-/// resumes a `.part` that still holds the repo's content. MLX downloads write
-/// to their final names (`fetch_direct`). Both engines require known write
-/// sizes and verified destination capacity before creating a download folder
-/// or file.
+/// Every file comes from the commit `main` points at and is written to
+/// `<name>.part`, which replaces the file in place only once its content is
+/// what the repo lists (`CheckedDownload`). Files already there count only by
+/// their content too. Running a download again resumes a `.part` that still
+/// holds the repo's content. An MLX model changes as a whole. Known sizes and
+/// room on the disk are required before a folder or file is created.
 async fn do_download(
     env: &Env<'_>,
     sink: &dyn EventSink,
@@ -1364,7 +1355,6 @@ async fn do_download(
     cancel: &Arc<AtomicBool>,
 ) -> IonResult<DownloadOutcome> {
     check_cancel(cancel)?;
-    let checked = !env.whole_folder;
     let root = env.state.data_root.clone();
     let models = tokio::task::spawn_blocking(move || models_dir(&root))
         .await
@@ -1374,22 +1364,15 @@ async fn do_download(
                     .into(),
             )
         })??;
-    let target = if checked {
-        target_dir_for(&models, repo_id)?
-    } else {
-        models.join(repo_id.replace('/', "__"))
-    };
-    if checked {
-        let (root, target) = (env.state.data_root.clone(), target.clone());
-        tokio::task::spawn_blocking(move || switch::settle_for_download(&root, &target))
-            .await
-            .map_err(|_| {
-                IonError::internal(
-                    "The check of the model folder stopped. Restart ion and retry the download."
-                        .into(),
-                )
-            })??;
-    }
+    let target = target_dir_for(&models, repo_id)?;
+    let settled = (env.state.data_root.clone(), target.clone());
+    tokio::task::spawn_blocking(move || switch::settle_for_download(&settled.0, &settled.1))
+        .await
+        .map_err(|_| {
+            IonError::internal(
+                "The check of the model folder stopped. Restart ion and retry the download.".into(),
+            )
+        })??;
 
     let token = env.token.as_deref();
 
@@ -1405,16 +1388,9 @@ async fn do_download(
         })?;
 
     // 1. The commit to fetch from, and its file tree
-    let revision = if checked {
-        cancellable_network(cancel, main_commit(&client, env.hub, token, repo_id)).await?
-    } else {
-        "main".to_string()
-    };
-    let tree = cancellable_network(
-        cancel,
-        list_tree(&client, env.hub, token, repo_id, &revision),
-    )
-    .await?;
+    let commit = cancellable_network(cancel, main_commit(&client, env.hub, token, repo_id)).await?;
+    let tree =
+        cancellable_network(cancel, list_tree(&client, env.hub, token, repo_id, &commit)).await?;
 
     // 2. Pick the files and where they go
     let selected = select_files(&tree, quant);
@@ -1429,7 +1405,7 @@ async fn do_download(
     let mut files = Vec::with_capacity(selected.len());
     for entry in selected {
         // ion's own file names in the folder; no model repo has them.
-        if checked && switch::is_own_file(entry.path.as_ref()) {
+        if switch::is_own_file(entry.path.as_ref()) {
             continue;
         }
         let local = local_path_for(&target, &entry.path).ok_or_else(|| {
@@ -1446,7 +1422,9 @@ async fn do_download(
     // The repo folder may itself link to another drive.
     let lands_on = if target.is_dir() { &target } else { &models };
     let mut notes = Vec::new();
-    if checked {
+    if env.whole_folder {
+        mlx_folder::check_repo(repo_id, &target, &files)?;
+    } else {
         notes = checked::leave_out_incomplete_sets(repo_id, &mut files, quant.is_none())?;
         checked::keep_names_apart(repo_id, lands_on, &mut files)?;
     }
@@ -1459,33 +1437,29 @@ async fn do_download(
             "Could not initialize the Hugging Face download client. Restart ion and retry.".into(),
         )
     })?;
-    let mut download = if checked {
-        Some(CheckedDownload {
-            env,
-            client: stream_client.clone(),
-            repo_id,
-            commit: revision,
-            target: &target,
-            manifest: load_manifest(&target)?,
-            cancel,
-            foreign: BTreeSet::new(),
-        })
-    } else {
-        None
+    let mut download = CheckedDownload {
+        env,
+        client: stream_client,
+        repo_id,
+        commit,
+        target: &target,
+        manifest: load_manifest(&target)?,
+        cancel,
+        foreign: BTreeSet::new(),
     };
-    let mut steps: Vec<FileStep> = match &download {
-        Some(download) => download.plan(&files),
-        None => files.iter().map(direct_file_step).collect(),
-    };
+    if env.whole_folder {
+        download.adopt_new_case(&files)?;
+    }
+    let mut steps: Vec<FileStep> = download.plan(&files);
     let needed = bytes_still_needed(&files, &steps)?;
-    let mut already_present = all_files_present(&steps)?;
+    all_files_present(&steps)?;
     let total_files = files.len();
     let overall_total = files.iter().try_fold(0u64, |total, file| {
         total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
             IonError::upstream("The repository's total download size is too large to verify. Choose a smaller download.".into(), false)
         })
     })?;
-    if checked && quant.is_none() && !confirm_all {
+    if !env.whole_folder && quant.is_none() && !confirm_all {
         ensure_disk_space(lands_on, needed, env.available).await?;
         check_cancel(cancel)?;
         return Ok(DownloadOutcome::ConfirmAll {
@@ -1493,12 +1467,11 @@ async fn do_download(
             total_bytes: overall_total,
         });
     }
-    if let Some(download) = &mut download {
-        download.drop_unusable_parts(&tree, &files, &steps)?;
-    }
+    download.drop_unusable_parts(&tree, &files, &steps)?;
     ensure_disk_space(lands_on, needed, env.available).await?;
     check_cancel(cancel)?;
     create_download_target(&target)?;
+    let _writing = env.whole_folder.then(|| Writing::new(&target));
 
     sink.emit(IonEvent::DownloadStarted(download_started_payload(
         request_id,
@@ -1515,38 +1488,22 @@ async fn do_download(
         overall_total,
         overall_done: 0,
     };
-    if let Some(download) = &mut download {
-        if download.check_files(&files, &mut steps, &progress).await? {
-            let needed = bytes_still_needed(&files, &steps)?;
-            ensure_disk_space(&target, needed, env.available).await?;
-        }
-        already_present = all_files_present(&steps)?;
-        // A cancel counts while something is still to be fetched.
-        for unit in checked::units(&files) {
-            download
-                .update(&unit, &files, &steps, &mut progress)
-                .await?;
-        }
-        download.finish(&files, &steps)?;
-        notes.extend(checked::kept_note(&target));
-    } else {
-        for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
-            check_cancel(cancel)?;
-            fetch_direct(
-                &stream_client,
-                env.hub,
-                token,
-                repo_id,
-                file,
-                step,
-                idx + 1,
-                &mut progress,
-                cancel,
-            )
-            .await?;
-        }
-        check_cancel(cancel)?;
+    if download.check_files(&files, &mut steps, &progress).await? {
+        let needed = bytes_still_needed(&files, &steps)?;
+        ensure_disk_space(&target, needed, env.available).await?;
     }
+    let mut already_present = all_files_present(&steps)?;
+    let units = match env.whole_folder {
+        true => vec![mlx_folder::unit(&files)],
+        false => checked::units(&files),
+    };
+    // A cancel counts while something is still to be fetched.
+    for unit in units {
+        let retired = download.update(&unit, &files, &steps, &mut progress);
+        already_present &= !retired.await?;
+    }
+    download.finish(&files, &steps)?;
+    notes.extend(checked::kept_note(&target));
 
     let note = (!notes.is_empty()).then(|| notes.join(" "));
     let local_path = target.to_string_lossy().into_owned();
@@ -1680,8 +1637,8 @@ fn next_page(headers: &reqwest::header::HeaderMap) -> Option<String> {
     })
 }
 
-/// The commit `main` points at now. A checked download takes the tree and
-/// every file from it, so a resumed `.part` never mixes two uploads of a file
+/// The commit `main` points at now. A download takes the tree and every file
+/// from it, so a resumed `.part` never mixes two uploads of a file
 /// that was replaced under the same name.
 async fn main_commit(
     client: &reqwest::Client,
@@ -1728,15 +1685,6 @@ fn all_files_present(steps: &[FileStep]) -> IonResult<bool> {
     }
     let in_place = |step: &FileStep| matches!(step, FileStep::Done | FileStep::Edited);
     Ok(steps.iter().all(in_place))
-}
-
-/// MLX does not resume partial files. Use this same decision for admission
-/// and fetching, so only files already complete can avoid a payload budget.
-fn direct_file_step(file: &PlannedFile) -> FileStep {
-    match file.size {
-        Some(size) if file_len(&file.local) == Some(size) => FileStep::Done,
-        _ => FileStep::Fetch,
-    }
 }
 
 /// Payload bytes still to write for either engine. Unknown sizes cannot
@@ -1824,99 +1772,6 @@ async fn whole_file(
         return Ok(resp);
     }
     Err(hf_refusal(client, url, resp, token, repo_path).await)
-}
-
-/// MLX: fetch one file straight to its final name, as ion always has. A file
-/// whose size already matches the repo tree is skipped.
-// The download loop's state, passed as is; a struct would only rename it.
-#[allow(clippy::too_many_arguments)]
-async fn fetch_direct(
-    client: &reqwest::Client,
-    hub: &str,
-    token: Option<&str>,
-    repo_id: &str,
-    file: &PlannedFile<'_>,
-    step: FileStep,
-    index: usize,
-    progress: &mut Progress<'_>,
-    cancel: &AtomicBool,
-) -> IonResult<()> {
-    let size_hint = file.size.unwrap_or(0);
-    if step == FileStep::Done {
-        // A file removed or changed after admission has no reserved payload
-        // budget. Replan instead of silently starting an unbudgeted write.
-        if direct_file_step(file) != FileStep::Done {
-            return Err(IonError::conflict(format!(
-                "{} changed after the disk-space check. Retry the download.",
-                file.local.display()
-            )));
-        }
-        progress.overall_done += size_hint;
-        progress.emit(file.repo_path, index, size_hint, size_hint);
-        return Ok(());
-    }
-
-    let url = format!("{hub}/{repo_id}/resolve/main/{}", file.repo_path);
-    let resp = cancellable_network(cancel, async {
-        let resp = request_from(client, &url, token, 0).await?;
-        whole_file(client, &url, resp, file.repo_path, token).await
-    })
-    .await?;
-    // main may have changed since the tree listing. Reject a different known
-    // size before truncating a local file; chunked bodies get the same budget.
-    let (mut out, actual_total) = create_direct_file(file, resp.content_length()).await?;
-    let mut stream = resp.bytes_stream();
-    let mut file_done: u64 = 0;
-    let mut last_emit = Instant::now();
-
-    let result = write_download_stream(
-        &mut stream,
-        &mut out,
-        &file.local,
-        cancel,
-        Some(actual_total),
-        |bytes| {
-            file_done += bytes.len() as u64;
-            progress.overall_done += bytes.len() as u64;
-            if last_emit.elapsed() > Duration::from_millis(250) {
-                progress.emit(file.repo_path, index, file_done, actual_total);
-                last_emit = Instant::now();
-            }
-        },
-    )
-    .await;
-    // Final per-file emit
-    progress.emit(file.repo_path, index, file_done, actual_total);
-    result?;
-    if file_done != actual_total {
-        return Err(IonError::upstream(format!(
-            "{} came out at {file_done} bytes but the admitted size was {actual_total}. Retry the download.",
-            file.repo_path
-        ), true));
-    }
-    Ok(())
-}
-
-async fn create_direct_file(
-    file: &PlannedFile<'_>,
-    content_length: Option<u64>,
-) -> IonResult<(tokio::fs::File, u64)> {
-    let expected = file.size.ok_or_else(|| IonError::upstream(format!(
-        "Hugging Face did not report the size of {}. Retry after the repository provides file sizes.", file.repo_path
-    ), false))?;
-    if content_length.is_some_and(|size| size != expected) {
-        return Err(IonError::upstream(format!(
-            "The response size of {} differs from its admitted size. Retry the download to refresh repository metadata.",
-            file.repo_path
-        ), true));
-    }
-    if let Some(parent) = file.local.parent() {
-        fs::create_dir_all(parent).map_err(|e| IonError::io(parent, e))?;
-    }
-    let out = tokio::fs::File::create(&file.local)
-        .await
-        .map_err(|e| IonError::io(&file.local, e))?;
-    Ok((out, expected))
 }
 
 /// GET a repo file, from byte `from` on when that is above zero.
@@ -2277,6 +2132,8 @@ pub(crate) mod test_dirs {
 #[cfg(test)]
 mod download_tests;
 #[cfg(test)]
+mod mlx_download_tests;
+#[cfg(test)]
 pub(crate) use download_tests::interrupted_update;
 #[cfg(test)]
 mod stub_hub;
@@ -2287,6 +2144,7 @@ mod tests {
     use super::test_dirs::{write_file, TempDir};
     use super::verify::file_step;
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn download_cancelled_payload_bytes_are_pinned() {
@@ -3579,138 +3437,11 @@ mod tests {
     }
 
     #[test]
-    fn mlx_admission_budgets_rewrites_and_rejects_unknown_sizes() {
-        let dir = TempDir::new("mlx-admission");
-        let plan = |name: &'static str, size: Option<u64>| PlannedFile {
-            repo_path: name,
-            local: dir.path().join(name),
-            size,
-            oid: None,
-            digest: None,
-        };
-        write_file(&dir.path().join("complete.safetensors"), 10);
-        write_file(&dir.path().join("partial.safetensors"), 3);
-        write_file(&dir.path().join("empty.json"), 0);
-        let files = [
-            plan("complete.safetensors", Some(10)),
-            plan("partial.safetensors", Some(10)),
-            plan("missing.safetensors", Some(12)),
-            plan("empty.json", Some(0)),
-            plan("unknown.safetensors", None),
-        ];
-        let steps: Vec<_> = files.iter().map(direct_file_step).collect();
-        assert_eq!(
-            steps,
-            [
-                FileStep::Done,
-                FileStep::Fetch,
-                FileStep::Fetch,
-                FileStep::Done,
-                FileStep::Fetch
-            ]
-        );
-        // Direct MLX downloads overwrite a partial file; all ten bytes count.
-        assert_eq!(bytes_still_needed(&files[..4], &steps[..4]).unwrap(), 22);
-        let unknown = bytes_still_needed(&files, &steps).unwrap_err().to_string();
-        assert!(unknown.contains("unknown.safetensors"), "{unknown}");
-        assert!(!dir.path().join("missing.safetensors").exists());
-        assert!(!dir.path().join("unknown.safetensors").exists());
-    }
-
-    #[test]
-    fn download_noop_requires_a_nonempty_plan_of_complete_files() {
-        let dir = TempDir::new("download-noop");
-        let file = PlannedFile {
-            repo_path: "weights.safetensors",
-            local: dir.path().join("weights.safetensors"),
-            size: Some(10),
-            oid: None,
-            digest: None,
-        };
-        write_file(&file.local, 10);
-        let complete = [direct_file_step(&file)];
-        assert!(all_files_present(&complete).unwrap());
-        assert_eq!(
-            bytes_still_needed(std::slice::from_ref(&file), &complete).unwrap(),
-            0
-        );
-
-        // An incomplete MLX file must restart, even when it already exists.
-        write_file(&file.local, 3);
-        let incomplete = [direct_file_step(&file)];
-        assert!(!all_files_present(&incomplete).unwrap());
-        assert_eq!(
-            bytes_still_needed(std::slice::from_ref(&file), &incomplete).unwrap(),
-            10
-        );
+    fn only_a_nonempty_plan_with_every_file_in_place_has_nothing_to_do() {
+        assert!(all_files_present(&[FileStep::Done]).unwrap());
         assert!(!all_files_present(&[FileStep::Staged]).unwrap());
         assert!(!all_files_present(&[FileStep::Resume(3)]).unwrap());
         assert!(all_files_present(&[]).is_err());
-    }
-
-    #[tokio::test]
-    async fn mlx_rejects_changed_response_size_before_truncating_existing_files() {
-        let dir = TempDir::new("mlx-response-size");
-        let file = PlannedFile {
-            repo_path: "weights.safetensors",
-            local: dir.path().join("weights.safetensors"),
-            size: Some(6),
-            oid: None,
-            digest: None,
-        };
-        fs::write(&file.local, b"previous").unwrap();
-        for length in [Some(5), Some(7)] {
-            assert!(create_direct_file(&file, length).await.is_err());
-            assert_eq!(fs::read(&file.local).unwrap(), b"previous");
-        }
-        let unknown = PlannedFile { size: None, ..file };
-        assert!(create_direct_file(&unknown, None).await.is_err());
-        assert_eq!(fs::read(&unknown.local).unwrap(), b"previous");
-    }
-
-    #[tokio::test]
-    async fn mlx_unknown_length_stream_cannot_exceed_its_admitted_payload() {
-        let dir = TempDir::new("mlx-stream-budget");
-        let file = PlannedFile {
-            repo_path: "weights.safetensors",
-            local: dir.path().join("weights.safetensors"),
-            size: Some(5),
-            oid: None,
-            digest: None,
-        };
-        let (mut out, budget) = create_direct_file(&file, None).await.unwrap();
-        let mut chunks =
-            futures_util::stream::iter([Ok::<_, io::Error>(b"abc".to_vec()), Ok(b"def".to_vec())]);
-        let mut advanced = 0;
-        let result = write_download_stream(
-            &mut chunks,
-            &mut out,
-            &file.local,
-            &AtomicBool::new(false),
-            Some(budget),
-            |bytes: &[u8]| advanced += bytes.len(),
-        )
-        .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("exceeds its admitted"));
-        assert_eq!(advanced, 3);
-        assert_eq!(fs::read(&file.local).unwrap(), b"abc");
-
-        let (mut out, budget) = create_direct_file(&file, Some(5)).await.unwrap();
-        let mut chunks = futures_util::stream::iter([Ok::<_, io::Error>(b"abcde".to_vec())]);
-        write_download_stream(
-            &mut chunks,
-            &mut out,
-            &file.local,
-            &AtomicBool::new(false),
-            Some(budget),
-            |_| {},
-        )
-        .await
-        .unwrap();
-        assert_eq!(fs::read(&file.local).unwrap(), b"abcde");
     }
 
     #[test]

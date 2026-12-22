@@ -1,0 +1,553 @@
+//! Whole MLX downloads against the stub Hub. They run on every system: only
+//! listing and starting MLX models is for macOS.
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use super::download_tests::*;
+use super::stub_hub::{Fault, Home, Hub};
+use super::*;
+use crate::events::RecordingSink;
+
+const SMALL: [&str; 3] = ["config.json", "tokenizer.json", "README.md"];
+
+/// The names of `count` weight files.
+fn weights(count: usize) -> Vec<String> {
+    let name = |i| format!("model-{i:05}-of-{count:05}.safetensors");
+    (1..=count).map(name).collect()
+}
+
+/// List version `seed` of an MLX model with `count` weight files, and nothing
+/// of an earlier one.
+fn put_model(hub: &Hub, count: usize, seed: u8) {
+    for old in 1..=5 {
+        for name in weights(old) {
+            hub.remove(&name);
+        }
+    }
+    for name in SMALL {
+        hub.put(name, format!("{name} {seed}").as_bytes());
+    }
+    for (i, name) in weights(count).iter().enumerate() {
+        put_stored(hub, name, &body(40_000, seed + i as u8));
+    }
+}
+
+/// The model folder's files without ion's manifest.
+fn model(home: &Home) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut files = tree(home);
+    files.retain(|(name, _)| name != MANIFEST);
+    files
+}
+
+fn names(home: &Home) -> Vec<String> {
+    model(home).into_iter().map(|(name, _)| name).collect()
+}
+
+fn sorted(names: &[&str]) -> Vec<String> {
+    let names: BTreeSet<String> = names.iter().map(|name| name.to_string()).collect();
+    names.into_iter().collect()
+}
+
+/// The names of a model with `count` weight files and `more`.
+fn model_names(count: usize, more: &[&str]) -> Vec<String> {
+    let shards = weights(count);
+    let mut all: Vec<&str> = shards.iter().map(String::as_str).collect();
+    all.extend(SMALL);
+    all.extend(more);
+    sorted(&all)
+}
+
+async fn download(hub: &Hub, home: &Home) -> DownloadOutcome {
+    let result = home.download_mlx(hub, &RecordingSink::default()).await;
+    result.unwrap()
+}
+
+async fn fails(hub: &Hub, home: &Home) -> IonError {
+    let result = home.download_mlx(hub, &RecordingSink::default()).await;
+    result.unwrap_err()
+}
+
+#[tokio::test]
+async fn a_first_download_is_no_model_until_all_of_it_is_there() {
+    let hub = Hub::start().await;
+    put_model(&hub, 2, 1);
+    for cut in model_names(2, &[]) {
+        let home = Home::new("mlx-first");
+        hub.fault(&cut, Fault::Cut(5));
+        fails(&hub, &home).await;
+        assert!(!is_mlx_model_dir(&home.target()), "{cut}");
+        assert!(
+            names(&home).iter().all(|name| name.ends_with(".part")),
+            "{cut}: {:?}",
+            names(&home)
+        );
+        hub.fault(&cut, None);
+        hub.take_fetched();
+        assert!(!already_present(&download(&hub, &home).await));
+        assert!(hub.take_fetched().contains(&format!("{cut} bytes=5-")));
+        assert!(is_mlx_model_dir(&home.target()));
+        assert_eq!(names(&home), model_names(2, &[]));
+        assert_eq!(manifest(&home).commit, Some("a".repeat(40)));
+        // Nothing is fetched or hashed again.
+        let sink = RecordingSink::default();
+        assert!(already_present(
+            &home.download_mlx(&hub, &sink).await.unwrap()
+        ));
+        assert!(hub.take_fetched().is_empty());
+        assert_eq!(hashed(&sink), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_update_cut_short_leaves_the_old_model_and_resumes() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-update"));
+    put_model(&hub, 3, 1);
+    download(&hub, &home).await;
+    let old = model(&home);
+    put_model(&hub, 3, 11);
+    let second = &weights(3)[1];
+    hub.fault(second, Fault::Cut(10_000));
+    fails(&hub, &home).await;
+    let now = model(&home);
+    assert!(old.iter().all(|file| now.contains(file)));
+    let new = now.iter().filter(|file| !old.contains(file));
+    assert!(new.into_iter().all(|(name, _)| name.ends_with(".part")));
+    assert!(is_mlx_model_dir(&home.target()));
+
+    hub.fault(second, None);
+    hub.take_fetched();
+    let outcome = download(&hub, &home).await;
+    assert!(!already_present(&outcome) && note(&outcome).is_none());
+    assert_eq!(
+        hub.take_fetched(),
+        [
+            &format!("{second} bytes=10000-"),
+            &weights(3)[2],
+            "tokenizer.json"
+        ]
+    );
+    assert_eq!(names(&home), model_names(3, &[]));
+    assert_eq!(read(&home, "config.json"), b"config.json 11");
+    assert_eq!(read(&home, second), body(40_000, 12));
+}
+
+#[tokio::test]
+async fn every_file_comes_from_the_commit_the_download_began_with() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-moving"));
+    put_model(&hub, 2, 1);
+    let shards = weights(2);
+    // main moves on while the download runs.
+    let moves = OnStart(|| {
+        hub.move_main(&"b".repeat(40));
+        put_model(&hub, 2, 11);
+    });
+    home.download_mlx(&hub, &moves).await.unwrap();
+    assert_eq!(read(&home, "config.json"), b"config.json 1");
+    assert_eq!(read(&home, &shards[1]), body(40_000, 2));
+    assert_eq!(manifest(&home).commit, Some("a".repeat(40)));
+
+    // It moves between two runs: a part the repo still has goes on, one it
+    // has replaced starts over.
+    hub.fault(&shards[1], Fault::Cut(10_000));
+    fails(&hub, &home).await;
+    hub.move_main(&"c".repeat(40));
+    put_stored(&hub, &shards[1], &body(40_000, 30));
+    hub.take_fetched();
+    download(&hub, &home).await;
+    // tokenizer.json comes after the weights that were cut.
+    assert_eq!(hub.take_fetched(), [shards[1].as_str(), "tokenizer.json"]);
+    assert_eq!(read(&home, &shards[0]), body(40_000, 11));
+    assert_eq!(read(&home, &shards[1]), body(40_000, 30));
+    assert_eq!(manifest(&home).commit, Some("c".repeat(40)));
+}
+
+#[tokio::test]
+async fn another_number_of_weight_files_leaves_none_of_the_old_ones() {
+    for (before, after) in [(5, 3), (3, 5)] {
+        let (hub, home) = (Hub::start().await, Home::new("mlx-shards"));
+        put_model(&hub, before, 1);
+        // Several repos ship an index that names other files.
+        hub.put(
+            "model.safetensors.index.json",
+            b"{\"weight_map\":{\"a\":\"gone.safetensors\"}}",
+        );
+        let index = "model.safetensors.index.json";
+        download(&hub, &home).await;
+        put_model(&hub, after, 11);
+        hub.fault(&weights(after)[2], Fault::Cut(10_000));
+        fails(&hub, &home).await;
+        let mut now = names(&home);
+        now.retain(|name| !name.ends_with(".part"));
+        assert_eq!(now, model_names(before, &[index]));
+        hub.fault(&weights(after)[2], None);
+        let outcome = download(&hub, &home).await;
+        assert_eq!(note(&outcome), None);
+        assert_eq!(names(&home), model_names(after, &[index]));
+        let recorded: Vec<_> = manifest(&home).files.into_keys().collect();
+        assert_eq!(recorded, names(&home));
+    }
+}
+
+#[tokio::test]
+async fn a_repo_that_is_no_whole_mlx_model_is_refused_before_anything_is_written() {
+    let hub = Hub::start().await;
+    put_model(&hub, 3, 1);
+    let (home, empty) = (Home::new("mlx-refused"), Home::new("mlx-refused-first"));
+    download(&hub, &home).await;
+    let before = tree(&home);
+    let refused = async |message: &str, installed: &str| {
+        for (home, more) in [(&home, installed), (&empty, "")] {
+            let error = fails(&hub, home).await;
+            assert_eq!(error.detail(), message.replace("{installed}", more));
+        }
+        assert_eq!(tree(&home), before);
+        assert!(!empty.target().exists());
+        hub.take_fetched();
+    };
+
+    let unchanged = " Your installed model is unchanged.";
+    for missing in [1, 3] {
+        put_model(&hub, 3, 11);
+        let name = &weights(3)[missing - 1];
+        hub.remove(name);
+        let message = format!("owner/repo is missing {name} (weight file {missing} of 3) on Hugging Face.{{installed}} Try again later.");
+        refused(&message, unchanged).await;
+    }
+
+    put_model(&hub, 3, 11);
+    hub.put("readme.md", b"another");
+    refused("owner/repo lists README.md and readme.md, whose names differ only in upper and lower case. ion cannot keep both in an MLX model. Choose another repository.", "").await;
+    hub.remove("readme.md");
+
+    hub.remove("config.json");
+    hub.put("original/config.json", b"{}");
+    refused(
+        "owner/repo is not an MLX model ion can run: it has no config.json at its top level.",
+        "",
+    )
+    .await;
+    hub.put("config.json", b"{}");
+    for name in weights(3) {
+        hub.remove(&name);
+        put_stored(&hub, &format!("original/{name}"), b"elsewhere");
+    }
+    refused(
+        "owner/repo is not an MLX model ion can run: it has no .safetensors file at its top level.",
+        "",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn weight_files_numbered_from_zero_and_sets_in_subfolders_are_no_gap() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-zero"));
+    hub.put("config.json", b"{}");
+    for i in 0..3 {
+        put_stored(&hub, &format!("model-0000{i}-of-00003.safetensors"), b"w");
+    }
+    put_stored(&hub, "extra/x-00001-of-00002.safetensors", b"x");
+    download(&hub, &home).await;
+    hub.remove("model-00001-of-00003.safetensors");
+    let error = fails(&hub, &home).await.detail();
+    assert!(
+        error.contains("missing model-00001-of-00003.safetensors (weight file 2 of 3)"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn the_users_files_survive_an_update() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-users"));
+    put_model(&hub, 2, 1);
+    download(&hub, &home).await;
+    let mine: [(&str, &[u8]); 4] = [
+        ("notes.txt", b"my notes"),
+        ("adapters/adapters.safetensors", b"my adapter"),
+        ("adapters.safetensors", b"my other adapter"),
+        ("config.json.before-update", b"from an earlier update"),
+    ];
+    fs::create_dir(home.target().join("adapters")).unwrap();
+    installed(&home, &mine, None);
+    fs::write(home.target().join("config.json"), b"my own configuration").unwrap();
+
+    // The repo changes everything else: the edited file stays in use.
+    put_model(&hub, 2, 11);
+    hub.put("config.json", b"config.json 1");
+    let outcome = download(&hub, &home).await;
+    assert_eq!(read(&home, "config.json"), b"my own configuration");
+    assert_eq!(read(&home, &weights(2)[0]), body(40_000, 11));
+    assert!(note(&outcome)
+        .unwrap()
+        .contains(": config.json.before-update (1 KB)."));
+
+    // The repo changes it too: it is kept aside.
+    put_model(&hub, 2, 11);
+    let outcome = download(&hub, &home).await;
+    assert_eq!(read(&home, "config.json"), b"config.json 11");
+    let aside = "config.json.before-update-2";
+    assert_eq!(read(&home, aside), b"my own configuration");
+    assert!(note(&outcome).unwrap().contains(aside));
+    for (name, content) in mine {
+        assert_eq!(read(&home, name), content, "{name}");
+    }
+    let mut more: Vec<&str> = mine.iter().map(|(name, _)| *name).collect();
+    more.extend([aside, "adapters"]);
+    assert_eq!(names(&home), model_names(2, &more));
+}
+
+#[tokio::test]
+async fn a_model_from_before_this_version_keeps_what_ion_cannot_prove() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-before"));
+    put_model(&hub, 2, 11);
+    let (same, changed) = (&weights(2)[0], &weights(2)[1]);
+    // One weight and the tokenizer are what the repo has now.
+    let (new, old) = (body(40_000, 11), body(40_000, 1));
+    let folder: [(&str, &[u8]); 7] = [
+        ("config.json", b"config.json 1"),
+        ("tokenizer.json", b"tokenizer.json 11"),
+        (same, &new),
+        (changed, &old),
+        ("model-00003-of-00003.safetensors", b"of another version"),
+        ("chat_template.jinja", b"of another version"),
+        ("notes.txt", b"mine"),
+    ];
+    installed(&home, &folder, None);
+    // A first run that fails leaves a manifest, which proves no old file.
+    hub.fault(changed, Fault::Cut(10_000));
+    fails(&hub, &home).await;
+    for (name, content) in folder {
+        assert_eq!(read(&home, name), content, "{name}");
+    }
+    hub.fault(changed, None);
+    let outcome = download(&hub, &home).await;
+    let mut expected = model_names(2, &["notes.txt"]);
+    let aside = [
+        "chat_template.jinja",
+        "config.json",
+        changed,
+        "model-00003-of-00003.safetensors",
+    ];
+    expected.extend(aside.map(|name| format!("{name}.before-update")));
+    expected.sort();
+    assert_eq!(names(&home), expected);
+    assert_eq!(read(&home, &format!("{changed}.before-update")), old);
+    assert_eq!(read(&home, changed), body(40_000, 12));
+    let text = note(&outcome).unwrap();
+    assert!(text.contains(" and 1 more (41 KB)"), "{text}");
+}
+
+#[tokio::test]
+async fn an_up_to_date_folder_is_never_rearranged() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-current"));
+    put_model(&hub, 2, 1);
+    let shards = weights(2);
+    let parts = [body(40_000, 1), body(40_000, 2)];
+    let folder: [(&str, &[u8]); 7] = [
+        ("config.json", b"config.json 1"),
+        ("tokenizer.json", b"tokenizer.json 1"),
+        ("README.md", b"README.md 1"),
+        (&shards[0], &parts[0]),
+        (&shards[1], &parts[1]),
+        ("model-mine.safetensors", b"mine"),
+        ("chat_template.jinja", b"mine"),
+    ];
+    installed(&home, &folder, None);
+    let before = model(&home);
+    let outcome = download(&hub, &home).await;
+    assert!(already_present(&outcome) && note(&outcome).is_none());
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(model(&home), before);
+
+    // With the next version, mlx_lm would load the first of them too. ion
+    // knows this folder now, so the second is the user's.
+    put_model(&hub, 2, 11);
+    let outcome = download(&hub, &home).await;
+    let aside = "model-mine.safetensors.before-update";
+    assert!(note(&outcome).unwrap().contains(aside));
+    assert_eq!(
+        names(&home),
+        model_names(2, &[aside, "chat_template.jinja"])
+    );
+}
+
+#[tokio::test]
+async fn files_the_repo_dropped_go_when_they_are_ions_own() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-dropped"));
+    put_model(&hub, 1, 1);
+    let dropped = ["a.json", "b.json", "c.json", "sub/d.json"];
+    for name in dropped {
+        hub.put(name, name.as_bytes());
+    }
+    download(&hub, &home).await;
+    fs::write(home.target().join("b.json"), b"edited since").unwrap();
+    fs::remove_file(home.target().join("c.json")).unwrap();
+    for name in dropped {
+        hub.remove(name);
+    }
+    hub.take_fetched();
+    let outcome = download(&hub, &home).await;
+    assert!(!already_present(&outcome));
+    assert!(hub.take_fetched().is_empty());
+    let aside = "b.json.before-update";
+    assert_eq!(names(&home), model_names(1, &[aside, "sub"]));
+    assert_eq!(read(&home, aside), b"edited since");
+    // The user's own file of a name the repo once had.
+    fs::write(home.target().join("c.json"), b"mine").unwrap();
+    assert!(already_present(&download(&hub, &home).await));
+    assert_eq!(read(&home, "c.json"), b"mine");
+}
+
+#[tokio::test]
+async fn a_model_in_use_is_switched_only_after_its_server_stopped() {
+    for loaded in ["", "model-00001-of-00002.safetensors"] {
+        let (hub, home) = (Hub::start().await, Home::new("mlx-served"));
+        put_model(&hub, 2, 1);
+        download(&hub, &home).await;
+        let old = model(&home);
+        put_model(&hub, 2, 11);
+        let file = match loaded {
+            "" => home.target(),
+            name => home.target().join(name),
+        };
+        serve_model(&home, Some(&file)).await;
+        let error = error_json(fails(&hub, &home).await);
+        assert_eq!(error["code"], "conflict");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("The new version of owner/repo is downloaded and checked, but the model is in use: "),
+            "{message}"
+        );
+        let now = model(&home);
+        assert!(old.iter().all(|file| now.contains(file)), "{loaded}");
+
+        serve_model(&home, None).await;
+        hub.take_fetched();
+        let sink = RecordingSink::default();
+        home.download_mlx(&hub, &sink).await.unwrap();
+        assert!(hub.take_fetched().is_empty());
+        assert_eq!(hashed(&sink), 0);
+        assert_eq!(read(&home, "config.json"), b"config.json 11");
+    }
+}
+
+#[tokio::test]
+async fn a_file_renamed_only_in_case_is_not_lost() {
+    for content in ["the same", "a new one"] {
+        let (hub, home) = (Hub::start().await, Home::new("mlx-case"));
+        put_model(&hub, 1, 1);
+        hub.put("Extra/Vocab.json", b"the same");
+        download(&hub, &home).await;
+        hub.remove("Extra/Vocab.json");
+        hub.put("extra/vocab.json", content.as_bytes());
+        let outcome = download(&hub, &home).await;
+        assert_eq!(note(&outcome), None);
+        assert_eq!(read(&home, "extra/vocab.json"), content.as_bytes());
+        let mut files = names(&home);
+        files.retain(|name| name.to_lowercase().ends_with("vocab.json"));
+        assert_eq!(files.len(), 1, "{files:?}");
+        let recorded: Vec<_> = manifest(&home).files.into_keys().collect();
+        assert_eq!(recorded, model_names(1, &["extra/vocab.json"]));
+        assert!(already_present(&download(&hub, &home).await));
+    }
+}
+
+#[tokio::test]
+async fn an_unproven_weight_renamed_only_in_case_is_kept_aside_once() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-case-weight"));
+    hub.put("config.json", b"{}");
+    put_stored(&hub, "model-a.safetensors", b"new weights");
+    let old: [(&str, &[u8]); 2] = [
+        ("config.json", b"{}"),
+        ("model-A.safetensors", b"old weights!"),
+    ];
+    installed(&home, &old, None);
+    download(&hub, &home).await;
+    assert_eq!(read(&home, "model-a.safetensors"), b"new weights");
+    let files = names(&home);
+    assert_eq!(files.len(), 3, "{files:?}");
+    let aside = files.iter().find(|name| name.ends_with(".before-update"));
+    assert_eq!(read(&home, aside.unwrap()), b"old weights!");
+}
+
+#[tokio::test]
+async fn the_whole_folder_counts_as_being_written() {
+    struct Watch(PathBuf, Mutex<BTreeSet<bool>>);
+    impl EventSink for Watch {
+        fn emit(&self, event: IonEvent) {
+            if !matches!(event, IonEvent::DownloadFinished(_)) {
+                self.1.lock().unwrap().insert(is_downloading(&self.0));
+            }
+        }
+    }
+    let (hub, home) = (Hub::start().await, Home::new("mlx-writing"));
+    put_model(&hub, 2, 1);
+    let sink = Watch(home.target(), Mutex::default());
+    home.download_mlx(&hub, &sink).await.unwrap();
+    assert_eq!(*sink.1.lock().unwrap(), BTreeSet::from([true]));
+    assert!(!is_downloading(&home.target()));
+}
+
+#[tokio::test]
+async fn an_mlx_file_is_never_written_beyond_its_listed_size() {
+    let name = &weights(1)[0];
+    for declared in [true, false] {
+        let (hub, home) = (Hub::start().await, Home::new("mlx-budget"));
+        put_model(&hub, 1, 1);
+        download(&hub, &home).await;
+        put_stored(&hub, name, &body(30_000, 11));
+        let extra = 40_000;
+        hub.fault(name, Fault::Oversize { extra, declared });
+        let error = fails(&hub, &home).await.detail();
+        assert!(error.contains("admitted"), "{error}");
+        let part = home.target().join(format!("{name}.part"));
+        assert!(fs::metadata(part).map_or(0, |meta| meta.len()) <= 30_000);
+        assert_eq!(read(&home, name), body(40_000, 1));
+    }
+}
+
+#[tokio::test]
+async fn an_mlx_download_needs_known_sizes_and_room_before_it_writes() {
+    let (hub, home) = (Hub::start().await, Home::new("mlx-room"));
+    put_model(&hub, 1, 1);
+    let env = Env {
+        whole_folder: true,
+        available: |_| Ok(DISK_HEADROOM),
+        ..home.env(&hub)
+    };
+    let (sink, cancel) = (RecordingSink::default(), Arc::new(AtomicBool::new(false)));
+    let result = do_download(&env, &sink, stub_hub::REPO, None, false, None, &cancel).await;
+    let error = result.unwrap_err().detail();
+    assert!(error.contains("Not enough disk space"), "{error}");
+    hub.put_listed(
+        "big.json",
+        b"{}",
+        serde_json::json!({ "oid": "o", "size": null }),
+    );
+    let error = fails(&hub, &home).await.detail();
+    assert!(
+        error.contains("did not report the size of big.json"),
+        "{error}"
+    );
+    assert!(!home.target().exists() && hub.take_fetched().is_empty());
+}
+
+#[test]
+fn a_model_folder_starts_only_when_it_is_whole() {
+    let dir = test_dirs::TempDir::new("mlx-gate");
+    let model = dir.path().join("owner__repo");
+    let check = |path: &Path| mlx_folder::refuse_incomplete(path);
+    // The engine names what is not there, and a file is not judged here.
+    check(&model).unwrap();
+    fs::create_dir(&model).unwrap();
+    fs::write(model.join("model.safetensors"), b"w").unwrap();
+    let refusal = "owner__repo is not complete, so it cannot be started. Download it again, or delete it under Your models on Home.";
+    assert_eq!(check(&model).unwrap_err().detail(), refusal);
+    fs::write(model.join("config.json"), b"{}").unwrap();
+    check(&model).unwrap();
+    assert!(is_mlx_model_dir(&model));
+    fs::write(model.join(".ion-llm-update.json"), b"{}").unwrap();
+    assert_eq!(check(&model).unwrap_err().detail(), refusal);
+    assert!(!is_mlx_model_dir(&model));
+    check(&model.join("model.safetensors")).unwrap();
+}

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::launch::{inherited_env, ArgGroup, KeyPlan, ProposalRule, ResolveOptions, Resolved};
 use super::{InferenceEngine, Readiness};
+use crate::commands::models::mlx_folder::refuse_incomplete;
 use crate::commands::models::{is_delete_staging, is_mlx_model_dir, CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::Provenance;
@@ -169,6 +170,7 @@ impl InferenceEngine for Mlx {
     const KIND: &'static str = "mlx";
 
     fn resolve_launch(config: &ServerConfig, options: ResolveOptions) -> IonResult<Resolved> {
+        refuse_incomplete(Path::new(&config.model_path))?;
         let root = &options.root;
         let venv_python = venv_python(root)?;
 
@@ -366,6 +368,31 @@ mod tests {
         );
         assert!(resolve_venv_dir(Some(PathBuf::from("relative")), None).is_err());
         assert!(resolve_venv_dir(None, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_incomplete_model_folder_never_becomes_a_launch() {
+        use crate::engine::launch::ResolveMode;
+        let fixture = TempDir::new("mlx-incomplete");
+        let model = fixture.path().join("owner__repo");
+        fs::create_dir(&model).unwrap();
+        fs::write(model.join("config.json.part"), "{}").unwrap();
+        let config: ServerConfig = serde_json::from_value(serde_json::json!({
+            "model_path": &model, "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap();
+        for mode in [ResolveMode::Start, ResolveMode::Check] {
+            let options = ResolveOptions {
+                mode,
+                want_grammar: false,
+                root: crate::paths::root_tests::fixed(fixture.path()),
+            };
+            let error = Mlx::resolve_launch(&config, options).err().unwrap();
+            assert!(
+                error.detail().starts_with("owner__repo is not complete"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -85,6 +85,10 @@ pub(super) enum Change {
     SetAside,
     /// The key file stays the same; it only leaves during the switch.
     Hold,
+    /// The new version has no such file: one ion wrote is deleted.
+    Retire,
+    /// The new version has no such file, and ion cannot prove it wrote it.
+    RetireAside,
 }
 
 impl Journal {
@@ -93,13 +97,18 @@ impl Journal {
         let mut manifest = before.clone();
         let (mut take_out, mut put_in) = (Vec::new(), Vec::new());
         for &(path, change) in changes {
-            if change != Change::Hold {
+            let retires = matches!(change, Change::Retire | Change::RetireAside);
+            if retires {
+                manifest.forget(path);
+            } else if change != Change::Hold {
                 manifest.installed(path);
             }
             let old = match change {
                 Change::New => None,
-                Change::Replace | Change::Hold => Some(format!("{path}{OLD}")),
-                Change::SetAside => Some(format!("{path}{}", free_kept_suffix(&dir.join(path))?)),
+                Change::Replace | Change::Hold | Change::Retire => Some(format!("{path}{OLD}")),
+                Change::SetAside | Change::RetireAside => {
+                    Some(format!("{path}{}", free_kept_suffix(&dir.join(path))?))
+                }
             };
             let new = match (change, &old) {
                 (Change::Hold, Some(old)) => old.clone(),
@@ -108,6 +117,9 @@ impl Journal {
             if let Some(to) = old {
                 let from = path.to_string();
                 take_out.push(Move { from, to });
+            }
+            if retires {
+                continue;
             }
             // The key file's comes last.
             let to = path.to_string();
@@ -518,6 +530,12 @@ fn has_record(dir: &Path, names: &[&str]) -> bool {
 /// recovery has succeeded yet.
 pub(super) fn is_unsettled(dir: &Path) -> bool {
     has_record(dir, &[JOURNAL, DONE])
+}
+
+/// The switch in `dir` was cut off before the new version counted, and the
+/// old one is not back yet.
+pub(super) fn is_half_done(dir: &Path) -> bool {
+    has_record(dir, &[JOURNAL])
 }
 
 fn interrupted(dir: &Path) -> bool {

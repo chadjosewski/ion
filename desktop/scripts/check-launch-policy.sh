@@ -154,6 +154,7 @@ class Case:
                 "time.sleep(300)\n")
             model = self.task_home / "model"
             model.mkdir()
+            (model / "config.json").write_text("{}")  # ion starts no folder without one
         else:
             model = self.task_home / "model.gguf"
             model.touch()

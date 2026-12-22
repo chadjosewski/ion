@@ -84,7 +84,7 @@ pub(crate) fn is_delete_staging(name: &str) -> bool {
 /// What an MLX model folder may hold at its top level besides weights, by
 /// exact name: offered with the delete, never removed without the user's tick
 /// (no MLX download writes a manifest yet).
-const MLX_METADATA: [&str; 17] = [
+pub(super) const MLX_METADATA: [&str; 17] = [
     "config.json",
     "generation_config.json",
     "model.safetensors.index.json",

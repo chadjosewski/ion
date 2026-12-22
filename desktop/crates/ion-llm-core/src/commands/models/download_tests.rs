@@ -9,13 +9,13 @@ use crate::events::RecordingSink;
 const MODEL: &str = "Model-Q4_K_M.gguf";
 
 /// Bytes that differ from place to place, so a wrong offset shows.
-fn body(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn body(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i % 251) as u8 ^ (i / 251) as u8 ^ seed)
         .collect()
 }
 
-fn already_present(outcome: &DownloadOutcome) -> bool {
+pub(super) fn already_present(outcome: &DownloadOutcome) -> bool {
     match outcome {
         DownloadOutcome::Finished {
             already_present, ..
@@ -71,7 +71,7 @@ async fn a_cut_connection_resumes_by_range() {
 }
 
 /// Every file and folder below the model folder, with the files' bytes.
-fn tree(home: &Home) -> Vec<(String, Option<Vec<u8>>)> {
+pub(super) fn tree(home: &Home) -> Vec<(String, Option<Vec<u8>>)> {
     fn walk(base: &Path, dir: &Path, found: &mut Vec<(String, Option<Vec<u8>>)>) {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -102,7 +102,7 @@ async fn a_manifest_that_cannot_be_read_stops_the_download() {
 
 /// The tree fields of a file in large storage: the hash of its content, and
 /// as oid that of the pointer git holds.
-fn stored(body: &[u8]) -> serde_json::Value {
+pub(super) fn stored(body: &[u8]) -> serde_json::Value {
     let mut hasher = verify::Hasher::new();
     hasher.update(body);
     let any = verify::Digest::Sha256(String::new());
@@ -115,12 +115,12 @@ fn stored(body: &[u8]) -> serde_json::Value {
     serde_json::json!({ "oid": verify::blob_id(pointer.as_bytes()), "lfs": { "oid": sha256 } })
 }
 
-fn put_stored(hub: &Hub, path: &str, body: &[u8]) {
+pub(super) fn put_stored(hub: &Hub, path: &str, body: &[u8]) {
     hub.put_listed(path, body, stored(body));
 }
 
 /// Runs `act` once the download has planned its files.
-struct OnStart<F: Fn()>(F);
+pub(super) struct OnStart<F: Fn()>(pub F);
 
 impl<F: Fn() + Send + Sync> EventSink for OnStart<F> {
     fn emit(&self, event: IonEvent) {
@@ -130,15 +130,15 @@ impl<F: Fn() + Send + Sync> EventSink for OnStart<F> {
     }
 }
 
-fn read(home: &Home, name: &str) -> Vec<u8> {
+pub(super) fn read(home: &Home, name: &str) -> Vec<u8> {
     fs::read(home.target().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-fn exists(home: &Home, name: &str) -> bool {
+pub(super) fn exists(home: &Home, name: &str) -> bool {
     home.target().join(name).exists()
 }
 
-fn manifest(home: &Home) -> Manifest {
+pub(super) fn manifest(home: &Home) -> Manifest {
     match Manifest::load(&home.target()).unwrap() {
         Loaded::Found(manifest) => manifest,
         other => panic!("{other:?}"),
@@ -146,7 +146,7 @@ fn manifest(home: &Home) -> Manifest {
 }
 
 /// Write `files` into the model folder as an earlier download left them.
-fn installed(home: &Home, files: &[(&str, &[u8])], manifest: Option<&str>) {
+pub(super) fn installed(home: &Home, files: &[(&str, &[u8])], manifest: Option<&str>) {
     fs::create_dir_all(home.target()).unwrap();
     for (name, body) in files {
         fs::write(home.target().join(name), body).unwrap();
@@ -156,11 +156,11 @@ fn installed(home: &Home, files: &[(&str, &[u8])], manifest: Option<&str>) {
     }
 }
 
-fn error_json(error: IonError) -> serde_json::Value {
+pub(super) fn error_json(error: IonError) -> serde_json::Value {
     serde_json::to_value(error).unwrap()["error"].take()
 }
 
-fn note(outcome: &DownloadOutcome) -> Option<&str> {
+pub(super) fn note(outcome: &DownloadOutcome) -> Option<&str> {
     match outcome {
         DownloadOutcome::Finished { note, .. } => note.as_deref(),
         other => panic!("{other:?}"),
@@ -168,7 +168,7 @@ fn note(outcome: &DownloadOutcome) -> Option<&str> {
 }
 
 /// How many files the events since the last call say were hashed.
-fn hashed(sink: &RecordingSink) -> usize {
+pub(super) fn hashed(sink: &RecordingSink) -> usize {
     let started = |event: &IonEvent| matches!(event, IonEvent::DownloadProgress(p) if p.current_file.starts_with("checking ") && p.current_file.ends_with("(0%)"));
     sink.take().iter().filter(|event| started(event)).count()
 }
@@ -743,7 +743,7 @@ async fn a_set_whose_first_shard_stays_the_same_is_switched_too() {
 }
 
 /// Make ion's own server one that loads `model` as its draft, or none.
-async fn serve_model(home: &Home, model: Option<&Path>) {
+pub(super) async fn serve_model(home: &Home, model: Option<&Path>) {
     let handle = model.map(|model| crate::state::ServerHandle {
         id: 1,
         pid: None,
