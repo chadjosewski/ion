@@ -157,25 +157,17 @@ pub(super) fn judge_gap(
     }))
 }
 
-/// The base name of the weight file `name`, and how many files its set has if
-/// it is a numbered one.
-fn set_of(name: &str) -> Option<(&str, Option<&str>)> {
-    match shard(name) {
-        Some((base, _, count)) => Some((base, Some(count.trim_start_matches('0')))),
-        None => Some((name.strip_suffix(".safetensors")?, None)),
-    }
+/// The name of the weight file `name` without its number in a set, if it has
+/// one.
+fn base_of(name: &str) -> Option<&str> {
+    let numbered = shard(name).map(|(base, ..)| base);
+    numbered.or_else(|| name.strip_suffix(".safetensors"))
 }
 
 /// mlx_lm would load the weight `name`, which the repo does not list, as part
-/// of the model in `files`: it has the same base name as one of them, in a set
-/// of another size.
+/// of the model in `files`: it has the same base name as one of them.
 pub(super) fn is_of_another_set(name: &str, files: &[PlannedFile]) -> bool {
-    let Some((base, count)) = set_of(name).filter(|_| is_loaded(name)) else {
-        return false;
-    };
-    top(files)
-        .filter_map(set_of)
-        .any(|(b, c)| b == base && c != count)
+    is_loaded(name) && top(files).any(|listed| base_of(listed) == base_of(name))
 }
 
 /// The partial downloads in `dir` that ion recorded, with their sizes. Any

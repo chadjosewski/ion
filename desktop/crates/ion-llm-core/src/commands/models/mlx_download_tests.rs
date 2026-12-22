@@ -278,6 +278,9 @@ async fn an_index_explains_a_gap_only_when_it_names_exactly_the_weights() {
     assert_eq!(error["code"], "validation.failed");
     let text = "owner/repo keeps part of its weights in extra.safetensors, which MLX does not load. Choose another version of the model.";
     assert_eq!(error["message"], text);
+    // A weight it leaves out may belong to another upload.
+    put_index(&hub, &[&shards[0], "extra.safetensors"]);
+    refused(&home).await;
     hub.remove("extra.safetensors");
     assert!(!home.target().exists());
     let exact = [&shards[0], &shards[1], odd];
@@ -457,7 +460,15 @@ async fn an_up_to_date_folder_is_never_rearranged() {
 async fn weights_of_another_set_leave_a_folder_that_is_otherwise_current() {
     let whole = "model.safetensors".to_string();
     let stale = |count: usize| weights(count).swap_remove(0);
-    for (single, stale) in [(false, stale(3)), (true, stale(2)), (false, whole)] {
+    // As from a set counted from zero, and one numbered without zeros.
+    let [from_zero, short] = ["00000-of-00002", "1-of-2"].map(|n| format!("model-{n}.safetensors"));
+    for (single, stale) in [
+        (false, stale(3)),
+        (true, stale(2)),
+        (false, whole),
+        (false, from_zero),
+        (false, short),
+    ] {
         let (hub, home) = (Hub::start().await, Home::new("mlx-mixed"));
         let count = if single { 0 } else { 2 };
         put_model(&hub, count, 1);
@@ -480,7 +491,10 @@ async fn weights_of_another_set_leave_a_folder_that_is_otherwise_current() {
         let before = model(&home);
         serve_model(&home, Some(&home.target())).await;
         let error = fails(&hub, &home).await.detail();
-        assert!(error.contains("the model is in use"), "{error}");
+        assert!(
+            error.starts_with("owner/repo is up to date, but its folder holds files that do not belong to it, and the model is in use: "),
+            "{error}"
+        );
         assert_eq!(model(&home), before);
         serve_model(&home, None).await;
 

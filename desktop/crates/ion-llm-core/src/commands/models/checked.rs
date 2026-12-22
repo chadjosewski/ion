@@ -413,6 +413,10 @@ impl CheckedDownload<'_> {
         let dir = self.target.to_path_buf();
         let repo_id = self.repo_id.to_string();
         let whole_folder = self.env.whole_folder;
+        let only_leaves = |(_, change): &(&str, Change)| {
+            matches!(change, Change::Hold | Change::Retire | Change::RetireAside)
+        };
+        let is_current = changes.iter().all(only_leaves);
         let key = self.target.join(key);
         let before = self.manifest.clone();
         let journal = tokio::task::spawn_blocking(move || {
@@ -428,10 +432,12 @@ impl CheckedDownload<'_> {
             };
             let uses = model_users(&model, &ion);
             if !uses.is_empty() {
-                return Err(IonError::conflict(format!(
-                    "The new version of {repo_id} is downloaded and checked, but the model is in use: {}. Your current model is unchanged. Stop the server, then start the download again to switch to it.",
-                    uses.join(", ")
-                )));
+                let uses = uses.join(", ");
+                return Err(IonError::conflict(if is_current {
+                    format!("{repo_id} is up to date, but its folder holds files that do not belong to it, and the model is in use: {uses}. Nothing was changed. Stop the server, then start the download again to move them out of the way.")
+                } else {
+                    format!("The new version of {repo_id} is downloaded and checked, but the model is in use: {uses}. Your current model is unchanged. Stop the server, then start the download again to switch to it.")
+                }));
             }
             for key in &watched {
                 before.assert_unchanged(&dir, key)?;
