@@ -283,13 +283,7 @@ impl CheckedDownload<'_> {
         changes: &[(&str, Change)],
         watched: Vec<String>,
     ) -> IonResult<()> {
-        let mut manifest = self.manifest.clone();
-        for (path, change) in changes {
-            if *change != Change::Hold {
-                manifest.installed(path);
-            }
-        }
-        let journal = Journal::new(self.target, changes, manifest)?;
+        let journal = Journal::new(self.target, changes, self.manifest.clone())?;
         let state = self.env.state;
         let admission = cancellable_network(self.cancel, async {
             Ok(state.path_change_lock.clone().lock_owned().await)
@@ -616,7 +610,7 @@ impl Manifest {
     }
 
     /// `<path>.part` is now `path`.
-    fn installed(&mut self, path: &str) {
+    pub(super) fn installed(&mut self, path: &str) {
         let key = part_key(path);
         if let Some(oid) = self.files.remove(&key) {
             self.files.insert(path.into(), oid);
@@ -652,26 +646,47 @@ pub(super) fn units(files: &[PlannedFile]) -> Vec<Vec<usize>> {
     units.into_iter().map(places).collect()
 }
 
-/// Refuse a split set the repo lists only in part: installing it would leave
-/// shards of two versions together, or a set no engine can load.
-pub(super) fn refuse_incomplete_sets(
+/// Leave out the split sets the repo lists only in part: installing one would
+/// put shards of two versions together, or a set no engine can load. Returns
+/// what the finished message says about them. An error when no weight is left,
+/// and for a whole repo.
+pub(super) fn leave_out_incomplete_sets(
     repo_id: &str,
-    files: &[PlannedFile],
+    files: &mut Vec<PlannedFile>,
     whole_repo: bool,
-) -> IonResult<()> {
+) -> IonResult<Vec<String>> {
+    let mut left_out = BTreeSet::new();
+    let mut notes = Vec::new();
+    let mut refusal = None;
     for unit in units(files) {
-        let shard = |i: &usize| split_shard(files[*i].local.file_name()?.to_str()?);
-        let shards: Vec<_> = unit.iter().filter_map(shard).collect();
-        let Some(total) = shards.first().map(|shard| shard.total) else {
+        let named = |i: &usize| {
+            let name = files[*i].local.file_name()?.to_str()?;
+            Some((name, split_shard(name)?))
+        };
+        let shards: Vec<_> = unit.iter().filter_map(named).collect();
+        let Some(&(name, first)) = shards.first() else {
             continue;
         };
-        let listed = |index: &u32| shards.iter().any(|shard| shard.index == *index);
+        let total = first.total;
+        let listed = |index: &u32| shards.iter().any(|(_, shard)| shard.index == *index);
         let Some(missing) = (1..=total).find(|index| !listed(index)) else {
             continue;
         };
+        notes.push(format!(
+            "{name} is part of an incomplete set on Hugging Face, so ion did not download it."
+        ));
+        left_out.extend(unit.iter().map(|&i| files[i].repo_path));
+        if refusal.is_some() {
+            continue;
+        }
+        // The listed name with the missing number in place of its own.
+        let (base, rest) = name.split_at(first.base.len() + 1);
+        let digits = rest.find('-').unwrap_or_default();
+        let missing_name = format!("{base}{missing:0digits$}{}", &rest[digits..]);
         let installed = unit.iter().any(|&i| files[i].local.is_file());
-        let mut message =
-            format!("{repo_id} is missing weight file {missing} of {total} on Hugging Face.");
+        let mut message = format!(
+            "{repo_id} is missing {missing_name} (weight file {missing} of {total}) on Hugging Face."
+        );
         if installed {
             message.push_str(" Your installed model is unchanged.");
         }
@@ -681,9 +696,17 @@ pub(super) fn refuse_incomplete_sets(
         } else {
             "."
         });
-        return Err(IonError::upstream(message, true));
+        refusal = Some(message);
     }
-    Ok(())
+    let kept = |file: &PlannedFile| !left_out.contains(file.repo_path);
+    let any_weight = files.iter().any(|f| kept(f) && is_weight(f.repo_path));
+    match refusal {
+        Some(message) if whole_repo || !any_weight => Err(IonError::upstream(message, true)),
+        _ => {
+            files.retain(kept);
+            Ok(notes)
+        }
+    }
 }
 
 /// On a disk that ignores case, names that differ only in case are one file:

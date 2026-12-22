@@ -606,20 +606,22 @@ async fn a_set_the_repo_lists_incompletely_is_refused_before_anything_changes() 
         home.download(&hub, &sink).await.unwrap();
         let before = tree(&home);
         put_shards(&hub, 11);
-        hub.remove(SHARDS[missing - 1]);
+        let name = SHARDS[missing - 1];
+        hub.remove(name);
         hub.take_fetched();
         let error = home.download(&hub, &sink).await.unwrap_err();
         assert_eq!(
             error.detail(),
-            format!("owner/repo is missing weight file {missing} of 3 on Hugging Face. Your installed model is unchanged. Try again later.")
+            format!("owner/repo is missing {name} (weight file {missing} of 3) on Hugging Face. Your installed model is unchanged. Try again later.")
         );
         assert_eq!(tree(&home), before);
         assert!(hub.take_fetched().is_empty());
 
-        // Nothing is installed here; a whole-repo download is refused too.
+        // Nothing is installed here. A whole-repo download is refused even
+        // with a complete model beside the set.
         let empty = Home::new("dl-incomplete-first");
         let cancel = Arc::new(AtomicBool::new(false));
-        put_stored(&hub, MODEL, b"a complete model");
+        put_stored(&hub, "Big-Q8_0.gguf", b"a complete model");
         for quant in [Some("Q4_K_M"), None] {
             let env = empty.env(&hub);
             let result = do_download(&env, &sink, REPO, quant, false, None, &cancel).await;
@@ -629,11 +631,57 @@ async fn a_set_the_repo_lists_incompletely_is_refused_before_anything_changes() 
             };
             assert_eq!(
                 result.unwrap_err().detail(),
-                format!("owner/repo is missing weight file {missing} of 3 on Hugging Face. Try again later{more}.")
+                format!("owner/repo is missing {name} (weight file {missing} of 3) on Hugging Face. Try again later{more}.")
             );
         }
         assert!(!empty.target().exists());
     }
+}
+
+#[tokio::test]
+async fn a_quant_download_leaves_an_incomplete_set_out() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-left-out"));
+    let sink = RecordingSink::default();
+    put_shards(&hub, 1);
+    home.download(&hub, &sink).await.unwrap();
+    let before = shards(&home);
+
+    // The repo moves to two shards; two of the old three are left behind,
+    // with other content.
+    put_shards(&hub, 11);
+    hub.remove(SHARDS[0]);
+    let new = [
+        "Big-Q4_K_M-00001-of-00002.gguf",
+        "Big-Q4_K_M-00002-of-00002.gguf",
+    ];
+    for (name, seed) in new.iter().zip([21, 22]) {
+        put_stored(&hub, name, &body(40_000, seed));
+    }
+    for present in [false, true] {
+        hub.take_fetched();
+        let outcome = home.download(&hub, &sink).await.unwrap();
+        assert_eq!(
+            note(&outcome),
+            Some("Big-Q4_K_M-00002-of-00003.gguf is part of an incomplete set on Hugging Face, so ion did not download it.")
+        );
+        assert_eq!(already_present(&outcome), present);
+        let fetched = if present { Vec::new() } else { new.to_vec() };
+        assert_eq!(hub.take_fetched(), fetched);
+        assert_eq!(read(&home, new[0]), body(40_000, 21));
+        assert_eq!(read(&home, new[1]), body(40_000, 22));
+        assert_eq!(shards(&home), before);
+        assert!(!tree(&home).iter().any(|(name, _)| name.ends_with(".part")));
+    }
+
+    // The note about kept files is still there.
+    fs::write(home.target().join("x.gguf.before-update"), "old").unwrap();
+    let outcome = home.download(&hub, &sink).await.unwrap();
+    let text = note(&outcome).unwrap();
+    assert!(text.starts_with("Big-Q4_K_M-00002-of-00003.gguf is part of"));
+    assert!(
+        text.contains(" ion kept files it could not confirm"),
+        "{text}"
+    );
 }
 
 #[tokio::test]

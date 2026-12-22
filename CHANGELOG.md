@@ -35,7 +35,9 @@ All notable changes to ion are recorded here. The format follows
   `.before-update`.
 - A download ends before it changes anything when the repository lists only
   some of the numbered files of a split GGUF, or two weights whose names differ
-  only in upper and lower case and the disk cannot hold both.
+  only in upper and lower case and the disk cannot hold both. When a quant
+  filter also matches a complete GGUF, ion downloads that one, and the finished
+  message names the incomplete set it left out.
 
 ### Fixed
 

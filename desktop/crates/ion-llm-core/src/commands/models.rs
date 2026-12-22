@@ -1445,8 +1445,9 @@ async fn do_download(
     }
     // The repo folder may itself link to another drive.
     let lands_on = if target.is_dir() { &target } else { &models };
+    let mut notes = Vec::new();
     if checked {
-        checked::refuse_incomplete_sets(repo_id, &files, quant.is_none())?;
+        notes = checked::leave_out_incomplete_sets(repo_id, &mut files, quant.is_none())?;
         checked::keep_names_apart(repo_id, lands_on, &mut files)?;
     }
 
@@ -1514,7 +1515,6 @@ async fn do_download(
         overall_total,
         overall_done: 0,
     };
-    let mut note = None;
     if let Some(download) = &mut download {
         if download.check_files(&files, &mut steps, &progress).await? {
             let needed = bytes_still_needed(&files, &steps)?;
@@ -1528,7 +1528,7 @@ async fn do_download(
                 .await?;
         }
         download.finish(&files, &steps)?;
-        note = checked::kept_note(&target);
+        notes.extend(checked::kept_note(&target));
     } else {
         for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
             check_cancel(cancel)?;
@@ -1548,6 +1548,7 @@ async fn do_download(
         check_cancel(cancel)?;
     }
 
+    let note = (!notes.is_empty()).then(|| notes.join(" "));
     let local_path = target.to_string_lossy().into_owned();
     sink.emit(IonEvent::DownloadFinished(DownloadFinished {
         request_id: request_id.map(str::to_owned),

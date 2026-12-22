@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use super::delete_plan::{collect_leftovers, move_checked, sync_dir, Walk};
 use super::model_files::{is_part_of, model_id};
-use super::{local_path_for, part_key, part_of, with_suffix, Manifest, Stamp};
+use super::{local_path_for, part_key, part_of, with_suffix, Loaded, Manifest, Stamp};
 use super::{CLEANUP_DEPTH, MANIFEST, MANIFEST_TMP};
 use crate::error::is_file_in_use;
 use crate::logging::{self, Component};
@@ -63,6 +63,9 @@ pub(super) struct Journal {
     put_in: Vec<Move>,
     /// The manifest to save once the new version is in place.
     manifest: Manifest,
+    /// The one it replaces, for an undo after that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Manifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,13 +89,13 @@ pub(super) enum Change {
 
 impl Journal {
     /// The switch that makes `changes`, the key file's first, in `dir`.
-    pub(super) fn new(
-        dir: &Path,
-        changes: &[(&str, Change)],
-        manifest: Manifest,
-    ) -> IonResult<Self> {
+    pub(super) fn new(dir: &Path, changes: &[(&str, Change)], before: Manifest) -> IonResult<Self> {
+        let mut manifest = before.clone();
         let (mut take_out, mut put_in) = (Vec::new(), Vec::new());
         for &(path, change) in changes {
+            if change != Change::Hold {
+                manifest.installed(path);
+            }
             let old = match change {
                 Change::New => None,
                 Change::Replace | Change::Hold => Some(format!("{path}{OLD}")),
@@ -115,6 +118,7 @@ impl Journal {
             take_out,
             put_in,
             manifest,
+            before: Some(before),
         })
     }
 
@@ -336,7 +340,8 @@ fn install(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResult<()> 
             sync(disk, &folder)?;
         }
     }
-    move_file(disk, &path, &dir.join(DONE))?;
+    disk.move_to(&path, &dir.join(DONE))
+        .map_err(|e| in_use_or_io(&path, e))?;
     sync(disk, dir)
 }
 
@@ -354,6 +359,13 @@ fn uncommit(disk: &mut dyn Disk, dir: &Path) -> Result<(), Trouble> {
 /// Put the old version back, and the new files into their `.part`s. The key
 /// file goes out first and comes back last here too.
 fn undo(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Trouble> {
+    // Saved already when a new file was lost only after that. The records of
+    // the old files and the `.part`s come back before the files do.
+    if let Some(before) = &journal.before {
+        if matches!(Manifest::load(dir)?, Loaded::Found(saved) if saved == journal.manifest) {
+            before.save_on(disk, dir)?;
+        }
+    }
     // The file at the name `put` fills is the one ion checked.
     let is_new = |put: &Move| {
         let checked = journal.manifest.checked.get(&put.to);
@@ -636,18 +648,23 @@ pub(super) fn settle_for_download(root: &DataRoot, dir: &Path) -> IonResult<()> 
         Err(_) => return Ok(()),
     };
     let disk = &mut RealDisk;
-    match replay(disk, dir) {
-        Ok(()) => {}
-        Err(Trouble::Damaged(_)) => logging::event(
-            tracing::Level::WARN,
-            Component::Models,
-            "The record of an interrupted model update is damaged. Its old files are kept.",
-            None,
-        ),
+    let clean = match replay(disk, dir) {
+        Ok(()) => {
+            clean_up_or_log(disk, dir);
+            Journal::load(dir, CLEAN).ok()
+        }
+        Err(Trouble::Damaged(_)) => {
+            logging::event(
+                tracing::Level::WARN,
+                Component::Models,
+                "The record of an interrupted model update is damaged. Its old files are kept.",
+                None,
+            );
+            // An older cleanup may name old files of the damaged update.
+            None
+        }
         Err(trouble) => return Err(unsettled(dir, &trouble)),
-    }
-    clean_up_or_log(disk, dir);
-    let clean = Journal::load(dir, CLEAN);
+    };
     let waiting = |old: &Path| {
         let names = clean.iter().flat_map(|journal| journal.old_names());
         names.into_iter().any(|name| dir.join(name) == old)
@@ -668,7 +685,7 @@ pub(super) fn settle_for_download(root: &DataRoot, dir: &Path) -> IonResult<()> 
     }
     remove_if_there(disk, &dir.join(JOURNAL))?;
     remove_if_there(disk, &dir.join(DONE))?;
-    if matches!(clean, Err(Trouble::Damaged(_))) {
+    if clean.is_none() {
         let _ = remove_if_there(disk, &dir.join(CLEAN));
     }
     sync(disk, dir)

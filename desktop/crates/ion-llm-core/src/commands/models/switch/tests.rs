@@ -50,13 +50,16 @@ impl Fixture {
         key: &'static str,
     ) -> Self {
         let mut before = Files::new();
-        for name in old {
-            before.insert(name.to_string(), format!("old {name}"));
-        }
         for name in users {
             before.insert(name.to_string(), format!("mine {name}"));
         }
         let (mut on_disk, mut manifest) = (Manifest::default(), Manifest::default());
+        for name in old {
+            before.insert(name.to_string(), format!("old {name}"));
+            for records in [&mut on_disk, &mut manifest] {
+                records.files.insert(name.to_string(), "old".into());
+            }
+        }
         for (from, to) in put_in {
             let Some(path) = part_of(from) else { continue };
             assert_eq!(path, *to);
@@ -80,6 +83,7 @@ impl Fixture {
             take_out: moves(take_out),
             put_in: moves(put_in),
             manifest,
+            before: Some(on_disk),
         };
         Self {
             before,
@@ -274,6 +278,8 @@ enum Fail {
     ExitAt(usize),
     /// This file cannot be moved, as when an app has it open.
     InUse(&'static str),
+    /// Only this write fails, on a file an app has open.
+    InUseAt(usize),
 }
 
 /// A disk that skips the syncs, so the matrix stays fast, and fails on
@@ -303,7 +309,8 @@ impl Faulty {
             Fail::CrashAt(at) => call >= at,
             Fail::Once(at) => call == at,
             Fail::ExitAt(at) if call == at => std::process::exit(CHILD_EXIT),
-            Fail::ExitAt(_) => false,
+            Fail::InUseAt(at) if call == at => return Err(io::ErrorKind::ResourceBusy.into()),
+            Fail::ExitAt(_) | Fail::InUseAt(_) => false,
         };
         if fails {
             return Err(io::Error::other("injected"));
@@ -404,16 +411,56 @@ fn crash_matrix(fixture: Fixture) {
         if !seen.insert(crashed.clone()) {
             continue;
         }
-        restore(&dir, &crashed);
-        let mut recovery = Faulty::new(Fail::Never);
-        recover(&mut recovery, &dir).unwrap();
-        for j in (0..recovery.calls).filter(|j| !recovery.syncs.contains(j)) {
+        crash_again(
+            &fixture,
+            &dir,
+            &crashed,
+            &expected,
+            &format!("crash at {k}"),
+        );
+    }
+
+    // Stopped before the manifest is saved, or at the rename to CLEAN, and
+    // then one of the new files is lost: the old version comes back, its
+    // records too.
+    let saved = commit + RECORDED - 1;
+    for k in [commit + 1, saved] {
+        fixture.write(&dir);
+        run(&mut Faulty::new(Fail::CrashAt(k)), &dir, &fixture.journal).unwrap_err();
+        let stopped = files(&dir);
+        for put in &fixture.journal.put_in {
+            if fixture.journal.is_held(put) {
+                continue;
+            }
+            let (mut crashed, mut expected) = (stopped.clone(), fixture.before.clone());
+            crashed.remove(&put.to).unwrap();
+            expected.remove(&put.from).unwrap();
+            let what = format!("crash at {k}, {} lost", put.to);
             restore(&dir, &crashed);
-            recover(&mut Faulty::new(Fail::CrashAt(j)), &dir).unwrap_err();
-            fixture.assert_no_mix(&dir, &format!("crash at {k}, then {j}"));
-            recover(&mut Faulty::new(Fail::Never), &dir).unwrap();
-            assert_eq!(files(&dir), expected, "crash at {k}, then {j}");
+            settle(&root, &dir).unwrap();
+            assert_eq!(files(&dir), expected, "{what}");
+            if k == saved {
+                crash_again(&fixture, &dir, &crashed, &expected, &what);
+            }
         }
+    }
+}
+
+/// Crash the recovery of `crashed` at each of its changes: the next one still
+/// ends at `expected`.
+fn crash_again(fixture: &Fixture, dir: &Path, crashed: &Files, expected: &Files, what: &str) {
+    restore(dir, crashed);
+    let mut recovery = Faulty::new(Fail::Never);
+    recover(&mut recovery, dir).unwrap();
+    for j in (0..recovery.calls).filter(|j| !recovery.syncs.contains(j)) {
+        restore(dir, crashed);
+        recover(&mut Faulty::new(Fail::CrashAt(j)), dir).unwrap_err();
+        // A set with a lost file starts nowhere until the recovery moves it.
+        if fixture.model(&files(dir)) != fixture.model(crashed) {
+            fixture.assert_no_mix(dir, &format!("{what}, then {j}"));
+        }
+        recover(&mut Faulty::new(Fail::Never), dir).unwrap();
+        assert_eq!(files(dir), *expected, "{what}, then {j}");
     }
 }
 
@@ -553,6 +600,22 @@ fn a_key_file_in_use_leaves_the_old_version_in_place() {
         );
         assert_eq!(files(&dir), fixture.before);
     }
+}
+
+#[test]
+fn a_record_in_use_leaves_the_old_version_in_place() {
+    let (temp, _root) = temp_root("switch-record-in-use");
+    let dir = temp.path().join("owner__model");
+    let fixture = whole_folder();
+    let (_, commit) = writes(&fixture, &dir);
+    fixture.write(&dir);
+    let mut disk = Faulty::new(Fail::InUseAt(commit));
+    let error = run(&mut disk, &dir, &fixture.journal).unwrap_err();
+    assert_eq!(
+        error.detail(),
+        ".ion-llm-update.json is in use by another app. Your current model is unchanged and the new files are kept. Close that app, then start the download again."
+    );
+    assert_eq!(files(&dir), fixture.before);
 }
 
 /// The old files of a switch that cannot be recovered, kept.
@@ -882,6 +945,19 @@ fn a_damaged_record_changes_nothing_until_the_next_download() {
         settle_for_download(&root, &dir).unwrap();
         assert_kept_aside(&files(&dir));
     }
+}
+
+/// The older record names old files that now belong to the damaged update.
+#[test]
+fn an_older_cleanup_record_deletes_nothing_of_a_damaged_update() {
+    let (_temp, root, dir) = crashed("switch-damaged-older", |dir| {
+        fs::copy(dir.join(JOURNAL), dir.join(CLEAN_NAME)).unwrap();
+        fs::write(dir.join(JOURNAL), "{").unwrap();
+    });
+    settle_for_download(&root, &dir).unwrap();
+    let now = files(&dir);
+    assert_kept_aside(&now);
+    assert!(!now.contains_key(CLEAN_NAME));
 }
 
 #[test]
