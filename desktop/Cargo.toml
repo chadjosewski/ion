@@ -16,6 +16,10 @@ lto = true
 opt-level = "s"
 strip = true
 
+# Downloaded models are hashed whole; "s" makes that several times slower.
+[profile.release.package.sha2]
+opt-level = 3
+
 # ion-llm-daemon's release build: a panic unwinds, so one failed request does not
 # take the process down (SDD-03 C-10).
 [profile.daemon]

@@ -84,8 +84,8 @@ function fixture({ llama = false } = {}) {
 }
 const finished = (already_present = false) => ({ status: "finished", local_path: "/models/owner__model", already_present });
 
-for (const present of [false, true]) {
-  const f = fixture();
+for (const [present, llama] of [[false, true], [true, true], [true, false]]) {
+  const f = fixture({ llama });
   const work = f.start();
   assert.equal(f.state().status, "downloading");
   assert.equal(f.state().stage, "preparing");
@@ -99,9 +99,18 @@ for (const present of [false, true]) {
   await work;
   assert.equal(f.state().status, "finished");
   assert.equal(f.context.downloadRequest.current, null);
-  assert.match(f.render(), present ? /Already downloaded.*repository file sizes/ : /Download complete/);
+  assert.match(f.render(), !present ? /Download complete/ : llama ? /Already downloaded and up to date\./ : /Already downloaded.*repository file sizes/);
   assert.match(f.render(), /Select the installed model/);
   assert.doesNotMatch(f.render(), /Cancel download/);
+  f.cleanup();
+}
+
+{
+  const f = fixture();
+  const work = f.start();
+  f.requests[0].resolve({ ...finished(), note: "ion kept files it could not confirm as its own download: a.before-update (1 KB)." });
+  await work;
+  assert.match(f.render(), /ion kept files it could not confirm/);
   f.cleanup();
 }
 
@@ -110,7 +119,7 @@ let work = failure.start();
 failure.requests[0].reject(new Error("repository access denied"));
 await work;
 assert.equal(failure.state().status, "error");
-assert.match(failure.render(), /repository access denied/);
+assert.match(failure.render(), /Download stopped\..*repository access denied/);
 assert.match(failure.render(), /Start download to retry/);
 // The status stays shown with the form closed, so it names + Download, the control that opens it.
 assert.match(failure.render(), /open \+ Download and use Start download to retry/);
@@ -131,7 +140,7 @@ for (const llama of [false, true]) {
   f.requests[0].resolve({ status: "cancelled" });
   await pending;
   assert.equal(f.state().status, "cancelled");
-  assert.match(f.render(), llama ? /resume retained partial files/ : /incomplete MLX files restart/);
+  assert.match(f.render(), llama ? /What was downloaded is kept\./ : /incomplete MLX files restart/);
   assert.match(f.render(), /Open \+ Download and start the download again/);
 }
 const unregistered = fixture();

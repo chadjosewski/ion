@@ -166,7 +166,7 @@ ion does not read the `com.herd.app` folder of builds released as Herd.
 | --- | --- |
 | Settings/preset locator | `%APPDATA%\com.ion-llm.app\paths.json` |
 | Default settings and presets | `%APPDATA%\com.ion-llm.app\settings.json` and `presets.json`, or the selected relocated files |
-| Settings and preset lock files | `%APPDATA%\com.ion-llm.app\settings.lock` and `presets.lock`, also when the stores are relocated; ion never deletes them |
+| Settings, preset and model lock files | `%APPDATA%\com.ion-llm.app\settings.lock`, `presets.lock` and `models.lock`, also when the stores are relocated; ion never deletes them |
 | Task ownership record | `%LOCALAPPDATA%\com.ion-llm.app\autostart.json` |
 | Saved task definition | `%LOCALAPPDATA%\com.ion-llm.app\autostart-task.xml` |
 | Engine output | `%LOCALAPPDATA%\com.ion-llm.app\logs\autostart.log` |

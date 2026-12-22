@@ -24,7 +24,7 @@ The original config folder depends on the platform:
 
 These are reference abbreviations; the Settings page shows the resolved paths. ion creates its original config folder on first use. A small `paths.json` locator remains there so ion can find relocated settings and presets. It is not one of the editable destinations.
 
-Two empty lock files, `settings.lock` and `presets.lock`, also stay in that folder, beside `paths.json`, when the stores are relocated. ion holds one while it changes settings or presets, so two ion processes using the same data folder take turns instead of losing a change. A change that waits more than 10 seconds for another process stops with a message to try again. ion never deletes the lock files. Settings and presets need a local folder that supports file locks and that you can write to. The locks serialize writers of one data folder only.
+Two empty lock files, `settings.lock` and `presets.lock`, also stay in that folder, beside `paths.json`, when the stores are relocated. ion holds one while it changes settings or presets, so two ion processes using the same data folder take turns instead of losing a change. A change that waits more than 10 seconds for another process stops with a message to try again. A third, `models.lock`, appears there once ion replaces a downloaded model with a newer version, and is held while the files switch or an interrupted switch is recovered. ion never deletes the lock files. Settings and presets need a local folder that supports file locks and that you can write to. The locks serialize writers of one data folder only.
 
 ## Save paths and copy settings or presets
 

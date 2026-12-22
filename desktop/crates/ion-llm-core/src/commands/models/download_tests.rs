@@ -1,0 +1,931 @@
+//! Whole downloads against the stub Hub.
+
+use std::fs;
+
+use super::stub_hub::{self, Fault, Home, Hub, REPO};
+use super::*;
+use crate::events::RecordingSink;
+
+const MODEL: &str = "Model-Q4_K_M.gguf";
+
+/// Bytes that differ from place to place, so a wrong offset shows.
+fn body(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i % 251) as u8 ^ (i / 251) as u8 ^ seed)
+        .collect()
+}
+
+fn already_present(outcome: &DownloadOutcome) -> bool {
+    match outcome {
+        DownloadOutcome::Finished {
+            already_present, ..
+        } => *already_present,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_quant_downloads_and_a_second_run_finds_it_present() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-basic"));
+    let weights = body(300_000, 1);
+    hub.put(MODEL, &weights);
+    hub.put("README.md", b"about");
+    hub.put("Model-Q8_0.gguf", b"another quant");
+    let sink = RecordingSink::default();
+    assert!(!already_present(&home.download(&hub, &sink).await.unwrap()));
+    assert_eq!(fs::read(home.target().join(MODEL)).unwrap(), weights);
+    assert_eq!(fs::read(home.target().join("README.md")).unwrap(), b"about");
+    assert!(!home.target().join("Model-Q8_0.gguf").exists());
+    let names: Vec<_> = sink.take().iter().map(|event| event.name()).collect();
+    assert_eq!(names.first(), Some(&"download://started"));
+    assert_eq!(names.last(), Some(&"download://finished"));
+
+    hub.take_fetched();
+    assert!(already_present(&home.download(&hub, &sink).await.unwrap()));
+    assert!(hub.take_fetched().is_empty());
+}
+
+#[tokio::test]
+async fn a_cut_connection_resumes_by_range() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-cut"));
+    let weights = body(300_000, 1);
+    hub.put(MODEL, &weights);
+    hub.fault(MODEL, Fault::Cut(120_000));
+    let sink = RecordingSink::default();
+    let error = home.download(&hub, &sink).await.unwrap_err();
+    assert!(error.detail().contains("interrupted"), "{error}");
+    let part = home.target().join(format!("{MODEL}.part"));
+    let kept = fs::read(&part).unwrap();
+    assert!(!kept.is_empty() && weights.starts_with(&kept));
+    assert!(!home.target().join(MODEL).exists());
+
+    hub.fault(MODEL, None);
+    hub.take_fetched();
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(
+        hub.take_fetched(),
+        [format!("{MODEL} bytes={}-", kept.len())]
+    );
+    assert_eq!(fs::read(home.target().join(MODEL)).unwrap(), weights);
+    assert!(!part.exists());
+}
+
+/// Every file and folder below the model folder, with the files' bytes.
+fn tree(home: &Home) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(base: &Path, dir: &Path, found: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy();
+            found.push((rel.replace('\\', "/"), fs::read(&path).ok()));
+            if path.is_dir() {
+                walk(base, &path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&home.target(), &home.target(), &mut found);
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn a_manifest_that_cannot_be_read_stops_the_download() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-manifest"));
+    hub.put(MODEL, &body(1000, 1));
+    fs::create_dir_all(home.target().join(MANIFEST)).unwrap();
+    let before = tree(&home);
+    let result = home.download(&hub, &RecordingSink::default()).await;
+    result.unwrap_err();
+    assert_eq!(tree(&home), before);
+    assert!(hub.take_fetched().is_empty());
+}
+
+/// The tree fields of a file in large storage: the hash of its content, and
+/// as oid that of the pointer git holds.
+fn stored(body: &[u8]) -> serde_json::Value {
+    let mut hasher = verify::Hasher::new();
+    hasher.update(body);
+    let any = verify::Digest::Sha256(String::new());
+    let content = hasher.finish();
+    let sha256 = content.like(&any);
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{sha256}\nsize {}\n",
+        body.len()
+    );
+    serde_json::json!({ "oid": verify::blob_id(pointer.as_bytes()), "lfs": { "oid": sha256 } })
+}
+
+fn put_stored(hub: &Hub, path: &str, body: &[u8]) {
+    hub.put_listed(path, body, stored(body));
+}
+
+/// Runs `act` once the download has planned its files.
+struct OnStart<F: Fn()>(F);
+
+impl<F: Fn() + Send + Sync> EventSink for OnStart<F> {
+    fn emit(&self, event: IonEvent) {
+        if matches!(event, IonEvent::DownloadStarted(_)) {
+            self.0();
+        }
+    }
+}
+
+fn read(home: &Home, name: &str) -> Vec<u8> {
+    fs::read(home.target().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn exists(home: &Home, name: &str) -> bool {
+    home.target().join(name).exists()
+}
+
+fn manifest(home: &Home) -> Manifest {
+    match Manifest::load(&home.target()).unwrap() {
+        Loaded::Found(manifest) => manifest,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Write `files` into the model folder as an earlier download left them.
+fn installed(home: &Home, files: &[(&str, &[u8])], manifest: Option<&str>) {
+    fs::create_dir_all(home.target()).unwrap();
+    for (name, body) in files {
+        fs::write(home.target().join(name), body).unwrap();
+    }
+    if let Some(manifest) = manifest {
+        fs::write(home.target().join(MANIFEST), manifest).unwrap();
+    }
+}
+
+fn error_json(error: IonError) -> serde_json::Value {
+    serde_json::to_value(error).unwrap()["error"].take()
+}
+
+fn note(outcome: &DownloadOutcome) -> Option<&str> {
+    match outcome {
+        DownloadOutcome::Finished { note, .. } => note.as_deref(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// How many files the events since the last call say were hashed.
+fn hashed(sink: &RecordingSink) -> usize {
+    let started = |event: &IonEvent| matches!(event, IonEvent::DownloadProgress(p) if p.current_file.starts_with("checking ") && p.current_file.ends_with("(0%)"));
+    sink.take().iter().filter(|event| started(event)).count()
+}
+
+#[tokio::test]
+async fn old_bytes_of_the_same_length_are_never_taken_for_the_new_version() {
+    let (old, new) = (body(50_000, 1), body(50_000, 2));
+    let oid = stored(&new)["oid"].as_str().unwrap().to_string();
+    let recorded = serde_json::json!({ "files": { MODEL: oid } }).to_string();
+    for record in [None, Some("{ not json"), Some(recorded.as_str())] {
+        let (hub, home) = (Hub::start().await, Home::new("dl-same-length"));
+        put_stored(&hub, MODEL, &new);
+        installed(&home, &[(MODEL, &old)], record);
+        // Not even a failing download may count or lose the old file.
+        hub.fault(MODEL, Fault::Cut(20_000));
+        let sink = RecordingSink::default();
+        home.download(&hub, &sink).await.unwrap_err();
+        assert_eq!(read(&home, MODEL), old, "{record:?}");
+        assert!(!manifest(&home).checked.contains_key(MODEL), "{record:?}");
+
+        hub.fault(MODEL, None);
+        let outcome = home.download(&hub, &sink).await.unwrap();
+        assert!(!already_present(&outcome), "{record:?}");
+        assert_eq!(read(&home, MODEL), new, "{record:?}");
+        let kept = format!("{MODEL}.before-update");
+        assert_eq!(read(&home, &kept), old, "{record:?}");
+        assert_eq!(
+            note(&outcome),
+            Some(format!("ion kept files it could not confirm as its own download: {kept} (50 KB). They are in the model folder. The new version does not use them: copy any changes you need into the new files, or delete them.").as_str())
+        );
+        assert_eq!(manifest(&home).commit, Some("a".repeat(40)));
+    }
+}
+
+#[tokio::test]
+async fn a_file_from_an_earlier_version_of_ion_is_credited_by_its_content() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-adopt"));
+    let weights = body(50_000, 1);
+    put_stored(&hub, MODEL, &weights);
+    installed(&home, &[(MODEL, &weights)], None);
+    let sink = RecordingSink::default();
+    let outcome = home.download(&hub, &sink).await.unwrap();
+    assert!(already_present(&outcome) && note(&outcome).is_none());
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(hashed(&sink), 1);
+    // The second run neither fetches nor hashes.
+    assert!(already_present(&home.download(&hub, &sink).await.unwrap()));
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(hashed(&sink), 0);
+}
+
+#[tokio::test]
+async fn a_proven_old_file_is_replaced_and_leaves_nothing_behind() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-replace"));
+    let (old, new) = (body(50_000, 1), body(60_000, 2));
+    // As 0.2.0 recorded it: the oid alone.
+    let recorded = serde_json::json!({ "files": { MODEL: stored(&old)["oid"] } });
+    installed(&home, &[(MODEL, &old)], Some(&recorded.to_string()));
+    put_stored(&hub, MODEL, &new);
+    let outcome = home.download(&hub, &RecordingSink::default()).await;
+    assert_eq!(note(&outcome.unwrap()), None);
+    assert_eq!(read(&home, MODEL), new);
+    let names: Vec<_> = tree(&home).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, [MANIFEST, MODEL]);
+}
+
+#[tokio::test]
+async fn an_edited_small_file_stays_while_the_repo_keeps_its_version() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-edit"));
+    put_stored(&hub, MODEL, &body(1000, 1));
+    hub.put("README.md", b"about");
+    let sink = RecordingSink::default();
+    home.download(&hub, &sink).await.unwrap();
+    fs::write(home.target().join("README.md"), b"my own notes").unwrap();
+    let outcome = home.download(&hub, &sink).await.unwrap();
+    assert!(already_present(&outcome));
+    assert_eq!(read(&home, "README.md"), b"my own notes");
+    // One of the same length needs reading to tell.
+    let readme = home.target().join("README.md");
+    fs::write(&readme, b"ABOUT").unwrap();
+    let file = fs::File::options().write(true).open(&readme).unwrap();
+    let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+    file.set_modified(earlier).unwrap();
+    drop(file);
+    let outcome = home.download(&hub, &sink).await.unwrap();
+    assert!(already_present(&outcome));
+    assert_eq!(read(&home, "README.md"), b"ABOUT");
+    // The repo's own change replaces it, and the edit is kept.
+    hub.put("README.md", b"about version 2");
+    let outcome = home.download(&hub, &sink).await.unwrap();
+    assert!(note(&outcome).unwrap().contains("README.md.before-update"));
+    assert_eq!(read(&home, "README.md"), b"about version 2");
+    assert_eq!(read(&home, "README.md.before-update"), b"ABOUT");
+}
+
+#[tokio::test]
+async fn a_file_that_vanishes_or_changes_during_the_download_is_not_credited() {
+    let other = "Other-Q4_K_M.gguf";
+    for vanish in [true, false] {
+        let (hub, home) = (Hub::start().await, Home::new("dl-vanish"));
+        put_stored(&hub, MODEL, &body(50_000, 1));
+        put_stored(&hub, other, &body(50_000, 2));
+        hub.fault(other, Fault::Cut(20_000));
+        let sink = RecordingSink::default();
+        home.download(&hub, &sink).await.unwrap_err();
+        let before = (manifest(&home), read(&home, &format!("{other}.part")));
+
+        hub.fault(other, None);
+        let model = home.target().join(MODEL);
+        let act = OnStart(|| {
+            if vanish {
+                fs::remove_file(&model).unwrap();
+            } else {
+                fs::write(&model, b"something else").unwrap();
+            }
+        });
+        let error = error_json(home.download(&hub, &act).await.unwrap_err());
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(
+            error["message"],
+            format!("{MODEL} changed after ion checked it. Start the download again.")
+        );
+        let after = (manifest(&home), read(&home, &format!("{other}.part")));
+        assert_eq!(before, after);
+    }
+}
+
+#[tokio::test]
+async fn wrong_bytes_are_discarded_and_both_hashes_reported() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-digest"));
+    let (old, new) = (body(50_000, 1), body(60_000, 2));
+    let sink = RecordingSink::default();
+    put_stored(&hub, MODEL, &old);
+    home.download(&hub, &sink).await.unwrap();
+    put_stored(&hub, MODEL, &new);
+    let part = format!("{MODEL}.part");
+
+    let check = |error: IonError| {
+        let error = error_json(error);
+        assert_eq!(error["code"], "upstream.unavailable");
+        assert_eq!(error["retryable"], true);
+        assert_eq!(error["message"], format!("{MODEL} does not match what Hugging Face lists, so ion discarded it. Start the download again."));
+        assert_eq!(error["details"]["expected"], stored(&new)["lfs"]["oid"]);
+        let actual = error["details"]["actual"].as_str().unwrap();
+        assert!(actual.len() == 64 && error["details"]["expected"] != actual);
+        assert_eq!(read(&home, MODEL), old);
+        assert!(!exists(&home, &part));
+        assert!(!manifest(&home).files.contains_key(&part));
+    };
+    // One byte changed on the way.
+    hub.fault(MODEL, Fault::Flip(30_000));
+    check(home.download(&hub, &sink).await.unwrap_err());
+
+    // One byte changed in what an earlier run had fetched.
+    hub.fault(MODEL, Fault::Cut(40_000));
+    home.download(&hub, &sink).await.unwrap_err();
+    let mut kept = read(&home, &part);
+    kept[10] ^= 1;
+    fs::write(home.target().join(&part), &kept).unwrap();
+    hub.fault(MODEL, None);
+    check(home.download(&hub, &sink).await.unwrap_err());
+
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, MODEL), new);
+}
+
+#[tokio::test]
+async fn without_a_listed_hash_only_a_part_ion_stopped_itself_resumes() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-no-hash"));
+    let weights = body(50_000, 1);
+    let listing = serde_json::json!({ "oid": "o1", "xetHash": "x" });
+    hub.put_listed(MODEL, &weights, listing);
+    hub.fault(MODEL, Fault::Cut(20_000));
+    let sink = RecordingSink::default();
+    home.download(&hub, &sink).await.unwrap_err();
+    hub.take_fetched();
+    home.download(&hub, &sink).await.unwrap_err();
+    assert_eq!(hub.take_fetched(), [format!("{MODEL} bytes=20000-")]);
+
+    // As after a power loss: nothing says that ion wrote these bytes.
+    let mut unknown = manifest(&home);
+    unknown.checked.clear();
+    unknown.save(&home.target()).unwrap();
+    hub.fault(MODEL, None);
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(hub.take_fetched(), [MODEL]);
+    assert_eq!(read(&home, MODEL), weights);
+}
+
+/// Cancel a running download of `home` once `name` has `len` bytes.
+async fn cancel_at(home: &Home, hub: &Hub, name: &str, len: u64) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let path = home.target().join(name);
+    let (sink, env) = (RecordingSink::default(), home.env(hub));
+    let stop = async {
+        while fs::metadata(&path).map_or(0, |meta| meta.len()) < len {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel.store(true, Ordering::Release);
+    };
+    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel);
+    let both = async { tokio::join!(run, stop) };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(IonError::Cancelled)));
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_last_byte_does_not_vouch_for_the_file() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-late-stop"));
+    let (old, new) = (body(50_000, 1), body(60_000, 2));
+    let sink = RecordingSink::default();
+    put_stored(&hub, MODEL, &old);
+    home.download(&hub, &sink).await.unwrap();
+    put_stored(&hub, MODEL, &new);
+    hub.fault(MODEL, Fault::FlipAndHold(30_000));
+    cancel_at(&home, &hub, &format!("{MODEL}.part"), 60_000).await;
+    hub.fault(MODEL, None);
+    hub.take_fetched();
+    let error = error_json(home.download(&hub, &sink).await.unwrap_err());
+    assert_eq!(error["details"]["expected"], stored(&new)["lfs"]["oid"]);
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(read(&home, MODEL), old);
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, MODEL), new);
+}
+
+#[tokio::test]
+async fn a_cancelled_download_resumes_where_it_stopped() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-cancel"));
+    let weights = body(50_000, 1);
+    let listing = serde_json::json!({ "oid": "o1", "xetHash": "x" });
+    hub.put_listed(MODEL, &weights, listing);
+    hub.fault(MODEL, Fault::Stall(20_000));
+    cancel_at(&home, &hub, &format!("{MODEL}.part"), 20_000).await;
+    let sink = RecordingSink::default();
+    hub.fault(MODEL, None);
+    hub.take_fetched();
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(hub.take_fetched(), [format!("{MODEL} bytes=20000-")]);
+    assert_eq!(read(&home, MODEL), weights);
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_last_file_is_in_place_changes_nothing() {
+    struct Cancel(Arc<AtomicBool>);
+    impl EventSink for Cancel {
+        fn emit(&self, event: IonEvent) {
+            if matches!(event, IonEvent::DownloadProgress(p) if p.current_file.starts_with("B-")) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+    }
+    let (hub, home) = (Hub::start().await, Home::new("dl-late-cancel"));
+    for name in ["A-Q4_K_M.gguf", "B-Q4_K_M.gguf", "C-Q4_K_M.gguf"] {
+        put_stored(&hub, name, name.as_bytes());
+    }
+    home.download(&hub, &RecordingSink::default())
+        .await
+        .unwrap();
+    put_stored(&hub, "A-Q4_K_M.gguf", b"a new version");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (sink, env) = (Cancel(cancel.clone()), home.env(&hub));
+    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel);
+    assert!(!already_present(&run.await.unwrap()));
+    assert_eq!(read(&home, "A-Q4_K_M.gguf"), b"a new version");
+}
+
+#[tokio::test]
+async fn no_more_is_written_than_the_repo_lists() {
+    let weights = body(50_000, 1);
+    let part = format!("{MODEL}.part");
+    let sink = RecordingSink::default();
+    for declared in [true, false] {
+        for resume in [false, true] {
+            let what = format!("declared {declared}, resume {resume}");
+            let (hub, home) = (Hub::start().await, Home::new("dl-budget"));
+            put_stored(&hub, MODEL, &weights);
+            if resume {
+                hub.fault(MODEL, Fault::Cut(20_000));
+                home.download(&hub, &sink).await.unwrap_err();
+            }
+            let extra = 40_000;
+            hub.fault(MODEL, Fault::Oversize { extra, declared });
+            let error = home.download(&hub, &sink).await.unwrap_err();
+            assert_eq!(error_json(error)["code"], "upstream.unavailable", "{what}");
+            assert!(!exists(&home, MODEL), "{what}");
+            let written = fs::metadata(home.target().join(&part)).map_or(0, |m| m.len());
+            assert!(written <= 50_000, "{what}: {written} bytes");
+            if declared {
+                assert_eq!(written, if resume { 20_000 } else { 0 }, "{what}");
+            }
+            hub.fault(MODEL, None);
+            home.download(&hub, &sink).await.unwrap();
+            assert_eq!(read(&home, MODEL), weights, "{what}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_whole_file_in_reply_to_a_range_starts_the_file_over() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-no-range"));
+    let weights = body(50_000, 1);
+    put_stored(&hub, MODEL, &weights);
+    hub.fault(MODEL, Fault::Cut(20_000));
+    let sink = RecordingSink::default();
+    home.download(&hub, &sink).await.unwrap_err();
+    hub.fault(MODEL, Fault::IgnoreRange);
+    sink.take();
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, MODEL), weights);
+    for event in sink.take() {
+        if let IonEvent::DownloadProgress(p) = event {
+            assert!(p.overall_bytes_done <= 50_000, "{p:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_listing_in_pages_is_read_whole_or_not_at_all() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-pages"));
+    let names = ["A-Q4_K_M.gguf", "B-Q4_K_M.gguf", "C-Q4_K_M.gguf"];
+    for name in names {
+        hub.put(name, name.as_bytes());
+    }
+    let sink = RecordingSink::default();
+    hub.pages(1, Some(2));
+    home.download(&hub, &sink).await.unwrap_err();
+    assert!(!home.target().exists() && hub.take_fetched().is_empty());
+    hub.pages(1, None);
+    home.download(&hub, &sink).await.unwrap();
+    for name in names {
+        assert_eq!(read(&home, name), name.as_bytes());
+    }
+}
+
+#[test]
+fn a_link_header_names_the_next_page() {
+    let next = |value: &str| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("link", value.parse().unwrap());
+        next_page(&headers)
+    };
+    let url = "https://hub/api?cursor=2";
+    assert_eq!(next(&format!("<{url}>; rel=\"next\"")), Some(url.into()));
+    let both = format!("<https://hub/first>; rel=\"first\", <{url}>; rel=\"next\"");
+    assert_eq!(next(&both), Some(url.into()));
+    assert_eq!(next("<https://hub/first>; rel=\"first\""), None);
+    assert_eq!(next("nonsense"), None);
+}
+
+#[tokio::test]
+async fn the_next_page_is_followed_on_the_same_server_only() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-origin"));
+    let origin = stub_hub::serve_requests(move |head| {
+        let body = match stub_hub::request_path(head).contains("/revision/") {
+            true => format!(r#"{{"sha":"{}"}}"#, "a".repeat(40)),
+            false => "[]".into(),
+        };
+        let link = format!("Link: <{}/api/next>; rel=\"next\"\r\n", hub.origin);
+        Some(stub_hub::reply("200 OK", &link, &body))
+    })
+    .await;
+    let elsewhere = Hub::start().await;
+    let env = Env {
+        hub: origin.trim_end_matches("/file"),
+        ..home.env(&elsewhere)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let sink = RecordingSink::default();
+    let result = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel).await;
+    let error = result.unwrap_err();
+    assert!(
+        error.detail().contains("listing could not be read"),
+        "{error}"
+    );
+}
+
+const SHARDS: [&str; 3] = [
+    "Big-Q4_K_M-00001-of-00003.gguf",
+    "Big-Q4_K_M-00002-of-00003.gguf",
+    "Big-Q4_K_M-00003-of-00003.gguf",
+];
+
+fn put_shards(hub: &Hub, seed: u8) {
+    for (i, name) in SHARDS.iter().enumerate() {
+        put_stored(hub, name, &body(40_000, seed + i as u8));
+    }
+}
+
+fn shards(home: &Home) -> Vec<Vec<u8>> {
+    SHARDS.iter().map(|name| read(home, name)).collect()
+}
+
+#[tokio::test]
+async fn a_split_set_changes_only_as_a_whole() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-split"));
+    let sink = RecordingSink::default();
+    put_shards(&hub, 1);
+    home.download(&hub, &sink).await.unwrap();
+    let old = shards(&home);
+    // An unrelated single file of the same download is not held back.
+    put_shards(&hub, 11);
+    put_stored(&hub, "A-Q4_K_M.gguf", b"a small model");
+    hub.fault(SHARDS[1], Fault::Cut(10_000));
+    home.download(&hub, &sink).await.unwrap_err();
+    assert_eq!(shards(&home), old);
+    assert_eq!(read(&home, "A-Q4_K_M.gguf"), b"a small model");
+
+    hub.fault(SHARDS[1], None);
+    hub.take_fetched();
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(
+        hub.take_fetched(),
+        [format!("{} bytes=10000-", SHARDS[1]), SHARDS[2].into()]
+    );
+    let new = shards(&home);
+    assert!(new.iter().zip(&old).all(|(new, old)| new != old));
+    let names: Vec<_> = tree(&home).into_iter().map(|(name, _)| name).collect();
+    let mut expected = vec![MANIFEST, "A-Q4_K_M.gguf"];
+    expected.extend(SHARDS);
+    assert_eq!(names, expected);
+    hashed(&sink);
+    assert!(already_present(&home.download(&hub, &sink).await.unwrap()));
+    assert_eq!(hashed(&sink), 0);
+}
+
+#[tokio::test]
+async fn a_set_the_repo_lists_incompletely_is_refused_before_anything_changes() {
+    for missing in [3, 1] {
+        let (hub, home) = (Hub::start().await, Home::new("dl-incomplete"));
+        let sink = RecordingSink::default();
+        put_shards(&hub, 1);
+        home.download(&hub, &sink).await.unwrap();
+        let before = tree(&home);
+        put_shards(&hub, 11);
+        let name = SHARDS[missing - 1];
+        hub.remove(name);
+        hub.take_fetched();
+        let error = home.download(&hub, &sink).await.unwrap_err();
+        assert_eq!(
+            error.detail(),
+            format!("owner/repo is missing {name} (weight file {missing} of 3) on Hugging Face. Your installed model is unchanged. Try again later.")
+        );
+        assert_eq!(tree(&home), before);
+        assert!(hub.take_fetched().is_empty());
+
+        // Nothing is installed here. A whole-repo download is refused even
+        // with a complete model beside the set.
+        let empty = Home::new("dl-incomplete-first");
+        let cancel = Arc::new(AtomicBool::new(false));
+        put_stored(&hub, "Big-Q8_0.gguf", b"a complete model");
+        for quant in [Some("Q4_K_M"), None] {
+            let env = empty.env(&hub);
+            let result = do_download(&env, &sink, REPO, quant, false, None, &cancel).await;
+            let more = match quant {
+                Some(_) => "",
+                None => ", or enter a quant to download a complete set",
+            };
+            assert_eq!(
+                result.unwrap_err().detail(),
+                format!("owner/repo is missing {name} (weight file {missing} of 3) on Hugging Face. Try again later{more}.")
+            );
+        }
+        assert!(!empty.target().exists());
+    }
+}
+
+#[tokio::test]
+async fn a_quant_download_leaves_an_incomplete_set_out() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-left-out"));
+    let sink = RecordingSink::default();
+    put_shards(&hub, 1);
+    home.download(&hub, &sink).await.unwrap();
+    let before = shards(&home);
+
+    // The repo moves to two shards; two of the old three are left behind,
+    // with other content.
+    put_shards(&hub, 11);
+    hub.remove(SHARDS[0]);
+    let new = [
+        "Big-Q4_K_M-00001-of-00002.gguf",
+        "Big-Q4_K_M-00002-of-00002.gguf",
+    ];
+    for (name, seed) in new.iter().zip([21, 22]) {
+        put_stored(&hub, name, &body(40_000, seed));
+    }
+    for present in [false, true] {
+        hub.take_fetched();
+        let outcome = home.download(&hub, &sink).await.unwrap();
+        assert_eq!(
+            note(&outcome),
+            Some("Big-Q4_K_M-00002-of-00003.gguf is part of an incomplete set on Hugging Face, so ion did not download it.")
+        );
+        assert_eq!(already_present(&outcome), present);
+        let fetched = if present { Vec::new() } else { new.to_vec() };
+        assert_eq!(hub.take_fetched(), fetched);
+        assert_eq!(read(&home, new[0]), body(40_000, 21));
+        assert_eq!(read(&home, new[1]), body(40_000, 22));
+        assert_eq!(shards(&home), before);
+        assert!(!tree(&home).iter().any(|(name, _)| name.ends_with(".part")));
+    }
+
+    // The note about kept files is still there.
+    fs::write(home.target().join("x.gguf.before-update"), "old").unwrap();
+    let outcome = home.download(&hub, &sink).await.unwrap();
+    let text = note(&outcome).unwrap();
+    assert!(text.starts_with("Big-Q4_K_M-00002-of-00003.gguf is part of"));
+    assert!(
+        text.contains(" ion kept files it could not confirm"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn names_that_differ_only_in_case_never_share_a_file() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-case"));
+    let models = home.dir.path().join("models");
+    let one_name = checked::ignores_case(&models).unwrap();
+    assert!(!cfg!(windows) || one_name);
+    assert!(!cfg!(target_os = "linux") || !one_name);
+    assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
+
+    let sink = RecordingSink::default();
+    put_stored(&hub, MODEL, b"weights");
+    hub.put("README.md", b"about");
+    hub.put("readme.md", b"about this too");
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, "README.md"), b"about");
+    let names = tree(&home).len();
+    assert_eq!(names, if one_name { 3 } else { 4 });
+    assert!(already_present(&home.download(&hub, &sink).await.unwrap()));
+
+    put_stored(&hub, "model-q4_k_m.gguf", b"other weights");
+    hub.take_fetched();
+    let result = home.download(&hub, &sink).await;
+    if one_name {
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.detail(),
+            format!("owner/repo lists {MODEL} and model-q4_k_m.gguf, whose names differ only in upper and lower case. This disk cannot hold both. Choose a models folder on a disk that tells them apart, or another repository.")
+        );
+        assert!(hub.take_fetched().is_empty());
+        assert_eq!(read(&home, MODEL), b"weights");
+    } else {
+        result.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_set_whose_first_shard_stays_the_same_is_switched_too() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-held"));
+    let sink = RecordingSink::default();
+    put_shards(&hub, 1);
+    home.download(&hub, &sink).await.unwrap();
+    let old = shards(&home);
+    put_stored(&hub, SHARDS[1], &body(40_000, 12));
+    put_stored(&hub, SHARDS[2], &body(40_000, 13));
+    // It leaves its name meanwhile, so something in the way stops the switch.
+    let way = home.target().join(format!("{}.ion-old", SHARDS[0]));
+    fs::create_dir(&way).unwrap();
+    home.download(&hub, &sink).await.unwrap_err();
+    assert_eq!(shards(&home), old);
+    fs::remove_dir(&way).unwrap();
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(
+        shards(&home),
+        [old[0].clone(), body(40_000, 12), body(40_000, 13)]
+    );
+    assert_eq!(tree(&home).len(), 4);
+}
+
+/// Make ion's own server one that loads `model` as its draft, or none.
+async fn serve_model(home: &Home, model: Option<&Path>) {
+    let handle = model.map(|model| crate::state::ServerHandle {
+        id: 1,
+        pid: None,
+        windows_creation_time: None,
+        #[cfg(target_os = "linux")]
+        process_pin: None,
+        config: serde_json::from_value(serde_json::json!({
+            "model_path": "/models/main.gguf", "host": "127.0.0.1", "port": 8080
+        }))
+        .unwrap(),
+        launch: None,
+        model_files: vec!["/models/main.gguf".into(), model.into()],
+        phase: crate::state::ServerPhase::Ready,
+        stop_error: None,
+        kill_tx: None,
+        stop_reason: None,
+        exited: tokio::sync::watch::channel(false).1,
+    });
+    home.state.server.lock().await.current = handle;
+}
+
+#[tokio::test]
+async fn a_model_in_use_keeps_its_files_and_the_checked_new_ones_wait() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-served"));
+    let sink = RecordingSink::default();
+    put_shards(&hub, 1);
+    home.download(&hub, &sink).await.unwrap();
+    let old = shards(&home);
+    put_shards(&hub, 11);
+    serve_model(&home, Some(&home.target().join(SHARDS[0]))).await;
+    let error = error_json(home.download(&hub, &sink).await.unwrap_err());
+    assert_eq!(error["code"], "conflict");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("The new version of owner/repo is downloaded and checked, but the model is in use: ")
+            && message.ends_with(". Your current model is unchanged. Stop the server, then start the download again to switch to it."),
+        "{message}"
+    );
+    assert_eq!(shards(&home), old);
+
+    serve_model(&home, None).await;
+    hub.take_fetched();
+    hashed(&sink);
+    home.download(&hub, &sink).await.unwrap();
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(hashed(&sink), 0);
+    assert_ne!(shards(&home), old);
+}
+
+/// The server keeps the old file open; its name goes to the new one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_served_single_file_is_still_updated() {
+    use std::io::Read;
+    let (hub, home) = (Hub::start().await, Home::new("dl-served-single"));
+    let sink = RecordingSink::default();
+    let (old, new) = (body(50_000, 1), body(50_000, 2));
+    put_stored(&hub, MODEL, &old);
+    home.download(&hub, &sink).await.unwrap();
+    let mut open = fs::File::open(home.target().join(MODEL)).unwrap();
+    serve_model(&home, Some(&home.target().join(MODEL))).await;
+    put_stored(&hub, MODEL, &new);
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, MODEL), new);
+    let mut served = Vec::new();
+    open.read_to_end(&mut served).unwrap();
+    assert_eq!(served, old);
+}
+
+/// As a program that lets others read the file but not replace it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_open_in_another_app_stays_and_the_new_one_waits() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (hub, home) = (Hub::start().await, Home::new("dl-open"));
+    let sink = RecordingSink::default();
+    let old = body(50_000, 1);
+    put_stored(&hub, MODEL, &old);
+    home.download(&hub, &sink).await.unwrap();
+    put_stored(&hub, MODEL, &body(50_000, 2));
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+        .open(home.target().join(MODEL))
+        .unwrap();
+    let error = error_json(home.download(&hub, &sink).await.unwrap_err());
+    assert_eq!(error["code"], "conflict");
+    assert_eq!(error["message"], format!("{MODEL} is in use by another app. Your current model is unchanged and the new files are kept. Close that app, then start the download again."));
+    drop(held);
+    assert_eq!(read(&home, MODEL), old);
+    hub.take_fetched();
+    home.download(&hub, &sink).await.unwrap();
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(read(&home, MODEL), body(50_000, 2));
+}
+
+#[tokio::test]
+async fn a_failed_check_needs_room_before_anything_is_fetched() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-disk"));
+    put_stored(&hub, MODEL, &body(50_000, 2));
+    installed(&home, &[(MODEL, &body(50_000, 1))], None);
+    let env = Env {
+        // Room for nothing beyond what ion leaves free.
+        available: |_| Ok(DISK_HEADROOM),
+        ..home.env(&hub)
+    };
+    let (sink, cancel) = (RecordingSink::default(), Arc::new(AtomicBool::new(false)));
+    let result = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel).await;
+    assert!(result.unwrap_err().detail().contains("disk"));
+    assert_eq!(hashed(&sink), 1);
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(read(&home, MODEL), body(50_000, 1));
+}
+
+#[tokio::test]
+async fn parts_no_download_can_continue_are_deleted_and_others_stay() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-parts"));
+    put_stored(&hub, MODEL, &body(50_000, 1));
+    put_stored(&hub, "Model-Q8_0.gguf", &body(50_000, 2));
+    let recorded = serde_json::json!({ "files": {
+        "Model-Q8_0.gguf.part": stored(&body(50_000, 2))["oid"],
+        "Model-Q2_K.gguf.part": "gone from the repo",
+    }});
+    installed(
+        &home,
+        &[
+            ("Model-Q8_0.gguf.part", b"started"),
+            ("Model-Q2_K.gguf.part", b"started"),
+            ("mine.gguf.part", b"not ion's"),
+        ],
+        Some(&recorded.to_string()),
+    );
+    let sink = RecordingSink::default();
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, "Model-Q8_0.gguf.part"), b"started");
+    assert_eq!(read(&home, "mine.gguf.part"), b"not ion's");
+    assert!(!exists(&home, "Model-Q2_K.gguf.part"));
+}
+
+/// Leave `dir` as a crash does in the middle of an update of a two-shard
+/// model: the first shard is out, the second was not reached.
+pub(crate) fn interrupted_update(dir: &Path) -> PathBuf {
+    let first = dir.join("M-00001-of-00002.gguf");
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("M-00001-of-00002.gguf.ion-old"), b"one").unwrap();
+    fs::write(dir.join("M-00002-of-00002.gguf"), b"two").unwrap();
+    let moves = |to: &str| {
+        let shard = |n| format!("M-0000{n}-of-00002.gguf");
+        [1, 2].map(|n| serde_json::json!({"from": shard(n), "to": shard(n) + to}))
+    };
+    let journal = serde_json::json!({
+        "version": 1, "take_out": moves(".ion-old"), "put_in": [], "manifest": {"files": {}}
+    });
+    fs::write(dir.join(".ion-llm-update.json"), journal.to_string()).unwrap();
+    first
+}
+
+#[test]
+fn listing_the_models_puts_an_interrupted_update_right() {
+    let home = Home::new("dl-list");
+    let first = interrupted_update(&home.target());
+    list_models_sync(&home.state.data_root).unwrap();
+    assert_eq!(fs::read(first).unwrap(), b"one");
+    assert!(!exists(&home, ".ion-llm-update.json"));
+}
+
+/// The set is incomplete, so no engine can start here.
+#[tokio::test]
+async fn a_start_reports_an_update_that_cannot_be_put_right() {
+    let home = Home::new("dl-start");
+    let first = interrupted_update(&home.target());
+    fs::remove_file(with_suffix(&first, ".ion-old")).unwrap();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let config = serde_json::from_value(serde_json::json!({
+        "model_path": first, "host": "127.0.0.1", "port": port
+    }))
+    .unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let state = home.state.clone();
+    let result = crate::commands::server::start_server(state, sink, config, None, None).await;
+    let error = result.unwrap_err();
+    assert!(error.detail().contains("stopped partway"), "{error}");
+}

@@ -359,6 +359,7 @@ fn download_finished() {
         repo_id: "example/repo".into(),
         local_path: "/models/example__repo".into(),
         already_present: false,
+        note: None,
     };
     check(
         &event,
@@ -456,6 +457,7 @@ fn download_outcome_finished() {
     let outcome = DownloadOutcome::Finished {
         local_path: "/models/example__repo".into(),
         already_present: true,
+        note: None,
     };
     check(
         &outcome,
@@ -564,6 +566,7 @@ fn every_event_has_its_inventory_name_and_its_payload_bytes() {
                 repo_id: "example/repo".into(),
                 local_path: "/models/example__repo".into(),
                 already_present: false,
+                note: None,
             }),
             golden!("download-finished.min.json"),
         ),

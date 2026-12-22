@@ -14,8 +14,12 @@ use std::time::UNIX_EPOCH;
 
 use super::{
     is_downloading, is_ion_repo_dir, is_weight, missing_model_or_io, model_file_name,
-    model_files::model_id, resolve_inside, split_shard, Manifest, ModelEntry, CLEANUP_DEPTH,
-    MANIFEST, MANIFEST_TMP, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
+    model_files::model_id,
+    resolve_inside, split_shard,
+    switch::{is_own_file, stranded_files},
+    verify::git_blob_id,
+    verify::hex,
+    Loaded, Manifest, ModelEntry, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};
@@ -168,7 +172,11 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
         plan_folder(&target, &mut add)?;
         (target.clone(), After::Folder(target.clone()))
     } else {
-        let files = model_files(&target)?;
+        let mut files = model_files(&target)?;
+        let repo = download_dir(&base, &target);
+        if let Some(repo) = &repo {
+            files.extend(stranded_files(repo, &target));
+        }
         if let Some(busy) = files.iter().find(|f| is_downloading(f)) {
             return Err(IonError::conflict(format!(
                 "{} is still downloading. Let the download finish, then delete the model.",
@@ -183,7 +191,7 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
             );
         }
         let parent = target.parent().unwrap_or(&base).to_path_buf();
-        let after = match download_dir(&base, &target) {
+        let after = match repo {
             Some(repo) => {
                 let tidy = plan_download_dir(&repo, &files, &mut add);
                 After::Repo { repo, tidy }
@@ -368,47 +376,6 @@ fn plan_id(model: &str, entries: &[Entry]) -> String {
     hex(&hash.finalize())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The git blob id of the file at `path`: the SHA-1 of `blob <len>\0` and its
-/// content, which is the oid Hugging Face lists for a file not stored in LFS.
-/// None, so the file stays unproven, for a link, anything but a regular file,
-/// or more than METADATA_MAX_BYTES.
-fn git_blob_id(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // Open the path itself, never what a link points to; on Unix also never
-    // wait on a FIFO put there since the folder was read.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut content = Vec::new();
-    file.take(METADATA_MAX_BYTES + 1)
-        .read_to_end(&mut content)
-        .ok()?;
-    if content.len() as u64 > METADATA_MAX_BYTES {
-        return None;
-    }
-    let mut hash = Sha1::new();
-    hash.update(format!("blob {}\0", content.len()).as_bytes());
-    hash.update(&content);
-    Some(hex(&hash.finalize()))
-}
-
 /// Whether the delete of an MLX model folder removes the entry `path` at its
 /// top level, whose own metadata (links not followed) is `meta`: a weight or
 /// a partial download of one.
@@ -475,7 +442,7 @@ fn download_dir(base: &Path, target: &Path) -> Option<PathBuf> {
 }
 
 /// List everything in the ion download folder `repo` besides the model's own
-/// `files` and the manifest: metadata `Leftovers` allows is removed or
+/// `files` and ion's own records: metadata `Leftovers` allows is removed or
 /// offered, the rest stays. While another model's weight or partial
 /// download, or a file being downloaded, is there, all of it stays. Returns
 /// false, keeping all of it, when anything there cannot be read.
@@ -498,11 +465,8 @@ fn plan_download_dir(
             add(Section::Keep, path, None);
             continue;
         };
-        let manifest = path.parent() == Some(repo)
-            && path
-                .file_name()
-                .is_some_and(|n| n == MANIFEST || n == MANIFEST_TMP);
-        if meta.is_file() && manifest {
+        let own = path.parent() == Some(repo) && path.file_name().is_some_and(is_own_file);
+        if meta.is_file() && own {
             continue;
         }
         let weight = repo_path(repo, path).is_none_or(|rel| is_weight(&rel));
@@ -578,21 +542,71 @@ fn model_files_found(target: &Path) -> IonResult<Vec<PathBuf>> {
 }
 
 /// Move `from` to `to` in the same folder tree, never replacing a file: when
-/// `to` exists the move fails with `AlreadyExists` and nothing moves.
+/// `to` exists the move fails with `AlreadyExists` and nothing moves. The file
+/// never has both names. Where the filesystem offers no such rename, a file
+/// created at `to` in the last instant is replaced.
+#[cfg(unix)]
+pub(super) fn move_checked(from: &Path, to: &Path) -> io::Result<()> {
+    match rename_no_replace(from, to) {
+        Err(e) if unsupported(&e) => rename_if_free(from, to),
+        done => done,
+    }
+}
+
+/// Make the renames in `dir` survive a power loss, where the filesystem can.
+#[cfg(unix)]
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
+    match fs::File::open(dir)?.sync_all() {
+        Err(e) if unsupported(&e) => Ok(()),
+        done => done,
+    }
+}
+
+/// Windows has no folder sync; `move_checked` writes each rename through.
+#[cfg(windows)]
+pub(super) fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 #[cfg(windows)]
 fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    move_checked(from, to)
+}
+
+/// As on Unix, and the rename is on the disk when this returns.
+#[cfg(windows)]
+pub(super) fn move_checked(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-    let (from, to) = (wide(from), wide(to));
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    // Verbatim, as std passes long paths: otherwise 260 characters are too many.
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let path = std::path::absolute(path)?;
+        let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let start = |prefix: &str| path.starts_with(&prefix.encode_utf16().collect::<Vec<_>>());
+        let (prefix, rest) = if start(r"\\?\") || start(r"\\.\") {
+            ("", &path[..])
+        } else if start(r"\\") {
+            (r"\\?\UNC\", &path[2..])
+        } else {
+            (r"\\?\", &path[..])
+        };
+        Ok(prefix
+            .encode_utf16()
+            .chain(rest.iter().copied())
+            .chain(Some(0))
+            .collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
     // Without MOVEFILE_REPLACE_EXISTING, an existing `to` fails the move.
     // SAFETY: both are NUL-terminated wide strings that outlive the call.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
+/// `move_checked` without its race where the filesystem has hard links, at the
+/// price that a failed move may leave both names (`move_by_link`).
 #[cfg(unix)]
 fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     match rename_no_replace(from, to) {
@@ -670,15 +684,18 @@ fn move_by_link(from: &Path, to: &Path) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             done => done.map_err(second_names),
         },
-        Err(e) if links_unsupported(&e) => {
-            // One race remains on such a filesystem: a file created at `to`
-            // between this check and the rename is replaced.
-            match fs::symlink_metadata(to) {
-                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
-                Err(e) => Err(e),
-            }
-        }
+        Err(e) if links_unsupported(&e) => rename_if_free(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+/// One race remains: a file created at `to` between the check and the rename
+/// is replaced.
+#[cfg(any(unix, test))]
+fn rename_if_free(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
         Err(e) => Err(e),
     }
 }
@@ -908,9 +925,9 @@ enum Leftovers {
 impl Leftovers {
     fn for_folder(repo_dir: &Path) -> Self {
         match Manifest::load(repo_dir) {
-            Ok(Some(manifest)) => Leftovers::Listed(manifest),
-            Ok(None) => Leftovers::PreManifest,
-            Err(_) => Leftovers::Nothing,
+            Ok(Loaded::Found(manifest)) => Leftovers::Listed(manifest),
+            Ok(Loaded::Missing) => Leftovers::PreManifest,
+            Ok(Loaded::Damaged(_)) | Err(_) => Leftovers::Nothing,
         }
     }
 
@@ -954,8 +971,8 @@ fn repo_path(repo_dir: &Path, path: &Path) -> Option<String> {
 
 /// After a GGUF delete in the ion download folder `repo`: the folders the
 /// `removed` files sat in go when they are empty, deepest first, never
-/// recursively. Then, when `tidy` and nothing but the manifest is left, the
-/// manifest goes, and the folder.
+/// recursively. Then, when `tidy` and nothing but ion's own records is left,
+/// they go, and the folder.
 fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
     let mut dirs = BTreeSet::new();
     for file in removed {
@@ -977,18 +994,18 @@ fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
     let Ok(entries) = fs::read_dir(repo) else {
         return;
     };
+    let mut records = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else {
             return;
         };
-        let name = entry.file_name();
-        let own = name == MANIFEST || name == MANIFEST_TMP;
-        if !own || !entry.file_type().is_ok_and(|t| t.is_file()) {
+        if !is_own_file(&entry.file_name()) || !entry.file_type().is_ok_and(|t| t.is_file()) {
             return;
         }
+        records.push(entry.path());
     }
-    for own in [MANIFEST_TMP, MANIFEST] {
-        match fs::remove_file(repo.join(own)) {
+    for own in records {
+        match fs::remove_file(own) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return,
             _ => {}
         }
@@ -997,13 +1014,13 @@ fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
 }
 
 /// What a walk below a folder found.
-struct Walk {
+pub(super) struct Walk {
     /// Files, links and other entries with their metadata (None when it
     /// cannot be read), and the folders that are not walked: too deep, unreadable
     /// or a staging folder.
-    found: Vec<(PathBuf, Option<fs::Metadata>)>,
+    pub found: Vec<(PathBuf, Option<fs::Metadata>)>,
     /// False when something could not be read or lay too deep.
-    complete: bool,
+    pub complete: bool,
 }
 
 impl Default for Walk {
@@ -1016,7 +1033,7 @@ impl Default for Walk {
 }
 
 /// Walk `dir` at most `depth` folders down, never following a symlink.
-fn collect_leftovers(dir: &Path, depth: u32, walk: &mut Walk) {
+pub(super) fn collect_leftovers(dir: &Path, depth: u32, walk: &mut Walk) {
     let Ok(entries) = fs::read_dir(dir) else {
         walk.complete = false;
         walk.found
@@ -1049,7 +1066,7 @@ fn collect_leftovers(dir: &Path, depth: u32, walk: &mut Walk) {
 mod tests {
     use super::*;
     use crate::commands::models::test_dirs::{write_file, TempDir};
-    use crate::commands::models::{is_mlx_model_dir, LocalModel};
+    use crate::commands::models::{is_mlx_model_dir, LocalModel, MANIFEST, MANIFEST_TMP};
 
     /// A manifest listing `paths` in `repo` with the git blob id of what each
     /// holds now, as a download records it.
@@ -1059,6 +1076,7 @@ mod tests {
                 .iter()
                 .map(|p| (p.to_string(), git_blob_id(&repo.join(p)).unwrap()))
                 .collect(),
+            ..Manifest::default()
         }
     }
 
@@ -1120,40 +1138,6 @@ mod tests {
             .filter(|e| e.file_name().to_str().is_some_and(is_delete_staging))
             .map(|e| e.path())
             .collect()
-    }
-
-    /// Pinned to `git hash-object` on the same bytes.
-    #[test]
-    fn git_blob_ids_are_what_git_computes() {
-        let dir = TempDir::new("blob");
-        let file = dir.path().join("f");
-        for (content, id) in [
-            (&b""[..], "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"),
-            (b"hello\n", "ce013625030ba8dba906f756967f9e9ca394464a"),
-            (b"MIT\n", "a22a2da24d1ceeef3d0c2f1f4f68923f55b8d4cc"),
-        ] {
-            fs::write(&file, content).unwrap();
-            assert_eq!(git_blob_id(&file).as_deref(), Some(id));
-        }
-    }
-
-    /// Only a regular file of at most METADATA_MAX_BYTES is hashed; anything
-    /// else stays unproven.
-    #[test]
-    fn hashing_reads_only_small_regular_files() {
-        let dir = TempDir::new("cap");
-        let file = dir.path().join("f");
-        write_file(&file, METADATA_MAX_BYTES as usize);
-        assert!(git_blob_id(&file).is_some());
-        write_file(&file, METADATA_MAX_BYTES as usize + 1);
-        assert_eq!(git_blob_id(&file), None);
-        assert_eq!(git_blob_id(dir.path()), None);
-        #[cfg(unix)]
-        {
-            fs::write(dir.path().join("small"), b"MIT\n").unwrap();
-            std::os::unix::fs::symlink(dir.path().join("small"), dir.path().join("link")).unwrap();
-            assert_eq!(git_blob_id(&dir.path().join("link")), None);
-        }
     }
 
     /// A folder with a config.json and the user's notes is no MLX model. A
@@ -1676,12 +1660,13 @@ mod tests {
         );
     }
 
-    /// Both moves refuse a taken path and keep both files.
+    /// Every move refuses a taken path and keeps both files.
     #[test]
     fn a_move_never_replaces_a_file() {
         let dir = TempDir::new("noreplace");
         let (from, to) = (dir.path().join("from"), dir.path().join("to"));
-        let moves: [fn(&Path, &Path) -> io::Result<()>; 2] = [move_no_replace, move_by_link];
+        let moves: [fn(&Path, &Path) -> io::Result<()>; 4] =
+            [move_no_replace, move_by_link, move_checked, rename_if_free];
         for move_file in moves {
             fs::write(&from, b"from").unwrap();
             fs::write(&to, b"to").unwrap();
@@ -1696,6 +1681,22 @@ mod tests {
             assert_eq!(fs::read(&to).unwrap(), b"from");
             fs::remove_file(&to).unwrap();
         }
+    }
+
+    /// Windows takes 260 characters or more only in a verbatim path.
+    #[test]
+    fn a_long_path_moves_too() {
+        let dir = TempDir::new("long-move");
+        let deep = (0..6).fold(dir.path().to_path_buf(), |at, _| at.join("d".repeat(50)));
+        fs::create_dir_all(&deep).unwrap();
+        let (from, to) = (deep.join("from.part"), deep.join("to"));
+        assert!(to.as_os_str().len() > 260);
+        fs::write(&from, b"from").unwrap();
+        move_checked(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"from");
+        fs::write(&from, b"again").unwrap();
+        let error = move_no_replace(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
     }
 
     /// On a disk that ignores case, a partial download named in another case
@@ -2032,6 +2033,7 @@ mod tests {
                     .iter()
                     .map(|p| (p.to_string(), format!("oid-of-{p}")))
                     .collect(),
+                ..Manifest::default()
             }
         }
 

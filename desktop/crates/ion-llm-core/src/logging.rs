@@ -218,7 +218,6 @@ fn resolve_log_dir(
 pub enum Component {
     App,
     Server,
-    #[allow(dead_code, reason = "Reserved component in the FR-13 JSON schema")]
     Models,
     Presets,
     Settings,
