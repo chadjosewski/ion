@@ -380,7 +380,7 @@ P5-04 owns no shared contract. It uses a subset of one and owns these local shap
 | `tracing-appender` | 0.2.5 (crates.io) | MIT | Daily rotation; `Builder::build()` returns a `Result` (docs.rs) |
 | `cargo-deny` (CI tool, not shipped) | 0.20.2 (crates.io) | MIT OR Apache-2.0 | Licenses, advisories, bans and sources in one tool; scoped `unmaintained` and `unsound` |
 | `cargo-about` (release tool, not shipped) | 0.9.3 (crates.io) | MIT OR Apache-2.0 | Rust notices with full license texts, per target triple |
-| `vitest` (dev) | 5.1.0 (npm) | MIT | Peer range `vite ^6.4.0` matches the locked 6.4.2; needs Node 22.12 or later |
+| `vitest` (dev) | 3.2.7 locked (npm); 5.1.0 was proposed and not adopted | MIT | Accepts the locked Vite 6.4.2 and Node 18, 20 or 22 and later (C-1) |
 | GitHub CLI `gh` and first-party `actions/checkout`, `setup-node`, `upload-artifact`, `download-artifact`, pinned by SHA | Runner image versions | MIT [unverified for each action] | The guard and publish jobs need no third-party action |
 | `sha2` (Full) | 0.10.9, already in `Cargo.lock` as a transitive dependency [observed] | MIT OR Apache-2.0 [unverified] | Streaming SHA-256 for FR-23 |
 | `zip` crate (Full) | [unverified] | [unverified] | The support bundle; cargo-deny vets it |
