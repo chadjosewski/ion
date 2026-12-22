@@ -276,6 +276,16 @@ it("confirms a partial download's delete in the server panel, which no row selec
   expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", false]]);
 });
 
+it("calls a model whose update was interrupted a model, not a partial download", async () => {
+  const stuck: LocalModel = { ...partial, name: "owner__repo", path: "/m/owner__repo", incomplete: "update interrupted; ion could not undo it yet" };
+  vi.spyOn(api, "listAllModels").mockResolvedValue([...models, stuck]);
+  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  await render();
+  await rightClick(container.querySelector<HTMLElement>('[data-incomplete="/m/owner__repo"]')!);
+  await choose("Delete model…");
+  expect(notice()?.textContent).toMatch(/^Delete owner__repo from \/m\?/);
+});
+
 it("confirms a partial download's delete on the empty panel, with no model to start", async () => {
   vi.spyOn(api, "listAllModels").mockResolvedValue([partial]);
   store = { presets: [], default_id: null, last_used: null };
