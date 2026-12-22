@@ -295,7 +295,7 @@ impl CheckedDownload<'_> {
             Ok(state.path_change_lock.clone().lock_owned().await)
         })
         .await?;
-        let ion = state.server.lock().await.snapshot();
+        let ion = super::ManagedModels::of(&*state.server.lock().await);
         let root = state.data_root.clone();
         let cancel = Arc::clone(self.cancel);
         let dir = self.target.to_path_buf();

@@ -595,7 +595,7 @@ async fn a_set_whose_first_shard_stays_the_same_is_switched_too() {
     assert_eq!(tree(&home).len(), 4);
 }
 
-/// Make ion's own server one that runs `model`, or none.
+/// Make ion's own server one that loads `model` as its draft, or none.
 async fn serve_model(home: &Home, model: Option<&Path>) {
     let handle = model.map(|model| crate::state::ServerHandle {
         id: 1,
@@ -604,10 +604,11 @@ async fn serve_model(home: &Home, model: Option<&Path>) {
         #[cfg(target_os = "linux")]
         process_pin: None,
         config: serde_json::from_value(serde_json::json!({
-            "model_path": model, "host": "127.0.0.1", "port": 8080
+            "model_path": "/models/main.gguf", "host": "127.0.0.1", "port": 8080
         }))
         .unwrap(),
         launch: None,
+        model_files: vec!["/models/main.gguf".into(), model.into()],
         phase: crate::state::ServerPhase::Ready,
         stop_error: None,
         kill_tx: None,

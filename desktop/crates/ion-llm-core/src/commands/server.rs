@@ -612,6 +612,13 @@ pub async fn start_server(
     let launch = admitted.launch();
     logging::launch_arguments(Component::Server, None, &launch.record.args);
     let decision = admitted.decision().clone();
+    // From the final command, so later changes to Settings do not matter.
+    // The engine starts in ion's working folder.
+    let model_files = crate::commands::models::model_files::launched_files(
+        &resolved,
+        admitted.args(),
+        std::env::current_dir().ok().as_deref(),
+    );
     use crate::launch_policy::lifecycle::{self, StartError};
     let mut child = match lifecycle::start(&state.extensions, admitted).await {
         Ok(child) => child,
@@ -670,6 +677,7 @@ pub async fn start_server(
         process_pin,
         config: config.clone(),
         launch: Some(Arc::new(launch.record.clone())),
+        model_files,
         phase: ServerPhase::Starting,
         stop_error: None,
         kill_tx: Some(kill_tx),
@@ -3244,6 +3252,7 @@ mod tests {
                 process_pin: None,
                 config,
                 launch: Some(Arc::new(record)),
+                model_files: Vec::new(),
                 phase: ServerPhase::Ready,
                 stop_error: None,
                 kill_tx: Some(kill_tx),

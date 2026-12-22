@@ -644,7 +644,7 @@ fn key_option(word: &str) -> bool {
 
 /// `word` as llama.cpp reads an option's name: `_` counts as `-` in a word
 /// that starts with `--`, so `--api_key` is `--api-key`.
-fn as_read(word: &str) -> String {
+pub(crate) fn as_read(word: &str) -> String {
     if word.starts_with("--") {
         word.replace('_', "-")
     } else {

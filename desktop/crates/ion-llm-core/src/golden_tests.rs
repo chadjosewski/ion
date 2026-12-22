@@ -707,6 +707,7 @@ async fn a_stale_stop_while_another_server_runs_is_its_golden() {
             process_pin: None,
             config: config_plain(),
             launch: None,
+            model_files: Vec::new(),
             phase: ServerPhase::Ready,
             stop_error: None,
             kill_tx: Some(kill_tx),

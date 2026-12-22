@@ -53,6 +53,20 @@ All notable changes to ion are recorded here. The format follows
   between the confirmation and the delete, ion deletes nothing and asks to
   review the delete again. A file whose name ends in `.ion-llm-delete` is no
   longer replaced by a delete.
+- A model cannot be deleted while a running server uses it as a draft model or
+  as another extra file: a vision projector, extra shards, a LoRA adapter, a
+  control vector, or `mlx_lm.server`'s draft model or adapter. Before, ion knew
+  only the main model of its own server. That server's files are the ones it was
+  started with, through `LLAMA_ARG_*` variables too, also after Settings
+  change. For a server ion did not start, the check read no command line and so
+  never found its model, not even the main one; now it does, also for
+  `mlx_lm.server` started through its installed script. An MLX model folder is
+  protected while a server uses a weight at its top level. Presets, the
+  auto-start preset included, and Settings that name the model in their Extra
+  arguments are named before the delete.
+- Two sets of GGUF shards in one folder with the same base name but different
+  shard counts are two models: a server that uses one no longer blocks deleting
+  the other. A partial download of a set in use is now protected with it.
 - On Windows, a port in one of Windows' excluded port ranges is refused before
   the start, by Home's launch check, by Start and by the sign-in launcher,
   which logs why it stopped. The message gives the PowerShell command that
