@@ -58,11 +58,11 @@ All notable changes to ion are recorded here. The format follows
   index names exactly those files.
 - On Linux, ion's windows have the desktop's own title bar and buttons, which
   follow the desktop's settings; ion no longer adds minimize, maximize and close
-  buttons of its own. KDE draws them with the window decoration you chose. On
-  GNOME, GTK draws the buttons the desktop's button layout names: Ubuntu's
-  layout shows minimize, maximize and close, but GNOME's own default, as on
-  Fedora Workstation, shows only Close. To get minimize and maximize there,
-  turn them on under Titlebar Buttons in GNOME Tweaks, or set the
+  buttons of its own. KDE draws them with the window decoration you chose. Under
+  Wayland on GNOME, GTK draws the buttons the desktop's button layout names:
+  Ubuntu's layout shows minimize, maximize and close, but GNOME's own default,
+  as on Fedora Workstation, shows only Close. To get minimize and maximize
+  there, turn them on under Titlebar Buttons in GNOME Tweaks, or set the
   `org.gnome.desktop.wm.preferences` key `button-layout`, for example to
   `appmenu:minimize,maximize,close`. GTK's title bar also follows the system's
   light or dark style; the page inside the window stays dark.
