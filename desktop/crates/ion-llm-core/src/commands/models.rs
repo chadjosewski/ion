@@ -740,8 +740,8 @@ fn delete_plan_sync(root: &DataRoot, path: &str) -> IonResult<DeletePlan> {
 }
 
 /// What uses the model at `path` now, for the delete confirm to name: ion's
-/// server, any other server process started with it, presets, and the
-/// auto-start file. Empty when nothing does.
+/// server, any other server process started with it, presets, Settings, and
+/// the auto-start file. Empty when nothing does.
 pub async fn model_usage(state: AppState, path: String) -> IonResult<Vec<String>> {
     let ion = ManagedModels::of(&*state.server.lock().await);
     let root = state.data_root.clone();
@@ -770,6 +770,13 @@ fn model_usage_sync(root: &DataRoot, path: &str, ion: &ManagedModels) -> IonResu
         }
     }
 
+    // Every start gets these, though a preset's own option can replace one.
+    // Settings that cannot be read stop a start, which says so; not this.
+    let settings = crate::commands::settings::get_settings_sync(root).ok();
+    if extra_args_name(settings.and_then(|s| s.extra_args).as_deref(), target) {
+        uses.push("Settings' Extra arguments name it".to_string());
+    }
+
     let bound = crate::commands::settings::autostart_bound_preset_id(root)?;
     if autostart_references_model(bound.as_deref(), &store, target)
         || (bound.is_none()
@@ -794,15 +801,20 @@ fn autostart_references_model(
 }
 
 /// Whether a server started from `preset` loads the model at `target`, as
-/// its model or as a file its Extra arguments name. A relative path there is
-/// matched by name: the folder a later start runs in is not known.
+/// its model or as a file its Extra arguments name.
 fn preset_loads(preset: &crate::commands::presets::Preset, target: &Path) -> bool {
-    let extra = preset.extra_args.as_deref().unwrap_or_default();
-    let words = crate::engine::arguments::split_words(extra).unwrap_or_default();
     is_part_of(Path::new(&preset.model_path), target)
-        || loaded_files(&words, None)
-            .iter()
-            .any(|file| is_part_of(file, target))
+        || extra_args_name(preset.extra_args.as_deref(), target)
+}
+
+/// Whether the Extra arguments `extra` name a file of the model at `target`.
+/// A relative path there is matched by name: the folder a later start runs in
+/// is not known.
+fn extra_args_name(extra: Option<&str>, target: &Path) -> bool {
+    let words = crate::engine::arguments::split_words(extra.unwrap_or_default());
+    loaded_files(&words.unwrap_or_default(), None)
+        .iter()
+        .any(|file| is_part_of(file, target))
 }
 
 /// The server ion manages, in any phase but Stopped: its pid and the model
@@ -906,13 +918,50 @@ fn running_model_processes(ion_pid: Option<u32>) -> Vec<ModelProcess> {
 }
 
 fn is_server_process(name: &str, cmd: &[String]) -> bool {
+    let python = |program: &str| {
+        let program = file_name_of(program).to_ascii_lowercase();
+        program.starts_with("python")
+    };
     matches!(
         name.to_ascii_lowercase().as_str(),
         "llama-server" | "llama-server.exe" | "mlx_lm.server"
-    ) || cmd.iter().any(|word| word == "mlx_lm.server")
-        // mlx-lm 0.22.4 and later: `python -m mlx_lm server`.
-        || cmd.windows(3).any(|w| w[0] == "-m" && w[1] == "mlx_lm" && w[2] == "server")
+    ) || starts_mlx_server(cmd)
+        || ((python(name) || cmd.first().is_some_and(|program| python(program)))
+            && starts_mlx_server(python_script(cmd)))
+        // After any `-m`: a runner such as cProfile takes one of its own.
+        || (0..cmd.len()).any(|at| cmd[at] == "-m" && starts_mlx_server(&cmd[at + 1..]))
         || crate::process::is_mlx_bootstrap(cmd)
+}
+
+/// Whether `words` begin with MLX's server, as a script's path or a module:
+/// `mlx_lm.server`, or `mlx_lm server` of mlx-lm 0.22.4 and later.
+fn starts_mlx_server(words: &[String]) -> bool {
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    match file_name_of(program) {
+        "mlx_lm.server" => true,
+        "mlx_lm" => rest.first().is_some_and(|word| word == "server"),
+        _ => false,
+    }
+}
+
+/// The words of a Python command line from its script or module on: pip's
+/// scripts run as `<venv>/bin/python <venv>/bin/mlx_lm.server`, in a process
+/// that macOS names after the interpreter.
+fn python_script(cmd: &[String]) -> &[String] {
+    let mut at = 1;
+    while let Some(word) = cmd.get(at).filter(|word| word.starts_with('-')) {
+        // These take the next word as their value.
+        let value = matches!(word.as_str(), "-X" | "-W" | "--check-hash-based-pycs");
+        at += 1 + usize::from(value);
+    }
+    cmd.get(at..).unwrap_or_default()
+}
+
+fn file_name_of(word: &str) -> &str {
+    let name = Path::new(word).file_name();
+    name.and_then(|name| name.to_str()).unwrap_or_default()
 }
 
 /// The canonical models dir and `target` resolved below it. Folder symlinks on
@@ -3120,6 +3169,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn settings_that_name_a_file_are_reported_once_and_never_as_a_server() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("settings-files");
+        let models = TempDir::new("settings-files-models");
+        let path = |name: &str| models.path().join(name).to_string_lossy().into_owned();
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let settings = config.join("settings.json");
+        let extra = format!(
+            "-md '{0}' --lora '{0},{1}'",
+            path("draft.gguf"),
+            path("lora.gguf")
+        );
+        fs::write(
+            &settings,
+            serde_json::json!({ "extra_args": extra }).to_string(),
+        )
+        .unwrap();
+        let usage =
+            |name: &str| model_usage_sync(&root, &path(name), &ManagedModels::default()).unwrap();
+        for name in ["draft.gguf", "lora.gguf"] {
+            // Home's model list reads only "is running it" and "is serving it" as blockers.
+            assert_eq!(usage(name), ["Settings' Extra arguments name it"], "{name}");
+        }
+        assert!(usage("other.gguf").is_empty());
+        // Settings that cannot be read, or hold an open quote, fail no check.
+        fs::write(&settings, "{").unwrap();
+        assert!(usage("draft.gguf").is_empty());
+        fs::write(&settings, r#"{"extra_args":"-md 'open"}"#).unwrap();
+        assert!(usage("draft.gguf").is_empty());
+    }
+
+    #[test]
+    fn a_server_script_is_known_by_its_place_in_the_command() {
+        let server = |name: &str, cmd: &[&str]| {
+            let cmd: Vec<String> = cmd.iter().map(|word| word.to_string()).collect();
+            is_server_process(name, &cmd)
+        };
+        for cmd in [
+            &[
+                "/venv/bin/python",
+                "/venv/bin/mlx_lm.server",
+                "--model",
+                "x",
+            ][..],
+            &[
+                "/venv/bin/python",
+                "/venv/bin/mlx_lm",
+                "server",
+                "--model",
+                "x",
+            ],
+            &["python3", "-u", "-X", "dev", "/venv/bin/mlx_lm.server"],
+            &["python3", "-um", "mlx_lm.server"],
+            &["python3", "-m", "mlx_lm", "server"],
+            // A runner that loads the module into its own process.
+            &["python3", "-m", "cProfile", "-m", "mlx_lm.server"],
+            &["/venv/bin/mlx_lm.server", "--model", "x"],
+            &["/venv/bin/mlx_lm", "server", "--model", "x"],
+        ] {
+            assert!(server("Python", cmd), "{cmd:?}");
+        }
+        for (name, cmd) in [
+            ("vim", &["vim", "/venv/bin/mlx_lm.server"][..]),
+            ("grep", &["grep", "--model", "mlx_lm.server", "x"]),
+            ("grep", &["grep", "-r", "mlx_lm.server", "."]),
+            ("less", &["less", "mlx_lm", "server"]),
+            ("python3", &["python3", "edit.py", "mlx_lm.server"]),
+            (
+                "python3",
+                &["python3", "-m", "pip", "show", "mlx_lm.server"],
+            ),
+            ("python3", &["python3", "-X", "mlx_lm.server", "edit.py"]),
+            ("python3", &["python3", "/venv/bin/mlx_lm", "generate"]),
+            ("python3", &["python3", "/venv/bin/mlx_lm.generate"]),
+            ("python3", &["python3"]),
+            ("python3", &[]),
+        ] {
+            assert!(!server(name, cmd), "{cmd:?}");
+        }
+    }
+
     /// A real process: its command line and working folder are read from the
     /// operating system.
     #[test]
@@ -3128,19 +3259,25 @@ mod tests {
         let draft = root.path().join("draft.gguf");
         write_file(&draft, 1);
         write_file(&root.path().join("other.gguf"), 1);
-        // Neither shell runs the words after its first command, which waits
-        // for input; ion knows the process by them.
-        let mut cmd = if cfg!(windows) {
-            let mut cmd = std::process::Command::new("cmd");
+        // A shell under a server's name. It waits for input and never runs
+        // the words after its first command.
+        #[cfg(windows)]
+        let mut cmd = {
+            let server = root.path().join("llama-server.exe");
+            fs::copy(std::env::var_os("ComSpec").unwrap(), &server).unwrap();
+            let mut cmd = std::process::Command::new(server);
             cmd.args(["/d", "/k", "rem"]);
             cmd
-        } else {
+        };
+        #[cfg(unix)]
+        let mut cmd = {
+            use std::os::unix::process::CommandExt;
             let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.args(["-c", "read line"]);
+            cmd.arg0("mlx_lm.server").args(["-c", "read line"]);
             cmd
         };
         let mut child = cmd
-            .args(["mlx_lm.server", "--draft-model", "draft.gguf"])
+            .args(["--draft-model", "draft.gguf"])
             .current_dir(root.path())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())

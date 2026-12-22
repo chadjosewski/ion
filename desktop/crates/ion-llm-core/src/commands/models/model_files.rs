@@ -5,8 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::delete_plan::is_folder_weight;
 use super::{is_projector, model_file_name, split_shard};
-use crate::engine::launch::as_read;
+use crate::engine::launch::{as_read, EnvChange, Resolved};
 
 /// The model a file is part of. Files with one id are one model, and a
 /// delete of it removes them together.
@@ -45,25 +46,52 @@ pub(crate) fn model_id(path: &Path) -> ModelId {
     }
 }
 
-/// Whether two paths name one model: they have one `model_id`, links to
-/// their folders followed, or the files they link to do.
-fn same_model(a: &Path, b: &Path) -> bool {
-    let ids = |path: &Path| {
-        let named = match (path.parent().map(fs::canonicalize), path.file_name()) {
-            (Some(Ok(folder)), Some(name)) => folder.join(name),
-            _ => path.to_path_buf(),
-        };
-        let target = fs::canonicalize(path).unwrap_or_else(|_| named.clone());
-        [model_id(&named), model_id(&target)]
+/// `path` as named, links to its folder followed, and the file it leads to.
+fn places(path: &Path) -> [PathBuf; 2] {
+    let named = match (path.parent().map(fs::canonicalize), path.file_name()) {
+        (Some(Ok(folder)), Some(name)) => folder.join(name),
+        _ => path.to_path_buf(),
     };
-    let b = ids(b);
-    ids(a).iter().any(|id| b.contains(id))
+    let target = fs::canonicalize(path).unwrap_or_else(|_| named.clone());
+    [named, target]
 }
 
-/// Whether `file`, from `loaded_files` or a preset, is part of the model at
-/// `target`. A relative `file` is one whose folder is not known: it counts as
-/// part of any model of its name, in any case.
+/// Whether two paths name one model: they have one `model_id`, or the files
+/// they lead to do.
+fn same_model(a: &Path, b: &Path) -> bool {
+    let b = places(b).map(|path| model_id(&path));
+    places(a).iter().any(|path| b.contains(&model_id(path)))
+}
+
+/// Whether deleting the model folder `target` removes `file`, one of its
+/// top-level weights. A link to a folder loses only the link, so none of the
+/// folder's files is in its way.
+fn goes_with_folder(file: &Path, target: &Path) -> bool {
+    if !fs::symlink_metadata(target).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let Ok(folder) = fs::canonicalize(target) else {
+        return false;
+    };
+    let places = match file.file_name() {
+        Some(name) if !file.is_absolute() => vec![folder.join(name)],
+        _ => places(file).to_vec(),
+    };
+    places.iter().any(|path| {
+        path.parent() == Some(&folder)
+            && fs::symlink_metadata(path).is_ok_and(|meta| is_folder_weight(path, &meta))
+    })
+}
+
+/// Whether deleting the model at `target` takes `file`, from `loaded_files`
+/// or a preset: it is part of that model, or a weight in that model folder. A
+/// relative `file` is one whose folder is not known: it counts for every
+/// model, and every model folder, that has a file of its name. Upper and lower
+/// case are one, except in a folder on a disk that tells them apart.
 pub(crate) fn is_part_of(file: &Path, target: &Path) -> bool {
+    if goes_with_folder(file, target) {
+        return true;
+    }
     if file.is_absolute() {
         return same_model(file, target);
     }
@@ -85,20 +113,25 @@ enum Takes {
     Scaled,
 }
 
-/// The options that take a local weight file: llama-server's, with
+/// The options that take a local weight file, each with the environment
+/// variable llama-server also reads it from: llama-server's, with
 /// `--model-vocoder` of older builds, then those only `mlx_lm.server` has.
-const FILE_OPTIONS: [(&[&str], Takes); 11] = [
-    (&["-m", "--model"], Takes::One),
-    (&["--spec-draft-model", "-md", "--model-draft"], Takes::One),
-    (&["-mm", "--mmproj"], Takes::One),
-    (&["-mv", "--model-vocoder"], Takes::One),
-    (&["--ple", "--shard"], Takes::List),
-    (&["--lora"], Takes::List),
-    (&["--lora-scaled"], Takes::Scaled),
-    (&["--control-vector"], Takes::List),
-    (&["--control-vector-scaled"], Takes::Scaled),
-    (&["--draft-model"], Takes::One),
-    (&["--adapter-path"], Takes::One),
+const FILE_OPTIONS: [(&[&str], Takes, Option<&str>); 11] = [
+    (&["-m", "--model"], Takes::One, Some("LLAMA_ARG_MODEL")),
+    (
+        &["--spec-draft-model", "-md", "--model-draft"],
+        Takes::One,
+        Some("LLAMA_ARG_SPEC_DRAFT_MODEL"),
+    ),
+    (&["-mm", "--mmproj"], Takes::One, Some("LLAMA_ARG_MMPROJ")),
+    (&["-mv", "--model-vocoder"], Takes::One, None),
+    (&["--ple", "--shard"], Takes::List, Some("LLAMA_ARG_SHARD")),
+    (&["--lora"], Takes::List, None),
+    (&["--lora-scaled"], Takes::Scaled, None),
+    (&["--control-vector"], Takes::List, None),
+    (&["--control-vector-scaled"], Takes::Scaled, None),
+    (&["--draft-model"], Takes::One, None),
+    (&["--adapter-path"], Takes::One, None),
 ];
 
 /// The local model files a server's command line loads, each as an absolute
@@ -115,7 +148,7 @@ pub(crate) fn loaded_files(cmd: &[String], cwd: Option<&Path>) -> Vec<PathBuf> {
         let name = as_read(name);
         let Some(option) = FILE_OPTIONS
             .iter()
-            .position(|(names, _)| names.contains(&name.as_str()))
+            .position(|(names, ..)| names.contains(&name.as_str()))
         else {
             continue;
         };
@@ -160,11 +193,41 @@ pub(crate) fn loaded_files(cmd: &[String], cwd: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The local model files the launch ion resolved as `resolved`, with the
+/// final arguments `args`, loads. llama-server also takes some options from
+/// its environment, read before its arguments, so an argument replaces a
+/// single file named there and adds to a list. MLX reads none, and
+/// `Resolved::inherited` holds none for it.
+pub(crate) fn launched_files(
+    resolved: &Resolved,
+    args: Vec<String>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let value = |var: &str| {
+        let changed = resolved.env.iter().rev().find_map(|change| match change {
+            EnvChange::Set(name, value) if name == var => Some(Some(value)),
+            EnvChange::Remove(name) if name == var => Some(None),
+            _ => None,
+        });
+        let inherited = || resolved.inherited.iter().find(|(name, _)| name == var);
+        changed.unwrap_or_else(|| inherited().map(|(_, value)| value))
+    };
+    let mut words = Vec::new();
+    for (names, _, var) in FILE_OPTIONS {
+        if let Some(value) = var.and_then(value) {
+            words.extend([names[0].to_string(), value.clone()]);
+        }
+    }
+    words.extend(args);
+    loaded_files(&words, cwd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_dirs::{write_file, TempDir};
     use super::*;
-    use crate::engine::option_grammar::definition;
+    use crate::engine::launch::{inherited_env, test_resolved};
+    use crate::engine::option_grammar::{definition, OptionGrammar};
 
     /// The files a command line names, as given.
     fn named(cmd: &[&str]) -> Vec<String> {
@@ -257,6 +320,129 @@ mod tests {
             }
         }
         assert_eq!(read, 8);
+    }
+
+    /// The files a launch with `args` loads when ion's own environment holds
+    /// `vars` and the launch makes `changes` to it.
+    fn launched(vars: &[(&str, &str)], changes: Vec<EnvChange>, args: &[&str]) -> Vec<String> {
+        let mut resolved = test_resolved();
+        resolved.inherited = vars
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        resolved.env = changes;
+        let args = args.iter().map(|word| word.to_string()).collect();
+        launched_files(&resolved, args, None)
+            .iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_launch_loads_the_files_its_environment_names_unless_an_argument_replaces_them() {
+        let draft = ("LLAMA_ARG_SPEC_DRAFT_MODEL", "env.gguf");
+        assert_eq!(
+            launched(&[draft], vec![], &["--model", "a.gguf"]),
+            ["env.gguf", "a.gguf"]
+        );
+        assert_eq!(
+            launched(&[draft], vec![], &["--model", "a.gguf", "-md", "arg.gguf"]),
+            ["a.gguf", "arg.gguf"]
+        );
+        // A list adds up.
+        assert_eq!(
+            launched(&[("LLAMA_ARG_SHARD", "a,b")], vec![], &["--shard", "c"]),
+            ["a", "b", "c"]
+        );
+        // The engine's own environment counts: what ion sets or removes.
+        let (name, set) = (draft.0.to_string(), "set.gguf".to_string());
+        assert_eq!(
+            launched(&[draft], vec![EnvChange::Set(name.clone(), set)], &[]),
+            ["set.gguf"]
+        );
+        assert_eq!(
+            launched(&[draft], vec![EnvChange::Remove(name)], &[]),
+            [""; 0]
+        );
+        // MLX reads none of these variables.
+        assert!(inherited_env("mlx", [(draft.0.into(), draft.1.into())]).is_empty());
+    }
+
+    #[test]
+    fn every_variable_the_engines_help_gives_a_file_option_is_read() {
+        let help = include_str!("../../engine/fixtures/llama-server-help-master.txt");
+        let grammar = OptionGrammar::from_help(help).unwrap();
+        let mut read = Vec::new();
+        for (names, ..) in FILE_OPTIONS {
+            let env = names
+                .iter()
+                .find_map(|name| grammar.lookup(name)?.env.clone());
+            if let Some(env) = env {
+                assert_eq!(
+                    launched(&[(&env, "x.gguf")], vec![], &[]),
+                    ["x.gguf"],
+                    "{env}"
+                );
+                read.push(env);
+            }
+        }
+        assert_eq!(
+            read,
+            [
+                "LLAMA_ARG_MODEL",
+                "LLAMA_ARG_SPEC_DRAFT_MODEL",
+                "LLAMA_ARG_MMPROJ",
+                "LLAMA_ARG_SHARD"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_is_in_use_through_the_weights_its_delete_removes() {
+        let root = TempDir::new("folder-weights");
+        let folder = root.path().join("m");
+        for file in [
+            "config.json",
+            "gemma.gguf",
+            "sub/gemma.gguf",
+            "sub/deep.gguf",
+        ] {
+            write_file(&folder.join(file), 1);
+        }
+        write_file(&root.path().join("gemma.gguf"), 1);
+        assert!(is_part_of(&folder.join("gemma.gguf"), &folder));
+        assert!(is_part_of(&folder.join("sub/../gemma.gguf"), &folder));
+        assert!(!is_part_of(&folder.join("sub/gemma.gguf"), &folder));
+        assert!(!is_part_of(&folder.join("config.json"), &folder));
+        assert!(!is_part_of(&folder.join("gone.gguf"), &folder));
+        assert!(!is_part_of(&root.path().join("gemma.gguf"), &folder));
+        // The server's folder is not known: the name decides, as for a file.
+        assert!(is_part_of(Path::new("x/gemma.gguf"), &folder));
+        assert!(!is_part_of(Path::new("deep.gguf"), &folder));
+    }
+
+    /// Deleting a link to a model folder removes only the link, so a weight
+    /// loaded from the folder is not in the way; the folder itself, loaded as
+    /// a model, still is.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_is_not_in_use_through_the_folders_weights() {
+        let root = TempDir::new("folder-link");
+        let (folder, link) = (root.path().join("real"), root.path().join("link"));
+        write_file(&folder.join("gemma.gguf"), 1);
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        for file in [folder.join("gemma.gguf"), link.join("gemma.gguf")] {
+            assert!(!is_part_of(&file, &link));
+            assert!(is_part_of(&file, &folder));
+        }
+        assert!(!is_part_of(Path::new("gemma.gguf"), &link));
+        assert!(is_part_of(&folder, &link));
+        // A link in the folder goes with it; the file it points to does not.
+        let outside = root.path().join("outside.gguf");
+        write_file(&outside, 1);
+        std::os::unix::fs::symlink(&outside, folder.join("in.gguf")).unwrap();
+        assert!(is_part_of(&folder.join("in.gguf"), &folder));
+        assert!(!is_part_of(&outside, &folder));
     }
 
     #[test]

@@ -550,6 +550,11 @@ mod scenario {
         // of these; this process has already taken the scenario branch.
         let env = [
             ("ION_DENY_KNOWN_FOLDERS", PathBuf::from("1")),
+            // An engine option the running server takes from its environment.
+            (
+                "LLAMA_ARG_MMPROJ",
+                root.join("models").join("projector.gguf"),
+            ),
             ("ION_LIFECYCLE_PARENT", PathBuf::from("1")),
             ("ION_LIFECYCLE_ENGINE", PathBuf::from("1")),
             (ROOT_VAR, root.path.clone()),
@@ -669,14 +674,16 @@ mod scenario {
             .iter()
             .any(|e| matches!(e, IonEvent::ServerReady(_)));
         // The running server keeps the draft it was started with, whatever
-        // Settings name now.
+        // Settings name now, and the projector its environment names.
         let settings_changed = write_settings("");
-        let draft_delete = runtime.block_on(delete_model(
-            state.clone(),
-            draft.to_string_lossy().into_owned(),
-            String::new(),
-            false,
-        ));
+        let deletes = [draft, root.join("models").join("projector.gguf")].map(|path| {
+            runtime.block_on(delete_model(
+                state.clone(),
+                path.to_string_lossy().into_owned(),
+                String::new(),
+                false,
+            ))
+        });
         // Stop in every case, so no engine outlives the scenario.
         let stopped = runtime.block_on(stop_server(state.clone(), sink.clone(), None));
         let exited = recorder.wait_for(EXIT_LIMIT, |e| matches!(e, IonEvent::ServerExited(_)));
@@ -695,14 +702,16 @@ mod scenario {
             ready_after.as_secs_f64()
         );
         settings_changed?;
-        match draft_delete {
-            Err(error) if error.to_string().contains("ion's server is running it") => {
-                println!("lifecycle: deleting the running server's draft model is refused: {error}")
-            }
-            other => {
-                return Err(format!(
-                    "expected the delete of the running server's draft model to be refused, got {other:?}"
-                ))
+        for (what, delete) in ["draft model", "projector"].into_iter().zip(deletes) {
+            match delete {
+                Err(error) if error.to_string().contains("ion's server is running it") => {
+                    println!("lifecycle: deleting the running server's {what} is refused: {error}")
+                }
+                other => {
+                    return Err(format!(
+                        "expected the delete of the running server's {what} to be refused, got {other:?}"
+                    ))
+                }
             }
         }
         stopped.map_err(|e| format!("stop_server failed: {e}"))?;

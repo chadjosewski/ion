@@ -409,6 +409,16 @@ fn git_blob_id(path: &Path) -> Option<String> {
     Some(hex(&hash.finalize()))
 }
 
+/// Whether the delete of an MLX model folder removes the entry `path` at its
+/// top level, whose own metadata (links not followed) is `meta`: a weight or
+/// a partial download of one.
+pub(super) fn is_folder_weight(path: &Path, meta: &fs::Metadata) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(is_weight)
+        && (meta.is_file() || meta.is_symlink())
+        && !links_to_folder(path, meta.file_type())
+}
+
 /// An MLX model folder: its top-level weights and their partial downloads go,
 /// the metadata in MLX_METADATA (at most METADATA_MAX_BYTES) is offered, and
 /// everything else, every subfolder's content included, stays.
@@ -430,10 +440,7 @@ fn plan_folder(
             for (path, meta) in &walk.found {
                 add(Section::Keep, path, meta.as_ref());
             }
-        } else if name.is_some_and(is_weight)
-            && (meta.is_file() || meta.is_symlink())
-            && !links_to_folder(&path, meta.file_type())
-        {
+        } else if is_folder_weight(&path, &meta) {
             if is_downloading(&path) {
                 return Err(IonError::conflict(format!(
                     "{} is still downloading. Let the download finish, then delete the model.",

@@ -610,8 +610,9 @@ pub async fn start_server(
     let decision = admitted.decision().clone();
     // From the final command, so later changes to Settings do not matter.
     // The engine starts in ion's working folder.
-    let model_files = crate::commands::models::model_files::loaded_files(
-        &admitted.args(),
+    let model_files = crate::commands::models::model_files::launched_files(
+        &resolved,
+        admitted.args(),
         std::env::current_dir().ok().as_deref(),
     );
     use crate::launch_policy::lifecycle::{self, StartError};
