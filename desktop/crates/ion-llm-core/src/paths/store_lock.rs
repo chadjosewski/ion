@@ -4,9 +4,13 @@
 //! two processes on one data folder never lose a write. The files sit beside
 //! paths.json, not beside a relocated store: resolving the store is part of
 //! the read-modify-write, and a path change must not move the lock.
+//! `models.lock` is held the same way while a downloaded model version
+//! replaces the installed one, or such a switch is recovered; here it is on a
+//! local disk even when the models folder is not.
 //!
 //! Order: the in-process STORAGE mutex, then `settings.lock`, then
-//! `presets.lock`. Only a path change holds both. The files are never
+//! `presets.lock`. Only a path change holds both, and nothing holds
+//! `models.lock` together with another. The files are never
 //! deleted; a lock ends when its guard drops or its process exits.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -25,6 +29,7 @@ const POLL: Duration = Duration::from_millis(5);
 pub(crate) enum Store {
     Settings,
     Presets,
+    Models,
 }
 
 impl Store {
@@ -32,6 +37,7 @@ impl Store {
         match self {
             Self::Settings => "settings.lock",
             Self::Presets => "presets.lock",
+            Self::Models => "models.lock",
         }
     }
 
@@ -39,6 +45,7 @@ impl Store {
         match self {
             Self::Settings => "settings",
             Self::Presets => "presets",
+            Self::Models => "models",
         }
     }
 }

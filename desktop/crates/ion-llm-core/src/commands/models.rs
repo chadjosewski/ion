@@ -22,6 +22,9 @@ use delete_plan::delete_listed_model;
 pub(crate) use delete_plan::is_delete_staging;
 pub use delete_plan::{DeletePlan, PlanFile, PlanKind};
 
+#[allow(dead_code)] // downloads use it from the next change on
+mod switch;
+
 // ========================================================================
 // Types
 // ========================================================================
@@ -190,40 +193,81 @@ const MANIFEST_TMP: &str = ".ion-llm-download.json.tmp";
 /// repo path (`<path>.part` while it is still downloading), with the repo
 /// oid of the content written there. A delete tidies exactly these files,
 /// and a `.part` is continued only while the repo still has its content.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Manifest {
     files: BTreeMap<String, String>,
+    /// The commit of the last finished download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
+    /// By the keys of `files`: how the file looked when ion last wrote or
+    /// hashed it and it held the recorded content.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checked: BTreeMap<String, Stamp>,
+}
+
+/// A file's size and time of last change.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Stamp {
+    size: u64,
+    modified_ns: u64,
+}
+
+impl Stamp {
+    #[allow(dead_code)] // as for `switch`
+    fn new(meta: &fs::Metadata) -> Self {
+        let modified = meta.modified().ok();
+        let age = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        Self {
+            size: meta.len(),
+            modified_ns: age.map_or(0, |age| age.as_nanos() as u64),
+        }
+    }
+
+    #[allow(dead_code)] // as for `switch`
+    /// Same size and time. exFAT rounds times to two seconds.
+    fn holds(&self, now: &Self) -> bool {
+        self.size == now.size && self.modified_ns.abs_diff(now.modified_ns) < 2_000_000_000
+    }
+}
+
+/// What `Manifest::load` found in a folder.
+#[derive(Debug, PartialEq)]
+enum Loaded {
+    Missing,
+    /// Not a manifest; nothing it says counts, and the next save replaces it.
+    Damaged(String),
+    Found(Manifest),
 }
 
 impl Manifest {
-    /// None when `dir` has no manifest; an error when it cannot be read.
-    fn load(dir: &Path) -> IonResult<Option<Self>> {
+    /// An error when the manifest is there but cannot be read.
+    fn load(dir: &Path) -> IonResult<Loaded> {
         let path = dir.join(MANIFEST);
-        match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| {
-                IonError::internal(format!(
-                    "The manifest {} is unreadable: {e}. Retry the download to rebuild it.",
-                    path.display()
-                ))
+        match fs::read(&path) {
+            Ok(bytes) => Ok(match serde_json::from_slice(&bytes) {
+                Ok(manifest) => Loaded::Found(manifest),
+                Err(e) => Loaded::Damaged(e.to_string()),
             }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Loaded::Missing),
             Err(e) => Err(IonError::io(&path, e)),
         }
     }
 
-    /// Written to MANIFEST_TMP first and renamed, so it is never half there.
     fn save(&self, dir: &Path) -> IonResult<()> {
+        self.save_on(&mut switch::RealDisk, dir)
+    }
+
+    fn save_on(&self, disk: &mut dyn switch::Disk, dir: &Path) -> IonResult<()> {
         let path = dir.join(MANIFEST);
-        let temporary = dir.join(MANIFEST_TMP);
-        let json = serde_json::to_string_pretty(self).map_err(|_| {
+        let json = serde_json::to_vec_pretty(self).map_err(|_| {
             IonError::internal(format!(
                 "Cannot encode the download manifest {}. Retry the download.",
                 path.display()
             ))
         })?;
-        fs::write(&temporary, json).map_err(|e| IonError::io(&temporary, e))?;
-        fs::rename(&temporary, &path).map_err(|e| IonError::io(&path, e))?;
-        Ok(())
+        disk.write_synced(&path, &json)
+            .and_then(|()| disk.sync_dir(dir))
+            .map_err(|e| IonError::io(&path, e))
     }
 
     /// Record what `key` (a repo path, or its `.part`) holds; saved at once.
@@ -239,6 +283,11 @@ impl Manifest {
 /// Manifest key of the partial download of `repo_path`.
 fn part_key(repo_path: &str) -> String {
     format!("{repo_path}.part")
+}
+
+/// The path `key` is the partial download of, if it is one.
+fn part_of(key: &str) -> Option<&str> {
+    key.strip_suffix(".part")
 }
 
 /// `.part` files downloads are writing now, by canonical folder and name.
@@ -709,6 +758,7 @@ fn delete_model_sync(
     }
     refuse_serving_model(path, ion, &running_model_processes(ion.pid))?;
     let dir = models_dir(root)?;
+    switch::settle_all_locked(root, &dir);
     let listed = ActiveEngine::discover_all(&dir)?;
     delete_listed_model(&dir, path, &listed, plan_id, include_optional)
 }
@@ -733,6 +783,7 @@ fn delete_plan_sync(root: &DataRoot, path: &str) -> IonResult<DeletePlan> {
         .lock()
         .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
     let dir = models_dir(root)?;
+    switch::settle_all_locked(root, &dir);
     let listed = ActiveEngine::discover_all(&dir)?;
     delete_plan::plan(&dir, path, &listed).map(|planned| planned.plan)
 }
@@ -1297,7 +1348,7 @@ async fn do_download(
     let mut files = Vec::with_capacity(selected.len());
     for entry in selected {
         // ion's own file names in the folder; no model repo has them.
-        if checked && (entry.path == MANIFEST || entry.path == MANIFEST_TMP) {
+        if checked && switch::is_own_file(entry.path.as_ref()) {
             continue;
         }
         let local = local_path_for(&target, &entry.path).ok_or_else(|| {
@@ -1314,7 +1365,10 @@ async fn do_download(
     // 3. Plan every engine's writes before creating any download targets.
     let manifest = if checked {
         // Unreadable, it is replaced; without its records no .part resumes.
-        Some(Manifest::load(&target).ok().flatten().unwrap_or_default())
+        Some(match Manifest::load(&target) {
+            Ok(Loaded::Found(manifest)) => manifest,
+            _ => Manifest::default(),
+        })
     } else {
         None
     };
@@ -2696,16 +2750,27 @@ mod tests {
     #[test]
     fn manifest_round_trips_and_says_when_it_is_missing_or_bad() {
         let dir = TempDir::new("manifest");
-        assert_eq!(Manifest::load(dir.path()).unwrap(), None);
+        assert_eq!(Manifest::load(dir.path()).unwrap(), Loaded::Missing);
         let mut m = Manifest::default();
         m.record(dir.path(), "README.md".into(), "a1").unwrap();
         m.record(dir.path(), part_key("Q4_K_M/x.gguf"), "b2")
             .unwrap();
-        let loaded = Manifest::load(dir.path()).unwrap().unwrap();
-        assert_eq!(loaded, m);
-        assert_eq!(loaded.files["Q4_K_M/x.gguf.part"], "b2");
+        assert_eq!(m.files["Q4_K_M/x.gguf.part"], "b2");
+        assert_eq!(Manifest::load(dir.path()).unwrap(), Loaded::Found(m));
         assert!(!dir.path().join(MANIFEST_TMP).exists());
-        fs::write(dir.path().join(MANIFEST), "{not json").unwrap();
+        // As 0.2.0 wrote it.
+        fs::write(dir.path().join(MANIFEST), r#"{"files":{"a":"1"}}"#).unwrap();
+        let Loaded::Found(old) = Manifest::load(dir.path()).unwrap() else {
+            panic!("an older manifest was not read");
+        };
+        assert_eq!((old.files["a"].as_str(), old.checked.len()), ("1", 0));
+        for bad in [&b"{not json"[..], b"{\"files\":{\"\xff\":\"1\"}}"] {
+            fs::write(dir.path().join(MANIFEST), bad).unwrap();
+            let loaded = Manifest::load(dir.path()).unwrap();
+            assert!(matches!(loaded, Loaded::Damaged(_)), "{loaded:?}");
+        }
+        fs::remove_file(dir.path().join(MANIFEST)).unwrap();
+        fs::create_dir(dir.path().join(MANIFEST)).unwrap();
         assert!(Manifest::load(dir.path()).is_err());
     }
 

@@ -21,7 +21,7 @@ itself) resets the dividers to their defaults and touches nothing else.
 
 | What | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock` | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_CONFIG_HOME/com.ion-llm.app/` (default `~/.config/com.ion-llm.app/`) | `%APPDATA%\com.ion-llm.app\` |
+| `paths.json`, `settings.json`, `presets.json`, `settings.lock`, `presets.lock`, `models.lock` | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_CONFIG_HOME/com.ion-llm.app/` (default `~/.config/com.ion-llm.app/`) | `%APPDATA%\com.ion-llm.app\` |
 | Autostart record and local data | `~/Library/Application Support/com.ion-llm.app/` | `$XDG_DATA_HOME/com.ion-llm.app/` (default `~/.local/share/com.ion-llm.app/`) | `%LOCALAPPDATA%\com.ion-llm.app\` (`autostart.json`, `autostart-task.xml`) |
 | ion's log, `ion-llm.<date>.jsonl`, one per UTC day, 14 kept | `~/Library/Logs/com.ion-llm.app/` | `$XDG_STATE_HOME/com.ion-llm.app/logs/` (default `~/.local/state/com.ion-llm.app/logs/`) | `%LOCALAPPDATA%\com.ion-llm.app\logs\`, beside `autostart.log` |
 | Engine API key | none: MLX has no key and stays on loopback | `$XDG_DATA_HOME/com.ion-llm.app/engine.key` (default `~/.local/share`), created and passed by ion | `%LOCALAPPDATA%\com.ion-llm.app\engine.key`, created and passed by ion |
