@@ -995,15 +995,27 @@ pub async fn download_model(
     let quant = quant
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
-    let result = do_download(
-        &*sink,
-        &state.data_root,
-        &repo_id,
-        quant.as_deref(),
-        confirm_all.unwrap_or(false),
-        request_id.as_deref(),
-        &download.cancel,
-    )
+    let result = async {
+        let token = tokio::task::spawn_blocking(crate::hf_auth::resolve_token)
+            .await
+            .map_err(|_| IonError::internal("The Hugging Face credential read stopped. Restart ion and check the token in Settings.".into()))??;
+        let env = Env {
+            state: &state,
+            hub: HUGGING_FACE,
+            token,
+            whole_folder: ActiveEngine::KIND == "mlx",
+        };
+        do_download(
+            &env,
+            &*sink,
+            &repo_id,
+            quant.as_deref(),
+            confirm_all.unwrap_or(false),
+            request_id.as_deref(),
+            &download.cancel,
+        )
+        .await
+    }
     .await;
     if let Err(IonError::Cancelled) = result {
         sink.emit(IonEvent::DownloadCancelled(download_cancelled_payload(
@@ -1176,6 +1188,29 @@ impl Progress<'_> {
     }
 }
 
+const HUGGING_FACE: &str = "https://huggingface.co";
+
+/// What a download works with besides its request.
+struct Env<'a> {
+    state: &'a AppState,
+    /// The Hugging Face origin, without a trailing slash.
+    hub: &'a str,
+    token: Option<String>,
+    /// The download is the model folder itself (MLX), not files chosen from
+    /// the repo (llama.cpp).
+    whole_folder: bool,
+}
+
+/// A client for Hugging Face. A test's stub server is never behind a proxy.
+fn hf_client() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    if cfg!(test) {
+        builder.no_proxy()
+    } else {
+        builder
+    }
+}
+
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
 /// files tagged with that quant (plus small metadata files) are fetched.
 ///
@@ -1187,8 +1222,8 @@ impl Progress<'_> {
 /// (`fetch_direct`). Both engines require known write sizes and verified
 /// destination capacity before creating a download folder or file.
 async fn do_download(
+    env: &Env<'_>,
     sink: &dyn EventSink,
-    root: &DataRoot,
     repo_id: &str,
     quant: Option<&str>,
     confirm_all: bool,
@@ -1196,8 +1231,8 @@ async fn do_download(
     cancel: &AtomicBool,
 ) -> IonResult<DownloadOutcome> {
     check_cancel(cancel)?;
-    let checked = ActiveEngine::KIND == "llamacpp";
-    let root = root.clone();
+    let checked = !env.whole_folder;
+    let root = env.state.data_root.clone();
     let models = tokio::task::spawn_blocking(move || models_dir(&root))
         .await
         .map_err(|_| {
@@ -1212,13 +1247,10 @@ async fn do_download(
         models.join(repo_id.replace('/', "__"))
     };
 
-    let token = tokio::task::spawn_blocking(crate::hf_auth::resolve_token)
-        .await
-        .map_err(|_| IonError::internal("The Hugging Face credential read stopped. Restart ion and check the token in Settings.".into()))??;
-    let token = token.as_deref();
+    let token = env.token.as_deref();
 
     // Build reqwest client with a long timeout for the API calls.
-    let client = reqwest::Client::builder()
+    let client = hf_client()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| {
@@ -1230,12 +1262,14 @@ async fn do_download(
 
     // 1. The commit to fetch from, and its file tree
     let revision = if checked {
-        cancellable_network(cancel, main_commit(&client, token, repo_id)).await?
+        cancellable_network(cancel, main_commit(&client, env.hub, token, repo_id)).await?
     } else {
         "main".to_string()
     };
-    let tree_url =
-        format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}?recursive=true");
+    let tree_url = format!(
+        "{}/api/models/{repo_id}/tree/{revision}?recursive=true",
+        env.hub
+    );
     let tree: Vec<HfTreeEntry> = cancellable_network(cancel, async {
         hf_api_get(&client, token, &tree_url, repo_id, "tree listing")
             .await?
@@ -1321,7 +1355,7 @@ async fn do_download(
 
     // Use a separate client for the streaming downloads with no timeout
     // (individual files can be tens of GB).
-    let stream_client = reqwest::Client::builder().build().map_err(|_| {
+    let stream_client = hf_client().build().map_err(|_| {
         IonError::internal(
             "Could not initialize the Hugging Face download client. Restart ion and retry.".into(),
         )
@@ -1339,7 +1373,7 @@ async fn do_download(
         let mut download = CheckedDownload {
             client: &stream_client,
             token,
-            base_url: format!("https://huggingface.co/{repo_id}/resolve/{revision}/"),
+            base_url: format!("{}/{repo_id}/resolve/{revision}/", env.hub),
             target: &target,
             manifest,
             cancel,
@@ -1353,6 +1387,7 @@ async fn do_download(
             check_cancel(cancel)?;
             fetch_direct(
                 &stream_client,
+                env.hub,
                 token,
                 repo_id,
                 file,
@@ -1433,10 +1468,11 @@ async fn hf_api_get(
 /// that was replaced under the same name.
 async fn main_commit(
     client: &reqwest::Client,
+    hub: &str,
     token: Option<&str>,
     repo_id: &str,
 ) -> IonResult<String> {
-    let url = format!("https://huggingface.co/api/models/{repo_id}/revision/main?expand%5B%5D=sha");
+    let url = format!("{hub}/api/models/{repo_id}/revision/main?expand%5B%5D=sha");
     let info: serde_json::Value = hf_api_get(client, token, &url, repo_id, "revision lookup")
         .await?
         .json()
@@ -1760,6 +1796,7 @@ async fn whole_file(
 #[allow(clippy::too_many_arguments)]
 async fn fetch_direct(
     client: &reqwest::Client,
+    hub: &str,
     token: Option<&str>,
     repo_id: &str,
     file: &PlannedFile<'_>,
@@ -1783,10 +1820,7 @@ async fn fetch_direct(
         return Ok(());
     }
 
-    let url = format!(
-        "https://huggingface.co/{repo_id}/resolve/main/{}",
-        file.repo_path
-    );
+    let url = format!("{hub}/{repo_id}/resolve/main/{}", file.repo_path);
     let resp = cancellable_network(cancel, async {
         let resp = request_from(client, &url, token, 0).await?;
         whole_file(client, &url, resp, file.repo_path, token).await
@@ -2207,7 +2241,14 @@ pub(crate) mod test_dirs {
 }
 
 #[cfg(test)]
+mod download_tests;
+#[cfg(test)]
+#[allow(dead_code)] // the faults serve the tests of the next changes
+mod stub_hub;
+
+#[cfg(test)]
 mod tests {
+    use super::stub_hub::{header_value, reply, request_path, serve_requests};
     use super::test_dirs::{write_file, TempDir};
     use super::*;
 
@@ -2689,60 +2730,6 @@ mod tests {
     /// `respond(its Range header)`.
     async fn serve(respond: impl Fn(Option<&str>) -> String + Send + Sync + 'static) -> String {
         serve_requests(move |head| Some(respond(header_value(head, "range")))).await
-    }
-
-    /// An HTTP server whose answer to each request is `respond(its head)`,
-    /// sent on its own connection; None holds the connection unanswered.
-    async fn serve_requests(
-        respond: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
-    ) -> String {
-        use tokio::io::AsyncReadExt;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/file", listener.local_addr().unwrap());
-        let respond = Arc::new(respond);
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let respond = Arc::clone(&respond);
-                tokio::spawn(async move {
-                    let mut head = Vec::new();
-                    let mut buf = [0u8; 1024];
-                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                        match sock.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => head.extend_from_slice(&buf[..n]),
-                        }
-                    }
-                    match respond(&String::from_utf8_lossy(&head)) {
-                        Some(answer) => {
-                            let _ = sock.write_all(answer.as_bytes()).await;
-                            let _ = sock.shutdown().await;
-                        }
-                        None => tokio::time::sleep(Duration::from_secs(30)).await,
-                    }
-                });
-            }
-        });
-        url
-    }
-
-    /// The value of header `name` in a request head.
-    fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
-        head.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    }
-
-    /// The path in a request head's first line.
-    fn request_path(head: &str) -> &str {
-        head.split(' ').nth(1).unwrap_or_default()
-    }
-
-    fn reply(status: &str, headers: &str, body: &str) -> String {
-        format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
-            body.len()
-        )
     }
 
     async fn capture_request(status: &'static str) -> (String, tokio::task::JoinHandle<String>) {
