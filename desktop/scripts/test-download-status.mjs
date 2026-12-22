@@ -82,7 +82,7 @@ const page = renderToStaticMarkup(createElement(ModelList, { rows: [], queue, ch
   topView: null, runningRowId: null, switching: false, incomplete: [], totalBytes: 0, onSelect() {}, onChanged() {} }));
 assert.doesNotMatch(page, /Download a new model/, "the download form is closed");
 assert.match(page, />\+ Download</, "the list offers to open the form");
-assert.match(page, /Downloading model files…/);
+assert.match(page, /Downloading and checking model files…/);
 assert.match(page, /File 1 of 2/);
 assert.match(page, /5\.0 GB \/ 10\.0 GB \(50%\)/);
 assert.match(page, /Cancel download/);

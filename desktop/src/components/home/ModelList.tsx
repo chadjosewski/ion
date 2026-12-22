@@ -537,8 +537,8 @@ export function ModelListView(props: ModelListViewProps): JSX.Element {
               <span title={m.name} className="min-w-0 truncate font-semibold text-zinc-200">{m.name}</span>
               <span className={`${CHIP} border-orange-500/30 bg-orange-500/10 uppercase tracking-wider text-orange-400`}>Incomplete</span>
               <FullText className="flex-1 text-[11px] text-orange-400/80" text={m.downloading
-                ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be loaded or deleted once the download has finished.`
-                : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Cannot be loaded until its download is finished: download it again to resume, or delete it.`} />
+                ? `${formatBytes(m.size_bytes)} so far · ${m.incomplete}. It can be deleted once the download has ended.`
+                : `${formatBytes(m.size_bytes)} · ${m.incomplete}. Download it again to finish, or delete it.`} />
               <RowMenu items={partialMenuItems(m, () => onDelete(key), deleteWait, downloadActive)} label={`Actions for ${m.name}`} shown={false} open={openAt(key)} onClose={() => onMenu(null)} />
             </div>
           );
