@@ -485,11 +485,16 @@ fn only_an_installed_job_for_a_deleted_preset_is_bound() {
 #[test]
 fn a_re_bind_is_checked_before_the_scheduler_is_reached() {
     let (_dir, root) = crate::paths::root_tests::temp_root("removal-rebind-check");
-    let state = AppState::with_data_root(crate::Extensions::none(), root);
     let mut remote = preset("b");
     remote.host = "0.0.0.0".into();
-    let error = block_on(check_rebind(&state, &remote)).unwrap_err();
+    let error = check_rebind(&root, &remote, |_| panic!("asked launch policy")).unwrap_err();
     assert!(error.detail().contains("no confirmation for this host"));
+    let refusal = || Decision::refuse("The model is not allowed.").blocking_save();
+    let error = check_rebind(&root, &preset("b"), |_| Ok(Some(refusal()))).unwrap_err();
+    assert!(error
+        .detail()
+        .contains("launch policy refuses it: The model is not allowed."));
+    check_rebind(&root, &preset("b"), |_| Ok(None)).unwrap();
 }
 
 #[test]

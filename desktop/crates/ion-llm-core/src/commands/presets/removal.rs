@@ -8,8 +8,11 @@ use std::future::Future;
 use serde::{Deserialize, Serialize};
 
 use super::{Preset, PresetStore};
+use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, AutostartStatus};
 use crate::error::ErrorCode;
+use crate::launch_policy::Decision;
+use crate::paths::DataRoot;
 use crate::state::AppState;
 use crate::{IonError, IonResult};
 
@@ -267,19 +270,15 @@ where
 }
 
 /// The checks a re-bind passes before the scheduler is reached: the saved
-/// network confirmation, the options, and launch policy.
-async fn check_rebind(state: &AppState, preset: &Preset) -> IonResult<()> {
-    let handle = tokio::runtime::Handle::current();
-    let ext = state.extensions.clone();
-    let root = state.data_root.clone();
-    let preset = preset.clone();
-    let refusal = blocking(move || {
-        let config = preset.server_config();
-        crate::net::validate_preset_for_autostart(&root, &preset, &config)?;
-        crate::commands::server::save_gate(&handle, &ext, &root, &config)
-    })
-    .await?;
-    match refusal {
+/// network confirmation, then the options and launch policy (`gate`).
+fn check_rebind(
+    root: &DataRoot,
+    preset: &Preset,
+    gate: impl FnOnce(&ServerConfig) -> IonResult<Option<Decision>>,
+) -> IonResult<()> {
+    let config = preset.server_config();
+    crate::net::validate_preset_for_autostart(root, preset, &config)?;
+    match gate(&config)? {
         None => Ok(()),
         Some(decision) => Err(IonError::validation(format!(
             "A launch policy refuses it: {}",
@@ -322,7 +321,15 @@ pub(crate) async fn remove(
         bound,
         answer,
         |preset| async move {
-            check_rebind(state, &preset).await?;
+            let handle = tokio::runtime::Handle::current();
+            let (ext, root) = (state.extensions.clone(), root.clone());
+            let checked = preset.clone();
+            blocking(move || {
+                check_rebind(&root, &checked, |config| {
+                    crate::commands::server::save_gate(&handle, &ext, &root, config)
+                })
+            })
+            .await?;
             settings::rebind_autostart_impl(state, &preset).await
         },
         || async move {
