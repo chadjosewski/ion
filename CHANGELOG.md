@@ -60,6 +60,7 @@ All notable changes to ion are recorded here. The format follows
   are the desktop's own. Under Wayland, KDE draws them with the window
   decoration you chose, and GNOME draws them as for its other GTK apps. ion no
   longer puts its own buttons in the title bar.
+- Building ion from source needs Rust 1.92 or newer.
 
 ### Fixed
 
