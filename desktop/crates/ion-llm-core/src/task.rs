@@ -43,16 +43,6 @@ fn xml_escape(text: &str) -> IonResult<String> {
         .replace('\'', "&apos;"))
 }
 
-/// Reads text `xml_escape` wrote.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn xml_unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
-
 /// Windows CommandLineToArgvW quoting; only the preset ID is an argument.
 fn quote_argument(value: &str) -> String {
     let mut quoted = String::from("\"");
@@ -279,6 +269,7 @@ pub(crate) mod windows {
     use std::process::{Command, Output};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 
     static MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     static IDENTITY: OnceLock<Identity> = OnceLock::new();
@@ -425,6 +416,10 @@ function Resolve-IonPrincipalSid([string]$userId) {
 }
 "#;
 
+    // The program and arguments of a task's one action; empty for any other task.
+    // Task Scheduler gives null for arguments that are not set, hence the casts.
+    const ACTION_SCRIPT: &str = r#"$command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) { $command=[string]$actions.Item(1).Path; $arguments=[string]$actions.Item(1).Arguments }"#;
+
     // The SID the task runs as. A task that runs as a group names no user: its
     // SID reads as empty, which `owned` never accepts. A name that cannot be
     // resolved stays an error, because it could be ion's own user.
@@ -456,7 +451,7 @@ try {{ $task=$service.GetFolder('\').GetTask('{name}') }} catch {{
   throw
 }}
 $definition=$task.Definition; $actions=$definition.Actions;
-$command=''; $arguments=''; if ($actions.Count -eq 1 -and $actions.Item(1).Type -eq 0) {{ $command=$actions.Item(1).Path; $arguments=$actions.Item(1).Arguments }}
+{ACTION_SCRIPT}
 {PRINCIPAL_SCRIPT}
 $state=[int]$task.State; $enginePids=$null;
 $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if ($listed.Name -ieq '{name}') {{ $registered=$listed.Name; break }} }}
@@ -553,9 +548,16 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         task_engine(&info, binding.as_ref(), &identity)
     }
 
+    /// Whether two paths are the same to Windows: ordinal, without regard to
+    /// the case of any letter, not only ASCII ones.
     fn same_path(a: &str, b: &str) -> bool {
-        a.replace('/', "\\")
-            .eq_ignore_ascii_case(&b.replace('/', "\\"))
+        let wide = |path: &str| -> Vec<u16> { path.replace('/', "\\").encode_utf16().collect() };
+        let (a, b) = (wide(a), wide(b));
+        let (Ok(a_len), Ok(b_len)) = (i32::try_from(a.len()), i32::try_from(b.len())) else {
+            return false;
+        };
+        // SAFETY: each pointer is valid for its length for the whole call.
+        unsafe { CompareStringOrdinal(a.as_ptr(), a_len, b.as_ptr(), b_len, 1) == CSTR_EQUAL }
     }
 
     fn owned(info: &TaskInfo, binding: &Binding, identity: &Identity) -> bool {
@@ -1030,7 +1032,9 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                     return InstallerOutcome::Unread;
                 };
                 let saved = directory.join("autostart-task.xml");
-                if !saved_task(&saved).is_some_and(|saved| owned(&saved, &binding, &identity)) {
+                if !super::same_task_name(&binding.task_name, &name)
+                    || !saved_by_ion(&saved, &binding, &identity.sid)
+                {
                     return if info.exists {
                         InstallerOutcome::Nothing
                     } else {
@@ -1051,26 +1055,22 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         }
     }
 
-    /// What registering the saved definition at `path` would create, for
-    /// `owned` to judge. None when it is not one ion wrote.
-    fn saved_task(path: &std::path::Path) -> Option<TaskInfo> {
-        /// The text between `open` and `close`, which must appear once.
-        fn only<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-            let (value, rest) = text.split_once(open)?.1.split_once(close)?;
-            (!rest.contains(open)).then_some(value)
-        }
-        let text = decode_utf16_file(&fs::read(path).ok()?)?;
-        let principals = only(&text, "<Principals>", "</Principals>")?;
-        let actions = only(&text, "<Actions Context=\"Author\">", "</Actions>")?;
-        let action = actions.strip_prefix("<Exec>")?.strip_suffix("</Exec>")?;
-        Some(TaskInfo {
-            exists: true,
-            action_count: 1,
-            command: xml_unescape(only(action, "<Command>", "</Command>")?),
-            arguments: xml_unescape(only(action, "<Arguments>", "</Arguments>")?),
-            user_id: only(principals, "<UserId>", "</UserId>")?.to_owned(),
-            ..TaskInfo::default()
-        })
+    /// Whether `path` holds, to the letter, a definition a released ion saves
+    /// for this record and user. An edited one is not registered. A change to
+    /// `xml` needs the form it had before added here, or upgrades lose the task.
+    fn saved_by_ion(path: &std::path::Path, binding: &Binding, sid: &str) -> bool {
+        let Ok(current) = xml(&binding.exe_path, &binding.preset_id, sid) else {
+            return false;
+        };
+        // v0.2.0 saved today's form. v0.1.0 wrote the brand with a capital and
+        // left restarts to Task Scheduler.
+        let v010 = current
+            .replace("<Description>ion ", "<Description>Ion ")
+            .replace("  </Settings>", "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n  </Settings>");
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| decode_utf16_file(&bytes))
+            .is_some_and(|saved| saved == current || saved == v010)
     }
 
     #[cfg(test)]
@@ -1340,25 +1340,32 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             let (_dir, root) = installed_root("ion Server (Fixture)");
             let saved = root.local_data_dir().unwrap().join("autostart-task.xml");
             let good = xml(INSTALLED_EXE, "p1", &Scheduler::identity().sid).unwrap();
-            // v0.1.0's definition also asked Task Scheduler for restarts.
-            let v010 = good.replace(
-                "  </Settings>",
-                "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n  </Settings>",
-            );
-            assert_ne!(v010, good);
-            fs::write(&saved, utf16_file(&v010)).unwrap();
-            let mut scheduler = Scheduler::with(None);
+            for v010 in [false, true] {
+                fs::write(&saved, utf16_file(&released_definition(v010))).unwrap();
+                let mut scheduler = Scheduler::with(None);
+                assert_eq!(
+                    scheduler.run(InstallerOperation::Restore, INSTALLED_EXE, &root),
+                    InstallerOutcome::Changed,
+                    "v0.1.0: {v010}"
+                );
+            }
+            // A record made under another user name binds nothing here.
+            let (_dir, renamed) = installed_root("ion Server (Other)");
             assert_eq!(
-                scheduler.run(InstallerOperation::Restore, INSTALLED_EXE, &root),
-                InstallerOutcome::Changed
+                Scheduler::with(None).run(InstallerOperation::Restore, INSTALLED_EXE, &renamed),
+                InstallerOutcome::Failed
             );
-            let action = "<Exec><Command>calc.exe</Command></Exec></Actions>";
+            let second = "<Exec><Command >calc.exe</Command ></Exec></Actions>";
+            let system =
+                "<Principal id=\"Other\"><UserId >S-1-5-18</UserId ></Principal></Principals>";
             for bad in [
                 good.replace("ion-llm.exe", "other.exe"),
                 good.replace("&quot;p1&quot;", "&quot;p2&quot;"),
                 good.replace("S-1-5-21-1-2-3-1001", "S-1-5-18"),
-                good.replace("</Actions>", action),
-                good.replace("</Actions>", "<ComHandler></ComHandler></Actions>"),
+                good.replace("</Actions>", second),
+                good.replace("</Triggers>", "<BootTrigger></BootTrigger></Triggers>"),
+                good.replace("</Principals>", system),
+                good.replace("LeastPrivilege", "HighestAvailable"),
                 String::new(),
             ] {
                 fs::write(&saved, utf16_file(&bad)).unwrap();
@@ -1624,6 +1631,75 @@ $badSidRejected=$false; try {{ $null=Resolve-IonPrincipalSid 'S-1-invalid' }} ca
             assert!(owned(&info, &binding, &identity));
             info.user_id = resolved.other_sid;
             assert!(!owned(&info, &binding, &identity));
+        }
+
+        #[test]
+        fn an_action_without_arguments_is_read_and_is_not_ions() {
+            // The production fragment against a stand-in `$actions`; no
+            // scheduled task is read. Task Scheduler gives null for what an
+            // action does not have.
+            let read = |action: &str| -> IonResult<TaskInfo> {
+                let output = powershell(&format!(
+                    r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference='Stop';
+$actions=New-Object psobject -Property @{{Count=1}}; $actions|Add-Member ScriptMethod Item {{ param($index) [pscustomobject]@{{Type=0;{action}}} }};
+{ACTION_SCRIPT}
+@{{exists=$true;state=3;command=$command;arguments=$arguments;user_id='S-1-5-21-1-2-3-1001';action_count=1}}|ConvertTo-Json -Compress
+"#
+                ))?;
+                serde_json::from_slice(&output)
+                    .map_err(|_| internal_problem("invalid Task Scheduler response"))
+            };
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            let binding = read_binding(&root).unwrap().unwrap();
+            let ions = |info: &TaskInfo| owned(info, &binding, &Scheduler::identity());
+            let path = INSTALLED_EXE.replace('\'', "''");
+            let own = read(&format!(r#"Path='{path}';Arguments='--serve-preset "p1"'"#)).unwrap();
+            assert!(ions(&own));
+            let bare = read(&format!("Path='{path}';Arguments=$null")).unwrap();
+            assert!(bare.arguments.is_empty() && !ions(&bare));
+            let empty = read("Path=$null;Arguments=$null").unwrap();
+            assert!(empty.command.is_empty() && !ions(&empty));
+        }
+
+        #[test]
+        fn paths_compare_as_windows_does_for_every_letter() {
+            assert!(same_path(
+                r"C:\Users\JOSÉ Ñandú\Žlutý\ion",
+                r"c:/users/josé ñANDÚ/žLUTÝ/ION"
+            ));
+            assert!(same_path(r"C:\Пользователи\ion", r"C:\ПОЛЬЗОВАТЕЛИ\ion"));
+            // Other letters, and spellings Windows keeps apart.
+            assert!(!same_path(r"C:\José\ion", r"C:\Jose\ion"));
+            assert!(!same_path(r"C:\Straße\ion", r"C:\STRASSE\ion"));
+            assert!(!same_path(r"C:\ion", r"C:\ion\"));
+        }
+
+        /// The definition v0.2.0 saved, and v0.1.0 with its two differences,
+        /// written out here so a change to `xml` cannot change them too.
+        fn released_definition(v010: bool) -> String {
+            let (brand, restart) = if v010 {
+                ("Ion", "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n")
+            } else {
+                ("ion", "")
+            };
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>{brand} per-user model server</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>S-1-5-21-1-2-3-1001</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-21-1-2-3-1001</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+{restart}  </Settings>
+  <Actions Context="Author"><Exec><Command>C:\Users\O&apos;Neil &amp; Co\AppData\Local\ion\ion-llm.exe</Command><Arguments>--serve-preset &quot;p1&quot;</Arguments></Exec></Actions>
+</Task>
+"#
+            )
         }
 
         #[test]

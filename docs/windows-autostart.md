@@ -236,8 +236,9 @@ writes no log.
   settings, presets, models, engine files, keys and logs.
 - **Install** registers the task from the saved definition
   (`schtasks /create /xml autostart-task.xml`) when none is registered, or
-  replaces ion's own when it is not running. It uses only a saved definition
-  that matches ion's record, and never starts the task.
+  replaces ion's own when it is not running. It uses the saved definition only
+  as ion wrote it for its record: an edited file is not registered. It never
+  starts the task.
   Installing over an existing version runs the previous version's
   uninstaller first, unless you choose not to uninstall it, so this is what
   keeps autostart across an upgrade or a reinstall. If the task cannot be
