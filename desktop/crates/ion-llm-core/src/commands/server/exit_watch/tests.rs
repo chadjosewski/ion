@@ -112,7 +112,7 @@ impl Observed {
         #[cfg(target_os = "linux")]
         return self.pin.ended();
         #[cfg(target_os = "macos")]
-        return unsafe { libc::kill(self.pid, 0) } != 0;
+        return crate::process::identity::child_ended(self.pid);
     }
 }
 

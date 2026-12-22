@@ -62,10 +62,7 @@ impl ProcessIdentity {
             // The child was already waited for.
             return true;
         };
-        // SAFETY: signal 0 only checks that the process exists.
-        let missing = unsafe { libc::kill(pid, 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        missing
+        child_ended(pid)
             || matches!((self.start, process_start(pid as u32)), (Some(ours), Some(now)) if ours != now)
     }
 
@@ -99,6 +96,21 @@ impl ProcessIdentity {
             Err(std::io::Error::last_os_error())
         }
     }
+}
+
+/// Whether ion's child `pid` has ended, without reaping it: it waits to be
+/// reaped, or it was and is no child any more. Checking that the pid is taken
+/// is not enough, because an ended process keeps it until it is reaped.
+#[cfg(unix)]
+pub(crate) fn child_ended(pid: libc::pid_t) -> bool {
+    // SAFETY: an all-zero siginfo_t is valid, and the call only writes to it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0 {
+        // Still zero while the child runs. SAFETY: filled in for a child.
+        return unsafe { info.si_pid() } == pid;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
 }
 
 /// The process's start time in microseconds.
@@ -147,6 +159,22 @@ mod tests {
         assert!(!identity.ended(&child));
         child.kill().await.unwrap();
         assert!(identity.ended(&child));
+    }
+
+    /// It still has its pid until somebody waits for it.
+    #[tokio::test]
+    async fn a_killed_process_nobody_has_waited_for_has_ended() {
+        let (child, identity) = sleeper().await;
+        let pid = child.id().unwrap() as libc::pid_t;
+        // SAFETY: the test's own child, not waited for yet.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        let started = std::time::Instant::now();
+        while !identity.ended(&child) {
+            assert!(started.elapsed().as_secs() < 20, "an ended process");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // SAFETY: signal 0 only checks that the pid is taken.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "it was not reaped");
     }
 
     #[tokio::test]
