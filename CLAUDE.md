@@ -68,7 +68,6 @@ ion/
 │       └── src/
 │           ├── main.rs, lib.rs   # Composition root: run, run_with
 │           ├── tauri_sink.rs     # Tauri event emission for core events
-│           ├── title_bar.rs      # Linux: window buttons in the Wayland title bar
 │           └── ipc/              # Tauri command wrappers over ion-llm-core commands
 │
 ├── .github/workflows/            # ci.yml (pull requests, main); release.yml (v* tags, draft release)

@@ -56,6 +56,10 @@ All notable changes to ion are recorded here. The format follows
   repository is no MLX model ion can run, or lacks some of its numbered weight
   files. Weight files with irregular numbers are accepted when the repository's
   index names exactly those files.
+- On Linux, the window's title bar and its minimize, maximize and close buttons
+  are the desktop's own. Under Wayland, KDE draws them with the window
+  decoration you chose, and GNOME draws them as for its other GTK apps. ion no
+  longer puts its own buttons in the title bar.
 
 ### Fixed
 
