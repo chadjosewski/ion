@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::Arc;
-use tokio::sync::{oneshot, watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 
 use crate::commands::server::setup::{Setup, SetupReads};
 use crate::commands::server::sign_in::SignIn;
@@ -28,7 +28,8 @@ pub enum ServerPhase {
     Starting,
     /// The readiness endpoint answered while our child was alive.
     Ready,
-    /// A stop was requested; kept until the exit watcher has reaped the child.
+    /// A stop was requested, or waiting for the process failed; kept until the
+    /// exit watcher has seen the process end.
     Stopping,
 }
 
@@ -49,14 +50,17 @@ pub struct ServerHandle {
     /// a delete of any of them is refused.
     pub(crate) model_files: Vec<std::path::PathBuf>,
     pub phase: ServerPhase,
-    /// Why the last stop gave up while the process may still be alive.
+    /// Why the end is not confirmed while the process may still be alive.
     pub stop_error: Option<String>,
-    /// Fire to ask the retained-child watcher to stop and reap the child in
-    /// that mode; dropping it asks for a graceful stop.
-    pub(crate) kill_tx: Option<oneshot::Sender<StopMode>>,
+    /// Each send asks the retained-child watcher to stop and reap the child
+    /// in that mode; dropping it asks for a graceful stop.
+    pub(crate) kill_tx: Option<mpsc::UnboundedSender<StopMode>>,
+    /// Whether a stop was asked for. Stopping without one means that the exit
+    /// watcher could not wait for the process.
+    pub(crate) stop_requested: bool,
     /// Why a launch policy stopped this server, once one has.
     pub(crate) stop_reason: Option<StopReason>,
-    /// Turns true once the watcher has reaped the child.
+    /// Turns true once the watcher has seen the process end.
     pub exited: watch::Receiver<bool>,
 }
 
@@ -64,8 +68,7 @@ pub struct ServerHandle {
 pub struct StopTicket {
     pub id: u64,
     pub pid: Option<u32>,
-    /// None when an earlier stop already asked for the force-kill.
-    pub(crate) kill_tx: Option<oneshot::Sender<StopMode>>,
+    pub(crate) kill_tx: Option<mpsc::UnboundedSender<StopMode>>,
     pub exited: watch::Receiver<bool>,
     /// How this stop ends the server.
     pub(crate) mode: StopMode,
@@ -195,11 +198,12 @@ impl ServerSlot {
     pub fn begin_stop(&mut self) -> Option<StopTicket> {
         let h = self.current.as_mut()?;
         h.phase = ServerPhase::Stopping;
+        h.stop_requested = true;
         h.stop_error = None;
         Some(StopTicket {
             id: h.id,
             pid: h.pid,
-            kill_tx: h.kill_tx.take(),
+            kill_tx: h.kill_tx.clone(),
             exited: h.exited.clone(),
             mode: StopMode::Graceful,
         })
@@ -207,13 +211,14 @@ impl ServerSlot {
 
     /// Move server `id` to Stopping because a launch policy asked, and record
     /// `reason`; the stop is immediate when the reason says so. None when
-    /// `id` is not the current server or it is already stopping.
+    /// `id` is not the current server or a stop was already asked for.
     pub(crate) fn begin_policy_stop(&mut self, id: u64, reason: StopReason) -> Option<StopTicket> {
         let h = self.current.as_mut()?;
-        if h.id != id || !matches!(h.phase, ServerPhase::Starting | ServerPhase::Ready) {
+        if h.id != id || h.stop_requested {
             return None;
         }
         h.phase = ServerPhase::Stopping;
+        h.stop_requested = true;
         h.stop_error = None;
         let mode = if reason.immediate {
             StopMode::Immediate
@@ -224,7 +229,7 @@ impl ServerSlot {
         Some(StopTicket {
             id: h.id,
             pid: h.pid,
-            kill_tx: h.kill_tx.take(),
+            kill_tx: h.kill_tx.clone(),
             exited: h.exited.clone(),
             mode,
         })
@@ -242,9 +247,22 @@ impl ServerSlot {
         }
     }
 
-    /// Empty the slot once server `id` has been reaped, keeping its policy
-    /// stop reason as the last stop. Returns the phase it was in (Stopping
-    /// means the exit was requested).
+    /// The exit watcher could not wait for server `id`, or could not kill it:
+    /// it is Stopping until its end is seen. False when `id` is not current or
+    /// this attempt already has an error, so a retry repeats nothing.
+    pub(crate) fn unconfirmed(&mut self, id: u64, error: String) -> bool {
+        match self.current.as_mut() {
+            Some(h) if h.id == id && h.stop_error.is_none() => {
+                h.phase = ServerPhase::Stopping;
+                h.stop_error = Some(error);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Empty the slot once the end of server `id` was seen, keeping its policy
+    /// stop reason as the last stop. Returns the phase it was in.
     pub fn finish(&mut self, id: u64) -> Option<ServerPhase> {
         if self.current.as_ref().map(|h| h.id) != Some(id) {
             return None;
@@ -319,14 +337,18 @@ mod tests {
     use super::*;
 
     /// A slot holding one freshly started server, plus the watcher's ends.
-    fn started_slot() -> (ServerSlot, oneshot::Receiver<StopMode>, watch::Sender<bool>) {
+    fn started_slot() -> (
+        ServerSlot,
+        mpsc::UnboundedReceiver<StopMode>,
+        watch::Sender<bool>,
+    ) {
         let config: ServerConfig = serde_json::from_value(serde_json::json!({
             "model_path": "/models/a.gguf",
             "host": "127.0.0.1",
             "port": 8080
         }))
         .unwrap();
-        let (kill_tx, kill_rx) = oneshot::channel::<StopMode>();
+        let (kill_tx, kill_rx) = mpsc::unbounded_channel::<StopMode>();
         let (exited_tx, exited) = watch::channel(false);
         let mut slot = ServerSlot::default();
         let id = slot.allocate_generation();
@@ -343,6 +365,7 @@ mod tests {
             phase: ServerPhase::Starting,
             stop_error: None,
             kill_tx: Some(kill_tx),
+            stop_requested: false,
             stop_reason: None,
             exited,
         });
@@ -386,8 +409,8 @@ mod tests {
             "a late probe must not revive a stopping server"
         );
 
-        // A second stop finds the force-kill already handed out.
-        assert!(slot.begin_stop().unwrap().kill_tx.is_none());
+        // A second stop can ask the watcher for another kill.
+        assert!(slot.begin_stop().unwrap().kill_tx.is_some());
 
         assert_eq!(slot.finish(1), Some(ServerPhase::Stopping));
         let s = slot.snapshot();
@@ -410,6 +433,23 @@ mod tests {
         // Retrying clears the old error until that attempt fails too.
         slot.begin_stop().unwrap();
         assert_eq!(slot.snapshot().stop_error, None);
+    }
+
+    #[test]
+    fn an_unconfirmed_end_blocks_start_and_still_takes_a_policy_stop() {
+        let (mut slot, _kill_rx, _exited_tx) = started_slot();
+        assert!(slot.mark_ready(1));
+        assert!(!slot.unconfirmed(7, "other".into()));
+        assert!(slot.unconfirmed(1, "first".into()));
+        assert!(!slot.unconfirmed(1, "again".into()), "said once");
+        let s = slot.snapshot();
+        assert_eq!(s.phase, ServerPhase::Stopping);
+        assert_eq!(s.stop_error.as_deref(), Some("first"));
+        assert!(slot.start_blocker().is_some());
+        // Nobody asked for a stop yet, so a policy still can.
+        assert!(slot.begin_policy_stop(1, StopReason::new("x")).is_some());
+        assert!(slot.begin_policy_stop(1, StopReason::new("y")).is_none());
+        assert!(slot.unconfirmed(1, "second".into()), "a new attempt");
     }
 
     #[test]

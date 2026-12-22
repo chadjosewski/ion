@@ -3,6 +3,10 @@
 
 use crate::launch_policy::pipeline::Admitted;
 
+#[cfg(all(test, windows))]
+pub(crate) mod failed_wait;
+pub(crate) mod identity;
+
 /// Marks why an engine attempt ended without creating a child. Failures
 /// after spawning carry no such assurance for lifecycle finalization.
 #[derive(Debug, thiserror::Error)]
@@ -115,7 +119,30 @@ pub(crate) fn signal_engine(child: &mut tokio::process::Child, signal: i32) -> s
 pub(crate) async fn kill_engine(child: &mut tokio::process::Child) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     signal_engine(child, libc::SIGKILL)?;
+    #[cfg(windows)]
+    {
+        child.start_kill()?;
+        wait_killed(child).await.map(drop)
+    }
+    #[cfg(not(windows))]
     child.kill().await
+}
+
+/// Waits for a killed engine to end; callers impose the deadline. An earlier
+/// `wait` may have failed, and tokio's on Windows panics when it is called
+/// again after an error, so Windows only polls.
+pub(crate) async fn wait_killed(
+    child: &mut tokio::process::Child,
+) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(windows)]
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    #[cfg(not(windows))]
+    child.wait().await
 }
 
 #[cfg(any(target_os = "macos", test))]

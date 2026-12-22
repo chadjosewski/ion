@@ -35,6 +35,7 @@ assert.deepEqual(statusSummary(server("starting"), { running: false, endpoint: "
 assert.deepEqual(statusSummary(server("ready"), { running: true, endpoint: "127.0.0.1:8080", model_id: "other", autostart: null }, false),
   { tone: "running", text: "Running · a.gguf · [::1]:8099 · ctx 8192" });
 assert.deepEqual(statusSummary(server("stopping"), { running: true, endpoint: "[::1]:8099" }, false), { tone: "busy", text: "Stopping…" });
+assert.deepEqual(statusSummary(server("stopping", { stop_error: "ion could not end it." }), null, false), { tone: "busy", text: "Stop not confirmed · a.gguf" });
 const autostart = { running: true, endpoint: "127.0.0.1:8080", model_id: "m", autostart: { label: "ion", preset_name: "Daily" } };
 assert.deepEqual(statusSummary(stopped, autostart, true), { tone: "running", text: "Auto-start server · Daily · 127.0.0.1:8080" });
 assert.deepEqual(statusSummary(stopped, { running: true, endpoint: "127.0.0.1:8080", model_id: null, autostart: null }, false),

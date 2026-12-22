@@ -405,3 +405,35 @@ async fn refusal_or_cancellation_before_spawn_finishes_every_prepared_guard() {
         );
     }
 }
+
+/// tokio's `wait` on Windows panics when it is called again after an error.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_stop_after_a_failed_wait_reports_what_ion_could_establish() {
+    use crate::process::failed_wait::{isolated, Unreadable};
+    let name = "launch_policy::lifecycle::tests::a_stop_after_a_failed_wait_reports_what_ion_could_establish";
+    if !isolated(name) {
+        return;
+    }
+    for passing in [true, false] {
+        let (provider, mut events) = probe("example.lifecycle");
+        let ext = Extensions::none().with_lifecycle(Arc::new(provider));
+        let Ok(mut engine) = start(&ext, command(true)).await else {
+            panic!("the engine did not start")
+        };
+        let process = attached(&mut events).await;
+        let unreadable = Unreadable::end(&mut engine).await;
+        engine.wait().await.unwrap_err();
+        if passing {
+            unreadable.restore(&engine);
+        }
+        engine.stop(true).await;
+        drop(engine);
+        let end = if passing {
+            LaunchEnd::Exited(process)
+        } else {
+            LaunchEnd::Unconfirmed(Some(process))
+        };
+        assert_eq!(event(&mut events).await, Event::Finish(end));
+    }
+}
