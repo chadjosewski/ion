@@ -6,8 +6,10 @@ import {
   type ControlGroup,
   type CopyKeyStatus,
   type Decision,
+  type DeletePlan,
   type DecisionAction,
   type LaunchCheck,
+  type PlanFile,
   type ServerConfig,
   type ServerPhase,
   type SignInServer,
@@ -35,6 +37,7 @@ import { errorText } from "../../lib/errorText";
 import { changedExtensions } from "../../lib/extensionChanges";
 import { badgeLabel, loadControls } from "../../lib/extensionControls";
 import { blankFieldsNote, proposalHints, proposalText, restartDiff } from "../../lib/fieldStates";
+import { filesSize, knownSize } from "../../lib/format";
 import { autoStartName, fileName, ownAutoStartPreset, switchTarget, type TopCard } from "../../lib/homeModel";
 import { CHECK_DELAY_MS, checkKey } from "../../lib/launchCheck";
 import { applyAction, applyPatches, fieldMarks, isRefused, optionsGate, showsDecision, stableKey, unplacedFindings } from "../../lib/launchPolicy";
@@ -698,6 +701,85 @@ function DelayedDeleteButton({ label, onClick, cancel }: { label: string; onClic
   );
 }
 
+/** "1 file", "2 files". */
+function counted(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "a", "a and b", "a, b and c". */
+function listed(parts: string[]): string {
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts.join("");
+}
+
+/** A numbered shard: "model-00002-of-00006.safetensors", or its partial download. A name in another
+ *  case is its own file on some disks, so it never shares an entry. */
+const SHARD = /^(.+)-(\d+)-of-(\d+)(\.[^/]+)$/;
+
+/** Every name, none left out: only the numbered shards of one set (the same name but for the
+ *  number) share an entry, its first name and how many they are. */
+function everyName(names: string[]): string {
+  const sets = new Map<string, string[]>();
+  for (const name of names) {
+    const [, stem, number, total, end] = SHARD.exec(name) ?? [];
+    const shard = number !== undefined && Number(number) >= 1 && Number(number) <= Number(total);
+    const key = JSON.stringify(shard ? [stem, number.length, total, end] : [name]);
+    sets.set(key, [...(sets.get(key) ?? []), name]);
+  }
+  return [...sets.values()].map((set) => (set.length > 1 ? `${set[0]} (${set.length} shards)` : set[0])).join(", ");
+}
+
+/** The first five names, then how many more of `total`: "a, b, c, d, e and 2 more". */
+function firstFive(names: string[], total: number): string {
+  const shown = names.slice(0, 5).join(", ");
+  return total > 5 ? `${shown} and ${total - 5} more` : shown;
+}
+
+/** A plan's files as the confirmation names them: below the folder they all share, when they do. */
+function planNames(plan: DeletePlan): (files: PlanFile[]) => string[] {
+  const paths = [...plan.remove, ...plan.optional, ...plan.keep].map((f) => f.path);
+  const top = paths[0]?.split("/")[0] ?? "";
+  const shared = top !== "" && paths.every((p) => p.startsWith(`${top}/`));
+  return (files) => files.map((f) => (shared ? f.path.slice(top.length + 1) : f.path));
+}
+
+/** What a model's delete removes, offers and keeps, as the confirmation says it. What goes, or may
+ *  go, is named in full; what stays is named up to five. */
+function planText(plan: DeletePlan): string {
+  const names = planNames(plan);
+  const sized = (size: string | null) => (size ? ` (${size})` : "");
+  const removed = everyName(names(plan.remove));
+  // A folder is removed only as a link to one: the model's folder is a link, and what it points to stays.
+  const link = plan.remove.length === 1 && plan.remove[0].kind === "folder";
+  const keptFiles = plan.keep_count - plan.keep_folders - plan.keep_unreadable;
+  const kept = listed([
+    keptFiles > 0 && counted(keptFiles, "other file", "other files"),
+    plan.keep_folders > 0 && counted(plan.keep_folders, "folder", "folders"),
+    plan.keep_unreadable > 0 && counted(plan.keep_unreadable, "unreadable item", "unreadable items"),
+  ].filter((part) => part !== false));
+  const keptNames = names(plan.keep).map((name, i) => (plan.keep[i].kind === "file" ? name : `${name} (${plan.keep[i].kind})`));
+  return [
+    link ? `Deletes only the link to a folder: ${removed}.`
+      : `Deletes ${counted(plan.remove.length, "file", "files")}${sized(filesSize(plan.remove))}${removed && `: ${removed}`}.`,
+    plan.optional.length > 0 && `${counted(plan.optional.length, "file came with it and stays", "files came with it and stay")} unless ticked: ${everyName(names(plan.optional))}.`,
+    plan.keep_count > 0 && `Keeps ${kept}${sized(knownSize(plan.keep_bytes, plan.keep_folders + plan.keep_unreadable))} in this folder: ${firstFive(keptNames, plan.keep_count)}.`,
+  ].filter(Boolean).join(" ");
+}
+
+/** The confirmation's box that also removes the files that came with the model, unticked until
+ *  the user ticks it; null when the plan offers none. The text names those files; the label is
+ *  capped so the box and the step's buttons fit the narrowest server panel. */
+function optionalBox(d: DeleteConfirmation): ReactNode {
+  const offered = d.plan?.optional ?? [];
+  if (!d.plan || offered.length === 0) return null;
+  const names = planNames(d.plan)(offered);
+  return (
+    <label key="optional" title={names.join(", ")} className="flex min-w-0 max-w-48 items-center gap-1 text-zinc-300">
+      <input type="checkbox" checked={d.includeOptional ?? false} onChange={(e) => d.onIncludeOptional?.(e.currentTarget.checked)} className="shrink-0 accent-sky-500" />
+      <span className="truncate">{`Also remove ${counted(offered.length, "file", "files")} that came with this model`}</span>
+    </label>
+  );
+}
+
 /** The confirmation of a delete the models pane asked for, on the notice slot's one line. A delete
  *  that breaks nothing asks once: the question, Cancel and Delete. One that breaks what names the
  *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
@@ -713,7 +795,10 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
     return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", text: `Deleting ${d.name}…`, tone: "text-zinc-400", role: "status" };
   }
   const question = d.kind === "preset" ? `Delete ${d.name}?`
-    : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name} (${d.size}) from ${d.folder}?`;
+    : `Delete ${d.kind === "partial" ? "the partial download " : ""}${d.name}${d.size ? ` (${d.size})` : ""} from ${d.folder}?`;
+  // A model's delete says which files go and which stay, and offers the ones it may not take alone.
+  const files = d.plan ? ` ${planText(d.plan)}` : "";
+  const offer = optionalBox(d);
   const { presets, other, serving = [] } = d.uses;
   const breaks = presets.length + other.length;
   const others = other.join("; ");
@@ -728,7 +813,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
       text: `Stop the server before deleting ${d.name}: ${serving.join("; ")}.`, actions: cancel };
   }
   if (breaks === 0) {
-    return notice(question, <>{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
+    return notice(`${question}${files}`, <>{offer}{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);
   }
   if (d.step === "armed") {
     const uses = [
@@ -736,14 +821,15 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
       othersText,
       `Deleting breaks ${breaks === 1 ? "it" : "them"}.`,
     ].filter(Boolean).join(" ");
-    return notice(`${question} ${uses}`, <>{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
+    return notice(`${question} ${uses}${files}`, <>{offer}{cancel}<button key="continue" type="button" onClick={d.onAcknowledge} className={COMPACT_BUTTON}>Continue…</button></>);
   }
   const what = d.kind === "partial" ? `the partial download ${d.name}` : d.name;
   const broken = [presets.length > 0 && `It breaks ${named(presets.length)}: ${presets.join(", ")}.`, othersText].filter(Boolean).join(" ");
   const label = presets.length > 0 ? `Delete model and break ${named(presets.length)}` : "Delete anyway";
   const stay = createRef<HTMLButtonElement>();
-  return notice(`Delete ${what} anyway? ${broken}`, (
+  return notice(`Delete ${what} anyway? ${broken}${files}`, (
     <>
+      {offer}
       <DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} />
       <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
     </>

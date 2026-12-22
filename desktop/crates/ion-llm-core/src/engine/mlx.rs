@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::launch::{inherited_env, ArgGroup, KeyPlan, ProposalRule, ResolveOptions, Resolved};
 use super::{InferenceEngine, Readiness};
-use crate::commands::models::{CatalogEntry, LocalModel};
+use crate::commands::models::{is_delete_staging, is_mlx_model_dir, CatalogEntry, LocalModel};
 use crate::commands::server::ServerConfig;
 use crate::launch_policy::Provenance;
 use crate::paths::DataRoot;
@@ -242,16 +242,18 @@ impl InferenceEngine for Mlx {
         })
     }
 
-    /// MLX models are directories containing a config.json.
+    /// MLX models are directories with a config.json and at least one
+    /// finished *.safetensors file at their top level (`is_mlx_model_dir`).
+    /// A delete's staging folder is never one.
     fn discover_models(dir: &Path) -> IonResult<Vec<LocalModel>> {
         let mut out = Vec::new();
         for entry in fs::read_dir(dir).map_err(|error| IonError::io(dir, error))? {
             let entry = entry.map_err(|error| IonError::io(dir, error))?;
             let path = entry.path();
-            if !path.is_dir() {
+            if !path.is_dir() || entry.file_name().to_str().is_some_and(is_delete_staging) {
                 continue;
             }
-            if !path.join("config.json").exists() {
+            if !is_mlx_model_dir(&path) {
                 continue;
             }
             let size_bytes = dir_size(&path);

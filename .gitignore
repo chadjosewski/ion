@@ -7,6 +7,8 @@ build/
 # Models (large binary files)
 models/
 */models/
+# ...but not the models command's source folder.
+!desktop/crates/ion-llm-core/src/commands/models/
 
 # Runtime state
 runtime.env

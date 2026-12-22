@@ -352,6 +352,35 @@ export interface ControlGroup {
   problem: string | null;
 }
 
+/** One file a model's delete lists, by its path below the models folder ('/'-separated). */
+export interface PlanFile {
+  path: string;
+  /** Null when it is not known: a folder, or an entry that cannot be read. */
+  bytes: number | null;
+  /** `folder`: a folder listed as a whole, or a link to one. `unreadable`: its metadata cannot be read. */
+  kind: "file" | "folder" | "unreadable";
+}
+
+/** What deleting a model removes, offers and keeps (models.rs `DeletePlan`). */
+export interface DeletePlan {
+  /** The model path the plan is for, as listed. */
+  model: string;
+  /** Deleted: the weights with their partial downloads, and metadata ion fetched, unchanged. */
+  remove: PlanFile[];
+  /** Metadata that came with the model but may have been changed: kept unless the user ticks it. */
+  optional: PlanFile[];
+  /** Everything else in the model's folder, which stays: the first 50 by path. */
+  keep: PlanFile[];
+  /** How many entries stay, the ones `keep` leaves out included, and the size of those whose size is known. */
+  keep_count: number;
+  keep_bytes: number;
+  /** How many of them are folders, and how many cannot be read: `keep_bytes` covers neither. */
+  keep_folders: number;
+  keep_unreadable: number;
+  /** Changes whenever a file's path, size or modification time, or an offered file's content, changes. */
+  id: string;
+}
+
 export interface LocalModel {
   name: string;
   path: string;
@@ -667,7 +696,13 @@ export const api = {
   /** Every model on disk, incomplete split sets included (Home's model list). */
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
-  deleteModel: (path: string) => invoke<void>("delete_model", { path }),
+  /** Deletes the model at `path` as the plan the user reviewed (`planId`) says, and the offered
+   *  files too with `includeOptional`. Refused with a conflict when the files changed since. */
+  deleteModel: (path: string, planId: string, includeOptional: boolean) =>
+    invoke<void>("delete_model", { path, planId, includeOptional }),
+
+  /** What deleting the model at `path` removes, offers and keeps. */
+  deletePlan: (path: string) => invoke<DeletePlan>("delete_plan", { path }),
 
   /** What uses a model now (servers, presets, auto-start); empty when nothing does. */
   modelUsage: (path: string) => invoke<string[]>("model_usage", { path }),

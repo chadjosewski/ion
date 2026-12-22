@@ -36,6 +36,7 @@ beforeEach(() => {
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
   vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  vi.spyOn(api, "deletePlan").mockImplementation(async (path) => ({ model: path, remove: [], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` }));
   vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
   useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" }, serverBusy: false, pathsBusy: false });

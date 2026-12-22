@@ -15,6 +15,22 @@ All notable changes to ion are recorded here. The format follows
 
 ### Fixed
 
+- Deleting a model removes only what the confirmation lists. It names every file
+  it deletes (the numbered shards of one set as one entry) with their total
+  size. For an ion download folder or an MLX model folder it also says what
+  stays there, and offers, unticked, the small files that came with the model
+  but may have been changed since (an MLX model's config and tokenizer files, or
+  the README and license of a download from before ion recorded what it
+  fetched). In a download folder that also holds another model's weights or
+  partial download, those small files all stay. A README or other file edited
+  after the download, the user's own files and subfolders, and other models'
+  files stay. ion's own record of a download is not listed, and goes with the
+  folder once nothing else is left in it. Deleting an MLX model no longer
+  removes its whole folder, and a folder with a `config.json` but no
+  `.safetensors` weights is no longer listed as a model. When the files change
+  between the confirmation and the delete, ion deletes nothing and asks to
+  review the delete again. A file whose name ends in `.ion-llm-delete` is no
+  longer replaced by a delete.
 - On Windows, a port in one of Windows' excluded port ranges is refused before
   the start, by Home's launch check, by Start and by the sign-in launcher,
   which logs why it stopped. The message gives the PowerShell command that

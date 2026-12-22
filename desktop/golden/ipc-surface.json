@@ -154,7 +154,9 @@
       "name": "delete_model",
       "async": true,
       "args": [
-        "path"
+        "path",
+        "plan_id",
+        "include_optional"
       ],
       "returns": "IonResult<()>"
     },
@@ -165,6 +167,14 @@
         "path"
       ],
       "returns": "IonResult<Vec<String>>"
+    },
+    {
+      "name": "delete_plan",
+      "async": true,
+      "args": [
+        "path"
+      ],
+      "returns": "IonResult<DeletePlan>"
     },
     {
       "name": "list_model_catalog",

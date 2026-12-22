@@ -16,8 +16,8 @@ use super::launch::{
 use super::option_grammar::{definition, OptionGrammar};
 use super::{InferenceEngine, Readiness};
 use crate::commands::models::{
-    is_downloading, is_projector, model_file_name, split_shard, with_suffix, CatalogEntry,
-    LocalModel, ModelEntry,
+    is_delete_staging, is_downloading, is_projector, model_file_name, split_shard, with_suffix,
+    CatalogEntry, LocalModel, ModelEntry,
 };
 use crate::commands::server::ServerConfig;
 use crate::commands::settings::{self, Settings};
@@ -1171,7 +1171,8 @@ fn collect_gguf(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if depth > 0 {
+            // A delete's staging folder holds files on their way out.
+            if depth > 0 && !entry.file_name().to_str().is_some_and(is_delete_staging) {
                 collect_gguf(&path, depth - 1, out);
             }
         } else if is_gguf(&path) {

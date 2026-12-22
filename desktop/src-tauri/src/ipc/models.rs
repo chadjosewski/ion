@@ -2,7 +2,7 @@
 
 use tauri::{AppHandle, State};
 
-use crate::commands::models::{self, CatalogEntry, DownloadOutcome, ModelEntry};
+use crate::commands::models::{self, CatalogEntry, DeletePlan, DownloadOutcome, ModelEntry};
 use crate::tauri_sink::sink;
 use crate::{AppState, IonResult};
 
@@ -12,8 +12,18 @@ pub async fn list_models(state: State<'_, AppState>) -> IonResult<Vec<ModelEntry
 }
 
 #[tauri::command]
-pub async fn delete_model(state: State<'_, AppState>, path: String) -> IonResult<()> {
-    models::delete_model(state.inner().clone(), path).await
+pub async fn delete_model(
+    state: State<'_, AppState>,
+    path: String,
+    plan_id: String,
+    include_optional: bool,
+) -> IonResult<()> {
+    models::delete_model(state.inner().clone(), path, plan_id, include_optional).await
+}
+
+#[tauri::command]
+pub async fn delete_plan(state: State<'_, AppState>, path: String) -> IonResult<DeletePlan> {
+    models::delete_plan(state.inner().clone(), path).await
 }
 
 #[tauri::command]
