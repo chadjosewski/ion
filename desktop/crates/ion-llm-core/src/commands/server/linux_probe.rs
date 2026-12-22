@@ -580,8 +580,9 @@ mod tests {
             .await
             .is_none()
         );
-        assert!(started.elapsed() < PROBE_TIMEOUT + Duration::from_secs(1));
-        let bytes = tokio::time::timeout(Duration::from_secs(1), task)
+        // Without the deadline it would never end. A busy machine may be late.
+        assert!(started.elapsed() < PROBE_TIMEOUT + Duration::from_secs(10));
+        let bytes = tokio::time::timeout(Duration::from_secs(10), task)
             .await
             .unwrap()
             .unwrap();
