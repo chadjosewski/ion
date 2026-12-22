@@ -139,8 +139,7 @@ All notable changes to ion are recorded here. The format follows
   presets when that fails, for example a re-bind while its server runs. When
   the deleted preset was the default, the chosen one becomes the default. If
   ion cannot tell what auto-start starts, for example because somebody changed
-  the task or service and it still names the preset, it says so before it
-  deletes. When
+  the task or service to run a script, it says so before it deletes. When
   auto-start is no longer installed but ion still has a record for that preset,
   ion clears the record first, without asking, so that a later install over
   this version does not bring it back.

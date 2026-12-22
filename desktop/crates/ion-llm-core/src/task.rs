@@ -78,7 +78,7 @@ pub(crate) fn launcher_arguments(preset_id: &str) -> IonResult<String> {
     Ok(format!("--serve-preset {}", quote_argument(preset_id)))
 }
 
-fn xml_unescape(text: &str) -> String {
+pub(crate) fn xml_unescape(text: &str) -> String {
     text.replace("&quot;", "\"")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -91,12 +91,27 @@ fn xml_unescape(text: &str) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn arguments_in_xml(xml: &str) -> Option<String> {
     // Not "<Exec" alone, which <ExecutionTimeLimit> starts with too.
-    if xml.matches("<Exec>").count() + xml.matches("<Exec ").count() != 1 {
+    let programs = xml.matches("<Exec>").count() + xml.matches("<Exec ").count();
+    let others = ["<ComHandler", "<SendEmail", "<ShowMessage"];
+    if programs != 1 || others.iter().any(|action| xml.contains(action)) {
         return None;
     }
     let (_, rest) = xml.split_once("<Arguments>")?;
     let (arguments, _) = rest.split_once("</Arguments>")?;
     Some(xml_unescape(arguments.trim()))
+}
+
+/// The preset a task definition starts, when its one program gets nothing but
+/// `--serve-preset` and an id. Characters ion's ids do not have give None: they
+/// can be a variable Task Scheduler fills in, or a further argument.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn preset_in_xml(xml: &str) -> Option<String> {
+    let arguments = arguments_in_xml(xml)?;
+    let id = arguments.strip_prefix("--serve-preset ")?.trim();
+    let quoted = id.strip_prefix('"').and_then(|id| id.strip_suffix('"'));
+    let id = quoted.unwrap_or(id);
+    let plain = |ch: char| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_';
+    (crate::launcher::valid_preset_id(id) && id.chars().all(plain)).then(|| id.to_owned())
 }
 
 /// The task registered under ion's name, as far as `schtasks` tells.
@@ -600,14 +615,16 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             .as_deref()
             .and_then(|arguments| arguments.strip_prefix("--serve-preset "))
             .map(|id| id.trim_matches('"').to_owned());
+        let definition = match registered {
+            Registered::Definition(xml) => Some(xml),
+            Registered::Absent | Registered::Unreadable => None,
+        };
         Ok(AutostartRecord {
             presets: recorded.into_iter().chain(saved_id).collect(),
             settled,
             other_task,
-            definition: match registered {
-                Registered::Definition(xml) => Some(super::xml_unescape(&xml)),
-                Registered::Absent | Registered::Unreadable => None,
-            },
+            defined_preset: definition.as_deref().and_then(super::preset_in_xml),
+            definition: definition.as_deref().map(super::xml_unescape),
         })
     }
 
@@ -1591,6 +1608,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
             // Other arguments contradict the record, and `owned` refuses them too.
             let changed = read(INSTALLED_EXE, "--serve-preset \"p1\" --extra");
             assert!(!changed.settled);
+            assert_eq!(changed.defined_preset, None);
             assert!(changed
                 .definition
                 .unwrap()
@@ -1755,6 +1773,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                 });
                 let record = record_with(&root, Some("ion fixture"), || found).unwrap();
                 assert_eq!(record.definition.is_some(), registered.is_some());
+                assert_eq!(record.defined_preset.as_deref(), registered);
                 (record.presets, record.settled)
             };
             assert_eq!(read(None), (vec![], true));

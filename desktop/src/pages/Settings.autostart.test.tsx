@@ -331,6 +331,18 @@ it("shows why the presets were kept, and reads auto-start again", async () => {
   expect(buttonsNamed("Clear all presets")).toHaveLength(1);
 });
 
+it("no longer says the task is missing after a clear that dropped ion's record of it without a question", async () => {
+  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue({ ...task, installed: false, problem: "missing" });
+  vi.spyOn(api, "clearAllPresets").mockImplementation(async () => {
+    vi.mocked(api.listPresets).mockResolvedValue({ presets: [], default_id: null });
+    status.mockResolvedValue({ ...task, installed: false, bound_preset_name: null, bound_preset_id: null });
+    return { status: "deleted" };
+  });
+  await askClear();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(buttonsNamed("Keep off")).toHaveLength(0);
+});
+
 const button = (label: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label);
 
 it("names a task that is not ion's, says how to fix it, and offers no change to it", async () => {

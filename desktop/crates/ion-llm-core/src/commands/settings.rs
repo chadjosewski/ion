@@ -1859,6 +1859,8 @@ pub(crate) struct AutostartRecord {
     /// Windows: the definition of the task registered under ion's name, when
     /// it could be read, to see what a task that is not ion's starts.
     pub definition: Option<String>,
+    /// Windows: the preset that definition starts, when it shows that beyond doubt.
+    pub defined_preset: Option<String>,
 }
 
 /// Clears ion's record of an auto-start that is not there any more. No task is

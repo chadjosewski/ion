@@ -427,6 +427,7 @@ mod runtime {
             presets: binding.into_iter().map(|b| b.preset_id).collect(),
             other_task: None,
             definition: None,
+            defined_preset: None,
         })
     }
     /// Whether the stored binding's unit still carries a native restart.

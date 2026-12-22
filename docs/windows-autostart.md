@@ -71,11 +71,15 @@ there is such a task, in well under a millisecond; only when there is one does
   preset: ion clears both files first, without asking, because the next
   installer run could restore a task from them. The record goes last. If they
   cannot be cleared, the preset stays.
-- The task under ion's name is not the one ion installed: when its definition
-  does not name the preset, it cannot start it, and ion deletes without a
-  question, after it cleared its own record if that names the preset. The task
-  itself is never changed. When the definition names the preset or cannot be
-  read, ion cannot tell.
+- The task under ion's name is not the one ion installed. The task itself is
+  never changed. When its definition names the preset or cannot be read, ion
+  cannot tell. Otherwise it depends on ion's record and the saved definition:
+  - Neither names the preset: ion deletes without a question.
+  - One of them names it: the task may be ion's own, changed to run a script
+    that starts the preset. Only a definition whose one action passes
+    `--serve-preset` and another preset's id shows that it does not. ion then
+    clears its record and deletes without a question. With any other program or
+    arguments, ion cannot tell, and the record stays.
 - The files cannot be read, or the record names the preset and is for a task
   under another account name (Windows accounts can be renamed): ion cannot
   tell either. It then clears nothing, says so, and deletes only on **Delete

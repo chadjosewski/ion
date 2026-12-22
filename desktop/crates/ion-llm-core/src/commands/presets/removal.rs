@@ -182,13 +182,21 @@ async fn bound_to(
     match status.await {
         // Another's task, or ion's changed by somebody, may still start the preset.
         Ok(status) if status.problem == Some(AutostartProblem::NotIons) => {
-            let starts = |definition: &String| {
-                let mut presets = store.presets.iter().map(|preset| preset.id.as_str());
-                presets.any(|id| deletes(target, store, id) && definition.contains(id))
+            let harmless = if named {
+                // It may be ion's own task, changed to start a script that
+                // starts the preset: only another preset in its place counts.
+                let starts = record.defined_preset;
+                starts.is_some_and(|id| !deletes(target, store, &id))
+            } else {
+                record.definition.is_some_and(|definition| {
+                    let mut presets = store.presets.iter().map(|preset| preset.id.as_str());
+                    !presets.any(|id| deletes(target, store, id) && definition.contains(id))
+                })
             };
-            match &record.definition {
-                Some(definition) if !starts(definition) => gone,
-                _ => Bound::Unknown(MISMATCH.into()),
+            if harmless {
+                gone
+            } else {
+                Bound::Unknown(MISMATCH.into())
             }
         }
         Ok(status) if !status.installed => gone,

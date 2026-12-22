@@ -587,9 +587,11 @@ export function Settings() {
     setBusy(true);
     setClearQuestion(null);
     if (answer) { setInstallNote(null); setRebindNote(null); }
+    let onlyAsked = false;
     try {
       const outcome = await api.clearAllPresets(answer);
       if (outcome.status === "confirm_autostart") {
+        onlyAsked = !answer;
         setClearQuestion(outcome);
         return;
       }
@@ -599,8 +601,8 @@ export function Settings() {
     } catch (e) {
       setError(formatError(e, "ion could not complete this Settings action. Try again."));
     } finally {
-      // An answer may have changed auto-start even when the clear then failed, whose error stays shown.
-      if (answer) {
+      // The clear may have changed auto-start, or dropped a stale record of it, even when it then failed; that error stays shown.
+      if (!onlyAsked) {
         await api.getAutostartStatus().then(setAgent)
           .catch((e) => setError((shown) => shown ?? formatError(e, "ion could not complete this Settings action. Try again.")));
       }

@@ -424,6 +424,7 @@ fn record(presets: &[&str], settled: bool) -> IonResult<AutostartRecord> {
         settled,
         other_task: None,
         definition: None,
+        defined_preset: None,
     })
 }
 
@@ -570,7 +571,8 @@ fn a_task_that_is_not_ions_is_bound_only_as_far_as_its_definition_says() {
     let store = store(&["preset-a", "preset-b"], None);
     let read = |target, recorded: &[&str], definition: Option<&str>| {
         let found = record(recorded, false).map(|found| AutostartRecord {
-            definition: definition.map(str::to_owned),
+            definition: definition.map(crate::task::xml_unescape),
+            defined_preset: definition.and_then(crate::task::preset_in_xml),
             ..found
         });
         let status = Ok(problem(AutostartProblem::NotIons));
@@ -578,16 +580,39 @@ fn a_task_that_is_not_ions_is_bound_only_as_far_as_its_definition_says() {
     };
     let one = Target::One("preset-a");
     let stranger = Some("<Exec><Command>calc.exe</Command></Exec>");
+    let script = Some("<Exec><Command>D:\\start-ion.cmd</Command></Exec>");
     let starts_it = Some(
-        "<Command>D:\\ion.exe</Command><Arguments>--serve-preset \"preset-a\" --x</Arguments>",
+        "<Exec><Command>D:\\ion.exe</Command><Arguments>--serve-preset &quot;preset-a&quot; --x</Arguments></Exec>",
     );
-    let starts_other = Some("<Arguments>--serve-preset \"preset-b\"</Arguments>");
-    // It does not start the preset. ion's own record of it is of no use any more.
+    let starts_other = Some(
+        "<Exec><Command>D:\\ion.exe</Command><Arguments>--serve-preset &quot;preset-b&quot;</Arguments></Exec>",
+    );
+    // ion never recorded the preset, and the definition does not name it.
     for recorded in [&[][..], &["preset-b"][..]] {
         assert_eq!(read(one, recorded, stranger), Bound::No);
+        assert_eq!(read(one, recorded, script), Bound::No);
         assert_eq!(read(one, recorded, starts_other), Bound::No);
     }
-    assert_eq!(read(one, &["preset-a"], stranger), Bound::Stale);
+    // ion recorded it: only another preset in its place proves the record stale.
+    // Any other program may start ion with the preset by itself.
+    assert_eq!(read(one, &["preset-a"], starts_other), Bound::Stale);
+    let second =
+        starts_other.map(|exec| format!("{exec}<Exec><Command>D:\\x.cmd</Command></Exec>"));
+    let handler =
+        starts_other.map(|exec| format!("{exec}<ComHandler><ClassId>x</ClassId></ComHandler>"));
+    let variable = starts_other.map(|exec| exec.replace("preset-b", "%PRESET%"));
+    let more = starts_other.map(|exec| exec.replace("preset-b&quot;", "preset-b&quot; --x"));
+    for definition in [
+        stranger,
+        script,
+        second.as_deref(),
+        handler.as_deref(),
+        variable.as_deref(),
+        more.as_deref(),
+    ] {
+        let found = read(one, &["preset-a"], definition);
+        assert_eq!(found, Bound::Unknown(MISMATCH.into()), "{definition:?}");
+    }
     // It names the preset, or could not be read: ion cannot tell.
     for (target, definition) in [
         (one, starts_it),
