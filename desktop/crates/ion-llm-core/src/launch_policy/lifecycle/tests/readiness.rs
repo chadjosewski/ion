@@ -7,13 +7,17 @@ use std::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+/// Only ends a test that hangs: a busy machine can take many seconds to start
+/// the fixture and to answer it.
+const PATIENT: Duration = Duration::from_secs(60);
+
 #[test]
 fn http_fixture() {
     let Some(dir) = std::env::var_os("ION_TEST_READY_DIR") else {
         return;
     };
     let dir = Path::new(&dir);
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + 2 * PATIENT;
     while !dir.join("bind").exists() {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(10));
@@ -42,11 +46,14 @@ fn http_fixture() {
         } else {
             "503 Unavailable"
         };
-        write!(
+        // On a busy machine ion's probe may have given up and closed by now.
+        let answered = write!(
             peer,
             "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-        )
-        .unwrap();
+        );
+        if answered.is_err() {
+            continue;
+        }
         fs::write(dir.join("last_status"), status).unwrap();
     }
 }
@@ -121,7 +128,7 @@ async fn only_a_healthy_owned_connection_notifies_the_attached_guard() {
         .await
         .unwrap_or_else(|_| panic!("fixture engine did not start"));
     async fn next(rx: &mut UnboundedReceiver<Event>) -> Event {
-        tokio::time::timeout(Duration::from_secs(8), rx.recv())
+        tokio::time::timeout(PATIENT, rx.recv())
             .await
             .unwrap()
             .unwrap()
@@ -133,14 +140,14 @@ async fn only_a_healthy_owned_connection_notifies_the_attached_guard() {
     let wrong_probe = tokio::spawn(async move {
         crate::commands::server::owned_windows_health("127.0.0.1", unrelated_port, identity).await
     });
-    let (mut peer, _) = tokio::time::timeout(Duration::from_secs(4), unrelated.accept())
+    let (mut peer, _) = tokio::time::timeout(PATIENT, unrelated.accept())
         .await
         .unwrap()
         .unwrap();
     let mut byte = [0u8];
     use tokio::io::AsyncReadExt;
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(3), peer.read(&mut byte))
+        tokio::time::timeout(PATIENT, peer.read(&mut byte))
             .await
             .unwrap()
             .unwrap(),
@@ -151,7 +158,7 @@ async fn only_a_healthy_owned_connection_notifies_the_attached_guard() {
     assert_eq!(wrong_probe.await.unwrap(), Some(false));
     assert!(observed.try_recv().is_err());
     fs::write(dir.path().join("bind"), []).unwrap();
-    tokio::time::timeout(Duration::from_secs(6), async {
+    tokio::time::timeout(PATIENT, async {
         while fs::read_to_string(dir.path().join("last_status"))
             .ok()
             .as_deref()
@@ -174,7 +181,7 @@ async fn only_a_healthy_owned_connection_notifies_the_attached_guard() {
         assert_eq!(next(&mut observed).await, Event::Ready(identity));
     }
     fs::write(dir.path().join("finish"), []).unwrap();
-    assert!(tokio::time::timeout(Duration::from_secs(3), child.wait())
+    assert!(tokio::time::timeout(PATIENT, child.wait())
         .await
         .unwrap()
         .unwrap()

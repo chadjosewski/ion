@@ -927,16 +927,23 @@ async fn a_start_reports_an_update_that_cannot_be_put_right() {
     let home = Home::new("dl-start");
     let first = interrupted_update(&home.target());
     fs::remove_file(with_suffix(&first, ".ion-old")).unwrap();
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    let config = serde_json::from_value(serde_json::json!({
-        "model_path": first, "host": "127.0.0.1", "port": port
-    }))
-    .unwrap();
-    let sink = Arc::new(RecordingSink::default());
-    let state = home.state.clone();
-    let result = crate::commands::server::start_server(state, sink, config, None, None).await;
-    let error = result.unwrap_err();
-    assert!(error.detail().contains("stopped partway"), "{error}");
+    // Another test can take the port between its release and the start.
+    for _ in 0..20 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let config = serde_json::from_value(serde_json::json!({
+            "model_path": first, "host": "127.0.0.1", "port": port
+        }))
+        .unwrap();
+        let sink = Arc::new(RecordingSink::default());
+        let state = home.state.clone();
+        let result = crate::commands::server::start_server(state, sink, config, None, None).await;
+        let error = result.unwrap_err().detail();
+        if !error.contains(&format!("{port}")) {
+            assert!(error.contains("stopped partway"), "{error}");
+            return;
+        }
+    }
+    panic!("no port stayed free");
 }
