@@ -298,7 +298,7 @@ mod runtime {
     use crate::state::AppState;
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::{Output, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -711,6 +711,11 @@ mod runtime {
         })
     }
 
+    /// `path` in single quotes for a shell command the user copies.
+    fn shell_quoted(path: &Path) -> String {
+        format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+    }
+
     /// Atomically publish a new complete file without replacing an existing
     /// path. Hard-link publication and temporary cleanup stay in one directory.
     fn write_new(path: &Path, bytes: &[u8]) -> IonResult<()> {
@@ -720,11 +725,24 @@ mod runtime {
                 path.display()
             ))
         })?;
-        fs::create_dir_all(parent).map_err(|error| IonError::io(parent, error))?;
+        // An explicit mode, so a umask of 002 (Ubuntu's) does not create the
+        // folders group-writable and fail the check below.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(parent)
+            .map_err(|error| IonError::io(parent, error))?;
         let meta = fs::metadata(parent).map_err(|error| IonError::io(parent, error))?;
-        if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o022 != 0 {
+        if !meta.is_dir() || meta.uid() != uid() {
             return Err(IonError::conflict(format!(
-                "The service directory {} must be owned by the current user and protected from writes by others. Inspect its permissions before retrying.", parent.display()
+                "The service directory {} must be a folder owned by the current user. Inspect it before retrying.", parent.display()
+            )));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(IonError::conflict(format!(
+                "The service directory {} can be written by other users. Run chmod go-w {}, then try again.",
+                parent.display(),
+                shell_quoted(parent)
             )));
         }
         let temporary = parent.join(format!(
@@ -1344,6 +1362,55 @@ mod runtime {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
             assert!(read_file(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(), b"owned");
+        }
+
+        /// Ubuntu's umask is 002. The umask is process-wide, so the test
+        /// runs itself again in a child process that sets it.
+        #[test]
+        fn missing_service_folders_are_created_without_group_write() {
+            const CHILD: &str = "ION_TEST_UMASK_002_CHILD";
+            const NAME: &str =
+                "unix_autostart::runtime::tests::missing_service_folders_are_created_without_group_write";
+            if std::env::var_os(CHILD).is_some() {
+                unsafe { libc::umask(0o002) };
+                let dir = TempDir::new("unix-service-umask");
+                let service = dir.path().join("config/systemd/user/fixture.service");
+                write_new(&service, b"owned definition").unwrap();
+                for folder in ["config", "config/systemd", "config/systemd/user"] {
+                    let mode = fs::metadata(dir.path().join(folder)).unwrap().mode() & 0o777;
+                    assert_eq!(mode, 0o755, "{folder}");
+                }
+                return;
+            }
+            let _forks = crate::commands::server::FORKS.blocking_read();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--test-threads=1", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        #[test]
+        fn a_group_writable_service_folder_is_refused_with_the_fix() {
+            let dir = TempDir::new("unix-service-group-write");
+            let folder = dir.path().join("user");
+            fs::create_dir(&folder).unwrap();
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o775)).unwrap();
+            let error = write_new(&folder.join("fixture.service"), b"definition").unwrap_err();
+            let value = serde_json::to_value(error).unwrap();
+            assert_eq!(value["error"]["code"], "conflict");
+            let message = value["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("chmod go-w '{}'", folder.display())),
+                "{message}"
+            );
+            assert!(!folder.join("fixture.service").exists());
         }
     }
 }

@@ -79,6 +79,10 @@ pub enum ServerSource {
     /// Linux-AMD/llama.cpp/build/bin.
     #[cfg_attr(windows, allow(dead_code))] // Windows never searches legacy trees.
     LlamaManager,
+    /// ~/.local/bin, which a login shell puts on PATH and a desktop
+    /// launcher's environment may not.
+    #[cfg_attr(windows, allow(dead_code))] // Windows has no ~/.local/bin.
+    LocalBin,
     /// The first llama-server on PATH.
     Path,
     /// ~/llama.cpp/build/bin, a manual upstream build.
@@ -92,6 +96,7 @@ impl ServerSource {
             #[cfg(windows)]
             ServerSource::Engines { .. } => "ion engines folder",
             ServerSource::LlamaManager => "legacy build tree",
+            ServerSource::LocalBin => "~/.local/bin",
             ServerSource::Path => "found on PATH",
             ServerSource::HomeBuild => "~/llama.cpp build",
         }
@@ -125,11 +130,15 @@ impl fmt::Display for ServerBinary {
 ///    the highest numbered build. Other platforms search the legacy build
 ///    trees, Linux-AMD/build/bin then the older Linux-AMD/llama.cpp/build/bin,
 ///    in the folders above the executable and the working directory;
-/// 3. PATH;
-/// 4. ~/llama.cpp/build/bin.
+/// 3. On Linux, ~/.local/bin, unless PATH names it;
+/// 4. PATH;
+/// 5. ~/llama.cpp/build/bin.
 ///
 /// The builds come before PATH because Fedora 43/44 ship an old llama-server
-/// (b5904/b6153) in /usr/bin. A build is skipped when its root, a folder
+/// (b5904/b6153) in /usr/bin. ~/.local/bin comes before PATH because a login
+/// shell puts it first, while ion started from the applications menu or by
+/// systemd gets a PATH without it; a PATH that names it keeps its own order.
+/// A build is skipped when its root, a folder
 /// below it on the way, or the binary is world-writable or owned by another
 /// user, so a binary planted under /tmp (where an AppImage mounts) is never
 /// picked.
@@ -249,6 +258,22 @@ fn resolve_in(configured: Option<&str>, search: &SearchEnv) -> IonResult<ServerB
                     skipped,
                 });
             }
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some(home) = search.home.as_ref().filter(|home| {
+        let local_bin = home.join(".local/bin");
+        !search
+            .path_var
+            .as_deref()
+            .is_some_and(|path| env::split_paths(path).any(|dir| dir == local_bin))
+    }) {
+        if let Some(path) = trusted_build(home, ".local/bin", &mut skipped) {
+            return Ok(ServerBinary {
+                path,
+                source: ServerSource::LocalBin,
+                skipped,
+            });
         }
     }
     if let Some(path) = search.path_var.as_deref().and_then(find_on_path) {
@@ -3227,6 +3252,56 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("it is not executable"), "{err}");
+        }
+
+        /// A desktop launcher's PATH lacks ~/.local/bin, which a login shell
+        /// puts first, so ion searches it ahead of PATH, as the shell would.
+        #[test]
+        fn local_bin_comes_after_the_builds_and_before_path() {
+            let dir = TempDir::new("local-bin");
+            let home = dir.path().join("home");
+            let checkout = dir.path().join("checkout");
+            let usr_bin = dir.path().join("usr/bin");
+            let mut search = search_in(&home, &checkout);
+            search.path_var = Some(env::join_paths([&usr_bin]).unwrap());
+            plant(&usr_bin.join(SERVER_EXE));
+            plant(&home.join("llama.cpp/build/bin").join(SERVER_EXE));
+
+            let local = home.join(".local/bin").join(SERVER_EXE);
+            plant(&local);
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(
+                (found.source, &found.path),
+                (ServerSource::LocalBin, &local)
+            );
+            assert_eq!(
+                found.to_string(),
+                format!("{} (~/.local/bin)", local.display())
+            );
+
+            // A folder others can write to is passed over, as for a build.
+            chmod(&home.join(".local/bin"), 0o777);
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(found.source, ServerSource::Path);
+            assert!(found.to_string().contains("is world-writable"), "{found}");
+            chmod(&home.join(".local/bin"), 0o755);
+
+            // A PATH that names ~/.local/bin keeps its own order.
+            let local_dir = home.join(".local/bin");
+            search.path_var = Some(env::join_paths([&usr_bin, &local_dir]).unwrap());
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!(
+                (found.source, &found.path),
+                (ServerSource::Path, &usr_bin.join(SERVER_EXE))
+            );
+            search.path_var = Some(env::join_paths([&local_dir, &usr_bin]).unwrap());
+            let found = resolve_in(None, &search).unwrap();
+            assert_eq!((found.source, &found.path), (ServerSource::Path, &local));
+            search.path_var = Some(env::join_paths([&usr_bin]).unwrap());
+
+            let legacy = checkout.join("Linux-AMD/build/bin").join(SERVER_EXE);
+            plant(&legacy);
+            assert_eq!(resolve_in(None, &search).unwrap().path, legacy);
         }
     }
 }

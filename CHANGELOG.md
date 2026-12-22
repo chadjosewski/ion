@@ -6,23 +6,53 @@ All notable changes to ion are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- When a server ion does not manage holds ion's port, its card on Home has
+  **Use another port**. It opens the configuration ion would start, on Basics,
+  with the Port field ready to change. Before, that card had no control, and
+  another port could only be set by picking a model in Your models first.
+
 ### Fixed
 
-- Deleting a model removes only what the confirmation lists. It names every
-  file it deletes (the numbered shards of one set as one entry) with their
-  total size. For an ion download folder or an MLX model folder it also says
-  what stays there, and offers, unticked, the small files that came with the
-  model but may have been changed since (an MLX model's config and tokenizer
-  files, or the README and license of a download from before ion recorded what
-  it fetched). In a download folder that also holds another model's weights or
+- Deleting a model removes only what the confirmation lists. It names every file
+  it deletes (the numbered shards of one set as one entry) with their total
+  size. For an ion download folder or an MLX model folder it also says what
+  stays there, and offers, unticked, the small files that came with the model
+  but may have been changed since (an MLX model's config and tokenizer files, or
+  the README and license of a download from before ion recorded what it
+  fetched). In a download folder that also holds another model's weights or
   partial download, those small files all stay. A README or other file edited
   after the download, the user's own files and subfolders, and other models'
   files stay. ion's own record of a download is not listed, and goes with the
-  folder once nothing else is left in it. Deleting an MLX model no longer removes its whole folder, and a
-  folder with a `config.json` but no `.safetensors` weights is no longer
-  listed as a model. When the files change between the confirmation and the
-  delete, ion deletes nothing and asks to review the delete again. A file
-  whose name ends in `.ion-llm-delete` is no longer replaced by a delete.
+  folder once nothing else is left in it. Deleting an MLX model no longer
+  removes its whole folder, and a folder with a `config.json` but no
+  `.safetensors` weights is no longer listed as a model. When the files change
+  between the confirmation and the delete, ion deletes nothing and asks to
+  review the delete again. A file whose name ends in `.ion-llm-delete` is no
+  longer replaced by a delete.
+- On Windows, a port in one of Windows' excluded port ranges is refused before
+  the start, by Home's launch check, by Start and by the sign-in launcher,
+  which logs why it stopped. The message gives the PowerShell command that
+  lists the ranges (`netsh int ipv4 show excludedportrange protocol=tcp`, or
+  `ipv6` for an IPv6 host). Before, ion treated such a port as free, and
+  llama-server then failed to start on it.
+- On Linux, **Copy API key** writes through the window's own GTK clipboard
+  instead of the clipboard plugin, which on GNOME under Wayland did not reach
+  other apps. A copy that cannot start within 5 seconds is cancelled and
+  never reaches the clipboard later. One that started but did not finish in
+  time says it could not be confirmed, and asks to paste to check.
+- On Linux, auto-start **Install** creates missing folders such as
+  `~/.config/systemd/user` without group write, so Ubuntu's umask no longer
+  makes it refuse a folder it has just created. A folder that already exists
+  and that other users can write to, for example one an earlier version
+  created, is still refused; the message now gives the `chmod go-w` command
+  that fixes it.
+- On Linux, ion finds a `llama-server` in `~/.local/bin` also when it is
+  started from the applications menu or at sign-in, whose `PATH` lacks that
+  folder. When `PATH` has no `~/.local/bin`, ion looks there after its known
+  build trees and before `PATH`, as a login shell does; otherwise `PATH`'s
+  order decides.
 
 ## [0.2.0] - 2026-12-20
 
