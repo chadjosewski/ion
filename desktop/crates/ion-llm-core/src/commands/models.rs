@@ -1429,9 +1429,9 @@ async fn do_download(
             }
             let index = weight_index(&client, env.hub, token, repo_id, &commit);
             let index = cancellable_network(cancel, index).await?;
-            match mlx_folder::index_names_exactly(&index, &files) {
-                Ok(true) => {}
-                Ok(false) => return Err(gap),
+            match mlx_folder::judge_gap(gap, repo_id, &index, &files) {
+                Ok(None) => {}
+                Ok(Some(refusal)) => return Err(refusal),
                 Err(_) => return Err(index_unreadable(repo_id)),
             }
         }

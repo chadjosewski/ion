@@ -54,8 +54,9 @@ fn top<'a>(files: &'a [PlannedFile<'a>]) -> impl Iterator<Item = &'a str> {
 
 /// Refuse a repo whose `files` are no whole MLX model. A gap in the numbers of
 /// the weights mlx_lm loads is returned: it is the refusal unless the repo's
-/// index names exactly these weights (`index_names_exactly`). The index is no
-/// reason to refuse: those of several popular repos list files they lack.
+/// index says otherwise (`judge_gap`). The index is no
+/// reason to refuse by itself: those of several popular repos list files they
+/// lack.
 pub(super) fn check_repo(
     repo_id: &str,
     target: &Path,
@@ -128,29 +129,53 @@ struct WeightIndex {
     weight_map: BTreeMap<String, String>,
 }
 
-/// Whether `index` names every weight in `files` that mlx_lm loads, and no
-/// other. While a repo is uploaded again its index can name one whole set
-/// beside half of another, and mlx_lm would load both.
-pub(super) fn index_names_exactly(index: &[u8], files: &[PlannedFile]) -> serde_json::Result<bool> {
+/// What the repo's `index` makes of `gap`, a refusal from `check_repo`. None,
+/// so the repo is accepted, when it names every weight in `files` that mlx_lm
+/// loads, and no other. While a repo is uploaded again its index can name one
+/// whole set beside half of another, and mlx_lm would load both.
+pub(super) fn judge_gap(
+    gap: IonError,
+    repo_id: &str,
+    index: &[u8],
+    files: &[PlannedFile],
+) -> serde_json::Result<Option<IonError>> {
     let index: WeightIndex = serde_json::from_slice(index)?;
     let named: BTreeSet<&str> = index.weight_map.values().map(String::as_str).collect();
-    let loaded = top(files).filter(|name| is_loaded(name));
-    Ok(named == loaded.collect())
+    let loaded: BTreeSet<&str> = top(files).filter(|name| is_loaded(name)).collect();
+    if named == loaded {
+        return Ok(None);
+    }
+    let listed = |name: &&str| files.iter().any(|file| file.repo_path == *name);
+    let not_loaded = named.difference(&loaded).next();
+    Ok(Some(match not_loaded {
+        Some(name) if named.is_superset(&loaded) && named.iter().all(listed) => {
+            IonError::validation(format!(
+                "{repo_id} keeps part of its weights in {name}, which MLX does not load. Choose another version of the model."
+            ))
+        }
+        _ => gap,
+    }))
+}
+
+/// The base name of the weight file `name`, and how many files its set has if
+/// it is a numbered one.
+fn set_of(name: &str) -> Option<(&str, Option<&str>)> {
+    match shard(name) {
+        Some((base, _, count)) => Some((base, Some(count.trim_start_matches('0')))),
+        None => Some((name.strip_suffix(".safetensors")?, None)),
+    }
 }
 
 /// mlx_lm would load the weight `name`, which the repo does not list, as part
-/// of the model in `files`: it is a shard of the same name in a set of another
-/// size.
+/// of the model in `files`: it has the same base name as one of them, in a set
+/// of another size.
 pub(super) fn is_of_another_set(name: &str, files: &[PlannedFile]) -> bool {
-    let Some((base, _, count)) = shard(name).filter(|_| is_loaded(name)) else {
+    let Some((base, count)) = set_of(name).filter(|_| is_loaded(name)) else {
         return false;
     };
-    let number = |count: &str| count.trim_start_matches('0').to_string();
-    let whole = format!("{base}.safetensors");
-    top(files).any(|listed| {
-        listed == whole
-            || shard(listed).is_some_and(|(b, _, c)| b == base && number(c) != number(count))
-    })
+    top(files)
+        .filter_map(set_of)
+        .any(|(b, c)| b == base && c != count)
 }
 
 /// The partial downloads in `dir` that ion recorded, with their sizes. Any

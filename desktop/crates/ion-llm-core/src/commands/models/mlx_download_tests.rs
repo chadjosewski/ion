@@ -271,6 +271,14 @@ async fn an_index_explains_a_gap_only_when_it_names_exactly_the_weights() {
         put_index(&hub, named);
         refused(&home).await;
     }
+    // Every weight is there, but mlx_lm would not load them all.
+    hub.put("extra.safetensors", b"x");
+    put_index(&hub, inexact[1]);
+    let error = error_json(fails(&hub, &home).await);
+    assert_eq!(error["code"], "validation.failed");
+    let text = "owner/repo keeps part of its weights in extra.safetensors, which MLX does not load. Choose another version of the model.";
+    assert_eq!(error["message"], text);
+    hub.remove("extra.safetensors");
     assert!(!home.target().exists());
     let exact = [&shards[0], &shards[1], odd];
     put_index(&hub, &exact);
@@ -447,9 +455,11 @@ async fn an_up_to_date_folder_is_never_rearranged() {
 /// An earlier version of ion left the shards of two versions side by side.
 #[tokio::test]
 async fn weights_of_another_set_leave_a_folder_that_is_otherwise_current() {
-    for single in [false, true] {
+    let whole = "model.safetensors".to_string();
+    let stale = |count: usize| weights(count).swap_remove(0);
+    for (single, stale) in [(false, stale(3)), (true, stale(2)), (false, whole)] {
         let (hub, home) = (Hub::start().await, Home::new("mlx-mixed"));
-        let (count, stale) = if single { (0, 2) } else { (2, 3) };
+        let count = if single { 0 } else { 2 };
         put_model(&hub, count, 1);
         if single {
             put_stored(&hub, "model.safetensors", b"all of it");
@@ -458,7 +468,7 @@ async fn weights_of_another_set_leave_a_folder_that_is_otherwise_current() {
         download(&hub, &mixed).await;
         fs::rename(mixed.target(), home.target()).unwrap();
         fs::remove_file(home.target().join(MANIFEST)).unwrap();
-        let stale = &weights(stale)[0];
+        let stale = stale.as_str();
         let other = "model-mine-00001-of-00009.safetensors";
         let more: [(&str, &[u8]); 4] = [
             (stale, b"old"),

@@ -17,7 +17,7 @@ An MLX model changes only as a whole, once every file of the new version is down
 - A repository without a `config.json` or without a `.safetensors` file at its top level, with numbered weight files missing that `mlx_lm` would load, or with two names that differ only in upper and lower case is refused before anything is written. Weight files with irregular numbers are accepted when the repository's `model.safetensors.index.json` names exactly those files.
 - Files of the old version that the new one no longer has are deleted when ion can prove that it wrote them, and otherwise renamed with `.before-update`. So is a weight file at the top level that `mlx_lm` would load together with the new ones, and, in a folder no download by this version has finished in, a configuration or tokenizer file that the new version does not have.
 - The weights a model from an earlier version of ion is updated from are kept as `.before-update` files once, because those downloads left no record. Delete them when you no longer need them.
-- Even when nothing else changes, numbered weight files of another set, which an earlier version of ion could leave beside the current ones, are renamed with `.before-update`.
+- Even when nothing else changes, weight files of another set, numbered or whole, which an earlier version of ion could leave beside the current ones, are renamed with `.before-update`.
 - Your other files, such as notes, adapters and subfolders, are never touched.
 
 Public repositories can be downloaded without a token. Private and gated repositories use the token saved in Settings, with access still subject to the repository's permissions. See [Settings, paths and Hugging Face access](settings-and-paths.md).

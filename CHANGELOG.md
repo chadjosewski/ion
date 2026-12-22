@@ -34,7 +34,7 @@ All notable changes to ion are recorded here. The format follows
   its own row beside the installed version. ion does not start a model folder
   without a `config.json` or a weight file, or in the middle of an update.
 - An MLX model folder in which an earlier version of ion left weight files of
-  two versions is put right by the next download: the numbered files that do
+  two versions is put right by the next download: the weight files that do
   not belong to the repository's set are kept aside as `.before-update`.
 - After an update, an MLX model folder no longer holds weight files of the
   earlier version that `mlx_lm` would load with the new ones.
