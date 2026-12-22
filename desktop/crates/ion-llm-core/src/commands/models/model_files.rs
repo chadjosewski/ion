@@ -114,30 +114,35 @@ enum Takes {
 }
 
 /// The options that take a local weight file, each with the environment
-/// variable llama-server also reads it from: llama-server's, with
-/// `--model-vocoder` of older builds, then those only `mlx_lm.server` has.
-const FILE_OPTIONS: [(&[&str], Takes, Option<&str>); 11] = [
-    (&["-m", "--model"], Takes::One, Some("LLAMA_ARG_MODEL")),
+/// variables llama-server also reads it from, an older build's name first:
+/// llama-server's, with `--model-vocoder` of older builds, then those only
+/// `mlx_lm.server` has.
+const FILE_OPTIONS: [(&[&str], Takes, &[&str]); 11] = [
+    (&["-m", "--model"], Takes::One, &["LLAMA_ARG_MODEL"]),
     (
         &["--spec-draft-model", "-md", "--model-draft"],
         Takes::One,
-        Some("LLAMA_ARG_SPEC_DRAFT_MODEL"),
+        &["LLAMA_ARG_MODEL_DRAFT", "LLAMA_ARG_SPEC_DRAFT_MODEL"],
     ),
-    (&["-mm", "--mmproj"], Takes::One, Some("LLAMA_ARG_MMPROJ")),
-    (&["-mv", "--model-vocoder"], Takes::One, None),
-    (&["--ple", "--shard"], Takes::List, Some("LLAMA_ARG_SHARD")),
-    (&["--lora"], Takes::List, None),
-    (&["--lora-scaled"], Takes::Scaled, None),
-    (&["--control-vector"], Takes::List, None),
-    (&["--control-vector-scaled"], Takes::Scaled, None),
-    (&["--draft-model"], Takes::One, None),
-    (&["--adapter-path"], Takes::One, None),
+    (&["-mm", "--mmproj"], Takes::One, &["LLAMA_ARG_MMPROJ"]),
+    (&["-mv", "--model-vocoder"], Takes::One, &[]),
+    (&["--ple", "--shard"], Takes::List, &["LLAMA_ARG_SHARD"]),
+    (&["--lora"], Takes::List, &[]),
+    (&["--lora-scaled"], Takes::Scaled, &[]),
+    (&["--control-vector"], Takes::List, &[]),
+    (&["--control-vector-scaled"], Takes::Scaled, &[]),
+    (&["--draft-model"], Takes::One, &[]),
+    (&["--adapter-path"], Takes::One, &[]),
 ];
 
 /// The local model files a server's command line loads, each as an absolute
 /// path when `cwd`, the server's working folder, is known.
 pub(crate) fn loaded_files(cmd: &[String], cwd: Option<&Path>) -> Vec<PathBuf> {
-    // Each file with the index of its option.
+    located(named_files(cmd), cwd)
+}
+
+/// The files a command line names, each with the index of its option.
+fn named_files(cmd: &[String]) -> Vec<(usize, String)> {
     let mut found: Vec<(usize, String)> = Vec::new();
     let mut words = cmd.iter();
     while let Some(word) = words.next() {
@@ -184,6 +189,10 @@ pub(crate) fn loaded_files(cmd: &[String], cwd: Option<&Path>) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+fn located(files: Vec<(usize, String)>, cwd: Option<&Path>) -> Vec<PathBuf> {
+    files
         .into_iter()
         .filter(|(_, file)| !file.is_empty())
         .map(|(_, file)| match cwd {
@@ -212,14 +221,19 @@ pub(crate) fn launched_files(
         let inherited = || resolved.inherited.iter().find(|(name, _)| name == var);
         changed.unwrap_or_else(|| inherited().map(|(_, value)| value))
     };
-    let mut words = Vec::new();
-    for (names, _, var) in FILE_OPTIONS {
-        if let Some(value) = var.and_then(value) {
-            words.extend([names[0].to_string(), value.clone()]);
+    let args = named_files(&args);
+    let mut found = Vec::new();
+    for (option, (names, takes, vars)) in FILE_OPTIONS.into_iter().enumerate() {
+        if takes == Takes::One && args.iter().any(|(named, _)| *named == option) {
+            continue;
+        }
+        // Builds differ in the variable they read: each one's files count.
+        for value in vars.iter().filter_map(|var| value(var)) {
+            found.extend(named_files(&[names[0].to_string(), value.clone()]));
         }
     }
-    words.extend(args);
-    loaded_files(&words, cwd)
+    found.extend(args);
+    located(found, cwd)
 }
 
 #[cfg(test)]
@@ -348,6 +362,21 @@ mod tests {
         assert_eq!(
             launched(&[draft], vec![], &["--model", "a.gguf", "-md", "arg.gguf"]),
             ["a.gguf", "arg.gguf"]
+        );
+        // Builds such as b8702 read the draft from another name.
+        let old = ("LLAMA_ARG_MODEL_DRAFT", "old.gguf");
+        assert_eq!(launched(&[old], vec![], &[]), ["old.gguf"]);
+        assert_eq!(launched(&[old], vec![], &["-md", "arg.gguf"]), ["arg.gguf"]);
+        // Which of the two a build reads is not known here: both count, and
+        // an empty one hides nothing. An argument replaces both.
+        assert_eq!(
+            launched(&[draft, old], vec![], &[]),
+            ["old.gguf", "env.gguf"]
+        );
+        assert_eq!(launched(&[(draft.0, ""), old], vec![], &[]), ["old.gguf"]);
+        assert_eq!(
+            launched(&[draft, old], vec![], &["-md", "arg.gguf"]),
+            ["arg.gguf"]
         );
         // A list adds up.
         assert_eq!(
