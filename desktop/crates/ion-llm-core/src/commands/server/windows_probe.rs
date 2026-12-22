@@ -135,38 +135,72 @@ pub(super) fn listener_owner(host: &str, port: u16) -> io::Result<Option<u32>> {
             Err(_) => return Ok(None),
         }
     };
-    let named = |ip: IpAddr| ip.is_unspecified() || addresses.contains(&ip);
     if addresses.iter().any(IpAddr::is_ipv4) {
         let table = tcp_table(AF_INET as u32, TCP_TABLE_OWNER_PID_LISTENER)?;
-        let row =
-            table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?
-                .into_iter()
-                .find(|row| {
-                    row.dwState == MIB_TCP_STATE_LISTEN as u32
-                        && u16::from_be(row.dwLocalPort as u16) == port
-                        && named(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into())
-                });
-        if let Some(row) = row {
-            return Ok(Some(row.dwOwningPid));
+        let rows =
+            table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?;
+        if let Some(pid) = owner_in(rows.iter().map(Listener::from), &addresses, port) {
+            return Ok(Some(pid));
         }
     }
     if addresses.iter().any(IpAddr::is_ipv6) {
         let table = tcp_table(AF_INET6 as u32, TCP_TABLE_OWNER_PID_LISTENER)?;
-        let row = table_rows::<MIB_TCP6ROW_OWNER_PID>(
+        let rows = table_rows::<MIB_TCP6ROW_OWNER_PID>(
             &table,
             offset_of!(MIB_TCP6TABLE_OWNER_PID, table),
-        )?
-        .into_iter()
-        .find(|row| {
-            row.dwState == MIB_TCP_STATE_LISTEN as u32
-                && u16::from_be(row.dwLocalPort as u16) == port
-                && named(Ipv6Addr::from(row.ucLocalAddr).into())
-        });
-        if let Some(row) = row {
-            return Ok(Some(row.dwOwningPid));
+        )?;
+        if let Some(pid) = owner_in(rows.iter().map(Listener::from), &addresses, port) {
+            return Ok(Some(pid));
         }
     }
     Ok(None)
+}
+
+/// One row of a TCP ownership table, decoded from its native record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Listener {
+    state: u32,
+    address: IpAddr,
+    port: u16,
+    pid: u32,
+}
+
+impl From<&MIB_TCPROW_OWNER_PID> for Listener {
+    fn from(row: &MIB_TCPROW_OWNER_PID) -> Self {
+        Self {
+            state: row.dwState,
+            address: Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(),
+            port: u16::from_be(row.dwLocalPort as u16),
+            pid: row.dwOwningPid,
+        }
+    }
+}
+
+impl From<&MIB_TCP6ROW_OWNER_PID> for Listener {
+    fn from(row: &MIB_TCP6ROW_OWNER_PID) -> Self {
+        Self {
+            state: row.dwState,
+            address: Ipv6Addr::from(row.ucLocalAddr).into(),
+            port: u16::from_be(row.dwLocalPort as u16),
+            pid: row.dwOwningPid,
+        }
+    }
+}
+
+/// The owner of the first LISTEN row at `port` whose address is one of
+/// `addresses` or its family's unspecified address, which covers them all.
+fn owner_in(
+    rows: impl IntoIterator<Item = Listener>,
+    addresses: &[IpAddr],
+    port: u16,
+) -> Option<u32> {
+    rows.into_iter()
+        .find(|row| {
+            row.state == MIB_TCP_STATE_LISTEN as u32
+                && row.port == port
+                && (row.address.is_unspecified() || addresses.contains(&row.address))
+        })
+        .map(|row| row.pid)
 }
 
 /// The id of the process that started `pid`, from a process snapshot; `None`
@@ -775,6 +809,85 @@ mod tests {
     }
 
     #[test]
+    fn a_listener_on_every_address_covers_each_address_of_its_family() {
+        let mut four: MIB_TCPROW_OWNER_PID = unsafe { std::mem::zeroed() };
+        four.dwState = MIB_TCP_STATE_LISTEN as u32;
+        four.dwLocalAddr = u32::from_ne_bytes([0, 0, 0, 0]);
+        four.dwLocalPort = u32::from(8080u16.to_be());
+        four.dwOwningPid = 41;
+        let every = Listener::from(&four);
+        assert_eq!(every.address, IpAddr::from(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(every.port, 8080);
+        four.dwLocalAddr = u32::from_ne_bytes([127, 0, 0, 1]);
+        // Windows does not promise that the port's upper 16 bits are zero.
+        four.dwLocalPort |= 0xABCD_0000;
+        four.dwOwningPid = 42;
+        let loopback = Listener::from(&four);
+        assert_eq!(loopback.address, IpAddr::from(Ipv4Addr::LOCALHOST));
+        assert_eq!(loopback.port, 8080);
+        let mut six: MIB_TCP6ROW_OWNER_PID = unsafe { std::mem::zeroed() };
+        six.dwState = MIB_TCP_STATE_LISTEN as u32;
+        six.dwLocalPort = u32::from(8080u16.to_be());
+        six.dwOwningPid = 43;
+        let every_six = Listener::from(&six);
+        assert_eq!(every_six.address, IpAddr::from(Ipv6Addr::UNSPECIFIED));
+        six.ucLocalAddr[15] = 1;
+        six.dwOwningPid = 44;
+        let loopback_six = Listener::from(&six);
+        assert_eq!(loopback_six.address, IpAddr::from(Ipv6Addr::LOCALHOST));
+
+        let v4 = |host: &str| [host.parse::<IpAddr>().unwrap()];
+        assert_eq!(
+            owner_in([every], &v4("0.0.0.0"), 8080),
+            Some(41),
+            "a preset on every address"
+        );
+        assert_eq!(
+            owner_in([every], &v4("127.0.0.1"), 8080),
+            Some(41),
+            "every address covers loopback"
+        );
+        assert_eq!(
+            owner_in([every], &v4("192.0.2.1"), 8080),
+            Some(41),
+            "and any other address"
+        );
+        assert_eq!(
+            owner_in([every], &v4("127.0.0.1"), 8081),
+            None,
+            "on its own port only"
+        );
+        assert_eq!(owner_in([loopback], &v4("127.0.0.1"), 8080), Some(42));
+        assert_eq!(
+            owner_in([loopback], &v4("0.0.0.0"), 8080),
+            None,
+            "loopback is not every address"
+        );
+        assert_eq!(
+            owner_in([loopback, every], &v4("127.0.0.1"), 8080),
+            Some(42),
+            "the first match wins"
+        );
+        assert_eq!(
+            owner_in([every_six], &["::1".parse().unwrap()], 8080),
+            Some(43)
+        );
+        assert_eq!(
+            owner_in([loopback_six], &["::1".parse().unwrap()], 8080),
+            Some(44)
+        );
+        let closed = Listener {
+            state: MIB_TCP_STATE_LISTEN as u32 + 1,
+            ..every
+        };
+        assert_eq!(
+            owner_in([closed], &v4("127.0.0.1"), 8080),
+            None,
+            "only LISTEN rows"
+        );
+    }
+
+    #[test]
     fn the_listener_table_and_the_process_pin_name_this_test_process() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -803,18 +916,9 @@ mod tests {
         assert_ne!(parent, std::process::id());
         drop(listener);
         assert_eq!(listener_owner("127.0.0.1", port).unwrap(), None);
-        let every = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-        let port = every.local_addr().unwrap().port();
-        assert_eq!(
-            listener_owner("0.0.0.0", port).unwrap(),
-            Some(std::process::id()),
-            "a preset on every address"
-        );
-        assert_eq!(
-            listener_owner("127.0.0.1", port).unwrap(),
-            Some(std::process::id()),
-            "every address covers loopback"
-        );
+        // A listener on every address is covered by `owner_in`'s test with
+        // table rows: opening one here would make Windows Firewall ask about
+        // each new build of this test program.
         // The IPv6 table, for a computer with IPv6 loopback.
         if let Ok(six) = std::net::TcpListener::bind("[::1]:0") {
             let port = six.local_addr().unwrap().port();
