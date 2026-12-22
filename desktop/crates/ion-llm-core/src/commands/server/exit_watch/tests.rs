@@ -112,15 +112,8 @@ impl Observed {
         #[cfg(target_os = "linux")]
         return self.pin.ended();
         #[cfg(target_os = "macos")]
-        {
-            // Not by ion's own check: no state, or a zombie's.
-            let state = std::process::Command::new("/bin/ps")
-                .args(["-o", "stat=", "-p", &self.pid.to_string()])
-                .output()
-                .unwrap()
-                .stdout;
-            state.is_empty() || state.trim_ascii_start().starts_with(b"Z")
-        }
+        // Not by what the watcher goes by.
+        return crate::process::identity::process_start(self.pid as u32).is_none();
     }
 }
 

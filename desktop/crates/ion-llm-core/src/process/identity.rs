@@ -115,9 +115,10 @@ fn waits_to_be_reaped(pid: libc::pid_t) -> bool {
     asked && unsafe { info.si_pid() } == pid
 }
 
-/// The process's start time in microseconds.
+/// The process's start time in microseconds. An ended process has none, also
+/// before it is reaped.
 #[cfg(target_os = "macos")]
-fn process_start(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     // SAFETY: an all-zero proc_bsdinfo is valid, and the call writes at most
     // `size` bytes into it.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
