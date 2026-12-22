@@ -19,14 +19,19 @@ use crate::logging::{self, Component};
 use crate::process::identity::ProcessIdentity;
 use crate::state::{AppState, StopMode};
 
-/// The pause after a failed wait, doubled after each further one.
+/// How often a process is polled once waiting for it has failed.
+const POLL: Duration = Duration::from_millis(250);
+/// The pause after a failed wait or poll, doubled after each further one.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
-/// The longest pause between two waits.
+/// The longest pause between two polls.
 const RETRY_MAX: Duration = Duration::from_secs(5);
 
 /// The process an exit watcher owns. Tests make its waits and kills fail.
 pub(super) trait OwnedProcess: Send + 'static {
+    /// Waits for the exit status. Not to be called again after an error.
     fn wait(&mut self) -> impl Future<Output = io::Result<ExitStatus>> + Send;
+    /// The exit status, None while the process runs.
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
     /// Asks the process to exit. An error where no such request exists.
     fn terminate(&mut self) -> io::Result<()>;
     /// Forces the process to end, without waiting for it.
@@ -68,6 +73,10 @@ impl EngineChild {
 impl OwnedProcess for EngineChild {
     fn wait(&mut self) -> impl Future<Output = io::Result<ExitStatus>> + Send {
         self.engine.wait()
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.engine.try_wait()
     }
 
     #[cfg(unix)]
@@ -143,28 +152,42 @@ fn message(problem: &str, pid: Option<u32>, error: &io::Error) -> String {
 }
 
 /// Waits until the process has ended, however often waiting fails, and gives
-/// its exit status, or None when that cannot be read. One failed wait is
-/// tried again before it is shown: the server may be running well.
+/// its exit status, or None when that cannot be read. After the first failure,
+/// kept in `wait_failed`, it only polls: tokio's `wait` on Windows panics when
+/// it is called again after an error. One failure is tried again before it is
+/// shown, because the server may be running well.
 async fn until_ended<P: OwnedProcess>(
     process: &mut P,
+    wait_failed: &mut bool,
     report: &Unconfirmed<'_>,
 ) -> Option<ExitStatus> {
     let mut pause = RETRY_FIRST;
     loop {
-        let error = match process.wait().await {
-            Ok(status) => return Some(status),
-            Err(error) => error,
+        let result = if *wait_failed {
+            process.try_wait()
+        } else {
+            process.wait().await.map(Some)
         };
-        if process.ended() {
-            // A wait that failed only once still gives the status.
-            let status = tokio::time::timeout(RETRY_FIRST, process.wait()).await;
-            return status.ok().and_then(Result::ok);
+        match result {
+            Ok(Some(status)) => return Some(status),
+            // Polling works, and the process is running.
+            Ok(None) => {
+                pause = RETRY_FIRST;
+                tokio::time::sleep(POLL).await;
+            }
+            Err(error) => {
+                *wait_failed = true;
+                if process.ended() {
+                    // A wait that failed only once still gives the status.
+                    return process.try_wait().ok().flatten();
+                }
+                if pause > RETRY_FIRST {
+                    report.report(WAIT_FAILED, &error).await;
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(RETRY_MAX);
+            }
         }
-        if pause > RETRY_FIRST {
-            report.report(WAIT_FAILED, &error).await;
-        }
-        tokio::time::sleep(pause).await;
-        pause = (pause * 2).min(RETRY_MAX);
     }
 }
 
@@ -179,18 +202,21 @@ pub(super) async fn watch<P: OwnedProcess>(
     report: &Unconfirmed<'_>,
 ) -> (Option<ExitStatus>, bool) {
     let mut asking = true;
+    let mut wait_failed = false;
     let mut killed = false;
     let mut outlived_sigterm = false;
     loop {
         let mode = tokio::select! {
-            status = until_ended(process, report) => return (status, outlived_sigterm),
+            status = until_ended(process, &mut wait_failed, report) => return (status, outlived_sigterm),
             mode = stops.recv(), if asking => mode,
         };
         // A dropped sender asks for one graceful stop.
         asking = mode.is_some();
         let graceful = mode.unwrap_or(StopMode::Graceful) == StopMode::Graceful;
         if graceful && !killed && process.terminate().is_ok() {
-            if let Ok(status) = tokio::time::timeout(STOP_GRACE, until_ended(process, report)).await
+            if let Ok(status) =
+                tokio::time::timeout(STOP_GRACE, until_ended(process, &mut wait_failed, report))
+                    .await
             {
                 return (status, false);
             }

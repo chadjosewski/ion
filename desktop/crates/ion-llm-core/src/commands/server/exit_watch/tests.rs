@@ -19,7 +19,7 @@ use crate::{IonError, IonResult};
 
 const ALWAYS: usize = usize::MAX;
 
-/// How many of the next waits and signals fail, and the signals that did not.
+/// How many of the next waits (or polls) and signals fail, and the signals that did not.
 #[derive(Default)]
 struct Faults {
     waits: AtomicUsize,
@@ -38,6 +38,7 @@ fn fails(left: &AtomicUsize) -> bool {
 
 struct Faulty {
     inner: EngineChild,
+    wait_failed: bool,
     faults: Arc<Faults>,
 }
 
@@ -55,11 +56,22 @@ impl Faulty {
 }
 
 impl OwnedProcess for Faulty {
+    /// As tokio's on Windows, it may not be called again after an error.
     async fn wait(&mut self) -> io::Result<ExitStatus> {
+        assert!(!self.wait_failed, "waited again after an error");
+        let result = if fails(&self.faults.waits) {
+            Err(io::Error::other("injected wait failure"))
+        } else {
+            self.inner.wait().await
+        };
+        self.wait_failed = result.is_err();
+        result
+    }
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if fails(&self.faults.waits) {
             return Err(io::Error::other("injected wait failure"));
         }
-        self.inner.wait().await
+        self.inner.try_wait()
     }
     fn terminate(&mut self) -> io::Result<()> {
         self.signal(EngineChild::terminate)
@@ -159,6 +171,7 @@ impl Server {
             sent: 0.into(),
         });
         let faulty = Faulty {
+            wait_failed: false,
             inner: EngineChild::new(
                 engine,
                 #[cfg(target_os = "linux")]
