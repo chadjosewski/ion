@@ -736,7 +736,6 @@ fn a_recovery_never_says_the_model_is_unchanged() {
 }
 
 const OLD_KEY: &str = "Q4/M-Q4-00001-of-00003.gguf.ion-old";
-const KEPT_KEY: &str = "Q4/M-Q4-00001-of-00003.gguf.before-update";
 
 /// `split_set` stopped with both changed shards out, the key as `key`, and
 /// the other one gone.
@@ -820,6 +819,7 @@ fn a_model_can_be_deleted_while_an_old_file_of_it_cannot_go() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn deleting_a_model_that_cannot_be_recovered_takes_its_record_along() {
+    const KEPT_KEY: &str = "Q4/M-Q4-00001-of-00003.gguf.before-update";
     for (key, unreadable) in [(OLD_KEY, false), (OLD_KEY, true), (KEPT_KEY, false)] {
         let (temp, root) = temp_root("switch-delete-broken");
         let dir = temp.path().join("models/owner__model");
