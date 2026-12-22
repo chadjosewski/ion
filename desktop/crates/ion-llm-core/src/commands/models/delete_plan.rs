@@ -14,8 +14,8 @@ use std::time::UNIX_EPOCH;
 
 use super::{
     is_downloading, is_ion_repo_dir, is_projector, is_weight, missing_model_or_io, model_file_name,
-    resolve_inside, split_shard, switch::is_own_file, Loaded, Manifest, ModelEntry, CLEANUP_DEPTH,
-    METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
+    resolve_inside, split_shard, switch::is_own_file, verify::git_blob_id, verify::hex, Loaded,
+    Manifest, ModelEntry, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};
@@ -366,47 +366,6 @@ fn plan_id(model: &str, entries: &[Entry]) -> String {
         hash.update(e.content.as_deref().unwrap_or_default().as_bytes());
     }
     hex(&hash.finalize())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The git blob id of the file at `path`: the SHA-1 of `blob <len>\0` and its
-/// content, which is the oid Hugging Face lists for a file not stored in LFS.
-/// None, so the file stays unproven, for a link, anything but a regular file,
-/// or more than METADATA_MAX_BYTES.
-fn git_blob_id(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    // Open the path itself, never what a link points to; on Unix also never
-    // wait on a FIFO put there since the folder was read.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut content = Vec::new();
-    file.take(METADATA_MAX_BYTES + 1)
-        .read_to_end(&mut content)
-        .ok()?;
-    if content.len() as u64 > METADATA_MAX_BYTES {
-        return None;
-    }
-    let mut hash = Sha1::new();
-    hash.update(format!("blob {}\0", content.len()).as_bytes());
-    hash.update(&content);
-    Some(hex(&hash.finalize()))
 }
 
 /// An MLX model folder: its top-level weights and their partial downloads go,
@@ -1173,40 +1132,6 @@ mod tests {
             .filter(|e| e.file_name().to_str().is_some_and(is_delete_staging))
             .map(|e| e.path())
             .collect()
-    }
-
-    /// Pinned to `git hash-object` on the same bytes.
-    #[test]
-    fn git_blob_ids_are_what_git_computes() {
-        let dir = TempDir::new("blob");
-        let file = dir.path().join("f");
-        for (content, id) in [
-            (&b""[..], "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"),
-            (b"hello\n", "ce013625030ba8dba906f756967f9e9ca394464a"),
-            (b"MIT\n", "a22a2da24d1ceeef3d0c2f1f4f68923f55b8d4cc"),
-        ] {
-            fs::write(&file, content).unwrap();
-            assert_eq!(git_blob_id(&file).as_deref(), Some(id));
-        }
-    }
-
-    /// Only a regular file of at most METADATA_MAX_BYTES is hashed; anything
-    /// else stays unproven.
-    #[test]
-    fn hashing_reads_only_small_regular_files() {
-        let dir = TempDir::new("cap");
-        let file = dir.path().join("f");
-        write_file(&file, METADATA_MAX_BYTES as usize);
-        assert!(git_blob_id(&file).is_some());
-        write_file(&file, METADATA_MAX_BYTES as usize + 1);
-        assert_eq!(git_blob_id(&file), None);
-        assert_eq!(git_blob_id(dir.path()), None);
-        #[cfg(unix)]
-        {
-            fs::write(dir.path().join("small"), b"MIT\n").unwrap();
-            std::os::unix::fs::symlink(dir.path().join("small"), dir.path().join("link")).unwrap();
-            assert_eq!(git_blob_id(&dir.path().join("link")), None);
-        }
     }
 
     /// A folder with a config.json and the user's notes is no MLX model. A

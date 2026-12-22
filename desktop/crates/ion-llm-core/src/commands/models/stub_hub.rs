@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::test_dirs::TempDir;
+use super::verify::blob_id;
 use super::{do_download, DownloadOutcome, Env};
 use crate::events::EventSink;
 use crate::state::AppState;
@@ -178,15 +179,6 @@ impl Hub {
     pub fn take_fetched(&self) -> Vec<String> {
         std::mem::take(&mut self.state.lock().unwrap().fetched)
     }
-}
-
-/// `git hash-object` of `body`.
-pub(super) fn blob_id(body: &[u8]) -> String {
-    use sha1::{Digest, Sha1};
-    let mut hash = Sha1::new();
-    hash.update(format!("blob {}\0", body.len()));
-    hash.update(body);
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn answer(hub: &mut HubState, head: &str) -> Answer {

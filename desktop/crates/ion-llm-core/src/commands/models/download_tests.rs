@@ -69,3 +69,33 @@ async fn a_cut_connection_resumes_by_range() {
     assert_eq!(fs::read(home.target().join(MODEL)).unwrap(), weights);
     assert!(!part.exists());
 }
+
+/// Every file and folder below the model folder, with the files' bytes.
+fn tree(home: &Home) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(base: &Path, dir: &Path, found: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy();
+            found.push((rel.replace('\\', "/"), fs::read(&path).ok()));
+            if path.is_dir() {
+                walk(base, &path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&home.target(), &home.target(), &mut found);
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn a_manifest_that_cannot_be_read_stops_the_download() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-manifest"));
+    hub.put(MODEL, &body(1000, 1));
+    fs::create_dir_all(home.target().join(MANIFEST)).unwrap();
+    let before = tree(&home);
+    let result = home.download(&hub, &RecordingSink::default()).await;
+    result.unwrap_err();
+    assert_eq!(tree(&home), before);
+    assert!(hub.take_fetched().is_empty());
+}

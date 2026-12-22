@@ -24,6 +24,8 @@ pub use delete_plan::{DeletePlan, PlanFile, PlanKind};
 
 #[allow(dead_code)] // downloads use it from the next change on
 mod switch;
+#[allow(dead_code)] // as above
+mod verify;
 
 // ========================================================================
 // Types
@@ -92,6 +94,16 @@ struct HfTreeEntry {
     size: Option<u64>,
     /// Git blob id. For a file stored in LFS it is the id of the pointer,
     /// which names the content's sha256, so it changes with the content.
+    oid: Option<String>,
+    lfs: Option<HfLfs>,
+    /// Set for a file in Xet storage, whose oid is a pointer's too.
+    #[serde(rename = "xetHash")]
+    xet_hash: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HfLfs {
+    /// The content's sha256.
     oid: Option<String>,
 }
 
@@ -213,7 +225,14 @@ struct Stamp {
 }
 
 impl Stamp {
-    #[allow(dead_code)] // as for `switch`
+    /// None unless a regular file is at `path`.
+    fn at(path: &Path) -> Option<Self> {
+        fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map(|meta| Self::new(&meta))
+    }
+
     fn new(meta: &fs::Metadata) -> Self {
         let modified = meta.modified().ok();
         let age = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
@@ -223,7 +242,6 @@ impl Stamp {
         }
     }
 
-    #[allow(dead_code)] // as for `switch`
     /// Same size and time. exFAT rounds times to two seconds.
     fn holds(&self, now: &Self) -> bool {
         self.size == now.size && self.modified_ns.abs_diff(now.modified_ns) < 2_000_000_000
@@ -1211,6 +1229,8 @@ struct PlannedFile<'a> {
     local: PathBuf,
     size: Option<u64>,
     oid: Option<&'a str>,
+    /// The hash the repo lists for its content.
+    digest: Option<verify::Digest>,
 }
 
 /// Download progress across all files, reported as `download://progress`.
@@ -1359,15 +1379,25 @@ async fn do_download(
             local,
             size: entry.size,
             oid: entry.oid.as_deref(),
+            digest: verify::Digest::of(entry),
         });
     }
 
     // 3. Plan every engine's writes before creating any download targets.
     let manifest = if checked {
-        // Unreadable, it is replaced; without its records no .part resumes.
-        Some(match Manifest::load(&target) {
-            Ok(Loaded::Found(manifest)) => manifest,
-            _ => Manifest::default(),
+        // Damaged, it is replaced; without its records no .part resumes.
+        Some(match Manifest::load(&target)? {
+            Loaded::Found(manifest) => manifest,
+            Loaded::Missing => Manifest::default(),
+            Loaded::Damaged(_) => {
+                crate::logging::event(
+                    tracing::Level::WARN,
+                    crate::logging::Component::Models,
+                    "A model folder's download manifest is damaged; its files are checked again.",
+                    None,
+                );
+                Manifest::default()
+            }
         })
     } else {
         None
@@ -2511,6 +2541,8 @@ mod tests {
                 path: path.into(),
                 size: Some(size),
                 oid: Some(format!("oid-of-{path}")),
+                lfs: None,
+                xet_hash: None,
             })
             .collect()
     }
@@ -3310,6 +3342,7 @@ mod tests {
             local: root.path().join("model.gguf"),
             size: Some(6),
             oid: Some("same-content"),
+            digest: None,
         };
         let part = with_suffix(&file.local, ".part");
         let mut manifest = Manifest::default();
@@ -3437,6 +3470,7 @@ mod tests {
             local: at(name),
             size,
             oid: Some("new"),
+            digest: None,
         };
         let mut m = Manifest::default();
         let mut record = |key: &str, oid: &str| m.files.insert(key.into(), oid.into());
@@ -3515,6 +3549,7 @@ mod tests {
             local: dir.path().join(name),
             size,
             oid: None,
+            digest: None,
         };
         write_file(&dir.path().join("complete.safetensors"), 10);
         write_file(&dir.path().join("partial.safetensors"), 3);
@@ -3553,6 +3588,7 @@ mod tests {
             local: dir.path().join("weights.safetensors"),
             size: Some(10),
             oid: None,
+            digest: None,
         };
         write_file(&file.local, 10);
         let complete = [direct_file_step(&file)];
@@ -3583,6 +3619,7 @@ mod tests {
             local: dir.path().join("weights.safetensors"),
             size: Some(6),
             oid: None,
+            digest: None,
         };
         fs::write(&file.local, b"previous").unwrap();
         for length in [Some(5), Some(7)] {
@@ -3602,6 +3639,7 @@ mod tests {
             local: dir.path().join("weights.safetensors"),
             size: Some(5),
             oid: None,
+            digest: None,
         };
         let (mut out, budget) = create_direct_file(&file, None).await.unwrap();
         let mut chunks =
@@ -3645,6 +3683,7 @@ mod tests {
             local: PathBuf::from(name),
             size,
             oid: None,
+            digest: None,
         };
         let zero = [file("empty", Some(0))];
         assert_eq!(bytes_still_needed(&zero, &[FileStep::Fetch]).unwrap(), 0);
