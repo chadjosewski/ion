@@ -358,6 +358,45 @@ async fn without_a_listed_hash_only_a_part_ion_stopped_itself_resumes() {
     assert_eq!(read(&home, MODEL), weights);
 }
 
+/// Cancel a running download of `home` once `name` has `len` bytes.
+async fn cancel_at(home: &Home, hub: &Hub, name: &str, len: u64) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let path = home.target().join(name);
+    let (sink, env) = (RecordingSink::default(), home.env(hub));
+    let stop = async {
+        while fs::metadata(&path).map_or(0, |meta| meta.len()) < len {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel.store(true, Ordering::Release);
+    };
+    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel);
+    let both = async { tokio::join!(run, stop) };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(IonError::Cancelled)));
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_last_byte_does_not_vouch_for_the_file() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-late-stop"));
+    let (old, new) = (body(50_000, 1), body(60_000, 2));
+    let sink = RecordingSink::default();
+    put_stored(&hub, MODEL, &old);
+    home.download(&hub, &sink).await.unwrap();
+    put_stored(&hub, MODEL, &new);
+    hub.fault(MODEL, Fault::FlipAndHold(30_000));
+    cancel_at(&home, &hub, &format!("{MODEL}.part"), 60_000).await;
+    hub.fault(MODEL, None);
+    hub.take_fetched();
+    let error = error_json(home.download(&hub, &sink).await.unwrap_err());
+    assert_eq!(error["details"]["expected"], stored(&new)["lfs"]["oid"]);
+    assert!(hub.take_fetched().is_empty());
+    assert_eq!(read(&home, MODEL), old);
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, MODEL), new);
+}
+
 #[tokio::test]
 async fn a_cancelled_download_resumes_where_it_stopped() {
     let (hub, home) = (Hub::start().await, Home::new("dl-cancel"));
@@ -365,22 +404,8 @@ async fn a_cancelled_download_resumes_where_it_stopped() {
     let listing = serde_json::json!({ "oid": "o1", "xetHash": "x" });
     hub.put_listed(MODEL, &weights, listing);
     hub.fault(MODEL, Fault::Stall(20_000));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let part = home.target().join(format!("{MODEL}.part"));
-    let (sink, env) = (RecordingSink::default(), home.env(&hub));
-    let stop = async {
-        while fs::metadata(&part).map_or(0, |meta| meta.len()) < 20_000 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        cancel.store(true, Ordering::Release);
-    };
-    let run = do_download(&env, &sink, REPO, Some("Q4_K_M"), false, None, &cancel);
-    let (result, ()) =
-        tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(run, stop) })
-            .await
-            .unwrap();
-    assert!(matches!(result, Err(IonError::Cancelled)));
-
+    cancel_at(&home, &hub, &format!("{MODEL}.part"), 20_000).await;
+    let sink = RecordingSink::default();
     hub.fault(MODEL, None);
     hub.take_fetched();
     home.download(&hub, &sink).await.unwrap();
@@ -570,6 +595,80 @@ async fn a_split_set_changes_only_as_a_whole() {
     hashed(&sink);
     assert!(already_present(&home.download(&hub, &sink).await.unwrap()));
     assert_eq!(hashed(&sink), 0);
+}
+
+#[tokio::test]
+async fn a_set_the_repo_lists_incompletely_is_refused_before_anything_changes() {
+    for missing in [3, 1] {
+        let (hub, home) = (Hub::start().await, Home::new("dl-incomplete"));
+        let sink = RecordingSink::default();
+        put_shards(&hub, 1);
+        home.download(&hub, &sink).await.unwrap();
+        let before = tree(&home);
+        put_shards(&hub, 11);
+        hub.remove(SHARDS[missing - 1]);
+        hub.take_fetched();
+        let error = home.download(&hub, &sink).await.unwrap_err();
+        assert_eq!(
+            error.detail(),
+            format!("owner/repo is missing weight file {missing} of 3 on Hugging Face. Your installed model is unchanged. Try again later.")
+        );
+        assert_eq!(tree(&home), before);
+        assert!(hub.take_fetched().is_empty());
+
+        // Nothing is installed here; a whole-repo download is refused too.
+        let empty = Home::new("dl-incomplete-first");
+        let cancel = Arc::new(AtomicBool::new(false));
+        put_stored(&hub, MODEL, b"a complete model");
+        for quant in [Some("Q4_K_M"), None] {
+            let env = empty.env(&hub);
+            let result = do_download(&env, &sink, REPO, quant, false, None, &cancel).await;
+            let more = match quant {
+                Some(_) => "",
+                None => ", or enter a quant to download a complete set",
+            };
+            assert_eq!(
+                result.unwrap_err().detail(),
+                format!("owner/repo is missing weight file {missing} of 3 on Hugging Face. Try again later{more}.")
+            );
+        }
+        assert!(!empty.target().exists());
+    }
+}
+
+#[tokio::test]
+async fn names_that_differ_only_in_case_never_share_a_file() {
+    let (hub, home) = (Hub::start().await, Home::new("dl-case"));
+    let models = home.dir.path().join("models");
+    let one_name = checked::ignores_case(&models).unwrap();
+    assert!(!cfg!(windows) || one_name);
+    assert!(!cfg!(target_os = "linux") || !one_name);
+    assert_eq!(fs::read_dir(&models).unwrap().count(), 0);
+
+    let sink = RecordingSink::default();
+    put_stored(&hub, MODEL, b"weights");
+    hub.put("README.md", b"about");
+    hub.put("readme.md", b"about this too");
+    home.download(&hub, &sink).await.unwrap();
+    assert_eq!(read(&home, "README.md"), b"about");
+    let names = tree(&home).len();
+    assert_eq!(names, if one_name { 3 } else { 4 });
+    assert!(already_present(&home.download(&hub, &sink).await.unwrap()));
+
+    put_stored(&hub, "model-q4_k_m.gguf", b"other weights");
+    hub.take_fetched();
+    let result = home.download(&hub, &sink).await;
+    if one_name {
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.detail(),
+            format!("owner/repo lists {MODEL} and model-q4_k_m.gguf, whose names differ only in upper and lower case. This disk cannot hold both. Choose a models folder on a disk that tells them apart, or another repository.")
+        );
+        assert!(hub.take_fetched().is_empty());
+        assert_eq!(read(&home, MODEL), b"weights");
+    } else {
+        result.unwrap();
+    }
 }
 
 #[tokio::test]

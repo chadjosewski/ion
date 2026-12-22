@@ -105,6 +105,8 @@ pub(super) enum Fault {
     Stall(usize),
     /// This byte is sent changed.
     Flip(usize),
+    /// As Flip, and the connection stays open after the last byte.
+    FlipAndHold(usize),
     /// This many bytes too many are sent; with `declared` the length says so.
     Oversize { extra: usize, declared: bool },
     /// A Range is answered with the whole file.
@@ -163,6 +165,11 @@ impl Hub {
             fault: None,
         };
         self.state.lock().unwrap().files.insert(path.into(), file);
+    }
+
+    /// No longer list `path`.
+    pub fn remove(&self, path: &str) {
+        self.state.lock().unwrap().files.remove(path);
     }
 
     pub fn fault(&self, path: &str, fault: impl Into<Option<Fault>>) {
@@ -263,6 +270,11 @@ fn file_answer(file: &HubFile, range: &str) -> Answer {
             stall = true;
         }
         Some(Fault::Flip(at)) => body[at] ^= 1,
+        Some(Fault::FlipAndHold(at)) => {
+            body[at] ^= 1;
+            length = None;
+            stall = true;
+        }
         Some(Fault::Oversize { extra, declared }) => {
             body.extend(vec![b'!'; extra]);
             length = declared.then_some(body.len());

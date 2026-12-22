@@ -28,8 +28,14 @@ All notable changes to ion are recorded here. The format follows
 - When a download replaces a file that ion cannot confirm as its own, such as
   one you changed, ion keeps the old file beside the new one with
   `.before-update` added to its name, and the finished message names it with
-  its size. ion never deletes such a file. A README or other small file you
-  edited stays in use as long as the repository does not change it.
+  its size. ion never deletes such a file. Once this version of ion has checked
+  a folder, a README or other small file you edit there stays in use as long as
+  the repository does not change it. The first download into a folder from an
+  earlier version may set a file you had already edited aside as
+  `.before-update`.
+- A download ends before it changes anything when the repository lists only
+  some of the numbered files of a split GGUF, or two weights whose names differ
+  only in upper and lower case and the disk cannot hold both.
 
 ### Fixed
 

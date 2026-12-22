@@ -15,9 +15,9 @@ use super::delete_plan::{move_checked, sync_dir};
 use super::switch::{self, in_use_or_io, Change, Journal, RealDisk};
 use super::verify::{file_step, is_users_edit, part_step, Digest, FileStep, Hasher};
 use super::{
-    cancellable_network, check_cancel, local_path_for, model_users, open_from, part_key, part_of,
-    split_shard, with_suffix, write_download_stream, Env, HfTreeEntry, Manifest, PlannedFile,
-    Progress, Stamp, Writing,
+    cancellable_network, check_cancel, is_weight, local_path_for, model_users, open_from, part_key,
+    part_of, split_shard, with_suffix, write_download_stream, Env, HfTreeEntry, Manifest,
+    PlannedFile, Progress, Stamp, Writing,
 };
 use crate::error::ErrorCode;
 use crate::paths::store_lock::{lock_store, Store};
@@ -487,12 +487,14 @@ impl CheckedDownload<'_> {
         progress.emit(file.repo_path, index + 1, hasher.size(), size);
         if let Err(error) = result {
             // What was written stays in the .part for the next run to resume,
-            // vouched for only when the transfer merely stopped.
+            // vouched for only when the transfer merely stopped. A complete one
+            // is compared with its digest before anything counts on it.
             let stopped = match &error {
                 IonError::Cancelled => true,
                 IonError::Failure(failure) => failure.code == ErrorCode::Upstream,
             };
-            if stopped && received <= size {
+            let complete = hasher.size() >= size && file.digest.is_some();
+            if stopped && received <= size && !complete {
                 self.stamp_part(&part_key(file.repo_path), part)?;
             }
             return Err(error);
@@ -648,6 +650,80 @@ pub(super) fn units(files: &[PlannedFile]) -> Vec<Vec<usize>> {
         unit.into_iter().map(|(_, i)| i).collect()
     };
     units.into_iter().map(places).collect()
+}
+
+/// Refuse a split set the repo lists only in part: installing it would leave
+/// shards of two versions together, or a set no engine can load.
+pub(super) fn refuse_incomplete_sets(
+    repo_id: &str,
+    files: &[PlannedFile],
+    whole_repo: bool,
+) -> IonResult<()> {
+    for unit in units(files) {
+        let shard = |i: &usize| split_shard(files[*i].local.file_name()?.to_str()?);
+        let shards: Vec<_> = unit.iter().filter_map(shard).collect();
+        let Some(total) = shards.first().map(|shard| shard.total) else {
+            continue;
+        };
+        let listed = |index: &u32| shards.iter().any(|shard| shard.index == *index);
+        let Some(missing) = (1..=total).find(|index| !listed(index)) else {
+            continue;
+        };
+        let installed = unit.iter().any(|&i| files[i].local.is_file());
+        let mut message =
+            format!("{repo_id} is missing weight file {missing} of {total} on Hugging Face.");
+        if installed {
+            message.push_str(" Your installed model is unchanged.");
+        }
+        message.push_str(" Try again later");
+        message.push_str(if whole_repo {
+            ", or enter a quant to download a complete set."
+        } else {
+            "."
+        });
+        return Err(IonError::upstream(message, true));
+    }
+    Ok(())
+}
+
+/// On a disk that ignores case, names that differ only in case are one file:
+/// of two such small files the first is downloaded, and two weights are
+/// refused. `folder` is where the files go, or the nearest folder there is.
+pub(super) fn keep_names_apart(
+    repo_id: &str,
+    folder: &Path,
+    files: &mut Vec<PlannedFile>,
+) -> IonResult<()> {
+    let mut first = BTreeMap::new();
+    let mut again = BTreeMap::new();
+    for file in files.iter() {
+        let name = file.repo_path;
+        let one = *first.entry(name.to_lowercase()).or_insert(name);
+        if one != name {
+            again.insert(name, one);
+        }
+    }
+    if again.is_empty() || !ignores_case(folder)? {
+        return Ok(());
+    }
+    if let Some((name, one)) = again.iter().find(|(name, _)| is_weight(name)) {
+        return Err(IonError::validation(format!(
+            "{repo_id} lists {one} and {name}, whose names differ only in upper and lower case. This disk cannot hold both. Choose a models folder on a disk that tells them apart, or another repository."
+        )));
+    }
+    files.retain(|file| !again.contains_key(file.repo_path));
+    Ok(())
+}
+
+/// Whether names in `folder` that differ only in case are one file. Found out
+/// with an empty file that is gone again afterwards.
+pub(super) fn ignores_case(folder: &Path) -> IonResult<bool> {
+    let probe = folder.join(format!(".ion-case-{}", std::process::id()));
+    fs::File::create(&probe).map_err(|e| IonError::io(&probe, e))?;
+    let other = folder.join(format!(".ION-CASE-{}", std::process::id()));
+    let one_file = fs::symlink_metadata(other).is_ok();
+    fs::remove_file(&probe).map_err(|e| IonError::io(&probe, e))?;
+    Ok(one_file)
 }
 
 /// What the finished message says about files ion kept aside in `dir`.

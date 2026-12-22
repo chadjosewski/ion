@@ -1443,6 +1443,12 @@ async fn do_download(
             digest: verify::Digest::of(entry),
         });
     }
+    // The repo folder may itself link to another drive.
+    let lands_on = if target.is_dir() { &target } else { &models };
+    if checked {
+        checked::refuse_incomplete_sets(repo_id, &files, quant.is_none())?;
+        checked::keep_names_apart(repo_id, lands_on, &mut files)?;
+    }
 
     // 3. Plan every engine's writes before creating any download targets.
     // Use a separate client for the streaming downloads with no timeout
@@ -1478,8 +1484,6 @@ async fn do_download(
             IonError::upstream("The repository's total download size is too large to verify. Choose a smaller download.".into(), false)
         })
     })?;
-    // The repo folder may itself link to another drive.
-    let lands_on = if target.is_dir() { &target } else { &models };
     if checked && quant.is_none() && !confirm_all {
         ensure_disk_space(lands_on, needed, env.available).await?;
         check_cancel(cancel)?;
