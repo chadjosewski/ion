@@ -2,6 +2,7 @@
 
 use tauri::State;
 
+use crate::commands::presets::removal::{AutostartAnswer, PresetRemoval};
 use crate::commands::presets::{self, PresetStore, PresetWriteResult};
 use crate::engine::advanced::AdvancedOptions;
 use crate::launch_policy::ExtensionValues;
@@ -81,8 +82,12 @@ pub async fn update_preset(
 }
 
 #[tauri::command]
-pub async fn delete_preset(state: State<'_, AppState>, id: String) -> IonResult<()> {
-    presets::delete_preset(state.inner().clone(), id).await
+pub async fn delete_preset(
+    state: State<'_, AppState>,
+    id: String,
+    autostart: Option<AutostartAnswer>,
+) -> IonResult<PresetRemoval> {
+    presets::delete_preset(state.inner().clone(), id, autostart).await
 }
 
 #[tauri::command]

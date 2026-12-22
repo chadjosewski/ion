@@ -121,6 +121,17 @@ All notable changes to ion are recorded here. The format follows
   folder. When `PATH` has no `~/.local/bin`, ion looks there after its known
   build trees and before `PATH`, as a login shell does; otherwise `PATH`'s
   order decides.
+- Deleting a preset no longer leaves auto-start pointing at nothing. When the
+  installed auto-start starts that preset, ion asks what it should do instead:
+  start another preset (the default is offered first) or be removed. **Clear
+  all presets** offers to remove it. ion changes auto-start first and keeps the
+  presets when that fails, for example a re-bind while its server runs. When
+  the deleted preset was the default, the chosen one becomes the default. If
+  ion cannot tell what auto-start starts, it says so before it deletes.
+- **Settings → Auto-start on login** says when auto-start is bound to a preset
+  that no longer exists, which made every sign-in start fail, and offers
+  **Re-bind to default** and **Remove**. This also covers a presets file chosen
+  in Settings → Paths that lacks the preset.
 
 ## [0.2.0] - 2026-12-20
 

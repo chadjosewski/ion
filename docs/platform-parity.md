@@ -192,8 +192,9 @@ bound preset takes effect on its next start. Choosing a new auto-start default
 re-binds an installed service; if the re-bind cannot happen, for example
 because the service is running, the default is saved and auto-start keeps
 launching the previous default; stop the service, then choose **Re-bind to
-default** in Settings' warning. On macOS a re-bind first unloads a LaunchAgent
-that is loaded but no longer running, because launchd keeps the arguments it
+default** in Settings' warning. Deleting the bound preset, or all presets, asks
+about the service first, as on Windows ([details](windows-autostart.md)). On
+macOS a re-bind first unloads a LaunchAgent that is loaded but no longer running, because launchd keeps the arguments it
 loaded; the new plist loads at the next sign-in (implemented, not yet run on
 macOS). To move the executable, remove the owned
 service and install it again. The macOS app was `Ion.app` before it became

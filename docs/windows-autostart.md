@@ -42,12 +42,24 @@ that preset's current saved configuration through the current path locator.
 Choosing a new auto-start default re-binds an installed task to it and shows
 `Auto-Start Default Saved`. If the re-bind cannot happen, for example because
 the auto-start server is running, the default is still saved and a note says
-that auto-start keeps launching the previous default. Settings then warns that
-the task is bound to another preset: choose **Stop task** if it runs, then
+that auto-start is not bound to it: it keeps launching the previous default.
+Settings then warns that the task is bound to another preset: choose **Stop task** if it runs, then
 **Re-bind to default** in that warning. A re-bind never registers a task that
 is not there: when the binding file outlived its task (the task was deleted in
 Task Scheduler, or ion was uninstalled), choosing a default changes only the
 default, and **Install** registers the task again.
+
+Deleting the preset the task starts asks a second question first: re-bind the
+task to another preset, or remove it. **Clear all presets** offers only the
+removal. The task changes before anything is deleted; when the change fails or
+is refused, the presets stay and the reason is shown. A re-bind passes the same
+network, option and launch policy checks as an install, and is refused while
+the server runs; a removal stops the server. A binding file without a task is
+not asked about. When the binding file cannot be read, or the task does not
+match it, ion says so and deletes only on **Delete anyway**. A task that is
+already bound to a missing preset exits with code 2 at each sign-in; Settings
+says so and offers **Re-bind to default** and **Remove**.
+
 To change the executable location, remove and reinstall the task; do this
 around path relocation as described in [Settings and paths](settings-and-paths.md).
 

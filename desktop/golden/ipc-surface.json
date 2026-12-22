@@ -260,9 +260,10 @@
       "name": "delete_preset",
       "async": true,
       "args": [
-        "id"
+        "id",
+        "autostart"
       ],
-      "returns": "IonResult<()>"
+      "returns": "IonResult<PresetRemoval>"
     },
     {
       "name": "set_default_preset",
@@ -381,8 +382,10 @@
     {
       "name": "clear_all_presets",
       "async": true,
-      "args": [],
-      "returns": "IonResult<()>"
+      "args": [
+        "autostart"
+      ],
+      "returns": "IonResult<PresetRemoval>"
     },
     {
       "name": "get_autostart_status",

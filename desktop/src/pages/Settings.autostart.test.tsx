@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, type AutostartStatus, type EnvironmentInfo } from "../api/tauri";
+import { api, type AutostartStatus, type EnvironmentInfo, type PresetRemoval } from "../api/tauri";
 import { useAppStore } from "../store/appStore";
 import { Settings } from "./Settings";
 
@@ -231,4 +231,102 @@ it("compares by name when the status carries no bound id (an older binding)", as
   vi.mocked(api.getAutostartStatus).mockResolvedValue({ ...task, bound_preset_name: "New", bound_preset_id: null });
   await act(async () => { root.render(<Settings />); });
   expect(rebindOffered()).toBe(false);
+});
+
+const buttonsNamed = (label: string) => Array.from(container.querySelectorAll("button")).filter((b) => b.textContent === label);
+const press = async (button: HTMLButtonElement) => { await act(async () => { button.click(); }); };
+const orphan = { ...task, bound_preset_name: "Gone", bound_preset_id: "deleted" };
+const ORPHAN = 'Auto-start is bound to "Gone", a preset that no longer exists, so it will not start a server.';
+
+it("says auto-start is bound to a deleted preset, and re-binds it to the default", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValueOnce(orphan).mockResolvedValue(task);
+  const rebind = vi.spyOn(api, "setDefaultPreset").mockResolvedValue({ rebound: true, note: null });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).toContain(ORPHAN);
+  expect(container.textContent).not.toContain("but the default preset is now");
+  expect(buttonsNamed("Re-bind to default")).toHaveLength(1);
+  await press(buttonsNamed("Re-bind to default")[0]);
+  expect(rebind).toHaveBeenCalledWith("new");
+  expect(container.textContent).not.toContain(ORPHAN);
+});
+
+it("offers only Remove for a deleted preset when there is no default", async () => {
+  vi.mocked(api.listPresets).mockResolvedValue({ ...presets, default_id: null });
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(orphan);
+  const uninstall = vi.spyOn(api, "uninstallAutostart").mockResolvedValue({ ...task, installed: false, bound_preset_name: null, bound_preset_id: null });
+  await act(async () => { root.render(<Settings />); });
+
+  expect(container.textContent).toContain(ORPHAN);
+  expect(rebindOffered()).toBe(false);
+  const notice = Array.from(container.querySelectorAll<HTMLElement>("[data-autostart-orphan] button"));
+  expect(notice.map((b) => b.textContent)).toEqual(["Remove"]);
+  await press(notice[0] as HTMLButtonElement);
+  expect(uninstall).toHaveBeenCalledTimes(1);
+  expect(container.textContent).not.toContain(ORPHAN);
+});
+
+it("does not call a preset deleted when the presets could not be read, or auto-start is not installed", async () => {
+  vi.mocked(api.listPresets).mockRejectedValue(new Error("unreadable"));
+  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue(orphan);
+  await act(async () => { root.render(<Settings />); });
+  expect(container.textContent).toContain("Could not load saved presets");
+  expect(container.textContent).not.toContain("no longer exists");
+
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  vi.mocked(api.listPresets).mockResolvedValue(presets);
+  status.mockResolvedValue({ ...orphan, installed: false });
+  await act(async () => { root.render(<Settings />); });
+  expect(container.textContent).not.toContain("no longer exists");
+});
+
+const clearQuestion: PresetRemoval = {
+  status: "confirm_autostart", review: "r1", autostart: "bound", preset_name: "New", running: false, reason: null,
+  presets: [], default_id: null, becomes_default: false,
+};
+const armed = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 650)); }); };
+const askClear = async () => {
+  await act(async () => { root.render(<Settings />); });
+  await press(buttonsNamed("Clear all presets")[0]);
+  await press(buttonsNamed("Confirm clear")[0]);
+};
+
+it("asks about auto-start before it clears the presets it starts one of, then removes and clears", async () => {
+  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue(task);
+  const clear = vi.spyOn(api, "clearAllPresets").mockResolvedValueOnce(clearQuestion).mockResolvedValue({ status: "deleted" });
+  await askClear();
+  expect(clear.mock.calls).toEqual([[undefined]]);
+  expect(container.textContent).toContain("Auto-start starts New at sign-in.");
+  const clearButton = buttonsNamed("Remove auto-start and clear")[0];
+  expect(clearButton.disabled).toBe(true);
+  await armed();
+  vi.mocked(api.listPresets).mockResolvedValue({ presets: [], default_id: null });
+  status.mockResolvedValue({ ...task, installed: false, bound_preset_name: null, bound_preset_id: null });
+  await press(clearButton);
+  expect(clear.mock.calls[1]).toEqual([{ review: "r1", choice: "remove" }]);
+  expect(buttonsNamed("Clear all presets")).toHaveLength(1);
+  expect(container.textContent).toContain("Not installed");
+});
+
+it("clears nothing on Cancel", async () => {
+  vi.spyOn(api, "getAutostartStatus").mockResolvedValue(task);
+  const clear = vi.spyOn(api, "clearAllPresets").mockResolvedValue(clearQuestion);
+  await askClear();
+  await press(buttonsNamed("Cancel")[0]);
+  expect(clear).toHaveBeenCalledTimes(1);
+  expect(buttonsNamed("Clear all presets")).toHaveLength(1);
+});
+
+it("shows why the presets were kept, and reads auto-start again", async () => {
+  const status = vi.spyOn(api, "getAutostartStatus").mockResolvedValue(task);
+  vi.spyOn(api, "clearAllPresets").mockResolvedValueOnce(clearQuestion)
+    .mockRejectedValue({ error: { code: "internal", message: "Auto-start could not be removed, so the presets were not deleted. schtasks failed.", retryable: false } });
+  await askClear();
+  await armed();
+  const reads = status.mock.calls.length;
+  await press(buttonsNamed("Remove auto-start and clear")[0]);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("so the presets were not deleted. schtasks failed.");
+  expect(status.mock.calls.length).toBe(reads + 1);
+  expect(buttonsNamed("Clear all presets")).toHaveLength(1);
 });

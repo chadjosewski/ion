@@ -1529,9 +1529,11 @@ pub async fn clear_hf_token() -> IonResult<crate::hf_auth::AuthStatus> {
     blocking(crate::hf_auth::clear_token).await
 }
 
-pub async fn clear_all_presets(state: AppState) -> IonResult<()> {
-    let root = state.data_root.clone();
-    blocking(move || presets::clear_store(&root)).await
+pub async fn clear_all_presets(
+    state: AppState,
+    autostart: Option<presets::removal::AutostartAnswer>,
+) -> IonResult<presets::removal::PresetRemoval> {
+    presets::removal::remove(&state, presets::removal::Target::All, autostart).await
 }
 
 // ========================================================================
@@ -1626,6 +1628,7 @@ pub(crate) async fn record_new_install_recovery(state: &AppState) -> IonResult<(
 /// that restart, and the choice is not saved if that fails. Newer installs
 /// read the choice at each launch, so they are not rewritten.
 pub async fn set_autostart_recovery(state: AppState, enabled: bool) -> IonResult<AutostartStatus> {
+    let _binding = presets::removal::AUTOSTART_PRESET.lock().await;
     let root = state.data_root.clone();
     let native = blocking(move || Ok(autostart_native_restarts(&root))).await?;
     if native && autostart_status(&state.data_root).await?.installed {
@@ -1652,6 +1655,7 @@ pub async fn install_autostart(
     state: AppState,
     confirm_conflict: bool,
 ) -> IonResult<AutostartInstall> {
+    let _binding = presets::removal::AUTOSTART_PRESET.lock().await;
     // Every platform applies the persisted bind confirmation before writing or
     // registering an auto-start job. Every launcher repeats it at sign-in.
     let root = state.data_root.clone();
@@ -1776,7 +1780,7 @@ async fn install_autostart_impl(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
+pub(crate) async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
     crate::unix_autostart::uninstall(root).await
 }
 
@@ -2160,7 +2164,7 @@ async fn install_autostart_impl(
 }
 
 #[cfg(windows)]
-async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
+pub(crate) async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
     crate::task::windows::uninstall(root).await
 }
 
@@ -2208,7 +2212,7 @@ async fn install_autostart_impl(
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
+pub(crate) async fn uninstall_autostart_impl(root: &DataRoot) -> IonResult<AutostartStatus> {
     autostart_status(root).await
 }
 

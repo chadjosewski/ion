@@ -1,8 +1,10 @@
-import { createRef, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
+import { createRef, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   api,
   events,
   type AdvancedOptions,
+  type AutostartChoice,
+  type AutostartQuestion,
   type ControlGroup,
   type CopyKeyStatus,
   type Decision,
@@ -28,9 +30,11 @@ import { MlxOptionsFields } from "../MlxOptionsFields";
 import { OpenChatButton } from "../OpenChatButton";
 import { ServingDiagnostics } from "../ServingDiagnostics";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
+import { CONFIRM_DELAY_MS, DelayedButton } from "../ui/DelayedButton";
 import { FullText } from "../ui/FullText";
 import { Paged } from "../ui/Paged";
 import { Tabs } from "../ui/Tabs";
+import { questionText } from "../../lib/autostartQuestion";
 import { isBindConfirmation, isLoopbackHost } from "../../lib/bindGuard";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
@@ -673,31 +677,21 @@ export function defaultSavedNotice(note: string | null): Notice {
   };
 }
 
-/** How long the second step's delete button stays disabled after it appears: a double-click or a
- *  held key that answered Continue… lands on nothing that deletes. */
-export const CONFIRM_DELAY_MS = 600;
+export { CONFIRM_DELAY_MS };
 
-/** The second step's delete button: visibly disabled for `CONFIRM_DELAY_MS` after it appears. As
- *  it appears it moves focus to the step's Cancel (`cancel`) when focus was on the step's buttons or
- *  was left on the page because Continue… went away: a keyboard user keeps their place, and a held
- *  Enter only cancels. Focus anywhere else stays where it is. */
-function DelayedDeleteButton({ label, onClick, cancel }: { label: string; onClick(): void; cancel?: RefObject<HTMLButtonElement | null> }): JSX.Element {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    const id = setTimeout(() => setReady(true), CONFIRM_DELAY_MS);
-    return () => clearTimeout(id);
-  }, []);
-  useEffect(() => {
-    const target = cancel?.current;
-    const active = document.activeElement;
-    if (target && (active === null || active === document.body || target.parentElement?.contains(active))) target.focus();
-    // Only as the step appears.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+/** What auto-start does instead of the preset that goes, on the slot's one line. */
+function AutostartSelect({ question, choice, onChoice }: { question: AutostartQuestion; choice: AutostartChoice | null; onChoice(choice: AutostartChoice): void }): JSX.Element {
+  const value = choice === null ? "" : choice.choice === "rebind" ? `preset:${choice.preset_id}` : choice.choice;
+  // The default first: it is the one offered.
+  const presets = [...question.presets].sort((a, b) => Number(b.id === question.default_id) - Number(a.id === question.default_id));
   return (
-    <button type="button" onClick={onClick} disabled={!ready} aria-disabled={!ready || undefined} className={`${DELETE_BUTTON} disabled:cursor-not-allowed`}>
-      {label}
-    </button>
+    <select aria-label="What auto-start does instead" value={value}
+      onChange={(e) => onChoice(e.currentTarget.value === "remove" ? { choice: "remove" } : { choice: "rebind", preset_id: e.currentTarget.value.slice("preset:".length) })}
+      className="w-40 truncate rounded border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-300">
+      {choice === null && <option value="" disabled>Choose…</option>}
+      {presets.map((p) => <option key={p.id} value={`preset:${p.id}`}>{`Re-bind to ${p.name}${p.id === question.default_id ? " (default)" : ""}`}</option>)}
+      <option value="remove">Remove auto-start</option>
+    </select>
   );
 }
 
@@ -785,7 +779,8 @@ function optionalBox(d: DeleteConfirmation): ReactNode {
  *  model asks twice: first the question and what uses it, with Cancel and Continue… (which only
  *  acknowledges); then what it breaks, with the delete button, whose label names the break, and
  *  Cancel where Continue… was. That button is a new one, disabled for a moment as it appears, so one
- *  gesture never answers both steps; focus that was on Continue… goes to Cancel. */
+ *  gesture never answers both steps; focus that was on Continue… goes to Cancel. A preset that
+ *  auto-start starts asks a second time too: what auto-start does instead. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
   const cancel = <button key="cancel" type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
@@ -807,6 +802,19 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const notice = (text: string, actions: ReactNode): Notice => ({
     id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text, actions,
   });
+  // The backend asked: auto-start starts this preset, so it changes first. A new question is a new button.
+  if (d.autostart) {
+    const { question: asked, choice } = d.autostart;
+    const stay = createRef<HTMLButtonElement>();
+    const label = asked.autostart !== "bound" ? "Delete anyway" : asked.presets.length > 0 ? "Delete" : "Remove auto-start and delete";
+    return { ...notice(questionText(asked, choice, "Delete", d.name), (
+      <>
+        {asked.presets.length > 0 && <AutostartSelect question={asked} choice={choice} onChoice={(next) => d.onAutostartChoice?.(next)} />}
+        <DelayedButton key={asked.review} label={label} onClick={d.onConfirmDelete} cancel={stay} disabled={choice === null} className={DELETE_BUTTON} />
+        <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
+      </>
+    )), tone: "text-orange-300" };
+  }
   // A server serving the model is a blocker, not a use to acknowledge: the delete waits for its stop.
   if (serving.length > 0) {
     return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: "text-orange-300",
@@ -830,7 +838,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   return notice(`Delete ${what} anyway? ${broken}${files}`, (
     <>
       {offer}
-      <DelayedDeleteButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} />
+      <DelayedButton key="confirm" label={label} onClick={d.onConfirmDelete} cancel={stay} className={DELETE_BUTTON} />
       <button key="cancel" ref={stay} type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>
     </>
   ));

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   api,
   type EnvironmentInfo,
+  type AutostartAnswer,
+  type AutostartQuestion,
   type AutostartStatus,
   type PathSettings,
   type HfAuthStatus,
@@ -575,16 +577,34 @@ export function Settings() {
     finally { authOperation.current = false; setAuthBusy(false); }
   };
 
-  const handleClearPresets = async () => {
+  // The backend's question before it clears a preset auto-start starts; its answer changes auto-start too.
+  const [clearQuestion, setClearQuestion] = useState<AutostartQuestion | null>(null);
+  const handleClearPresets = async (answer?: AutostartAnswer) => {
     const revision = useAppStore.getState().pathsRevision;
-    if (useAppStore.getState().pathsBusy) return;
+    if (agentOperation.current || useAppStore.getState().pathsBusy) return;
+    agentOperation.current = true;
+    setBusy(true);
+    setClearQuestion(null);
+    if (answer) { setInstallNote(null); setRebindNote(null); }
     try {
-      await api.clearAllPresets();
+      const outcome = await api.clearAllPresets(answer);
+      if (outcome.status === "confirm_autostart") {
+        setClearQuestion(outcome);
+        return;
+      }
       const store = await api.listPresets();
       setPresetStore(store.presets, store.default_id, revision);
       setError(null);
     } catch (e) {
       setError(formatError(e, "ion could not complete this Settings action. Try again."));
+    } finally {
+      // An answer may have changed auto-start even when the clear then failed, whose error stays shown.
+      if (answer) {
+        await api.getAutostartStatus().then(setAgent)
+          .catch((e) => setError((shown) => shown ?? formatError(e, "ion could not complete this Settings action. Try again.")));
+      }
+      agentOperation.current = false;
+      setBusy(false);
     }
   };
 
@@ -657,7 +677,8 @@ export function Settings() {
               onSave={() => void handleSaveHfToken()} onClear={clearTokenClick} onRetry={() => void retryAuthStatus()} />
           </div>
           <div data-settings-section="reset" hidden={section !== "reset"}>
-            <Reset pendingClearPresets={pendingClearPresets} onClearPresets={clearPresetsClick} />
+            <Reset pendingClearPresets={pendingClearPresets} busy={busy || pathsBusy} question={clearQuestion} onClearPresets={clearPresetsClick}
+              onAnswer={(answer) => void handleClearPresets(answer)} onCancel={() => setClearQuestion(null)} />
           </div>
           <div data-settings-section="about" hidden={section !== "about"}>
             <About version={env?.app_version} engine={engine} />
