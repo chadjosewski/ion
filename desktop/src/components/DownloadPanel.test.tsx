@@ -115,7 +115,7 @@ it("shows the download's status in held lines, without scrolling the window to i
   // jsdom has no scrollIntoView: a status that scrolled the window to itself would throw here.
   await act(async () => root.render(<DownloadStatus />));
   const status = container.querySelector("[data-download-status]")!;
-  expect(status.textContent).toMatch(/Downloading model files…/);
+  expect(status.textContent).toMatch(/Downloading and checking model files…/);
   expect(status.textContent).toMatch(/File 1 of 9/);
   expect(status.textContent).toMatch(/5\.0 GB \/ 90\.0 GB \(6%\)/);
   const held = [...status.querySelectorAll("[data-full-text]")].map((el) => el.textContent ?? "");
@@ -125,4 +125,6 @@ it("shows the download's status in held lines, without scrolling the window to i
   expect(status.querySelector(".break-all")).toBeNull();
   await act(async () => useAppStore.setState({ download: { ...state, status: "error", error: "Disk full. ".repeat(30) } }));
   expect([...status.querySelectorAll("[data-full-text]")].some((el) => el.textContent?.startsWith("Disk full.") && /line-clamp-2/.test(el.className))).toBe(true);
+  await act(async () => useAppStore.setState({ download: { ...state, status: "finished", error: undefined, note: "ion kept files. ".repeat(30) } }));
+  expect([...status.querySelectorAll("[data-full-text]")].some((el) => el.textContent?.startsWith("ion kept files.") && /line-clamp-2/.test(el.className))).toBe(true);
 });

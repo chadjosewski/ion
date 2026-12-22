@@ -171,7 +171,7 @@ export default function App() {
     unlisteners.push(
       events.onDownloadFinished((evt) => {
         if (disposed) return;
-        patchDownload(evt.request_id, { status: "finished", already_present: evt.already_present });
+        patchDownload(evt.request_id, { status: "finished", already_present: evt.already_present, note: evt.note });
       })
     );
 

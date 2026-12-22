@@ -823,6 +823,8 @@ fn next_server_id() -> u64 {
 }
 
 fn files_available(root: &DataRoot, model: &str) -> Option<()> {
+    // An update of the model that was cut off is put right first.
+    crate::commands::models::settle_model(root, Path::new(model)).ok()?;
     #[cfg(target_os = "macos")]
     {
         // MLX stores a model as a directory. Its configured environment can be
@@ -992,6 +994,15 @@ mod tests {
             .filter(|event| event["message"] == REFUSED)
             .map(|event| event["fields"].clone())
             .collect()
+    }
+
+    #[test]
+    fn an_interrupted_update_is_put_right_before_the_model_is_looked_for() {
+        let dir = TempDir::new("launcher-update");
+        let root = crate::paths::root_tests::fixed(dir.path());
+        let first = crate::commands::models::interrupted_update(&dir.path().join("model"));
+        files_available(&root, first.to_str().unwrap());
+        assert!(first.is_file());
     }
 
     fn args(items: &[&str]) -> Mode {

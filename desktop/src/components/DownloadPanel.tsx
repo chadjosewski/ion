@@ -126,7 +126,7 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
         current.patchDownload(requestId, { status: "cancelled" });
       } else {
         // IPC is authoritative even when a terminal event was missed.
-        current.patchDownload(requestId, { status: "finished", already_present: outcome.already_present });
+        current.patchDownload(requestId, { status: "finished", already_present: outcome.already_present, note: outcome.note });
       }
     } catch (e) {
       const current = useAppStore.getState();
@@ -337,15 +337,15 @@ export function DownloadStatus(): JSX.Element | null {
         <FullText stop="cut" className={`flex-1 font-medium ${download.status === "finished" ? "text-cyan-400" : download.status === "error" ? "text-rose-400" : "text-zinc-200"}`}
           text={download.status === "finished"
             ? download.already_present
-              ? "Already downloaded — checked against repository file sizes."
+              ? isLlama ? "Already downloaded and up to date." : "Already downloaded — checked against repository file sizes."
               : "Download complete."
             : download.status === "error"
-            ? "Download failed."
+            ? "Download stopped."
             : download.status === "cancelled"
             ? "Download cancelled."
             : download.stage === "preparing"
             ? "Preparing download — checking repository files and available space…"
-            : "Downloading model files…"} />
+            : isLlama ? "Downloading and checking model files…" : "Downloading model files…"} />
         {download.status === "downloading" ? (
           <button onClick={handleCancelDownload} disabled={cancelling}
             className="shrink-0 whitespace-nowrap px-2 py-0.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded border border-zinc-700 disabled:opacity-50">
@@ -373,13 +373,16 @@ export function DownloadStatus(): JSX.Element | null {
         <FullText stop="cut" lines={2} className="text-zinc-400"
           text={`${download.already_present ? "No files needed downloading. " : ""}Select the installed model under Your models, then click Start server.`} />
       )}
+      {download.status === "finished" && download.note && (
+        <FullText stop="cut" lines={2} className="text-orange-400" text={download.note} />
+      )}
       {download.status === "error" && (
         <FullText stop="cut" lines={2} className="text-zinc-400" text="Resolve the issue above, then open + Download and use Start download to retry." />
       )}
       {download.status === "cancelled" && (
         <FullText stop="cut" lines={2} className="text-zinc-400"
           text={isLlama
-            ? "Completed files are kept. Open + Download and start the download again to resume retained partial files."
+            ? "What was downloaded is kept. Open + Download and start the download again to continue."
             : "Completed files are kept. Open + Download and start the download again; incomplete MLX files restart from the beginning."} />
       )}
     </div>

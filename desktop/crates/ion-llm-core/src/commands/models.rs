@@ -22,10 +22,12 @@ use delete_plan::delete_listed_model;
 pub(crate) use delete_plan::is_delete_staging;
 pub use delete_plan::{DeletePlan, PlanFile, PlanKind};
 
-#[allow(dead_code)] // downloads use it from the next change on
+mod checked;
 mod switch;
-#[allow(dead_code)] // as above
 mod verify;
+use checked::CheckedDownload;
+pub(crate) use switch::settle_model;
+use verify::FileStep;
 
 // ========================================================================
 // Types
@@ -126,6 +128,9 @@ pub struct DownloadFinished {
     pub repo_id: String,
     pub local_path: String,
     pub already_present: bool,
+    /// What the user should know about files ion left in the folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -160,6 +165,9 @@ pub enum DownloadOutcome {
     Finished {
         local_path: String,
         already_present: bool,
+        /// As in `DownloadFinished`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// llama.cpp with no quant filter, which fetches every file in the repo:
     /// nothing was downloaded. Show the size, then call again with `confirm_all`.
@@ -286,15 +294,6 @@ impl Manifest {
         disk.write_synced(&path, &json)
             .and_then(|()| disk.sync_dir(dir))
             .map_err(|e| IonError::io(&path, e))
-    }
-
-    /// Record what `key` (a repo path, or its `.part`) holds; saved at once.
-    fn record(&mut self, dir: &Path, key: String, oid: &str) -> IonResult<()> {
-        if self.files.get(&key).map(String::as_str) == Some(oid) {
-            return Ok(());
-        }
-        self.files.insert(key, oid.to_string());
-        self.save(dir)
     }
 }
 
@@ -714,6 +713,7 @@ pub async fn list_models(state: AppState) -> IonResult<Vec<ModelEntry>> {
 }
 
 pub(crate) fn list_models_sync(root: &DataRoot) -> IonResult<Vec<ModelEntry>> {
+    switch::settle_all(root, &models_dir(root)?, switch::settle);
     model_inventory(root).map(|(_, mut models)| {
         for model in &mut models {
             if model.incomplete.is_none() && !model.downloading {
@@ -776,7 +776,7 @@ fn delete_model_sync(
     }
     refuse_serving_model(path, ion, &running_model_processes(ion.pid))?;
     let dir = models_dir(root)?;
-    switch::settle_all_locked(root, &dir);
+    switch::settle_all(root, &dir, switch::settle_locked);
     let listed = ActiveEngine::discover_all(&dir)?;
     delete_listed_model(&dir, path, &listed, plan_id, include_optional)
 }
@@ -801,7 +801,7 @@ fn delete_plan_sync(root: &DataRoot, path: &str) -> IonResult<DeletePlan> {
         .lock()
         .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
     let dir = models_dir(root)?;
-    switch::settle_all_locked(root, &dir);
+    switch::settle_all(root, &dir, switch::settle_locked);
     let listed = ActiveEngine::discover_all(&dir)?;
     delete_plan::plan(&dir, path, &listed).map(|planned| planned.plan)
 }
@@ -1073,6 +1073,7 @@ pub async fn download_model(
             hub: HUGGING_FACE,
             token,
             whole_folder: ActiveEngine::KIND == "mlx",
+            available: available_space,
         };
         do_download(
             &env,
@@ -1181,7 +1182,7 @@ async fn write_download_stream<S, C, E>(
     path: &Path,
     cancel: &AtomicBool,
     mut remaining: Option<u64>,
-    mut advanced: impl FnMut(usize),
+    mut advanced: impl FnMut(&[u8]),
 ) -> IonResult<()>
 where
     S: futures_util::Stream<Item = Result<C, E>> + Unpin,
@@ -1212,7 +1213,7 @@ where
             stream_result = Err(IonError::io(path, e));
             break;
         }
-        advanced(chunk.as_ref().len());
+        advanced(chunk.as_ref());
     }
     // Finish queued filesystem work even on a network/write error before
     // releasing the download admission and exposing these bytes to a resume.
@@ -1270,6 +1271,8 @@ struct Env<'a> {
     /// The download is the model folder itself (MLX), not files chosen from
     /// the repo (llama.cpp).
     whole_folder: bool,
+    /// The free bytes on a folder's disk.
+    available: fn(&Path) -> IonResult<u64>,
 }
 
 /// A client for Hugging Face. A test's stub server is never behind a proxy.
@@ -1285,13 +1288,14 @@ fn hf_client() -> reqwest::ClientBuilder {
 /// Download a repo into ~/models/<owner>__<repo>. With `quant`, only .gguf
 /// files tagged with that quant (plus small metadata files) are fetched.
 ///
-/// llama.cpp downloads are checked (`CheckedDownload`): a valid repo id,
-/// room on disk, every file from the commit `main` points at, written to
-/// `<name>.part` and renamed once its size matches the tree, and a manifest
-/// of what was written. Running one again resumes a `.part` that still
-/// holds the repo's content. MLX downloads write to their final names
-/// (`fetch_direct`). Both engines require known write sizes and verified
-/// destination capacity before creating a download folder or file.
+/// llama.cpp downloads are checked (`CheckedDownload`): every file comes from
+/// the commit `main` points at and is written to `<name>.part`, which replaces
+/// the file in place only once its content is what the repo lists. Files
+/// already there count only by their content too. Running a download again
+/// resumes a `.part` that still holds the repo's content. MLX downloads write
+/// to their final names (`fetch_direct`). Both engines require known write
+/// sizes and verified destination capacity before creating a download folder
+/// or file.
 async fn do_download(
     env: &Env<'_>,
     sink: &dyn EventSink,
@@ -1299,7 +1303,7 @@ async fn do_download(
     quant: Option<&str>,
     confirm_all: bool,
     request_id: Option<&str>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
 ) -> IonResult<DownloadOutcome> {
     check_cancel(cancel)?;
     let checked = !env.whole_folder;
@@ -1317,6 +1321,17 @@ async fn do_download(
     } else {
         models.join(repo_id.replace('/', "__"))
     };
+    if checked {
+        let (root, target) = (env.state.data_root.clone(), target.clone());
+        tokio::task::spawn_blocking(move || switch::settle_for_download(&root, &target))
+            .await
+            .map_err(|_| {
+                IonError::internal(
+                    "The check of the model folder stopped. Restart ion and retry the download."
+                        .into(),
+                )
+            })??;
+    }
 
     let token = env.token.as_deref();
 
@@ -1337,22 +1352,10 @@ async fn do_download(
     } else {
         "main".to_string()
     };
-    let tree_url = format!(
-        "{}/api/models/{repo_id}/tree/{revision}?recursive=true",
-        env.hub
-    );
-    let tree: Vec<HfTreeEntry> = cancellable_network(cancel, async {
-        hf_api_get(&client, token, &tree_url, repo_id, "tree listing")
-            .await?
-            .json()
-            .await
-            .map_err(|_| {
-                IonError::upstream(
-                    "The Hugging Face file listing could not be read. Retry the download.".into(),
-                    true,
-                )
-            })
-    })
+    let tree = cancellable_network(
+        cancel,
+        list_tree(&client, env.hub, token, repo_id, &revision),
+    )
     .await?;
 
     // 2. Pick the files and where they go
@@ -1384,33 +1387,33 @@ async fn do_download(
     }
 
     // 3. Plan every engine's writes before creating any download targets.
-    let manifest = if checked {
-        // Damaged, it is replaced; without its records no .part resumes.
-        Some(match Manifest::load(&target)? {
-            Loaded::Found(manifest) => manifest,
-            Loaded::Missing => Manifest::default(),
-            Loaded::Damaged(_) => {
-                crate::logging::event(
-                    tracing::Level::WARN,
-                    crate::logging::Component::Models,
-                    "A model folder's download manifest is damaged; its files are checked again.",
-                    None,
-                );
-                Manifest::default()
-            }
+    // Use a separate client for the streaming downloads with no timeout
+    // (individual files can be tens of GB).
+    let stream_client = hf_client().build().map_err(|_| {
+        IonError::internal(
+            "Could not initialize the Hugging Face download client. Restart ion and retry.".into(),
+        )
+    })?;
+    let mut download = if checked {
+        Some(CheckedDownload {
+            env,
+            client: stream_client.clone(),
+            repo_id,
+            commit: revision,
+            target: &target,
+            manifest: load_manifest(&target)?,
+            cancel,
+            foreign: BTreeSet::new(),
         })
     } else {
         None
     };
-    let steps: Vec<FileStep> = files
-        .iter()
-        .map(|file| match &manifest {
-            Some(manifest) => file_step(file, manifest),
-            None => direct_file_step(file),
-        })
-        .collect();
+    let mut steps: Vec<FileStep> = match &download {
+        Some(download) => download.plan(&files),
+        None => files.iter().map(direct_file_step).collect(),
+    };
     let needed = bytes_still_needed(&files, &steps)?;
-    let already_present = all_files_present(&steps)?;
+    let mut already_present = all_files_present(&steps)?;
     let total_files = files.len();
     let overall_total = files.iter().try_fold(0u64, |total, file| {
         total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
@@ -1419,14 +1422,18 @@ async fn do_download(
     })?;
     // The repo folder may itself link to another drive.
     let lands_on = if target.is_dir() { &target } else { &models };
-    ensure_disk_space(lands_on, needed).await?;
-    check_cancel(cancel)?;
     if checked && quant.is_none() && !confirm_all {
+        ensure_disk_space(lands_on, needed, env.available).await?;
+        check_cancel(cancel)?;
         return Ok(DownloadOutcome::ConfirmAll {
             total_files,
             total_bytes: overall_total,
         });
     }
+    if let Some(download) = &mut download {
+        download.drop_unusable_parts(&tree, &files, &steps)?;
+    }
+    ensure_disk_space(lands_on, needed, env.available).await?;
     check_cancel(cancel)?;
     create_download_target(&target)?;
 
@@ -1437,14 +1444,6 @@ async fn do_download(
         overall_total,
     )));
 
-    // Use a separate client for the streaming downloads with no timeout
-    // (individual files can be tens of GB).
-    let stream_client = hf_client().build().map_err(|_| {
-        IonError::internal(
-            "Could not initialize the Hugging Face download client. Restart ion and retry.".into(),
-        )
-    })?;
-
     let mut progress = Progress {
         sink,
         request_id,
@@ -1453,19 +1452,21 @@ async fn do_download(
         overall_total,
         overall_done: 0,
     };
-    if let Some(manifest) = manifest {
-        let mut download = CheckedDownload {
-            client: &stream_client,
-            token,
-            base_url: format!("{}/{repo_id}/resolve/{revision}/", env.hub),
-            target: &target,
-            manifest,
-            cancel,
-        };
-        for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
-            check_cancel(cancel)?;
-            download.fetch(file, step, idx + 1, &mut progress).await?;
+    let mut note = None;
+    if let Some(download) = &mut download {
+        if download.check_files(&files, &mut steps, &progress).await? {
+            let needed = bytes_still_needed(&files, &steps)?;
+            ensure_disk_space(&target, needed, env.available).await?;
         }
+        already_present = all_files_present(&steps)?;
+        // A cancel counts while something is still to be fetched.
+        for unit in checked::units(&files) {
+            download
+                .update(&unit, &files, &steps, &mut progress)
+                .await?;
+        }
+        download.finish(&files, &steps)?;
+        note = checked::kept_note(&target);
     } else {
         for (idx, (file, step)) in files.iter().zip(steps).enumerate() {
             check_cancel(cancel)?;
@@ -1482,20 +1483,45 @@ async fn do_download(
             )
             .await?;
         }
+        check_cancel(cancel)?;
     }
 
-    check_cancel(cancel)?;
     let local_path = target.to_string_lossy().into_owned();
     sink.emit(IonEvent::DownloadFinished(DownloadFinished {
         request_id: request_id.map(str::to_owned),
         repo_id: repo_id.to_string(),
         local_path: local_path.clone(),
         already_present,
+        note: note.clone(),
     }));
     Ok(DownloadOutcome::Finished {
         local_path,
         already_present,
+        note,
     })
+}
+
+/// The manifest in `target`; an empty one when there is none, or when it is
+/// damaged: then nothing it says counts, and every file is checked again.
+fn load_manifest(target: &Path) -> IonResult<Manifest> {
+    Ok(match Manifest::load(target)? {
+        Loaded::Found(manifest) => manifest,
+        Loaded::Missing => Manifest::default(),
+        Loaded::Damaged(_) => {
+            crate::logging::event(
+                tracing::Level::WARN,
+                crate::logging::Component::Models,
+                "A model folder's download manifest is damaged; its files are checked again.",
+                None,
+            );
+            Manifest::default()
+        }
+    })
+}
+
+/// What uses the model at `target` now, for a download that would replace it.
+fn model_users(target: &Path, ion: &ServerState) -> Vec<String> {
+    serving_model_uses(target, ion, &running_model_processes(ion.pid))
 }
 
 /// The `download://started` payload.
@@ -1547,6 +1573,50 @@ async fn hf_api_get(
     Ok(resp)
 }
 
+/// Every file of the repo at `revision`. The Hub lists a large repo in pages,
+/// and a page that cannot be read fails the whole listing.
+async fn list_tree(
+    client: &reqwest::Client,
+    hub: &str,
+    token: Option<&str>,
+    repo_id: &str,
+    revision: &str,
+) -> IonResult<Vec<HfTreeEntry>> {
+    let unreadable = || {
+        IonError::upstream(
+            "The Hugging Face file listing could not be read. Retry the download.".into(),
+            true,
+        )
+    };
+    let mut tree = Vec::new();
+    let mut next = Some(format!(
+        "{hub}/api/models/{repo_id}/tree/{revision}?recursive=true"
+    ));
+    while let Some(url) = next {
+        let page = hf_api_get(client, token, &url, repo_id, "tree listing").await?;
+        next = next_page(page.headers());
+        // The token goes to no other server.
+        if next
+            .as_ref()
+            .is_some_and(|url| !url.starts_with(&format!("{hub}/")))
+        {
+            return Err(unreadable());
+        }
+        let entries: Vec<HfTreeEntry> = page.json().await.map_err(|_| unreadable())?;
+        tree.extend(entries);
+    }
+    Ok(tree)
+}
+
+/// The URL a `Link` header names as `rel="next"`.
+fn next_page(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let links = headers.get(reqwest::header::LINK)?.to_str().ok()?;
+    links.split(',').find_map(|link| {
+        let (url, rel) = link.trim().strip_prefix('<')?.split_once('>')?;
+        rel.contains("rel=\"next\"").then(|| url.to_string())
+    })
+}
+
 /// The commit `main` points at now. A checked download takes the tree and
 /// every file from it, so a resumed `.part` never mixes two uploads of a file
 /// that was replaced under the same name.
@@ -1588,57 +1658,13 @@ fn is_commit_id(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// What a checked download still has to do for one file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileStep {
-    /// It is in place: its size matches, and no record says it holds other
-    /// content than the repo lists now (with no oid either way, the size
-    /// decides).
-    Done,
-    /// `<name>.part` holds all of it; only the rename is left.
-    Rename,
-    /// Continue `<name>.part`, which holds this many bytes of the content.
-    Resume(u64),
-    /// Fetch it from the start.
-    Fetch,
-}
-
-/// No files need fetching or publishing. This is a repository size/manifest
-/// comparison, not a content hash or model-load integrity check.
+/// No files need fetching or publishing.
 fn all_files_present(steps: &[FileStep]) -> IonResult<bool> {
     if steps.is_empty() {
         return Err(IonError::not_found("The repository lists no downloadable files. Check the repository ID and try another model.".into()));
     }
-    Ok(steps.iter().all(|step| *step == FileStep::Done))
-}
-
-/// The step for `file`. A `.part` counts only when the manifest says it holds
-/// the content the repo lists now (the same oid); otherwise it starts over.
-fn file_step(file: &PlannedFile, manifest: &Manifest) -> FileStep {
-    let Some(size) = file.size else {
-        return FileStep::Fetch;
-    };
-    let recorded = |key: &str| manifest.files.get(key).map(String::as_str);
-    let replaced = matches!(
-        (recorded(file.repo_path), file.oid),
-        (Some(was), Some(now)) if was != now
-    );
-    if file_len(&file.local) == Some(size) && !replaced {
-        return FileStep::Done;
-    }
-    let part = file_len(&with_suffix(&file.local, ".part"));
-    match (part, file.oid) {
-        (Some(have), Some(oid))
-            if have <= size && recorded(&part_key(file.repo_path)) == Some(oid) =>
-        {
-            match have {
-                0 => FileStep::Fetch,
-                have if have == size => FileStep::Rename,
-                have => FileStep::Resume(have),
-            }
-        }
-        _ => FileStep::Fetch,
-    }
+    let in_place = |step: &FileStep| matches!(step, FileStep::Done | FileStep::Edited);
+    Ok(steps.iter().all(in_place))
 }
 
 /// MLX does not resume partial files. Use this same decision for admission
@@ -1660,7 +1686,11 @@ fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> IonResult<u6
     }
     files.iter().zip(steps).try_fold(0u64, |total, (file, step)| {
         let needed = match step {
-            FileStep::Done | FileStep::Rename => 0,
+            FileStep::Done
+            | FileStep::Edited
+            | FileStep::Check
+            | FileStep::Staged
+            | FileStep::CheckPart => 0,
             FileStep::Resume(_) | FileStep::Fetch => {
                 let size = file.size.ok_or_else(|| IonError::upstream(format!(
                     "Hugging Face did not report the size of {}. Cannot verify disk space; retry after the repository provides file sizes.",
@@ -1676,147 +1706,6 @@ fn bytes_still_needed(files: &[PlannedFile], steps: &[FileStep]) -> IonResult<u6
             "The repository's remaining download size is too large to verify. Choose a smaller download.".into(), false,
         ))
     })
-}
-
-/// A llama.cpp download: where it fetches from (one commit) and the manifest
-/// of what it writes into `target`.
-struct CheckedDownload<'a> {
-    client: &'a reqwest::Client,
-    token: Option<&'a str>,
-    /// `https://huggingface.co/<repo>/resolve/<commit>/`
-    base_url: String,
-    target: &'a Path,
-    manifest: Manifest,
-    cancel: &'a AtomicBool,
-}
-
-impl CheckedDownload<'_> {
-    /// Carry out `step` for `file`: fetch or resume its `.part`, check the
-    /// size against the repo tree, rename it into place, and keep the
-    /// manifest up to date throughout.
-    async fn fetch(
-        &mut self,
-        file: &PlannedFile<'_>,
-        step: FileStep,
-        index: usize,
-        progress: &mut Progress<'_>,
-    ) -> IonResult<()> {
-        // Ensure parent dirs exist (repo files can be nested)
-        if let Some(parent) = file.local.parent() {
-            fs::create_dir_all(parent).map_err(|e| IonError::io(parent, e))?;
-        }
-        let oid = file.oid.unwrap_or_default();
-        let part = with_suffix(&file.local, ".part");
-        let size = file.size.unwrap_or(0);
-        if step == FileStep::Done {
-            progress.overall_done += size;
-            progress.emit(file.repo_path, index, size, size);
-            // An older partial download ion left beside it is of no use.
-            if self
-                .manifest
-                .files
-                .remove(&part_key(file.repo_path))
-                .is_some()
-            {
-                let _ = fs::remove_file(&part);
-                self.manifest.save(self.target)?;
-            }
-            // A file from before manifests is listed from now on.
-            if !self.manifest.files.contains_key(file.repo_path) {
-                self.manifest
-                    .record(self.target, file.repo_path.to_string(), oid)?;
-            }
-            return Ok(());
-        }
-
-        let _writing = Writing::new(&part);
-        match step {
-            FileStep::Resume(have) => self.stream_into(&part, file, have, index, progress).await?,
-            FileStep::Fetch => {
-                // Empty the .part before recording what it will hold.
-                if fs::symlink_metadata(&part).is_ok() {
-                    fs::remove_file(&part).map_err(|e| IonError::io(&part, e))?;
-                }
-                self.manifest
-                    .record(self.target, part_key(file.repo_path), oid)?;
-                self.stream_into(&part, file, 0, index, progress).await?;
-            }
-            FileStep::Done | FileStep::Rename => {
-                progress.overall_done += size;
-                progress.emit(file.repo_path, index, size, size);
-            }
-        }
-
-        let got = fs::metadata(&part)
-            .map_err(|e| IonError::io(&part, e))?
-            .len();
-        if let Some(size) = file.size.filter(|&size| size != got) {
-            let next = if got > size {
-                let _ = fs::remove_file(&part);
-                "fetch it again"
-            } else {
-                "resume it"
-            };
-            return Err(IonError::upstream(format!(
-                "{} came out at {got} bytes but Hugging Face lists {size}. Start the download again to {next}.",
-                file.repo_path
-            ), true));
-        }
-        tokio::fs::rename(&part, &file.local)
-            .await
-            .map_err(|e| IonError::io(&file.local, e))?;
-        self.manifest.files.remove(&part_key(file.repo_path));
-        self.manifest
-            .files
-            .insert(file.repo_path.to_string(), oid.to_string());
-        self.manifest.save(self.target)
-    }
-
-    /// Stream `file` into `part`, which holds `have` bytes of it: appended to
-    /// when the server sends the rest, written anew when it sends it all.
-    async fn stream_into(
-        &self,
-        part: &Path,
-        file: &PlannedFile<'_>,
-        have: u64,
-        index: usize,
-        progress: &mut Progress<'_>,
-    ) -> IonResult<()> {
-        let url = format!("{}{}", self.base_url, file.repo_path);
-        let (resp, from) = cancellable_network(
-            self.cancel,
-            open_from(self.client, &url, self.token, have, file.repo_path),
-        )
-        .await?;
-        let file_total = file
-            .size
-            .unwrap_or_else(|| from + resp.content_length().unwrap_or(0));
-        let mut out = if from > 0 {
-            tokio::fs::OpenOptions::new().append(true).open(part).await
-        } else {
-            tokio::fs::File::create(part).await
-        }
-        .map_err(|e| IonError::io(part, e))?;
-        let mut file_done = from;
-        progress.overall_done += from;
-        let mut stream = resp.bytes_stream();
-        let mut last_emit = Instant::now();
-
-        let result =
-            write_download_stream(&mut stream, &mut out, part, self.cancel, None, |bytes| {
-                file_done += bytes as u64;
-                progress.overall_done += bytes as u64;
-                if last_emit.elapsed() > Duration::from_millis(250) {
-                    progress.emit(file.repo_path, index, file_done, file_total);
-                    last_emit = Instant::now();
-                }
-            })
-            .await;
-        // Final per-file emit
-        progress.emit(file.repo_path, index, file_done, file_total);
-        // What was written stays in the .part for the next run to resume.
-        result
-    }
 }
 
 /// GET a repo file for a `.part` that holds `have` bytes of it. Returns the
@@ -1924,8 +1813,8 @@ async fn fetch_direct(
         cancel,
         Some(actual_total),
         |bytes| {
-            file_done += bytes as u64;
-            progress.overall_done += bytes as u64;
+            file_done += bytes.len() as u64;
+            progress.overall_done += bytes.len() as u64;
             if last_emit.elapsed() > Duration::from_millis(250) {
                 progress.emit(file.repo_path, index, file_done, actual_total);
                 last_emit = Instant::now();
@@ -2129,16 +2018,14 @@ fn content_range_start(value: &str) -> Option<u64> {
 /// Refuse a download that would not fit, with DISK_HEADROOM to spare, on the
 /// filesystem holding `dir`. Query the destination itself, including mounted
 /// network folders; an unknown capacity or timed-out probe cannot admit a write.
-async fn ensure_disk_space(dir: &Path, needed: u64) -> IonResult<()> {
+async fn ensure_disk_space(
+    dir: &Path,
+    needed: u64,
+    available: fn(&Path) -> IonResult<u64>,
+) -> IonResult<()> {
     // Even zero payload bytes can create folders or update a manifest.
     // Always verify the destination and leave the shared metadata headroom.
-    checked_disk_space(
-        dir.to_path_buf(),
-        needed,
-        DISK_PROBE_TIMEOUT,
-        available_space,
-    )
-    .await
+    checked_disk_space(dir.to_path_buf(), needed, DISK_PROBE_TIMEOUT, available).await
 }
 
 async fn checked_disk_space(
@@ -2327,13 +2214,15 @@ pub(crate) mod test_dirs {
 #[cfg(test)]
 mod download_tests;
 #[cfg(test)]
-#[allow(dead_code)] // the faults serve the tests of the next changes
+pub(crate) use download_tests::interrupted_update;
+#[cfg(test)]
 mod stub_hub;
 
 #[cfg(test)]
 mod tests {
     use super::stub_hub::{header_value, reply, request_path, serve_requests};
     use super::test_dirs::{write_file, TempDir};
+    use super::verify::file_step;
     use super::*;
 
     #[test]
@@ -2784,9 +2673,9 @@ mod tests {
         let dir = TempDir::new("manifest");
         assert_eq!(Manifest::load(dir.path()).unwrap(), Loaded::Missing);
         let mut m = Manifest::default();
-        m.record(dir.path(), "README.md".into(), "a1").unwrap();
-        m.record(dir.path(), part_key("Q4_K_M/x.gguf"), "b2")
-            .unwrap();
+        m.files.insert("README.md".into(), "a1".into());
+        m.files.insert(part_key("Q4_K_M/x.gguf"), "b2".into());
+        m.save(dir.path()).unwrap();
         assert_eq!(m.files["Q4_K_M/x.gguf.part"], "b2");
         assert_eq!(Manifest::load(dir.path()).unwrap(), Loaded::Found(m));
         assert!(!dir.path().join(MANIFEST_TMP).exists());
@@ -3342,13 +3231,12 @@ mod tests {
             local: root.path().join("model.gguf"),
             size: Some(6),
             oid: Some("same-content"),
-            digest: None,
+            digest: Some(verify::Digest::GitBlob("same-content".into())),
         };
         let part = with_suffix(&file.local, ".part");
         let mut manifest = Manifest::default();
-        manifest
-            .record(root.path(), part_key(file.repo_path), "same-content")
-            .unwrap();
+        let key = part_key(file.repo_path);
+        manifest.files.insert(key, "same-content".into());
         let cancel = AtomicBool::new(false);
         let mut out = tokio::fs::File::create(&part).await.unwrap();
         let mut chunks =
@@ -3375,7 +3263,7 @@ mod tests {
             .unwrap();
         drop(out);
         assert_eq!(fs::read(&part).unwrap(), b"abcdef");
-        assert_eq!(file_step(&file, &manifest), FileStep::Rename);
+        assert_eq!(file_step(&file, &manifest), FileStep::CheckPart);
     }
 
     #[tokio::test]
@@ -3462,83 +3350,26 @@ mod tests {
     }
 
     #[test]
-    fn steps_resume_only_a_part_recorded_with_the_repos_content() {
-        let dir = TempDir::new("steps");
-        let at = |name: &str| dir.path().join(name);
-        let plan = |name: &'static str, size: Option<u64>| PlannedFile {
-            repo_path: name,
-            local: at(name),
+    fn a_checked_plan_needs_room_only_for_the_bytes_still_to_fetch() {
+        let plan = |size| PlannedFile {
+            repo_path: "m.gguf",
+            local: PathBuf::from("m.gguf"),
             size,
             oid: Some("new"),
             digest: None,
         };
-        let mut m = Manifest::default();
-        let mut record = |key: &str, oid: &str| m.files.insert(key.into(), oid.into());
-        // In place: from before manifests (no record) or recorded as the same.
-        write_file(&at("legacy.gguf"), 10);
-        write_file(&at("same.gguf"), 10);
-        record("same.gguf", "new");
-        // In place, but replaced upstream under the same name since.
-        write_file(&at("replaced.gguf"), 10);
-        record("replaced.gguf", "old");
-        // Partial downloads of the content the repo has now ...
-        write_file(&with_suffix(&at("resume.gguf"), ".part"), 3);
-        record("resume.gguf.part", "new");
-        write_file(&with_suffix(&at("whole.gguf"), ".part"), 10);
-        record("whole.gguf.part", "new");
-        write_file(&with_suffix(&at("stale.gguf"), ".part"), 50);
-        record("stale.gguf.part", "new");
-        // ... of an older upload, and of nothing known.
-        write_file(&with_suffix(&at("spliced.gguf"), ".part"), 3);
-        record("spliced.gguf.part", "old");
-        write_file(&with_suffix(&at("unrecorded.gguf"), ".part"), 3);
-        let files = [
-            plan("legacy.gguf", Some(10)),
-            plan("same.gguf", Some(10)),
-            plan("replaced.gguf", Some(10)),
-            plan("resume.gguf", Some(10)),
-            plan("whole.gguf", Some(10)),
-            plan("stale.gguf", Some(10)),
-            plan("spliced.gguf", Some(10)),
-            plan("unrecorded.gguf", Some(10)),
-            plan("missing.gguf", Some(10)),
-            plan("unknown", None),
-        ];
-        let steps: Vec<FileStep> = files.iter().map(|f| file_step(f, &m)).collect();
-        use FileStep::{Done, Fetch, Rename, Resume};
-        assert_eq!(
-            steps,
-            [
-                Done,
-                Done,
-                Fetch,
-                Resume(3),
-                Rename,
-                Fetch,
-                Fetch,
-                Fetch,
-                Fetch,
-                Fetch
-            ]
-        );
-        // replaced, resume (7 left), stale, spliced, unrecorded, missing.
-        assert_eq!(
-            bytes_still_needed(&files[..9], &steps[..9]).unwrap(),
-            10 + 7 + 10 + 10 + 10 + 10
-        );
-        let unknown = bytes_still_needed(&files, &steps).unwrap_err().to_string();
+        use FileStep::*;
+        let steps = [Done, Edited, Check, Staged, CheckPart, Resume(3), Fetch];
+        let files: Vec<_> = steps.iter().map(|_| plan(Some(10))).collect();
+        assert_eq!(bytes_still_needed(&files, &steps).unwrap(), 7 + 10);
+        let unknown = bytes_still_needed(&[plan(None)], &[Fetch]).unwrap_err();
+        let unknown = unknown.to_string();
         assert!(
-            unknown.contains("did not report the size of unknown"),
+            unknown.contains("did not report the size of m.gguf"),
             "{unknown}"
         );
-
-        // A tree entry without an oid: the size decides, and nothing resumes.
-        let blind = |name: &'static str| PlannedFile {
-            oid: None,
-            ..plan(name, Some(10))
-        };
-        assert_eq!(file_step(&blind("replaced.gguf"), &m), Done);
-        assert_eq!(file_step(&blind("resume.gguf"), &m), Fetch);
+        assert!(all_files_present(&steps[..2]).unwrap());
+        assert!(!all_files_present(&steps[..3]).unwrap());
     }
 
     #[test]
@@ -3606,7 +3437,7 @@ mod tests {
             bytes_still_needed(std::slice::from_ref(&file), &incomplete).unwrap(),
             10
         );
-        assert!(!all_files_present(&[FileStep::Rename]).unwrap());
+        assert!(!all_files_present(&[FileStep::Staged]).unwrap());
         assert!(!all_files_present(&[FileStep::Resume(3)]).unwrap());
         assert!(all_files_present(&[]).is_err());
     }
@@ -3651,7 +3482,7 @@ mod tests {
             &file.local,
             &AtomicBool::new(false),
             Some(budget),
-            |bytes| advanced += bytes,
+            |bytes: &[u8]| advanced += bytes.len(),
         )
         .await;
         assert!(result
@@ -3692,7 +3523,7 @@ mod tests {
         assert!(bytes_still_needed(&unknown, &[FileStep::Resume(1)]).is_err());
         assert_eq!(bytes_still_needed(&unknown, &[FileStep::Done]).unwrap(), 0);
         assert_eq!(
-            bytes_still_needed(&unknown, &[FileStep::Rename]).unwrap(),
+            bytes_still_needed(&unknown, &[FileStep::Staged]).unwrap(),
             0
         );
         let overflow = [file("huge", Some(u64::MAX)), file("extra", Some(1))];
@@ -3704,9 +3535,11 @@ mod tests {
     #[tokio::test]
     async fn zero_payload_still_requires_an_available_destination_and_metadata_headroom() {
         let dir = TempDir::new("zero-payload-admission");
-        assert!(ensure_disk_space(&dir.path().join("missing"), 0)
-            .await
-            .is_err());
+        assert!(
+            ensure_disk_space(&dir.path().join("missing"), 0, available_space)
+                .await
+                .is_err()
+        );
         let error = checked_disk_space(dir.path().to_owned(), 0, Duration::from_secs(1), |_| {
             Ok(DISK_HEADROOM - 1)
         })
@@ -3757,14 +3590,16 @@ mod tests {
         fs::create_dir(&models).unwrap();
         symlink(&models, &alias).unwrap();
         assert!(unix_available_space(&alias).is_ok());
-        let error = ensure_disk_space(&alias, u64::MAX)
+        let error = ensure_disk_space(&alias, u64::MAX, available_space)
             .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("Not enough disk space"), "{error}");
-        assert!(ensure_disk_space(&dir.path().join("missing"), 1)
-            .await
-            .is_err());
+        assert!(
+            ensure_disk_space(&dir.path().join("missing"), 1, available_space)
+                .await
+                .is_err()
+        );
         let file = dir.path().join("not-a-directory");
         fs::write(&file, b"fixture").unwrap();
         assert!(unix_available_space(&file).is_err());
@@ -3792,7 +3627,7 @@ mod tests {
         let canonical = fs::canonicalize(root.path()).unwrap();
         assert!(canonical.as_os_str().to_string_lossy().starts_with(r"\\?\"));
         assert!(windows_available_space(&canonical).unwrap() > 0);
-        let error = ensure_disk_space(&canonical, u64::MAX)
+        let error = ensure_disk_space(&canonical, u64::MAX, available_space)
             .await
             .unwrap_err()
             .to_string();
@@ -3804,9 +3639,11 @@ mod tests {
     #[tokio::test]
     async fn windows_disk_check_fails_closed_when_folder_is_unavailable() {
         let root = TempDir::new("missing-space");
-        assert!(ensure_disk_space(&root.path().join("missing"), 1)
-            .await
-            .is_err());
+        assert!(
+            ensure_disk_space(&root.path().join("missing"), 1, available_space)
+                .await
+                .is_err()
+        );
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
@@ -3817,11 +3654,21 @@ mod tests {
                 serde_json::to_value(DownloadOutcome::Finished {
                     local_path: "/models/owner__repo".into(),
                     already_present,
+                    note: None,
                 })
                 .unwrap(),
                 serde_json::json!({"status": "finished", "local_path": "/models/owner__repo", "already_present": already_present})
             );
         }
+        let noted = DownloadOutcome::Finished {
+            local_path: "m".into(),
+            already_present: false,
+            note: Some("kept".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(noted).unwrap(),
+            serde_json::json!({"status": "finished", "local_path": "m", "already_present": false, "note": "kept"})
+        );
         assert_eq!(
             serde_json::to_value(DownloadOutcome::Cancelled).unwrap(),
             serde_json::json!({"status": "cancelled"})

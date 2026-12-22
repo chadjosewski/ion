@@ -66,6 +66,8 @@ export interface DownloadState {
   status: "downloading" | "finished" | "error" | "cancelled";
   stage: "preparing" | "transferring";
   already_present?: boolean;
+  /** What to know about files ion left in the model folder. */
+  note?: string;
   error?: string;
 }
 

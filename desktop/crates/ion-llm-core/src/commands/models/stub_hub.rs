@@ -324,12 +324,13 @@ impl Home {
             hub: &hub.origin,
             token: None,
             whole_folder: false,
+            available: |_| Ok(u64::MAX / 2),
         }
     }
 
     /// Download the files of `REPO` tagged Q4_K_M, with their metadata.
     pub async fn download(&self, hub: &Hub, sink: &dyn EventSink) -> IonResult<DownloadOutcome> {
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let env = self.env(hub);
         do_download(&env, sink, REPO, Some("Q4_K_M"), false, None, &cancel).await
     }

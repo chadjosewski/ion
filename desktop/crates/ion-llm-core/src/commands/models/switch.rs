@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::{collect_leftovers, move_checked, sync_dir, Walk};
-use super::{local_path_for, part_of, with_suffix, Loaded, Manifest};
+use super::{local_path_for, part_key, part_of, with_suffix, Loaded, Manifest};
 use super::{CLEANUP_DEPTH, MANIFEST, MANIFEST_TMP};
 use crate::error::is_file_in_use;
 use crate::logging::{self, Component};
@@ -63,7 +63,57 @@ pub(super) struct Move {
     to: String,
 }
 
+/// What a switch does with one name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    /// The `.part` moves to a free name.
+    New,
+    /// It replaces a file ion wrote, which is then deleted.
+    Replace,
+    /// It replaces something ion cannot prove it wrote, which is kept.
+    SetAside,
+    /// The key file stays the same; it only leaves during the switch.
+    Hold,
+}
+
 impl Journal {
+    /// The switch that makes `changes`, the key file's first, in `dir`.
+    pub(super) fn new(
+        dir: &Path,
+        changes: &[(&str, Change)],
+        manifest: Manifest,
+    ) -> IonResult<Self> {
+        let (mut take_out, mut put_in) = (Vec::new(), Vec::new());
+        for &(path, change) in changes {
+            let old = match change {
+                Change::New => None,
+                Change::Replace | Change::Hold => Some(format!("{path}{OLD}")),
+                Change::SetAside => Some(format!("{path}{}", free_kept_suffix(&dir.join(path))?)),
+            };
+            let new = match (change, &old) {
+                (Change::Hold, Some(old)) => old.clone(),
+                _ => part_key(path),
+            };
+            if let Some(to) = old {
+                let from = path.to_string();
+                take_out.push(Move { from, to });
+            }
+            // The key file's comes last.
+            let to = path.to_string();
+            put_in.insert(0, Move { from: new, to });
+        }
+        Ok(Self {
+            version: 1,
+            take_out,
+            put_in,
+            manifest,
+        })
+    }
+
+    pub(super) fn into_manifest(self) -> Manifest {
+        self.manifest
+    }
+
     fn load(dir: &Path, name: &str) -> Result<Self, Trouble> {
         let path = dir.join(name);
         let bytes = fs::read(&path).map_err(|e| Trouble::Failed(IonError::io(&path, e)))?;
@@ -183,16 +233,19 @@ pub(super) fn in_use_or_io(path: &Path, e: io::Error) -> IonError {
     ))
 }
 
-/// The first free `<path>.before-update`, `<path>.before-update-2`, ….
-fn free_kept_name(path: &Path) -> IonResult<PathBuf> {
-    let first = with_suffix(path, KEPT);
-    let mut name = first.clone();
+/// `.before-update`, `.before-update-2`, …: the first that is free for `path`.
+fn free_kept_suffix(path: &Path) -> IonResult<String> {
+    let mut suffix = KEPT.to_string();
     let mut n = 1;
-    while exists(&name)? {
+    while exists(&with_suffix(path, &suffix))? {
         n += 1;
-        name = with_suffix(&first, &format!("-{n}"));
+        suffix = format!("{KEPT}-{n}");
     }
-    Ok(name)
+    Ok(suffix)
+}
+
+fn free_kept_name(path: &Path) -> IonResult<PathBuf> {
+    Ok(with_suffix(path, &free_kept_suffix(path)?))
 }
 
 /// Carry out `journal` in `dir`. The caller holds the storage mutex and
@@ -408,12 +461,25 @@ pub(super) fn settle_locked(root: &DataRoot, dir: &Path) -> IonResult<()> {
     replay(&mut RealDisk, dir).map_err(|trouble| unsettled(dir, &trouble))
 }
 
-/// `settle_locked` for every model folder directly in `models_dir`. One that
-/// cannot be recovered is left for the next time.
-pub(super) fn settle_all_locked(root: &DataRoot, models_dir: &Path) {
+/// `settle` or `settle_locked` for every model folder directly in
+/// `models_dir`. One that cannot be recovered is left for the next time.
+pub(super) fn settle_all(
+    root: &DataRoot,
+    models_dir: &Path,
+    settle: fn(&DataRoot, &Path) -> IonResult<()>,
+) {
     for entry in fs::read_dir(models_dir).into_iter().flatten().flatten() {
-        let _ = settle_locked(root, &entry.path());
+        let _ = settle(root, &entry.path());
     }
+}
+
+/// `settle` for the folder of the model an engine is about to start: `model`
+/// itself, or one it is a file in.
+pub(crate) fn settle_model(root: &DataRoot, model: &Path) -> IonResult<()> {
+    for dir in model.ancestors().take(1 + CLEANUP_DEPTH as usize) {
+        settle(root, dir)?;
+    }
+    Ok(())
 }
 
 /// `settle` before a new download into `dir`. A record that cannot be used no
@@ -469,6 +535,16 @@ fn files_named(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<(PathBuf, u64)>
 
 fn old_files(dir: &Path) -> Vec<(PathBuf, u64)> {
     files_named(dir, |name| name.ends_with(OLD))
+}
+
+/// Every file ion kept aside in `dir`, with its size.
+pub(super) fn kept_files(dir: &Path) -> Vec<(PathBuf, u64)> {
+    files_named(dir, |name| {
+        name.rsplit_once(KEPT).is_some_and(|(_, n)| {
+            let number = n.strip_prefix('-').and_then(|n| n.parse::<u32>().ok());
+            n.is_empty() || number.is_some()
+        })
+    })
 }
 
 fn unsettled(dir: &Path, trouble: &Trouble) -> IonError {

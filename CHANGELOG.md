@@ -13,8 +13,30 @@ All notable changes to ion are recorded here. The format follows
   with the Port field ready to change. Before, that card had no control, and
   another port could only be set by picking a model in Your models first.
 
+### Changed
+
+- A GGUF file counts as downloaded only when its content is what Hugging Face
+  lists for it, where the listing names a hash of the content. Before, a file
+  of the right size counted, so a changed or damaged file could be reported as
+  up to date. The first download of a repo into a folder from an earlier
+  version of ion reads the files already there once; later ones do not. A
+  download with wrong bytes is discarded and never replaces the installed file.
+- A newer version of a split GGUF replaces the installed one only when all its
+  shards are downloaded and checked, and not while the model is in use. If ion
+  or the computer stops during the change, ion puts the old version back, or
+  finishes the new one, the next time it lists or starts the model.
+- When a download replaces a file that ion cannot confirm as its own, such as
+  one you changed, ion keeps the old file beside the new one with
+  `.before-update` added to its name, and the finished message names it with
+  its size. ion never deletes such a file. A README or other small file you
+  edited stays in use as long as the repository does not change it.
+
 ### Fixed
 
+- A download stops when Hugging Face sends more bytes than it lists for a GGUF
+  file, instead of writing them all to disk.
+- A repository whose file listing comes in several pages is read whole.
+  Before, only the files on the first page were downloaded.
 - Deleting a model removes only what the confirmation lists. It names every file
   it deletes (the numbered shards of one set as one entry) with their total
   size. For an ion download folder or an MLX model folder it also says what

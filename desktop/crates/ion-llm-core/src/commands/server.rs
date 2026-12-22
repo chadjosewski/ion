@@ -522,14 +522,18 @@ pub async fn start_server(
     let (_paths_stable, resolved) = tokio::time::timeout(
         PREPARE_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            let resolved = ActiveEngine::resolve_launch(
-                &launch_config,
-                ResolveOptions {
-                    mode: ResolveMode::Start,
-                    want_grammar,
-                    root,
-                },
-            );
+            // An update of the model that was cut off is put right first.
+            let model = std::path::Path::new(&launch_config.model_path);
+            let resolved = crate::commands::models::settle_model(&root, model).and_then(|()| {
+                ActiveEngine::resolve_launch(
+                    &launch_config,
+                    ResolveOptions {
+                        mode: ResolveMode::Start,
+                        want_grammar,
+                        root,
+                    },
+                )
+            });
             (admission, resolved)
         }),
     )

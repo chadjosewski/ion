@@ -397,7 +397,7 @@ export interface LocalModel {
 
 /** What download_model did: finished, (llama.cpp, no quant filter) waiting for confirmation, or cancelled. */
 export type DownloadOutcome =
-  | { status: "finished"; local_path: string; already_present: boolean }
+  | { status: "finished"; local_path: string; already_present: boolean; note?: string }
   | { status: "confirm_all"; total_files: number; total_bytes: number }
   | { status: "cancelled" };
 
@@ -456,6 +456,8 @@ export interface DownloadFinished {
   repo_id: string;
   local_path: string;
   already_present: boolean;
+  /** What to know about files ion left in the model folder; absent when there is nothing. */
+  note?: string;
 }
 
 export interface DownloadErrorEvent {
