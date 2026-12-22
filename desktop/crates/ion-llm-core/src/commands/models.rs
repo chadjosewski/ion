@@ -3000,6 +3000,7 @@ mod tests {
                 phase,
                 stop_error: None,
                 kill_tx: None,
+                stop_requested: false,
                 stop_reason: None,
                 exited,
             }),

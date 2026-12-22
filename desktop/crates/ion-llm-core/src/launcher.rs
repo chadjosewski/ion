@@ -950,7 +950,7 @@ async fn wait_for_engine(
             (EXIT_POLICY_STOP, Some(stop.reason))
         }
     };
-    // Child::kill includes wait/reaping. The retained child, not a port or an
+    // kill_engine includes reaping. The retained child, not a port or an
     // executable-name lookup, is the sole target. Bound failure remains visible.
     match tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -1000,6 +1000,39 @@ mod tests {
             .filter(|event| event["message"] == REFUSED)
             .map(|event| event["fields"].clone())
             .collect()
+    }
+
+    /// tokio's `wait` on Windows panics when it is called again after an error.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cleanup_after_a_failed_wait_gives_its_normal_codes() {
+        use crate::process::failed_wait::{isolated, Unreadable};
+        if !isolated("launcher::tests::cleanup_after_a_failed_wait_gives_its_normal_codes") {
+            return;
+        }
+        let engine = || {
+            let mut command =
+                tokio::process::Command::new(crate::process::system32("ping.exe").unwrap());
+            command.args(["-n", "30", "127.0.0.1"]);
+            command.stdout(std::process::Stdio::null());
+            crate::process::hide_console(command.as_std_mut());
+            command.kill_on_drop(true).spawn().unwrap()
+        };
+        // The wait fails for good: the end stays unconfirmed.
+        let (_running, mut stop) = tokio::sync::watch::channel(false);
+        let mut child = engine();
+        let _unreadable = Unreadable::end(&mut child).await;
+        let (code, reason) = wait_for_engine(&mut child, &mut stop, 1, None).await;
+        assert_eq!((code, reason.is_none()), (5, true));
+        // It failed once, and then Stop arrives: the cleanup reads the end.
+        let (_stopped, mut stop) = tokio::sync::watch::channel(true);
+        let mut child = engine();
+        let unreadable = Unreadable::end(&mut child).await;
+        child.wait().await.unwrap_err();
+        unreadable.restore(&child);
+        let (code, reason) = wait_for_engine(&mut child, &mut stop, 2, None).await;
+        assert_eq!((code, reason.is_none()), (0, true));
+        assert!(child.try_wait().unwrap().is_some());
     }
 
     #[test]

@@ -18,7 +18,7 @@ export function statusSummary(
 ): { tone: StatusTone; text: string } {
   if (server.phase !== "stopped") {
     const model = server.config ? fileName(server.config.model_path) : "";
-    if (server.phase === "stopping") return { tone: "busy", text: "Stopping…" };
+    if (server.phase === "stopping") return { tone: "busy", text: server.stop_error === null ? "Stopping…" : `Stop not confirmed · ${model}` };
     if (server.phase === "starting") return { tone: "busy", text: `Starting · ${model}` };
     // ion's own server names its configured endpoint; the status poll can still hold an older one.
     const endpoint = server.config ? formatEndpoint(server.config.host, server.config.port) : status?.endpoint ?? "";
