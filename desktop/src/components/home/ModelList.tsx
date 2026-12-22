@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
-import { api, type DeletePlan, type LocalModel } from "../../api/tauri";
+import { api, type AutostartChoice, type AutostartQuestion, type DeletePlan, type LocalModel } from "../../api/tauri";
 import { BindActions, bindText } from "../BindConfirmation";
 import { DownloadStatus } from "../DownloadPanel";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
 import { FullText } from "../ui/FullText";
 import { isBindConfirmation } from "../../lib/bindGuard";
+import { firstChoice, keptChoice } from "../../lib/autostartQuestion";
 import type { CheckQueue } from "../../lib/checkQueue";
 import { errorText } from "../../lib/errorText";
 import { filesSize, formatBytes } from "../../lib/format";
@@ -21,6 +22,8 @@ import { RecheckSlot } from "./RecheckSlot";
  *  them and one more click (`acknowledged`, the panel's Continue…) comes before the delete.
  *  `plan` is what an armed model's delete removes, offers and keeps, and `includeOptional` whether
  *  the offered files go too (the confirmation's box, unticked at first).
+ *  `autostart` is what the backend asked back about a preset auto-start starts, and the choice made
+ *  so far.
  *  `checking` is the model whose usage is being read, `deleting` the key being deleted. */
 export interface DeleteState {
   armed: string | null;
@@ -28,16 +31,24 @@ export interface DeleteState {
   plan: DeletePlan | null;
   includeOptional: boolean;
   acknowledged: boolean;
+  autostart: AutostartDecision | null;
   checking: string | null;
   deleting: string | null;
 }
 
-export const NO_DELETE: DeleteState = { armed: null, uses: [], plan: null, includeOptional: false, acknowledged: false, checking: null, deleting: null };
+/** What auto-start does instead of a preset being deleted: the question, and the choice so far. */
+export interface AutostartDecision {
+  question: AutostartQuestion;
+  choice: AutostartChoice | null;
+}
+
+export const NO_DELETE: DeleteState = { armed: null, uses: [], plan: null, includeOptional: false, acknowledged: false, autostart: null, checking: null, deleting: null };
 
 /** What a click on Delete for `key` does: arm a setup's confirmation, read what names a model
  *  first, acknowledge what names it, or delete; nothing while a check or delete runs. A row menu's
  *  Delete (`from` "menu") only asks: on a model something names, armed already, it does nothing,
- *  so only the server panel's buttons acknowledge the breaks and delete. */
+ *  so only the server panel's buttons acknowledge the breaks and delete; nor does it on a preset
+ *  whose auto-start question stands. */
 export function deleteStep(state: DeleteState, key: string, from: "menu" | "panel" = "panel"): "arm" | "check_usage" | "acknowledge" | "delete" | null {
   if (state.checking !== null || state.deleting !== null) return null;
   const isModel = key.startsWith("model:");
@@ -46,6 +57,7 @@ export function deleteStep(state: DeleteState, key: string, from: "menu" | "pane
     if (from === "menu") return null;
     if (!state.acknowledged) return "acknowledge";
   }
+  if (state.autostart !== null && (from === "menu" || state.autostart.choice === null)) return null;
   return "delete";
 }
 
@@ -107,6 +119,9 @@ export interface DeleteConfirmation {
   includeOptional?: boolean;
   /** Reading what uses it, waiting on the click, its breaks acknowledged, or deleting. */
   step: "checking" | "armed" | "acknowledged" | "deleting";
+  /** The backend's question about auto-start, on a preset it starts. */
+  autostart?: AutostartDecision | null;
+  onAutostartChoice?(choice: AutostartChoice): void;
   /** The box that offers the files that came with the model. */
   onIncludeOptional?(include: boolean): void;
   /** Continue…: acknowledges what the delete breaks, on a model something names; it never deletes. */
@@ -128,13 +143,13 @@ function folderOf(path: string): string {
 }
 
 /** The delete `state` waits on, as the server panel names it; null when none waits. */
-function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onIncludeOptional" | "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
+function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: LocalModel[]): Omit<DeleteConfirmation, "onAutostartChoice" | "onIncludeOptional" | "onAcknowledge" | "onConfirmDelete" | "onCancel"> | null {
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
   const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
   const uses = modelUses(state.uses);
   const row = rows.find((r) => r.id === key);
-  if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, step };
+  if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, autostart: state.autostart, step };
   const { plan, includeOptional } = state;
   const size = (m: LocalModel) => (plan ? filesSize(plan.remove) : gb(m.size_bytes));
   if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), uses, plan, includeOptional, step };
@@ -629,6 +644,8 @@ export function ModelList(props: {
     confirmingRef.current = next;
     setConfirmingState(next);
   };
+  const shownRowRef = useRef(shownRow);
+  shownRowRef.current = shownRow;
   const usageRequest = useRef(0);
   const cancelDelete = () => {
     usageRequest.current += 1;
@@ -708,11 +725,24 @@ export function ModelList(props: {
 
   const performDelete = async (key: string) => {
     // The plan the user reviewed: the backend refuses it when the files changed since.
-    const { plan, includeOptional } = confirmingRef.current;
+    const { plan, includeOptional, autostart } = confirmingRef.current;
     setConfirming({ ...NO_DELETE, deleting: key });
     try {
       if (key.startsWith("setup:")) {
-        await api.deletePreset(key.slice("setup:".length));
+        const outcome = await api.deletePreset(key.slice("setup:".length),
+          autostart?.choice ? { ...autostart.choice, review: autostart.question.review } : undefined);
+        if (outcome.status === "confirm_autostart") {
+          // Nothing was deleted. The panel asks what auto-start does instead, while it still shows the row.
+          const shown = shownRowRef.current;
+          if (confirmingRef.current.deleting === key && (shown === undefined || shown === key)) {
+            setConfirming({ ...NO_DELETE, armed: key, autostart: { question: outcome, choice: firstChoice(outcome) } });
+          } else {
+            const name = rows.find((r) => r.id === key)?.preset?.name ?? "The preset";
+            const why = outcome.autostart === "bound" ? "auto-start starts it" : outcome.autostart === "unknown" ? "ion cannot tell whether auto-start starts it" : "auto-start changed";
+            setError(`${name} was not deleted: ${why}. Choose Delete preset on it again to ${outcome.autostart === "bound" ? "decide what auto-start does instead" : "delete it"}.`);
+          }
+          return;
+        }
       } else {
         await api.deleteModel(key.slice("model:".length), plan?.id ?? "", includeOptional);
       }
@@ -742,6 +772,38 @@ export function ModelList(props: {
     if (state.armed === key && state.checking === null && state.deleting === null) setConfirming({ ...state, includeOptional: include });
   };
 
+  /** Reads the question about auto-start again, as its answer can have changed on another page. */
+  const refreshQuestion = async () => {
+    const { armed: key, autostart } = confirmingRef.current;
+    if (key === null || autostart === null) return;
+    const standing = () => confirmingRef.current.armed === key && confirmingRef.current.autostart?.question === autostart.question;
+    try {
+      const outcome = await api.deletePreset(key.slice("setup:".length), { choice: "ask", review: autostart.question.review });
+      if (!standing()) return;
+      if (outcome.status === "deleted") {
+        // The preset is gone already.
+        setConfirming(NO_DELETE);
+        onChanged();
+      } else if (outcome.review !== autostart.question.review) {
+        setConfirming({ ...confirmingRef.current, autostart: { question: outcome, choice: keptChoice(outcome, confirmingRef.current.autostart?.choice ?? null) } });
+      }
+    } catch (e) {
+      if (standing()) setError(`Could not read auto-start again. ${errorText(e, "Cancel, then try Delete again.")}`);
+    }
+  };
+  const page = useAppStore((s) => s.page);
+  const pageShown = useRef(page);
+  useEffect(() => {
+    if (page === "home" && pageShown.current !== "home") void refreshQuestion();
+    pageShown.current = page;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  const chooseAutostart = (key: string, choice: AutostartChoice) => {
+    const state = confirmingRef.current;
+    if (state.armed === key && state.autostart !== null) setConfirming({ ...state, autostart: { ...state.autostart, choice } });
+  };
+
   /** Delete from a row's menu: the row is selected first, as the server panel confirms it. */
   const requestDelete = (key: string) => {
     if (rows.some((r) => r.id === key)) onSelect(key);
@@ -749,8 +811,8 @@ export function ModelList(props: {
   };
 
   // The server panel's buttons act on the delete this list holds now.
-  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional });
-  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional };
+  const actions = useRef({ acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional, autostart: chooseAutostart });
+  actions.current = { acknowledge: acknowledgeDelete, remove: confirmDelete, cancel: cancelDelete, include: includeOptional, autostart: chooseAutostart };
   const onDeletion = useRef(props.onDeletion);
   onDeletion.current = props.onDeletion;
   const deletion = deleteConfirmation(confirming, rows, incomplete);
@@ -758,6 +820,7 @@ export function ModelList(props: {
   useEffect(() => {
     onDeletion.current?.(deletion && {
       ...deletion,
+      onAutostartChoice: (choice) => actions.current.autostart(deletion.key, choice),
       onIncludeOptional: (include) => actions.current.include(deletion.key, include),
       onAcknowledge: () => actions.current.acknowledge(deletion.key),
       onConfirmDelete: () => void actions.current.remove(deletion.key),

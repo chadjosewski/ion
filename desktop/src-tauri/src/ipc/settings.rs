@@ -2,6 +2,7 @@
 
 use tauri::State;
 
+use crate::commands::presets::removal::{AutostartAnswer, PresetRemoval};
 use crate::commands::settings::{
     self, AutostartInstall, AutostartStatus, EnvironmentInfo, ExtraArgsCheck, IonDefaults,
     PathsUpdate, Settings,
@@ -100,8 +101,11 @@ pub async fn clear_hf_token() -> IonResult<AuthStatus> {
 }
 
 #[tauri::command]
-pub async fn clear_all_presets(state: State<'_, AppState>) -> IonResult<()> {
-    settings::clear_all_presets(state.inner().clone()).await
+pub async fn clear_all_presets(
+    state: State<'_, AppState>,
+    autostart: Option<AutostartAnswer>,
+) -> IonResult<PresetRemoval> {
+    settings::clear_all_presets(state.inner().clone(), autostart).await
 }
 
 #[tauri::command]

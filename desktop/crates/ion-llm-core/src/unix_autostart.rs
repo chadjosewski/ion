@@ -293,7 +293,9 @@ fn vendor_drop_ins_only(value: &str) -> bool {
 mod runtime {
     use super::*;
     use crate::commands::presets;
-    use crate::commands::settings::{AutostartInstall, AutostartStatus, INSTALLED_NOTE};
+    use crate::commands::settings::{
+        AutostartInstall, AutostartRecord, AutostartStatus, INSTALLED_NOTE,
+    };
     use crate::paths::DataRoot;
     use crate::state::AppState;
     use std::fs::{self, OpenOptions};
@@ -411,6 +413,22 @@ mod runtime {
 
     pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
+    }
+    /// The preset ion's record names, and whether the unit or plist agrees
+    /// with it. Without that file nothing starts at sign-in.
+    pub(crate) fn record(root: &DataRoot) -> IonResult<AutostartRecord> {
+        record_with(root, &service_path()?)
+    }
+    fn record_with(root: &DataRoot, service: &Path) -> IonResult<AutostartRecord> {
+        let binding = read_binding(root)?;
+        let service = read_file(service)?;
+        Ok(AutostartRecord {
+            settled: service.as_deref() == binding.as_ref().map(|b| b.definition.as_bytes()),
+            presets: binding.into_iter().map(|b| b.preset_id).collect(),
+            other_task: None,
+            definition: None,
+            defined_preset: None,
+        })
     }
     /// Whether the stored binding's unit still carries a native restart.
     #[cfg(target_os = "linux")]
@@ -1155,6 +1173,38 @@ mod runtime {
         }
 
         #[test]
+        fn a_record_the_service_file_does_not_match_is_not_settled() {
+            let (dir, root) = crate::paths::root_tests::temp_root("root-unix-record");
+            let service = dir.path().join("service/fixture.service");
+            let read = || {
+                let record = record_with(&root, &service).unwrap();
+                (record.presets, record.settled)
+            };
+            assert_eq!(read(), (vec![], true));
+            write_new(&service, b"another definition").unwrap();
+            assert_eq!(read(), (vec![], false));
+            let executable = "/opt/ion/ion-llm".to_owned();
+            let binding = Binding {
+                version: 1,
+                platform: platform(),
+                uid: uid(),
+                definition: definition(platform(), &executable, "preset-1").unwrap(),
+                executable,
+                preset_id: "preset-1".into(),
+                preset_name: "Fixture".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let bytes = binding_bytes(&binding).unwrap();
+            write_new(&binding_path(&root).unwrap(), &bytes).unwrap();
+            let named = vec!["preset-1".to_owned()];
+            assert_eq!(read(), (named.clone(), false));
+            fs::remove_file(&service).unwrap();
+            assert_eq!(read(), (named.clone(), false));
+            write_new(&service, binding.definition.as_bytes()).unwrap();
+            assert_eq!(read(), (named, true));
+        }
+
+        #[test]
         fn the_status_carries_the_bound_preset_id_beside_its_name() {
             let executable = "/opt/ion/ion-llm".to_owned();
             let binding = Binding {
@@ -1417,7 +1467,9 @@ mod runtime {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) use runtime::{bound_preset_id, install, legacy_text, rebind, status, stop, uninstall};
+pub(crate) use runtime::{
+    bound_preset_id, install, legacy_text, rebind, record, status, stop, uninstall,
+};
 #[cfg(target_os = "linux")]
 pub(crate) use runtime::{native_restarts, serving};
 

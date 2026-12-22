@@ -15,6 +15,8 @@ const EXIT_POLICY_STOP = 7;
 const ROSE_NOTE = "text-[11px] text-rose-400 bg-rose-500/5 border border-rose-500/20 rounded p-2 mb-2 short:mb-1.5 short:p-1.5";
 const ORANGE_NOTE = "text-[11px] text-orange-400 bg-orange-500/5 border border-orange-500/20 rounded p-2 short:p-1.5";
 
+const REBIND_BUTTON = "shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50";
+
 /** Login auto-start: install or remove it, its state, and why it failed or waits. Each note is held
  *  to a few lines, fewer in a short window, its whole text on focus, so the section is as high for long
  *  texts as for short, and holds every note at once. */
@@ -146,7 +148,7 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
           )}
           {agent.problem === "missing" && (
             <div role="alert" className={`${ORANGE_NOTE} mb-2 short:mb-1.5 flex items-start gap-2`}>
-              <FullText lines={3} text={`Auto-start was installed, but its task "${agent.label}" is no longer in Task Scheduler, so no server starts at sign-in. Choose Install to register it again, or Keep off to clear ion's record of it.`} />
+              <FullText lines={3} text={`Auto-start was installed, but its task "${agent.label}" is no longer in Task Scheduler, so no server starts at sign-in. ${presetsLoaded && !defaultPreset ? "Set a default preset, then choose" : "Choose"} Install to register it again, or Keep off to clear ion's record of it.`} />
               <button type="button" onClick={onRemove} disabled={busy || pathsBusy}
                 className="shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
                 Keep off
@@ -201,19 +203,27 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
             </div>
           ) : !presetsLoaded ? (
             <div role="status" className="text-[11px] text-zinc-500">Loading saved presets…</div>
-          ) : !defaultPreset && !agent.installed && (
+          ) : !defaultPreset && !agent.installed && !agent.problem && (
             <div className={ORANGE_NOTE}>
               Set a default preset first — auto-start needs to know which model to load at
               login.
             </div>
           )}
-          {presetsLoaded && agent.installed && defaultPreset && !boundToDefault(agent, defaultPreset) && (
+          {presetsLoaded && !presetError && isOrphan(agent, presets) ? (
+            <div data-autostart-orphan className={`${ORANGE_NOTE} mt-2 short:mt-1.5 flex items-start gap-2`}>
+              <FullText lines={3} text={`Auto-start is bound to "${boundName(agent, presets)}", a preset that no longer exists, so it will not start a server. ${defaultPreset ? `Re-bind it to the default, "${defaultPreset.name}", or remove it.` : "Set a default preset to re-bind it, or remove it."}`} />
+              {defaultPreset && (
+                <button type="button" onClick={onRebind} disabled={busy || pathsBusy} className={REBIND_BUTTON}>Re-bind to default</button>
+              )}
+              <button type="button" onClick={onRemove} disabled={busy || pathsBusy}
+                className="shrink-0 px-2 py-0.5 text-[11px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 rounded disabled:opacity-50">
+                Remove
+              </button>
+            </div>
+          ) : presetsLoaded && agent.installed && defaultPreset && !boundToDefault(agent, defaultPreset) && (
             <div className={`${ORANGE_NOTE} mt-2 short:mt-1.5 flex items-start gap-2`}>
               <FullText lines={3} text={`${mismatch(agent, presets, defaultPreset)} If the auto-start server is running, stop it first, then choose Re-bind to default.`} />
-              <button type="button" onClick={onRebind} disabled={busy || pathsBusy}
-                className="shrink-0 px-2 py-0.5 text-[11px] bg-orange-500/10 hover:bg-orange-500/20 text-orange-300 border border-orange-500/30 rounded disabled:opacity-50">
-                Re-bind to default
-              </button>
+              <button type="button" onClick={onRebind} disabled={busy || pathsBusy} className={REBIND_BUTTON}>Re-bind to default</button>
             </div>
           )}
           {rebindNote && (
@@ -244,6 +254,12 @@ export function Autostart({ agent, unread, busy, pathsBusy, presetsLoaded, prese
  *  bound, so the ids are compared; a status without an id (an older binding) falls back to the name. */
 function boundToDefault(agent: AutostartStatus, preset: Preset): boolean {
   return agent.bound_preset_id != null ? agent.bound_preset_id === preset.id : agent.bound_preset_name === preset.name;
+}
+
+/** Whether the installed auto-start is bound to a preset none of the loaded `presets` is: deleted, or
+ *  left behind when another presets file was chosen. A status without an id cannot tell. */
+function isOrphan(agent: AutostartStatus, presets: Preset[]): boolean {
+  return agent.installed && agent.bound_preset_id != null && !presets.some((p) => p.id === agent.bound_preset_id);
 }
 
 /** The bound preset's name now: the binding stores the name from when it was bound, so a preset renamed

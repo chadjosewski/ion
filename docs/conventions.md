@@ -250,8 +250,9 @@ rules apply to Home and its components.
   that return a `confirm_*` status or take a `confirm_*` argument
   (`confirm_nonloopback` for a start or a setup save beyond loopback,
   `confirm_conflict` for autostart, `confirm_migration` for path changes,
-  `confirm_all` for a download); later two-phase commands follow the same
-  form.
+  `confirm_all` for a download, the `autostart` answer for deleting a preset
+  that auto-start starts, which names the reviewed facts); later two-phase
+  commands follow the same form.
 - **C-9 UI details.** Error banner
   `bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs rounded-lg p-3`;
   section label `text-xs uppercase tracking-wider text-zinc-500`; page title

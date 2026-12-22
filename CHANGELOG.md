@@ -139,6 +139,21 @@ All notable changes to ion are recorded here. The format follows
   had installed it, and how to fix it. Before, the first showed an error and
   a section that kept loading, and the second looked as if auto-start had
   never been installed. After a failed status read it offers **Refresh status**.
+- Deleting a preset no longer leaves auto-start pointing at nothing. When the
+  installed auto-start starts that preset, ion asks what it should do instead:
+  start another preset (the default is offered first) or be removed. **Clear
+  all presets** offers to remove it. ion changes auto-start first and keeps the
+  presets when that fails, for example a re-bind while its server runs. When
+  the deleted preset was the default, the chosen one becomes the default. If
+  ion cannot tell what auto-start starts, for example because somebody changed
+  the task or service to run a script, it says so before it deletes. When
+  auto-start is no longer installed but ion still has a record for that preset,
+  ion clears the record first, without asking, so that a later install over
+  this version does not bring it back.
+- **Settings → Auto-start on login** says when auto-start is bound to a preset
+  that no longer exists, which made every sign-in start fail, and offers
+  **Re-bind to default** and **Remove**. This also covers a presets file chosen
+  in Settings → Paths that lacks the preset.
 
 ## [0.2.0] - 2026-12-20
 

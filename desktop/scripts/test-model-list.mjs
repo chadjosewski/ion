@@ -463,7 +463,7 @@ const ipc = [];
 let usage = [];
 globalThis.fixtureInvoke = async (command, args) => {
   ipc.push({ command, args });
-  return command === "model_usage" ? usage : command === "delete_plan" ? planOf(args.path) : null;
+  return command === "model_usage" ? usage : command === "delete_plan" ? planOf(args.path) : command === "delete_preset" ? { status: "deleted" } : null;
 };
 const planOf = (path) => ({ model: path, remove: [{ path: path.slice(3), bytes: gb, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` });
 /** Search the container's rendered tree without expanding components that use hooks. */

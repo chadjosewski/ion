@@ -9,6 +9,8 @@ use crate::launch_policy::{Decision, ExtensionValues};
 use crate::paths::DataRoot;
 use crate::{IonError, IonResult};
 
+pub mod removal;
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Preset {
     pub id: String,
@@ -397,11 +399,6 @@ fn mutate_store<T>(
     })
 }
 
-/// Settings uses this on a blocking worker; it owns the same lock as preset CRUD.
-pub(crate) fn clear_store(root: &DataRoot) -> IonResult<()> {
-    clear_store_at(root, || store_location(root))
-}
-
 /// "Clear all presets": the presets and the default go, and `last_used`
 /// stays without the setup it named.
 fn clear_store_at(
@@ -676,27 +673,34 @@ pub async fn update_preset(
     })?
 }
 
-pub async fn delete_preset(state: crate::state::AppState, id: String) -> IonResult<()> {
-    let root = state.data_root.clone();
-    tokio::task::spawn_blocking(move || delete_preset_at(&root, || store_location(&root), &id))
-        .await
-        .map_err(|e| {
-            IonError::internal(format!(
-                "Preset deletion stopped: {e}. Restart ion and check your presets before retrying."
-            ))
-        })?
+pub async fn delete_preset(
+    state: crate::state::AppState,
+    id: String,
+    autostart: Option<removal::AutostartAnswer>,
+) -> IonResult<removal::PresetRemoval> {
+    removal::remove(&state, removal::Target::One(&id), autostart).await
 }
 
 /// Deletes preset `id`; `last_used` stays as it is, even when it names `id`.
+/// `rebound` is the preset auto-start was just bound to in its place: it must
+/// still be there, and it becomes the default when `id` was.
 fn delete_preset_at(
     root: &DataRoot,
     location: impl FnOnce() -> IonResult<(PathBuf, bool)>,
     id: &str,
+    rebound: Option<&str>,
 ) -> IonResult<()> {
     mutate_store(root, location, |store| {
+        if let Some(rebound) = rebound {
+            if !store.presets.iter().any(|p| p.id == rebound) {
+                return Err(preset_not_found(rebound));
+            }
+        }
         store.presets.retain(|p| p.id != id);
         if store.default_id.as_deref() == Some(id) {
-            store.default_id = store.presets.first().map(|p| p.id.clone());
+            store.default_id = rebound
+                .map(str::to_owned)
+                .or_else(|| store.presets.first().map(|p| p.id.clone()));
         }
         Ok(())
     })
@@ -707,7 +711,7 @@ fn delete_preset_at(
 pub struct DefaultPresetSaved {
     /// Auto-start now launches the new default.
     pub rebound: bool,
-    /// Why an installed auto-start still launches the previous default.
+    /// Why an installed auto-start is not bound to the new default.
     pub note: Option<String>,
 }
 
@@ -723,7 +727,7 @@ pub(crate) fn default_saved_note(
         (true, Err(reason)) => DefaultPresetSaved {
             rebound: false,
             note: Some(format!(
-                "Auto-start still launches the previous default. {reason} When that is fixed, choose Re-bind to default in Settings → Auto-start on login."
+                "Auto-start is not bound to the new default. {reason} When that is fixed, choose Re-bind to default in Settings → Auto-start on login."
             )),
         },
     }
@@ -765,6 +769,7 @@ pub async fn set_default_preset(
     state: crate::state::AppState,
     id: Option<String>,
 ) -> IonResult<DefaultPresetSaved> {
+    let _binding = removal::AUTOSTART_PRESET.lock().await;
     let root = state.data_root.clone();
     let preset = tokio::task::spawn_blocking(move || {
         mutate_store(&root, || store_location(&root), |store| {
@@ -1244,7 +1249,7 @@ mod tests {
             Some("fixture".into()),
         )
         .unwrap();
-        delete_preset_at(&root, at(&path), "fixture").unwrap();
+        delete_preset_at(&root, at(&path), "fixture", None).unwrap();
         let store = load_store_at(&path, false).unwrap();
         assert!(
             store.presets.is_empty() && store.default_id.is_none(),

@@ -78,6 +78,69 @@ pub(crate) fn launcher_arguments(preset_id: &str) -> IonResult<String> {
     Ok(format!("--serve-preset {}", quote_argument(preset_id)))
 }
 
+pub(crate) fn xml_unescape(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The arguments a task definition passes its one program; None without any,
+/// and for a definition with more than one action, which is never ion's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn arguments_in_xml(xml: &str) -> Option<String> {
+    // Not "<Exec" alone, which <ExecutionTimeLimit> starts with too.
+    let programs = xml.matches("<Exec>").count() + xml.matches("<Exec ").count();
+    let others = ["<ComHandler", "<SendEmail", "<ShowMessage"];
+    if programs != 1 || others.iter().any(|action| xml.contains(action)) {
+        return None;
+    }
+    let (_, rest) = xml.split_once("<Arguments>")?;
+    let (arguments, _) = rest.split_once("</Arguments>")?;
+    Some(xml_unescape(arguments.trim()))
+}
+
+/// The preset a task definition starts, when its one program gets nothing but
+/// `--serve-preset` and an id. Characters ion's ids do not have give None: they
+/// can be a variable Task Scheduler fills in, or a further argument.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn preset_in_xml(xml: &str) -> Option<String> {
+    let arguments = arguments_in_xml(xml)?;
+    let id = arguments.strip_prefix("--serve-preset ")?.trim();
+    let quoted = id.strip_prefix('"').and_then(|id| id.strip_suffix('"'));
+    let id = quoted.unwrap_or(id);
+    let plain = |ch: char| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_';
+    (crate::launcher::valid_preset_id(id) && id.chars().all(plain)).then(|| id.to_owned())
+}
+
+/// The task registered under ion's name, as far as `schtasks` tells.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Registered {
+    Absent,
+    /// It exists, or may exist, but its definition could not be read.
+    Unreadable,
+    Definition(String),
+}
+
+/// Whether ion's record alone says what auto-start starts: the saved
+/// definition and the task Task Scheduler has both launch `recorded`, or
+/// there is none of the three. `saved` is the arguments the saved definition
+/// launches with, and None without one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn record_settled(recorded: Option<&str>, saved: Option<&str>, registered: &Registered) -> bool {
+    let expected = recorded.and_then(|id| launcher_arguments(id).ok());
+    let registered = match registered {
+        Registered::Absent => None,
+        Registered::Unreadable => return false,
+        Registered::Definition(xml) => Some(arguments_in_xml(xml).unwrap_or_default()),
+    };
+    recorded.is_some() == expected.is_some()
+        && saved == expected.as_deref()
+        && registered == expected
+}
+
 /// True when a task definition still asks Task Scheduler to restart it; the
 /// launcher owns restarts, so only v0.1.0-era tasks carry this.
 pub(crate) fn native_restart_in_xml(xml: &str) -> bool {
@@ -259,7 +322,9 @@ pub(crate) fn write_task(
 pub(crate) mod windows {
     use super::*;
     use crate::commands::presets::{self, Preset};
-    use crate::commands::settings::{AutostartInstall, AutostartProblem, AutostartStatus};
+    use crate::commands::settings::{
+        AutostartInstall, AutostartProblem, AutostartRecord, AutostartStatus,
+    };
     use crate::paths::DataRoot;
     use crate::state::AppState;
     use serde::{Deserialize, Serialize};
@@ -506,6 +571,118 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
     /// Advisory model-use lookup; never performs a Task Scheduler mutation.
     pub(crate) fn bound_preset_id(root: &DataRoot) -> IonResult<Option<String>> {
         Ok(read_binding(root)?.map(|binding| binding.preset_id))
+    }
+
+    /// The presets ion's record and its saved definition name, and whether
+    /// the record can be taken at its word. Costs one short read of the task's
+    /// definition, not a full status.
+    pub(crate) fn record(root: &DataRoot) -> IonResult<AutostartRecord> {
+        // The name `snapshot` looks the task up under.
+        let name = std::env::var("USERNAME")
+            .ok()
+            .and_then(|user| task_name(&user).ok());
+        record_with(root, name.as_deref(), || match &name {
+            Some(name) => registered(|| task_absent(name), || registered_xml(name)),
+            None => Registered::Unreadable,
+        })
+    }
+
+    fn record_with(
+        root: &DataRoot,
+        name: Option<&str>,
+        registered: impl FnOnce() -> Registered,
+    ) -> IonResult<AutostartRecord> {
+        let binding = read_binding(root)?;
+        let other_task = binding
+            .as_ref()
+            .map(|binding| binding.task_name.clone())
+            .filter(|task| !name.is_some_and(|name| super::same_task_name(name, task)));
+        let recorded = binding.map(|binding| binding.preset_id);
+        let path = data_dir(root)?.join("autostart-task.xml");
+        let saved = match fs::read(&path) {
+            // Unreadable text agrees with no record, so the status is asked.
+            Ok(bytes) => Some(
+                decode_utf16_file(&bytes)
+                    .and_then(|xml| super::arguments_in_xml(&xml))
+                    .unwrap_or_default(),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(IonError::io(&path, error)),
+        };
+        let registered = registered();
+        let settled = super::record_settled(recorded.as_deref(), saved.as_deref(), &registered);
+        let saved_id = saved
+            .as_deref()
+            .and_then(|arguments| arguments.strip_prefix("--serve-preset "))
+            .map(|id| id.trim_matches('"').to_owned());
+        let definition = match registered {
+            Registered::Definition(xml) => Some(xml),
+            Registered::Absent | Registered::Unreadable => None,
+        };
+        Ok(AutostartRecord {
+            presets: recorded.into_iter().chain(saved_id).collect(),
+            settled,
+            other_task,
+            defined_preset: definition.as_deref().and_then(super::preset_in_xml),
+            definition: definition.as_deref().map(super::xml_unescape),
+        })
+    }
+
+    /// `query` gives None for any refusal of `schtasks`, which names no reason
+    /// that does not depend on the display language: only `absent` proves that
+    /// there is no task.
+    fn registered(
+        absent: impl FnOnce() -> bool,
+        query: impl FnOnce() -> IonResult<Option<String>>,
+    ) -> Registered {
+        if absent() {
+            return Registered::Absent;
+        }
+        match query() {
+            Ok(Some(xml)) => Registered::Definition(xml),
+            Ok(None) | Err(_) => Registered::Unreadable,
+        }
+    }
+
+    /// The definition `schtasks` gives for the task `name`.
+    fn registered_xml(name: &str) -> IonResult<Option<String>> {
+        let output = run("schtasks.exe", &["/query", "/tn", name, "/xml"])?;
+        Ok(output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+    }
+
+    /// Whether Task Scheduler certainly holds no task `name`, from its registry
+    /// tree. A user may not open the keys there, but Windows says "not found"
+    /// only for one that does not exist. Costs microseconds.
+    fn task_absent(name: &str) -> bool {
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
+        };
+        const TREE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree";
+        let missing = |path: &str| {
+            let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            let mut key = std::ptr::null_mut();
+            // SAFETY: `path` ends in a zero and `key` outlives the call.
+            let opened = unsafe {
+                RegOpenKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    path.as_ptr(),
+                    0,
+                    KEY_QUERY_VALUE,
+                    &mut key,
+                )
+            };
+            if opened == ERROR_SUCCESS {
+                // SAFETY: the call above opened it.
+                unsafe { RegCloseKey(key) };
+            }
+            opened == ERROR_FILE_NOT_FOUND
+        };
+        // Without the tree itself, a missing key under it proves nothing.
+        missing(&format!(r"{TREE}\{name}")) && !missing(TREE)
     }
 
     /// The bound preset's id and the launcher program the task runs, from
@@ -888,6 +1065,28 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         blocking(move || stop_owned(&root)).await
     }
 
+    /// Removes what ion saved about the task. The record goes last: while it
+    /// is there, the removal is not done and can be tried again.
+    fn forget(root: &DataRoot) -> IonResult<()> {
+        let directory = data_dir(root)?;
+        for filename in ["autostart-task.xml", "autostart.json"] {
+            match fs::remove_file(directory.join(filename)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(IonError::io(&directory.join(filename), e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Clears ion's record without a look at any task: the caller knows that
+    /// the task it was written for is gone or is not ion's any more.
+    pub(crate) async fn clear_record(root: &DataRoot) -> IonResult<()> {
+        let _mutation = MUTATION.lock().await;
+        let root = root.clone();
+        blocking(move || forget(&root)).await
+    }
+
     pub(crate) async fn uninstall(root: &DataRoot) -> IonResult<AutostartStatus> {
         let _mutation = MUTATION.lock().await;
         let blocking_root = root.clone();
@@ -913,15 +1112,7 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                     return Err(IonError::conflict("Windows auto-start: task still exists after removal. Check Task Scheduler and try again.".into()));
                 }
             }
-            let directory = data_dir(root)?;
-            for filename in ["autostart.json", "autostart-task.xml"] {
-                match fs::remove_file(directory.join(filename)) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(IonError::io(&directory.join(filename), e)),
-                }
-            }
-            Ok(())
+            forget(root)
         })
         .await?;
         status(root).await
@@ -1386,6 +1577,45 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
         }
 
         #[test]
+        fn a_record_cleared_with_its_preset_is_never_restored() {
+            let (_dir, root) = installed_root("ion Server (Fixture)");
+            let restore = |outcome| {
+                let mut scheduler = Scheduler::with(None);
+                let restored = scheduler.run(InstallerOperation::Restore, INSTALLED_EXE, &root);
+                assert_eq!(restored, outcome);
+                assert_eq!(scheduler.calls, [""; 0]);
+            };
+            // Clearing stopped halfway: the definition goes first.
+            let saved = root.local_data_dir().unwrap().join("autostart-task.xml");
+            fs::remove_file(saved).unwrap();
+            restore(InstallerOutcome::Failed);
+            forget(&root).unwrap();
+            restore(InstallerOutcome::Nothing);
+        }
+
+        #[test]
+        fn ions_own_task_in_another_case_is_settled_and_owned_alike() {
+            let (_dir, root) = installed_root("Ion Server (Fixture)");
+            let sid = Scheduler::identity().sid;
+            let read = |command: &str, arguments: &str| {
+                let xml = xml(command, "p1", &sid).unwrap();
+                let xml = xml.replace("--serve-preset &quot;p1&quot;", arguments);
+                let name = Some("ion Server (Fixture)");
+                record_with(&root, name, || Registered::Definition(xml)).unwrap()
+            };
+            let own = read(&INSTALLED_EXE.to_uppercase(), "--serve-preset \"p1\"");
+            assert!(own.settled && own.other_task.is_none());
+            // Other arguments contradict the record, and `owned` refuses them too.
+            let changed = read(INSTALLED_EXE, "--serve-preset \"p1\" --extra");
+            assert!(!changed.settled);
+            assert_eq!(changed.defined_preset, None);
+            assert!(changed
+                .definition
+                .unwrap()
+                .contains("--serve-preset \"p1\" --extra"));
+        }
+
+        #[test]
         fn a_change_task_scheduler_refuses_is_reported() {
             let (_dir, root) = installed_root("ion Server (Fixture)");
             for operation in OPERATIONS {
@@ -1474,6 +1704,104 @@ $registered=''; foreach ($listed in $service.GetFolder('\').GetTasks(1)) {{ if (
                 crate::paths::root_tests::files(dir.path()),
                 ["local/autostart.json"]
             );
+        }
+
+        #[test]
+        fn only_the_registry_proves_that_there_is_no_task() {
+            // Reads the registry alone, for a name that is not there and for
+            // the folder of Windows' own tasks.
+            assert!(task_absent("ion no such task (fixture)"));
+            assert!(!task_absent("Microsoft"));
+            assert_eq!(registered(|| true, || panic!("asked")), Registered::Absent);
+            for refused in [Ok(None), Err(internal_problem("timed out"))] {
+                assert_eq!(registered(|| false, || refused), Registered::Unreadable);
+            }
+            assert_eq!(
+                registered(|| false, || Ok(Some("<Task/>".into()))),
+                Registered::Definition("<Task/>".into())
+            );
+        }
+
+        #[test]
+        fn the_record_says_when_it_was_written_for_another_task() {
+            let (_dir, root) = crate::paths::root_tests::temp_root("root-task-renamed");
+            let local = root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let binding = Binding {
+                task_name: "Ion Server (Old)".into(),
+                preset_id: "p1".into(),
+                preset_name: "Fixture".into(),
+                exe_path: r"C:\ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            let bytes = serde_json::to_vec(&binding).unwrap();
+            fs::write(local.join("autostart.json"), bytes).unwrap();
+            let other = |name| {
+                record_with(&root, name, || Registered::Absent)
+                    .unwrap()
+                    .other_task
+            };
+            assert_eq!(other(Some("ion Server (old)")), None);
+            for name in [Some("ion Server (New)"), None] {
+                assert_eq!(other(name).as_deref(), Some("Ion Server (Old)"));
+            }
+        }
+
+        #[test]
+        fn the_record_is_removed_last() {
+            let (dir, root) = crate::paths::root_tests::temp_root("root-task-forget");
+            let local = root.local_data_dir().unwrap();
+            // A folder in the definition's place cannot be removed as a file.
+            fs::create_dir_all(local.join("autostart-task.xml")).unwrap();
+            fs::write(local.join("autostart.json"), b"{}").unwrap();
+            assert!(forget(&root).is_err());
+            assert!(local.join("autostart.json").is_file(), "the record stays");
+            fs::remove_dir(local.join("autostart-task.xml")).unwrap();
+            fs::write(local.join("autostart-task.xml"), b"x").unwrap();
+            forget(&root).unwrap();
+            assert!(crate::paths::root_tests::files(dir.path()).is_empty());
+            forget(&root).unwrap();
+        }
+
+        #[test]
+        fn the_record_names_the_presets_of_both_saved_files() {
+            let (_dir, root) = crate::paths::root_tests::temp_root("root-task-record");
+            let read = |registered: Option<&str>| {
+                let found = registered.map_or(Registered::Absent, |id| {
+                    let exe = r"C:\ion\ion-llm.exe";
+                    Registered::Definition(super::super::xml(exe, id, "S-1-5-21-1").unwrap())
+                });
+                let record = record_with(&root, Some("ion fixture"), || found).unwrap();
+                assert_eq!(record.definition.is_some(), registered.is_some());
+                assert_eq!(record.defined_preset.as_deref(), registered);
+                (record.presets, record.settled)
+            };
+            assert_eq!(read(None), (vec![], true));
+            assert_eq!(read(Some("p1")), (vec![], false));
+            let local = root.local_data_dir().unwrap();
+            fs::create_dir_all(&local).unwrap();
+            let definition = super::super::xml(r"C:\ion\ion-llm.exe", "p2", "S-1-5-21-1").unwrap();
+            let saved = local.join("autostart-task.xml");
+            fs::write(&saved, utf16_file(&definition)).unwrap();
+            assert_eq!(read(None), (vec!["p2".to_owned()], false));
+            let binding = |id: &str| Binding {
+                task_name: "ion fixture".into(),
+                preset_id: id.into(),
+                preset_name: "Fixture".into(),
+                exe_path: r"C:\ion\ion-llm.exe".into(),
+                installed_at: "2026-01-01T00:00:00Z".into(),
+            };
+            for (id, settled) in [("p1", false), ("p2", true)] {
+                let bytes = serde_json::to_vec(&binding(id)).unwrap();
+                fs::write(local.join("autostart.json"), bytes).unwrap();
+                assert_eq!(
+                    read(Some("p2")),
+                    (vec![id.to_owned(), "p2".to_owned()], settled)
+                );
+            }
+            // A definition that cannot be read contradicts the record.
+            fs::write(&saved, b"not utf-16").unwrap();
+            assert!(!read(Some("p2")).1);
         }
 
         #[test]
@@ -2058,6 +2386,48 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_record_is_taken_at_its_word_only_when_nothing_contradicts_it() {
+        let arguments = |id: &str| launcher_arguments(id).unwrap();
+        let definition = xml(r"C:\ion & co\ion-llm.exe", "p1", "S-1-5-21-1").unwrap();
+        assert_eq!(arguments_in_xml(&definition), Some(arguments("p1")));
+        assert_eq!(arguments_in_xml("<Exec><Command>x</Command></Exec>"), None);
+
+        let definition = |id: &str| {
+            Registered::Definition(xml(r"C:\ion & co\ion-llm.exe", id, "S-1-5-21-1").unwrap())
+        };
+        let settled = |recorded: Option<&str>, saved: Option<&str>, registered: Option<&str>| {
+            let registered = registered.map_or(Registered::Absent, definition);
+            record_settled(recorded, saved.map(arguments).as_deref(), &registered)
+        };
+        assert!(settled(None, None, None));
+        assert!(settled(Some("p1"), Some("p1"), Some("p1")));
+        for (recorded, saved, registered) in [
+            // A task or a definition without a record.
+            (None, None, Some("p1")),
+            (None, Some("p1"), None),
+            // One that names another preset than the record.
+            (Some("p1"), Some("p1"), Some("p2")),
+            (Some("p1"), Some("p2"), Some("p1")),
+            // A record without its task or its definition.
+            (Some("p1"), Some("p1"), None),
+            (Some("p1"), None, Some("p1")),
+        ] {
+            assert!(
+                !settled(recorded, saved, registered),
+                "{recorded:?} {saved:?} {registered:?}"
+            );
+        }
+        // A task that could not be read, or with a second action, agrees with nothing.
+        assert!(!record_settled(None, None, &Registered::Unreadable));
+        let Registered::Definition(one) = definition("p1") else {
+            unreachable!()
+        };
+        let second = "<Exec id=\"b\"><Command>x</Command></Exec></Actions>";
+        let two = Registered::Definition(one.replace("</Actions>", second));
+        assert!(!record_settled(Some("p1"), Some(&arguments("p1")), &two));
+    }
 
     #[test]
     fn a_rebind_never_registers_a_task_that_is_not_there() {

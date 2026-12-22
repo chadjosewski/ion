@@ -643,6 +643,33 @@ export type AutostartInstall =
   | { status: "confirm_conflict"; autostart: AutostartStatus; conflict: string }
   | { status: "refused"; autostart: AutostartStatus | null; status_error: string | null; decision: Decision };
 
+/** What auto-start has to do with the presets a delete removes, for the user to decide on. */
+export interface AutostartQuestion {
+  /** Names these facts; the backend asks again when an answer names others. */
+  review: string;
+  /** "bound": the installed auto-start starts one of them. "unknown": ion cannot find out, and
+   *  `reason` says why. "unbound": it starts none of them now, after an answer that no longer applies. */
+  autostart: "bound" | "unknown" | "unbound";
+  preset_name: string | null;
+  /** Its server runs now: a re-bind is refused while it does. */
+  running: boolean | null;
+  reason: string | null;
+  /** What a re-bind can choose; empty when all presets go. */
+  presets: { id: string; name: string }[];
+  /** The default among `presets`. */
+  default_id: string | null;
+  /** A re-bind's choice also becomes the default, in place of the deleted one. */
+  becomes_default: boolean;
+}
+
+export type AutostartChoice = { choice: "rebind"; preset_id: string } | { choice: "remove" } | { choice: "leave" }
+  /** Only reads the question again: nothing is changed or deleted. */
+  | { choice: "ask" };
+export type AutostartAnswer = AutostartChoice & { review: string };
+
+/** What a preset delete did: deleted, or nothing yet because auto-start needs a decision first. */
+export type PresetRemoval = { status: "deleted" } | ({ status: "confirm_autostart" } & AutostartQuestion);
+
 export const api = {
   getPlatformInfo: () => invoke<PlatformInfo>("get_platform_info"),
 
@@ -777,7 +804,9 @@ export const api = {
       confirmed,
     }),
 
-  deletePreset: (id: string) => invoke<void>("delete_preset", { id }),
+  /** Without `autostart`, a preset the installed auto-start starts is not deleted: the question comes back. */
+  deletePreset: (id: string, autostart?: AutostartAnswer) =>
+    invoke<PresetRemoval>("delete_preset", autostart ? { id, autostart } : { id }),
 
   setDefaultPreset: (id: string | null) =>
     invoke<{ rebound: boolean; note: string | null }>("set_default_preset", { id }),
@@ -807,7 +836,9 @@ export const api = {
   /** How Start reads these llama-server extra arguments: refused, or split otherwise than before. */
   checkExtraArgs: (value: string) => invoke<ExtraArgsCheck>("check_extra_args", { value }),
   clearHfToken: () => invoke<HfAuthStatus>("clear_hf_token"),
-  clearAllPresets: () => invoke<void>("clear_all_presets"),
+  /** Asks about an auto-start that starts one of them, as deletePreset does. */
+  clearAllPresets: (autostart?: AutostartAnswer) =>
+    invoke<PresetRemoval>("clear_all_presets", autostart ? { autostart } : {}),
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
   installAutostart: (confirmConflict = false) =>
     invoke<AutostartInstall>("install_autostart", { confirmConflict }),

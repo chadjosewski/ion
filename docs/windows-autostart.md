@@ -42,12 +42,59 @@ that preset's current saved configuration through the current path locator.
 Choosing a new auto-start default re-binds an installed task to it and shows
 `Auto-Start Default Saved`. If the re-bind cannot happen, for example because
 the auto-start server is running, the default is still saved and a note says
-that auto-start keeps launching the previous default. Settings then warns that
-the task is bound to another preset: choose **Stop task** if it runs, then
+that auto-start is not bound to it: it keeps launching the previous default.
+Settings then warns that the task is bound to another preset: choose **Stop task** if it runs, then
 **Re-bind to default** in that warning. A re-bind never registers a task that
 is not there: when the binding file outlived its task (the task was deleted in
 Task Scheduler, or ion was uninstalled), choosing a default changes only the
 default, and **Install** registers the task again.
+
+Deleting the preset the task starts asks a second question first: re-bind the
+task to another preset, or remove it. **Clear all presets** offers only the
+removal. The task changes before anything is deleted; when the change fails or
+is refused, the presets stay and the reason is shown. A re-bind passes the same
+network, option and launch policy checks as an install, and is refused while
+the server runs; a removal stops the server.
+
+For every preset delete, ion compares three things: its record
+(`autostart.json`), the saved definition (`autostart-task.xml`) and the
+arguments of the task registered under ion's name. The registry says whether
+there is such a task, in well under a millisecond; only when there is one does
+`schtasks /query` read its arguments, in about 50 ms:
+
+- The record and the definition name other presets and the task agrees, or none
+  of the three exists: ion deletes without a question.
+- One of them names the preset, or they do not agree: ion reads the task's full
+  state. If the task starts the preset, ion asks as above. If it starts another
+  preset, ion deletes without a question.
+- No task is registered, but the record or the definition still names the
+  preset: ion clears both files first, without asking, because the next
+  installer run could restore a task from them. The record goes last. If they
+  cannot be cleared, the preset stays.
+- The task under ion's name is not the one ion installed. The task itself is
+  never changed. When its definition cannot be read, ion cannot tell. Otherwise
+  it depends on ion's record and the saved definition:
+  - Neither names the preset: ion cannot tell if the task's definition names
+    it, and deletes without a question if it does not.
+  - One of them names it: the task may be ion's own, changed to run a script
+    that starts the preset. Only a definition whose one action passes
+    `--serve-preset` and another preset's id shows that it does not. ion then
+    clears its record and deletes without a question. With any other program or
+    arguments, ion cannot tell, and the record stays.
+- The files cannot be read, or the record names the preset and is for a task
+  under another account name (Windows accounts can be renamed): ion cannot
+  tell either. It then clears nothing, says so, and deletes only on **Delete
+  anyway**.
+
+On Linux and macOS the unit or LaunchAgent file takes the place of the last two.
+A LaunchAgent whose file is gone but which is still loaded is not looked for
+when ion has no record of it: it does not start at the next sign-in.
+
+A task that is already bound to a missing preset exits with code 2 at each
+sign-in; Settings says so and offers **Re-bind to default** and **Remove**. When
+the task itself is missing or not ion's, Settings says only that, as the more
+basic problem.
+
 To change the executable location, remove and reinstall the task; do this
 around path relocation as described in [Settings and paths](settings-and-paths.md).
 
