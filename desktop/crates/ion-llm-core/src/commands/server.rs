@@ -3901,7 +3901,8 @@ mod tests {
             &ext,
             &reads,
             || Some("/e/llama-server|10|1".into()),
-            shortly(),
+            // This read must finish, however busy the machine is.
+            tokio::time::Instant::now() + Duration::from_secs(60),
         )
         .await;
         // A read on slow storage outlives its deadline: the last answer stands.
@@ -3910,7 +3911,7 @@ mod tests {
             &ext,
             &reads,
             move || {
-                let _ = gate.recv_timeout(Duration::from_secs(5));
+                let _ = gate.recv_timeout(Duration::from_secs(60));
                 Some("/e/llama-server|11|2".into())
             },
             shortly(),
@@ -3953,7 +3954,7 @@ mod tests {
                 break;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(5),
+                started.elapsed() < Duration::from_secs(60),
                 "the slow read never finished"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;

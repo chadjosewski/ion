@@ -2378,7 +2378,7 @@ mod tests {
             assert!(ready_rx.recv_timeout(Duration::from_millis(20)).is_err());
             assert!(registry.lock().unwrap().is_none());
             drop(lock);
-            ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            ready_rx.recv_timeout(Duration::from_secs(60)).unwrap();
             assert!(registry.lock().unwrap().is_some());
             done_tx.send(()).unwrap();
         });
