@@ -575,6 +575,12 @@ impl Admitted {
         self.command.stdout(stdout).stderr(stderr);
     }
 
+    /// The arguments of the command to spawn, secret values included.
+    pub(crate) fn args(&self) -> Vec<String> {
+        let args = self.command.as_std().get_args();
+        args.map(|arg| arg.to_string_lossy().into_owned()).collect()
+    }
+
     /// The command to spawn, for `process::spawn_engine`.
     pub(crate) fn into_command(self) -> Command {
         self.command

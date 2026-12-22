@@ -15,6 +15,7 @@ use super::launch::{
 };
 use super::option_grammar::{definition, OptionGrammar};
 use super::{InferenceEngine, Readiness};
+use crate::commands::models::model_files::{model_id, ModelId};
 use crate::commands::models::{
     is_delete_staging, is_downloading, is_projector, model_file_name, split_shard, with_suffix,
     CatalogEntry, LocalModel, ModelEntry,
@@ -754,6 +755,7 @@ fn check_split_complete(model: &Path) -> IonResult<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let set = model_id(&dir.join(model.file_name().unwrap_or_default()));
     let mut present = BTreeSet::new();
     for entry in fs::read_dir(dir).map_err(|error| IonError::io(dir, error))? {
         let entry = entry.map_err(|error| IonError::io(dir, error))?;
@@ -761,10 +763,10 @@ fn check_split_complete(model: &Path) -> IonResult<()> {
         let Some(other) = name.to_str().and_then(split_shard) else {
             continue;
         };
-        if other.base != shard.base || other.total != shard.total {
+        let path = dir.join(&name);
+        if model_id(&path) != set {
             continue;
         }
-        let path = entry.path();
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => {
                 present.insert(other.index);
@@ -1147,9 +1149,8 @@ struct ShardFiles {
     part: Option<(PathBuf, u64)>,
 }
 
-/// Split GGUF shards found by discovery:
-/// (folder, base name, shard count) → shard number → its files.
-type SplitSets = BTreeMap<(PathBuf, String, u32), BTreeMap<u32, ShardFiles>>;
+/// Split GGUF shards found by discovery: set → shard number → its files.
+type SplitSets = BTreeMap<ModelId, BTreeMap<u32, ShardFiles>>;
 
 /// A .gguf file or a partial download of one (`<name>.gguf.part`).
 fn is_gguf(path: &Path) -> bool {
@@ -1303,10 +1304,8 @@ impl InferenceEngine for LlamaCpp {
                 continue;
             }
             if let Some(shard) = split_shard(model) {
-                let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                let key = (folder, shard.base.to_string(), shard.total);
                 let files = splits
-                    .entry(key)
+                    .entry(model_id(&path))
                     .or_default()
                     .entry(shard.index)
                     .or_default();
@@ -1370,7 +1369,10 @@ impl InferenceEngine for LlamaCpp {
             });
         }
 
-        for ((_, base, total), shards) in splits {
+        for (set, shards) in splits {
+            let ModelId::Split { base, total, .. } = set else {
+                continue;
+            };
             // A finished shard counts; a partial one only in its place.
             let size_bytes: u64 = shards
                 .values()

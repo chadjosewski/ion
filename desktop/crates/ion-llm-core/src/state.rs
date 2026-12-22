@@ -45,6 +45,9 @@ pub struct ServerHandle {
     /// What ion started: the effective-launch record, secret values
     /// redacted.
     pub(crate) launch: Option<Arc<LaunchRecord>>,
+    /// The local model files its command line loads, read when it started:
+    /// a delete of any of them is refused.
+    pub(crate) model_files: Vec<std::path::PathBuf>,
     pub phase: ServerPhase,
     /// Why the last stop gave up while the process may still be alive.
     pub stop_error: Option<String>,
@@ -336,6 +339,7 @@ mod tests {
             process_pin: None,
             config,
             launch: None,
+            model_files: Vec::new(),
             phase: ServerPhase::Starting,
             stop_error: None,
             kill_tx: Some(kill_tx),

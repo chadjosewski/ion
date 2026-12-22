@@ -14,13 +14,15 @@ use tokio::io::AsyncWriteExt;
 use crate::engine::{ActiveEngine, InferenceEngine};
 use crate::events::{EventSink, IonEvent};
 use crate::paths::DataRoot;
-use crate::state::{AppState, ServerPhase, ServerState};
+use crate::state::{AppState, ServerPhase, ServerSlot};
 use crate::{IonError, IonResult};
 
 mod delete_plan;
 use delete_plan::delete_listed_model;
 pub(crate) use delete_plan::is_delete_staging;
 pub use delete_plan::{DeletePlan, PlanFile, PlanKind};
+pub(crate) mod model_files;
+use model_files::{is_part_of, loaded_files};
 
 // ========================================================================
 // Types
@@ -682,7 +684,7 @@ pub async fn delete_model(
     include_optional: bool,
 ) -> IonResult<()> {
     let admission = state.path_change_lock.clone().lock_owned().await;
-    let ion = state.server.lock().await.snapshot();
+    let ion = ManagedModels::of(&*state.server.lock().await);
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || {
         let _admission = admission;
@@ -695,7 +697,7 @@ pub async fn delete_model(
 fn delete_model_sync(
     root: &DataRoot,
     path: &str,
-    ion: &ServerState,
+    ion: &ManagedModels,
     plan_id: &str,
     include_optional: bool,
 ) -> IonResult<()> {
@@ -741,7 +743,7 @@ fn delete_plan_sync(root: &DataRoot, path: &str) -> IonResult<DeletePlan> {
 /// server, any other server process started with it, presets, and the
 /// auto-start file. Empty when nothing does.
 pub async fn model_usage(state: AppState, path: String) -> IonResult<Vec<String>> {
-    let ion = state.server.lock().await.snapshot();
+    let ion = ManagedModels::of(&*state.server.lock().await);
     let root = state.data_root.clone();
     tokio::task::spawn_blocking(move || model_usage_sync(&root, &path, &ion))
         .await
@@ -750,7 +752,7 @@ pub async fn model_usage(state: AppState, path: String) -> IonResult<Vec<String>
         })?
 }
 
-fn model_usage_sync(root: &DataRoot, path: &str, ion: &ServerState) -> IonResult<Vec<String>> {
+fn model_usage_sync(root: &DataRoot, path: &str, ion: &ManagedModels) -> IonResult<Vec<String>> {
     // Advisory read-only snapshot. Deletion rechecks active use under its
     // own lock before touching files.
     let target = Path::new(&path);
@@ -758,7 +760,7 @@ fn model_usage_sync(root: &DataRoot, path: &str, ion: &ServerState) -> IonResult
 
     let store = crate::commands::presets::list_presets_readonly(root)?;
     for preset in &store.presets {
-        if same_model(Path::new(&preset.model_path), target) {
+        if preset_loads(preset, target) {
             let default = store.default_id.as_deref() == Some(preset.id.as_str());
             uses.push(format!(
                 "preset \"{}\"{} loads it",
@@ -787,29 +789,62 @@ fn autostart_references_model(
         store
             .presets
             .iter()
-            .any(|preset| preset.id == id && same_model(Path::new(&preset.model_path), target))
+            .any(|preset| preset.id == id && preset_loads(preset, target))
     })
 }
 
+/// Whether a server started from `preset` loads the model at `target`, as
+/// its model or as a file its Extra arguments name. A relative path there is
+/// matched by name: the folder a later start runs in is not known.
+fn preset_loads(preset: &crate::commands::presets::Preset, target: &Path) -> bool {
+    let extra = preset.extra_args.as_deref().unwrap_or_default();
+    let words = crate::engine::arguments::split_words(extra).unwrap_or_default();
+    is_part_of(Path::new(&preset.model_path), target)
+        || loaded_files(&words, None)
+            .iter()
+            .any(|file| is_part_of(file, target))
+}
+
+/// The server ion manages, in any phase but Stopped: its pid and the model
+/// files it was started with.
+#[derive(Default)]
+struct ManagedModels {
+    pid: Option<u32>,
+    files: Vec<PathBuf>,
+}
+
+impl ManagedModels {
+    fn of(slot: &ServerSlot) -> Self {
+        match &slot.current {
+            Some(server) if server.phase != ServerPhase::Stopped => Self {
+                pid: server.pid,
+                files: server.model_files.clone(),
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
+/// A server process ion does not manage, and the model files it loads.
 struct ModelProcess {
     name: String,
     pid: u32,
-    model: String,
+    files: Vec<PathBuf>,
 }
 
-fn serving_model_uses(target: &Path, ion: &ServerState, processes: &[ModelProcess]) -> Vec<String> {
+fn serving_model_uses(
+    target: &Path,
+    ion: &ManagedModels,
+    processes: &[ModelProcess],
+) -> Vec<String> {
+    let loads = |files: &[PathBuf]| files.iter().any(|file| is_part_of(file, target));
     let mut uses = Vec::new();
-    if ion.phase != ServerPhase::Stopped
-        && ion
-            .config
-            .as_ref()
-            .is_some_and(|c| same_model(Path::new(&c.model_path), target))
-    {
+    if loads(&ion.files) {
         uses.push("ion's server is running it".to_string());
     }
 
     for process in processes {
-        if same_model(Path::new(&process.model), target) {
+        if loads(&process.files) {
             uses.push(format!(
                 "{} (pid {}) is serving it",
                 process.name, process.pid
@@ -821,7 +856,7 @@ fn serving_model_uses(target: &Path, ion: &ServerState, processes: &[ModelProces
 
 fn refuse_serving_model(
     path: &str,
-    ion: &ServerState,
+    ion: &ManagedModels,
     processes: &[ModelProcess],
 ) -> IonResult<()> {
     let uses = serving_model_uses(Path::new(path), ion, processes);
@@ -837,9 +872,17 @@ fn refuse_serving_model(
 fn running_model_processes(ion_pid: Option<u32>) -> Vec<ModelProcess> {
     let mut found = Vec::new();
     let mut sys = sysinfo::System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    // `refresh_processes` alone reads neither the command line nor the folder.
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::new()
+            .with_cmd(sysinfo::UpdateKind::Always)
+            .with_cwd(sysinfo::UpdateKind::Always),
+    );
     for (pid, process) in sys.processes() {
-        if Some(pid.as_u32()) == ion_pid {
+        // Linux lists a process's threads too, each with its command line.
+        if Some(pid.as_u32()) == ion_pid || process.thread_kind().is_some() {
             continue;
         }
         let cmd: Vec<String> = process
@@ -849,11 +892,12 @@ fn running_model_processes(ion_pid: Option<u32>) -> Vec<ModelProcess> {
             .collect();
         let name = process.name().to_string_lossy();
         if is_server_process(&name, &cmd) {
-            if let Some(model) = model_arg(&cmd) {
+            let files = loaded_files(&cmd, process.cwd());
+            if !files.is_empty() {
                 found.push(ModelProcess {
                     name: name.into_owned(),
                     pid: pid.as_u32(),
-                    model: model.into(),
+                    files,
                 });
             }
         }
@@ -869,43 +913,6 @@ fn is_server_process(name: &str, cmd: &[String]) -> bool {
         // mlx-lm 0.22.4 and later: `python -m mlx_lm server`.
         || cmd.windows(3).any(|w| w[0] == "-m" && w[1] == "mlx_lm" && w[2] == "server")
         || crate::process::is_mlx_bootstrap(cmd)
-}
-
-/// The model a server command line loads: the word after `--model` or `-m`,
-/// or the value of `--model=`.
-fn model_arg(cmd: &[String]) -> Option<&str> {
-    let mut words = cmd.iter();
-    while let Some(word) = words.next() {
-        if word == "--model" {
-            return words.next().map(String::as_str);
-        }
-        if let Some(value) = word.strip_prefix("--model=") {
-            return Some(value);
-        }
-    }
-    // Python's `-m mlx_lm.server` and `-m mlx_lm server` name a module, not a
-    // model. Prefer the explicit long option above, then accept llama.cpp's
-    // short option.
-    cmd.windows(2)
-        .find(|pair| pair[0] == "-m" && pair[1] != "mlx_lm.server" && pair[1] != "mlx_lm")
-        .map(|pair| pair[1].as_str())
-}
-
-/// Whether two paths name one model: the same file or folder, or shards of
-/// one split set in the same folder (a delete removes the whole set).
-fn same_model(a: &Path, b: &Path) -> bool {
-    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (a, b) = (canon(a), canon(b));
-    if a == b {
-        return true;
-    }
-    let shard = |p: &Path| {
-        p.file_name()?
-            .to_str()
-            .and_then(split_shard)
-            .map(|s| s.base.to_string())
-    };
-    a.parent() == b.parent() && shard(&a).is_some() && shard(&a) == shard(&b)
 }
 
 /// The canonical models dir and `target` resolved below it. Folder symlinks on
@@ -3015,56 +3022,6 @@ mod tests {
     }
 
     #[test]
-    fn server_command_lines_name_their_model() {
-        let words = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert_eq!(
-            model_arg(&words("llama-server --model /m/a.gguf --port 8080")),
-            Some("/m/a.gguf")
-        );
-        assert_eq!(
-            model_arg(&words("llama-server -m /m/a.gguf")),
-            Some("/m/a.gguf")
-        );
-        assert_eq!(
-            model_arg(&words("mlx_lm.server --model=/m/dir")),
-            Some("/m/dir")
-        );
-        assert_eq!(
-            model_arg(&words("python -m mlx_lm.server --model /m/dir")),
-            Some("/m/dir")
-        );
-        assert_eq!(
-            model_arg(&words("python -m mlx_lm.server --model=/m/dir")),
-            Some("/m/dir")
-        );
-        assert_eq!(model_arg(&words("python -m mlx_lm.server")), None);
-        assert_eq!(
-            model_arg(&words("python -m mlx_lm server --model /m/dir")),
-            Some("/m/dir")
-        );
-        assert_eq!(
-            model_arg(&words("python -m mlx_lm server --model=/m/dir")),
-            Some("/m/dir")
-        );
-        assert_eq!(model_arg(&words("python -m mlx_lm server")), None);
-        assert_eq!(model_arg(&words("llama-server --port 8080")), None);
-        assert_eq!(model_arg(&words("llama-server --model")), None);
-    }
-
-    #[test]
-    fn shards_of_one_split_set_are_one_model() {
-        let root = TempDir::new("same-model");
-        let dir = root.path();
-        let one = dir.join("M-00001-of-00002.gguf");
-        let two = dir.join("M-00002-of-00002.gguf");
-        assert!(same_model(&one, &one));
-        assert!(same_model(&one, &two));
-        assert!(!same_model(&one, &dir.join("N-00001-of-00002.gguf")));
-        assert!(!same_model(&one, &dir.join("other/M-00002-of-00002.gguf")));
-        assert!(!same_model(&dir.join("a.gguf"), &dir.join("b.gguf")));
-    }
-
-    #[test]
     fn autostart_model_reference_follows_bound_id_and_current_preset() {
         use crate::commands::presets::PresetStore;
         let root = TempDir::new("bound-model-reference");
@@ -3094,30 +3051,139 @@ mod tests {
         ));
     }
 
+    /// ion's server in `phase`, started with `cmd`.
+    fn managed(phase: ServerPhase, cmd: &[&str]) -> ManagedModels {
+        let cmd: Vec<String> = cmd.iter().map(|word| word.to_string()).collect();
+        let (_, exited) = tokio::sync::watch::channel(false);
+        let slot = ServerSlot {
+            current: Some(crate::state::ServerHandle {
+                id: 1,
+                pid: Some(1234),
+                windows_creation_time: None,
+                #[cfg(target_os = "linux")]
+                process_pin: None,
+                config: serde_json::from_value(serde_json::json!({
+                    "model_path": "/m/a.gguf", "host": "127.0.0.1", "port": 8080
+                }))
+                .unwrap(),
+                launch: None,
+                model_files: loaded_files(&cmd, None),
+                phase,
+                stop_error: None,
+                kill_tx: None,
+                stop_reason: None,
+                exited,
+            }),
+            ..ServerSlot::default()
+        };
+        ManagedModels::of(&slot)
+    }
+
+    #[test]
+    fn presets_and_auto_start_name_a_model_they_load_as_a_draft_or_other_file() {
+        let (_dir, root) = crate::paths::root_tests::temp_root("preset-files");
+        let models = TempDir::new("preset-files-models");
+        let path = |name: &str| models.path().join(name).to_string_lossy().into_owned();
+        let store = serde_json::json!({
+            "default_id": "a", "presets": [{
+                "id": "a", "name": "A", "model_path": path("main.gguf"),
+                "host": "127.0.0.1", "port": 8080, "created_at": 0,
+                "extra_args": format!(
+                    "--alias x -md '{}' --lora-scaled '{}:0.5'",
+                    path("draft.gguf"),
+                    path("lora.gguf")
+                )
+            }]
+        });
+        let config = root.config_dir().unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("presets.json"), store.to_string()).unwrap();
+        let ion = ManagedModels::default();
+        for name in ["main.gguf", "draft.gguf", "lora.gguf"] {
+            assert_eq!(
+                model_usage_sync(&root, &path(name), &ion).unwrap(),
+                [r#"preset "A" (the default) loads it"#],
+                "{name}"
+            );
+        }
+        assert!(model_usage_sync(&root, &path("other.gguf"), &ion)
+            .unwrap()
+            .is_empty());
+        let store = serde_json::from_value(store).unwrap();
+        for (name, loads) in [("draft.gguf", true), ("other.gguf", false)] {
+            let target = path(name);
+            assert_eq!(
+                autostart_references_model(Some("a"), &store, Path::new(&target)),
+                loads,
+                "{name}"
+            );
+        }
+    }
+
+    /// A real process: its command line and working folder are read from the
+    /// operating system.
+    #[test]
+    fn a_running_external_server_protects_a_draft_named_from_its_folder() {
+        let root = TempDir::new("external-draft");
+        let draft = root.path().join("draft.gguf");
+        write_file(&draft, 1);
+        write_file(&root.path().join("other.gguf"), 1);
+        // Neither shell runs the words after its first command, which waits
+        // for input; ion knows the process by them.
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/d", "/k", "rem"]);
+            cmd
+        } else {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", "read line"]);
+            cmd
+        };
+        let mut child = cmd
+            .args(["mlx_lm.server", "--draft-model", "draft.gguf"])
+            .current_dir(root.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // A child may show its parent's command line until it runs its own.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let found = loop {
+            let mut found = running_model_processes(None);
+            found.retain(|process| process.pid == child.id());
+            if !found.is_empty() || Instant::now() >= deadline {
+                break found;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let refused = |path: &Path| {
+            refuse_serving_model(&path.to_string_lossy(), &ManagedModels::default(), &found)
+                .is_err()
+        };
+        assert_eq!(found.len(), 1, "the process is seen, once");
+        // The system may name the temporary folder by another path.
+        assert!(found[0].files[0].is_absolute());
+        assert_eq!(
+            fs::canonicalize(&found[0].files[0]).unwrap(),
+            fs::canonicalize(&draft).unwrap()
+        );
+        assert!(refused(&draft));
+        assert!(!refused(&root.path().join("other.gguf")));
+    }
+
     #[test]
     fn serving_uses_keep_the_words_home_reads_as_blockers() {
         // Home's model list (ModelList.tsx `SERVING_USE`) reads these words to show a delete as
         // blocked, Cancel only, rather than a use to acknowledge: keep them as they are.
         let root = TempDir::new("serving-words");
         let path = root.path().join("a.gguf").to_string_lossy().into_owned();
-        let ion = ServerState {
-            id: 1,
-            phase: ServerPhase::Ready,
-            config: Some(
-                serde_json::from_value(serde_json::json!({
-                    "model_path": path, "host": "127.0.0.1", "port": 8080
-                }))
-                .unwrap(),
-            ),
-            pid: Some(1234),
-            stop_error: None,
-            launch: None,
-            stop_reason: None,
-        };
+        let ion = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
         let external = [ModelProcess {
             name: "llama-server.exe".into(),
             pid: 4120,
-            model: path.clone(),
+            files: vec![path.clone().into()],
         }];
         assert_eq!(
             serving_model_uses(Path::new(&path), &ion, &external),
@@ -3134,34 +3200,30 @@ mod tests {
         let one = root.path().join("M-00001-of-00002.gguf");
         let two = root.path().join("M-00002-of-00002.gguf");
         let path = one.to_string_lossy().into_owned();
-        let config = serde_json::from_value(serde_json::json!({
-            "model_path": path, "host": "127.0.0.1", "port": 8080
-        }))
-        .unwrap();
-        let mut ion = ServerState {
-            id: 1,
-            phase: ServerPhase::Starting,
-            config: Some(config),
-            pid: Some(1234),
-            stop_error: None,
-            launch: None,
-            stop_reason: None,
-        };
+        let draft = root.path().join("draft.gguf");
+        let draft = draft.to_string_lossy();
+        let cmd = ["llama-server", "--model", &path, "--model-draft", &draft];
         for phase in [
             ServerPhase::Starting,
             ServerPhase::Ready,
             ServerPhase::Stopping,
         ] {
-            ion.phase = phase;
+            let ion = managed(phase, &cmd);
             assert!(refuse_serving_model(&two.to_string_lossy(), &ion, &[]).is_err());
+            assert!(
+                refuse_serving_model(&draft, &ion, &[]).is_err(),
+                "{phase:?}"
+            );
         }
-        ion.phase = ServerPhase::Stopped;
+        let ion = managed(ServerPhase::Stopped, &cmd);
         assert!(refuse_serving_model(&path, &ion, &[]).is_ok());
+        assert!(refuse_serving_model(&draft, &ion, &[]).is_ok());
         let external = [ModelProcess {
             name: "llama-server.exe".into(),
             pid: 5678,
-            model: path.clone(),
+            files: loaded_files(&cmd.map(String::from), None),
         }];
+        assert!(refuse_serving_model(&draft, &ion, &external).is_err());
         assert!(refuse_serving_model(&path, &ion, &external).is_err());
         assert!(refuse_serving_model(
             &root.path().join("other.gguf").to_string_lossy(),
@@ -3204,7 +3266,7 @@ mod tests {
         let external = [ModelProcess {
             name: "python".into(),
             pid: 6789,
-            model: model_arg(&bootstrap).unwrap().into(),
+            files: loaded_files(&bootstrap, None),
         }];
         assert!(refuse_serving_model(&path, &ion, &external).is_err());
         bootstrap[3] = "print('mlx_lm.server')".into();
@@ -3212,7 +3274,7 @@ mod tests {
         // An engine the v0.1.0 bootstrap started still blocks deleting its model.
         bootstrap[3] = crate::process::MLX_BOOTSTRAP_V0_1_0.into();
         assert!(is_server_process("python", &bootstrap));
-        assert_eq!(model_arg(&bootstrap), Some(path.as_str()));
+        assert_eq!(loaded_files(&bootstrap, None), [Path::new(&path)]);
     }
 
     #[tokio::test]

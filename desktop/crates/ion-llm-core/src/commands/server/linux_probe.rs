@@ -330,6 +330,7 @@ mod tests {
                 stop_reason: None,
                 exited: receiver,
                 launch: None,
+                model_files: Vec::new(),
                 config: ServerConfig {
                     preset_id: None,
                     model_path: "fixture.gguf".into(),
