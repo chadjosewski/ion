@@ -782,7 +782,7 @@ fn run_child_with_stderr(
         drop(child.stderr.take().unwrap());
         fs::write(dir.join("stderr-closed"), b"").unwrap();
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(90);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -1397,12 +1397,17 @@ fn panic_reopen_failure_with_broken_stderr_keeps_unwinding_and_logs_to_stdout() 
 
 fn broken_stderr_panic_fixture(dir: &Path) {
     suppress_abort_dialogs();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !dir.join("stderr-closed").is_file() {
         assert!(Instant::now() < deadline, "stderr pipe was not closed");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(io::stderr().write_all(b"stderr pipe probe").is_err());
+    // A child another test starts at this moment holds a copy of the pipe until
+    // it runs its own program.
+    while io::stderr().write_all(b"stderr pipe probe").is_ok() {
+        assert!(Instant::now() < deadline, "stderr stayed open");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let logs = dir.join("logs");
     fs::create_dir(&logs).unwrap();
     let _guard = init(LogOptions {
