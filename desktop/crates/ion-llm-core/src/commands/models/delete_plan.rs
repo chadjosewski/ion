@@ -1014,7 +1014,7 @@ fn repo_path(repo_dir: &Path, path: &Path) -> Option<String> {
 /// `removed` files sat in go when they are empty, deepest first, never
 /// recursively. Then, when `tidy` and nothing but ion's own records is left,
 /// they go, and the folder.
-fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
+pub(super) fn tidy_download_dir(repo: &Path, removed: &[PathBuf], tidy: bool) {
     let mut dirs = BTreeSet::new();
     for file in removed {
         let mut dir = file.parent();

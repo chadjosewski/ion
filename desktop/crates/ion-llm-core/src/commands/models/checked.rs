@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::delete_plan::{move_checked, sync_dir};
+use super::delete_plan::{move_checked, sync_dir, tidy_download_dir};
 use super::switch::{self, in_use_or_io, Change, Journal, RealDisk};
 use super::verify::{file_step, is_users_edit, part_step, Digest, FileStep, Hasher};
 use super::{
@@ -364,7 +364,9 @@ impl CheckedDownload<'_> {
             changes.insert(0, (key, Change::Hold));
         }
         self.switch(key, &changes, watched).await?;
-        Ok(!retired.is_empty())
+        let gone: Vec<PathBuf> = retired.iter().map(|(p, _)| self.target.join(p)).collect();
+        tidy_download_dir(self.target, &gone, false);
+        Ok(!gone.is_empty())
     }
 
     /// One rename, which needs no journal: it happens or it does not.

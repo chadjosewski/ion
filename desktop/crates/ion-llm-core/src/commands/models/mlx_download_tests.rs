@@ -390,7 +390,7 @@ async fn files_the_repo_dropped_go_when_they_are_ions_own() {
     assert!(!already_present(&outcome));
     assert!(hub.take_fetched().is_empty());
     let aside = "b.json.before-update";
-    assert_eq!(names(&home), model_names(1, &[aside, "sub"]));
+    assert_eq!(names(&home), model_names(1, &[aside]));
     assert_eq!(read(&home, aside), b"edited since");
     // The user's own file of a name the repo once had.
     fs::write(home.target().join("c.json"), b"mine").unwrap();
