@@ -14,9 +14,12 @@ use std::time::UNIX_EPOCH;
 
 use super::{
     is_downloading, is_ion_repo_dir, is_weight, missing_model_or_io, model_file_name,
-    model_files::model_id, resolve_inside, split_shard, switch::is_own_file, verify::git_blob_id,
-    verify::hex, Loaded, Manifest, ModelEntry, CLEANUP_DEPTH, METADATA_MAX_BYTES,
-    PRE_MANIFEST_METADATA,
+    model_files::model_id,
+    resolve_inside, split_shard,
+    switch::{is_own_file, stranded_files},
+    verify::git_blob_id,
+    verify::hex,
+    Loaded, Manifest, ModelEntry, CLEANUP_DEPTH, METADATA_MAX_BYTES, PRE_MANIFEST_METADATA,
 };
 use crate::error::is_file_in_use;
 use crate::{IonError, IonResult};
@@ -169,7 +172,11 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
         plan_folder(&target, &mut add)?;
         (target.clone(), After::Folder(target.clone()))
     } else {
-        let files = model_files(&target)?;
+        let mut files = model_files(&target)?;
+        let repo = download_dir(&base, &target);
+        if let Some(repo) = &repo {
+            files.extend(stranded_files(repo, &target));
+        }
         if let Some(busy) = files.iter().find(|f| is_downloading(f)) {
             return Err(IonError::conflict(format!(
                 "{} is still downloading. Let the download finish, then delete the model.",
@@ -184,7 +191,7 @@ pub(crate) fn plan(models_dir: &Path, path: &str, listed: &[ModelEntry]) -> IonR
             );
         }
         let parent = target.parent().unwrap_or(&base).to_path_buf();
-        let after = match download_dir(&base, &target) {
+        let after = match repo {
             Some(repo) => {
                 let tidy = plan_download_dir(&repo, &files, &mut add);
                 After::Repo { repo, tidy }
@@ -571,8 +578,25 @@ fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 pub(super) fn move_checked(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
-    let (from, to) = (wide(from), wide(to));
+    // Verbatim, as std passes long paths: otherwise 260 characters are too many.
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        let path = std::path::absolute(path)?;
+        let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let start = |prefix: &str| path.starts_with(&prefix.encode_utf16().collect::<Vec<_>>());
+        let (prefix, rest) = if start(r"\\?\") || start(r"\\.\") {
+            ("", &path[..])
+        } else if start(r"\\") {
+            (r"\\?\UNC\", &path[2..])
+        } else {
+            (r"\\?\", &path[..])
+        };
+        Ok(prefix
+            .encode_utf16()
+            .chain(rest.iter().copied())
+            .chain(Some(0))
+            .collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
     // Without MOVEFILE_REPLACE_EXISTING, an existing `to` fails the move.
     // SAFETY: both are NUL-terminated wide strings that outlive the call.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
@@ -1657,6 +1681,22 @@ mod tests {
             assert_eq!(fs::read(&to).unwrap(), b"from");
             fs::remove_file(&to).unwrap();
         }
+    }
+
+    /// Windows takes 260 characters or more only in a verbatim path.
+    #[test]
+    fn a_long_path_moves_too() {
+        let dir = TempDir::new("long-move");
+        let deep = (0..6).fold(dir.path().to_path_buf(), |at, _| at.join("d".repeat(50)));
+        fs::create_dir_all(&deep).unwrap();
+        let (from, to) = (deep.join("from.part"), deep.join("to"));
+        assert!(to.as_os_str().len() > 260);
+        fs::write(&from, b"from").unwrap();
+        move_checked(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"from");
+        fs::write(&from, b"again").unwrap();
+        let error = move_no_replace(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
     }
 
     /// On a disk that ignores case, a partial download named in another case

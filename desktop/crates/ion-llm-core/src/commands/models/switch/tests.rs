@@ -6,11 +6,24 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::commands::models::test_dirs::TempDir;
-use crate::commands::models::{delete_plan_sync, part_key, Stamp};
+use crate::commands::models::{delete_plan_sync, part_key, Loaded, Stamp};
 use crate::paths::root_tests::temp_root;
 use crate::paths::store_lock::tests::{finish_child, spawn_child, wait_for};
 
 type Files = BTreeMap<String, String>;
+
+/// When the downloaded files were written, in seconds.
+const NEW_TIME: u64 = 1_700_000_000;
+
+/// Write `content`, a downloaded file's with the time ion recorded.
+fn write_as(path: &Path, content: &str) {
+    fs::write(path, content).unwrap();
+    if content.starts_with("the new") {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(NEW_TIME);
+        file.set_modified(time).unwrap();
+    }
+}
 
 /// A model folder ready to switch.
 struct Fixture {
@@ -50,7 +63,7 @@ impl Fixture {
             let content = format!("the new {to}");
             let stamp = Stamp {
                 size: content.len() as u64,
-                modified_ns: 0,
+                modified_ns: NEW_TIME * 1_000_000_000,
             };
             before.insert(from.to_string(), content);
             on_disk.files.insert(part_key(to), "new".into());
@@ -99,7 +112,7 @@ impl Fixture {
         for (name, content) in &self.before {
             let path = dir.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, content).unwrap();
+            write_as(&path, content);
         }
     }
 
@@ -322,6 +335,9 @@ impl Disk for Faulty {
 
     fn remove(&mut self, path: &Path) -> io::Result<()> {
         self.call()?;
+        if matches!(self.fail, Fail::InUse(name) if path.ends_with(name)) {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
         fs::remove_file(path)
     }
 
@@ -348,9 +364,19 @@ fn restore(dir: &Path, wanted: &Files) {
     }
     for (name, content) in wanted {
         if now.get(name) != Some(content) {
-            fs::write(dir.join(name), content).unwrap();
+            write_as(&dir.join(name), content);
         }
     }
+}
+
+/// The writes after the rename that commits a switch that can still fail it: a
+/// sync, the manifest and a sync, the rename to CLEAN and a sync.
+const RECORDED: usize = 5;
+
+/// A whole recovery, its cleanup included.
+fn recover(disk: &mut dyn Disk, dir: &Path) -> Result<(), Trouble> {
+    replay(disk, dir)?;
+    clean_up(disk, dir)
 }
 
 fn crash_matrix(fixture: Fixture) {
@@ -361,8 +387,8 @@ fn crash_matrix(fixture: Fixture) {
     for k in 0..calls {
         fixture.write(&dir);
         let result = run(&mut Faulty::new(Fail::CrashAt(k)), &dir, &fixture.journal);
-        // Once committed, the download is done whatever cleanup is left.
-        assert_eq!(result.is_ok(), k > commit + 1, "crash at {k}");
+        // Once recorded, the download is done whatever cleanup is left.
+        assert_eq!(result.is_ok(), k > commit + RECORDED, "crash at {k}");
         fixture.assert_no_mix(&dir, &format!("crash at {k}"));
         let crashed = files(&dir);
         let expected = if k <= commit {
@@ -380,12 +406,12 @@ fn crash_matrix(fixture: Fixture) {
         }
         restore(&dir, &crashed);
         let mut recovery = Faulty::new(Fail::Never);
-        replay(&mut recovery, &dir).unwrap();
+        recover(&mut recovery, &dir).unwrap();
         for j in (0..recovery.calls).filter(|j| !recovery.syncs.contains(j)) {
             restore(&dir, &crashed);
-            replay(&mut Faulty::new(Fail::CrashAt(j)), &dir).unwrap_err();
+            recover(&mut Faulty::new(Fail::CrashAt(j)), &dir).unwrap_err();
             fixture.assert_no_mix(&dir, &format!("crash at {k}, then {j}"));
-            replay(&mut Faulty::new(Fail::Never), &dir).unwrap();
+            recover(&mut Faulty::new(Fail::Never), &dir).unwrap();
             assert_eq!(files(&dir), expected, "crash at {k}, then {j}");
         }
     }
@@ -425,6 +451,16 @@ fn a_failed_write_puts_the_old_version_back_at_once() {
                 assert!(error.contains("injected"), "{error}");
                 assert!(!error.contains("partway"), "{error}");
                 assert_eq!(files(&dir), fixture.before, "write {k}");
+            } else if k <= commit + RECORDED {
+                // Installed, and no newer manifest may be saved before this one.
+                let error = result.unwrap_err().detail();
+                assert!(
+                    error.starts_with("The new version of owner/model is installed, but ion could not finish its records: "),
+                    "write {k}: {error}"
+                );
+                fixture.assert_no_mix(&dir, &format!("write {k}"));
+                settle(&root, &dir).unwrap();
+                assert_eq!(files(&dir), fixture.after(), "write {k}");
             } else {
                 result.unwrap();
                 fixture.assert_no_mix(&dir, &format!("write {k}"));
@@ -536,11 +572,13 @@ fn a_lost_old_file_stops_the_recovery_and_deletes_nothing() {
     let lost = "model-00001-of-00003.safetensors";
     let (_temp, root, dir) = crashed("switch-lost", |dir| {
         fs::remove_file(dir.join(format!("{lost}.ion-old"))).unwrap();
-        fs::remove_file(dir.join(lost)).unwrap();
     });
     let error = settle(&root, &dir).unwrap_err().detail();
     assert!(error.contains("Download the model again"), "{error}");
+    // The new file is not taken for the lost one.
     let now = files(&dir);
+    assert!(!now.contains_key(lost));
+    assert_eq!(now[&format!("{lost}.part")], format!("the new {lost}"));
     assert!(now.contains_key(JOURNAL) && !now.contains_key("config.json"));
 
     settle_for_download(&root, &dir).unwrap();
@@ -562,15 +600,17 @@ fn a_committed_switch_that_lost_a_new_file_goes_back() {
             &dir,
             &fixture.journal,
         )
-        .unwrap();
+        .unwrap_err();
         let lost = dir.join("chat_template.jinja");
         let mut expected = fixture.before.clone();
+        expected.remove("chat_template.jinja.part");
         if truncated {
+            // It may as well be the user's edit.
             fs::write(&lost, "the").unwrap();
-            expected.insert("chat_template.jinja.part".into(), "the".into());
+            let kept = "chat_template.jinja.before-update";
+            expected.insert(kept.into(), "the".into());
         } else {
             fs::remove_file(&lost).unwrap();
-            expected.remove("chat_template.jinja.part");
         }
         settle(&root, &dir).unwrap();
         assert_eq!(files(&dir), expected);
@@ -589,10 +629,216 @@ fn both_records_together_mean_the_new_version_is_in_place() {
         &dir,
         &fixture.journal,
     )
-    .unwrap();
+    .unwrap_err();
     fs::copy(dir.join(DONE), dir.join(JOURNAL)).unwrap();
     settle(&root, &dir).unwrap();
     assert_eq!(files(&dir), fixture.after());
+}
+
+const CLEAN_NAME: &str = ".ion-llm-update-clean.json";
+
+/// Switch `fixture` in `dir`, but leave `old` behind, one that cannot be
+/// deleted: a folder that is not empty has its name.
+fn switch_stuck(fixture: &Fixture, dir: &Path, old: &str) -> PathBuf {
+    let (_, commit) = writes(fixture, dir);
+    fixture.write(dir);
+    let crash = Fail::CrashAt(commit + RECORDED + 1);
+    run(&mut Faulty::new(crash), dir, &fixture.journal).unwrap();
+    let old = dir.join(old);
+    fs::remove_file(&old).unwrap();
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("held"), "").unwrap();
+    old
+}
+
+fn stuck(tag: &str) -> (TempDir, DataRoot, PathBuf, PathBuf) {
+    let (temp, root) = temp_root(tag);
+    let dir = temp.path().join("owner__model");
+    let old = "model-00001-of-00003.safetensors.ion-old";
+    let old = switch_stuck(&whole_folder(), &dir, old);
+    (temp, root, dir, old)
+}
+
+#[test]
+fn old_files_that_cannot_go_block_nothing_and_touch_no_newer_manifest() {
+    let (_temp, root, dir, old) = stuck("switch-stuck");
+    let newer = Manifest {
+        commit: Some("newer".into()),
+        ..whole_folder().journal.manifest
+    };
+    newer.save(&dir).unwrap();
+    settle(&root, &dir).unwrap();
+    let before = files(&dir);
+    settle_model(&root, &dir).unwrap();
+    settle_for_download(&root, &dir).unwrap();
+    let now = files(&dir);
+    assert_eq!(now, before);
+    assert_eq!(now["config.json"], "the new config.json");
+    assert!(now.contains_key(CLEAN_NAME) && is_own_file(CLEAN_NAME.as_ref()));
+    fs::remove_file(old.join("held")).unwrap();
+    fs::remove_dir(&old).unwrap();
+    fs::write(&old, "old").unwrap();
+    settle(&root, &dir).unwrap();
+    assert!(!old.exists() && !dir.join(CLEAN_NAME).exists());
+    assert_eq!(Manifest::load(&dir).unwrap(), Loaded::Found(newer));
+}
+
+#[test]
+fn a_new_switch_waits_until_the_old_files_of_the_last_one_are_gone() {
+    let (temp, _root) = temp_root("switch-again");
+    let dir = temp.path().join("owner__model");
+    let fixture = held_key();
+    let (_, commit) = writes(&fixture, &dir);
+    fixture.write(&dir);
+    let crash = Fail::CrashAt(commit + RECORDED + 1);
+    run(&mut Faulty::new(crash), &dir, &fixture.journal).unwrap();
+    write_as(&dir.join("model.safetensors.part"), "the new newer");
+    let before = files(&dir);
+    let mut disk = Faulty::new(Fail::InUse("model.safetensors.ion-old"));
+    let error = run(&mut disk, &dir, &fixture.journal).unwrap_err();
+    assert_eq!(
+        error.detail(),
+        "model.safetensors.ion-old is in use by another app. Your current model is unchanged and the new files are kept. Close that app, then start the download again."
+    );
+    assert_eq!(files(&dir), before);
+    run(&mut RealDisk, &dir, &fixture.journal).unwrap();
+    let now = files(&dir);
+    assert_eq!(now["model.safetensors"], "the new newer");
+    assert_eq!(now["config.json"], "old config.json");
+    assert_eq!(now.len(), 4);
+}
+
+/// A file system that lost a rename shows one record under two names.
+#[test]
+fn a_record_that_came_back_under_its_earlier_name_is_not_used_again() {
+    for name in [JOURNAL, DONE] {
+        let (_temp, root, dir, _) = stuck("switch-back");
+        let newer = Manifest::default();
+        newer.save(&dir).unwrap();
+        fs::copy(dir.join(CLEAN_NAME), dir.join(name)).unwrap();
+        settle(&root, &dir).unwrap();
+        let now = files(&dir);
+        assert_eq!(now["config.json"], "the new config.json");
+        assert!(!now.contains_key(name));
+        assert_eq!(Manifest::load(&dir).unwrap(), Loaded::Found(newer));
+    }
+}
+
+#[test]
+fn a_recovery_never_says_the_model_is_unchanged() {
+    let (_temp, _root, dir) = crashed("switch-text", |_| {});
+    let mut disk = Faulty::new(Fail::InUse("config.json.ion-old"));
+    let trouble = replay(&mut disk, &dir).unwrap_err();
+    assert_eq!(
+        unsettled(&dir, &trouble).detail(),
+        "The update of owner/model stopped partway and could not be undone yet: config.json.ion-old is in use by another app. ion tries again when you refresh Your models."
+    );
+}
+
+const OLD_KEY: &str = "Q4/M-Q4-00001-of-00003.gguf.ion-old";
+const KEPT_KEY: &str = "Q4/M-Q4-00001-of-00003.gguf.before-update";
+
+/// `split_set` stopped with both changed shards out, the key as `key`, and
+/// the other one gone.
+fn broken_set(dir: &Path, key: &str) {
+    let mut fixture = split_set();
+    fixture.journal.take_out[0].to = key.into();
+    fixture.write(dir);
+    run(&mut Faulty::new(Fail::CrashAt(4)), dir, &fixture.journal).unwrap_err();
+    fs::remove_file(dir.join("Q4/M-Q4-00003-of-00003.gguf.before-update")).unwrap();
+}
+
+/// Two records of two switches: each is used for its own files only.
+#[test]
+fn an_older_cleanup_record_does_not_stop_a_recovery() {
+    let (temp, root) = temp_root("switch-older");
+    let dir = temp.path().join("owner__model");
+    let committed = whole_folder();
+    let (_, commit) = writes(&committed, &dir);
+    committed.write(&dir);
+    let mut disk = Faulty::new(Fail::CrashAt(commit + 1));
+    run(&mut disk, &dir, &committed.journal).unwrap_err();
+    let older = Journal {
+        take_out: Vec::new(),
+        ..held_key().journal
+    };
+    fs::write(dir.join(CLEAN_NAME), serde_json::to_vec(&older).unwrap()).unwrap();
+    settle(&root, &dir).unwrap();
+    assert_eq!(files(&dir), committed.after());
+}
+
+#[test]
+fn a_broken_record_stops_only_the_model_it_names() {
+    let (temp, root) = temp_root("switch-other");
+    let dir = temp.path().join("owner__model");
+    broken_set(&dir, OLD_KEY);
+    settle_model(&root, &dir.join("M-Q8.gguf")).unwrap();
+    for shard in 1..=3 {
+        let shard = format!("Q4/M-Q4-0000{shard}-of-00003.gguf");
+        settle_model(&root, &dir.join(shard)).unwrap_err();
+    }
+    settle_model(&root, &dir).unwrap_err();
+    fs::write(dir.join(JOURNAL), "{").unwrap();
+    settle_model(&root, &dir.join("M-Q8.gguf")).unwrap();
+}
+
+/// Delete the row of the model `name` is part of, as the user does.
+#[cfg(not(target_os = "macos"))]
+fn delete_listed(root: &DataRoot, name: &str) {
+    use crate::commands::models::{delete_model_sync, list_models_sync, ManagedModels};
+    let listed = list_models_sync(root).unwrap();
+    let row = listed.iter().find(|m| m.model.path.contains(name));
+    let path = &row.unwrap().model.path;
+    let plan = delete_plan_sync(root, path).unwrap();
+    delete_model_sync(root, path, &ManagedModels::default(), &plan.id, false).unwrap();
+}
+
+/// macOS lists MLX folders only.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_model_can_be_deleted_while_an_old_file_of_it_cannot_go() {
+    let (temp, root) = temp_root("switch-delete-stuck");
+    let dir = temp.path().join("models/owner__model");
+    configure(&temp, &root);
+    let old = "Q4/M-Q4-00001-of-00003.gguf.ion-old";
+    let old = switch_stuck(&split_set(), &dir, old);
+    delete_listed(&root, "M-Q4");
+    let kept = "Q4/M-Q4-00003-of-00003.gguf.before-update";
+    let now = files(&dir);
+    assert!(now.contains_key(CLEAN_NAME) && now.contains_key(kept));
+    assert!(!now.keys().any(|name| name.ends_with("of-00003.gguf")));
+    fs::remove_file(old.join("held")).unwrap();
+    fs::remove_dir(&old).unwrap();
+    fs::write(&old, "old").unwrap();
+    settle(&root, &dir).unwrap();
+    let now = files(&dir);
+    let names: Vec<_> = now.keys().map(String::as_str).collect();
+    assert_eq!(names, [MANIFEST, "M-Q8.gguf", kept]);
+}
+
+/// macOS lists MLX folders only.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn deleting_a_model_that_cannot_be_recovered_takes_its_record_along() {
+    for (key, unreadable) in [(OLD_KEY, false), (OLD_KEY, true), (KEPT_KEY, false)] {
+        let (temp, root) = temp_root("switch-delete-broken");
+        let dir = temp.path().join("models/owner__model");
+        configure(&temp, &root);
+        broken_set(&dir, key);
+        if unreadable {
+            fs::write(dir.join(JOURNAL), "{").unwrap();
+        }
+        if key == KEPT_KEY {
+            // Another model does not take the record along.
+            delete_listed(&root, "M-Q8");
+            assert!(files(&dir).contains_key(JOURNAL));
+        }
+        delete_listed(&root, "M-Q4");
+        let now = files(&dir);
+        let names: Vec<_> = now.keys().map(String::as_str).collect();
+        let left = if key == KEPT_KEY { key } else { "M-Q8.gguf" };
+        assert_eq!(names, [MANIFEST, left], "{key}, unreadable {unreadable}");
+    }
 }
 
 #[test]
@@ -720,21 +966,26 @@ fn a_recovery_waits_for_another_processs_switch() {
     finish_child(child, CHILD, Duration::from_secs(30));
 }
 
+/// Make `models` below `temp` the models folder.
+fn configure(temp: &TempDir, root: &DataRoot) {
+    let config = root.config_dir().unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let at = |name: &str| config.join(name);
+    let paths = serde_json::json!({
+        "models_dir": temp.path().join("models"),
+        "venv_path": null, "llama_server_path": null,
+        "presets_path": at("presets.json"), "settings_path": at("settings.json"),
+    });
+    fs::write(at("paths.json"), paths.to_string()).unwrap();
+}
+
 /// The delete holds the storage mutex already, so its recovery must not take
 /// it again.
 #[test]
 fn a_delete_plan_recovers_the_folder_first() {
     let (temp, root) = temp_root("switch-delete");
-    let models = temp.path().join("models");
-    let dir = models.join("owner__model");
-    let config = root.config_dir().unwrap();
-    fs::create_dir_all(&config).unwrap();
-    let at = |name: &str| config.join(name);
-    let paths = serde_json::json!({
-        "models_dir": models, "venv_path": null, "llama_server_path": null,
-        "presets_path": at("presets.json"), "settings_path": at("settings.json"),
-    });
-    fs::write(at("paths.json"), paths.to_string()).unwrap();
+    let dir = temp.path().join("models/owner__model");
+    configure(&temp, &root);
     let fixture = split_set();
     let (_, commit) = writes(&fixture, &dir);
     fixture.write(&dir);

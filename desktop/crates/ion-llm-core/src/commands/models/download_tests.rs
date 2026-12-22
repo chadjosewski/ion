@@ -763,12 +763,12 @@ fn listing_the_models_puts_an_interrupted_update_right() {
     assert!(!exists(&home, ".ion-llm-update.json"));
 }
 
-/// The record is damaged and the set incomplete, so no engine can start here.
+/// The set is incomplete, so no engine can start here.
 #[tokio::test]
 async fn a_start_reports_an_update_that_cannot_be_put_right() {
     let home = Home::new("dl-start");
     let first = interrupted_update(&home.target());
-    fs::write(home.target().join(".ion-llm-update.json"), b"{").unwrap();
+    fs::remove_file(with_suffix(&first, ".ion-old")).unwrap();
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = free.local_addr().unwrap().port();
     drop(free);

@@ -780,7 +780,9 @@ fn delete_model_sync(
     let dir = models_dir(root)?;
     switch::settle_all(root, &dir, switch::settle_locked);
     let listed = ActiveEngine::discover_all(&dir)?;
-    delete_listed_model(&dir, path, &listed, plan_id, include_optional)
+    delete_listed_model(&dir, path, &listed, plan_id, include_optional)?;
+    switch::forget_deleted(root, Path::new(path));
+    Ok(())
 }
 
 /// What deleting the model at `path` removes, offers and keeps, for the

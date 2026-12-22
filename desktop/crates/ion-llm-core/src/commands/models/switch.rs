@@ -8,8 +8,11 @@
 //!    `<name>.before-update` when ion cannot prove it wrote them.
 //! 3. The new files move in, the key file last. No engine runs the model
 //!    without its key file, so no mix of versions can be started.
-//! 4. The journal is renamed to DONE. From here recovery only cleans up.
-//! 5. The manifest is saved, the `.ion-old` files and DONE are deleted.
+//! 4. The journal is renamed to DONE: the new version counts.
+//! 5. The manifest is saved, and DONE is renamed to CLEAN. Until then no other
+//!    manifest is saved in the folder.
+//! 6. The `.ion-old` files and CLEAN are deleted. A failure here blocks
+//!    nothing: it is tried again later.
 //!
 //! Recovery reads only which names exist, so it can itself be cut off and
 //! run again. Whatever ion cannot explain is renamed, never deleted.
@@ -22,7 +25,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::delete_plan::{collect_leftovers, move_checked, sync_dir, Walk};
-use super::{local_path_for, part_key, part_of, with_suffix, Loaded, Manifest};
+use super::model_files::{is_part_of, model_id};
+use super::{local_path_for, part_key, part_of, with_suffix, Manifest, Stamp};
 use super::{CLEANUP_DEPTH, MANIFEST, MANIFEST_TMP};
 use crate::error::is_file_in_use;
 use crate::logging::{self, Component};
@@ -33,8 +37,12 @@ use crate::{IonError, IonResult};
 /// The switch in progress: recovery puts the old version back.
 const JOURNAL: &str = ".ion-llm-update.json";
 const JOURNAL_TMP: &str = ".ion-llm-update.json.tmp";
-/// The same record once the new version is in place: recovery cleans up.
+/// The same record once the new version is in place, its manifest not saved
+/// yet: recovery saves it.
 const DONE: &str = ".ion-llm-update-done.json";
+/// The same record once the manifest is saved: only old files are left to
+/// delete.
+const CLEAN: &str = ".ion-llm-update-clean.json";
 /// An old file moved out during a switch.
 const OLD: &str = ".ion-old";
 /// A file ion could not prove it wrote, moved out of the way for good.
@@ -42,7 +50,7 @@ const KEPT: &str = ".before-update";
 
 /// The names of ion's own records in a model folder.
 pub(super) fn is_own_file(name: &OsStr) -> bool {
-    [MANIFEST, MANIFEST_TMP, JOURNAL, JOURNAL_TMP, DONE]
+    [MANIFEST, MANIFEST_TMP, JOURNAL, JOURNAL_TMP, DONE, CLEAN]
         .iter()
         .any(|own| name == *own)
 }
@@ -137,6 +145,12 @@ impl Journal {
         self.take_out.iter().any(|out| out.to == put.from)
     }
 
+    /// The names of the old files that go once the new version is in place.
+    fn old_names(&self) -> impl Iterator<Item = &str> {
+        let names = self.take_out.iter().map(|out| out.to.as_str());
+        names.filter(|to| to.ends_with(OLD) && !self.put_in.iter().any(|put| put.from == *to))
+    }
+
     fn touched(&self, dir: &Path) -> BTreeSet<PathBuf> {
         self.take_out
             .iter()
@@ -207,8 +221,9 @@ fn exists(path: &Path) -> IonResult<bool> {
     }
 }
 
+/// A move of the recovery.
 fn move_file(disk: &mut dyn Disk, from: &Path, to: &Path) -> IonResult<()> {
-    disk.move_to(from, to).map_err(|e| in_use_or_io(from, e))
+    disk.move_to(from, to).map_err(|e| in_use(from, e, "."))
 }
 
 fn sync(disk: &mut dyn Disk, dir: &Path) -> IonResult<()> {
@@ -222,15 +237,19 @@ fn remove_if_there(disk: &mut dyn Disk, path: &Path) -> IonResult<()> {
     disk.remove(path).map_err(|e| IonError::io(path, e))
 }
 
-/// The error for a file a download could not move into or out of place.
+/// The error for a file a download could not move into or out of place, for
+/// when the old version is in place.
 pub(super) fn in_use_or_io(path: &Path, e: io::Error) -> IonError {
+    in_use(path, e, ". Your current model is unchanged and the new files are kept. Close that app, then start the download again.")
+}
+
+fn in_use(path: &Path, e: io::Error, rest: &str) -> IonError {
     if !is_file_in_use(&e) {
         return IonError::io(path, e);
     }
-    IonError::conflict(format!(
-        "{} is in use by another app. Your current model is unchanged and the new files are kept. Close that app, then start the download again.",
-        path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
-    ))
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let name = name.to_string_lossy();
+    IonError::conflict(format!("{name} is in use by another app{rest}"))
 }
 
 /// `.before-update`, `.before-update-2`, …: the first that is free for `path`.
@@ -252,8 +271,14 @@ fn free_kept_name(path: &Path) -> IonResult<PathBuf> {
 /// `models.lock`. An error leaves the old version in place, or says that it
 /// could not be put back yet.
 pub(super) fn run(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResult<()> {
-    // A cleanup that failed earlier must not be mistaken for this switch's.
     replay(disk, dir).map_err(|trouble| unsettled(dir, &trouble))?;
+    // The old files of an earlier switch have names this one may need.
+    clean_up(disk, dir).map_err(|trouble| match trouble {
+        Trouble::Damaged(reason) => {
+            IonError::conflict(format!("{reason}. Start the download again."))
+        }
+        Trouble::Failed(error) => error,
+    })?;
     let taken = |path: &Path| {
         IonError::conflict(format!(
             "{} changed while ion was preparing the update. Start the download again.",
@@ -286,19 +311,8 @@ pub(super) fn run(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResu
             Err(trouble) => unsettled(dir, &trouble),
         });
     }
-    // The new version is in place; what is left the next settle repeats.
-    let finished = journal
-        .manifest
-        .save_on(disk, dir)
-        .and_then(|()| clean_up(disk, dir, journal));
-    if finished.is_err() {
-        logging::event(
-            tracing::Level::WARN,
-            Component::Models,
-            "A model was updated, but its old files could not be removed yet.",
-            None,
-        );
-    }
+    record(disk, dir, journal).map_err(|error| unrecorded(dir, &error))?;
+    clean_up_or_log(disk, dir);
     Ok(())
 }
 
@@ -312,7 +326,9 @@ fn install(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResult<()> 
     sync(disk, dir)?;
     for moves in [&journal.take_out, &journal.put_in] {
         for m in moves {
-            move_file(disk, &dir.join(&m.from), &dir.join(&m.to))?;
+            let from = dir.join(&m.from);
+            disk.move_to(&from, &dir.join(&m.to))
+                .map_err(|e| in_use_or_io(&from, e))?;
         }
         for folder in journal.touched(dir) {
             sync(disk, &folder)?;
@@ -336,10 +352,18 @@ fn uncommit(disk: &mut dyn Disk, dir: &Path) -> Result<(), Trouble> {
 /// Put the old version back, and the new files into their `.part`s. The key
 /// file goes out first and comes back last here too.
 fn undo(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Trouble> {
+    // The file at the name `put` fills is the one ion checked.
+    let is_new = |put: &Move| {
+        let checked = journal.manifest.checked.get(&put.to);
+        let now = Stamp::at(&dir.join(&put.to));
+        checked
+            .zip(now)
+            .is_some_and(|(stamp, now)| stamp.holds(&now))
+    };
     // The old file is still at the name `put` would fill.
     let not_taken_out = |put: &Move| -> IonResult<bool> {
         match journal.take_out.iter().find(|out| out.from == put.to) {
-            Some(out) => Ok(!exists(&dir.join(&out.to))?),
+            Some(out) => Ok(!exists(&dir.join(&out.to))? && !is_new(put)),
             None => Ok(false),
         }
     };
@@ -365,7 +389,14 @@ fn undo(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Troubl
                 continue;
             }
         }
-        move_file(disk, &dir.join(&put.to), &dir.join(&put.from))?;
+        let name = dir.join(&put.to);
+        let to = if journal.is_held(put) || is_new(put) {
+            dir.join(&put.from)
+        } else {
+            // Cut short, or changed by somebody since the crash.
+            free_kept_name(&name)?
+        };
+        move_file(disk, &name, &to)?;
     }
     for out in journal.take_out.iter().rev() {
         let (name, moved) = (dir.join(&out.from), dir.join(&out.to));
@@ -391,40 +422,69 @@ fn undo(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Troubl
 
 /// Complete a switch whose new version is in place.
 fn finish(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> Result<(), Trouble> {
-    if !matches!(Manifest::load(dir)?, Loaded::Found(saved) if saved == journal.manifest) {
-        // A file system that lost a rename has the record but not the files.
-        let in_place = |put: &Move| {
-            let size = fs::metadata(dir.join(&put.to))
-                .ok()
-                .filter(|meta| meta.is_file())
-                .map(|meta| meta.len());
-            let expected = part_of(&put.from).and_then(|_| journal.manifest.checked.get(&put.to));
-            size.is_some() && expected.is_none_or(|stamp| size == Some(stamp.size))
-        };
-        if !journal.put_in.iter().all(in_place) {
-            uncommit(disk, dir)?;
-            return undo(disk, dir, journal);
-        }
-        journal.manifest.save_on(disk, dir)?;
+    // A file system that lost a rename has the record but not the files.
+    let in_place = |put: &Move| {
+        let size = fs::metadata(dir.join(&put.to))
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map(|meta| meta.len());
+        let expected = part_of(&put.from).and_then(|_| journal.manifest.checked.get(&put.to));
+        size.is_some() && expected.is_none_or(|stamp| size == Some(stamp.size))
+    };
+    if !journal.put_in.iter().all(in_place) {
+        uncommit(disk, dir)?;
+        return undo(disk, dir, journal);
     }
-    Ok(clean_up(disk, dir, journal)?)
+    Ok(record(disk, dir, journal)?)
 }
 
-/// Delete the old files ion wrote, then the record.
-fn clean_up(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResult<()> {
-    for out in &journal.take_out {
-        let held = journal.put_in.iter().any(|put| put.from == out.to);
-        if !held && out.to.ends_with(OLD) {
-            remove_if_there(disk, &dir.join(&out.to))?;
-        }
-    }
+/// Step 5: DONE becomes CLEAN once its manifest is saved.
+fn record(disk: &mut dyn Disk, dir: &Path, journal: &Journal) -> IonResult<()> {
+    journal.manifest.save_on(disk, dir)?;
     remove_if_there(disk, &dir.join(JOURNAL))?;
-    remove_if_there(disk, &dir.join(DONE))?;
+    remove_if_there(disk, &dir.join(CLEAN))?;
+    move_file(disk, &dir.join(DONE), &dir.join(CLEAN))?;
     sync(disk, dir)
 }
 
-/// Complete or take back what a crashed switch left in `dir`.
+/// Step 6: delete the old files ion wrote, then the record.
+fn clean_up(disk: &mut dyn Disk, dir: &Path) -> Result<(), Trouble> {
+    let clean = dir.join(CLEAN);
+    if !exists(&clean)? {
+        return Ok(());
+    }
+    for old in Journal::load(dir, CLEAN)?.old_names() {
+        let old = dir.join(old);
+        if exists(&old)? {
+            disk.remove(&old).map_err(|e| in_use_or_io(&old, e))?;
+        }
+    }
+    remove_if_there(disk, &clean)?;
+    Ok(sync(disk, dir)?)
+}
+
+fn clean_up_or_log(disk: &mut dyn Disk, dir: &Path) {
+    if clean_up(disk, dir).is_err() {
+        logging::event(
+            tracing::Level::WARN,
+            Component::Models,
+            "A model was updated, but its old files could not be removed yet.",
+            None,
+        );
+    }
+}
+
+/// Complete or take back what a crashed switch left in `dir`, up to CLEAN.
 fn replay(disk: &mut dyn Disk, dir: &Path) -> Result<(), Trouble> {
+    // The same record under an earlier name too: a file system lost a rename,
+    // and a newer manifest may be saved since.
+    if let Ok(clean) = fs::read(dir.join(CLEAN)) {
+        for name in [JOURNAL, DONE] {
+            if fs::read(dir.join(name)).is_ok_and(|record| record == clean) {
+                remove_if_there(disk, &dir.join(name))?;
+            }
+        }
+    }
     if exists(&dir.join(DONE))? {
         finish(disk, dir, &Journal::load(dir, DONE)?)
     } else if exists(&dir.join(JOURNAL))? {
@@ -434,14 +494,24 @@ fn replay(disk: &mut dyn Disk, dir: &Path) -> Result<(), Trouble> {
     }
 }
 
+/// One of the records `names` is in `dir`.
+fn has_record(dir: &Path, names: &[&str]) -> bool {
+    let there = |name: &&str| fs::symlink_metadata(dir.join(name)).is_ok();
+    names.iter().any(there)
+}
+
+/// A switch in `dir` was cut off before its manifest was saved, and no
+/// recovery has succeeded yet.
+pub(super) fn is_unsettled(dir: &Path) -> bool {
+    has_record(dir, &[JOURNAL, DONE])
+}
+
 fn interrupted(dir: &Path) -> bool {
-    [JOURNAL, DONE]
-        .iter()
-        .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+    has_record(dir, &[JOURNAL, DONE, CLEAN])
 }
 
 /// Recover the model folder `dir` after a crash. Without a record this only
-/// looks for one.
+/// looks for one. Old files that cannot go yet are no error.
 pub(super) fn settle(root: &DataRoot, dir: &Path) -> IonResult<()> {
     if !interrupted(dir) {
         return Ok(());
@@ -457,8 +527,17 @@ pub(super) fn settle_locked(root: &DataRoot, dir: &Path) -> IonResult<()> {
     if !interrupted(dir) {
         return Ok(());
     }
-    let _lock = lock_store(root, Store::Models)?;
-    replay(&mut RealDisk, dir).map_err(|trouble| unsettled(dir, &trouble))
+    let recovered = lock_store(root, Store::Models).and_then(|_lock| {
+        let disk = &mut RealDisk;
+        replay(disk, dir).map_err(|trouble| unsettled(dir, &trouble))?;
+        clean_up_or_log(disk, dir);
+        Ok(())
+    });
+    if is_unsettled(dir) {
+        recovered
+    } else {
+        Ok(())
+    }
 }
 
 /// `settle` or `settle_locked` for every model folder directly in
@@ -473,13 +552,70 @@ pub(super) fn settle_all(
     }
 }
 
-/// `settle` for the folder of the model an engine is about to start: `model`
-/// itself, or one it is a file in.
+/// The folders whose record may be about `model`: itself, or one it is in.
+fn folders(model: &Path) -> impl Iterator<Item = &Path> {
+    model.ancestors().take(1 + CLEANUP_DEPTH as usize)
+}
+
+/// `settle` for the folder of the model an engine is about to start. An error
+/// when that model is the one that could not be recovered; another model in
+/// the folder does not stop it. A record that cannot be read names none: the
+/// engine's own check then finds the missing file.
 pub(crate) fn settle_model(root: &DataRoot, model: &Path) -> IonResult<()> {
-    for dir in model.ancestors().take(1 + CLEANUP_DEPTH as usize) {
-        settle(root, dir)?;
+    for dir in folders(model) {
+        if let Err(error) = settle(root, dir) {
+            let record = Journal::load(dir, DONE).or_else(|_| Journal::load(dir, JOURNAL));
+            let named = |m: &Move| is_part_of(&dir.join(&m.from), model);
+            if record.is_ok_and(|journal| {
+                dir == model || journal.take_out.iter().chain(&journal.put_in).any(named)
+            }) {
+                return Err(error);
+            }
+        }
     }
     Ok(())
+}
+
+/// The old files of the model at `target` that a switch in `repo` moved out
+/// and no recovery could put back. They go with the model.
+pub(super) fn stranded_files(repo: &Path, target: &Path) -> Vec<PathBuf> {
+    if !is_unsettled(repo) {
+        return Vec::new();
+    }
+    let of_model = |(old, _): (PathBuf, u64)| {
+        let name = old.file_name()?.to_str()?.strip_suffix(OLD)?;
+        (model_id(&old.with_file_name(name)) == model_id(target)).then_some(old)
+    };
+    old_files(repo).into_iter().filter_map(of_model).collect()
+}
+
+/// After a delete of `model`: a record that could not be used goes with the
+/// last of the files it is about.
+pub(super) fn forget_deleted(root: &DataRoot, model: &Path) {
+    for dir in folders(model).filter(|dir| is_unsettled(dir)) {
+        let Ok(_lock) = lock_store(root, Store::Models) else {
+            return;
+        };
+        for name in [DONE, JOURNAL] {
+            let gone = match Journal::load(dir, name) {
+                Ok(journal) => {
+                    let moves = journal.take_out.iter().chain(&journal.put_in);
+                    let mut names = moves.flat_map(|m| [&m.from, &m.to]);
+                    // A file kept aside stays, with or without a record.
+                    let kept = |name: &str| {
+                        let moved = journal.take_out.iter().any(|out| out.to == name);
+                        moved && !name.ends_with(OLD)
+                    };
+                    names.all(|name| kept(name) || matches!(exists(&dir.join(name)), Ok(false)))
+                }
+                Err(Trouble::Damaged(_)) => old_files(dir).is_empty(),
+                Err(Trouble::Failed(_)) => false,
+            };
+            if gone {
+                let _ = remove_if_there(&mut RealDisk, &dir.join(name));
+            }
+        }
+    }
 }
 
 /// `settle` before a new download into `dir`. A record that cannot be used no
@@ -492,7 +628,11 @@ pub(super) fn settle_for_download(root: &DataRoot, dir: &Path) -> IonResult<()> 
     let _storage = crate::paths::storage_mutex()
         .lock()
         .map_err(|_| IonError::internal("path storage lock is poisoned; restart ion".into()))?;
-    let _lock = lock_store(root, Store::Models)?;
+    let _lock = match lock_store(root, Store::Models) {
+        Ok(lock) => lock,
+        Err(error) if is_unsettled(dir) => return Err(error),
+        Err(_) => return Ok(()),
+    };
     let disk = &mut RealDisk;
     match replay(disk, dir) {
         Ok(()) => {}
@@ -504,13 +644,31 @@ pub(super) fn settle_for_download(root: &DataRoot, dir: &Path) -> IonResult<()> 
         ),
         Err(trouble) => return Err(unsettled(dir, &trouble)),
     }
+    clean_up_or_log(disk, dir);
+    let clean = Journal::load(dir, CLEAN);
+    let waiting = |old: &Path| {
+        let names = clean.iter().flat_map(|journal| journal.old_names());
+        names.into_iter().any(|name| dir.join(name) == old)
+    };
     for (old, _) in old_files(dir) {
+        if waiting(&old) {
+            continue;
+        }
         let name = old.file_name().unwrap_or_default().to_string_lossy();
         let original = old.with_file_name(name.strip_suffix(OLD).unwrap_or(&name));
-        move_file(disk, &old, &free_kept_name(&original)?)?;
+        let moved = free_kept_name(&original).and_then(|kept| move_file(disk, &old, &kept));
+        match moved {
+            Err(error) if is_unsettled(dir) => return Err(unsettled(dir, &Trouble::Failed(error))),
+            // Only a later switch may need the name, and it checks.
+            Err(_) => return Ok(()),
+            Ok(()) => {}
+        }
     }
     remove_if_there(disk, &dir.join(JOURNAL))?;
     remove_if_there(disk, &dir.join(DONE))?;
+    if matches!(clean, Err(Trouble::Damaged(_))) {
+        let _ = remove_if_there(disk, &dir.join(CLEAN));
+    }
     sync(disk, dir)
 }
 
@@ -547,23 +705,43 @@ pub(super) fn kept_files(dir: &Path) -> Vec<(PathBuf, u64)> {
     })
 }
 
-fn unsettled(dir: &Path, trouble: &Trouble) -> IonError {
+fn repo_name(dir: &Path) -> String {
     let repo = dir.file_name().unwrap_or_default().to_string_lossy();
-    let repo = repo.replacen("__", "/", 1);
+    repo.replacen("__", "/", 1)
+}
+
+/// `error` said as `message`; trying again helps when it did before.
+fn retry_later(error: &IonError, message: String) -> IonError {
+    match error {
+        IonError::Failure(failure) if failure.retryable => IonError::conflict(message),
+        _ => IonError::internal(message),
+    }
+}
+
+/// The new version is in place, but not yet in ion's records.
+fn unrecorded(dir: &Path, error: &IonError) -> IonError {
+    let message = format!(
+        "The new version of {} is installed, but ion could not finish its records: {}. ion tries again when you refresh Your models.",
+        repo_name(dir),
+        error.detail().trim_end_matches('.')
+    );
+    retry_later(error, message)
+}
+
+fn unsettled(dir: &Path, trouble: &Trouble) -> IonError {
+    let repo = repo_name(dir);
     match trouble {
         Trouble::Damaged(reason) => IonError::internal(format!(
             "The update of {repo} stopped partway and cannot be undone: {reason}. Download the model again, or delete it under Your models on Home."
         )),
+        Trouble::Failed(error) if has_record(dir, &[DONE]) => unrecorded(dir, error),
         Trouble::Failed(error) => {
             let reason = error.detail();
             let message = format!(
                 "The update of {repo} stopped partway and could not be undone yet: {}. ion tries again when you refresh Your models.",
                 reason.trim_end_matches('.')
             );
-            match error {
-                IonError::Failure(failure) if failure.retryable => IonError::conflict(message),
-                _ => IonError::internal(message),
-            }
+            retry_later(error, message)
         }
     }
 }
