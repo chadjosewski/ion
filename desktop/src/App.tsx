@@ -143,7 +143,8 @@ export default function App() {
   // flight wait and follow its answer in order, so an end event that overtakes a stale answer still
   // ends the download. An event of a download this window does not show asks for another read, and
   // so does an adopted download that may end with no event (still preparing, or no longer reported),
-  // slowly, until it has ended.
+  // slowly, until it has ended. A failed read is tried again at the next poll while the window may
+  // be missing a download: before any read has answered, or while an adopted one runs.
   useEffect(() => {
     const POLL_MS = 1500;
     const READ_GAP_MS = 1000;
@@ -151,7 +152,7 @@ export default function App() {
     const unlisteners: Array<Promise<() => void>> = [];
     // Events waiting for the read in flight; null while none is.
     let held: Array<() => void> | null = [];
-    let reread = false;
+    let answered = false;
     let lastRead = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     // The adopted download the last read no longer reported. It ends at the next read that still
@@ -162,10 +163,8 @@ export default function App() {
       if (disposed || timer !== null) return;
       timer = setTimeout(read, Math.max(0, delay));
     };
-    const want = () => {
-      if (held) reread = true;
-      else schedule(lastRead + READ_GAP_MS - Date.now());
-    };
+    // Held events are replayed only after their read, so this never runs while a read is in flight.
+    const want = () => schedule(lastRead + READ_GAP_MS - Date.now());
     const apply = (requestId: string | null, patch: Parameters<typeof patchDownload>[1]) => {
       if (requestId !== null && useAppStore.getState().download?.request_id !== requestId) want();
       else patchDownload(requestId, patch);
@@ -179,7 +178,6 @@ export default function App() {
       timer = null;
       if (disposed) return;
       held ??= [];
-      reread = false;
       api.getDownloadState()
         .then((snapshot) => {
           if (!disposed) adoptDownload(snapshot);
@@ -194,7 +192,12 @@ export default function App() {
           lastRead = Date.now();
           if (disposed) return;
           waiting.forEach((replay) => replay());
-          if (snapshot === undefined) return;
+          if (snapshot === undefined) {
+            const current = useAppStore.getState().download;
+            if (!answered || gone !== null || (current?.adopted && current.status === "downloading")) schedule(POLL_MS);
+            return;
+          }
+          answered = true;
           let shown = useAppStore.getState().download;
           const ended = shown?.adopted && shown.status === "downloading" && snapshot?.request_id !== shown.request_id;
           if (ended && gone === shown!.request_id) {
@@ -209,8 +212,7 @@ export default function App() {
           const watch = gone !== null
             || (running && shown!.adopted && shown!.stage === "preparing")
             || (!!snapshot?.request_id && snapshot.request_id !== shown?.request_id);
-          if (reread) want();
-          else if (watch) schedule(POLL_MS);
+          if (watch) schedule(POLL_MS);
         });
     }
 

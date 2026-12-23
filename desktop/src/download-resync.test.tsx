@@ -210,6 +210,29 @@ it("cancel only targets the current transfer", async () => {
   expect(container.textContent).not.toContain("Could not cancel");
 });
 
+it("a failed read is tried again, before the first answer and while an adopted download runs", async () => {
+  vi.useFakeTimers();
+  const tick = async (ms = 0) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const fault = { error: { code: "internal", retryable: true, message: "The state read failed." } };
+  const read = vi.spyOn(api, "getDownloadState").mockRejectedValueOnce(fault);
+  await act(async () => { root.render(<App />); });
+  await tick();
+  expect(container.textContent).toContain("The state read failed.");
+  expect(status()).toBeNull();
+  // The next poll adopts the running download, still being planned.
+  read.mockResolvedValueOnce(snapshot({ kind: "whole_repo", stage: "preparing", overall_bytes_done: 0, overall_bytes_total: 0 }));
+  await tick(1600);
+  expect(status()?.textContent).toContain("Preparing download");
+  // A poll fails while it may still end with no event; the polls go on, and two answers without it
+  // end it.
+  read.mockRejectedValueOnce(fault).mockResolvedValue(null);
+  await tick(1600);
+  expect(status()?.textContent).toContain("Preparing download");
+  await tick(1600);
+  await tick(1600);
+  expect(status()).toBeNull();
+});
+
 it("a reload during cancellation shows Cancelling", async () => {
   vi.spyOn(api, "getDownloadState").mockResolvedValue(snapshot({ cancel_requested: true }));
   await mount();
