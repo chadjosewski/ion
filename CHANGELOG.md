@@ -75,6 +75,12 @@ All notable changes to ion are recorded here. The format follows
 - The install guide explains why Ubuntu's App Center can show a greyed
   **Installed** button for ion's deb, and how to install or upgrade anyway.
 
+- The server log that ion keeps for windows opened during a run, such as
+  **Pop out**, holds at most 1 MiB of text as well as at most 500 lines, and
+  drops the oldest lines first. Before, only the number of lines was limited.
+  A single line of ion's own longer than 32 KiB is cut, ending in
+  `… [cut by ion]`.
+
 ### Fixed
 
 - ion starts on a Windows PC without the Microsoft Visual C++ runtime. Before,
@@ -176,6 +182,75 @@ All notable changes to ion are recorded here. The format follows
   that no longer exists, which made every sign-in start fail, and offers
   **Re-bind to default** and **Remove**. This also covers a presets file chosen
   in Settings → Paths that lacks the preset.
+
+- A line of engine output longer than 8 KiB shows in the server log cut,
+  ending in `… [cut by ion]`, as soon as it passes that length; ion reads the
+  rest of the line and drops it. Before, ion kept a line in memory until it
+  ended, so an engine that printed one very long line, or a line that never
+  ended, made ion's memory grow without limit. A cut line keeps the log level
+  its start shows. Long single-line output, such as a verbose request dump,
+  now arrives cut, and progress written with `\r` alone no longer shows its
+  final status once it passes 8 KiB. This applies to a server started from
+  ion's window.
+- A download of every file in a repository, with no quant filter, goes ahead
+  only for what its confirmation showed, and fetches the files as they were
+  then. If the repository changed after the size was shown, or the models
+  folder is another one, ion downloads nothing. It says the download changed
+  since you reviewed it and shows the new file count and size to confirm
+  again. Before, the confirming click downloaded whatever the repository held
+  at that moment, even files added after you reviewed it.
+- When a starting server's readiness checks end without an answer, after 30
+  minutes or because ion could not set up its check, Home and the status bar
+  say **Readiness unknown**, and Home offers **Retry** beside **Stop**. Retry
+  checks the same engine process again and starts nothing, so the model does
+  not load again. On Windows, a Retry counts an answer only when it comes from
+  the engine process ion started. Before, ion only wrote a line in the server
+  log, Home kept showing the server as starting, and the only way on was to
+  stop the server and start it again, which loaded the model again.
+- Start, deleting a model, **Save paths** and the switch to a downloaded
+  model's new version no longer wait indefinitely when earlier model or path
+  work stalls, for example a read of a settings or presets file on a network
+  share that stopped answering. After 5 seconds (30 for the switch) they say
+  that ion is still finishing an earlier model or path change and that nothing
+  was changed. An open delete or copy confirmation stays open, so the same
+  click can be tried again. ion cannot interrupt a read that has already
+  begun, so the message comes back until the share answers again or ion is
+  restarted.
+- A Start that reports that engine preparation timed out makes no further
+  change afterwards. Before, its stalled preparation could still finish an
+  interrupted model update or create ion's own API key file after the message.
+- The sign-in launcher waits at most 10 seconds for its recovery setting and
+  then serves once, and a stop during that read ends it at once. When the
+  preset binding check cannot finish in time or cannot read Settings, the
+  launcher now exits with 1, a failure it may restart, instead of 4, a refused
+  binding.
+- Saving Settings no longer undoes a change made elsewhere after the page read
+  them: in another ion window, by an action that a launch policy extension
+  offers on Home, by **Use ion default** or an auto-start action, or by hand in
+  `settings.json`. **Save defaults** writes only the fields you changed, and
+  the page then shows the others as the file now holds them. When a field you
+  changed was also changed elsewhere to another value, nothing is saved.
+  Server defaults then lists each such field with the other value and yours,
+  offers **Keep theirs** and **Use mine**, and saves again once every field has
+  a choice. Such an action on Home that meets the same case asks the same way
+  on its notice line. Before, a save wrote every field from the copy the page
+  had read, so it silently put back older values.
+- A model download that is running when ion's window reloads, for example
+  after Ctrl+R or F5, shows again within a second or two, with its progress
+  and **Cancel download**, and Cancel stops that download. Before, the
+  download went on in the background, but the reloaded window showed nothing
+  of it and offered no way to cancel it; starting another download only said
+  that one was already active. A reload just as a download ends shows its
+  result or nothing, never a download stuck in progress.
+- The check a model delete makes before it runs now also covers what uses the
+  model: which presets load it and whether one of them is the default,
+  Settings' Extra arguments, auto-start, and whether a server runs it. When any
+  of these changed after you opened the confirmation, ion deletes nothing, and
+  Home shows the confirmation again, saying that it changed, with what uses
+  the model now. When a server started using the model, the confirmation names
+  the server and offers only **Cancel**. Before, a preset or Settings entry
+  added after the confirmation opened was broken without being named. Renaming
+  a preset alone does not ask again.
 
 ## [0.2.0] - 2026-12-20
 
