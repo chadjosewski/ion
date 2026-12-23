@@ -42,11 +42,11 @@
     },
     {
       "event": "download://error",
-      "emitter": "commands::models::download_model"
+      "emitter": "commands::models::download_from"
     },
     {
       "event": "download://cancelled",
-      "emitter": "commands::models::download_model"
+      "emitter": "commands::models::download_from"
     }
   ]
 }
