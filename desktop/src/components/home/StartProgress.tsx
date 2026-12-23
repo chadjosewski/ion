@@ -38,7 +38,7 @@ export const READINESS_UNKNOWN = "Readiness unknown";
 export const READINESS_TEXT: Record<ReadinessGap, string> = {
   deadline: "ion stopped checking after 30 minutes. The engine is still running; check the server log, then Retry or Stop.",
   client_unavailable: "ion could not set up its readiness check. Retry, or Stop and restart ion if it repeats.",
-  not_confirmed: "A server answered on this port, but ion could not confirm it is the engine ion started. Check what holds the port, then Retry or Stop.",
+  not_confirmed: "ion could not confirm that the answer on this port came from the engine it started. The check may have timed out, the address may not be one ion can check, or another process may hold the port. Retry, or Stop.",
 };
 
 /** The start's steps, on one line: the ones done, the one under way, and the ones still to come.

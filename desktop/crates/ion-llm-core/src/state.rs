@@ -77,8 +77,9 @@ pub enum ReadinessGap {
     Deadline,
     /// No HTTP client could be built, so no check was sent.
     ClientUnavailable,
-    /// A server answered on the port, but ion could not confirm that it is
-    /// the process ion started.
+    /// A server answered on the port, but ion could not confirm that the
+    /// answer came from the process ion started: the check failed or timed
+    /// out, the address cannot be checked, or another process holds the port.
     NotConfirmed,
 }
 

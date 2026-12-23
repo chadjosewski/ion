@@ -74,8 +74,8 @@ export interface AutostartServer {
 export type ServerPhase = "stopped" | "starting" | "ready" | "stopping";
 
 /** Why ion no longer knows whether a starting server is ready: its readiness checks ran for their
- *  whole time limit, could not be sent, or found a server on the port that ion could not confirm
- *  is the process it started. */
+ *  whole time limit, could not be sent, or got an answer that ion could not confirm came from the process it
+ *  started. */
 export type ReadinessGap = "deadline" | "client_unavailable" | "not_confirmed";
 
 /** A starting server's readiness checks: 1 for a start's own, one more per Retry; `unknown` once

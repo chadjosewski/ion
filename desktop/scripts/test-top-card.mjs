@@ -487,7 +487,7 @@ const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await t
   assert.doesNotMatch(unknownCard, /Loading model/);
   assert.match(unknownCard, /ion stopped checking after 30 minutes/);
   assert.match(unknownCard, /<button[^>]*>Retry<\/button>/);
-  assert.match(markup({ ...starting, readiness: { attempt: 1, unknown: "not_confirmed" } }), /could not confirm it is the engine ion started/);
+  assert.match(markup({ ...starting, readiness: { attempt: 1, unknown: "not_confirmed" } }), /could not confirm that the answer on this port came from the engine it started/);
   assert.match(markup({ ...starting, readiness: { attempt: 2, unknown: null } }), /animate-pulse[^>]*><\/span><span>Loading model/, "a Retry's checks run");
   setStore({ server: serverBefore, platform: platformBefore });
 }

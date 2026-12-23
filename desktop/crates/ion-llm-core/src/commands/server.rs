@@ -1526,7 +1526,7 @@ fn readiness_unknown_line(id: u64, gap: ReadinessGap) -> LogEvent {
             READY_TIMEOUT.as_secs() / 60
         ),
         ReadinessGap::ClientUnavailable => "Readiness checks could not initialize the HTTP client, so no check was sent. The engine is still running. Choose Retry to check again, or Stop and restart ion if this repeats.".into(),
-        ReadinessGap::NotConfirmed => "A server answered on this port, but ion could not confirm that it is the engine process ion started, so it is not marked ready. Check what holds the port, then choose Retry or Stop.".into(),
+        ReadinessGap::NotConfirmed => "A server answered on this port, but ion could not confirm that the answer came from the engine process it started, so the server is not marked ready. The check may have failed or timed out, the server's address may not be one ion can check, or another process may hold the port. Choose Retry or Stop.".into(),
     };
     server_log::ion_event(id, &message)
 }
