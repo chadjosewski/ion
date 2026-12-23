@@ -4293,33 +4293,29 @@ mod tests {
     }
 
     /// Settings' Extra arguments that name the model after the review are
-    /// caught too. The delete reads Settings while it holds the storage
-    /// mutex, without waiting on it again: the bound below fails the test
-    /// instead of hanging it if it did.
+    /// caught too. The delete's plan and the delete read Settings while they
+    /// hold the storage mutex, without waiting on it again: the bound below
+    /// fails the test instead of hanging it if they did.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn settings_extra_args_named_after_review_refuses_the_delete() {
-        let (_dir, root, model, path) = review_root("review-settings-added");
-        let reviewed = preview(&root, &path);
-        let settings = root.config_dir().unwrap().join("settings.json");
-        let extra = format!("-md '{path}'");
-        fs::write(&settings, serde_json::json!({ "extra_args": extra }).to_string()).unwrap();
-
         let (done, result) = std::sync::mpsc::channel();
-        {
-            let (root, path, reviewed) = (root.clone(), path.clone(), reviewed.clone());
-            std::thread::spawn(move || {
-                let outcome = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review));
-                let _ = done.send(outcome);
-            });
-        }
-        let error = result
+        std::thread::spawn(move || {
+            let (_dir, root, model, path) = review_root("review-settings-added");
+            let reviewed = preview(&root, &path);
+            let settings = root.config_dir().unwrap().join("settings.json");
+            let extra = format!("-md '{path}'");
+            fs::write(&settings, serde_json::json!({ "extra_args": extra }).to_string()).unwrap();
+            let outcome = delete_reviewed(&root, &path, &reviewed, Some(&reviewed.review));
+            let kept = model.exists();
+            let again = preview(&root, &path);
+            let _ = done.send((outcome, kept, again));
+        });
+        let (outcome, kept, again) = result
             .recv_timeout(Duration::from_secs(60))
-            .expect("the delete read Settings without waiting on the storage mutex it holds")
-            .unwrap_err();
-        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
-        assert!(model.exists());
-        let again = preview(&root, &path);
+            .expect("the plan and the delete read Settings without waiting on the storage mutex they hold");
+        assert_eq!(review_changes(&outcome.unwrap_err()), serde_json::json!(["usage"]));
+        assert!(kept);
         assert!(again.usage.settings_extra_args);
         assert!(again.usage.presets.is_empty());
     }
