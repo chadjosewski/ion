@@ -15,6 +15,13 @@ export function formatError(e: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The code of an IPC error envelope, or null for any other value. */
+export function errorCode(e: unknown): string | null {
+  if (!e || typeof e !== "object" || Array.isArray(e) || !("error" in e)) return null;
+  const error = e.error;
+  return error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : null;
+}
+
 /** Compatibility name for callers migrated before structured IPC errors. */
 export const errorText = formatError;
 

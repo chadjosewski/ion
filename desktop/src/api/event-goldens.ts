@@ -108,6 +108,17 @@ export const serverReady: ServerState = {
   },
 };
 
+/** server://readiness: a starting server whose readiness checks ended at their deadline */
+export const serverReadiness: ServerState = {
+  id: 3,
+  phase: "starting",
+  config: configPlain,
+  pid: 4242,
+  stop_error: null,
+  launch: launchPlain,
+  readiness: { attempt: 1, unknown: "deadline" },
+};
+
 /** server://stopping */
 export const serverStopping: ServerState = {
   id: 3,

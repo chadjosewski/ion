@@ -224,6 +224,17 @@ const loading = html({ card: runningCard, running: { ...running, phase: "startin
 assert.match(loading, />Starting</);
 assert.doesNotMatch(loading, />Running<|Open chat|Copy API key/);
 assert.match(html({ card: runningCard, running: { ...running, phase: "stopping" } }), />Stopping</);
+// readiness checks that ended without an answer: the header says so with no spinner, Retry stands beside Stop,
+// and Open chat still waits
+{
+  const unknown = html({ card: runningCard, running: { ...running, phase: "starting", readiness: "deadline" }, onRetry() {} });
+  assert.match(unknown, /<span aria-hidden="true" class="w-2 h-2 rounded-full bg-orange-400"><\/span>Readiness unknown</);
+  assert.doesNotMatch(unknown, />Starting<|animate-pulse|Open chat|Copy API key|>Running</);
+  assert.match(unknown, /<button[^>]*>Retry<\/button><button[^>]*>Stop<\/button>/);
+  assert.match(html({ card: runningCard, running: { ...running, phase: "starting", readiness: "deadline" }, onRetry() {}, retrying: true }), /<button[^>]*disabled=""[^>]*>Retry</, "Retry waits while one runs");
+  assert.doesNotMatch(html({ card: runningCard, running: { ...running, phase: "starting" }, onRetry() {} }), />Retry</, "no Retry while checks run");
+  assert.match(html({ running: { ...running, phase: "starting", readiness: "deadline" } }), /Readiness unknown: a\.gguf · 127\.0\.0\.1:8080/, "the strip above another card says so");
+}
 assert.match(html({ card: runningCard, running: { ...running, phase: "ready" } }), />Running<[\s\S]*Open chat/);
 assert.match(html({ card: runningCard, running: { ...running, owner: "sign_in", phase: null } }), />Running<[\s\S]*Open chat/, "a server outside the slot is running");
 assert.match(html({ card: runningCard, running }), /Copy API key/);
@@ -412,11 +423,21 @@ assert.equal(startStage("ready", "checking"), "ready");
 assert.equal(startStage("ready", "checking", true), "checking", "the replacing check shows while the old server still runs");
 assert.equal(startStage("stopping", "starting", true), "starting");
 assert.equal(startStage("starting", "starting"), "loading", "the new server reports itself");
+assert.equal(startStage("starting", null, false, true), "unknown", "checks that ended without an answer");
+assert.equal(startStage("starting", "starting", false, false), "loading");
+{
+  const { StartProgress } = await load("src/components/home/StartProgress.tsx");
+  const unknownSteps = renderToStaticMarkup(createElement(StartProgress, { stage: "unknown" }));
+  assert.match(unknownSteps, /text-orange-300[^>]*><span aria-hidden="true">\?<\/span><span>Readiness unknown<\/span>/, "its step, marked and not pulsing");
+  assert.doesNotMatch(unknownSteps, /animate-pulse|Loading model/, "nothing is under way");
+  assert.match(unknownSteps, /text-cyan-300[^>]*><span aria-hidden="true">✓<\/span><span>Starting engine/);
+  assert.match(unknownSteps, /text-zinc-600[^>]*><span aria-hidden="true">·<\/span><span>Ready/);
+  assert.match(renderToStaticMarkup(createElement(StartProgress, { stage: "loading" })), /animate-pulse[^>]*><\/span><span>Loading model/);
+}
 // the container's half: the replaced server's id is passed to the stage, only a new server under way
 // ends the Start's steps, the replaced server's exit does not, and the steps move on after the stop
 const cardSource = read("../src/components/home/TopCard.tsx");
 assert.match(cardSource, /replacedId\.current = runningId;/);
-assert.match(cardSource, /startStage\(server\.phase, request, replacedId\.current !== null && replacedId\.current === server\.id\)/);
 assert.match(cardSource, /if \(server\.phase === "stopped" \|\| server\.id === seenServer\.current\) return;\s*seenServer\.current = server\.id;\s*setRequest\(null\);/);
 assert.match(cardSource, /if \(!inFlight\.current\) setRequest\(null\);/);
 assert.match(cardSource, /onStarting: \(\) => \{\s*setStopping\(null\);\s*setRequest\("starting"\);/);
@@ -447,6 +468,27 @@ const pressWith = (q, extra) => {
   return captured;
 };
 const until = async (done) => { for (let i = 0; i < 100 && !done(); i++) await tick(); };
+// The running card's steps follow the server state: Loading model while its readiness checks run, Readiness
+// unknown with its cause and Retry once they ended without an answer.
+{
+  const starting = { id: 3, phase: "starting", config: cfg, pid: 42, stop_error: null };
+  const { server: serverBefore, platform: platformBefore } = cardStore.getState();
+  const markup = (server) => {
+    setStore({ server, platform: { os: "windows", engine: "llamacpp" } });
+    return renderToStaticMarkup(createElement(Container, cardProps(queue("r1", "r1"), { card: runningCard, tab: "live" })));
+  };
+  const loadingCard = markup(starting);
+  assert.match(loadingCard, /animate-pulse[^>]*><\/span><span>Loading model/);
+  assert.doesNotMatch(loadingCard, /Readiness unknown|>Retry</);
+  const unknownCard = markup({ ...starting, readiness: { attempt: 1, unknown: "deadline" } });
+  assert.match(unknownCard, /<span>Readiness unknown<\/span>/);
+  assert.doesNotMatch(unknownCard, /Loading model/);
+  assert.match(unknownCard, /ion stopped checking after 30 minutes/);
+  assert.match(unknownCard, /<button[^>]*>Retry<\/button>/);
+  assert.match(markup({ ...starting, readiness: { attempt: 1, unknown: "not_confirmed" } }), /could not confirm it is the engine ion started/);
+  assert.match(markup({ ...starting, readiness: { attempt: 2, unknown: null } }), /animate-pulse[^>]*><\/span><span>Loading model/, "a Retry's checks run");
+  setStore({ server: serverBefore, platform: platformBefore });
+}
 const names = (steps, keep) => steps.map(([s]) => s).filter((s) => keep.includes(s));
 // Preset Options own the auto-start default action. It addresses the saved preset by ID, even
 // when the editor's launch fields have changed.

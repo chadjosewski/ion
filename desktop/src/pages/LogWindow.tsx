@@ -79,6 +79,7 @@ export function LogWindow() {
       }),
       events.onStarted(applyState),
       events.onReady(applyState),
+      events.onReadiness(applyState),
       events.onStopping(applyState),
       events.onExited((evt) => { if (!disposed) applyServerExit(evt); }),
     ];
