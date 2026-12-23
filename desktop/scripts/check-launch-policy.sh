@@ -67,9 +67,10 @@ ENGINE_LINE = "[ion] raw fixture engine HF_TOKEN=output-canary"
 # How the release launcher ends when a provider panics under panic = "abort":
 # SIGABRT, or on Windows the fail-fast status Rust's abort raises.
 ABORT = 0xC0000409 if WINDOWS else -signal.SIGABRT
-# Windows stops a launcher only through its user's session-wide stop event, which
-# would also stop a real sign-in launcher, so cases ended by a requested stop
-# run on Linux and macOS only. (Popen.terminate on Windows ends a launcher at once.)
+# Windows stops a launcher from outside only through its user's session-wide stop
+# event, which would also stop a real sign-in launcher, so cases that stop the
+# launcher from outside run on Linux and macOS only. (Popen.terminate on Windows
+# ends a launcher at once.) A stop a provider asks for runs everywhere.
 GRACEFUL_STOP = not WINDOWS
 if WINDOWS:
     from ctypes import wintypes
@@ -142,17 +143,17 @@ def known_folders(env):
 
 def open_engine(pid, image):
     """A handle on the fixture engine, so a recycled PID is never waited on or
-    ended; None when that PID is gone or now another program."""
+    ended; None when that PID is already gone."""
     access = 0x0001 | 0x1000 | 0x00100000  # TERMINATE, QUERY_LIMITED_INFORMATION, SYNCHRONIZE
     handle = kernel32.OpenProcess(access, False, pid)
     if not handle:
         return None
     size = wintypes.DWORD(32768)
     name = ctypes.create_unicode_buffer(size.value)
-    if (not kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
-            or os.path.normcase(name.value) != os.path.normcase(str(image))):
+    found = kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+    if not found or os.path.normcase(os.path.realpath(name.value)) != os.path.normcase(str(image)):
         kernel32.CloseHandle(handle)
-        return None
+        raise AssertionError(f"the engine PID names another program: {name.value if found else pid}")
     return handle
 
 
@@ -173,7 +174,9 @@ class Case:
     def __init__(self, profile):
         self.profile = profile
         self.folder = tempfile.TemporaryDirectory(prefix="ion-llm-policy-conformance-")
-        self.task_home = Path(self.folder.name)
+        # Long names on Windows, where TEMP may be an 8.3 path; Windows reports
+        # the known folders and the engine image in long form.
+        self.task_home = Path(os.path.realpath(self.folder.name) if WINDOWS else self.folder.name)
         self.children = []
         self.engine = None
         self.event_offsets = {}
@@ -534,7 +537,7 @@ try:
                     require(not case.record.exists(), "recovered help probe wrote a stop record")
             # The proposal rule. The case's settings leave the context at ion's
             # shipped default: only an advisor of version 3 or later may replace it.
-            # An admitted proposal ends with a requested stop.
+            # An admitted proposal is stopped from outside.
             for version in (2, 3, 4) if GRACEFUL_STOP else (2,):
                 with Case(profile) as case:
                     case.env["ION_CONFORMANCE_PROPOSAL"] = "--ctx-size 4096"
@@ -639,7 +642,7 @@ try:
         require("conformance: stop destination" not in stderr, "provider panic payload leaked")
         require(case.run("panic-record-failure") == 6, "unreadable stop destination did not refuse")
         require(not case.pidfile.exists(), "unreadable stop destination allowed an engine to start")
-    skipped = "" if GRACEFUL_STOP else "; cases a requested stop ends are not run on Windows"
+    skipped = "" if GRACEFUL_STOP else "; on Windows without the cases that stop the launcher from outside"
     print(f"launch policy conformance passed (debug and release, surface versions 2, 3 and 4{skipped})")
 except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
     print(f"FAIL: {error}", file=sys.stderr)

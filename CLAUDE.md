@@ -101,7 +101,7 @@ ion desktop changes are checked with `cargo test --locked --workspace` and
 with conformance launch policy providers, in debug and release builds; run it
 after changing the launcher or launch policy code (it takes several minutes).
 On Windows it runs under Git Bash in temporary folders, without the cases that
-end with a requested stop, which would also stop a running sign-in launcher.
+stop the launcher from outside, which would also stop a running sign-in launcher.
 Hosted CI (`.github/workflows/ci.yml`) runs these checks, plus
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, on every pull request and
 push to `main`, on Windows, Linux and macOS runners. Hardware, process-lifecycle and model-serving

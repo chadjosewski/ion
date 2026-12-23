@@ -160,8 +160,8 @@ jobs:
 
       # The same script under Git Bash, in debug and release (panic = "abort"),
       # with the app manifest tauri-build links into the examples, and Python
-      # pinned as on Linux. It leaves out the cases that end with a requested
-      # stop: Windows sends that stop to every launcher of the user's session.
+      # pinned as on Linux. It leaves out the cases that stop the launcher from
+      # outside: Windows sends that stop to every launcher of the user's session.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: runner.os == 'Windows'
         with:
