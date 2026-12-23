@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { api, events, type DeletePlan, type LocalModel, type Preset, type PresetStore } from "./api/tauri";
+import { api, events, type DeletePlan, type LocalModel, type ModelUsage, type Preset, type PresetStore } from "./api/tauri";
 import { CONFIRM_DELAY_MS } from "./components/home/TopCard";
 import { Home } from "./pages/Home";
 import { useAppStore } from "./store/appStore";
@@ -18,10 +18,13 @@ const models: LocalModel[] = [
   { name: "a.gguf", path: "/m/a.gguf", size_bytes: 4.9 * GIB, context_length: null },
   { name: "b.gguf", path: "/m/b.gguf", size_bytes: 2 * GIB, context_length: null },
 ];
+const unused: ModelUsage = { presets: [], settings_extra_args: false, autostart: false, serving: [] };
+/** What uses the model, as the next delete plan reports it. */
+let usageNow: ModelUsage = unused;
 /** The delete plan of a model alone in its folder: its own file goes, nothing else is there. */
 async function planOf(path: string): Promise<DeletePlan> {
   const bytes = [...models, partial].find((m) => m.path === path)?.size_bytes ?? 0;
-  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` };
+  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}`, usage: usageNow, review: `review:${path}` };
 }
 const coding: Preset = { id: "p1", name: "coding-32k", model_path: "/m/a.gguf", host: "127.0.0.1", port: 8080, ctx_size: 32768, created_at: 1 };
 
@@ -33,6 +36,8 @@ let store: PresetStore;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   store = { presets: [coding], default_id: null, last_used: null };
+  usageNow = unused;
+  vi.spyOn(api, "modelUsage").mockRejectedValue(new Error("Home reads the typed usage the plan carries"));
   vi.spyOn(api, "listAllModels").mockResolvedValue(models);
   vi.spyOn(api, "listPresets").mockImplementation(async () => ({ ...store, presets: [...store.presets] }));
   vi.spyOn(api, "getSettings").mockImplementation(async () => ({ default_host: "127.0.0.1", default_port: 8080 }) as Awaited<ReturnType<typeof api.getSettings>>);
@@ -90,21 +95,21 @@ it("opens the row's menu at the pointer on a right-click, without selecting the 
 });
 
 it("selects the row on Delete model…, confirms in the server panel and deletes on Delete", async () => {
-  const usage = vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  const planned = vi.spyOn(api, "deletePlan");
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(row("model:/m/b.gguf"));
   await choose("Delete model…");
   expect(selectedId()).toBe("model:/m/b.gguf");
-  expect(usage.mock.calls).toEqual([["/m/b.gguf"]]);
+  expect(planned.mock.calls).toEqual([["/m/b.gguf"]]);
   expect(notice()?.textContent).toBe("Delete b.gguf (2.0 GB) from /m? Deletes 1 file (2.0 GB): b.gguf.");
   expect(remove).not.toHaveBeenCalled();
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false]]);
 });
 
 it("names the presets a model's deletion breaks, and deletes only on a second confirmation that says so", async () => {
-  vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it', 'preset "chat-8k" (the default) loads it']);
+  usageNow = { ...unused, presets: [{ id: "p1", name: "coding-32k", is_default: false }, { id: "p2", name: "chat-8k", is_default: true }] };
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(row("model:/m/a.gguf"));
@@ -119,11 +124,11 @@ it("names the presets a model's deletion breaks, and deletes only on a second co
   expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Delete model and break 2 presets", "Cancel"]);
   await ready();
   await click(slotButton("Delete model and break 2 presets")!);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
 });
 
 it("never lets the row menu's Delete skip a referenced model's second confirmation", async () => {
-  vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it']);
+  usageNow = { ...unused, presets: [{ id: "p1", name: "coding-32k", is_default: false }] };
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   for (let i = 0; i < 3; i++) {
@@ -139,26 +144,54 @@ it("never lets the row menu's Delete skip a referenced model's second confirmati
   expect(slotButton("Delete model and break 1 preset")).toBeDefined();
   await ready();
   await click(slotButton("Delete model and break 1 preset")!);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
 });
 
-it("asks twice for a model only something other than a preset names", async () => {
-  vi.spyOn(api, "modelUsage").mockResolvedValue(["the installed auto-start configuration loads it"]);
+it("asks twice for a model only auto-start names", async () => {
+  usageNow = { ...unused, autostart: true };
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(row("model:/m/b.gguf"));
   await choose("Delete model…");
-  expect(notice()?.textContent).toBe("Delete b.gguf (2.0 GB) from /m? The installed auto-start configuration loads it. Deleting breaks it. Deletes 1 file (2.0 GB): b.gguf.");
+  expect(notice()?.textContent).toBe("Delete b.gguf (2.0 GB) from /m? Auto-start loads it at sign-in. Deleting breaks it. Deletes 1 file (2.0 GB): b.gguf.");
   await click(slotButton("Continue…")!);
   expect(remove).not.toHaveBeenCalled();
-  expect(notice()?.textContent).toBe("Delete b.gguf anyway? The installed auto-start configuration loads it. Deletes 1 file (2.0 GB): b.gguf.");
+  expect(notice()?.textContent).toBe("Delete b.gguf anyway? Auto-start loads it at sign-in. Deletes 1 file (2.0 GB): b.gguf.");
   await ready();
   await click(slotButton("Delete anyway")!);
-  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false]]);
+});
+
+it("asks twice for a model Settings' Extra arguments name", async () => {
+  usageNow = { ...unused, settings_extra_args: true };
+  const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
+  await render();
+  await rightClick(row("model:/m/b.gguf"));
+  await choose("Delete model…");
+  expect(notice()?.textContent).toContain("Settings' Extra arguments name it. Deleting breaks it.");
+  expect(slotButton("Delete")).toBeUndefined();
+  await click(slotButton("Continue…")!);
+  await ready();
+  await click(slotButton("Delete anyway")!);
+  expect(remove.mock.calls).toEqual([["/m/b.gguf", "plan:/m/b.gguf", "review:/m/b.gguf", false]]);
+});
+
+it("a serving model offers only Cancel", async () => {
+  usageNow = { ...unused, presets: [{ id: "p1", name: "coding-32k", is_default: false }], serving: [{ kind: "external", name: "llama-server", pid: 4120 }] };
+  const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
+  await render();
+  await rightClick(row("model:/m/b.gguf"));
+  await choose("Delete model…");
+  expect(notice()?.textContent).toContain("Stop the server before deleting b.gguf");
+  expect(notice()?.textContent).toContain("llama-server");
+  expect(notice()?.textContent).toContain("4120");
+  expect([...container.querySelectorAll("[data-notice-actions] button")].map((b) => b.textContent)).toEqual(["Cancel"]);
+  await rightClick(row("model:/m/b.gguf"));
+  await choose("Delete model…");
+  expect(remove).not.toHaveBeenCalled();
 });
 
 it("cancels the confirmation from the panel, and when another row is selected", async () => {
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(row("model:/m/b.gguf"));
@@ -174,7 +207,6 @@ it("cancels the confirmation from the panel, and when another row is selected", 
 });
 
 it("drops a Delete from another row's menu while the panel asks about its unsaved changes", async () => {
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
   await render();
   await click(row("model:/m/a.gguf").querySelector<HTMLButtonElement>("button[aria-pressed]")!);
   const ctx = container.querySelector<HTMLInputElement>("#ctx_size")!;
@@ -265,21 +297,20 @@ const partial: LocalModel = { name: "c.gguf", path: "/m/c.gguf", size_bytes: 1 *
 
 it("confirms a partial download's delete in the server panel, which no row selection moves", async () => {
   vi.spyOn(api, "listAllModels").mockResolvedValue([...models, partial]);
-  const usage = vi.spyOn(api, "modelUsage").mockResolvedValue([]);
+  const planned = vi.spyOn(api, "deletePlan");
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   await rightClick(container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!);
   await choose("Delete partial download");
-  expect(usage.mock.calls).toEqual([["/m/c.gguf"]]);
+  expect(planned.mock.calls).toEqual([["/m/c.gguf"]]);
   expect(notice()?.textContent).toBe("Delete the partial download c.gguf (1.0 GB) from /m? Deletes 1 file (1.0 GB): c.gguf.");
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false]]);
 });
 
 it("calls a model whose update was interrupted a model, not a partial download", async () => {
   const stuck: LocalModel = { ...partial, name: "owner__repo", path: "/m/owner__repo", incomplete: "update interrupted; ion could not undo it yet" };
   vi.spyOn(api, "listAllModels").mockResolvedValue([...models, stuck]);
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
   await render();
   await rightClick(container.querySelector<HTMLElement>('[data-incomplete="/m/owner__repo"]')!);
   await choose("Delete model…");
@@ -289,7 +320,6 @@ it("calls a model whose update was interrupted a model, not a partial download",
 it("confirms a partial download's delete on the empty panel, with no model to start", async () => {
   vi.spyOn(api, "listAllModels").mockResolvedValue([partial]);
   store = { presets: [], default_id: null, last_used: null };
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
   const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   await render();
   expect(container.textContent).toContain("No model to start yet.");
@@ -297,5 +327,5 @@ it("confirms a partial download's delete on the empty panel, with no model to st
   await choose("Delete partial download");
   expect(notice()?.textContent).toBe("Delete the partial download c.gguf (1.0 GB) from /m? Deletes 1 file (1.0 GB): c.gguf.");
   await click(slotButton("Delete")!);
-  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/c.gguf", "plan:/m/c.gguf", "review:/m/c.gguf", false]]);
 });

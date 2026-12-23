@@ -123,7 +123,6 @@ assert.doesNotMatch(badged.match(/<span data-badge[^>]*>/)[0], /rose-|orange-|cy
 assert.match(html({ incomplete: [{ ...model("h.gguf"), incomplete: "missing shard 2 of 3" }] }), /missing shard 2 of 3/);
 assert.match(all, /40\.0 GB total/);
 assert.doesNotMatch(all, /Estimated memory fit|bytes/);
-assert.match(read("../src/components/home/ModelList.tsx"), /api\.modelUsage\(/, "deleting a model still asks about setups that name it");
 
 // ---- The Measure panel, the row actions and deletion ----
 // One bundle per load: the container renders this bundle's ModelListView.
@@ -339,11 +338,23 @@ assert.equal(rowMenuItems({ ...rows[1], isDefault: true }, v("fits"), menuCtx())
 assert.deepEqual(partialMenuItems({ ...model("h.gguf"), incomplete: "missing shard 2 of 3" }, () => {}).map((i) => [i.label, i.disabledReason, i.danger]),
   [["Delete partial download", undefined, true]]);
 assert.equal(partialMenuItems({ ...model("h.gguf"), downloading: true }, () => {})[0].disabledReason, "A download is writing this model.");
-// What uses a model, as model_usage words it: the presets by name, then the rest.
-// A server serving it is a blocker: the backend refuses that delete, so it is no use to acknowledge.
-assert.deepEqual(modelUses(['preset "coding-32k" loads it', 'preset "chat-8k" (the default) loads it', "auto-start loads it at login", "ion's server is running it", "llama-server (pid 4120) is serving it"]),
-  { presets: ["coding-32k", "chat-8k (the default)"], serving: ["ion's server is running it", "llama-server (pid 4120) is serving it"], other: ["auto-start loads it at login"] });
-assert.deepEqual(modelUses([]), { presets: [], serving: [], other: [] });
+// What uses a model, from the plan's typed usage: the presets by name (the default marked), the
+// servers serving it, then the rest. A server serving it is a blocker: the backend refuses that
+// delete, so it is no use to acknowledge.
+const noUsage = { presets: [], settings_extra_args: false, autostart: false, serving: [] };
+const typedUsage = {
+  presets: [{ id: "p1", name: "coding-32k", is_default: false }, { id: "p2", name: "chat-8k", is_default: true }],
+  settings_extra_args: true, autostart: true,
+  serving: [{ kind: "ion" }, { kind: "external", name: "llama-server", pid: 4120 }],
+};
+const typedUses = modelUses(typedUsage);
+assert.deepEqual(typedUses.presets, ["coding-32k", "chat-8k (the default)"]);
+assert.equal(typedUses.serving.length, 2);
+assert.match(typedUses.serving[1], /llama-server/);
+assert.match(typedUses.serving[1], /4120/);
+assert.equal(typedUses.other.length, 2, "Settings and auto-start, one use each");
+assert.deepEqual(modelUses(noUsage), { presets: [], serving: [], other: [] });
+assert.deepEqual(modelUses(undefined), { presets: [], serving: [], other: [] });
 
 // The menus run their actions; a right-click opens the row's menu at the pointer.
 for (const label of ["Rename", "Delete preset", "Set as auto-start default"]) choose(rowTree(record, "setup:p1"), label);
@@ -372,7 +383,16 @@ assert.doesNotMatch(source, /window\.confirm|\bconfirm\(/, "confirmations are in
 
 // A model's deletion. The first click asks what names the model; the confirmation names them.
 assert.equal(deleteStep(NO_DELETE, "model:/m/a.gguf"), "check_usage");
-const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", uses: ["Long context"] };
+const reviewedPlan = (usage) => ({ model: "/m/a.gguf", remove: [], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: "plan-a", usage, review: "r-a" });
+const armedModel = { ...NO_DELETE, armed: "model:/m/a.gguf", plan: reviewedPlan({ ...noUsage, presets: [{ id: "p1", name: "Long context", is_default: false }] }) };
+// Settings' Extra arguments and auto-start are breaks to acknowledge too; a server serving the
+// model leaves nothing to click but Cancel.
+for (const usage of [{ ...noUsage, settings_extra_args: true }, { ...noUsage, autostart: true }]) {
+  assert.equal(deleteStep({ ...NO_DELETE, armed: "model:/m/a.gguf", plan: reviewedPlan(usage) }, "model:/m/a.gguf"), "acknowledge");
+}
+const servingModel = { ...NO_DELETE, armed: "model:/m/a.gguf", plan: reviewedPlan({ ...noUsage, serving: [{ kind: "ion" }] }) };
+for (const from of ["panel", "menu"]) assert.equal(deleteStep(servingModel, "model:/m/a.gguf", from), null, from);
+assert.equal(deleteStep({ ...servingModel, acknowledged: true }, "model:/m/a.gguf"), null);
 // A model something names takes an additional confirmation: the panel's Continue… acknowledges the
 // breaks, then the button that names them deletes.
 assert.equal(deleteStep(armedModel, "model:/m/a.gguf"), "acknowledge");
@@ -460,12 +480,12 @@ assert.doesNotMatch(free, /Checking again…/);
 
 // The container's handlers, called from the tree it renders, with every IPC call recorded.
 const ipc = [];
-let usage = [];
+let usage = noUsage;
 globalThis.fixtureInvoke = async (command, args) => {
   ipc.push({ command, args });
-  return command === "model_usage" ? usage : command === "delete_plan" ? planOf(args.path) : command === "delete_preset" ? { status: "deleted" } : null;
+  return command === "delete_plan" ? planOf(args.path) : command === "delete_preset" ? { status: "deleted" } : null;
 };
-const planOf = (path) => ({ model: path, remove: [{ path: path.slice(3), bytes: gb, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` });
+const planOf = (path) => ({ model: path, remove: [{ path: path.slice(3), bytes: gb, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}`, usage, review: `review:${path}` });
 /** Search the container's rendered tree without expanding components that use hooks. */
 function findElement(node, matches) {
   if (Array.isArray(node)) return node.map((child) => findElement(child, matches)).find(Boolean);
@@ -487,12 +507,12 @@ const viewProps = listView(listTree);
 // A model that setups name: the menu's first click asks what names it and what its delete
 // removes; more menu clicks delete nothing, as only the server panel's two confirmations do
 // (src/row-menu.test.tsx renders them).
-usage = ["Long context"];
+usage = { ...noUsage, presets: [{ id: "p1", name: "Long context", is_default: false }] };
 // The row menu's Delete does not wait for the checks it starts: let them answer first.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 await viewProps.onDelete("model:/m/a.gguf");
 await settle();
-assert.deepEqual(ipc.splice(0), [{ command: "model_usage", args: { path: "/m/a.gguf" } }, { command: "delete_plan", args: { path: "/m/a.gguf" } }], "the first click deletes nothing");
+assert.deepEqual(ipc.splice(0), [{ command: "delete_plan", args: { path: "/m/a.gguf" } }], "the first click reads the review, once, and deletes nothing");
 await viewProps.onDelete("model:/m/a.gguf");
 await viewProps.onDelete("model:/m/a.gguf");
 assert.deepEqual(ipc.splice(0), [], "the menu never skips the confirmations");
@@ -503,20 +523,19 @@ await viewProps.onDelete("setup:p1");
 assert.deepEqual(ipc.splice(0), [{ command: "delete_preset", args: { id: "p1" } }]);
 assert.equal(changed, 1, "Home reloads after a delete");
 // A model nothing names takes two clicks.
-usage = [];
+usage = noUsage;
 await viewProps.onDelete("model:/m/c.gguf");
 await settle();
 await viewProps.onDelete("model:/m/c.gguf");
 assert.deepEqual(ipc.splice(0), [
-  { command: "model_usage", args: { path: "/m/c.gguf" } },
   { command: "delete_plan", args: { path: "/m/c.gguf" } },
-  { command: "delete_model", args: { path: "/m/c.gguf", planId: "plan:/m/c.gguf", includeOptional: false } },
-], "the delete sends the reviewed plan's id, and the box unticked");
+  { command: "delete_model", args: { path: "/m/c.gguf", planId: "plan:/m/c.gguf", review: "review:/m/c.gguf", includeOptional: false } },
+], "the delete sends the reviewed plan's id and review, and the box unticked");
 {
   // A ticked box reaches the command (src/delete-plan.test.tsx ticks it).
   const { api } = await load("src/api/tauri.ts");
-  await api.deleteModel("/m/c.gguf", "plan-1", true);
-  assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/c.gguf", planId: "plan-1", includeOptional: true } }]);
+  await api.deleteModel("/m/c.gguf", "plan-1", "r-1", true);
+  assert.deepEqual(ipc.splice(0), [{ command: "delete_model", args: { path: "/m/c.gguf", planId: "plan-1", review: "r-1", includeOptional: true } }]);
 }
 assert.equal(changed, 2);
 // A setup's first click only arms the inline confirmation; the second deletes it.
@@ -531,7 +550,7 @@ await viewProps.onDelete("setup:p1");
 await viewProps.onDelete("setup:p1");
 assert.deepEqual(ipc.splice(0).map((c) => c.command), ["delete_preset"]);
 assert.equal(changed, 3);
-// A late model-usage answer never arms a Delete: not after a paths save, nor during a paths
+// A late delete review never arms a Delete: not after a paths save, nor during a paths
 // operation. The list and its store come from one bundle.
 {
   const together = await build({
@@ -563,14 +582,14 @@ assert.equal(changed, 3);
   const pendingUsage = [];
   globalThis.fixtureInvoke = (command, args) => {
     seen.push(command);
-    if (command === "model_usage") return new Promise((resolve) => pendingUsage.push({ path: args.path, resolve }));
+    if (command === "delete_plan") return new Promise((resolve) => pendingUsage.push({ path: args.path, resolve }));
     return Promise.resolve(null);
   };
   // a paths save while the answer is on its way
   let viewP = pressable();
   const first = viewP.onDelete("model:/m/a.gguf");
   listStore.setState({ pathsRevision: listStore.getState().pathsRevision + 1 });
-  pendingUsage.shift().resolve([]);
+  pendingUsage.shift().resolve(planOf("/m/a.gguf"));
   await first;
   await viewP.onDelete("model:/m/a.gguf");
   assert.ok(!seen.includes("delete_model"), "an answer from before the paths save arms nothing");
@@ -579,11 +598,11 @@ assert.equal(changed, 3);
   viewP = pressable();
   const during = viewP.onDelete("model:/m/c.gguf");
   listStore.setState({ pathsBusy: true });
-  pendingUsage.shift().resolve([]);
+  pendingUsage.shift().resolve(planOf("/m/a.gguf"));
   await during;
   listStore.setState({ pathsBusy: false });
   await viewP.onDelete("model:/m/c.gguf");
-  pendingUsage.splice(0).forEach((p) => p.resolve([]));
+  pendingUsage.splice(0).forEach((p) => p.resolve(planOf(p.path)));
   assert.ok(!seen.includes("delete_model"), "an answer that lands during a paths operation arms nothing");
   // During a paths operation every delete item says why it waits. Server rendering reads the
   // store's initial state.

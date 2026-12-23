@@ -22,7 +22,9 @@ const BREAK = "Delete model and break 1 preset";
 /** The delete plan of a model alone in its folder: its own file goes, nothing else is there. */
 async function planOf(path: string): Promise<DeletePlan> {
   const bytes = models.find((m) => m.path === path)?.size_bytes ?? 0;
-  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` };
+  // A preset loads it, so its delete asks twice.
+  const usage = { presets: [{ id: "p1", name: "coding-32k", is_default: false }], settings_extra_args: false, autostart: false, serving: [] };
+  return { model: path, remove: [{ path: path.slice(path.lastIndexOf("/") + 1), bytes, kind: "file" }], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}`, usage, review: `review:${path}` };
 }
 
 
@@ -42,7 +44,7 @@ beforeEach(() => {
   vi.spyOn(api, "signInServer").mockResolvedValue(null);
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
-  vi.spyOn(api, "modelUsage").mockResolvedValue(['preset "coding-32k" loads it']);
+  vi.spyOn(api, "modelUsage").mockRejectedValue(new Error("Home reads the typed usage the plan carries"));
   vi.spyOn(api, "deletePlan").mockImplementation(planOf);
   remove = vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
@@ -188,7 +190,7 @@ it("reaches the second step's delete button from Cancel with Shift+Tab once it i
   before().focus();
   expect(document.activeElement).toBe(slotButton(BREAK));
   await enter();
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
 });
 
 it("puts the second step's delete button where Continue… was not, disabled for a moment, then deletes once", async () => {
@@ -213,7 +215,7 @@ it("puts the second step's delete button where Continue… was not, disabled for
   expect(confirm.getAttribute("aria-disabled")).not.toBe("true");
   await act(async () => { confirm.click(); confirm.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
 });
 
 it("acknowledges on Continue… and deletes only from the second step's button", async () => {
@@ -252,7 +254,7 @@ it("keeps a ticked box through Continue…, and sends it", async () => {
   expect((await tickAndContinue()).checked).toBe(true);
   await act(async () => { slotButton(BREAK)!.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", true]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", true]]);
 });
 
 it("sends a box unticked on the second step as unticked", async () => {
@@ -261,5 +263,5 @@ it("sends a box unticked on the second step as unticked", async () => {
   await pass(0);
   await act(async () => { slotButton(BREAK)!.click(); });
   await pass(0);
-  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", false]]);
+  expect(remove.mock.calls).toEqual([["/m/a.gguf", "plan:/m/a.gguf", "review:/m/a.gguf", false]]);
 });

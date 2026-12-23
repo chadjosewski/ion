@@ -790,7 +790,8 @@ function optionalBox(d: DeleteConfirmation): ReactNode {
  *  acknowledges); then what it breaks, with the delete button, whose label names the break, and
  *  Cancel where Continue… was. That button is a new one, disabled for a moment as it appears, so one
  *  gesture never answers both steps; focus that was on Continue… goes to Cancel. A preset that
- *  auto-start starts asks a second time too: what auto-start does instead. */
+ *  auto-start starts asks a second time too: what auto-start does instead. A model's confirmation
+ *  shown again says why first: what it reviews changed, or earlier work kept the delete from running. */
 export function deleteNotice(d: DeleteConfirmation): Notice {
   const cancel = <button key="cancel" type="button" onClick={d.onCancel} className={COMPACT_BUTTON}>Cancel</button>;
   if (d.step === "checking") {
@@ -809,8 +810,9 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   const others = other.join("; ");
   const othersText = others && `${others[0].toUpperCase()}${others.slice(1)}.`;
   const named = (n: number) => `${n} ${n === 1 ? "preset" : "presets"}`;
+  const why = d.note === "changed" ? "This changed since you reviewed it. " : "";
   const notice = (text: string, actions: ReactNode): Notice => ({
-    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 ? "text-orange-300" : "text-zinc-200", text, actions,
+    id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: breaks > 0 || why ? "text-orange-300" : "text-zinc-200", text: `${why}${text}`, actions,
   });
   // The backend asked: auto-start starts this preset, so it changes first. A new question is a new button.
   if (d.autostart) {
@@ -827,7 +829,7 @@ export function deleteNotice(d: DeleteConfirmation): Notice {
   // A server serving the model is a blocker, not a use to acknowledge: the delete waits for its stop.
   if (serving.length > 0) {
     return { id: "delete", rank: NOTICE_RANK.delete, label: "Delete", role: "alert", tone: "text-orange-300",
-      text: `Stop the server before deleting ${d.name}: ${serving.join("; ")}.`, actions: cancel };
+      text: `${why}Stop the server before deleting ${d.name}: ${serving.join("; ")}.`, actions: cancel };
   }
   if (breaks === 0) {
     return notice(`${question}${files}`, <>{offer}{cancel}<button key="delete" type="button" onClick={d.onConfirmDelete} className={DELETE_BUTTON}>Delete</button></>);

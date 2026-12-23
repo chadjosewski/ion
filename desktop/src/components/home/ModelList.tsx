@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type JSX, type MouseEvent, type ReactNode } from "react";
-import { api, type AutostartChoice, type AutostartQuestion, type DeletePlan, type LocalModel } from "../../api/tauri";
+import { api, type AutostartChoice, type AutostartQuestion, type DeletePlan, type LocalModel, type ModelUsage } from "../../api/tauri";
 import { BindActions, bindText } from "../BindConfirmation";
 import { DownloadStatus } from "../DownloadPanel";
 import { ActionMenu, type MenuItem } from "../ui/ActionMenu";
@@ -19,17 +19,19 @@ import { RecheckSlot } from "./RecheckSlot";
 
 /** Where a model or setup Delete stands. `armed` is the key whose Delete waits for its second
  *  click: a setup row's id, or `model:<path>` for a model (a row or an incomplete download).
- *  `uses` names what refers to an armed model: while it names anything, the confirmation names
- *  them and one more click (`acknowledged`, the panel's Continue…) comes before the delete.
- *  `plan` is what an armed model's delete removes, offers and keeps, and `includeOptional` whether
- *  the offered files go too (the confirmation's box, unticked at first).
+ *  `plan` is what an armed model's delete removes, offers and keeps, what uses the model, and the
+ *  review token the delete sends back. While its usage names anything the delete breaks, the
+ *  confirmation names it and one more click (`acknowledged`, the panel's Continue…) comes before
+ *  the delete; a server serving the model leaves only Cancel. `includeOptional` is whether the
+ *  offered files go too (the confirmation's box, unticked at first). `note` says why the
+ *  confirmation shows again: what it reviews changed, or earlier work kept the delete from running.
  *  `autostart` is what the backend asked back about a preset auto-start starts, and the choice made
  *  so far.
  *  `checking` is the model whose usage is being read, `deleting` the key being deleted. */
 export interface DeleteState {
   armed: string | null;
-  uses: string[];
   plan: DeletePlan | null;
+  note: DeleteNote | null;
   includeOptional: boolean;
   acknowledged: boolean;
   autostart: AutostartDecision | null;
@@ -37,13 +39,18 @@ export interface DeleteState {
   deleting: string | null;
 }
 
+/** Why a model's confirmation shows again: `changed`, the backend found the files or what uses the
+ *  model changed since the review, and this is the new review; `busy`, earlier model or path work
+ *  held the locks, so nothing was deleted and the same confirmation can be sent again. */
+export type DeleteNote = "changed";
+
 /** What auto-start does instead of a preset being deleted: the question, and the choice so far. */
 export interface AutostartDecision {
   question: AutostartQuestion;
   choice: AutostartChoice | null;
 }
 
-export const NO_DELETE: DeleteState = { armed: null, uses: [], plan: null, includeOptional: false, acknowledged: false, autostart: null, checking: null, deleting: null };
+export const NO_DELETE: DeleteState = { armed: null, plan: null, note: null, includeOptional: false, acknowledged: false, autostart: null, checking: null, deleting: null };
 
 /** A delete's error line: earlier model or path work that still holds the paths (busy) is said as
  *  the backend says it, since nothing was changed and the same click works later; any other error
@@ -55,15 +62,17 @@ function deleteError(e: unknown, what: string): string {
 }
 
 /** What a click on Delete for `key` does: arm a setup's confirmation, read what names a model
- *  first, acknowledge what names it, or delete; nothing while a check or delete runs. A row menu's
- *  Delete (`from` "menu") only asks: on a model something names, armed already, it does nothing,
- *  so only the server panel's buttons acknowledge the breaks and delete; nor does it on a preset
- *  whose auto-start question stands. */
+ *  first, acknowledge what names it, or delete; nothing while a check or delete runs, nor on a model
+ *  a server serves. A row menu's Delete (`from` "menu") only asks: on a model something names, armed
+ *  already, it does nothing, so only the server panel's buttons acknowledge the breaks and delete;
+ *  nor does it on a preset whose auto-start question stands. */
 export function deleteStep(state: DeleteState, key: string, from: "menu" | "panel" = "panel"): "arm" | "check_usage" | "acknowledge" | "delete" | null {
   if (state.checking !== null || state.deleting !== null) return null;
   const isModel = key.startsWith("model:");
   if (state.armed !== key) return isModel ? "check_usage" : "arm";
-  if (isModel && state.uses.length > 0) {
+  const usage = isModel ? state.plan?.usage : undefined;
+  if (usage && usage.serving.length > 0) return null;
+  if (usage && breaks(usage) > 0) {
     if (from === "menu") return null;
     if (!state.acknowledged) return "acknowledge";
   }
@@ -84,32 +93,31 @@ export function deleteWaitReason(pathsBusy: boolean, state: DeleteState): string
 /** Why no model can be deleted while a download runs: the backend refuses every model delete then. */
 export const DOWNLOAD_UNDER_WAY = "Wait for the download under way to finish, or cancel it.";
 
-/** What uses a model, from `model_usage`'s answers: the presets that load it, by name (the default
- *  one marked), a server serving it, and the rest (the auto-start file), as the backend words them.
- *  A server serving it is a blocker, not a use to acknowledge: the backend refuses that delete. */
+/** How many references deleting a model with `usage` breaks: each preset that loads it, Settings'
+ *  Extra arguments and auto-start. A server serving it is not one: it blocks the delete. */
+export function breaks(usage: ModelUsage): number {
+  return usage.presets.length + (usage.settings_extra_args ? 1 : 0) + (usage.autostart ? 1 : 0);
+}
+
+/** What uses a model, as the confirmation names it: the presets that load it, by name (the default
+ *  one marked), the servers serving it, and the other references (Settings, auto-start). */
 export interface ModelUses {
   presets: string[];
   serving?: string[];
   other: string[];
 }
 
-/** How `model_usage` names a preset that loads the model. */
-const PRESET_USE = /^preset "(.*)"( \(the default\))? loads it$/;
-/** How `model_usage` names a server serving the model (models.rs `serving_model_uses`, whose words a
- *  Rust test pins). */
-const SERVING_USE = /^ion's server is running it$|^.+ \(pid \d+\) is serving it$/;
-
-export function modelUses(uses: string[]): ModelUses {
-  const presets: string[] = [];
-  const serving: string[] = [];
-  const other: string[] = [];
-  for (const use of uses) {
-    const preset = PRESET_USE.exec(use);
-    if (preset) presets.push(`${preset[1]}${preset[2] ?? ""}`);
-    else if (SERVING_USE.test(use)) serving.push(use);
-    else other.push(use);
-  }
-  return { presets, serving, other };
+/** The confirmation's words for the typed `usage` of a model; nothing for a preset or an unread plan. */
+export function modelUses(usage: ModelUsage | undefined): ModelUses {
+  if (!usage) return { presets: [], serving: [], other: [] };
+  return {
+    presets: usage.presets.map((p) => `${p.name}${p.is_default ? " (the default)" : ""}`),
+    serving: usage.serving.map((s) => (s.kind === "ion" ? "ion's server is running it" : `${s.name} (pid ${s.pid}) is serving it`)),
+    other: [
+      usage.settings_extra_args && "Settings' Extra arguments name it",
+      usage.autostart && "auto-start loads it at sign-in",
+    ].filter((use): use is string => use !== false),
+  };
 }
 
 /** A delete the server panel confirms on its notice line: what it deletes, where it stands, and
@@ -123,6 +131,8 @@ export interface DeleteConfirmation {
   size: string | null;
   folder: string | null;
   uses: ModelUses;
+  /** Why the confirmation shows again (`DeleteNote`); absent or null the first time. */
+  note?: DeleteNote | null;
   /** What a model's delete removes, offers and keeps; absent for a preset and while it is read. */
   plan?: DeletePlan | null;
   /** Whether the offered files go too. */
@@ -157,14 +167,14 @@ function deleteConfirmation(state: DeleteState, rows: HomeRow[], incomplete: Loc
   const key = state.deleting ?? state.checking ?? state.armed;
   if (key === null) return null;
   const step = state.deleting !== null ? "deleting" : state.checking !== null ? "checking" : state.acknowledged ? "acknowledged" : "armed";
-  const uses = modelUses(state.uses);
+  const uses = modelUses(state.plan?.usage);
   const row = rows.find((r) => r.id === key);
   if (row?.kind === "setup") return { key, kind: "preset", name: row.preset?.name ?? "", size: null, folder: null, uses, autostart: state.autostart, step };
-  const { plan, includeOptional } = state;
+  const { plan, includeOptional, note } = state;
   const size = (m: LocalModel) => (plan ? filesSize(plan.remove) : gb(m.size_bytes));
-  if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), uses, plan, includeOptional, step };
+  if (row) return { key, kind: "model", name: row.model.name, size: size(row.model), folder: folderOf(row.model.path), uses, plan, includeOptional, note, step };
   const partial = incomplete.find((m) => `model:${m.path}` === key);
-  return partial ? { key, kind: isInterruptedUpdate(partial) ? "model" : "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), uses, plan, includeOptional, step } : null;
+  return partial ? { key, kind: isInterruptedUpdate(partial) ? "model" : "partial", name: partial.name, size: size(partial), folder: folderOf(partial.path), uses, plan, includeOptional, note, step } : null;
 }
 
 /** The items of a row's ⋯ menu, which a right-click on the row also opens. Check fit again is there
@@ -708,33 +718,38 @@ export function ModelList(props: {
         setError(null);
         setConfirming({ ...NO_DELETE, armed: key });
         return;
-      case "check_usage": {
-        // First click on a model: arm its confirmation, naming the setups that use it and the
-        // files the delete removes, offers and keeps.
-        const request = ++usageRequest.current;
-        const revision = store.pathsRevision;
-        const path = key.slice("model:".length);
+      case "check_usage":
+        // First click on a model: arm its confirmation, naming what uses it and the files the
+        // delete removes, offers and keeps.
         setError(null);
-        setConfirming({ ...NO_DELETE, checking: key });
-        try {
-          const [uses, plan] = await Promise.all([api.modelUsage(path), api.deletePlan(path)]);
-          if (request !== usageRequest.current || revision !== useAppStore.getState().pathsRevision || useAppStore.getState().pathsBusy) return;
-          setConfirming({ ...NO_DELETE, armed: key, uses, plan });
-        } catch (e) {
-          if (request === usageRequest.current) {
-            setError(deleteError(e, "Could not prepare the delete."));
-            setConfirming(NO_DELETE);
-          }
-        }
+        await reviewDelete(key, null);
         return;
-      }
       case "delete":
         await performDelete(key);
     }
   };
 
+  /** Reads what deleting the model at `key` removes, offers, keeps and breaks, and arms its
+   *  confirmation with it; `note` says why it shows again. */
+  const reviewDelete = async (key: string, note: DeleteNote | null) => {
+    const request = ++usageRequest.current;
+    const revision = useAppStore.getState().pathsRevision;
+    setConfirming({ ...NO_DELETE, checking: key });
+    try {
+      const plan = await api.deletePlan(key.slice("model:".length));
+      if (request !== usageRequest.current || revision !== useAppStore.getState().pathsRevision || useAppStore.getState().pathsBusy) return;
+      setConfirming({ ...NO_DELETE, armed: key, plan, note });
+    } catch (e) {
+      if (request === usageRequest.current) {
+        setError(deleteError(e, "Could not prepare the delete."));
+        setConfirming(NO_DELETE);
+      }
+    }
+  };
+
   const performDelete = async (key: string) => {
-    // The plan the user reviewed: the backend refuses it when the files changed since.
+    // The review the user confirmed: the backend refuses it when the files or what uses the model
+    // changed since.
     const reviewed = confirmingRef.current;
     const { plan, includeOptional, autostart } = reviewed;
     setError(null);
@@ -756,13 +771,19 @@ export function ModelList(props: {
           return;
         }
       } else {
-        await api.deleteModel(key.slice("model:".length), plan?.id ?? "", includeOptional);
+        await api.deleteModel(key.slice("model:".length), plan?.id ?? "", plan?.review ?? "", includeOptional);
       }
       onChanged();
     } catch (e) {
+      const kind = conflictKind(e);
+      if (kind === "review_changed" && key.startsWith("model:") && confirmingRef.current.deleting === key) {
+        // Nothing was deleted: show the review again with what changed, from the first step.
+        await reviewDelete(key, "changed");
+        return;
+      }
       setError(deleteError(e, key.startsWith("setup:") ? "Could not delete the setup." : "Could not delete the model."));
       // Busy deleted nothing: the confirmation stays armed as the user left it, for the same click later.
-      if (conflictKind(e) === "paths_busy" && confirmingRef.current.deleting === key) setConfirming(reviewed);
+      if (kind === "paths_busy" && confirmingRef.current.deleting === key) setConfirming(reviewed);
     } finally {
       if (confirmingRef.current.deleting === key) setConfirming(NO_DELETE);
     }

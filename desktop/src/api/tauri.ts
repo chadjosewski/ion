@@ -394,6 +394,33 @@ export interface DeletePlan {
   keep_unreadable: number;
   /** Changes whenever a file's path, size or modification time, or an offered file's content, changes. */
   id: string;
+  /** What uses the model now: what its delete breaks, and any server that blocks it. */
+  usage: ModelUsage;
+  /** The review token over `id` and `usage`: the delete sends it back, and is refused with a
+   *  `review_changed` conflict when either differs by then. */
+  review: string;
+}
+
+/** A preset that loads a model (models.rs `PresetUse`). */
+export interface PresetUse {
+  id: string;
+  name: string;
+  /** It is the default preset. */
+  is_default: boolean;
+}
+
+/** A server running a model: ion's own, or another process (models.rs `ServingUse`). */
+export type ServingUse = { kind: "ion" } | { kind: "external"; name: string; pid: number };
+
+/** What uses a model (models.rs `ModelUsage`). Presets, Settings and auto-start break when it is
+ *  deleted; a server serving it blocks the delete until it stops. */
+export interface ModelUsage {
+  presets: PresetUse[];
+  /** Settings' Extra arguments, which every start gets, name a file of it. */
+  settings_extra_args: boolean;
+  /** Auto-start loads it at sign-in. */
+  autostart: boolean;
+  serving: ServingUse[];
 }
 
 export interface LocalModel {
@@ -762,15 +789,18 @@ export const api = {
   /** Every model on disk, incomplete ones included (Home's model list). */
   listAllModels: () => invoke<LocalModel[]>("list_models"),
 
-  /** Deletes the model at `path` as the plan the user reviewed (`planId`) says, and the offered
-   *  files too with `includeOptional`. Refused with a conflict when the files changed since. */
-  deleteModel: (path: string, planId: string, includeOptional: boolean) =>
-    invoke<void>("delete_model", { path, planId, includeOptional }),
+  /** Deletes the model at `path` as the review the user confirmed says (`planId` and `review`, from
+   *  `deletePlan`), and the offered files too with `includeOptional`. Refused with a conflict of
+   *  kind `review_changed` (`details.changed`: "files", "usage") when the files or what uses the
+   *  model changed since, and of kind `paths_busy` while earlier model or path work holds the locks. */
+  deleteModel: (path: string, planId: string, review: string, includeOptional: boolean) =>
+    invoke<void>("delete_model", { path, planId, review, includeOptional }),
 
-  /** What deleting the model at `path` removes, offers and keeps. */
+  /** What deleting the model at `path` removes, offers and keeps, what uses the model, and the
+   *  review token over both. */
   deletePlan: (path: string) => invoke<DeletePlan>("delete_plan", { path }),
 
-  /** What uses a model now (servers, presets, auto-start); empty when nothing does. */
+  /** @deprecated What uses a model, worded for display. Read `DeletePlan.usage` instead. */
   modelUsage: (path: string) => invoke<string[]>("model_usage", { path }),
 
   listModelCatalog: () => invoke<CatalogEntry[]>("list_model_catalog"),

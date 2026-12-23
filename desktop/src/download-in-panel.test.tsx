@@ -35,8 +35,8 @@ beforeEach(() => {
   vi.spyOn(api, "signInServer").mockResolvedValue(null);
   vi.spyOn(api, "checkLaunch").mockImplementation(() => new Promise(() => {}));
   vi.spyOn(api, "listControls").mockResolvedValue([]);
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
-  vi.spyOn(api, "deletePlan").mockImplementation(async (path) => ({ model: path, remove: [], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}` }));
+  vi.spyOn(api, "deletePlan").mockImplementation(async (path) => ({ model: path, remove: [], optional: [], keep: [], keep_count: 0, keep_bytes: 0, keep_folders: 0, keep_unreadable: 0, id: `plan:${path}`,
+    usage: { presets: [], settings_extra_args: false, autostart: false, serving: [] }, review: `review:${path}` }));
   vi.spyOn(api, "deleteModel").mockResolvedValue(undefined);
   vi.spyOn(events, "onExited").mockResolvedValue(() => {});
   useAppStore.setState({ platform: { os: "windows", engine: "llamacpp" }, serverBusy: false, pathsBusy: false });
@@ -287,7 +287,6 @@ it("disables + Download while a click waits on the panel's unsaved changes", asy
 });
 
 it("disables + Download while a question shows over the open form, which returns once it is answered", async () => {
-  vi.spyOn(api, "modelUsage").mockResolvedValue([]);
   await render();
   await openDownload();
   await menu(container.querySelector<HTMLElement>('[data-incomplete="/m/c.gguf"]')!, "Delete partial download");
