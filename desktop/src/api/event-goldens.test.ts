@@ -10,6 +10,7 @@ import downloadOutcomeConfirmAllChanged from "../../golden/events/download-outco
 import downloadOutcomeFinished from "../../golden/events/download-outcome.finished.json";
 import downloadProgress from "../../golden/events/download-progress.json";
 import downloadStarted from "../../golden/events/download-started.json";
+import downloadState from "../../golden/events/download-state.json";
 import staleStopError from "../../golden/events/error.stale-stop.json";
 import serverExited from "../../golden/events/server-exited.json";
 import serverExitedStopReason from "../../golden/events/server-exited.stop-reason.json";
@@ -53,6 +54,7 @@ const goldens: Record<keyof typeof literals, unknown> = {
   downloadOutcomeConfirmAll,
   downloadOutcomeConfirmAllChanged,
   downloadOutcomeCancelled,
+  downloadState,
   staleStopError,
 };
 

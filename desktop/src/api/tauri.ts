@@ -470,6 +470,25 @@ export interface DownloadProgress {
   overall_bytes_total: number;
 }
 
+/** The running download as get_download_state reports it, so a reloaded window can show its progress
+ *  and cancel it. The progress fields are those of its last download://started and download://progress.
+ *  `kind`: what it fetches (one quant, every file of a repository, an MLX model folder). */
+export interface DownloadSnapshot {
+  request_id: string | null;
+  repo_id: string;
+  kind: "quant" | "whole_repo" | "model_folder";
+  stage: "preparing" | "transferring";
+  current_file: string;
+  file_index: number;
+  total_files: number;
+  bytes_done: number;
+  bytes_total: number;
+  overall_bytes_done: number;
+  overall_bytes_total: number;
+  /** cancel_download was called for it. */
+  cancel_requested: boolean;
+}
+
 export interface DownloadStarted {
   request_id: string | null;
   repo_id: string;
@@ -784,6 +803,9 @@ export const api = {
 
   /** Stop the running download; what it has written stays to resume from. */
   cancelDownload: (requestId?: string) => invoke<boolean>("cancel_download", { requestId }),
+
+  /** The running download, or null when none runs or its end event is on its way. */
+  getDownloadState: () => invoke<DownloadSnapshot | null>("get_download_state"),
 
   runDoctorChecks: () => invoke<DoctorReport>("run_doctor_checks"),
 
