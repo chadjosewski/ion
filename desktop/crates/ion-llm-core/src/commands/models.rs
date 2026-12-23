@@ -4292,6 +4292,8 @@ mod tests {
             reviewed: &DeletePlan,
             review: Option<&str>,
         ) -> IonResult<()> {
+            // A delete is refused while a test's download is registered.
+            let _registry = hold_download_registry();
             let ion = ManagedModels::default();
             delete_model_sync(root, path, &ion, &reviewed.id, review, false, later())
         }
@@ -4405,6 +4407,7 @@ mod tests {
             let reviewed = preview(&root, &path);
             let ion = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
             let delete = |review: Option<&str>| {
+                let _registry = hold_download_registry();
                 delete_model_sync(&root, &path, &ion, &reviewed.id, review, false, later())
                     .unwrap_err()
             };
