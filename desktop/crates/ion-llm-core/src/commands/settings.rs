@@ -1688,8 +1688,6 @@ mod concurrent_save_tests {
         assert_eq!(stored(&state).default_port, 9123);
     }
 
-    /// A revision this state never served, or one it no longer keeps: only a
-    /// value equal to the stored one saves.
     #[tokio::test]
     async fn an_extension_value_equal_by_number_to_theirs_is_no_conflict() {
         let (dir, state) = test_state();
@@ -1823,6 +1821,8 @@ mod concurrent_save_tests {
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
+    /// A revision this state never served, or one it no longer keeps: only a
+    /// value equal to the stored one saves.
     #[tokio::test]
     async fn an_unknown_revision_conflicts_on_every_differing_field_and_writes_nothing() {
         let (dir, state) = test_state();
