@@ -13,17 +13,28 @@ for policy_path in /etc/ion-llm/required-extensions.json "/Library/Application S
 done
 ulimit -c 0
 # The first of python3 and python that is 3.11 or later: Windows often names it python only.
-python=python3
+# Under Git Bash, MSYS2 or Cygwin only a 64-bit Windows Python will do. An MSYS2 or Cygwin
+# Python would take the harness's Unix branch, and a 32-bit one would read the wrong
+# Program Files folder; neither would keep the launcher off the user's real folders.
+python_ok='import sys; sys.exit(sys.version_info < (3, 11))'
+need="Python 3.11 or later"
+case "${OSTYPE:-}:$(uname -s)" in
+  msys*|cygwin*|*:MINGW*|*:MSYS*|*:CYGWIN*)
+    python_ok='import struct, sys; sys.exit(sys.version_info < (3, 11) or sys.platform != "win32" or struct.calcsize("P") != 8)'
+    need="a 64-bit Windows Python 3.11 or later (sys.platform win32) as python3 or python"
+    ;;
+esac
+python=
 for candidate in python3 python; do
-  if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  if "$candidate" -c "$python_ok" 2>/dev/null; then
     python=$candidate
     break
   fi
 done
-"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
-  echo "FAIL: the conformance check needs Python 3.11 or later" >&2
+if [[ -z $python ]]; then
+  echo "FAIL: the conformance check needs $need; nothing was built or started" >&2
   exit 1
-}
+fi
 if [[ ${ION_CONFORMANCE_SKIP_BUILD:-0} != 1 ]]; then
   examples=(--example launch_policy_conformance_v2 --example launch_policy_conformance_v3 --example launch_policy_conformance_v4 --example fake_engine)
   cargo build --locked -p ion-llm "${examples[@]}"
@@ -38,6 +49,13 @@ fi
 runner_pid=
 cleanup_runner() {
   if [[ -n "$runner_pid" ]]; then
+    # On Windows kill hard-ends the native runner, so first give it a few seconds
+    # to finish the cleanup a console interrupt starts. Launchers it leaves behind
+    # die with its job object; their temporary folders may stay.
+    for _ in {1..50}; do
+      kill -0 "$runner_pid" 2>/dev/null || break
+      sleep 0.1
+    done
     kill -TERM "$runner_pid" 2>/dev/null || true
     wait "$runner_pid" 2>/dev/null || true
   fi
@@ -54,6 +72,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -62,6 +81,13 @@ import time
 TARGET = Path(sys.argv[1])
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
+# The Windows branch is what isolates the launcher there: refuse any Python that
+# would take the other branch on Windows, or read 32-bit known folders.
+if (sys.platform.startswith(("msys", "cygwin")) or (os.name == "nt") != WINDOWS
+        or (WINDOWS and struct.calcsize("P") != 8)):
+    print(f"FAIL: this Python ({sys.platform}, {struct.calcsize('P') * 8}-bit) cannot isolate "
+          "the launcher on Windows; use a 64-bit Windows Python", file=sys.stderr)
+    sys.exit(1)
 EXE = ".exe" if WINDOWS else ""
 ENGINE_LINE = "[ion] raw fixture engine HF_TOKEN=output-canary"
 # How the release launcher ends when a provider panics under panic = "abort":
@@ -70,7 +96,9 @@ ABORT = 0xC0000409 if WINDOWS else -signal.SIGABRT
 # Windows stops a launcher from outside only through its user's session-wide stop
 # event, which would also stop a real sign-in launcher, so cases that stop the
 # launcher from outside run on Linux and macOS only. (Popen.terminate on Windows
-# ends a launcher at once.) A stop a provider asks for runs everywhere.
+# ends a launcher at once.) A stop a provider asks for runs everywhere. The event
+# couples the other way too: a real Stop, the installer's hook or the task's stop
+# during a Windows run also stops this run's launchers, and their cases fail.
 GRACEFUL_STOP = not WINDOWS
 if WINDOWS:
     from ctypes import wintypes
@@ -84,6 +112,26 @@ if WINDOWS:
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     # Children inherit this: a loader or crash dialog must never wait on the desktop.
     kernel32.SetErrorMode(0x0001 | 0x0002)  # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+
+    class JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("user_time", ctypes.c_int64 * 2), ("flags", wintypes.DWORD),
+                    ("working_set", ctypes.c_size_t * 2), ("active", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD * 2),
+                    ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+    # Every launcher joins this job, which ends them when this runner ends, even
+    # when it is killed outright; each engine dies with its launcher's own job.
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    kernel32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                 wintypes.DWORD)
+    kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    LAUNCHERS = kernel32.CreateJobObjectW(None, None)
+    limits = JobLimits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not LAUNCHERS or not kernel32.SetInformationJobObject(
+            LAUNCHERS, 9, ctypes.byref(limits), ctypes.sizeof(limits)):  # ExtendedLimitInformation
+        raise OSError(ctypes.get_last_error(), "could not create the launchers' job object")
+
     # The known folders ion resolves, as a child with `env` sees them.
     KNOWN_FOLDERS = r'''
 import ctypes, uuid
@@ -141,9 +189,10 @@ def known_folders(env):
     return [Path(line) for line in result.stdout.splitlines()]
 
 
-def open_engine(pid, image):
+def open_engine(pid, image, launcher_running):
     """A handle on the fixture engine, so a recycled PID is never waited on or
-    ended; None when that PID is already gone."""
+    ended; None when that PID is already gone. Once every launcher has exited,
+    the engine has too, so a PID that now names another program is also None."""
     access = 0x0001 | 0x1000 | 0x00100000  # TERMINATE, QUERY_LIMITED_INFORMATION, SYNCHRONIZE
     handle = kernel32.OpenProcess(access, False, pid)
     if not handle:
@@ -153,7 +202,8 @@ def open_engine(pid, image):
     found = kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
     if not found or os.path.normcase(os.path.realpath(name.value)) != os.path.normcase(str(image)):
         kernel32.CloseHandle(handle)
-        raise AssertionError(f"the engine PID names another program: {name.value if found else pid}")
+        require(not launcher_running, f"the engine PID names another program: {name.value if found else pid}")
+        return None
     return handle
 
 
@@ -288,7 +338,10 @@ class Case:
                     child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=5)
         if self.pidfile.exists() and self.engine is None:
-            self.observe_engine()
+            try:
+                self.observe_engine()
+            except (AssertionError, OSError, ValueError) as cleanup_error:
+                print(cleanup_error, file=sys.stderr)
         if WINDOWS and self.engine is not None and self.engine[1] is not None:
             kernel32.TerminateProcess(self.engine[1], 1)
             try:
@@ -337,6 +390,9 @@ class Case:
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=stderr, start_new_session=True)
         self.children.append(child)
+        if (WINDOWS and not kernel32.AssignProcessToJobObject(LAUNCHERS, int(child._handle))
+                and child.poll() is None):
+            raise OSError(ctypes.get_last_error(), "could not add the launcher to the job object")
         return child
 
     def run(self, mode, *args, seconds=20, version=2):
@@ -349,7 +405,8 @@ class Case:
         pid = int(self.pidfile.read_text())
         require(pid > 1, "invalid fixture PID")
         if self.engine is None:
-            self.engine = (pid, open_engine(pid, self.engine_image) if WINDOWS else identity(pid))
+            running = any(child.poll() is None for child in self.children)
+            self.engine = (pid, open_engine(pid, self.engine_image, running) if WINDOWS else identity(pid))
         return pid
 
     def wait_engine(self, child, seconds=10):

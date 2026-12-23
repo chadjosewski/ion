@@ -100,8 +100,10 @@ ion desktop changes are checked with `cargo test --locked --workspace` and
 `desktop/scripts/check-launch-policy.sh` runs the auto-start launcher end to end
 with conformance launch policy providers, in debug and release builds; run it
 after changing the launcher or launch policy code (it takes several minutes).
-On Windows it runs under Git Bash in temporary folders, without the cases that
-stop the launcher from outside, which would also stop a running sign-in launcher.
+On Windows it runs under Git Bash with a 64-bit Windows Python, in temporary
+folders, without the cases that stop the launcher from outside, which would also
+stop a running sign-in launcher. A Stop of ion's sign-in launcher during the run
+stops the check's launchers too, and fails it.
 Hosted CI (`.github/workflows/ci.yml`) runs these checks, plus
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, on every pull request and
 push to `main`, on Windows, Linux and macOS runners. Hardware, process-lifecycle and model-serving

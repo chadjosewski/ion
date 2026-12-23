@@ -182,7 +182,8 @@ Hosted CI (`.github/workflows/ci.yml`) runs `npm run build`, `npm test`,
 `cargo clippy --locked --workspace --all-targets -- -D warnings` on
 Windows, Linux and macOS for every pull request and push to `main`, and
 `desktop/scripts/check-launch-policy.sh` on all three, on Windows without the
-cases that stop the launcher from outside.
+cases that stop the launcher from outside. A Stop of ion's sign-in launcher
+during a Windows run also stops the check's launchers, and fails it.
 Console behavior must be observed on a release build. Raw process, account,
 model and GPU evidence belongs outside this repository.
 
