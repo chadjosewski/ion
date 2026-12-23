@@ -207,20 +207,11 @@ assert.equal(new Set(eventNames.values()).size, eventNames.size, "two IonEvent v
 
 // The wrapping sinks: the file, the type of the `impl EventSink for` block,
 // and the field whose sink gets the event. Its `fn emit(&self, event: IonEvent)`
-// may call `<receiver>.emit(event)` and must not bind `event` again.
+// makes exactly one `<receiver>.emit(event)` call and otherwise only borrows
+// `event` as `&event`: any other use of the name, a binding included, fails.
 const FORWARDING_SINKS = [
   { file: "crates/ion-llm-core/src/commands/models.rs", type: "FollowingSink", receiver: "self.inner" },
 ];
-// Ways a body could bind `event` to something else before passing it on.
-const REBINDS = [
-  /\blet\b[^=;]*\bevent\b/, // let event, let mut event, if let Some(event), while let …
-  /\bevent\s*=(?![=>])/, // event = …
-  /\bevent\s*(?:=>|@|:)/, // a match arm, a binding, a parameter
-  /\|[^|]*\bevent\b[^|]*\|/, // a closure parameter
-  /\bfor\b[^{]*\bevent\b[^{]*\bin\b/, // a loop variable
-  /\bmacro_rules!/,
-];
-
 /** The index of the `}` closing the `{` at `open`; strings and character literals are skipped. */
 function blockEnd(text, open) {
   let depth = 0;
@@ -256,9 +247,10 @@ function forwardsItsEvent(rel, text, index) {
       if (index < open || index > close) continue;
       const call = `${receiver}.emit(event)`;
       const at = index - receiver.length;
-      return text.slice(at, at + call.length) === call
-        && !/[\w.$]/.test(text[at - 1])
-        && !REBINDS.some((pattern) => pattern.test(text.slice(open + 1, close)));
+      if (text.slice(at, at + call.length) !== call || /[\w.$]/.test(text[at - 1])) return false;
+      const body = text.slice(open + 1, close);
+      const rest = body.slice(0, at - open - 1) + body.slice(at - open - 1 + call.length);
+      return !/\bmacro_rules!/.test(body) && !/\bevent\b/.test(rest.replace(/&event\b/g, ""));
     }
   }
   return false;
@@ -284,6 +276,10 @@ function forwardsItsEvent(rel, text, index) {
     "a pattern binding": "        if let Some(event) = other() {\n            self.inner.emit(event);\n        }",
     "a closure parameter": "        let send = |event| self.inner.emit(event);\n        send(make());",
     "a match arm": "        match make() {\n            event => self.inner.emit(event),\n        }",
+    "a pattern in a match arm": "        match made() {\n            Some(event) => self.inner.emit(event),\n            None => {}\n        }",
+    "a guarded match arm": "        match made() {\n            event if ready() => self.inner.emit(event),\n            _ => {}\n        }",
+    "a tuple pattern": "        match made() {\n            (event, _) => self.inner.emit(event),\n        }",
+    "a second forward": "        self.inner.emit(event);\n        self.inner.emit(event);",
     "a loop variable": "        for event in made() {\n            self.inner.emit(event);\n        }",
     "another receiver": "        self.other.emit(event);",
     "a receiver ending in inner": "        self.not_inner.emit(event);",
@@ -300,6 +296,8 @@ function forwardsItsEvent(rel, text, index) {
     "a macro_rules! arm": "macro_rules! send {\n    ($s:expr) => {\n        $s.emit(event)\n    };\n}\n",
     "a self.inner forward in another impl": "impl Other {\n    fn emit(&self, event: IonEvent) {\n        self.inner.emit(event);\n    }\n}\n",
   };
+  const elsewhere = "impl Other {\n    fn emit(&self, event: IonEvent) {\n        self.inner.emit(event);\n    }\n}\n";
+  assert.equal(accepted(sink("        let _ = self;") + elsewhere), 0, "the rule refuses a forward outside the sink's emit");
   for (const [name, code] of Object.entries(after)) {
     assert.equal(accepted(forwarding + code), 1, `the rule refuses ${name} after the forwarding sink`);
   }
