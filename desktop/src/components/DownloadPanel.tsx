@@ -20,6 +20,11 @@ function contextText(entry: CatalogEntry): string {
   return `Model context: ${entry.context_length ? `${entry.context_length.toLocaleString("en-US")} tokens` : "Unknown"}`;
 }
 
+/** A whole-repo plan's file count and size, as its confirmation names them. */
+function filesText(plan: WholeRepoPlan): string {
+  return `${plan.total_files} ${plan.total_files === 1 ? "file" : "files"} totalling ${formatBytes(plan.total_bytes)}`;
+}
+
 /** A whole-repo download (llama.cpp, no quant filter) waiting for its confirming click, which sends
  *  back the plan shown. `changed`: a confirmation found the plan changed, and this is the new one. */
 interface PendingAll {
@@ -257,15 +262,17 @@ export function DownloadPanel({ onClose, onAsk, onNeed }: {
 
       {pendingAll && (
         <div className="shrink-0 rounded border border-orange-500/20 bg-orange-500/5 px-2 py-1">
-          {pendingAll.changed && (
-            <div data-whole-repo-changed>
-              <FullText stop="cut" className="text-[11px] font-semibold text-orange-400"
-                text="The download changed since you reviewed it. Check the new size and file count before you confirm." />
-            </div>
-          )}
+          {/* A changed plan takes the same two lines, so the form keeps its height. */}
           <div data-whole-repo>
-            <FullText lines={2} className="text-[11px] text-orange-400"
-              text={`No quant filter: this downloads every file in ${pendingAll.repo}, ${pendingAll.plan.total_files} ${pendingAll.plan.total_files === 1 ? "file" : "files"} totalling ${formatBytes(pendingAll.plan.total_bytes)}. Add a quant filter to fetch just one.`} />
+            {pendingAll.changed ? (
+              <div data-whole-repo-changed>
+                <FullText lines={2} className="text-[11px] text-orange-400"
+                  text={`The download changed since you reviewed it: every file in ${pendingAll.repo} is now ${filesText(pendingAll.plan)}. Add a quant filter to fetch just one.`} />
+              </div>
+            ) : (
+              <FullText lines={2} className="text-[11px] text-orange-400"
+                text={`No quant filter: this downloads every file in ${pendingAll.repo}, ${filesText(pendingAll.plan)}. Add a quant filter to fetch just one.`} />
+            )}
           </div>
         </div>
       )}

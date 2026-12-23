@@ -146,6 +146,7 @@ it("a changed repository asks again with the new size", async () => {
   // Nothing downloads: the new plan is shown and waits for another click.
   expect(download).toHaveBeenCalledTimes(2);
   expect(container.querySelector("[data-whole-repo-changed]")?.textContent).toMatch(/^The download changed since you reviewed it/);
+  expect(container.querySelector("[data-whole-repo-changed] [data-full-text]")?.className).toMatch(/\bline-clamp-2\b/);
   expect(container.querySelector("[data-whole-repo]")?.textContent).toMatch(/300 files totalling 12\.0 GB/);
   expect(button("Confirm: download all 9.0 GB")).toBeUndefined();
   await act(async () => button("Confirm: download all 12.0 GB")!.click());
