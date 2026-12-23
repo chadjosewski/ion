@@ -12,6 +12,10 @@ All notable changes to ion are recorded here. The format follows
   **Use another port**. It opens the configuration ion would start, on Basics,
   with the Port field ready to change. Before, that card had no control, and
   another port could only be set by picking a model in Your models first.
+- Each release has a `qualification.md` beside its installers. It lists every
+  installer's SHA-256 and the smoke test result for exactly that file in each
+  required environment: a Windows standard account, a Windows administrator,
+  Ubuntu GNOME, Fedora and macOS.
 
 ### Changed
 

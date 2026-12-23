@@ -1,16 +1,19 @@
 name: Release
 
 # Builds ion's installers from a vX.Y.Z tag and creates a draft GitHub
-# release (SDD-02 FR-16, §4.1). The maintainer publishes the draft only after
-# the smoke checklists in docs/gates/P5-04/ pass.
+# release (SDD-02 FR-16, §4.1). The maintainer publishes the draft only when
+# its qualification.md shows every smoke test in docs/gates/P5-04/ passed, or
+# an approved exception, for these installers' digests.
 #
-#   guard    the tag names a commit on main whose CI run on main succeeded,
-#            the tag equals the Cargo version, and CHANGELOG.md has that
-#            version's dated section
-#   notices  regenerates THIRD-PARTY-NOTICES.md once, for every build leg
-#   build    one read-only leg per OS: NSIS, dmg, deb and rpm
-#   publish  the only job with a write token; runs no build code: it writes
-#            SHA256SUMS.txt and creates the draft
+#   guard      the tag names a commit on main whose CI run on main succeeded,
+#              the tag equals the Cargo version, and CHANGELOG.md has that
+#              version's dated section
+#   notices    regenerates THIRD-PARTY-NOTICES.md once, for every build leg
+#   build      one read-only leg per OS: NSIS, dmg, deb and rpm
+#   inventory  read-only: the legs' files are exactly the release's; writes
+#              SHA256SUMS.txt and qualification.md
+#   publish    the only job with a write token; runs no repository code: it
+#              checks the sums and creates the draft
 #
 # No job uses a cache, so nothing a branch run wrote can reach a release
 # build. No secrets are used; the installers are unsigned (macOS ad-hoc).
@@ -210,20 +213,20 @@ jobs:
         run: npm run tauri -- build --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
 
       # Only the installers are release assets; the .app is inside the dmg.
+      # The leg fails unless they are exactly this target's, one of each,
+      # named for the tag's version and the target's architecture.
       - name: Collect the installers
         env:
           TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.guard.outputs.version }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           bundle="desktop/target/$TARGET/release/bundle"
           files=("$bundle"/nsis/*.exe "$bundle"/dmg/*.dmg "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No installer found under $bundle." >&2
-            exit 1
-          fi
           mkdir -p release
-          cp "${files[@]}" release/
+          [ "${#files[@]}" -eq 0 ] || cp "${files[@]}" release/
+          node desktop/scripts/release-inventory.mjs check --version "$VERSION" --target "$TARGET" release
           ls -l release
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -232,33 +235,76 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  # Read-only, so the repository's script never runs beside the write token.
+  inventory:
+    name: Release files
+    needs: [guard, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # One folder per leg, not merged: a file name two legs share would
+      # otherwise overwrite one of them unseen.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          path: bundles
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notices
+          path: notices
+
+      # Exactly every target's installers and the notices, nothing else; then
+      # the sums, and qualification.md from them (docs/gates/P5-04/README.md).
+      # qualification.md is not in the sums: its rows are filled in later.
+      - name: Check the release files, write SHA256SUMS.txt and qualification.md
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          node desktop/scripts/release-inventory.mjs check --version "$VERSION" bundles/* notices
+          mkdir release
+          cp bundles/*/* notices/* release/
+          (cd release && sha256sum -- * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          node desktop/scripts/release-inventory.mjs qualification --version "$VERSION" --tag "$TAG" \
+            --commit "$GITHUB_SHA" --run "$RUN_URL" release > qualification.md
+          mv qualification.md release/
+          ls -l release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/*
+          if-no-files-found: error
+
   publish:
     name: Publish draft
-    needs: [guard, build]
+    needs: [guard, inventory]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      # No checkout and no build: this job only downloads, sums and uploads.
+      # No checkout and no build: this job only downloads, checks the sums and
+      # uploads the files the inventory job checked.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: bundle-*
-          merge-multiple: true
+          name: release
           path: release
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: notices
-          path: release
-
-      - name: Write SHA256SUMS.txt
+      - name: Check SHA256SUMS.txt
         working-directory: release
-        run: |
-          set -euo pipefail
-          sha256sum -- * > SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
-          cat SHA256SUMS.txt
+        run: sha256sum -c SHA256SUMS.txt
 
       - name: Create the draft release
         env:
@@ -272,6 +318,6 @@ jobs:
 
           Unsigned installers (macOS ad-hoc signed). Verify each download against SHA256SUMS.txt; see docs/install.md. Changes are in CHANGELOG.md.
 
-          This draft is published only after the smoke checklists in docs/gates/P5-04/ pass."
+          qualification.md lists each installer's SHA-256 and its smoke test result in each required environment (docs/gates/P5-04/). This draft is published only when every row passes or names an approved exception."
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "ion $VERSION" --notes "$notes" release/*
