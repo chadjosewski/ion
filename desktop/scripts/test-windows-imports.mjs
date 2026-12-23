@@ -1,9 +1,10 @@
 // Tests scripts/check-windows-imports.mjs on small PE images built here: the
-// Universal CRT passes, each Visual C++ redistributable DLL fails, load-time or
-// delay-loaded, and an image it cannot read fails instead of passing.
+// Universal CRT passes, each Visual C++ redistributable or debug runtime DLL
+// fails, load-time or delay-loaded, an image it cannot read fails instead of
+// passing, and so does the command line run through a junction or symlink.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -66,9 +67,16 @@ const ucrt = ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "api-ms-win-c
 // The Universal CRT and system DLLs pass, and every name is read.
 assert.deepEqual(importedDlls(image({ imports: ucrt })), ucrt);
 assert.deepEqual(importProblems(image({ imports: ucrt })).problems, []);
+for (const dll of ["ucrtbase.dll", "UCRTBASE.DLL", "api-ms-win-crt-stdio-l1-1-0.dll", "msvcrt.dll"]) {
+  assert.deepEqual(importProblems(image({ imports: ["kernel32.dll", dll] })).problems, [], dll);
+}
 
-// Each redistributable DLL fails, in any case and with any suffix.
-for (const dll of ["MSVCP140.dll", "msvcp140_1.dll", "VCRUNTIME140.dll", "vcruntime140_1.dll", "concrt140.dll", "vccorlib140.dll"]) {
+// Each redistributable or debug runtime DLL fails, in any case and with any suffix.
+for (const dll of [
+  "MSVCP140.dll", "msvcp140_1.dll", "msvcp140d.dll", "VCRUNTIME140.dll", "vcruntime140_1.dll", "concrt140.dll",
+  "vccorlib140.dll", "vcomp140.dll", "VCOMP140D.DLL", "msvcr120.dll", "msvcr100d.dll", "MSVCR90.dll", "mfc140u.dll",
+  "mfcm140.dll", "vcamp140.dll", "ucrtbased.dll",
+]) {
   const { problems } = importProblems(image({ imports: [...ucrt, dll] }));
   assert.deepEqual(problems, [`imports ${dll}, which only the Visual C++ runtime installs`], dll);
 }
@@ -102,6 +110,15 @@ try {
   const missing = spawnSync(process.execPath, [script, join(folder, "missing.exe")], { encoding: "utf8" });
   assert.equal(missing.status, 1);
   assert.equal(spawnSync(process.execPath, [script], { encoding: "utf8" }).status, 2);
+  // Run through a junction (Windows) or symlink to a copy of the script, it still checks.
+  const real = join(folder, "real");
+  mkdirSync(real);
+  copyFileSync(script, join(real, "check-windows-imports.mjs"));
+  const linked = join(folder, "linked");
+  symlinkSync(real, linked, process.platform === "win32" ? "junction" : "dir");
+  const viaLink = spawnSync(process.execPath, [join(linked, "check-windows-imports.mjs"), bad], { encoding: "utf8" });
+  assert.equal(viaLink.status, 1, viaLink.stdout);
+  assert.match(viaLink.stderr, /bad\.exe: imports MSVCP140\.dll/);
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }

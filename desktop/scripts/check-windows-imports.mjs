@@ -1,18 +1,21 @@
 // Checks that a Windows executable loads no Visual C++ redistributable DLL, so
 // ion starts on a PC without the Visual C++ runtime. It reads the PE import and
 // delay-import tables itself, with no external tools, and fails on any import
-// of msvcp*.dll, vcruntime*.dll, concrt*.dll or vccorlib*.dll. The Universal
-// CRT (api-ms-win-crt-*.dll, ucrtbase.dll) ships with Windows 10 and 11 and is
-// allowed. CI runs it on the release ion-llm.exe; release.yml on the exe that
+// of a Visual C++ redistributable or debug-only runtime DLL: msvcp*.dll,
+// vcruntime*.dll, concrt*.dll, vccorlib*.dll, vcomp*.dll, vcamp*.dll, mfc*.dll,
+// the versioned msvcr<NN>*.dll and ucrtbased.dll. The Universal CRT
+// (api-ms-win-crt-*.dll, ucrtbase.dll) and msvcrt.dll ship with Windows 10 and
+// 11 and are allowed. CI runs it on the release ion-llm.exe; release.yml on the exe that
 // goes into the NSIS installer.
 //
 // Run from anywhere: node desktop/scripts/check-windows-imports.mjs <exe>...
 // It prints each executable's imports, then each problem, and exits 1 on any.
-import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-// The Visual C++ redistributable's DLLs, by name.
-export const REDISTRIBUTABLE = /^(msvcp|vcruntime|concrt|vccorlib).*\.dll$/i;
+// The Visual C++ redistributable's DLLs and the debug-only runtime, by name.
+// msvcr needs a version number: msvcrt.dll is part of Windows.
+export const REDISTRIBUTABLE = /^((msvcp|vcruntime|concrt|vccorlib|vcomp|vcamp|mfc).*|msvcr\d.*|ucrtbased)\.dll$/i;
 
 const IMPORT_DIRECTORY = 1;
 const DELAY_IMPORT_DIRECTORY = 13;
@@ -94,7 +97,16 @@ export function importProblems(image) {
   return { names, problems };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+/** Whether node runs this file itself, also through a symlink or junction. */
+function runDirectly() {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (runDirectly()) {
   const files = process.argv.slice(2);
   if (files.length === 0) {
     console.error("usage: node desktop/scripts/check-windows-imports.mjs <exe>...");
