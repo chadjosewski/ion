@@ -1669,8 +1669,10 @@ fn spawn_log_reader<R>(
 }
 
 /// The most raw bytes of one engine output line ion keeps, not counting its
-/// LF or CRLF: 8 KiB holds llama.cpp's and mlx_lm's longest ordinary lines
-/// whole and is one fill of the reader's buffer.
+/// LF or CRLF. 8 KiB is far above typical engine lines (100 to 200 bytes) and
+/// is one fill of the reader's buffer. Longer output, such as verbose request
+/// dumps, a chat template printed on one line or progress written with `\r`
+/// only, is shown cut.
 pub(crate) const LOG_LINE_MAX_BYTES: usize = 8 * 1024;
 /// What ion puts after the kept head of a cut line. Display text only: it
 /// starts with no space and holds no word the log classes look for, so a cut
@@ -3094,6 +3096,54 @@ mod tests {
         input.extend_from_slice(b"\nnext\n");
         let head = format!("{}\u{FFFD}\u{FFFD}", "a".repeat(LOG_LINE_MAX_BYTES - 2));
         assert_eq!(lines_of(&input[..]).await, [cut(&head), "next".into()]);
+    }
+
+    /// A reader that hands over one byte per read.
+    struct ByteByByte<'a>(&'a [u8]);
+
+    impl AsyncRead for ByteByByte<'_> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            if let Some((&first, rest)) = self.0.split_first() {
+                buf.put_slice(&[first]);
+                self.0 = rest;
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Lines come out the same whatever the reads look like: here every byte,
+    /// a CR before its LF included, arrives in a read of its own.
+    #[tokio::test]
+    async fn lines_are_the_same_one_byte_per_read() {
+        let full = "x".repeat(LOG_LINE_MAX_BYTES);
+        let near = "a".repeat(LOG_LINE_MAX_BYTES - 1);
+        let cases: [(String, Vec<String>); 7] = [
+            (format!("{full}\nnext\n"), vec![full.clone(), "next".into()]),
+            (
+                format!("{full}\r\nnext\n"),
+                vec![full.clone(), "next".into()],
+            ),
+            (
+                format!("{full}\ry\nnext\n"),
+                vec![cut(&full), "next".into()],
+            ),
+            (format!("{full}zz\nnext\n"), vec![cut(&full), "next".into()]),
+            (
+                format!("{near}\u{2580}more\nnext\n"),
+                vec![cut(&near), "next".into()],
+            ),
+            (format!("{full}\r"), vec![full.clone()]),
+            (format!("{full}{full}"), vec![cut(&full)]),
+        ];
+        for (input, expected) in cases {
+            let lines = lines_of(ByteByByte(input.as_bytes())).await;
+            assert_eq!(lines, expected, "{} bytes in", input.len());
+            assert_eq!(lines, lines_of(input.as_bytes()).await);
+        }
     }
 
     /// The head of a line longer than the cap reaches the sink as soon as the

@@ -12,13 +12,14 @@ use crate::{AppState, IonResult};
 
 /// How many lines the buffer keeps: the limit the desktop's own log uses.
 pub const LOG_CAPACITY: usize = 500;
-/// How many bytes of line text the buffer keeps: 1 MiB holds all 500 lines of
-/// ordinary output (100 to 200 bytes a line) and at least 40 of the longest
+/// How many bytes of line text the buffer keeps. 500 typical lines (100 to 200
+/// bytes each) take a tenth of 1 MiB, and it holds at least 40 of the longest
 /// lines the engine reader passes on.
 pub const LOG_BYTE_CAPACITY: usize = 1024 * 1024;
-/// The longest line text the buffer keeps; a longer line is cut. 32 KiB is
-/// above any engine line (8 KiB raw, at most three times that once invalid
-/// bytes are decoded), so only one of ion's own lines could reach it.
+/// Line text longer than this is cut to it, at a character boundary, and the
+/// marker is appended. 32 KiB is above any engine line (8 KiB raw, at most
+/// three times that once invalid bytes are decoded), so only one of ion's own
+/// lines could reach it.
 pub const LOG_MESSAGE_MAX_BYTES: usize = 32 * 1024;
 
 /// The pop-out log window's label; the capabilities file names it too.
@@ -274,6 +275,25 @@ mod tests {
         assert!(head.len() <= LOG_MESSAGE_MAX_BYTES && head.len() > LOG_MESSAGE_MAX_BYTES - 3);
         assert_eq!(kept[0].message, "before");
         assert!(kept_bytes(&b) <= LOG_BYTE_CAPACITY);
+    }
+
+    /// Text of exactly `LOG_MESSAGE_MAX_BYTES` is kept as it is; one byte more
+    /// is cut back to it.
+    #[test]
+    fn a_line_of_exactly_the_message_limit_is_kept_whole() {
+        let b = LogBuffer::default();
+        let exact = "m".repeat(LOG_MESSAGE_MAX_BYTES);
+        assert_eq!(b.push(line(exact.clone())).message, exact);
+        let over = format!("{exact}n");
+        assert_eq!(
+            b.push(line(over)).message,
+            format!("{exact}{LOG_LINE_CUT_MARKER}")
+        );
+        let kept: Vec<String> = b.snapshot().into_iter().map(|e| e.message).collect();
+        assert_eq!(
+            kept,
+            [exact.clone(), format!("{exact}{LOG_LINE_CUT_MARKER}")]
+        );
     }
 
     #[test]

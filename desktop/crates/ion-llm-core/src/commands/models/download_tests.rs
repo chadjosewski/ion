@@ -498,8 +498,8 @@ fn progress_stays_within(sink: &RecordingSink, size: u64, what: &str) -> usize {
     seen
 }
 
-/// A server that answers a Range with the whole file and more is held to
-/// the file's size counted from the start, not from the part's end.
+/// A server that answers a resume's Range with the whole file and more is
+/// held to the file's size.
 #[tokio::test]
 async fn an_oversized_whole_file_in_reply_to_a_range_stops_at_the_file_size() {
     let (hub, home) = (Hub::start().await, Home::new("dl-no-range-over"));
@@ -508,12 +508,19 @@ async fn an_oversized_whole_file_in_reply_to_a_range_stops_at_the_file_size() {
     hub.fault(MODEL, Fault::Cut(20_000));
     let sink = RecordingSink::default();
     home.download(&hub, &sink).await.unwrap_err();
+    let part = home.target().join(format!("{MODEL}.part"));
+    let kept = fs::metadata(&part).unwrap().len();
     hub.fault(MODEL, Fault::IgnoreRangeOversize(40_000));
     sink.take();
+    hub.take_fetched();
     let error = home.download(&hub, &sink).await.unwrap_err();
+    assert_eq!(
+        hub.take_fetched(),
+        [format!("{MODEL} bytes={kept}-")],
+        "the second run resumed by Range"
+    );
     assert_eq!(error_json(error)["code"], "upstream.unavailable");
     assert!(!exists(&home, MODEL));
-    let part = home.target().join(format!("{MODEL}.part"));
     let written = fs::metadata(&part).map_or(0, |m| m.len());
     assert!(written <= 50_000, "{written} bytes");
     assert!(progress_stays_within(&sink, 50_000, "a whole file and more") > 0);
