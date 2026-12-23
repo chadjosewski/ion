@@ -416,7 +416,8 @@ mod runtime {
     }
     /// Records auto-start as bound to `preset_id` under `root`, as an install
     /// does, with no service file or manager call: for tests of what reads it.
-    #[cfg(test)]
+    /// Linux only: macOS lists MLX folders alone, so no delete test uses it.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn plant_binding(root: &DataRoot, preset_id: &str) {
         use std::os::unix::fs::PermissionsExt;
         let executable = "/opt/ion/ion-llm".to_owned();
@@ -1487,7 +1488,7 @@ mod runtime {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use runtime::plant_binding;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use runtime::{

@@ -861,9 +861,10 @@ fn delete_model_sync(
     let usage = usage_locked(root, path, ion)?;
     let usage_changed = review != Some(review_token(plan_id, &usage).as_str());
     if !usage.serving.is_empty() {
-        // Refused before any file is touched. A server that started since
-        // the review changed it: the confirmation shows it again, Cancel only.
-        if usage_changed {
+        // Refused before any file is touched, as a caller without a review
+        // is too. A server that started since the review changed it: the
+        // confirmation shows it again, Cancel only.
+        if review.is_some() && usage_changed {
             return Err(IonError::review_changed(&[ReviewChange::Usage]));
         }
         return refuse_serving(&usage.serving);
@@ -4363,6 +4364,35 @@ mod tests {
         assert!(again.usage.autostart);
         delete_reviewed(&root, &path, &again, Some(&again.review)).unwrap();
         assert!(!model.exists());
+    }
+
+    /// A server serving the model refuses the delete before any file is
+    /// looked at. One that started after the review is a changed review, so
+    /// the confirmation shows it; a caller without a review gets the server's
+    /// refusal, as before.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_server_that_started_after_review_refuses_the_delete() {
+        let (_dir, root, model, path) = review_root("review-serving");
+        let reviewed = preview(&root, &path);
+        let ion = managed(ServerPhase::Ready, &["llama-server", "--model", &path]);
+        let delete = |review: Option<&str>| {
+            delete_model_sync(&root, &path, &ion, &reviewed.id, review, false, later()).unwrap_err()
+        };
+        let error = delete(Some(&reviewed.review));
+        assert_eq!(review_changes(&error), serde_json::json!(["usage"]));
+        let error = delete(None);
+        assert_eq!(error.conflict_kind(), None);
+        assert_eq!(
+            serde_json::to_value(&error).unwrap()["error"]["code"],
+            "conflict"
+        );
+        assert!(model.exists());
+        let served = delete_plan_sync(&root, &path, &ion, later()).unwrap();
+        assert_eq!(served.usage.serving, [ServingUse::Ion]);
+        let error = delete(Some(&served.review));
+        assert_eq!(error.conflict_kind(), None, "the review saw the server");
+        assert!(model.exists());
     }
 
     /// Names are not part of the review: a preset renamed since still deletes.
